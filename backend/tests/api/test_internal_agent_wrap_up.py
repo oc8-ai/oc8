@@ -163,3 +163,18 @@ async def test_the_empty_step_wrap_up_books_its_tokens_on_the_step(
     await _post_step(tenant, agent_id, run_id)
     # The step's own call (5 in) and the wrap-up's (5 in) on one step.
     assert sum(int(t.get("tokensIn") or 0) for t in timings) == 10
+
+
+async def test_a_retried_step_after_the_wrap_up_returns_the_same_answer(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=2, transcript=_earlier_call())
+    first = await _post_step(tenant, agent_id, run_id)
+    again = await _post_step(tenant, agent_id, run_id)
+    assert first["text"] == again["text"] == "Wrapped."
+    assert len(calls) == 1

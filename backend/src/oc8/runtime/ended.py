@@ -15,3 +15,7 @@ STEP_LIMIT = "step_limit"
 #: The output a run that is not a chat turn still ends with when its step loop
 #: runs out (and every run recorded before the marker existed).
 STEP_LIMIT_OUTPUT = "Reached step limit."
+
+#: The isolated runtime's step-limit wrap-up answer, kept on the run so a
+#: retried /step after it returns the same answer, not the bare line.
+WRAP_UP_ANSWER_KEY = "wrap_up_answer"

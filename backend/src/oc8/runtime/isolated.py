@@ -193,6 +193,16 @@ class DockerIsolatedRuntime:
                 ctx["transcript"] = []
                 ctx["steps"] = 0
                 ctx.pop("isolated_result", None)
+                # And a fresh steps-left warning and same-tool streak, as the
+                # in-process engine's new Harness has on every leg: the leg
+                # before may have used both up.
+                harness_state = ctx.get("harness")
+                if isinstance(harness_state, dict):
+                    ctx["harness"] = {
+                        k: v
+                        for k, v in harness_state.items()
+                        if k not in ("steps_left_warned", "tool_streak")
+                    }
             run_row.context = ctx
 
         # Release the executor's lock on the agent_run row BEFORE the container

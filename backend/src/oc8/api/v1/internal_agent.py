@@ -190,7 +190,12 @@ from oc8.runtime.approval_resume import (
     rejection_text,
 )
 from oc8.runtime.cancellation import run_stop
-from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
+from oc8.runtime.ended import (
+    ENDED_REASON_KEY,
+    STEP_LIMIT,
+    STEP_LIMIT_OUTPUT,
+    WRAP_UP_ANSWER_KEY,
+)
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
@@ -1474,7 +1479,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 db=db,
                 timing=step_timing_dto(closed_step_timing),
             )
-        return StepResult(done=True, text=STEP_LIMIT_OUTPUT, status_override="done")
+        # A retried /step after the wrap-up gets that answer again.
+        return StepResult(
+            done=True,
+            text=str(ctx.get(WRAP_UP_ANSWER_KEY) or STEP_LIMIT_OUTPUT),
+            status_override="done",
+        )
 
     transcript: list[dict[str, Any]] = list(ctx.get("transcript", []))
     parked_reason = await _finish_elicitation(
@@ -1917,6 +1927,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         note_tools(wrap_rec, 0)
         closed.append(finish_step(wrap_rec))
         ctx[ENDED_REASON_KEY] = STEP_LIMIT
+        ctx[WRAP_UP_ANSWER_KEY] = answer
         harness.store(ctx)
         ctx["transcript"] = transcript
         run.context = ctx
