@@ -5,6 +5,7 @@ calls."""
 from __future__ import annotations
 
 import datetime as dt
+import re
 import uuid
 from typing import Any
 
@@ -34,6 +35,8 @@ from oc8.runtime.states import RunState
 from tests.agents.test_preamble import _fixed_retrieval
 from tests.chat.test_message_tree import _commit, _reply, _send, _session
 from tests.conftest import AppSessionFactory
+
+_NONCE = re.compile(r"\b[0-9a-f]{16}\b")
 
 pytestmark = pytest.mark.asyncio
 
@@ -410,7 +413,10 @@ async def test_a_resumed_chat_leg_keeps_the_conversation(
     assert turns[0].content == "one"
     assert str(turns[1].content).startswith("answer one")
     assert str(turns[2].content).endswith("\n\ntwo")
-    assert turns[3].content == build_work_digest(_CALLS, run_id=run_id, restricted=False)
+    # The digest's fence takes a fresh nonce each time it is built.
+    assert _NONCE.sub("N", str(turns[3].content)) == _NONCE.sub(
+        "N", build_work_digest(_CALLS, run_id=run_id, restricted=False) or ""
+    )
     assert turns[4].content == told
     marked = [i for i, msg in enumerate(messages) if msg.cache_breakpoint]
     assert marked[-1] == len(messages) - 4, "the replayed turns stay the last marked prefix"

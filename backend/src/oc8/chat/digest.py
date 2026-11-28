@@ -4,6 +4,13 @@ One line per tool call (`tool args → outcome: preview`), capped, so a later
 turn can be replayed to the model with the work behind an earlier answer
 without carrying the tool results themselves. A restricted run keeps tool
 names and outcomes only: arguments and previews may hold restricted data.
+
+The previews are tool output -- third-party text -- replayed inside an
+assistant turn, so the digest sits in the same nonce fence as any tool output
+(`runtime.fencing.fence`). The fence is made once, when the digest is built
+and stored, so a replayed chat keeps the same bytes turn after turn (its
+prompt cache holds); digests stored before the fence existed replay as they
+were written.
 """
 
 from __future__ import annotations
@@ -13,7 +20,7 @@ import re
 import uuid
 from typing import Any, Final
 
-from oc8.runtime.fencing import one_line
+from oc8.runtime.fencing import fence, one_line
 
 DIGEST_LIMIT: Final = 1500
 ARGS_LIMIT: Final = 200
@@ -26,6 +33,9 @@ _OUTCOME: Final = {
     "awaiting_approval": "waiting",
 }
 _SPILLED: Final = re.compile(r'kept as file "([^"]+)"')
+_TAG: Final = "tool_output"
+#: What the fence adds around the lines (its nonce has a fixed length).
+_FENCE_CHARS: Final = len(fence("", tag=_TAG))
 
 
 def _marker(hidden: int) -> str:
@@ -46,7 +56,8 @@ def _line(call: dict[str, Any], *, run_id: uuid.UUID, restricted: bool) -> str:
         return line
     spilled = _SPILLED.search(result)
     if spilled:
-        name = spilled.group(1)
+        # Belted like every other piece of tool text, so the fence holds.
+        name = one_line(spilled.group(1), PREVIEW_LIMIT)
         preview = f'file "{name}" — read_run_file(filename="{name}", run_id="{run_id}")'
     else:
         preview = one_line(result, PREVIEW_LIMIT)
@@ -60,12 +71,14 @@ def build_work_digest(
     if not tool_calls:
         return None
     lines = [_line(c, run_id=run_id, restricted=restricted) for c in tool_calls]
+    # A restricted digest is oc8's own tool names and outcomes: nothing to fence.
+    limit = DIGEST_LIMIT if restricted else DIGEST_LIMIT - _FENCE_CHARS
     kept: list[str] = []
     size = 0
     for index, line in enumerate(lines):
         # Reserve room for the marker, in case this is not the last line.
         reserve = len(_marker(len(lines) - index)) + 1
-        if size + len(line) + (1 if kept else 0) > DIGEST_LIMIT - (
+        if size + len(line) + (1 if kept else 0) > limit - (
             reserve if index < len(lines) - 1 else 0
         ):
             break
@@ -73,4 +86,5 @@ def build_work_digest(
         kept.append(line)
     if len(kept) < len(lines):
         kept.append(_marker(len(lines) - len(kept)))
-    return "\n".join(kept)
+    body = "\n".join(kept)
+    return body if restricted else fence(body, tag=_TAG)
