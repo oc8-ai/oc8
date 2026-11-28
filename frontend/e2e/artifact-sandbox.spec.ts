@@ -630,3 +630,30 @@ test("static mode runs no script and still shows the page", async ({ page }) => 
   expect(await page.locator("iframe").getAttribute("sandbox")).toBe("");
   expect(hits).toEqual([]);
 });
+
+// A preview starts static and runs its scripts once the person asks
+// (artifact-panel.tsx, Run scripts). The panel itself is React and is
+// covered in vitest (artifacts-panel.test.tsx); here the same page goes
+// through the builders both ways, as the panel's two frames get it.
+test("a scripted page shows its static content first and runs once asked", async ({ page }) => {
+  const artifact =
+    `<p id="p">static</p>` +
+    `<script>document.getElementById("p").textContent="ran";parent.postMessage("ran","*")</script>`;
+  const before = await run(page, artifact, false);
+  expect(before).toEqual([]);
+  expect(await page.frames()[1].locator("#p").textContent()).toBe("static");
+  const found = await page.evaluate(
+    (artifact) =>
+      (
+        window as unknown as {
+          Sandbox: typeof import("../src/components/conversation/artifacts/sandbox-srcdoc");
+        }
+      ).Sandbox.scriptsIn(artifact),
+    artifact,
+  );
+  expect(found).toEqual({ stable: true, script: true });
+  const after = await run(page, artifact, true, 1500, { until: "ran" });
+  expect(after).toContain("ran");
+  expect(await page.frames()[1].locator("#p").textContent()).toBe("ran");
+  expect(hits).toEqual([]);
+});

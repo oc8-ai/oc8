@@ -16,6 +16,7 @@ import {
   sanitizePage,
   SANDBOX_CSP,
   sandboxCsp,
+  scriptsIn,
   withoutNetworkHints,
 } from "@/components/conversation/artifacts/sandbox-srcdoc";
 
@@ -212,6 +213,30 @@ describe("withoutNetworkHints", () => {
   it("is stripped in the srcdoc too", () => {
     const srcdoc = buildSandboxSrcdoc(`<meta http-equiv="refresh" content="0;url=${OUT}">`);
     expect(srcdoc).not.toContain(OUT);
+  });
+});
+
+describe("scriptsIn", () => {
+  it("finds a script, an inline handler or a javascript: URL in the sanitised page", () => {
+    expect(scriptsIn("<p>x</p><script>1</script>")).toEqual({ stable: true, script: true });
+    expect(scriptsIn('<img src="data:," onerror="go()">').script).toBe(true);
+    expect(scriptsIn('<svg><a href="java&#x09;script:go()"><text>x</text></a></svg>').script).toBe(
+      true,
+    );
+    expect(scriptsIn('<form><button formaction=" JAVASCRIPT:go()">x</button></form>').script).toBe(
+      true,
+    );
+  });
+
+  it("finds none in a page without script, or only in what the sanitiser drops", () => {
+    expect(scriptsIn('<p class="javascript">no</p><style>p{color:red}</style>').script).toBe(false);
+    expect(scriptsIn('<iframe srcdoc="<script>1</script>"></iframe><!-- <script> -->').script).toBe(
+      false,
+    );
+    expect(scriptsIn("<p>x</p><noscript><script>1</script></noscript>").script).toBe(false);
+    // At the very start, <noscript> is in <head>, which moves the script out
+    // of it: that one does reach the frame.
+    expect(scriptsIn("<noscript><script>1</script></noscript><p>x</p>").script).toBe(true);
   });
 });
 

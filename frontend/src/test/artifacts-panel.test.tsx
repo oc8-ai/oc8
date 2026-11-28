@@ -35,9 +35,11 @@ import { ArtifactPanel } from "@/components/conversation/artifacts/artifact-pane
 import {
   ArtifactsContext,
   liveArtifactsId,
+  previewScripts,
   useArtifactsPanel,
   usePanelAsSheet,
 } from "@/components/conversation/artifacts/context";
+import { GUARD } from "@/components/conversation/artifacts/sandbox-srcdoc";
 import type { TurnModel } from "@/components/conversation/types";
 import type { ChatMessageDTO } from "@/lib/hooks-chat";
 
@@ -63,12 +65,14 @@ function Chat({
   turns,
   live,
   wide = true,
+  sessionId = "s1",
 }: {
   turns: TurnModel[];
   live?: { runId: string; text: string };
   wide?: boolean;
+  sessionId?: string;
 }) {
-  const panel = useArtifactsPanel("s1", turns);
+  const panel = useArtifactsPanel(sessionId, turns);
   const narrow = usePanelAsSheet();
   return (
     <ArtifactsContext.Provider value={panel.context}>
@@ -89,6 +93,8 @@ function Chat({
         artifact={panel.current}
         versions={panel.versions}
         mode={panel.mode}
+        scriptsOn={panel.scriptsOn}
+        onScripts={panel.setScriptsOn}
         onSelect={panel.open}
         onClose={panel.close}
         asSheet={narrow || !wide}
@@ -124,7 +130,8 @@ describe("artifact cards", () => {
     const panel = screen.getByRole("complementary", { name: "Clock" });
     const frame = within(panel).getByTitle("Clock");
     expect(frame.tagName).toBe("IFRAME");
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    // Previews start without scripts; a page without any needs nothing more.
+    expect(frame.getAttribute("sandbox")).toBe("");
     expect(frame.getAttribute("srcdoc")).toContain("<p>12:00</p>");
     fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("complementary")).toBeNull();
@@ -250,7 +257,7 @@ describe("the panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Clock" }));
     expect(screen.queryByRole("complementary")).toBeNull();
     const sheet = screen.getByRole("dialog", { name: "Clock" });
-    expect(within(sheet).getByTitle("Clock").getAttribute("sandbox")).toBe("allow-scripts");
+    expect(within(sheet).getByTitle("Clock").getAttribute("sandbox")).toBe("");
   });
 
   it("keeps the header's actions clear of the sheet's own close button", () => {
@@ -321,6 +328,12 @@ describe("the card", () => {
   });
 });
 
+/** A page with a script of its own. */
+const SCRIPTED =
+  '<p id="t">static</p><script>document.getElementById("t").textContent="ran"</script>';
+
+const runButton = () => screen.queryByRole("button", { name: "Run scripts" });
+
 describe("static previews", () => {
   const open = () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Clock" }));
@@ -328,32 +341,36 @@ describe("static previews", () => {
   };
 
   it("runs no script for an answer with restricted content, and says why", () => {
-    render(<Chat turns={[answer(message("m1", page("Clock", "<p>x</p>"), null, true))]} />);
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED), null, true))]} />);
     const frame = open();
     expect(frame.getAttribute("sandbox")).toBe("");
     expect(frame.getAttribute("srcdoc")).toContain("script-src 'none'");
     expect(screen.getByRole("note")).toHaveTextContent(
       "Shown without scripts because this answer contains restricted content.",
     );
+    expect(runButton()).toBeNull();
   });
 
   it("runs no script when an admin turned scripts off, or the setting cannot be read", () => {
     previews.value = { data: { runScripts: false }, isError: false };
-    const { unmount } = render(<Chat turns={[answer(message("m1", page("Clock", "<p>x</p>")))]} />);
+    const { unmount } = render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
     expect(open().getAttribute("sandbox")).toBe("");
     expect(screen.getByRole("note")).toHaveTextContent("turned off for your organization");
+    expect(runButton()).toBeNull();
     unmount();
     previews.value = { data: undefined, isError: true };
-    render(<Chat turns={[answer(message("m1", page("Clock", "<p>x</p>")))]} />);
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
     expect(open().getAttribute("sandbox")).toBe("");
     expect(screen.getByRole("note")).toHaveTextContent("could not be read");
+    expect(runButton()).toBeNull();
   });
 
   it("runs no script for a message that does not say whether it is restricted", () => {
-    const old = { id: "m1", content: page("Clock", "<p>x</p>"), runId: null, role: "assistant" };
+    const old = { id: "m1", content: page("Clock", SCRIPTED), runId: null, role: "assistant" };
     render(<Chat turns={[answer(old as unknown as ChatMessageDTO)]} />);
     expect(open().getAttribute("sandbox")).toBe("");
     expect(screen.getByRole("note")).toHaveTextContent("restricted content");
+    expect(runButton()).toBeNull();
   });
 
   it("keeps the last setting through a failed refresh, for ten minutes at most", () => {
@@ -364,13 +381,16 @@ describe("static previews", () => {
       dataUpdatedAt: 0,
       errorUpdatedAt: 9 * minute,
     };
-    const { unmount } = render(<Chat turns={[answer(message("m1", page("Clock", "<p>x</p>")))]} />);
-    expect(open().getAttribute("sandbox")).toBe("allow-scripts");
+    const { unmount } = render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
+    expect(open().getAttribute("sandbox")).toBe("");
+    fireEvent.click(runButton()!);
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("allow-scripts");
     unmount();
     previews.value = { ...previews.value, errorUpdatedAt: 11 * minute };
-    render(<Chat turns={[answer(message("m1", page("Clock", "<p>x</p>")))]} />);
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
     expect(open().getAttribute("sandbox")).toBe("");
     expect(screen.getByRole("note")).toHaveTextContent("could not be read");
+    expect(runButton()).toBeNull();
   });
 
   it("waits for the setting before showing a page", () => {
@@ -381,12 +401,173 @@ describe("static previews", () => {
   });
 
   it("runs no script in a live answer until it is saved", () => {
-    const text = page("Clock", "<p>x</p>");
+    const text = page("Clock", SCRIPTED);
     const { rerender } = render(<Chat turns={[]} live={{ runId: "r1", text }} />);
     expect(open().getAttribute("sandbox")).toBe("");
     expect(screen.getByRole("note")).toHaveTextContent("until the answer is saved");
+    expect(runButton()).toBeNull();
     rerender(<Chat turns={[answer(message("m9", text, "r1"))]} />);
-    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("allow-scripts");
+    // Saved: scripts may run now, once the person asks for them.
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("");
     expect(screen.queryByRole("note")).toBeNull();
+    expect(runButton()).not.toBeNull();
+  });
+});
+
+describe("scripts on request", () => {
+  const open = (name = "Open Clock") => {
+    fireEvent.click(screen.getAllByRole("button", { name })[0]);
+    return screen.getByTitle("Clock");
+  };
+  const firstScript = (frame: HTMLElement) =>
+    new DOMParser()
+      .parseFromString(frame.getAttribute("srcdoc")!, "text/html")
+      .querySelector("script")?.textContent;
+
+  it("starts a page with scripts static and says so", () => {
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
+    const frame = open();
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).not.toContain(GUARD);
+    expect(frame.getAttribute("srcdoc")).toContain("script-src 'none'");
+    const bar = screen.getByRole("status");
+    expect(bar).toHaveTextContent("Scripts in this preview are off.");
+    expect(within(bar).getByRole("button", { name: "Run scripts" })).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("runs them on a click and stops them again, keeping focus on the control", () => {
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
+    open();
+    const control = runButton()!;
+    control.focus();
+    fireEvent.click(control);
+    const frame = screen.getByTitle("Clock");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(firstScript(frame)).toBe(GUARD);
+    expect(frame.getAttribute("srcdoc")).not.toContain("script-src 'none'");
+    const stop = screen.getByRole("button", { name: "Stop scripts" });
+    expect(stop).toHaveFocus();
+    expect(screen.getByRole("status")).toHaveTextContent("Scripts in this preview are running.");
+    fireEvent.click(stop);
+    const again = screen.getByTitle("Clock");
+    expect(again.getAttribute("sandbox")).toBe("");
+    expect(again.getAttribute("srcdoc")).not.toContain(GUARD);
+    expect(runButton()).toHaveFocus();
+  });
+
+  it("offers Run for inline handlers and javascript: URLs too", () => {
+    const { unmount } = render(
+      <Chat turns={[answer(message("m1", page("Clock", '<button onclick="go()">Go</button>')))]} />,
+    );
+    open();
+    expect(runButton()).not.toBeNull();
+    unmount();
+    render(
+      <Chat turns={[answer(message("m1", page("Clock", '<a href=" JavaScript:go()">Go</a>')))]} />,
+    );
+    open();
+    expect(runButton()).not.toBeNull();
+  });
+
+  it("shows a page without script as it is: no bar, no button", () => {
+    render(<Chat turns={[answer(message("m1", page("Clock", "<p>12:00</p>")))]} />);
+    const frame = open();
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(runButton()).toBeNull();
+  });
+
+  it("forgets the choice on another version", () => {
+    render(
+      <Chat
+        turns={[
+          answer(message("m1", page("Clock", SCRIPTED))),
+          answer(message("m2", page("Clock", SCRIPTED + "<p>v2</p>"))),
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Open Clock" })[1]);
+    fireEvent.click(runButton()!);
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("allow-scripts");
+    fireEvent.click(screen.getByRole("button", { name: "Previous version" }));
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Next version" }));
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("");
+    expect(runButton()).not.toBeNull();
+  });
+
+  it("forgets the choice in another chat", () => {
+    const turns = [answer(message("m1", page("Clock", SCRIPTED)))];
+    const { rerender } = render(<Chat turns={turns} sessionId="s1" />);
+    open();
+    fireEvent.click(runButton()!);
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("allow-scripts");
+    rerender(<Chat turns={turns} sessionId="s2" />);
+    expect(screen.queryByTitle("Clock")).toBeNull();
+    expect(open().getAttribute("sandbox")).toBe("");
+    rerender(<Chat turns={turns} sessionId="s1" />);
+    expect(open().getAttribute("sandbox")).toBe("");
+  });
+
+  it("goes static when an admin turns scripts off while they run, and stays so", () => {
+    const turns = [answer(message("m1", page("Clock", SCRIPTED)))];
+    const { rerender } = render(<Chat turns={turns} />);
+    open();
+    fireEvent.click(runButton()!);
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("allow-scripts");
+    previews.value = { data: { runScripts: false }, isError: false };
+    rerender(<Chat turns={turns} />);
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("");
+    expect(screen.queryByRole("button", { name: /scripts/ })).toBeNull();
+    expect(screen.getByRole("note")).toHaveTextContent("turned off for your organization");
+    // Turned on again: the person asks again.
+    previews.value = { data: { runScripts: true }, isError: false };
+    rerender(<Chat turns={turns} />);
+    expect(screen.getByTitle("Clock").getAttribute("sandbox")).toBe("");
+    expect(runButton()).not.toBeNull();
+  });
+
+  it("keeps a page it cannot read safely static, with its note and no button", () => {
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
+    const Real = DOMParser;
+    class Growing {
+      parseFromString(html: string, type: DOMParserSupportedType) {
+        return new Real().parseFromString(`${html}<i></i>`, type);
+      }
+    }
+    vi.stubGlobal("DOMParser", Growing);
+    try {
+      const frame = open();
+      expect(frame.getAttribute("sandbox")).toBe("");
+      expect(screen.getByRole("note")).toHaveTextContent("could not be read safely");
+      expect(runButton()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("fits the bar in the sheet at 390 px", () => {
+    stubWidth(390);
+    render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
+    open();
+    const sheet = screen.getByRole("dialog", { name: "Clock" });
+    const bar = within(sheet).getByRole("status");
+    // Below the header (which keeps clear of the sheet's Close), wrapping.
+    const header = within(sheet).getByRole("button", {
+      name: "Download clock.html",
+    }).parentElement!;
+    expect(header.contains(bar)).toBe(false);
+    expect(bar.classList.contains("flex-wrap")).toBe(true);
+  });
+});
+
+describe("previewScripts", () => {
+  it("runs scripts only when they are allowed and the person asked", () => {
+    expect(previewScripts("scripts", true)).toBe(true);
+    expect(previewScripts("scripts", false)).toBe(false);
+    for (const mode of ["restricted", "unsaved", "off", "unknown", "pending"] as const) {
+      expect(previewScripts(mode, true)).toBe(false);
+    }
   });
 });

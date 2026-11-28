@@ -5,8 +5,11 @@
 // Previews never run in this page: HTML in a SandboxFrame, SVG and Mermaid
 // (drawn here, strict mode) as <img> data URLs, which run no script and load
 // nothing. While the block is still being written the preview waits for it
-// to close, so a half page or diagram never shows. Python code has Run in
-// its Code tab (python/run-output.tsx), under the same rule as scripts.
+// to close, so a half page or diagram never shows. An HTML page starts
+// without its scripts; where they are allowed and the page has any, Run
+// scripts above it starts them for that version (see useArtifactsPanel).
+// Python code has Run in its Code tab (python/run-output.tsx), under the
+// same rule as scripts.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, X } from "lucide-react";
@@ -23,6 +26,7 @@ import { PythonRun } from "../python/run-output";
 import type { PreviewMode } from "./context";
 import { fileNameFor, kindLabel, type Artifact } from "./extract";
 import { SandboxFrame } from "./sandbox-frame";
+import { scriptsIn } from "./sandbox-srcdoc";
 
 // HTML and SVG download as bytes: a browser that opened the blob instead of
 // saving it must not render an untrusted page in the oc8 origin.
@@ -133,15 +137,58 @@ function StaticNote({ mode }: { mode: PreviewMode }) {
   );
 }
 
-function Preview({ artifact, mode }: { artifact: Artifact; mode: PreviewMode }) {
+/** Scripts off or running in this preview, and the control that toggles
+ *  them. One button that changes its label, so focus stays on it. */
+function ScriptsBar({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const t = useT();
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground"
+    >
+      <p className="min-w-0 flex-1">
+        {on
+          ? t("Scripts in this preview are running.", "Skripte in dieser Vorschau laufen.")
+          : t("Scripts in this preview are off.", "Skripte in dieser Vorschau sind aus.")}
+      </p>
+      <button
+        type="button"
+        onClick={() => onChange(!on)}
+        className="inline-flex min-h-9 items-center rounded-md border border-border px-2 font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {on ? t("Stop scripts", "Skripte stoppen") : t("Run scripts", "Skripte ausführen")}
+      </button>
+    </div>
+  );
+}
+
+function Preview({
+  artifact,
+  mode,
+  scriptsOn,
+  onScripts,
+}: {
+  artifact: Artifact;
+  mode: PreviewMode;
+  scriptsOn: boolean;
+  onScripts?: (on: boolean) => void;
+}) {
+  const t = useT();
+  const page = artifact.kind === "html" && artifact.closed && mode === "scripts";
+  // Read once per page: whether it is safe to run and has script to run.
+  const found = useMemo(() => (page ? scriptsIn(artifact.source) : null), [page, artifact.source]);
   if (!artifact.closed) return <Writing />;
   if (artifact.kind === "html") {
     if (mode === "pending") return <Skeleton className="m-4 h-40 rounded-md" />;
-    const scripts = mode === "scripts";
+    // A page that cannot be read safely: SandboxFrame shows it static, with
+    // its own note, whatever it is asked for.
+    const unstable = found !== null && !found.stable;
+    const offer = found !== null && found.stable && found.script && !!onScripts;
+    const scripts = unstable || (offer && scriptsOn);
     return (
       <div className="flex size-full flex-col">
-        {!scripts && <StaticNote mode={mode} />}
+        {mode !== "scripts" && <StaticNote mode={mode} />}
+        {offer && onScripts && <ScriptsBar on={scriptsOn} onChange={onScripts} />}
         <SandboxFrame
           // A new mode is a new document: the frame starts over.
           key={scripts ? "scripts" : "static"}
@@ -212,6 +259,8 @@ function PanelBody({
   artifact,
   versions,
   mode,
+  scriptsOn,
+  onScripts,
   onSelect,
   onClose,
   asSheet,
@@ -219,6 +268,8 @@ function PanelBody({
   artifact: Artifact;
   versions: Artifact[];
   mode: PreviewMode;
+  scriptsOn: boolean;
+  onScripts?: (on: boolean) => void;
   onSelect: (artifact: Artifact) => void;
   onClose: () => void;
   asSheet: boolean;
@@ -351,7 +402,13 @@ function PanelBody({
               artifact.kind === "html" && "overflow-hidden",
             )}
           >
-            <Preview key={`${artifact.id}:${dark}`} artifact={artifact} mode={mode} />
+            <Preview
+              key={`${artifact.id}:${dark}`}
+              artifact={artifact}
+              mode={mode}
+              scriptsOn={scriptsOn}
+              onScripts={onScripts}
+            />
           </TabsContent>
         )}
         <TabsContent value="code" className="mt-2 min-h-0 flex-1 overflow-auto">
@@ -371,14 +428,20 @@ export function ArtifactPanel({
   artifact,
   versions,
   mode = "scripts",
+  scriptsOn = false,
+  onScripts,
   onSelect,
   onClose,
   asSheet,
 }: {
   artifact: Artifact | null;
   versions: Artifact[];
-  /** How the preview may run (see useArtifactsPanel). */
+  /** Whether the preview may run scripts (see useArtifactsPanel). */
   mode?: PreviewMode;
+  /** Whether the person ran this preview's scripts (see useArtifactsPanel). */
+  scriptsOn?: boolean;
+  /** Run (true) or stop (false) them; without it, no Run scripts is offered. */
+  onScripts?: (on: boolean) => void;
   onSelect: (artifact: Artifact) => void;
   onClose: () => void;
   /** A sheet over the chat instead of a column beside it. */
@@ -408,6 +471,8 @@ export function ArtifactPanel({
               artifact={artifact}
               versions={versions}
               mode={mode}
+              scriptsOn={scriptsOn}
+              onScripts={onScripts}
               onSelect={onSelect}
               onClose={onClose}
               asSheet
@@ -435,6 +500,8 @@ export function ArtifactPanel({
         artifact={artifact}
         versions={versions}
         mode={mode}
+        scriptsOn={scriptsOn}
+        onScripts={onScripts}
         onSelect={onSelect}
         onClose={onClose}
         asSheet={false}

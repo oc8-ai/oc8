@@ -70,7 +70,8 @@ function sameArtifact(a: Artifact, b: Artifact): boolean {
 }
 
 /** Whether a preview may run its scripts, and if not, why:
- *  - "scripts": a saved answer without restricted content, scripts allowed;
+ *  - "scripts": a saved answer without restricted content, scripts allowed
+ *    (a preview still starts without them, see `previewScripts`);
  *  - "restricted": the answer holds restricted content;
  *  - "unsaved": a live answer (or one no longer in the chat) -- whether it
  *    is restricted is known once it is saved;
@@ -114,12 +115,25 @@ export function previewMode(
   return restricted ? "restricted" : "scripts";
 }
 
+/** Whether a preview runs its scripts now: only where they are allowed
+ *  (`mode`, from `previewMode`) and the person asked for them (`asked`,
+ *  Run scripts in the panel). Previews start without scripts. */
+export function previewScripts(mode: PreviewMode, asked: boolean): boolean {
+  return mode === "scripts" && asked;
+}
+
 /** The conversation's panel state: what is open, its versions on the
  *  current message path, how its preview may run, and the context the
  *  cards read. The tenant's script setting is read once a preview opens
  *  and again every minute while one is open; one that cannot be read
  *  counts as off (fail closed), and so does the last one read when the
- *  refreshes have failed for STALE_AFTER. */
+ *  refreshes have failed for STALE_AFTER.
+ *
+ *  Whether the open preview runs its scripts is the person's choice
+ *  (`setScriptsOn`), for that artifact version only and in memory only: it
+ *  is forgotten when another artifact or version opens, in another chat,
+ *  on a reload, and as soon as scripts are not allowed for it any more
+ *  (they must be asked for again). */
 export function useArtifactsPanel(sessionId: string | null, turns: TurnModel[]) {
   const [picked, setPicked] = useState<Artifact | null>(null);
   // Another chat starts with the panel closed.
@@ -158,6 +172,14 @@ export function useArtifactsPanel(sessionId: string | null, turns: TurnModel[]) 
     }
   }
   const mode = previewMode(settings, found);
+  // The artifact version the person ran scripts for, if any.
+  const [scriptsFor, setScriptsFor] = useState<string | null>(null);
+  const openId = current?.id ?? null;
+  if (scriptsFor !== null && (scriptsFor !== openId || mode !== "scripts")) {
+    setScriptsFor(null);
+  }
+  const scriptsOn = previewScripts(mode, scriptsFor !== null && scriptsFor === openId);
+  const setScriptsOn = useCallback((on: boolean) => setScriptsFor(on ? openId : null), [openId]);
   const open = useCallback((artifact: Artifact) => setPicked(artifact), []);
   const sync = useCallback(
     (artifact: Artifact) =>
@@ -167,7 +189,6 @@ export function useArtifactsPanel(sessionId: string | null, turns: TurnModel[]) 
     [],
   );
   const close = useCallback(() => setPicked(null), []);
-  const openId = current?.id ?? null;
   const context = useMemo<ArtifactsState>(() => ({ openId, open, sync }), [openId, open, sync]);
-  return { current, versions, mode, context, open, close };
+  return { current, versions, mode, scriptsOn, setScriptsOn, context, open, close };
 }

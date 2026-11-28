@@ -1,5 +1,6 @@
-// Settings: the tenant's "Run scripts in previews" switch (GET/PUT
-// /settings/previews). Off, every artifact preview in the chat is static.
+// Settings: the tenant's "Allow scripts in previews" switch (GET/PUT
+// /settings/previews). Off, every artifact preview in the chat is static
+// and nobody can run its scripts.
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +31,7 @@ beforeEach(() => {
 describe("PreviewScriptsSetting", () => {
   it("shows the setting and turns it off", async () => {
     show();
-    const toggle = await screen.findByRole("switch", { name: "Run scripts in previews" });
+    const toggle = await screen.findByRole("switch", { name: "Allow scripts in previews" });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toBeChecked();
     expect(api.get).toHaveBeenCalledWith("/settings/previews");
@@ -44,7 +45,7 @@ describe("PreviewScriptsSetting", () => {
   it("is read-only without settings:manage", async () => {
     may.manage = false;
     show();
-    const toggle = await screen.findByRole("switch", { name: "Run scripts in previews" });
+    const toggle = await screen.findByRole("switch", { name: "Allow scripts in previews" });
     await waitFor(() => expect(api.get).toHaveBeenCalled());
     expect(toggle).toBeDisabled();
   });

@@ -20,8 +20,9 @@
 //   built: drops frames, refresh, <base>, resource hints, declarative shadow
 //   roots, <noscript> and comments from the page.
 // Static mode (`scripts: false`) has no scripts at all: `sandbox=""` and
-// `script-src 'none'` -- for restricted answers and when an admin turned
-// scripts in previews off.
+// `script-src 'none'` -- how every artifact preview starts; it runs scripts
+// only once the person asks for them, and never for restricted answers or
+// when an admin turned scripts in previews off.
 //
 // The page is put after our <head>, so whatever it starts with (its own
 // doctype, <html>, <head>, a CSP meta of its own) comes after ours -- the
@@ -147,6 +148,37 @@ export function sanitizePage(html: string): { html: string; stable: boolean } {
     current = again;
   }
   return { html: current, stable: strip(current) === current };
+}
+
+/** C0 controls and spaces: a URL parser drops them where they would split
+ *  `javascript:` (leading ones, tabs and newlines inside). */
+function withoutUrlNoise(value: string): string {
+  let out = "";
+  for (const ch of value) if (ch.charCodeAt(0) > 0x20) out += ch;
+  return out;
+}
+
+/** Whether a page would run anything with scripts on, read on the markup
+ *  `sanitizePage` leaves (what the frame would get): a <script>, an inline
+ *  `on*` handler, or a `javascript:` URL in any attribute. It errs towards
+ *  "yes" -- that only offers Run scripts for a page that has none. Where
+ *  there is no DOMParser, the markup is matched instead. */
+export function scriptsIn(html: string): { stable: boolean; script: boolean } {
+  const page = sanitizePage(html);
+  if (typeof DOMParser === "undefined") {
+    return { stable: page.stable, script: /<script|\son[a-z]*\s*=|javascript:/i.test(page.html) };
+  }
+  const doc = new DOMParser().parseFromString(page.html, "text/html");
+  const script =
+    doc.querySelector("script") !== null ||
+    [...doc.querySelectorAll("*")].some((element) =>
+      [...element.attributes].some(
+        (attr) =>
+          attr.name.toLowerCase().startsWith("on") ||
+          withoutUrlNoise(attr.value).toLowerCase().includes("javascript:"),
+      ),
+    );
+  return { stable: page.stable, script };
 }
 
 /** `sanitizePage`'s html. */

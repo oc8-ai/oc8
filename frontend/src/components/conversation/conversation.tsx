@@ -1532,6 +1532,8 @@ function ConversationBody(props: ConversationProps) {
             artifact={artifacts.current}
             versions={artifacts.versions}
             mode={artifacts.mode}
+            scriptsOn={artifacts.scriptsOn}
+            onScripts={artifacts.setScriptsOn}
             onSelect={artifacts.open}
             onClose={artifacts.close}
             asSheet={panelAsSheet}

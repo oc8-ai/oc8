@@ -1,5 +1,6 @@
-// The tenant's "Run scripts in previews" setting (GET/PUT
-// /settings/previews). Off: every artifact preview in the chat is static.
+// The tenant's "Allow scripts in previews" setting (GET/PUT
+// /settings/previews, field `runScripts`). On: a person may run a preview's
+// scripts; off: every artifact preview in the chat is static.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";

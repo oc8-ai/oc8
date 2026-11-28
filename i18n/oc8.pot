@@ -524,6 +524,9 @@ msgstr ""
 msgid "Allow"
 msgstr ""
 
+msgid "Allow scripts in previews"
+msgstr ""
+
 msgid "allowed"
 msgstr ""
 
@@ -4718,7 +4721,7 @@ msgstr ""
 msgid "Page "
 msgstr ""
 
-msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access. Turned off, they are shown without running their scripts."
+msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
 
 msgid "Passkey or security key"
@@ -5450,7 +5453,7 @@ msgstr ""
 msgid "Run on behalf of the creator"
 msgstr ""
 
-msgid "Run scripts in previews"
+msgid "Run scripts"
 msgstr ""
 
 msgid "Run test call"
@@ -5577,6 +5580,12 @@ msgid "Scope (optional)"
 msgstr ""
 
 msgid "Scopes"
+msgstr ""
+
+msgid "Scripts in this preview are off."
+msgstr ""
+
+msgid "Scripts in this preview are running."
 msgstr ""
 
 msgid "Search"
@@ -6123,6 +6132,9 @@ msgid "Stop counting"
 msgstr ""
 
 msgid "Stop run"
+msgstr ""
+
+msgid "Stop scripts"
 msgstr ""
 
 msgid "Stop the agent's running run at its next step"
