@@ -105,6 +105,7 @@ from oc8.agent.harness.step_timing import (
     start_step,
 )
 from oc8.agent.harness.wrap_up import (
+    fallback_terms,
     step_limit_wrap_up_applies,
     wrap_up_applies,
     wrap_up_messages,
@@ -1890,6 +1891,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         harness.state.ledger_sent_hash = ledger_fingerprint(harness.state.ledger)
 
     async def _wrap_up_answer(rec: dict[str, Any] | None = None) -> str:
+        said, plain = fallback_terms(ctx)
         """The engine's `_wrap_up_answer`: one completion without tools on this
         step's route, booked like a step; its text is the reply, else the
         localized line (spec §11.1)."""
@@ -1908,11 +1910,11 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             )
         except Exception:
             logger.warning("run %s: the wrap-up answer failed", run.id, exc_info=True)
-            return wrap_up_reply(None, turn_text=str(ctx.get("task", "")), run_id=run.id)
+            return wrap_up_reply(None, turn_text=said, run_id=run.id, plain=plain)
         await _record(res, req_id)
         if rec is not None:
             note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
-        return wrap_up_reply(res.text, turn_text=str(ctx.get("task", "")), run_id=run.id)
+        return wrap_up_reply(res.text, turn_text=said, run_id=run.id, plain=plain)
 
     if limit_wrap_up:
         step_timings = ctx.setdefault("stepTimings", [])

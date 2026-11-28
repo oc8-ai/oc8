@@ -286,6 +286,11 @@ def test_a_long_transcript_keeps_the_question_and_the_latest_work() -> None:
         ("Welche Funktionen gibt es für Teams?", "de"),
         ("What is included in the free plan?", "en"),
         ("", "en"),
+        ("Wie viele Agenten bekomme ich?", "de"),
+        ("Bitte nicht vergessen", "de"),
+        ("Ask Jürgen about the free plan", "en"),
+        ("What did Müller say about pricing?", "en"),
+        ("ok", "en"),
     ],
 )
 def test_the_fallback_line_follows_the_persons_language(text: str, lang: str) -> None:
@@ -341,3 +346,14 @@ async def test_the_wrap_up_is_booked_like_a_step(
     await _run(app_session, tenant, agent_id, run_id)
     assert len(booked) == 2
     assert set(booked[1]) == set(booked[0])
+
+
+def test_a_messenger_turn_gets_the_line_without_an_app_link() -> None:
+    from oc8.agent.harness.wrap_up import wrap_up_reply
+
+    run_id = uuid.uuid4()
+    web = wrap_up_reply("", turn_text="What now?", run_id=run_id)
+    slack = wrap_up_reply("", turn_text="What now?", run_id=run_id, plain=True)
+    assert f"oc8://run/{run_id}" in web
+    assert "oc8://" not in slack and "[" not in slack
+    assert slack.startswith("I couldn't put an answer together this time")

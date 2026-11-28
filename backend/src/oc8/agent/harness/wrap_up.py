@@ -149,30 +149,52 @@ def _text_of(message: NeutralMessage) -> str:
     return "\n".join(str(getattr(part, "text", "")) for part in message.content).strip()
 
 
-# A handful of very common German words: enough to tell a German turn from an
-# English one, which is all the fallback line needs. oc8 keeps no person's UI
-# language server side.
+# Common German function words: enough to tell a German turn from an English
+# one, which is all the fallback line needs. oc8 keeps no person's UI language
+# server side.
 _GERMAN_WORDS = frozenset(
-    "der die das und ist nicht ich du sie wir ihr was wie wo warum welche welcher "
-    "ein eine einen mit für auf ist sind bitte kannst können mir mich uns im "
-    "zum zur von den dem des noch auch oder aber wenn dass gibt habe hast".split()
+    "der die das und ist nicht ich du sie wir ihr was wie wo wer wann warum welche "
+    "welcher welches ein eine einen einem einer mit für auf sind bitte kannst "
+    "können kann mir mich uns im beim zum zur vom von den dem des noch auch oder "
+    "aber wenn dass gibt habe hast hat bin bist sein wird werden soll muss "
+    "nach bei über unter schon jetzt hier dort danke hallo viele gut".split()
 )
 _WORD = re.compile(r"[a-zäöüß]+")
 
 
 def person_language(text: str) -> str:
-    """'de' when the person's turn reads German, else 'en'."""
+    """'de' when the person's turn reads German, else 'en' (the default).
+
+    Decided by German function words: two of them, or one that is a large
+    part of a short turn. An umlaut alone is not German -- a name like
+    "Jürgen" in an English sentence -- it only tips a turn that already has
+    a German word."""
     words = _WORD.findall(text.lower())
     if not words:
         return "en"
-    if any(ch in text for ch in "äöüßÄÖÜ"):
-        return "de"
     hits = sum(1 for word in words if word in _GERMAN_WORDS)
-    return "de" if hits >= 2 or hits / len(words) >= 0.2 else "en"
+    if hits == 0:
+        return "en"
+    if any(ch in text for ch in "äöüßÄÖÜ"):
+        hits += 1
+    return "de" if hits >= 2 or hits / len(words) >= 0.3 else "en"
 
 
-def wrap_up_reply(text: str | None, *, turn_text: str, run_id: uuid.UUID | None) -> str:
-    """The wrap-up completion's text, or the localized line when it is empty."""
+def wrap_up_reply(
+    text: str | None, *, turn_text: str, run_id: uuid.UUID | None, plain: bool = False
+) -> str:
+    """The wrap-up completion's text, or the localized line when it is empty.
+    `plain` for a messenger door (`chat_channel`), which cannot open oc8's
+    in-app run link: the line then names the run in words."""
     if text and text.strip():
         return text
-    return wrap_up_fallback(person_language(turn_text), run_id)
+    return wrap_up_fallback(person_language(turn_text), None if plain else run_id)
+
+
+def fallback_terms(context: Mapping[str, Any] | None) -> tuple[str, bool]:
+    """What the fallback line is chosen from: the person's own message of the
+    turn (the isolated runtime's `task` is the whole transcript) and whether
+    the turn came through a messenger."""
+    ctx = context or {}
+    said = ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")
+    return str(said or ""), bool(ctx.get("chat_channel"))

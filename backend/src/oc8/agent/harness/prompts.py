@@ -59,7 +59,8 @@ def wrap_up_instruction() -> str:
 
 def wrap_up_fallback(language: str, run_id: Any) -> str:
     """The reply when the wrap-up completion fails or comes back empty: the
-    person's language, and the run as an object link the web chat opens."""
+    person's language, and the run as an object link the web chat opens
+    (None: named in words, for a messenger)."""
     link = f"oc8://run/{run_id}" if run_id is not None else None
     if language == "de":
         if link:
@@ -67,13 +68,16 @@ def wrap_up_fallback(language: str, run_id: Any) -> str:
                 "Ich konnte diesmal keine Antwort formulieren \u2013 "
                 f"[im Lauf]({link}) steht, was ich versucht habe."
             )
-        return "Ich konnte diesmal keine Antwort formulieren."
+        return (
+            "Ich konnte diesmal keine Antwort formulieren \u2013 im Lauf in oc8 steht, "
+            "was ich versucht habe."
+        )
     if link:
         return (
             "I couldn't put an answer together this time \u2013 "
             f"[the run]({link}) shows what I tried."
         )
-    return "I couldn't put an answer together this time."
+    return "I couldn't put an answer together this time \u2013 the run in oc8 shows what I tried."
 
 
 def render_system_prompt(

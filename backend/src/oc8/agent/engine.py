@@ -111,6 +111,7 @@ from oc8.agent.harness.step_timing import (
     start_step,
 )
 from oc8.agent.harness.wrap_up import (
+    fallback_terms,
     is_followup,
     step_limit_wrap_up_applies,
     wrap_up_applies,
@@ -1716,6 +1717,8 @@ async def run_agent(
                 """One completion without tools on the turn's route (spec
                 §11.1): its text is the reply, else the localized line. Booked
                 like a step, outside the step budget."""
+                said, plain = fallback_terms(run_row.context if run_row is not None else None)
+                said = said or task_text
                 req_id = uuid.uuid4()
                 rec = start_step(steps + 1)
                 step_timings.append(rec)
@@ -1748,7 +1751,7 @@ async def run_agent(
                 except Exception:
                     logger.warning("run %s: the wrap-up answer failed", run_id, exc_info=True)
                     await _finish_step_timing(rec, 0)
-                    return wrap_up_reply(None, turn_text=task_text, run_id=run_id)
+                    return wrap_up_reply(None, turn_text=said, run_id=run_id, plain=plain)
                 await record_usage(
                     db,
                     tenant_id=tenant_id,
@@ -1771,7 +1774,7 @@ async def run_agent(
                 )
                 note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
                 await _finish_step_timing(rec, 0)
-                return wrap_up_reply(res.text, turn_text=task_text, run_id=run_id)
+                return wrap_up_reply(res.text, turn_text=said, run_id=run_id, plain=plain)
 
             # max_steps is the outer, already-computed closure variable (see
             # _run() above) -- not recomputed here, so the preamble's step
