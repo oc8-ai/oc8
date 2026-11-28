@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.connections.acting import resolve_acting_person
 from oc8.notifications.service import Localized, notify
+from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ _MODEL_ERRORS = (
     "SubscriptionModelNotManualOnly(",
     "EmbeddingUnavailable(",
 )
-_STEP_LIMIT_OUTPUTS = ("Reached step limit.",)
+_STEP_LIMIT_OUTPUTS = (STEP_LIMIT_OUTPUT,)
 _MODEL_OUTPUTS = (
     "Auto model router misconfigured:",
     "The model used its whole answer budget",
@@ -114,8 +115,14 @@ def failure_category(run: m.AgentRun) -> FailureCategory:
         if error.startswith(_MODEL_ERRORS):
             return "model_error"
         return "error"
+    if ctx.get(ENDED_REASON_KEY) == STEP_LIMIT:
+        # A chat turn that ran out of steps answers with its wrap-up text, so
+        # the marker, not the output, says how it ended (spec §11.1).
+        return "step_limit"
     output = ctx.get("output")
     if isinstance(output, str):
+        # Still read for runs recorded before the marker, and for runs that
+        # are not chat turns, which keep the fixed line.
         if output.startswith(_STEP_LIMIT_OUTPUTS):
             return "step_limit"
         if output.startswith(_MODEL_OUTPUTS):

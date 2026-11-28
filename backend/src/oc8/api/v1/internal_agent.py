@@ -103,6 +103,7 @@ from oc8.agent.harness.step_timing import (
     note_usage,
     start_step,
 )
+from oc8.agent.harness.wrap_up import wrap_up_applies, wrap_up_messages, wrap_up_reply
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import has_oauth_ref
@@ -183,6 +184,7 @@ from oc8.runtime.approval_resume import (
     rejection_text,
 )
 from oc8.runtime.cancellation import run_stop
+from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
@@ -1426,7 +1428,15 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # far above any real budget and must never be the thing that actually
     # stops a run. No model call, no cost, on this path -- ctx["steps"] isn't
     # incremented here, so a resumed/retried request stays idempotent.
-    if int(ctx.get("steps", 0)) >= max_steps:
+    # A chat turn that ran out of steps still answers (spec §11.1): it goes on
+    # to the one tool-less wrap-up completion below instead of ending here.
+    wrap_up_ok = wrap_up_applies(run.source, ctx)
+    limit_wrap_up = (
+        int(ctx.get("steps", 0)) >= max_steps
+        and wrap_up_ok
+        and ctx.get(ENDED_REASON_KEY) != STEP_LIMIT
+    )
+    if int(ctx.get("steps", 0)) >= max_steps and not limit_wrap_up:
         # Close any open step timing left by the previous /step→/tool cycle.
         # Without this, `_t0` + step_wall_ms: 0 survive through /finish; the
         # common next-/step finish never runs on this early exit.
@@ -1458,7 +1468,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 db=db,
                 timing=step_timing_dto(closed_step_timing),
             )
-        return StepResult(done=True, text="Reached step limit.", status_override="done")
+        return StepResult(done=True, text=STEP_LIMIT_OUTPUT, status_override="done")
 
     transcript: list[dict[str, Any]] = list(ctx.get("transcript", []))
     parked_reason = await _finish_elicitation(
@@ -1786,6 +1796,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         *,
         publish: bool = True,
         timing: StreamTiming | None = None,
+        tls: list[NeutralTool] | None = None,
     ) -> Any:
         return await accumulate_stream(
             stream_completion_with_fallback(
@@ -1797,7 +1808,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 no_config_provider=provider,
                 no_config_model=model,
                 messages=msgs,
-                tools=resolved_tools,
+                tools=resolved_tools if tls is None else tls,
                 params=sampling_params,
                 request_id=req_id,
                 contains_restricted=contains_restricted,
@@ -1856,6 +1867,57 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         harness.state.last_compacted_step = harness.state.step_no
         harness.state.ledger_sent_hash = ledger_fingerprint(harness.state.ledger)
 
+    async def _wrap_up_answer() -> str:
+        """The engine's `_wrap_up_answer`: one completion without tools on this
+        step's route, booked like a step; its text is the reply, else the
+        localized line (spec §11.1)."""
+        req_id = uuid.uuid4()
+        shaped, _ = mask_observations(
+            _to_messages(transcript),
+            step_no=harness.state.step_no,
+            ledger=harness.state.ledger,
+        )
+        try:
+            res = await _complete(
+                wrap_up_messages(shaped),
+                with_prompt_cache_key(resolved_params, str(run.id)),
+                req_id,
+                tls=[],
+            )
+        except Exception:
+            logger.warning("run %s: the wrap-up answer failed", run.id, exc_info=True)
+            return wrap_up_reply(None, turn_text=str(ctx.get("task", "")), run_id=run.id)
+        await _record(res, req_id)
+        return wrap_up_reply(res.text, turn_text=str(ctx.get("task", "")), run_id=run.id)
+
+    if limit_wrap_up:
+        step_timings = ctx.setdefault("stepTimings", [])
+        closed = (
+            [finish_step(step_timings[-1])] if step_timings and "_t0" in step_timings[-1] else []
+        )
+        harness.state.step_no = int(ctx.get("steps", 0)) + 1
+        wrap_rec = start_step(harness.state.step_no)
+        step_timings.append(wrap_rec)
+        # Links are vetted by the executor, as for every isolated reply.
+        answer = await _wrap_up_answer()
+        note_tools(wrap_rec, 0)
+        closed.append(finish_step(wrap_rec))
+        ctx[ENDED_REASON_KEY] = STEP_LIMIT
+        harness.store(ctx)
+        ctx["transcript"] = transcript
+        run.context = ctx
+        flag_modified(run, "context")
+        await db.commit()
+        for timing in closed:
+            await publish_run_step_timing(
+                run.tenant_id,
+                run_id=run.id,
+                agent_id=run.agent_id,
+                db=db,
+                timing=step_timing_dto(timing),
+            )
+        return StepResult(done=True, text=answer, status_override="done")
+
     # Step timings this request finishes but doesn't publish immediately --
     # every close below shares the one commit at the bottom of this loop
     # (`run.context = ctx; await db.commit()`), so publishing has to wait
@@ -1863,6 +1925,8 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     finished_step_timings: list[dict[str, Any]] = []
     #: Ids of the calls /step answered itself (`_answer_withheld_local_calls`).
     handed: set[str] = set()
+    #: The wrap-up answer that replaces an empty last step, if one was made.
+    wrapped_text: str | None = None
 
     while True:
         ledger_hash = ledger_fingerprint(harness.state.ledger)
@@ -2075,6 +2139,16 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         if not result.tool_calls:
             note_tools(step_rec, 0)
             finished_step_timings.append(finish_step(step_rec))
+            if (
+                wrap_up_ok
+                and not truncated_empty
+                and not refused
+                and not (result.text or "").strip()
+                and any(msg.tool_calls for msg in _to_messages(transcript))
+            ):
+                # Tools ran and the last step wrote nothing: the person
+                # would read "no answer" (spec §11.1).
+                wrapped_text = await _wrap_up_answer()
         else:
             answered = await _answer_withheld_local_calls(
                 db,
@@ -2134,7 +2208,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # the step budget) was hit, not that everything got done -- say so in the
     # output instead of silently looking like a clean finish, same as
     # engine.py's identical check (see todo_continuation_exhausted_note).
-    step_text = result.text
+    step_text = result.text if wrapped_text is None else wrapped_text
     if verdict is not None and verdict.exhausted_note is not None:
         step_text = f"{step_text}\n\n{verdict.exhausted_note}"
     elif refused:

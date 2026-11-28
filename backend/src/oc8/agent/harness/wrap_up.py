@@ -1,0 +1,105 @@
+"""The guaranteed final answer of a chat turn (spec §11.1).
+
+A chat turn must end with something the person can read. Two ends used to
+leave them with nothing: the step loop running out ("Reached step limit." as
+the reply) and a last step that wrote no text after the turn's tool calls
+("no answer"). Both runtimes then make one more completion WITHOUT tools on
+the same route, and its text becomes the reply; when that fails or is empty,
+the reply is a short localized line with a link to the run.
+
+Pure and DB-free, shared by the in-process engine and the isolated runtime's
+/step so the two cannot drift.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from oc8.agent.harness.prompts import wrap_up_fallback, wrap_up_instruction
+from oc8.modelrouter.types import NeutralMessage
+
+_ARGS_PREVIEW_CHARS = 300
+
+
+def wrap_up_applies(source: str | None, context: Mapping[str, Any] | None) -> bool:
+    """A chat turn someone waits for. Not a run of another source, and not a
+    quiet follow-up: one of those may end empty on purpose (design §7a.3)."""
+    if source != "chat":
+        return False
+    return not isinstance((context or {}).get("followup"), dict)
+
+
+def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]:
+    """The transcript as plain text turns plus the wrap-up instruction.
+
+    A provider may refuse tool-call blocks in a request that offers no tools,
+    so each call becomes a line in its assistant turn and each result a user
+    turn naming the tool. Provider replay blocks belong to those calls and are
+    dropped with them."""
+    out: list[NeutralMessage] = []
+    for message in messages:
+        if message.role == "tool":
+            out.append(
+                NeutralMessage(
+                    role="user",
+                    content=f"[Result of {message.name or 'a tool'}]\n{_text_of(message)}",
+                )
+            )
+            continue
+        if message.role == "assistant" and message.tool_calls:
+            lines = [_text_of(message)] if _text_of(message) else []
+            for call in message.tool_calls:
+                args = json.dumps(call.arguments, sort_keys=True, default=str)
+                if len(args) > _ARGS_PREVIEW_CHARS:
+                    args = args[: _ARGS_PREVIEW_CHARS - 1] + "…"
+                lines.append(f"[Called {call.name} {args}]")
+            out.append(NeutralMessage(role="assistant", content="\n".join(lines)))
+            continue
+        out.append(
+            NeutralMessage(
+                role=message.role,
+                content=message.content,
+                cache_breakpoint=message.cache_breakpoint,
+            )
+        )
+    out.append(NeutralMessage(role="user", content=wrap_up_instruction()))
+    return out
+
+
+def _text_of(message: NeutralMessage) -> str:
+    if isinstance(message.content, str):
+        return message.content
+    return "\n".join(str(getattr(part, "text", "")) for part in message.content).strip()
+
+
+# A handful of very common German words: enough to tell a German turn from an
+# English one, which is all the fallback line needs. oc8 keeps no person's UI
+# language server side.
+_GERMAN_WORDS = frozenset(
+    "der die das und ist nicht ich du sie wir ihr was wie wo warum welche welcher "
+    "ein eine einen mit für auf ist sind bitte kannst können mir mich uns im "
+    "zum zur von den dem des noch auch oder aber wenn dass gibt habe hast".split()
+)
+_WORD = re.compile(r"[a-zäöüß]+")
+
+
+def person_language(text: str) -> str:
+    """'de' when the person's turn reads German, else 'en'."""
+    words = _WORD.findall(text.lower())
+    if not words:
+        return "en"
+    if any(ch in text for ch in "äöüßÄÖÜ"):
+        return "de"
+    hits = sum(1 for word in words if word in _GERMAN_WORDS)
+    return "de" if hits >= 2 or hits / len(words) >= 0.2 else "en"
+
+
+def wrap_up_reply(text: str | None, *, turn_text: str, run_id: uuid.UUID | None) -> str:
+    """The wrap-up completion's text, or the localized line when it is empty."""
+    if text and text.strip():
+        return text
+    return wrap_up_fallback(person_language(turn_text), run_id)

@@ -109,6 +109,7 @@ from oc8.agent.harness.step_timing import (
     note_usage,
     start_step,
 )
+from oc8.agent.harness.wrap_up import wrap_up_applies, wrap_up_messages, wrap_up_reply
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import open_tool_session, resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
@@ -225,6 +226,7 @@ from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import Decisions, claim_approval, drop_used, rejection_text
+from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
 from oc8.runtime.run_context import (
     append_tool_call,
     merge_context,
@@ -1634,6 +1636,63 @@ async def run_agent(
             step_timings: list[dict[str, Any]] = []
             checkpoint_trace_delta: list[dict[str, Any]] = []
             tokens_since_checkpoint = 0
+            wrap_up_due = run_row is not None and wrap_up_applies(run_row.source, run_row.context)
+
+            async def _wrap_up_answer() -> str:
+                """One completion without tools on the turn's route (spec
+                §11.1): its text is the reply, else the localized line. Booked
+                like a step, outside the step budget."""
+                req_id = uuid.uuid4()
+                rec = start_step(steps + 1)
+                step_timings.append(rec)
+                shaped, _ = mask_observations(
+                    messages, step_no=harness.state.step_no, ledger=harness.state.ledger
+                )
+                try:
+                    res = await accumulate_stream(
+                        stream_completion_with_fallback(
+                            db,
+                            router,
+                            tenant_id=tenant_id,
+                            agent_id=agent.id,
+                            primary=active_route.get("config"),
+                            no_config_provider=active_route.get("provider", provider),
+                            no_config_model=active_route.get("model", model),
+                            messages=wrap_up_messages(shaped),
+                            tools=[],
+                            params=with_prompt_cache_key(
+                                resolved_params,
+                                prompt_cache_key(
+                                    run_row.context if run_row is not None else None, run_id
+                                ),
+                            ),
+                            request_id=req_id,
+                            contains_restricted=contains_restricted,
+                        ),
+                        on_text=_live_token_delta,
+                    )
+                except Exception:
+                    logger.warning("run %s: the wrap-up answer failed", run_id, exc_info=True)
+                    await _finish_step_timing(rec, 0)
+                    return wrap_up_reply(None, turn_text=task_text, run_id=run_id)
+                await record_usage(
+                    db,
+                    tenant_id=tenant_id,
+                    request_id=req_id,
+                    model=res.model,
+                    provider=res.provider,
+                    tokens_in=res.usage.tokens_in,
+                    tokens_out=res.usage.tokens_out,
+                    cache_read_tokens=res.usage.cache_read_tokens,
+                    cache_write_tokens=res.usage.cache_write_tokens,
+                    agent_id=agent.id,
+                    department_id=agent.department_id,
+                    member_id=usage_member,
+                )
+                note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
+                await _finish_step_timing(rec, 0)
+                return wrap_up_reply(res.text, turn_text=task_text, run_id=run_id)
+
             # max_steps is the outer, already-computed closure variable (see
             # _run() above) -- not recomputed here, so the preamble's step
             # budget and this loop's own bound never drift apart. Todo
@@ -2577,6 +2636,10 @@ async def run_agent(
                     # hit, not that everything got done -- say so in the output
                     # instead of silently looking like a clean finish.
                     output_text = result.text
+                    if wrap_up_due and tool_trace and not output_text.strip():
+                        # Tools ran and the last step wrote nothing: the
+                        # person would read "no answer" (spec §11.1).
+                        output_text = await _wrap_up_answer()
                     if finish_verdict.exhausted_note is not None:
                         output_text = f"{output_text}\n\n{finish_verdict.exhausted_note}"
                     # The activity log below is written before the executor's
@@ -4128,6 +4191,15 @@ async def run_agent(
                 await _finish_step_timing(step_rec, step_tool_wait_ms)
 
             task.state = "done"
+            limit_output = STEP_LIMIT_OUTPUT
+            if wrap_up_due and run_row is not None:
+                # A chat turn answers with what it found instead of the bare
+                # line; the marker keeps the step-limit end readable.
+                await merge_context(db, run_row, {ENDED_REASON_KEY: STEP_LIMIT})
+                limit_output = await vet_answer_links(
+                    db, tenant_id=tenant_id, scope=links_scope, text=await _wrap_up_answer()
+                )
+                steps += 1
             await maybe_checkpoint(
                 db,
                 tenant_id=tenant_id,
@@ -4144,7 +4216,7 @@ async def run_agent(
                 task.id,
                 agent.id,
                 "done",
-                "Reached step limit.",
+                limit_output,
                 tool_trace,
                 steps,
                 pending_runs,

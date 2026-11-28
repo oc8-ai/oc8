@@ -1,0 +1,125 @@
+"""The isolated runtime's /step ends a chat turn with an answer too (spec
+§11.1), in parity with the in-process engine (tests/agents/test_chat_wrap_up.py)."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from oc8 import models as m
+from oc8.api.v1.internal_agent import _from_message
+from oc8.modelrouter.types import CompletionChunk, NeutralMessage, ToolCall, Usage
+from tests.api.test_internal_agent import _plain_agent_run, _post_step
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+
+def _fake_stream(calls: list[dict[str, Any]], *, fail_wrap_up: bool = False) -> Any:
+    async def fake_stream(*args: object, **kw: Any) -> Any:
+        calls.append(kw)
+        if not kw.get("tools"):
+            if fail_wrap_up:
+                raise RuntimeError("provider down")
+            yield CompletionChunk(text="Wrapped.", provider="fake", model="fake")
+        yield CompletionChunk(usage=Usage(tokens_in=5, tokens_out=2), stop_reason="stop")
+
+    return fake_stream
+
+
+def _earlier_call() -> list[dict[str, Any]]:
+    return [
+        _from_message(NeutralMessage(role="system", content="sys")),
+        _from_message(NeutralMessage(role="user", content="Was ist im Free Plan enthalten?")),
+        _from_message(
+            NeutralMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="c1", name="search_knowledge", arguments={"q": "plan"})],
+            )
+        ),
+        _from_message(
+            NeutralMessage(
+                role="tool", content="nothing found", tool_call_id="c1", name="search_knowledge"
+            )
+        ),
+    ]
+
+
+async def _chat_run(
+    app_session: AppSessionFactory, tenant: uuid.UUID, *, source: str = "chat", **ctx: Any
+) -> tuple[uuid.UUID, uuid.UUID]:
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant, **ctx)
+        agent.definition = {"max_steps": 2}
+        run.source = source
+        return agent.id, run.id
+
+
+async def test_a_chat_turn_out_of_steps_answers_with_the_wrap_up(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=2, transcript=_earlier_call())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["done"] is True
+    assert body["status_override"] == "done"
+    assert body["text"] == "Wrapped."
+    assert len(calls) == 1 and calls[0]["tools"] == []
+    assert not any(msg.tool_calls or msg.role == "tool" for msg in calls[0]["messages"])
+    async with app_session(tenant) as db:
+        stored = await db.get(m.AgentRun, run_id)
+        assert stored is not None
+        assert stored.context["ended_reason"] == "step_limit"
+
+
+async def test_a_failed_wrap_up_answers_with_the_localized_line(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback",
+        _fake_stream(calls, fail_wrap_up=True),
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=2, transcript=_earlier_call())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"].startswith("Ich konnte diesmal keine Antwort formulieren")
+    assert f"oc8://run/{run_id}" in body["text"]
+
+
+async def test_an_empty_step_after_tool_calls_gets_the_wrap_up(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=1, transcript=_earlier_call())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["done"] is True
+    assert body["text"] == "Wrapped."
+    assert [bool(c["tools"]) for c in calls] == [True, False]
+
+
+async def test_a_run_that_is_not_a_chat_turn_keeps_the_step_limit_line(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(
+        app_session, tenant, source="manual", steps=2, transcript=_earlier_call()
+    )
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"] == "Reached step limit."
+    assert calls == []
