@@ -565,23 +565,31 @@ FETCH_SEARCH_REFUSED = (
     "switches on Web for the message. Answer from what you have meanwhile."
 )
 
-#: Search engines whose result pages fetch_url refuses: (host suffix, path
-#: prefixes that are a result page; empty = every path on that host).
-_SEARCH_PAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("bing.com", ("/search",)),
-    ("duckduckgo.com", ()),
-    ("ecosia.org", ("/search",)),
-    ("startpage.com", ()),
-    ("search.brave.com", ()),
+#: Search engines' result pages fetch_url refuses, for every agent: useless
+#: markup to the model, and the wrong way to search (web_search does that).
+#: Each entry is (host pattern, result paths, query keys that carry the
+#: search); a page on the same domain that is not a result page is read.
+_SEARCH_PAGES: tuple[tuple[re.Pattern[str], tuple[str, ...], tuple[str, ...]], ...] = (
+    (re.compile(r"^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search", "/webhp"), ("q",)),
+    (
+        re.compile(r"^((www|html|lite)\.)?duckduckgo\.com$"),
+        ("/", "/html", "/html/", "/lite", "/lite/"),
+        ("q",),
+    ),
+    (re.compile(r"^(www\.)?bing\.com$"), ("/", "/search"), ("q",)),
+    (re.compile(r"^(www\.)?yandex\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search", "/search/"), ()),
+    (re.compile(r"^(www\.)?kagi\.com$"), ("/search",), ()),
+    (re.compile(r"^search\.brave\.com$"), ("/search",), ()),
+    (re.compile(r"^(www\.)?ecosia\.org$"), ("/search",), ()),
+    (re.compile(r"^(www\.)?startpage\.com$"), ("/search", "/do/search", "/sp/search"), ()),
+    (re.compile(r"^search\.yahoo\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search",), ()),
 )
-_GOOGLE_HOST = re.compile(r"(^|\.)google\.[a-z.]{2,10}$")
-_YAHOO_SEARCH_HOST = re.compile(r"(^|\.)search\.yahoo\.[a-z.]{2,10}$")
 
 
 def is_search_page(url: str) -> bool:
-    """A search engine's result page: useless markup to a model, and the wrong
-    way to search (web_search is the tool for that)."""
-    from urllib.parse import urlsplit
+    """A search engine's result page (`_SEARCH_PAGES`). Also asked of every
+    redirect hop, so a link that bounces to a result page is refused too."""
+    from urllib.parse import parse_qs, urlsplit
 
     try:
         parts = urlsplit(url.strip())
@@ -589,14 +597,13 @@ def is_search_page(url: str) -> bool:
         return False
     host = (parts.hostname or "").lower().rstrip(".")
     path = parts.path or "/"
-    if _GOOGLE_HOST.search(host) and (path.startswith("/search") or path.startswith("/url")):
-        return True
-    if _YAHOO_SEARCH_HOST.search(host):
-        return True
-    for suffix, prefixes in _SEARCH_PAGES:
-        if host == suffix or host.endswith("." + suffix):
-            if not prefixes or any(path.startswith(p) for p in prefixes):
-                return True
+    for pattern, paths, keys in _SEARCH_PAGES:
+        if not pattern.match(host) or path not in paths:
+            continue
+        if not keys:
+            return True
+        query = parse_qs(parts.query)
+        return any(query.get(k) for k in keys)
     return False
 
 
@@ -4234,10 +4241,12 @@ async def execute_control_tool(
                 return ControlOutcome(output=FETCH_LIMIT)
             await merge_context(db, locked, {FETCH_COUNT_KEY: done + 1})
         from oc8.knowledge.connectors.base import ConnectorError
-        from oc8.knowledge.connectors.fetcher import safe_fetch
+        from oc8.knowledge.connectors.fetcher import RedirectRefused, safe_fetch
 
         try:
-            text, content_type = await safe_fetch(url)
+            text, content_type = await safe_fetch(url, refuse_hop=is_search_page)
+        except RedirectRefused:
+            return ControlOutcome(output=FETCH_SEARCH_REFUSED)
         except ConnectorError as exc:
             from oc8.net.outbound import OutboundBlocked
 

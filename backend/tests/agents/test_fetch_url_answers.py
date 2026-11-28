@@ -289,3 +289,63 @@ async def test_the_engine_offers_the_copilot_fetch_url_only_when_called_for(
         agent, _task, run = await _seed(db, tenant, assistant=True, **ctx)
         await run_agent(db, agent=agent, task_text=ctx["task"], tenant_id=tenant, run_id=run.id)
     assert (FETCH_URL.name in stream.tools[0]) is offered
+
+
+@pytest.mark.parametrize(
+    ("url", "search"),
+    [
+        ("https://www.google.com/search?q=oc8", True),
+        ("https://google.co.uk/webhp?q=oc8", True),
+        ("https://www.google.com/search", False),
+        ("https://developers.google.com/search/docs/fundamentals", False),
+        ("https://support.google.com/search?q=x", False),
+        ("https://duckduckgo.com/?q=oc8", True),
+        ("https://html.duckduckgo.com/html/?q=oc8", True),
+        ("https://lite.duckduckgo.com/lite?q=oc8", True),
+        ("https://duckduckgo.com/duckduckgo-help-pages/", False),
+        ("https://www.bing.com/?q=oc8", True),
+        ("https://www.bing.com/search?q=oc8", True),
+        ("https://www.bing.com/maps", False),
+        ("https://yandex.ru/search/?text=oc8", True),
+        ("https://kagi.com/search?q=oc8", True),
+        ("https://kagi.com/pricing", False),
+        ("https://search.brave.com/search?q=oc8", True),
+        ("https://brave.com/search/", False),
+        ("https://www.startpage.com/do/search?q=oc8", True),
+        ("https://oc8.example/search?q=pricing", False),
+    ],
+)
+def test_search_pages_are_told_apart_from_pages_on_their_domains(url: str, search: bool) -> None:
+    from oc8.agent.control_tools import is_search_page
+
+    assert is_search_page(url) is search
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_search_page_is_refused(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from oc8.knowledge.connectors import fetcher
+
+    hops: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hops.append(str(request.url))
+        return httpx.Response(302, headers={"location": "https://www.google.com/search?q=oc8"})
+
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
+        kw.pop("transport", None)
+        return real_client(*args, transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(fetcher.httpx, "AsyncClient", client)
+    monkeypatch.setattr(fetcher, "_guard", lambda _url: None)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        out = await _fetch(db, agent, task, run, "https://oc8.example/go")
+    assert out.startswith("ERROR") and "web_search" in out
+    assert hops == ["https://oc8.example/go"]

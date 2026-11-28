@@ -8,7 +8,7 @@ read the message: `blocked`, `unreachable`, `too_large` or `timeout`.
 from __future__ import annotations
 
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import ClassVar, Literal
 
 import httpx
@@ -173,9 +173,14 @@ async def safe_fetch_bytes(
     return body
 
 
+class RedirectRefused(Exception):
+    """A redirect hop the caller's `refuse_hop` turned down."""
+
+
 async def _fetch(
     url: str,
     *,
+    refuse_hop: Callable[[str], bool] | None = None,
     max_bytes: int,
     max_redirects: int,
     timeout: float,  # noqa: ASYNC109
@@ -218,6 +223,8 @@ async def _fetch(
                         if resp.next_request
                         else resp.headers["location"]
                     )
+                    if refuse_hop is not None and refuse_hop(current):
+                        raise RedirectRefused(current)
                     continue
                 if raise_for_status:
                     resp.raise_for_status()
@@ -257,10 +264,13 @@ async def safe_fetch(
     max_redirects: int = 3,
     timeout: float = 10.0,  # noqa: ASYNC109 -- public kwarg per the connector interface, not a cancel scope
     headers: Mapping[str, str] | None = None,
+    refuse_hop: Callable[[str], bool] | None = None,
 ) -> tuple[str, str]:
     """Fetch a page; a network or TLS failure is a ConnectorError, so a caller
     that skips unreachable pages (a website sync) does not abort instead.
-    `headers` as for `safe_fetch_bytes`; an HTTP error status is not raised."""
+    `headers` as for `safe_fetch_bytes`; an HTTP error status is not raised.
+    `refuse_hop(url)` is asked of each redirect target before it is
+    followed; True raises RedirectRefused."""
     request_headers = _request_headers(headers)
     try:
         body, resp = await _fetch(
@@ -271,6 +281,7 @@ async def safe_fetch(
             headers=request_headers,
             raise_for_status=False,
             what="response for",
+            refuse_hop=refuse_hop,
         )
     except httpx.HTTPError as exc:
         raise _as_fetch_error(url, exc) from exc
