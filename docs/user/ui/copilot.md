@@ -213,6 +213,28 @@ outside it). A run in one open chat is stopped when you switch or close a chat
 elsewhere on the page (for example in the dock while the Copilot page also has
 a chat open).
 
+## Questions about oc8 and your plan
+
+Ask Copilot what oc8 can do, which version runs, or what your organisation's
+plan includes: it answers from oc8 itself, not from the web. It knows the
+version, the edition, what your organisation holds and the link to the
+documentation; when your installation knows your plan, also its name, what it
+includes and when its quotas reset. The plan's limits, the organisation's
+token budget and this month's usage (the organisation's total, never one
+person's) are shown only to people who may view the budget. When your
+installation has no plan details, Copilot says where to find them instead of
+searching.
+
+## How long an answer may take
+
+One message gets at most 25 steps (a step is one model turn, with the tools it
+calls). With 3 left, Copilot is told to answer next. When the steps run out,
+or Copilot ends without writing anything, it answers once more without tools
+from what it has found and says plainly what it could not find; if even that
+fails, you get a short note with a link to the run. Copilot is also nudged when
+it calls the same tool over and over with different arguments. Work Copilot
+hands to an agent runs on that agent's own budget.
+
 ## Web search
 
 When your organisation has a search provider, the composer shows a **Web**
@@ -227,6 +249,10 @@ search happens.
 - Copilot is told to search with public terms only, never with names,
   numbers or text from your records. At most six searches per message, eight
   results each.
+- Copilot reads a web page (`fetch_url`) only when **Web** is on or when
+  your message, what you pinned to it or an active skill names a URL; at most
+  five pages per message. It never opens a search engine's result page: that
+  is what the Web switch is for.
 
 Admins set the provider under Settings → **Web search** (see
 [Settings](settings-general.md)).

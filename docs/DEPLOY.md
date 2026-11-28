@@ -371,6 +371,21 @@ server:
   limiter: false
 ```
 
+## The Copilot's chat turns
+
+A Copilot chat turn takes at most 25 steps; when they run out, or a step ends
+without text after the turn's tool calls, the Copilot answers once more
+without tools from what it found, and says what it could not find. Agents and
+the Copilot's delegated work keep the agents' budget (200 steps, or an
+agent's own). The Copilot answers questions about oc8 itself and the
+organisation's plan from the platform (the `platform_info` tool) and the
+documentation link, not from the web.
+
+| Variable | Meaning |
+| --- | --- |
+| `OC8_ASSISTANT_CHAT_MAX_STEPS` | Steps one Copilot chat turn may take. Default `25`. A `max_steps` set on the Copilot itself wins. |
+| `OC8_DOCS_URL` | The documentation link the Copilot gives for questions about oc8. Default: the public docs on GitHub; point it at an internal mirror on an air-gapped install, or set it empty to leave the link out. |
+
 ## Running Python in the chat
 
 A Python code block in an answer has a **Run** button. The code runs in the
@@ -536,6 +551,19 @@ connections themselves.
     proxy in front must not cache `/sw.js` longer. Signing out clears the
     cache.
   - **Helm chart 0.12.0** adds `oc8.webSearch.*`.
+  - **Copilot chat turns take at most 25 steps** (was 200, the agents'
+    budget), and every turn ends with an answer; see *The Copilot's chat
+    turns* above (`OC8_ASSISTANT_CHAT_MAX_STEPS`, `OC8_DOCS_URL`). A turn that
+    ran out of steps is marked `ended_reason: "step_limit"` on its run; its
+    reply is the Copilot's last answer, no longer "Reached step limit.".
+  - **`fetch_url` changed for every agent:** a page comes back as its text
+    (HTML is stripped) and at most 7 500 characters of it, and a search
+    engine's result page (Google, Bing, DuckDuckGo, Yahoo, Ecosia, Startpage,
+    Brave) is refused -- searching is `web_search`'s job. The Copilot's chat
+    turn reads at most 5 pages, and is offered `fetch_url` only when Web is
+    switched on or the message, what is pinned to it or an active skill names
+    a URL. An agent whose instructions relied on reading raw HTML now gets the
+    page's text.
 - **The four backend processes** are one image with different commands:
   `backend` (uvicorn), `worker`, `ingestion-worker`, `scheduler`. Scale or
   restart them independently with `docker compose restart <service>`.
