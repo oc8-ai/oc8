@@ -205,6 +205,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "department_status",
         "agent_status",
         "budget_overview",
+        "platform_info",
         "kpi_overview",
         "fetch_url",
         "web_search",
@@ -1571,6 +1572,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         "agent_status",
         "budget_overview",
         "kpi_overview",
+        # Takes no arguments: it describes the installation and the plan.
+        "platform_info",
         # `question` OR `questions` (spec §4.1) -- a JSON-schema "one of these"
         # many providers reject, so the handler enforces it instead.
         "ask_user",

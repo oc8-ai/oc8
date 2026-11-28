@@ -1417,6 +1417,20 @@ BUDGET_OVERVIEW = NeutralTool(
     },
 )
 
+PLATFORM_INFO = NeutralTool(
+    name="platform_info",
+    description=(
+        "What this oc8 installation is and what the organisation's plan "
+        "includes: oc8 version, edition, the capabilities the organisation "
+        "holds, its plan and what the plan includes (when this installation "
+        "knows it), the organisation's token budget and this month's usage "
+        "(for people who may view the budget), and the documentation link. "
+        "Use it for every question about oc8 itself or the organisation's "
+        "plan, instead of the web."
+    ),
+    parameters={"type": "object", "properties": {}, "required": []},
+)
+
 KPI_OVERVIEW = NeutralTool(
     name="kpi_overview",
     description=(
@@ -1611,6 +1625,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     DEPARTMENT_STATUS.name: DEPARTMENT_STATUS,
     AGENT_STATUS.name: AGENT_STATUS,
     BUDGET_OVERVIEW.name: BUDGET_OVERVIEW,
+    PLATFORM_INFO.name: PLATFORM_INFO,
     KPI_OVERVIEW.name: KPI_OVERVIEW,
     **{t.name: t for t in COPILOT_TOOLS},
     **{t.name: t for t in BUILDER_TOOLS},
@@ -1791,6 +1806,10 @@ def offered_tools(
         if copilot_door != "followup":
             offered.append(DECIDE_APPROVAL)
         offered.extend(COPILOT_TOOLS)
+        # No permission gate, unlike budget_overview below: it says what any
+        # member may know about their organisation, and the budget part only
+        # to a budget viewer (`_platform_info`).
+        offered.append(PLATFORM_INFO)
         if copilot_door == "web":
             # The card, the chip and the confirmation all live in the web chat;
             # a messenger turn could only half-build an agent (Ruling A7).
@@ -3605,6 +3624,95 @@ async def _read_run(
     return run if run is not None and run.tenant_id == tenant_id else None
 
 
+def _oc8_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    from oc8 import __version__
+
+    try:
+        return version("oc8")
+    except PackageNotFoundError:
+        return __version__
+
+
+async def _may_view_budget(
+    db: AsyncSession, *, tenant_id: uuid.UUID, task: m.Task, run_id: uuid.UUID | None
+) -> bool:
+    """Whether the person behind this turn holds BUDGET_VIEW tenant-wide --
+    the same test budget_overview applies. Nobody behind it: no."""
+    agent_actor = await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
+    if agent_actor is None:
+        return False
+    authority = await authority_for_member(
+        db,
+        agent_actor.member,
+        token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id),
+    )
+    return perm(BUDGET, VIEW) in authority.tenant_wide
+
+
+async def _platform_info(
+    db: AsyncSession, *, tenant_id: uuid.UUID, task: m.Task, run_id: uuid.UUID | None
+) -> str:
+    """`platform_info` (spec §11.4). Organisation totals only, never one
+    person's usage; budget limits, plan quotas, licences and usage only for a
+    budget viewer, as everywhere else in the product."""
+    from oc8.edition.tools import tenant_has_capability
+    from oc8.licensing import ALL_CAPABILITIES, get_plan_info_provider
+
+    settings = get_settings()
+    held = sorted([c for c in ALL_CAPABILITIES if await tenant_has_capability(tenant_id, c)])
+    lines = [
+        f"oc8 version: {_oc8_version()}",
+        f"Edition: {'Enterprise' if held else 'Community'}",
+        f"Capabilities held: {', '.join(held) if held else 'none beyond Community'}",
+    ]
+    viewer = await _may_view_budget(db, tenant_id=tenant_id, task=task, run_id=run_id)
+    plan = None
+    provider = get_plan_info_provider()
+    if provider is not None:
+        try:
+            plan = await provider(tenant_id)
+        except Exception:
+            logger.warning("the plan info provider failed", exc_info=True)
+    docs = settings.docs_url.strip()
+    if plan is None:
+        where = docs or "the organisation's administrator"
+        lines.append(f"Plan: Plan details are not available on this installation; see {where}.")
+    else:
+        lines.append(f"Plan: {plan.plan_name} ({plan.plan_code})")
+        if plan.features:
+            lines.append("Included: " + "; ".join(str(f) for f in plan.features))
+        if plan.resets_at is not None:
+            lines.append(f"Quotas reset: {plan.resets_at.date().isoformat()}")
+        if viewer:
+            if plan.limits:
+                quotas = ", ".join(f"{k} {v}" for k, v in sorted(plan.limits.items()))
+                lines.append(f"Plan limits: {quotas}")
+            if plan.licence_count is not None:
+                lines.append(f"Licences: {plan.licence_count}")
+        if plan.pricing_url:
+            lines.append(f"Plans and pricing: {plan.pricing_url}")
+    if viewer:
+        budget = await get_budget(db, tenant_id=tenant_id, department_id=None)
+        used = await current_month_tokens(db, tenant_id=tenant_id, department_id=None)
+        if budget is None:
+            lines.append(
+                f"Token budget (whole organisation): none configured. "
+                f"Used this month: {used} tokens."
+            )
+        else:
+            lines.append(
+                f"Token budget (whole organisation): soft limit {budget.soft_limit_tokens}, "
+                f"hard limit {budget.hard_limit_tokens}. Used this month: {used} tokens."
+            )
+    else:
+        lines.append("Budget limits and usage are only shown to people who may view the budget.")
+    if docs:
+        lines.append(f"Docs: {docs}")
+    return "\n".join(lines)
+
+
 def _fetches_done(ctx: Mapping[str, Any]) -> int:
     done = ctx.get(FETCH_COUNT_KEY)
     return done if isinstance(done, int) else 0
@@ -5025,6 +5133,13 @@ async def execute_control_tool(
                 f"Budget for {scope_label}: soft limit {budget.soft_limit_tokens}, "
                 f"hard limit {budget.hard_limit_tokens}. Used this month: {used} tokens."
             )
+        )
+
+    if tc.name == PLATFORM_INFO.name:
+        if not agent.is_tenant_assistant:
+            return ControlOutcome(output="ERROR: only the oc8 Assistant can read platform info")
+        return ControlOutcome(
+            output=await _platform_info(db, tenant_id=tenant_id, task=task, run_id=run_id)
         )
 
     if tc.name == KPI_OVERVIEW.name:

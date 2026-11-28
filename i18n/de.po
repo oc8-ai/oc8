@@ -1027,6 +1027,9 @@ msgstr "Verbindung prüfen"
 msgid "Checked a colleague"
 msgstr "Kollegen geprüft"
 
+msgid "Checked oc8 and the plan"
+msgstr "oc8 und Tarif geprüft"
+
 msgid "Checked the budget"
 msgstr "Budget geprüft"
 
@@ -1041,6 +1044,9 @@ msgstr "Geprüft, was zu entscheiden ist"
 
 msgid "Checking a colleague"
 msgstr "Prüft einen Kollegen"
+
+msgid "Checking oc8 and the plan"
+msgstr "Prüft oc8 und den Tarif"
 
 msgid "Checking the budget"
 msgstr "Prüft das Budget"

@@ -60,6 +60,7 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "department_status",
         "agent_status",
         "budget_overview",
+        "platform_info",
         "kpi_overview",
         "builder_options",
         "enter_agent_mode",

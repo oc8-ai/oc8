@@ -1223,6 +1223,9 @@ msgstr ""
 msgid "Checked a colleague"
 msgstr ""
 
+msgid "Checked oc8 and the plan"
+msgstr ""
+
 msgid "Checked the budget"
 msgstr ""
 
@@ -1236,6 +1239,9 @@ msgid "Checked what needs a decision"
 msgstr ""
 
 msgid "Checking a colleague"
+msgstr ""
+
+msgid "Checking oc8 and the plan"
 msgstr ""
 
 msgid "Checking the budget"

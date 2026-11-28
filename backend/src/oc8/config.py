@@ -403,6 +403,12 @@ class Settings(BaseSettings):
     # only says those details are managed by the identity provider.
     account_management_url: str = ""
 
+    # Where the product documentation is, for the Copilot's `platform_info`
+    # (it answers questions about oc8 itself from there, never from the web).
+    # Point it at an internal mirror on an air-gapped install; empty leaves
+    # the link out. Env: OC8_DOCS_URL.
+    docs_url: str = "https://github.com/oc8-ai/oc8/tree/main/docs"
+
     # Audit chain MAC (§12.5 hardening): when enabled, audit_event rows are
     # hashed with HMAC-SHA256 under a key derived from secret_kek instead of a
     # bare sha256, so database access alone no longer suffices to forge
