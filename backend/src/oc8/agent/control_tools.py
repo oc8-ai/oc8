@@ -547,6 +547,19 @@ _MAX_FETCH_RESULT_CHARS = 7_500
 #: How many pages the Copilot's chat turn may read (spec §11.3). Someone waits
 #: for the answer, and a question five pages did not settle is better answered
 #: with what was found. Agents have no such cap.
+#:
+#: Enforced like MAX_WEB_SEARCHES_PER_RUN: checked without a lock before any
+#: outbound request (a refusal costs nothing), counted on the locked row
+#: after the page answered -- never reserved in a separate committed
+#: transaction (the in-process executor holds the run row FOR UPDATE for the
+#: whole run, so a second session would block on it) and never with the lock
+#: held across the fetch. The in-process engine runs control tools one after
+#: another on one session, and the isolated shell's `/tools` batch runs its
+#: control calls sequentially, so the cap is exact there; only concurrent
+#: isolated `/tool` POSTs for the same run can overshoot it, by at most the
+#: number of concurrent requests. It is a cost guard against a wandering
+#: model, not a security boundary: the outbound guard and the search-page
+#: refusal hold for every request regardless.
 MAX_FETCHES_PER_CHAT_TURN = 5
 FETCH_COUNT_KEY = "url_fetches"
 FETCH_LIMIT = (

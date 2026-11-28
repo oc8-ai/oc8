@@ -424,3 +424,18 @@ def test_the_turn_keeps_what_the_person_wrote() -> None:
         transcript_until=None,
     )  # fmt: skip
     assert keys["turn_message"] == "lies oc8.ai/pricing"
+
+
+@pytest.mark.asyncio
+async def test_the_fifth_fetch_passes_and_the_sixth_never_leaves(
+    app_session: Any, fetched: list[str]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=True, url_fetches=4)
+        fifth = await _fetch(db, agent, task, run, "https://oc8.example/5")
+        sixth = await _fetch(db, agent, task, run, "https://oc8.example/6")
+    assert not fifth.startswith("ERROR")
+    assert sixth.startswith("ERROR") and "5 pages" in sixth
+    # The refused call made no outbound request.
+    assert fetched == ["https://oc8.example/5"]
