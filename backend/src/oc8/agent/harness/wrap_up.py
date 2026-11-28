@@ -48,17 +48,27 @@ def wrap_up_applies(source: str | None, context: Mapping[str, Any] | None) -> bo
     return not is_followup(context)
 
 
+#: The wrap-up request's size, in characters, beyond which its oldest
+#: steps are cut (roughly 100k tokens): the step that ran out may already
+#: have been near the model's window, and this call must not fail on it.
+WRAP_UP_MAX_CHARS = 400_000
+_OMITTED = "[{n} earlier steps omitted to fit]"
+
+
 def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]:
     """The transcript as plain text turns plus the wrap-up instruction.
 
     A provider may refuse tool-call blocks in a request that offers no tools,
     so each call becomes a line in its assistant turn and each result a user
     turn naming the tool. Provider replay blocks belong to those calls and are
-    dropped with them."""
-    out: list[NeutralMessage] = []
+    dropped with them. Adjacent turns of one role are then merged (parallel
+    results, the last result and the instruction), as strict providers
+    require alternating turns, and a transcript over WRAP_UP_MAX_CHARS loses
+    its oldest steps -- never the system prompt or the person's question."""
+    flat: list[NeutralMessage] = []
     for message in messages:
         if message.role == "tool":
-            out.append(
+            flat.append(
                 NeutralMessage(
                     role="user",
                     content=f"[Result of {message.name or 'a tool'}]\n{_text_of(message)}",
@@ -72,16 +82,64 @@ def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]
                 if len(args) > _ARGS_PREVIEW_CHARS:
                     args = args[: _ARGS_PREVIEW_CHARS - 1] + "…"
                 lines.append(f"[Called {call.name} {args}]")
-            out.append(NeutralMessage(role="assistant", content="\n".join(lines)))
+            flat.append(NeutralMessage(role="assistant", content="\n".join(lines)))
             continue
-        out.append(
+        flat.append(
             NeutralMessage(
                 role=message.role,
                 content=message.content,
                 cache_breakpoint=message.cache_breakpoint,
             )
         )
-    out.append(NeutralMessage(role="user", content=wrap_up_instruction()))
+    flat.append(NeutralMessage(role="user", content=wrap_up_instruction()))
+    return _merge_roles(_tail_cut(flat))
+
+
+def _size(message: NeutralMessage) -> int:
+    return len(message.content) if isinstance(message.content, str) else len(_text_of(message))
+
+
+def _tail_cut(flat: list[NeutralMessage]) -> list[NeutralMessage]:
+    """Keep the head (system turns and the first user turn) and as many of
+    the latest turns as fit; one line says how many were left out."""
+    if sum(_size(msg) for msg in flat) <= WRAP_UP_MAX_CHARS:
+        return flat
+    head_end = next((i + 1 for i, msg in enumerate(flat) if msg.role == "user"), 0)
+    head, rest = flat[:head_end], flat[head_end:]
+    room = WRAP_UP_MAX_CHARS - sum(_size(msg) for msg in head)
+    kept: list[NeutralMessage] = []
+    for message in reversed(rest):
+        if kept and _size(message) > room:
+            break
+        kept.append(message)
+        room -= _size(message)
+    kept.reverse()
+    dropped = len(rest) - len(kept)
+    if dropped:
+        head.append(NeutralMessage(role="user", content=_OMITTED.format(n=dropped)))
+    return head + kept
+
+
+def _merge_roles(flat: list[NeutralMessage]) -> list[NeutralMessage]:
+    """Adjacent text turns of one role as one turn. A turn with images (list
+    content) is left as it is."""
+    out: list[NeutralMessage] = []
+    for message in flat:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and prev.role == message.role
+            and message.role != "system"
+            and isinstance(prev.content, str)
+            and isinstance(message.content, str)
+        ):
+            out[-1] = NeutralMessage(
+                role=prev.role,
+                content=f"{prev.content}\n\n{message.content}",
+                cache_breakpoint=prev.cache_breakpoint,
+            )
+            continue
+        out.append(message)
     return out
 
 

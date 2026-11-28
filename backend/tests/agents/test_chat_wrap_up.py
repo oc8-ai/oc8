@@ -5,6 +5,7 @@ link to the run."""
 
 from __future__ import annotations
 
+import itertools
 import uuid
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
+from oc8.agent.harness.prompts import wrap_up_instruction
 from oc8.agent.harness.wrap_up import person_language, wrap_up_messages
 from oc8.modelrouter import CompletionResult, NeutralMessage, ToolCall, Usage, chunk_from_result
 from oc8.notifications.events import failure_category
@@ -215,10 +217,66 @@ def test_the_wrap_up_transcript_carries_no_tool_blocks() -> None:
             NeutralMessage(role="tool", content="page text", tool_call_id="1", name="fetch_url"),
         ]
     )
-    assert [msg.role for msg in msgs] == ["system", "user", "assistant", "user", "user"]
+    # The result and the instruction are one user turn: adjacent same-role
+    # turns are merged, which strict providers require.
+    assert [msg.role for msg in msgs] == ["system", "user", "assistant", "user"]
     assert "fetch_url" in msgs[2].content and "https://x" in msgs[2].content
     assert msgs[3].content.startswith("[Result of fetch_url]") and "page text" in msgs[3].content
+    assert msgs[3].content.endswith(wrap_up_instruction())
     assert all(not msg.tool_calls and msg.tool_call_id is None for msg in msgs)
+
+
+def test_parallel_results_become_one_user_turn() -> None:
+    calls = [ToolCall(id=str(n), name="search_knowledge", arguments={"q": n}) for n in range(3)]
+    msgs = wrap_up_messages(
+        [
+            NeutralMessage(role="user", content="question"),
+            NeutralMessage(role="assistant", content="", tool_calls=calls),
+            *[
+                NeutralMessage(
+                    role="tool", content=f"hit {n}", tool_call_id=str(n), name="search_knowledge"
+                )
+                for n in range(3)
+            ],
+        ]
+    )
+    roles = [msg.role for msg in msgs]
+    assert all(a != b for a, b in itertools.pairwise(roles)), roles
+    assert all(f"hit {n}" in msgs[-1].content for n in range(3))
+
+
+def test_a_long_transcript_keeps_the_question_and_the_latest_work() -> None:
+    from oc8.agent.harness.wrap_up import WRAP_UP_MAX_CHARS
+
+    turns: list[NeutralMessage] = [
+        NeutralMessage(role="system", content="sys"),
+        NeutralMessage(role="user", content="the question"),
+    ]
+    for n in range(40):
+        turns.append(
+            NeutralMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id=str(n), name="fetch_url", arguments={"n": n})],
+            )
+        )
+        turns.append(
+            NeutralMessage(
+                role="tool",
+                content=f"page {n} " + "x" * 30_000,
+                tool_call_id=str(n),
+                name="fetch_url",
+            )
+        )
+    msgs = wrap_up_messages(turns)
+    assert sum(len(str(msg.content)) for msg in msgs) <= WRAP_UP_MAX_CHARS + 2_000
+    assert msgs[0].content == "sys" and "the question" in str(msgs[1].content)
+    assert "page 39" in str(msgs[-1].content) and "page 0 " not in "".join(
+        str(x.content) for x in msgs
+    )
+    assert "earlier steps omitted" in "".join(str(x.content) for x in msgs)
+    roles = [msg.role for msg in msgs]
+    assert all(a != b for a, b in itertools.pairwise(roles)), roles
 
 
 @pytest.mark.parametrize(
