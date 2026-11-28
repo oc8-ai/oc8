@@ -46,6 +46,7 @@ from oc8.runtime.agent_status import (
     take_run_slot,
 )
 from oc8.runtime.cancellation import AGENT_ARCHIVED, AGENT_ARCHIVED_OUTPUT, agent_archived
+from oc8.runtime.chat_turn import CHAT_TURN_KEY, wake_context
 from oc8.runtime.intake import publish_run
 from oc8.runtime.person import FOR_PERSON, SEVERAL_PEOPLE, person_behind
 from oc8.runtime.queue import RunMessage
@@ -627,6 +628,7 @@ async def _maybe_wake_parent(
     for_person: str | None = None,
     finished_run_id: uuid.UUID | None = None,
     temporary_chat: bool = False,
+    chat_turn: dict[str, Any] | None = None,
 ) -> uuid.UUID | None:
     """Create a follow-up run for the team lead that delegated this sub-run, so
     it can react to the outcome (§7). Returns the new run's id for the caller to
@@ -747,6 +749,9 @@ async def _maybe_wake_parent(
         # A temporary chat's wake-up keeps no notes either (`chat.temporary`).
         if temporary_chat:
             context[TEMPORARY_CHAT_KEY] = True
+        # Web only if the turn had it, and the turn's fetch count, so the
+        # wake-up answers under the turn's terms (`oc8.runtime.chat_turn`).
+        context.update(wake_context(chat_turn))
     wake = await repo.create(
         tenant_id=tenant_id,
         agent_id=parent.assigned_agent_id,
@@ -1622,6 +1627,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         trigger_id=(run.context or {}).get("trigger_id"),
                         for_person=(run.context or {}).get(FOR_PERSON),
                         temporary_chat=is_temporary_run(run.context),
+                        chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                         finished_run_id=run.id,
                     )
                     if wake_id is not None:
@@ -1805,6 +1811,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                                 trigger_id=(run.context or {}).get("trigger_id"),
                                 for_person=(run.context or {}).get(FOR_PERSON),
                                 temporary_chat=is_temporary_run(run.context),
+                                chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                                 finished_run_id=run.id,
                             )
                             if wake_id is not None:
@@ -1962,6 +1969,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             trigger_id=(run.context or {}).get("trigger_id"),
                             for_person=(run.context or {}).get(FOR_PERSON),
                             temporary_chat=is_temporary_run(run.context),
+                            chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
                             finished_run_id=run.id,
                         )
                         if wake_id is not None:

@@ -104,7 +104,12 @@ from oc8.agent.harness.step_timing import (
     note_usage,
     start_step,
 )
-from oc8.agent.harness.wrap_up import wrap_up_applies, wrap_up_messages, wrap_up_reply
+from oc8.agent.harness.wrap_up import (
+    step_limit_wrap_up_applies,
+    wrap_up_applies,
+    wrap_up_messages,
+    wrap_up_reply,
+)
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import has_oauth_ref
@@ -1434,7 +1439,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     wrap_up_ok = wrap_up_applies(run.source, ctx)
     limit_wrap_up = (
         int(ctx.get("steps", 0)) >= max_steps
-        and wrap_up_ok
+        and step_limit_wrap_up_applies(run.source, ctx)
         and ctx.get(ENDED_REASON_KEY) != STEP_LIMIT
     )
     if int(ctx.get("steps", 0)) >= max_steps and not limit_wrap_up:
@@ -3503,7 +3508,7 @@ async def _dispatch_one_tool(
         source=source,
         error=tool_error,
         tier=tier,
-        answer_next=wrap_up_applies(run.source, ctx),
+        answer_next=step_limit_wrap_up_applies(run.source, ctx),
     )
     output = shaped.output
     shaped.reminders.extend(flip_lines)

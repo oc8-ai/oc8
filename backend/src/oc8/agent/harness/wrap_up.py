@@ -25,12 +25,27 @@ from oc8.modelrouter.types import NeutralMessage
 _ARGS_PREVIEW_CHARS = 300
 
 
+def is_followup(context: Mapping[str, Any] | None) -> bool:
+    """A Copilot follow-up run (`context.followup`, design §7a): a chat run
+    the person did not just write, which may end quietly."""
+    return isinstance((context or {}).get("followup"), dict)
+
+
+def step_limit_wrap_up_applies(source: str | None, context: Mapping[str, Any] | None) -> bool:
+    """Whether a run that ran out of steps answers with the wrap-up instead of
+    the bare step-limit line: every chat run, follow-ups included -- a
+    follow-up that ran out has a person to tell what it found. `context` is
+    accepted for symmetry with `wrap_up_applies`."""
+    del context
+    return source == "chat"
+
+
 def wrap_up_applies(source: str | None, context: Mapping[str, Any] | None) -> bool:
     """A chat turn someone waits for. Not a run of another source, and not a
     quiet follow-up: one of those may end empty on purpose (design §7a.3)."""
     if source != "chat":
         return False
-    return not isinstance((context or {}).get("followup"), dict)
+    return not is_followup(context)
 
 
 def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]:

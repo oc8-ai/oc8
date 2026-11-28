@@ -1911,10 +1911,12 @@ def fetch_url_offered(
     (`oc8.websearch.service.requested`) or a URL is named in the turn, in
     what is pinned to it, or in an active skill's instructions (spec §11.3):
     otherwise it reached for the web to answer questions about oc8 itself.
-    Every other run, and every agent, keeps it unconditionally."""
+    Every other run -- a follow-up included -- and every agent keeps it
+    unconditionally."""
+    from oc8.agent.harness.wrap_up import is_followup
     from oc8.websearch.service import requested
 
-    if not (agent.is_tenant_assistant and source == "chat"):
+    if not (agent.is_tenant_assistant and source == "chat") or is_followup(context):
         return True
     ctx = context or {}
     if requested(ctx):
@@ -2912,6 +2914,12 @@ async def _create_delegation(
             ):
                 if executing_run.context.get(carried) is not None:
                     context[carried] = executing_run.context[carried]
+            # Web and the fetch count of the chat turn, for its wake-up only
+            # (`oc8.runtime.chat_turn`): the sub-run itself never gains Web.
+            from oc8.runtime.chat_turn import CHAT_TURN_KEY, turn_snapshot
+
+            if chat_session_id and (snap := turn_snapshot(executing_run.context)):
+                context[CHAT_TURN_KEY] = snap
             # The sub-run acts for the same person (connections design): a
             # tool "in the user's context" must not lose them one hop down --
             # nor gain one: a run that acts for nobody hands that on, or the
@@ -4188,7 +4196,11 @@ async def execute_control_tool(
         capped_run: m.AgentRun | None = None
         if agent.is_tenant_assistant and run_id is not None:
             turn = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
-            if turn is not None and turn.source == "chat":
+            if (
+                turn is not None
+                and turn.source == "chat"
+                and not isinstance((turn.context or {}).get("followup"), dict)
+            ):
                 if not fetch_url_offered(
                     agent,
                     source=turn.source,

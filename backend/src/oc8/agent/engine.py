@@ -110,7 +110,13 @@ from oc8.agent.harness.step_timing import (
     note_usage,
     start_step,
 )
-from oc8.agent.harness.wrap_up import wrap_up_applies, wrap_up_messages, wrap_up_reply
+from oc8.agent.harness.wrap_up import (
+    is_followup,
+    step_limit_wrap_up_applies,
+    wrap_up_applies,
+    wrap_up_messages,
+    wrap_up_reply,
+)
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import open_tool_session, resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
@@ -306,9 +312,17 @@ def _max_steps(definition: dict[str, Any] | None, *, chat_assistant: bool = Fals
 
 
 def is_assistant_chat_turn(agent: m.Agent, run: m.AgentRun | None) -> bool:
-    """The tenant Assistant answering a person in a chat: the run the chat
-    step budget applies to. Its delegated sub-runs are not chat turns."""
-    return bool(agent.is_tenant_assistant) and run is not None and run.source == "chat"
+    """The tenant Assistant answering a person in a chat -- a turn, or its
+    wake-up after a delegation or an approval: the run the chat step budget
+    applies to. Its delegated sub-runs are not chat turns, and a follow-up
+    (`context.followup`) is the Assistant's own errand: it keeps the
+    framework budget."""
+    return (
+        bool(agent.is_tenant_assistant)
+        and run is not None
+        and run.source == "chat"
+        and not is_followup(run.context)
+    )
 
 
 CancelCheck = Callable[[], Awaitable[bool]]
@@ -1656,6 +1670,9 @@ async def run_agent(
             checkpoint_trace_delta: list[dict[str, Any]] = []
             tokens_since_checkpoint = 0
             wrap_up_due = run_row is not None and wrap_up_applies(run_row.source, run_row.context)
+            limit_wrap_up_due = run_row is not None and step_limit_wrap_up_applies(
+                run_row.source, run_row.context
+            )
 
             async def _stopped() -> RunResult | None:
                 """The interrupted result when the operator (or the person)
@@ -4074,7 +4091,7 @@ async def run_agent(
                             source=source,
                             error=tool_error,
                             tier=gate_verdict.tier if gate_verdict is not None else None,
-                            answer_next=wrap_up_due,
+                            answer_next=limit_wrap_up_due,
                         )
                         output = shaped.output
                         shaped.reminders.extend(flip_lines)
@@ -4223,7 +4240,7 @@ async def run_agent(
 
             task.state = "done"
             limit_output = STEP_LIMIT_OUTPUT
-            if wrap_up_due and run_row is not None:
+            if limit_wrap_up_due and run_row is not None:
                 # A chat turn answers with what it found instead of the bare
                 # line; the marker keeps the step-limit end readable.
                 if (stopped := await _stopped()) is not None:
