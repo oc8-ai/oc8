@@ -364,3 +364,41 @@ def test_a_messenger_turn_gets_the_line_without_an_app_link() -> None:
     assert f"oc8://run/{run_id}" in web
     assert "oc8://" not in slack and "[" not in slack
     assert slack.startswith("I couldn't put an answer together this time")
+
+
+def test_the_cut_pins_the_persons_message_not_a_reminder() -> None:
+    """Harness reminders are user turns too; the pinned question is the one
+    the person wrote, and each gap gets its own omitted line."""
+    from oc8.agent.harness.wrap_up import wrap_up_char_budget
+
+    big = "x" * 40_000
+    turns: list[NeutralMessage] = [
+        NeutralMessage(role="system", content="sys"),
+        NeutralMessage(role="user", content="an old question " + big),
+        NeutralMessage(role="assistant", content="an old answer " + big),
+        NeutralMessage(role="user", content="Alice: what is in the free plan?"),
+    ]
+    for n in range(30):
+        turns.append(
+            NeutralMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id=str(n), name="fetch_url", arguments={"n": n})],
+            )
+        )
+        turns.append(
+            NeutralMessage(
+                role="tool", content=f"page {n} " + big, tool_call_id=str(n), name="fetch_url"
+            )
+        )
+    turns.append(NeutralMessage(role="user", content="3 steps left -- answer next."))
+    window = 128_000
+    msgs = wrap_up_messages(
+        turns, context_window_tokens=window, question_text="what is in the free plan?"
+    )
+    text = "\n".join(str(x.content) for x in msgs)
+    assert "Alice: what is in the free plan?" in text
+    assert "an old question" not in text and "page 0 " not in text
+    assert sum(len(str(x.content)) for x in msgs) <= wrap_up_char_budget(window) + 2_000
+    # Two gaps (earlier chat, then the oldest steps): two lines.
+    assert text.count("earlier steps omitted") == 2

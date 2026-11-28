@@ -1741,7 +1741,11 @@ async def run_agent(
                             no_config_provider=active_route.get("provider", provider),
                             no_config_model=active_route.get("model", model),
                             messages=wrap_up_messages(
-                                shaped, context_window_tokens=harness.caps.context_window_tokens
+                                shaped,
+                                context_window_tokens=harness.caps.context_window_tokens,
+                                question_text=fallback_terms(
+                                    run_row.context if run_row is not None else None
+                                )[0],
                             ),
                             tools=[],
                             params=with_prompt_cache_key(

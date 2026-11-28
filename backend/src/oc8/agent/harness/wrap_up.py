@@ -63,7 +63,10 @@ def wrap_up_char_budget(context_window_tokens: int) -> int:
 
 
 def wrap_up_messages(
-    messages: Sequence[NeutralMessage], *, context_window_tokens: int = 128_000
+    messages: Sequence[NeutralMessage],
+    *,
+    context_window_tokens: int = 128_000,
+    question_text: str | None = None,
 ) -> list[NeutralMessage]:
     """The transcript as plain text turns plus the wrap-up instruction.
 
@@ -75,9 +78,12 @@ def wrap_up_messages(
     require alternating turns, and a transcript over the model's window
     (`wrap_up_char_budget`) loses its oldest turns -- earlier chat turns
     first, then this turn's oldest steps; never the system prompt or this
-    turn's question (the last message the person wrote)."""
+    turn's question. `question_text` is what the person wrote this turn
+    (`turn_message`): the question is the latest user turn holding it --
+    harness reminders and operator messages are user turns too -- else,
+    without it, the latest user turn."""
     # One flat turn per message, so this index holds in `flat` too.
-    question = max((i for i, msg in enumerate(messages) if msg.role == "user"), default=-1)
+    question = _question_index(messages, question_text)
     flat: list[NeutralMessage] = []
     for message in messages:
         if message.role == "tool":
@@ -130,17 +136,28 @@ def _tail_cut(flat: list[NeutralMessage], question: int, budget: int) -> list[Ne
             break
         keep.add(i)
         room -= _size(flat[i])
-    dropped = len(flat) - len(keep)
+    # One line per gap, at the gap, with that gap's count.
     out: list[NeutralMessage] = []
-    marked = False
+    gap = 0
     for i, msg in enumerate(flat):
         if i not in keep:
-            if not marked:
-                out.append(NeutralMessage(role="user", content=_OMITTED.format(n=dropped)))
-                marked = True
+            gap += 1
             continue
+        if gap:
+            out.append(NeutralMessage(role="user", content=_OMITTED.format(n=gap)))
+            gap = 0
         out.append(msg)
     return out
+
+
+def _question_index(messages: Sequence[NeutralMessage], question_text: str | None) -> int:
+    users = [i for i, msg in enumerate(messages) if msg.role == "user"]
+    needle = (question_text or "").strip()
+    if needle:
+        for i in reversed(users):
+            if needle in _text_of(messages[i]):
+                return i
+    return users[-1] if users else -1
 
 
 def _merge_roles(flat: list[NeutralMessage]) -> list[NeutralMessage]:
