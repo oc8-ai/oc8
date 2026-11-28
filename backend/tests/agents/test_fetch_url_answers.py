@@ -205,11 +205,12 @@ def test_the_copilot_is_offered_fetch_url_only_when_the_turn_calls_for_it() -> N
     assert not fetch_url_offered(copilot, source="chat", context=plain)
     # The Web switch.
     assert fetch_url_offered(copilot, source="chat", context={**plain, "web_search": True})
-    # A URL in the person's turn, in what is pinned to it, or in an active skill.
+    # A URL in the person's turn or in an active skill -- not a pinned
+    # record's own data (review M5).
     assert fetch_url_offered(
         copilot, source="chat", context={"task": "Alice: summarise https://x.example/a"}
     )
-    assert fetch_url_offered(
+    assert not fetch_url_offered(
         copilot,
         source="chat",
         context={**plain, "context_manifest": [{"title": "Spec", "url": "https://x.example"}]},
@@ -385,3 +386,41 @@ async def test_the_run_row_is_not_locked_while_the_page_loads(
         assert run.context.get("url_fetches") == 1
     assert free_during_fetch == [True]
     assert not out.startswith("ERROR")
+
+
+@pytest.mark.parametrize(
+    ("message", "offered"),
+    [
+        ("lies oc8.ai/pricing", True),
+        ("Was steht auf docs.oc8.ai?", True),
+        ("check www.example.com please", True),
+        ("open report.pdf and config.py", False),
+        ("z.B. die Preise", False),
+        ("Was ist im Free Plan enthalten?", False),
+    ],
+)
+def test_a_bare_domain_the_person_wrote_counts_as_named(message: str, offered: bool) -> None:
+    ctx = {"turn_message": message, "task": f"Alice: {message}"}
+    assert fetch_url_offered(_assistant(), source="chat", context=ctx) is offered
+
+
+def test_only_what_the_person_wrote_this_turn_counts() -> None:
+    # The isolated runtime overwrites `task` with the flattened transcript:
+    # a URL from an earlier turn, or from oc8's own pinned-record data, does
+    # not open the web for this one.
+    ctx = {
+        "turn_message": "Was ist im Free Plan enthalten?",
+        "task": "Bob: see https://old.example/x\nAlice: Was ist im Free Plan enthalten?",
+        "context_manifest": [{"kind": "run", "label": "r", "url": "https://oc8.local/runs/1"}],
+    }
+    assert not fetch_url_offered(_assistant(), source="chat", context=ctx)
+
+
+def test_the_turn_keeps_what_the_person_wrote() -> None:
+    from oc8.chat.turn_context import turn_keys
+
+    keys = turn_keys(
+        turn_role="user", message="lies oc8.ai/pricing", turn_text="lies oc8.ai/pricing\n\n[mode]",
+        transcript_until=None,
+    )  # fmt: skip
+    assert keys["turn_message"] == "lies oc8.ai/pricing"

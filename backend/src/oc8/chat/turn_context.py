@@ -64,9 +64,12 @@ def turn_keys(
 ) -> dict[str, Any]:
     """The run-context keys of one chat turn. `message` is what was said,
     `turn_text` that plus everything appended for the run; `task` is the
-    turn's own labelled line, without the transcript before it."""
+    turn's own labelled line, without the transcript before it, and
+    `turn_message` what the person wrote, unlabelled and with nothing
+    appended (what `fetch_url_offered` reads for a named link)."""
     return {
         "task": f"{_speaker(turn_role, message)}: {turn_text}",
+        "turn_message": message,
         "turn_text": turn_text,
         "turn_role": turn_role,
         "transcript_until": str(transcript_until) if transcript_until is not None else None,

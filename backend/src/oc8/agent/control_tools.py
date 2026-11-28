@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import json
 import logging
 import re
 import uuid
@@ -1904,6 +1903,13 @@ def has_readable_context(context: Mapping[str, Any] | None) -> bool:
 
 
 _NAMED_URL = re.compile(r"https?://", re.IGNORECASE)
+#: A bare domain a person writes ("lies oc8.ai/pricing"): any TLD when a path
+#: follows, else one of the common ones -- so "report.pdf" or "z.B." is not.
+_BARE_DOMAIN = re.compile(
+    r"(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:[a-z]{2,24}/[^\s]*"
+    r"|(?:com|org|net|io|ai|dev|app|de|at|ch|eu|uk|fr|nl|it|es|us|co|info|biz)\b(?!\.\w))",
+    re.IGNORECASE,
+)
 
 
 def fetch_url_offered(
@@ -1916,9 +1922,13 @@ def fetch_url_offered(
     """Whether fetch_url is offered (and, in parity, dispatched) on this run.
 
     The Copilot's chat turn gets it only when the person switched on Web
-    (`oc8.websearch.service.requested`) or a URL is named in the turn, in
-    what is pinned to it, or in an active skill's instructions (spec §11.3):
-    otherwise it reached for the web to answer questions about oc8 itself.
+    (`oc8.websearch.service.requested`) or a link -- a URL or a bare domain
+    like "oc8.ai/pricing" -- is in what the person wrote this turn or in an
+    active skill's instructions (spec §11.3): otherwise it reached for the
+    web to answer questions about oc8 itself. Pinned records are not read
+    for it (no pinned kind is a web link the person added; a record's own
+    links are oc8's). A wake-up has no message of its own: it is offered
+    fetch_url by Web or a skill only.
     Every other run -- a follow-up included -- and every agent keeps it
     unconditionally."""
     from oc8.agent.harness.wrap_up import is_followup
@@ -1929,12 +1939,13 @@ def fetch_url_offered(
     ctx = context or {}
     if requested(ctx):
         return True
-    named = [
-        str(ctx.get("task") or ""),
-        json.dumps(ctx.get("context_manifest") or [], default=str),
-        *skill_texts,
-    ]
-    return any(_NAMED_URL.search(text) for text in named)
+    # What the person wrote this turn (`turn_message`; a run from before it
+    # existed: `task`, its labelled line). Never the transcript -- the
+    # isolated runtime overwrites `task` with it -- and never pinned
+    # records' data: their links are oc8's own, not a page the person named.
+    said = ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")
+    named = [str(said or ""), *skill_texts]
+    return any(_NAMED_URL.search(text) or _BARE_DOMAIN.search(text) for text in named)
 
 
 def has_released_knowledge(context: Mapping[str, Any] | None) -> bool:
