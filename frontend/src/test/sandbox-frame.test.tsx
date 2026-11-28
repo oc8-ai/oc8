@@ -202,7 +202,7 @@ describe("withoutNetworkHints", () => {
       expect(built).toMatchObject({ scripts: false, unstable: true });
       expect(built.srcdoc).not.toContain(GUARD);
       expect(built.srcdoc).toContain("script-src 'none'");
-      render(<SandboxFrame html="<p>x</p>" />);
+      render(<SandboxFrame scripts html="<p>x</p>" />);
       expect(screen.getByTitle("Preview").getAttribute("sandbox")).toBe("");
       expect(screen.getByRole("note")).toHaveTextContent("could not be read safely");
     } finally {
@@ -334,7 +334,7 @@ describe("SandboxFrame", () => {
   });
 
   it("is sandboxed with allow-scripts only", () => {
-    render(<SandboxFrame html={SANDBOX_PROBE} />);
+    render(<SandboxFrame scripts html={SANDBOX_PROBE} />);
     const frame = screen.getByTitle("Preview") as HTMLIFrameElement;
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
@@ -347,7 +347,7 @@ describe("SandboxFrame", () => {
 
   it("passes on messages from its own frame only", () => {
     const onMessage = vi.fn();
-    render(<SandboxFrame html="<p>x</p>" onMessage={onMessage} />);
+    render(<SandboxFrame scripts html="<p>x</p>" onMessage={onMessage} />);
     const frame = screen.getByTitle("Preview") as HTMLIFrameElement;
     act(() => {
       window.dispatchEvent(new MessageEvent("message", { data: "from elsewhere", source: window }));
@@ -362,7 +362,9 @@ describe("SandboxFrame", () => {
 
   it("takes the frame away when it navigates off its document", () => {
     const onMessage = vi.fn();
-    render(<SandboxFrame html="<a href='https://example.com'>x</a>" onMessage={onMessage} />);
+    render(
+      <SandboxFrame scripts html="<a href='https://example.com'>x</a>" onMessage={onMessage} />,
+    );
     const frame = screen.getByTitle("Preview");
     fireEvent.load(frame);
     expect(screen.getByTitle("Preview")).toBeInTheDocument();
@@ -374,10 +376,17 @@ describe("SandboxFrame", () => {
   });
 
   it("a new document is no navigation", () => {
-    const { rerender } = render(<SandboxFrame html="<p>1</p>" />);
+    const { rerender } = render(<SandboxFrame scripts html="<p>1</p>" />);
     fireEvent.load(screen.getByTitle("Preview"));
-    rerender(<SandboxFrame html="<p>2</p>" />);
+    rerender(<SandboxFrame scripts html="<p>2</p>" />);
     fireEvent.load(screen.getByTitle("Preview"));
     expect(screen.getByTitle("Preview")).toBeInTheDocument();
   });
+});
+
+it("is static unless a caller asks for scripts", () => {
+  render(<SandboxFrame html="<p>x</p><script>parent.postMessage('ran', '*')</script>" />);
+  const frame = document.querySelector("iframe") as HTMLIFrameElement;
+  expect(frame.getAttribute("sandbox")).toBe("");
+  expect(frame.srcdoc).toContain("script-src 'none'");
 });

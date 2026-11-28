@@ -26,7 +26,7 @@ export function SandboxFrame({
   html,
   onMessage,
   extraCsp,
-  scripts = true,
+  scripts = false,
   title,
   className,
 }: {

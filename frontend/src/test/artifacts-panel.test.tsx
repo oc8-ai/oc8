@@ -430,9 +430,14 @@ describe("scripts on request", () => {
     expect(frame.getAttribute("sandbox")).toBe("");
     expect(frame.getAttribute("srcdoc")).not.toContain(GUARD);
     expect(frame.getAttribute("srcdoc")).toContain("script-src 'none'");
-    const bar = screen.getByRole("status");
-    expect(bar).toHaveTextContent("Scripts in this preview are off.");
-    expect(within(bar).getByRole("button", { name: "Run scripts" })).toBeInTheDocument();
+    // The sentence is the live region; the button sits beside it, so a
+    // toggle announces the new state once, not the button's label too.
+    const said = screen.getByRole("status");
+    expect(said).toHaveTextContent("Scripts in this preview are off.");
+    expect(within(said).queryByRole("button")).toBeNull();
+    expect(
+      within(said.parentElement!).getByRole("button", { name: "Run scripts" }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("note")).toBeNull();
   });
 
@@ -552,7 +557,7 @@ describe("scripts on request", () => {
     render(<Chat turns={[answer(message("m1", page("Clock", SCRIPTED)))]} />);
     open();
     const sheet = screen.getByRole("dialog", { name: "Clock" });
-    const bar = within(sheet).getByRole("status");
+    const bar = within(sheet).getByRole("status").parentElement!;
     // Below the header (which keeps clear of the sheet's Close), wrapping.
     const header = within(sheet).getByRole("button", {
       name: "Download clock.html",

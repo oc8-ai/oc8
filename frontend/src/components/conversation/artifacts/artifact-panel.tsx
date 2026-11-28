@@ -142,11 +142,8 @@ function StaticNote({ mode }: { mode: PreviewMode }) {
 function ScriptsBar({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const t = useT();
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground"
-    >
-      <p className="min-w-0 flex-1">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground">
+      <p role="status" className="min-w-0 flex-1">
         {on
           ? t("Scripts in this preview are running.", "Skripte in dieser Vorschau laufen.")
           : t("Scripts in this preview are off.", "Skripte in dieser Vorschau sind aus.")}
