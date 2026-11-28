@@ -162,4 +162,4 @@ async def test_the_empty_step_wrap_up_books_its_tokens_on_the_step(
     agent_id, run_id = await _chat_run(app_session, tenant, steps=1, transcript=_earlier_call())
     await _post_step(tenant, agent_id, run_id)
     # The step's own call (5 in) and the wrap-up's (5 in) on one step.
-    assert sum(int(t.get("tokens_in") or 0) for t in timings) == 10
+    assert sum(int(t.get("tokensIn") or 0) for t in timings) == 10
