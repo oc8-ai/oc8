@@ -85,6 +85,15 @@ oc8:
   # screens link to it. Empty shows only a "managed by your identity
   # provider" hint.
   accountManagementUrl: ""
+  # The documentation link the Copilot gives with questions about oc8
+  # (OC8_DOCS_URL). Unset (~) keeps the backend default, the public docs on
+  # GitHub; point it at an internal mirror on an air-gapped install, or set
+  # "" to leave the link out. A hosted offering without a plan provider can
+  # point it at its pricing/docs page.
+  docsUrl: ~
+  # Steps one Copilot chat turn (one leg) may take
+  # (OC8_ASSISTANT_CHAT_MAX_STEPS). Unset (~) keeps the backend default, 25.
+  assistantChatMaxSteps: ~
 
   otelSdkDisabled: true
 

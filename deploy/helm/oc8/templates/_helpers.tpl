@@ -188,6 +188,14 @@ app.kubernetes.io/component: {{ .component }}
 - name: OC8_ACCOUNT_MANAGEMENT_URL
   value: {{ .Values.oc8.accountManagementUrl | quote }}
 {{- end }}
+{{- if not (kindIs "invalid" .Values.oc8.docsUrl) }}
+- name: OC8_DOCS_URL
+  value: {{ .Values.oc8.docsUrl | quote }}
+{{- end }}
+{{- if .Values.oc8.assistantChatMaxSteps }}
+- name: OC8_ASSISTANT_CHAT_MAX_STEPS
+  value: {{ .Values.oc8.assistantChatMaxSteps | quote }}
+{{- end }}
 {{- end }}
 
 {{- define "oc8.waitForPostgresInit" -}}
