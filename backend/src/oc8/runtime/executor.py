@@ -553,20 +553,27 @@ async def agent_has_own_login_binding(db: AsyncSession, agent: m.Agent) -> bool:
     return bool(needs_login)
 
 
-async def _task_runs_restricted(
-    db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
+async def _delegating_run_restricted(
+    db: AsyncSession, *, finished_run_id: uuid.UUID | None
 ) -> bool:
-    """Whether any run of the task carries restricted material."""
-    found = await db.scalar(
-        select(m.AgentRun.id)
-        .where(
-            m.AgentRun.tenant_id == tenant_id,
-            m.AgentRun.task_id == task_id,
-            m.AgentRun.context["contains_restricted"].as_boolean().is_(True),
-        )
-        .limit(1)
+    """Whether the run that delegated the finishing sub-run (its
+    `parent_run_id`) carries restricted material. Only that run, not every run
+    of the lead's task: the Copilot's task is its chat's, and an earlier
+    restricted turn's content never reaches a wake-up, which replays no
+    transcript (`chat.replay.chat_replay_of`) and reads only the result."""
+    if finished_run_id is None:
+        return False
+    finished = await db.get(m.AgentRun, finished_run_id)
+    raw = ((finished.context if finished is not None else None) or {}).get("parent_run_id")
+    if not raw:
+        return False
+    try:
+        delegating = await db.get(m.AgentRun, uuid.UUID(str(raw)))
+    except ValueError:
+        return False
+    return bool(
+        ((delegating.context if delegating is not None else None) or {}).get("contains_restricted")
     )
-    return found is not None
 
 
 async def _person_of_task_runs(
@@ -688,12 +695,12 @@ async def _maybe_wake_parent(
         "delegation_depth": delegation_depth,
     }
     # The result above is the sub-run's own text: when the sub-run read
-    # restricted material (`restricted`), or the lead's task already was
+    # restricted material (`restricted`), or the run that delegated it is
     # restricted, the wake-up is restricted from its first call -- one-way,
-    # like every leg -- so its model stays local and Web stays off.
-    restricted = restricted or await _task_runs_restricted(
-        db, tenant_id=tenant_id, task_id=parent.id
-    )
+    # like every leg -- so its model stays local and Web stays off. On the
+    # failure paths the flag is still readable: the executor does not roll
+    # its session back, so an engine's merge_context of it survives.
+    restricted = restricted or await _delegating_run_restricted(db, finished_run_id=finished_run_id)
     if restricted:
         context["contains_restricted"] = True
     if finished_run_id is not None:
