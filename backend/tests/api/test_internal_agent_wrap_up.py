@@ -178,3 +178,31 @@ async def test_a_retried_step_after_the_wrap_up_returns_the_same_answer(
     again = await _post_step(tenant, agent_id, run_id)
     assert first["text"] == again["text"] == "Wrapped."
     assert len(calls) == 1
+
+
+async def test_a_stop_during_the_empty_step_gets_no_wrap_up(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person pressed Stop while the step's own model call ran: the
+    top-of-step probe already passed, so /step asks again before the
+    wrap-up and ends the run interrupted, with no billed completion."""
+    from oc8.runtime.cancellation import RunStop
+
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+    probes = {"n": 0}
+
+    async def stop_second_time(_db: Any, _run: Any) -> Any:
+        probes["n"] += 1
+        if probes["n"] < 2:
+            return None
+        return RunStop(kind="operator", reason="Run cancelled by operator.", recorded_kind=None)
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.run_stop", stop_second_time)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=1, transcript=_earlier_call())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["status_override"] == "interrupted"
+    assert [bool(c["tools"]) for c in calls] == [True]

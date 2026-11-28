@@ -1891,10 +1891,10 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         harness.state.ledger_sent_hash = ledger_fingerprint(harness.state.ledger)
 
     async def _wrap_up_answer(rec: dict[str, Any] | None = None) -> str:
-        said, plain = fallback_terms(ctx)
         """The engine's `_wrap_up_answer`: one completion without tools on this
         step's route, booked like a step; its text is the reply, else the
         localized line (spec §11.1)."""
+        said, plain = fallback_terms(ctx)
         req_id = uuid.uuid4()
         shaped, _ = mask_observations(
             _to_messages(transcript),
@@ -1958,6 +1958,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     handed: set[str] = set()
     #: The wrap-up answer that replaces an empty last step, if one was made.
     wrapped_text: str | None = None
+    #: Why the run stopped while this step's model call ran (asked again
+    #: before the wrap-up, which is a billed call of its own).
+    stopped_text: str | None = None
 
     while True:
         ledger_hash = ledger_fingerprint(harness.state.ledger)
@@ -2178,8 +2181,13 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             ):
                 # Tools ran and the last step wrote nothing: the person
                 # would read "no answer" (spec §11.1).
-                # Its tokens are this step's.
-                wrapped_text = await _wrap_up_answer(step_rec)
+                late_stop = await run_stop(db, run)
+                if late_stop is not None:
+                    ctx.update(late_stop.context_patch)
+                    stopped_text = late_stop.reason
+                else:
+                    # Its tokens are this step's.
+                    wrapped_text = await _wrap_up_answer(step_rec)
             finished_step_timings.append(finish_step(step_rec))
         else:
             answered = await _answer_withheld_local_calls(
@@ -2240,6 +2248,8 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # the step budget) was hit, not that everything got done -- say so in the
     # output instead of silently looking like a clean finish, same as
     # engine.py's identical check (see todo_continuation_exhausted_note).
+    if stopped_text is not None:
+        return StepResult(done=True, text=stopped_text, status_override="interrupted")
     step_text = result.text if wrapped_text is None else wrapped_text
     if verdict is not None and verdict.exhausted_note is not None:
         step_text = f"{step_text}\n\n{verdict.exhausted_note}"
