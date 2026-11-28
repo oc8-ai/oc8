@@ -1657,6 +1657,44 @@ async def run_agent(
             tokens_since_checkpoint = 0
             wrap_up_due = run_row is not None and wrap_up_applies(run_row.source, run_row.context)
 
+            async def _stopped() -> RunResult | None:
+                """The interrupted result when the operator (or the person)
+                cancelled, else None. Asked at the top of every step and again
+                before a wrap-up answer, which is a model call of its own."""
+                if cancel_check is None or not await cancel_check():
+                    return None
+                # Operator cancelled (§7.2). Stop BEFORE the next model call so no
+                # further tokens are spent. The task genuinely didn't finish, so
+                # it's marked failed; the RUN carries the precise 'interrupted'
+                # state + cancellation_kind. pending_runs is carried out: a run
+                # cancelled after it already delegated must still publish those
+                # legitimately-created sub-runs.
+                task.state = "failed"
+                await maybe_checkpoint(
+                    db,
+                    tenant_id=tenant_id,
+                    agent_id=agent.id,
+                    task_id=task.id,
+                    anchor=anchor,
+                    tool_trace_delta=checkpoint_trace_delta,
+                    tokens_since_checkpoint=tokens_since_checkpoint,
+                    force=True,
+                    contains_restricted=contains_restricted,
+                )
+                return RunResult(
+                    task.id,
+                    agent.id,
+                    "interrupted",
+                    "Run cancelled by operator.",
+                    tool_trace,
+                    steps,
+                    pending_runs,
+                    rendered_components,
+                    todos,
+                    step_timings,
+                    contains_restricted=contains_restricted,
+                )
+
             async def _wrap_up_answer() -> str:
                 """One completion without tools on the turn's route (spec
                 §11.1): its text is the reply, else the localized line. Booked
@@ -2073,38 +2111,8 @@ async def run_agent(
                         session_start(prompt=task_text, **_hook_ctx()),
                     )
                     session_state["started"] = True
-                if cancel_check is not None and await cancel_check():
-                    # Operator cancelled (§7.2). Stop BEFORE the next model call so no
-                    # further tokens are spent. The task genuinely didn't finish, so
-                    # it's marked failed; the RUN carries the precise 'interrupted'
-                    # state + cancellation_kind. pending_runs is carried out: a run
-                    # cancelled after it already delegated must still publish those
-                    # legitimately-created sub-runs.
-                    task.state = "failed"
-                    await maybe_checkpoint(
-                        db,
-                        tenant_id=tenant_id,
-                        agent_id=agent.id,
-                        task_id=task.id,
-                        anchor=anchor,
-                        tool_trace_delta=checkpoint_trace_delta,
-                        tokens_since_checkpoint=tokens_since_checkpoint,
-                        force=True,
-                        contains_restricted=contains_restricted,
-                    )
-                    return RunResult(
-                        task.id,
-                        agent.id,
-                        "interrupted",
-                        "Run cancelled by operator.",
-                        tool_trace,
-                        steps,
-                        pending_runs,
-                        rendered_components,
-                        todos,
-                        step_timings,
-                        contains_restricted=contains_restricted,
-                    )
+                if (stopped := await _stopped()) is not None:
+                    return stopped
                 # Operator chat (§ live steering): drain any messages an operator
                 # sent to this running agent and inject them as user turns, so the
                 # agent sees the question on its next step and answers inline
@@ -2658,6 +2666,8 @@ async def run_agent(
                     if wrap_up_due and tool_trace and not output_text.strip():
                         # Tools ran and the last step wrote nothing: the
                         # person would read "no answer" (spec §11.1).
+                        if (stopped := await _stopped()) is not None:
+                            return stopped
                         output_text = await _wrap_up_answer()
                     if finish_verdict.exhausted_note is not None:
                         output_text = f"{output_text}\n\n{finish_verdict.exhausted_note}"
@@ -4214,6 +4224,8 @@ async def run_agent(
             if wrap_up_due and run_row is not None:
                 # A chat turn answers with what it found instead of the bare
                 # line; the marker keeps the step-limit end readable.
+                if (stopped := await _stopped()) is not None:
+                    return stopped
                 await merge_context(db, run_row, {ENDED_REASON_KEY: STEP_LIMIT})
                 limit_output = await vet_answer_links(
                     db, tenant_id=tenant_id, scope=links_scope, text=await _wrap_up_answer()

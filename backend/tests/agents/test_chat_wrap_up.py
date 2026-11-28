@@ -93,7 +93,12 @@ async def _seed(
 
 
 async def _run(
-    app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    agent_id: uuid.UUID,
+    run_id: uuid.UUID,
+    *,
+    cancel_check: Any = None,
 ) -> tuple[Any, dict[str, Any]]:
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
@@ -104,6 +109,7 @@ async def _run(
             task_text="Was ist im Free Plan enthalten?",
             tenant_id=tenant,
             run_id=run_id,
+            cancel_check=cancel_check,
         )
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
@@ -226,3 +232,35 @@ def test_the_wrap_up_transcript_carries_no_tool_blocks() -> None:
 )
 def test_the_fallback_line_follows_the_persons_language(text: str, lang: str) -> None:
     assert person_language(text) == lang
+
+
+def _stop_on_call(n: int) -> Any:
+    """A cancel probe that reports the person's Stop from its `n`-th poll on."""
+    polls = {"n": 0}
+
+    async def check() -> bool:
+        polls["n"] += 1
+        return polls["n"] >= n
+
+    return check
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("empty_after", "max_steps"), [(None, 2), (1, 10)])
+async def test_a_stopped_turn_gets_no_wrap_up(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    empty_after: int | None,
+    max_steps: int,
+) -> None:
+    """Stop pressed during the last step: the loop's own probe already ran, so
+    the wrap-up must ask again -- no billed completion, nothing streamed."""
+    tenant = uuid.uuid4()
+    stream = _Stream(empty_after=empty_after)
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
+    agent_id, run_id = await _seed(app_session, tenant, max_steps=max_steps)
+    # Two step-top polls pass, the third (before the wrap-up) sees the Stop.
+    result, ctx = await _run(app_session, tenant, agent_id, run_id, cancel_check=_stop_on_call(3))
+    assert result.status == "interrupted"
+    assert all(c["tools"] for c in stream.calls)
+    assert "ended_reason" not in ctx
