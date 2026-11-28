@@ -35,6 +35,10 @@ the record” weeks later.
 Every `tool.call` event names the run it belongs to (and the chat, for Copilot
 chats). Each dispatched call also gets a `tool.result` event with its outcome
 (`ok` or `error`) and its duration.
+From 0.24.0 a card's decision (`approval.approve`, `approval.reject`, ...) and
+its `approval.expire` name the run that raised it, and that run's chat, too, so
+the **Run** and **Chat** filters list them next to the calls they held; older
+entries keep the shape they were written with.
 
 - A `tool.call` event stores the call's arguments. On in-process and
   isolated runs, the model's `justification` for the call is removed from
