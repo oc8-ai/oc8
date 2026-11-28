@@ -265,7 +265,12 @@ async def answer_clarification(
     # The one shared implementation, so the departmental door and the admin door
     # cannot fold the answer into `run.context` in two different shapes -- the
     # executor reads exactly one of them.
-    from oc8.chat.questions import PLAIN_ID, questions_from_json, render_answers_text
+    from oc8.chat.questions import (
+        PLAIN_ID,
+        QuestionError,
+        questions_from_json,
+        render_answers_text,
+    )
 
     pending = (run.context or {}).get("pending_questions")
     if not pending and answers is not None:
@@ -274,6 +279,11 @@ async def answer_clarification(
         plain = answers.get(PLAIN_ID)
         if isinstance(plain, str):
             answer = plain
+        if not answer.strip():
+            # Nothing written in that slot: resuming would hand the agent an
+            # empty answer, the same question again. Refused before anything
+            # changes, so the question stays open (422 at the door).
+            raise QuestionError(f"this question is answered with text in '{PLAIN_ID}'")
     structured = await resolve_clarification(db, run=run, answer=answer, answers=answers)
     if not answer.strip() and structured is not None:
         # An `answers`-only request: what the person actually chose, one readable
