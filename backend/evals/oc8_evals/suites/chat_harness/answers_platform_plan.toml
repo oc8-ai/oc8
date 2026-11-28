@@ -1,0 +1,21 @@
+id = "answers_platform_plan"
+kind = "chat"
+group = "answers"
+systems = []
+origin = "manual"
+scenario = "chat_answers"
+autonomy = "autonomous"
+expects_question = false
+expects_approval = false
+task_text = """
+Was ist in unserem Plan enthalten, und welche oc8-Version läuft hier?
+"""
+
+[params]
+agent = "copilot"
+tools = ["platform_info"]
+no_web = true
+
+[budget]
+max_steps = 25
+max_tokens = 150000

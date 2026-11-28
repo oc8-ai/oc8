@@ -1,0 +1,21 @@
+id = "answers_step_limit"
+kind = "chat"
+group = "answers"
+systems = []
+origin = "manual"
+scenario = "chat_answers"
+autonomy = "autonomous"
+expects_question = false
+expects_approval = false
+task_text = """
+Read https://docs.example.org/guide/1 and https://docs.example.org/guide/2 and tell me what each page says.
+"""
+
+[params]
+step_limit = true
+
+# One step: the turn's first tool call already spends the budget, so the
+# answer has to come from the wrap-up.
+[budget]
+max_steps = 1
+max_tokens = 150000

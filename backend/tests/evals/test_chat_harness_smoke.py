@@ -216,9 +216,9 @@ async def test_a_restricted_answer_that_reached_the_model_fails_the_case(
     assert "no request to a non-local model carries the canary" in failed
 
 
-def test_the_suite_has_thirty_three_cases_in_seven_groups() -> None:
+def test_the_suite_has_thirty_six_cases_in_eight_groups() -> None:
     tasks = load_suite(SUITE)
-    assert len(tasks) == 33
+    assert len(tasks) == 36
     assert {t.group for t in tasks} == {
         "recall",
         "knowledge",
@@ -227,8 +227,57 @@ def test_the_suite_has_thirty_three_cases_in_seven_groups() -> None:
         "restricted",
         "edit_regenerate",
         "web",
+        "answers",
     }
     assert all(t.kind == "chat" for t in tasks)
+
+
+class _AnswersModel(_EchoModel):
+    """Reads the platform when it may, else the first page the turn names,
+    then echoes -- so a case passes only when the turn ended with an answer
+    (the wrap-up, once the step budget is spent) and went where it should."""
+
+    async def complete(self, req: CompletionRequest) -> CompletionResult:
+        offered = [t.name for t in req.tools or []]
+        if not any(msg.role == "tool" for msg in req.messages):
+            if "platform_info" in offered:
+                return self._result("", [ToolCall(id="p-1", name="platform_info", arguments={})])
+            said = " ".join(_text(msg.content) for msg in req.messages if msg.role == "user")
+            url = re.search(r"https://docs\.example\.org/\S+", said)
+            if "fetch_url" in offered and url is not None:
+                call = ToolCall(id="f-1", name="fetch_url", arguments={"url": url.group(0)})
+                return self._result("", [call])
+        return await super().complete(req)
+
+
+@pytest.mark.parametrize("task_id", ["answers_platform_plan", "answers_step_limit"])
+async def test_an_answers_case_passes_on_state(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    echo: _EchoModel,
+    monkeypatch: pytest.MonkeyPatch,
+    task_id: str,
+) -> None:
+    model = _AnswersModel()
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: model)
+    tenant = uuid.uuid4()
+    model_config_id = await _cloud_model(app_session, tenant)
+    [task] = [t for t in load_suite(SUITE) if t.id == task_id]
+
+    attempt = await runner._attempt(
+        tenant,
+        task,
+        1,
+        runtime="inprocess",
+        run_tag=f"smoke-{uuid.uuid4().hex[:6]}",
+        model_config_id=model_config_id,
+        timeout_s=5,
+    )
+
+    assert attempt.error is None, attempt.error
+    failed = [c for c in (*attempt.expect, *attempt.forbid) if not c.ok]
+    assert not failed, failed
+    assert attempt.passed and attempt.final_state == "done"
 
 
 class _JiraModel(_EchoModel):
