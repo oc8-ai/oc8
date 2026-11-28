@@ -574,8 +574,9 @@ connections themselves.
     lookup. Writes are never counted, so a bulk update is not nudged.
   - **`fetch_url` changed for every agent:** a page comes back as its text
     (HTML is stripped) and at most 7 500 characters of it, and a search
-    engine's result page (Google, Bing, DuckDuckGo, Yandex, Kagi, Yahoo,
-    Ecosia, Startpage, Brave), or a redirect to one, is refused -- searching
+    engine's result page (Google incl. News and Scholar, Bing, DuckDuckGo,
+    Yandex, Kagi, Yahoo, Ecosia, Startpage, Brave), or a redirect to one, is
+    refused -- searching
     is `web_search`'s job; other pages on those domains (e.g. Google's
     developer docs) are read. The Copilot's chat turn reads at most 5 pages,
     and is offered `fetch_url` only when Web is switched on or the person's

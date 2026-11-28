@@ -314,6 +314,14 @@ async def test_the_engine_offers_the_copilot_fetch_url_only_when_called_for(
         ("https://brave.com/search/", False),
         ("https://www.startpage.com/do/search?q=oc8", True),
         ("https://oc8.example/search?q=pricing", False),
+        ("https://www.google.com/Search/?q=oc8", True),
+        ("https://WWW.Bing.com/SEARCH?q=oc8", True),
+        ("https://kagi.com/search/?q=oc8", True),
+        ("https://news.google.com/search?q=oc8", True),
+        ("https://news.google.de/search?q=oc8", True),
+        ("https://scholar.google.com/scholar?q=agents", True),
+        ("https://news.google.com/topics/abc", False),
+        ("https://scholar.google.com/citations?user=x", False),
     ],
 )
 def test_search_pages_are_told_apart_from_pages_on_their_domains(url: str, search: bool) -> None:

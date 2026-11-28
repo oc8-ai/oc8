@@ -585,11 +585,13 @@ _SEARCH_PAGES: tuple[tuple[re.Pattern[str], tuple[str, ...], tuple[str, ...]], .
     (re.compile(r"^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search", "/webhp"), ("q",)),
     (
         re.compile(r"^((www|html|lite)\.)?duckduckgo\.com$"),
-        ("/", "/html", "/html/", "/lite", "/lite/"),
+        ("/", "/html", "/lite"),
         ("q",),
     ),
     (re.compile(r"^(www\.)?bing\.com$"), ("/", "/search"), ("q",)),
-    (re.compile(r"^(www\.)?yandex\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search", "/search/"), ()),
+    (re.compile(r"^news\.google\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search",), ("q",)),
+    (re.compile(r"^scholar\.google\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/scholar",), ("q",)),
+    (re.compile(r"^(www\.)?yandex\.[a-z]{2,3}(\.[a-z]{2})?$"), ("/search",), ()),
     (re.compile(r"^(www\.)?kagi\.com$"), ("/search",), ()),
     (re.compile(r"^search\.brave\.com$"), ("/search",), ()),
     (re.compile(r"^(www\.)?ecosia\.org$"), ("/search",), ()),
@@ -608,7 +610,9 @@ def is_search_page(url: str) -> bool:
     except ValueError:
         return False
     host = (parts.hostname or "").lower().rstrip(".")
-    path = parts.path or "/"
+    # Paths compared case-insensitively and without a trailing slash, as the
+    # engines serve them either way.
+    path = parts.path.lower().rstrip("/") or "/"
     for pattern, paths, keys in _SEARCH_PAGES:
         if not pattern.match(host) or path not in paths:
             continue
