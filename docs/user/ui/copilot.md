@@ -243,13 +243,17 @@ searching.
 
 ## How long an answer may take
 
-One message gets at most 25 steps (a step is one model turn, with the tools it
-calls). With 3 left, Copilot is told to answer next. When the steps run out,
-or Copilot ends without writing anything, it answers once more without tools
-from what it has found and says plainly what it could not find; if even that
-fails, you get a short note with a link to the run. Copilot is also nudged when
-it calls the same tool over and over with different arguments. Work Copilot
-hands to an agent runs on that agent's own budget.
+Copilot works in legs of up to 25 steps (a step is one model turn, with the
+tools it calls). A message is one leg; when Copilot waits for your approval or
+your answer, or hands work to an agent and picks up the result, it goes on with
+a fresh 25. With 3 steps left in a leg, Copilot is told to answer next. When
+the steps run out, or Copilot ends without writing anything, it answers once
+more without tools from what it has found and says plainly what it could not
+find; if even that fails, you get a short note pointing to the run (a link in
+the web app, the words "the run in oc8" in a messenger channel). Copilot
+is also nudged when it looks something up over and over with reworded
+arguments. Work Copilot hands to an agent runs on that agent's own budget, and
+so does a follow-up Copilot runs on its own for something it keeps track of.
 
 ## Web search
 
@@ -266,9 +270,12 @@ search happens.
   numbers or text from your records. At most six searches per message, eight
   results each.
 - Copilot reads a web page (`fetch_url`) only when **Web** is on or when
-  your message, what you pinned to it or an active skill names a URL; at most
-  five pages per message. It never opens a search engine's result page: that
-  is what the Web switch is for.
+  your message names a link (`https://…`, or a bare address such as
+  `oc8.ai/pricing`) or an active skill does; at most five pages per message,
+  also counting the pages read after it handed work to an agent. When Copilot
+  picks up an agent's result, Web stays as you set it for that message. It
+  never opens a search engine's result page, nor a link that redirects to
+  one: that is what the Web switch is for.
 
 Admins set the provider under Settings → **Web search** (see
 [Settings](settings-general.md)).
