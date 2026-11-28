@@ -155,28 +155,43 @@ A preview runs in a locked-down frame, separate from oc8:
   cannot navigate oc8 or itself to another address. Forms submit nothing.
 - What the browser refuses simply does not happen. A page that tries to read
   browser storage stops at that point and shows what it had drawn up to then.
-- It **can** run its own scripts (unless scripts are off, below), play sound
-  or video that is part of the page, and use your computer's processor and
+- It **can** run its own scripts once you choose **Run scripts** (below),
+  play sound or video that is part of the page, and use your computer's processor and
   memory: a heavy page can slow down or freeze the tab. Closing the panel
   stops it.
 - A page can look like a login form. Whatever is typed into it goes nowhere,
   but do not type passwords into an artifact.
 
-**Without scripts.** A preview is shown without running its scripts, and says
-so under the preview, when:
+**Scripts start off.** Every HTML preview opens without running its scripts:
+you see the page as it is written, with nothing it would do by itself. When
+the page has scripts (a `<script>`, an `onclick=` or similar handler, or a
+`javascript:` link) and they may run, a bar above the preview says "Scripts in
+this preview are off." with **Run scripts**. Choosing it reloads the preview
+with its scripts running; **Stop scripts** shows it without them again. The
+choice holds for that one preview, for the version you ran: it is forgotten
+when you open another artifact or version, switch to another chat, or reload
+the page. There is no "always run".
 
-- the answer used restricted content;
+A page without any script shows no bar: there is nothing to run.
+
+**When Run scripts is not offered.** The preview stays without scripts, and
+says why under it, when:
+
+- the answer used restricted content (or does not say whether it did);
 - the answer is still being written (until it is saved);
-- an admin switched **Run scripts in previews** off in Settings (open previews
-  pick this up within a minute);
-- that setting could not be read.
+- an admin switched **Allow scripts in previews** off in Settings (open
+  previews pick this up within a minute, and a preview whose scripts are
+  running stops them);
+- that setting could not be read;
+- the page could not be read safely ("this page could not be read safely").
 
 Why this exists: browsers do not block WebRTC connections with the rules that
-lock down the frame. In a preview that runs scripts, it is oc8's own script in
-that preview that removes WebRTC before the page's script runs. That script
-runs next to the page's own, so it is a strong safeguard but not a wall the
-browser enforces. That is why answers with restricted content never run
-scripts, and why an admin can switch scripts off for everything at once.
+lock down the frame. Once you choose to run a preview's scripts, it is oc8's
+own script in that preview that removes WebRTC before the page's script runs.
+That script runs next to the page's own, so it is a strong safeguard but not a
+wall the browser enforces. That is why previews start without scripts, why
+answers with restricted content never run them, and why an admin can switch
+scripts off for everything at once.
 
 **Leaving the sandbox.** **Copy** and **Download** take the source out of
 oc8. A downloaded HTML file opened from your disk runs like any file you
@@ -203,8 +218,9 @@ A ` ```python ` block in an answer, and Python in the artifact Code tab, has a
   instructions):". It waits while an answer is running.
 
 Run is not offered for an answer with restricted content (it says why),
-until an answer is saved, and when an admin switched **Run scripts in
-previews** off. A server built without Python says "Python is not installed on
+until an answer is saved, and when an admin switched **Allow scripts in
+previews** off. Each run is already your own click, so Run Python needs no
+separate **Run scripts**. A server built without Python says "Python is not installed on
 this server."
 
 Known limits: tested in Chrome and Firefox; Safari is untested. Code that uses

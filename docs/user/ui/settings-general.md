@@ -26,7 +26,7 @@ backup/restore entry points, and guided setup.
 | Pilot checklist | Links to models, credentials, capas |
 | Organization | Tenant profile |
 | Credentials / secrets | Secret store entry (see also [Credentials](credentials.md)) |
-| Chat previews | **Run scripts in previews** — see below |
+| Chat previews | **Allow scripts in previews** — see below |
 | Web search | The provider for Copilot's **Web** switch — see below |
 | Speech | Dictation and read-aloud models and daily limits — see below |
 | Backup and restore | Operator hooks — full runbook in Install docs |
@@ -34,11 +34,14 @@ backup/restore entry points, and guided setup.
 
 ## Chat previews
 
-**Run scripts in previews** (on by default) lets pages and apps the assistant
-writes run their scripts in the sandboxed preview beside the chat. Turned off,
-every preview is shown without scripts and **Run** for Python is not offered.
-Open previews pick the change up within a minute. Answers with restricted
-content never run scripts, whatever this says. Why you might switch it off:
+**Allow scripts in previews** (on by default) lets people run the scripts of
+pages and apps the assistant writes, in the sandboxed preview beside the chat.
+Previews always open without scripts; with this on, a person chooses **Run
+scripts** for one preview at a time. Turned off, nobody is offered **Run
+scripts**, every preview stays without scripts, and **Run** for Python is not
+offered. Open previews pick the change up within a minute, and a preview whose
+scripts are running stops them. Answers with restricted content never run
+scripts, whatever this says. (The API field is still `runScripts`.) Why you might switch it off:
 see [Copilot — Artifacts](copilot.md#artifacts).
 
 ## Web search

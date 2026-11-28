@@ -407,7 +407,7 @@ are verified and reused, nothing is downloaded then.
 same place in the build context of the offline machine, and build the image
 there. `node scripts/vendor-pyodide.mjs --check` verifies a copied folder.
 
-**Turning it off:** an admin turning **Run scripts in previews** off hides Run
+**Turning it off:** an admin turning **Allow scripts in previews** off hides Run
 as well. To ship an image without Python at all, build it with
 `--build-arg OC8_SKIP_PYODIDE=1` (or set `OC8_SKIP_PYODIDE=1` for
 `npm run build`) and leave the folder out of the build context; Run then says
