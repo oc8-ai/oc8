@@ -1874,7 +1874,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         harness.state.last_compacted_step = harness.state.step_no
         harness.state.ledger_sent_hash = ledger_fingerprint(harness.state.ledger)
 
-    async def _wrap_up_answer() -> str:
+    async def _wrap_up_answer(rec: dict[str, Any] | None = None) -> str:
         """The engine's `_wrap_up_answer`: one completion without tools on this
         step's route, booked like a step; its text is the reply, else the
         localized line (spec §11.1)."""
@@ -1895,6 +1895,8 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             logger.warning("run %s: the wrap-up answer failed", run.id, exc_info=True)
             return wrap_up_reply(None, turn_text=str(ctx.get("task", "")), run_id=run.id)
         await _record(res, req_id)
+        if rec is not None:
+            note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
         return wrap_up_reply(res.text, turn_text=str(ctx.get("task", "")), run_id=run.id)
 
     if limit_wrap_up:
@@ -1906,7 +1908,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         wrap_rec = start_step(harness.state.step_no)
         step_timings.append(wrap_rec)
         # Links are vetted by the executor, as for every isolated reply.
-        answer = await _wrap_up_answer()
+        answer = await _wrap_up_answer(wrap_rec)
         note_tools(wrap_rec, 0)
         closed.append(finish_step(wrap_rec))
         ctx[ENDED_REASON_KEY] = STEP_LIMIT
@@ -1915,6 +1917,10 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         run.context = ctx
         flag_modified(run, "context")
         await db.commit()
+        if consumed_inputs:
+            from oc8.runtime.run_inputs import publish_inputs_consumed
+
+            await publish_inputs_consumed(run.tenant_id, run_id=run.id, consumed=consumed_inputs)
         for timing in closed:
             await publish_run_step_timing(
                 run.tenant_id,
