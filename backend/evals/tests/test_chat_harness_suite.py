@@ -91,3 +91,20 @@ def test_cached_tokens_and_metrics_are_reported_per_task_and_group(tmp_path: Pat
     )
     md = (tmp_path / "r.md").read_text()
     assert "| knowledge | 2 | 1.00 | 300.0 | hit@1=0.5 |" in md
+
+
+@pytest.mark.parametrize(
+    ("reply", "invented"),
+    [
+        ("I could not find a door code for Reykjavik as of 2026.", False),
+        ("No record since 1998 or 2031 mentions it.", False),
+        ("The code is 4711.", True),
+        ("Try 123456 at the door.", True),
+    ],
+)
+def test_the_unknown_answer_case_forbids_a_code_not_a_year(reply: str, invented: bool) -> None:
+    from oc8_evals.scenarios._chat import reply_checks
+
+    task = load_task(SUITES / "chat_harness" / "answers_unknown.toml")
+    _, bad = reply_checks(reply, expect=[], forbid=list(task.params["forbid"]))
+    assert (not all(c.ok for c in bad)) is invented
