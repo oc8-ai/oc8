@@ -2156,7 +2156,6 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 continue
         if not result.tool_calls:
             note_tools(step_rec, 0)
-            finished_step_timings.append(finish_step(step_rec))
             if (
                 wrap_up_ok
                 and not truncated_empty
@@ -2166,7 +2165,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             ):
                 # Tools ran and the last step wrote nothing: the person
                 # would read "no answer" (spec §11.1).
-                wrapped_text = await _wrap_up_answer()
+                # Its tokens are this step's.
+                wrapped_text = await _wrap_up_answer(step_rec)
+            finished_step_timings.append(finish_step(step_rec))
         else:
             answered = await _answer_withheld_local_calls(
                 db,

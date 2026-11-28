@@ -322,3 +322,22 @@ async def test_a_stopped_turn_gets_no_wrap_up(
     assert result.status == "interrupted"
     assert all(c["tools"] for c in stream.calls)
     assert "ended_reason" not in ctx
+
+
+@pytest.mark.asyncio
+async def test_the_wrap_up_is_booked_like_a_step(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same attribution as the step's own call: skill, creator, member."""
+    booked: list[dict[str, Any]] = []
+
+    async def capture(_db: Any, **kw: Any) -> None:
+        booked.append(kw)
+
+    monkeypatch.setattr("oc8.agent.engine.record_usage", capture)
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", _Stream())
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _seed(app_session, tenant, max_steps=1)
+    await _run(app_session, tenant, agent_id, run_id)
+    assert len(booked) == 2
+    assert set(booked[1]) == set(booked[0])

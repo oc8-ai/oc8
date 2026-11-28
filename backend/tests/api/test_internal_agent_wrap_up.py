@@ -143,3 +143,23 @@ async def test_the_isolated_step_offers_the_copilot_fetch_url_only_when_called_f
         agent_id, run_id = agent.id, run.id
     await _post_step(tenant, agent_id, run_id)
     assert "fetch_url" not in {t.name for t in calls[0]["tools"]}
+
+
+async def test_the_empty_step_wrap_up_books_its_tokens_on_the_step(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    timings: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+
+    async def capture(*_a: Any, timing: dict[str, Any], **_kw: Any) -> None:
+        timings.append(timing)
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.publish_run_step_timing", capture)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=1, transcript=_earlier_call())
+    await _post_step(tenant, agent_id, run_id)
+    # The step's own call (5 in) and the wrap-up's (5 in) on one step.
+    assert sum(int(t.get("tokens_in") or 0) for t in timings) == 10

@@ -1761,6 +1761,12 @@ async def run_agent(
                     cache_write_tokens=res.usage.cache_write_tokens,
                     agent_id=agent.id,
                     department_id=agent.department_id,
+                    # Attributed like the step's own call (`_record`).
+                    skill_id=active_skills[-1].skill_id if active_skills else None,
+                    skill_version_id=(
+                        active_skills[-1].skill_version_id if active_skills else None
+                    ),
+                    creator_id=active_skills[-1].creator_id if active_skills else None,
                     member_id=usage_member,
                 )
                 note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
