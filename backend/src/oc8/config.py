@@ -81,6 +81,12 @@ class Settings(BaseSettings):
     # backstop -- it is just checked once per run, not per step, so this is
     # deliberately a large finite number, not literal infinity.
     agent_max_steps: int = 200
+    # The tenant Assistant's chat turns take far fewer steps: someone is waiting
+    # for the answer, and a question that 25 steps cannot settle is better
+    # answered with what was found than chased further (spec §11.2). A
+    # per-agent `max_steps` on the Assistant still wins; delegated runs and
+    # agent runs keep `agent_max_steps`. Env: OC8_ASSISTANT_CHAT_MAX_STEPS.
+    assistant_chat_max_steps: int = 25
 
     # Stranded queued runs (oc8.runtime.reconcile.recover_stranded_runs). A run
     # is committed as `queued` BEFORE its stream entry is published, so a crash

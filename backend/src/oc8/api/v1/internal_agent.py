@@ -44,7 +44,7 @@ from oc8.agent.control_tools import (
     offered_tools,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
-from oc8.agent.engine import _max_steps
+from oc8.agent.engine import _max_steps, is_assistant_chat_turn
 from oc8.agent.harness import Harness, resolve_caps
 from oc8.agent.harness.calls import call_sig as _call_sig
 from oc8.agent.harness.calls import unique_call_ids
@@ -1416,7 +1416,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         return StepResult(done=True, text=reason, status_override="interrupted")
 
     agent, dept, conn, pinned = await _load(db, run)
-    max_steps = _max_steps(pinned["definition"])
+    max_steps = _max_steps(pinned["definition"], chat_assistant=is_assistant_chat_turn(agent, run))
 
     ctx = dict(run.context)
 
@@ -3483,7 +3483,9 @@ async def _dispatch_one_tool(
     shaped = harness.shape(
         tc,
         output,
-        max_steps=_max_steps(pinned["definition"]),
+        max_steps=_max_steps(
+            pinned["definition"], chat_assistant=is_assistant_chat_turn(agent, run)
+        ),
         tz=str(ctx.get("tz", "UTC")),
         source=source,
         error=tool_error,

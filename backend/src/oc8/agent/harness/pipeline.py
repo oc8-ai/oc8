@@ -30,9 +30,12 @@ from oc8.agent.harness.stages.b_read_before_write import read_before_write_denia
 from oc8.agent.harness.stages.c_errors import ToolError, render_error
 from oc8.agent.harness.stages.c_provenance import fence_external
 from oc8.agent.harness.stages.c_reminders import (
+    STEPS_LEFT_WARNING,
     TOOL_OUTPUT_BUDGET_WARNING_CHARS,
+    steps_left_reminder,
     tool_output_budget_reminder,
     track_repeat_tool_call,
+    track_same_tool_streak,
 )
 from oc8.agent.harness.stages.c_spill import Spill, maybe_spill
 from oc8.agent.harness.stages.d_todo import (
@@ -207,7 +210,15 @@ class Harness:
             self.state.tool_output_budget_warned = True
             budget_note = tool_output_budget_reminder(self.state.tool_output_chars)
         self.state.repeat, repeat_reminder = track_repeat_tool_call(self.state.repeat, tc)
-        reminders = [r for r in (repeat_reminder, budget_note) if r is not None]
+        self.state.tool_streak, streak_reminder = track_same_tool_streak(self.state.tool_streak, tc)
+        steps_left = max_steps - self.state.step_no
+        steps_note: str | None = None
+        if 1 <= steps_left <= STEPS_LEFT_WARNING and not self.state.steps_left_warned:
+            self.state.steps_left_warned = True
+            steps_note = steps_left_reminder(steps_left)
+        reminders = [
+            r for r in (repeat_reminder, streak_reminder, budget_note, steps_note) if r is not None
+        ]
         return ShapedResult(output=stamped, reminders=reminders, spill=spill)
 
     # ----------------------------------------------------------------- phase D

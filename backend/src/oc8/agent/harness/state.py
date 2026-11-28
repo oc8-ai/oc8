@@ -85,6 +85,10 @@ class HarnessState:
     #: `{"sig": str, "count": int}` for the consecutive-identical-call tracker,
     #: `{}` on a fresh run.
     repeat: dict[str, Any] = field(default_factory=dict)
+    #: The same-tool streak tracker (stages/c_reminders.track_same_tool_streak).
+    tool_streak: dict[str, Any] = field(default_factory=dict)
+    #: True once the "steps left" reminder was said this run.
+    steps_left_warned: bool = False
     #: Todo-continuation nudges issued so far (bounded independently of steps).
     todo_rounds: int = 0
     #: Re-verification nudges issued so far (bounded independently of steps).
@@ -172,6 +176,8 @@ class HarnessState:
             tool_output_chars=int(raw.get("tool_output_chars", 0)),
             tool_output_budget_warned=bool(raw.get("tool_output_budget_warned", False)),
             repeat=dict(raw.get("repeat") or {}),
+            tool_streak=dict(raw.get("tool_streak") or {}),
+            steps_left_warned=bool(raw.get("steps_left_warned", False)),
             todo_rounds=int(raw.get("todo_rounds", 0)),
             verify_rounds=int(raw.get("verify_rounds", 0)),
             procedure_rounds=int(raw.get("procedure_rounds", 0)),
@@ -185,7 +191,9 @@ class HarnessState:
             pinned_tools=list(raw.get("pinned_tools") or []),
             tool_catalog=[dict(card) for card in (raw.get("tool_catalog") or [])],
             unavailable_connections=[
-                dict(item) for item in (raw.get("unavailable_connections") or []) if isinstance(item, dict)
+                dict(item)
+                for item in (raw.get("unavailable_connections") or [])
+                if isinstance(item, dict)
             ],
             clarification_done=bool(raw.get("clarification_done", False)),
             masked={

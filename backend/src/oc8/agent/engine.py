@@ -287,9 +287,11 @@ def _instruction_for(skill: LoadedSkill, harness: Harness) -> str:
     return instruction_block(skill, done)
 
 
-def _max_steps(definition: dict[str, Any] | None) -> int:
+def _max_steps(definition: dict[str, Any] | None, *, chat_assistant: bool = False) -> int:
     """Step budget for a run: an agent plugin may raise it per agent for longer,
-    multi-record workflows; otherwise the framework setting applies.
+    multi-record workflows; otherwise the framework setting applies -- the
+    smaller `assistant_chat_max_steps` for the tenant Assistant's chat turns
+    (`chat_assistant`, see `is_assistant_chat_turn`).
 
     Takes the run's PINNED definition (`resolve_version(...)["definition"]`),
     not the agent row, so every runtime bounds a run by the budget of the
@@ -297,7 +299,15 @@ def _max_steps(definition: dict[str, Any] | None) -> int:
     override = (definition or {}).get("max_steps")
     if isinstance(override, int) and override > 0:
         return override
+    if chat_assistant:
+        return max(1, get_settings().assistant_chat_max_steps)
     return max(1, get_settings().agent_max_steps)
+
+
+def is_assistant_chat_turn(agent: m.Agent, run: m.AgentRun | None) -> bool:
+    """The tenant Assistant answering a person in a chat: the run the chat
+    step budget applies to. Its delegated sub-runs are not chat turns."""
+    return bool(agent.is_tenant_assistant) and run is not None and run.source == "chat"
 
 
 CancelCheck = Callable[[], Awaitable[bool]]
@@ -1144,7 +1154,9 @@ async def run_agent(
         # separately-named call to _max_steps -- both the preamble's
         # step-budget line and the loop's own range bound must agree on the
         # same number.
-        max_steps = _max_steps(pinned["definition"])
+        max_steps = _max_steps(
+            pinned["definition"], chat_assistant=is_assistant_chat_turn(agent, run_row)
+        )
 
         # Seeded from the shared preamble so an isolated run gets exactly the same
         # context (memory, KB, roster, skills catalog) as this one -- see

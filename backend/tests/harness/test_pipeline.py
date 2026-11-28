@@ -119,7 +119,10 @@ def test_budget_note_fires_once_when_the_cumulative_size_crosses_the_line() -> N
     )
     notes: list[list[str]] = []
     for i in range(10):
-        notes.append(h.shape(_call(i=i), chunk, max_steps=40, tz="UTC").reminders)
+        # A fresh tool each time: the same tool with new arguments would earn
+        # the same-tool streak nudge (spec §11.5), which is not under test here.
+        call = ToolCall(id="c", name=f"search_records_{i}", arguments={"i": i})
+        notes.append(h.shape(call, chunk, max_steps=40, tz="UTC").reminders)
     first_note_at = next(i for i, r in enumerate(notes) if r)
     assert first_note_at == 0
     assert h.state.tool_output_budget_warned is True
