@@ -4229,40 +4229,47 @@ async def execute_control_tool(
                 if _fetches_done(turn.context or {}) >= MAX_FETCHES_PER_CHAT_TURN:
                     return ControlOutcome(output=FETCH_LIMIT)
                 capped_run = turn
-        if capped_run is not None:
-            from oc8.runtime.run_context import merge_context
-
-            # Counted before the page is asked for, on the locked row: a
-            # failed fetch was still a try, and two racing calls cannot both
-            # take the last one.
-            locked = await _read_run(db, run_id=capped_run.id, tenant_id=tenant_id, lock=True)
-            done = _fetches_done((locked.context if locked is not None else None) or {})
-            if locked is None or done >= MAX_FETCHES_PER_CHAT_TURN:
-                return ControlOutcome(output=FETCH_LIMIT)
-            await merge_context(db, locked, {FETCH_COUNT_KEY: done + 1})
         from oc8.knowledge.connectors.base import ConnectorError
         from oc8.knowledge.connectors.fetcher import RedirectRefused, safe_fetch
 
+        fetch_error: str | None = None
+        text, content_type = "", ""
         try:
             text, content_type = await safe_fetch(url, refuse_hop=is_search_page)
         except RedirectRefused:
-            return ControlOutcome(output=FETCH_SEARCH_REFUSED)
+            fetch_error = FETCH_SEARCH_REFUSED
         except ConnectorError as exc:
             from oc8.net.outbound import OutboundBlocked
 
             if isinstance(exc.__cause__, OutboundBlocked):
                 # The guard's text names the address the host resolved to;
                 # an internal one is not the model's (or a prompt's) business.
-                return ControlOutcome(
-                    output=f"ERROR: could not fetch {url!r}: the address is not reachable "
+                fetch_error = (
+                    f"ERROR: could not fetch {url!r}: the address is not reachable "
                     "from oc8 (private or blocked network)"
                 )
-            return ControlOutcome(output=f"ERROR: could not fetch {url!r}: {exc}")
+            else:
+                fetch_error = f"ERROR: could not fetch {url!r}: {exc}"
         except Exception as exc:
             # A bad URL/network failure is the model's problem to react to, not a
             # run-crashing exception; every other branch in this dispatcher returns
             # an ERROR string for its own failure modes the same way.
-            return ControlOutcome(output=f"ERROR: could not fetch {url!r}: {exc}")
+            fetch_error = f"ERROR: could not fetch {url!r}: {exc}"
+        if capped_run is not None:
+            from oc8.runtime.run_context import merge_context
+
+            # Counted after the page answered, on the locked row, like
+            # web_search: the row is never held FOR UPDATE across the fetch's
+            # up to 10 s (the person's Stop and steering write it). A failed
+            # fetch was still a try; a racing call that took the last one
+            # meanwhile gets its page withheld.
+            locked = await _read_run(db, run_id=capped_run.id, tenant_id=tenant_id, lock=True)
+            done = _fetches_done((locked.context if locked is not None else None) or {})
+            if locked is None or done >= MAX_FETCHES_PER_CHAT_TURN:
+                return ControlOutcome(output=FETCH_LIMIT)
+            await merge_context(db, locked, {FETCH_COUNT_KEY: done + 1})
+        if fetch_error is not None:
+            return ControlOutcome(output=fetch_error)
         await record_activity(
             db,
             tenant_id=tenant_id,

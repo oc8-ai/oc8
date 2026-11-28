@@ -349,3 +349,39 @@ async def test_a_redirect_to_a_search_page_is_refused(
         out = await _fetch(db, agent, task, run, "https://oc8.example/go")
     assert out.startswith("ERROR") and "web_search" in out
     assert hops == ["https://oc8.example/go"]
+
+
+@pytest.mark.asyncio
+async def test_the_run_row_is_not_locked_while_the_page_loads(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fetch can take 10 s; the run's row (its Stop, its steering) must
+    stay free meanwhile. The count is taken after the page answered."""
+    from sqlalchemy import text
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=True)
+    free_during_fetch: list[bool] = []
+
+    async def fake_safe_fetch(url: str, **_: Any) -> tuple[str, str]:
+        async with app_session(tenant) as other:
+            try:
+                await other.execute(
+                    text("SELECT id FROM agent_run WHERE id = :id FOR UPDATE NOWAIT"),
+                    {"id": run.id},
+                )
+                free_during_fetch.append(True)
+            except Exception:
+                free_during_fetch.append(False)
+                raise
+        return _PAGE, "text/html"
+
+    monkeypatch.setattr("oc8.knowledge.connectors.fetcher.safe_fetch", fake_safe_fetch)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run.id)
+        out = await _fetch(db, agent, task, run, "https://oc8.example/pricing")
+        await db.refresh(run)
+        assert run.context.get("url_fetches") == 1
+    assert free_during_fetch == [True]
+    assert not out.startswith("ERROR")
