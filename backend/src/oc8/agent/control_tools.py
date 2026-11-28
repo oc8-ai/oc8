@@ -3634,14 +3634,9 @@ async def _read_run(
 
 
 def _oc8_version() -> str:
-    from importlib.metadata import PackageNotFoundError, version
-
     from oc8 import __version__
 
-    try:
-        return version("oc8")
-    except PackageNotFoundError:
-        return __version__
+    return __version__
 
 
 async def _may_view_budget(
