@@ -553,6 +553,22 @@ async def agent_has_own_login_binding(db: AsyncSession, agent: m.Agent) -> bool:
     return bool(needs_login)
 
 
+async def _task_runs_restricted(
+    db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
+) -> bool:
+    """Whether any run of the task carries restricted material."""
+    found = await db.scalar(
+        select(m.AgentRun.id)
+        .where(
+            m.AgentRun.tenant_id == tenant_id,
+            m.AgentRun.task_id == task_id,
+            m.AgentRun.context["contains_restricted"].as_boolean().is_(True),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 async def _person_of_task_runs(
     db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
 ) -> str | None:
@@ -629,6 +645,7 @@ async def _maybe_wake_parent(
     finished_run_id: uuid.UUID | None = None,
     temporary_chat: bool = False,
     chat_turn: dict[str, Any] | None = None,
+    restricted: bool = False,
 ) -> uuid.UUID | None:
     """Create a follow-up run for the team lead that delegated this sub-run, so
     it can react to the outcome (§7). Returns the new run's id for the caller to
@@ -670,6 +687,15 @@ async def _maybe_wake_parent(
         "parent_task_id": str(parent.id),
         "delegation_depth": delegation_depth,
     }
+    # The result above is the sub-run's own text: when the sub-run read
+    # restricted material (`restricted`), or the lead's task already was
+    # restricted, the wake-up is restricted from its first call -- one-way,
+    # like every leg -- so its model stays local and Web stays off.
+    restricted = restricted or await _task_runs_restricted(
+        db, tenant_id=tenant_id, task_id=parent.id
+    )
+    if restricted:
+        context["contains_restricted"] = True
     if finished_run_id is not None:
         # The causal link back: wake-up -> the sub-run that finished -> its
         # `parent_run_id`, the run that delegated. The only way a turn without
@@ -751,7 +777,7 @@ async def _maybe_wake_parent(
             context[TEMPORARY_CHAT_KEY] = True
         # Web only if the turn had it, and the turn's fetch count, so the
         # wake-up answers under the turn's terms (`oc8.runtime.chat_turn`).
-        context.update(wake_context(chat_turn))
+        context.update(wake_context(chat_turn, restricted=restricted))
     wake = await repo.create(
         tenant_id=tenant_id,
         agent_id=parent.assigned_agent_id,
@@ -1628,6 +1654,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         for_person=(run.context or {}).get(FOR_PERSON),
                         temporary_chat=is_temporary_run(run.context),
                         chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
+                        restricted=bool((run.context or {}).get("contains_restricted")),
                         finished_run_id=run.id,
                     )
                     if wake_id is not None:
@@ -1812,6 +1839,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                                 for_person=(run.context or {}).get(FOR_PERSON),
                                 temporary_chat=is_temporary_run(run.context),
                                 chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
+                                restricted=bool((run.context or {}).get("contains_restricted")),
                                 finished_run_id=run.id,
                             )
                             if wake_id is not None:
@@ -1970,6 +1998,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             for_person=(run.context or {}).get(FOR_PERSON),
                             temporary_chat=is_temporary_run(run.context),
                             chat_turn=(run.context or {}).get(CHAT_TURN_KEY),
+                            restricted=bool((run.context or {}).get("contains_restricted"))
+                            or bool(getattr(result, "contains_restricted", False)),
                             finished_run_id=run.id,
                         )
                         if wake_id is not None:

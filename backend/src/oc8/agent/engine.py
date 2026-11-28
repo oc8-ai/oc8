@@ -1212,7 +1212,12 @@ async def run_agent(
                 )
         assigned_skills = preamble.assigned_skills
         skill_tool_names = preamble.skill_tool_names
-        contains_restricted = preamble.contains_restricted
+        # One-way over the run: a run that starts already restricted (a
+        # wake-up that reads a restricted sub-run's result, a resumed leg)
+        # stays so, not only one whose own preamble read restricted text.
+        contains_restricted = preamble.contains_restricted or bool(
+            run_row is not None and (run_row.context or {}).get("contains_restricted")
+        )
         if contains_restricted and run_row is not None:
             # Restricted from the start (knowledge, replayed answers): on the
             # run now, so a reply recorded after a crash honours it too (see

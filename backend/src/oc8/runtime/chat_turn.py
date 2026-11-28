@@ -34,15 +34,20 @@ def turn_snapshot(context: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if isinstance(carried, dict):
         return dict(carried)
     snap = {k: ctx[k] for k in _CARRIED if ctx.get(k) not in (None, False, 0)}
+    if ctx.get("contains_restricted"):
+        # A restricted turn's wake-up continues restricted, and a search
+        # query leaves the organisation: Web stays off for it.
+        snap.pop("web_search", None)
     return snap or None
 
 
-def wake_context(snapshot: Mapping[str, Any] | None) -> dict[str, Any]:
+def wake_context(snapshot: Mapping[str, Any] | None, *, restricted: bool = False) -> dict[str, Any]:
     """The context keys a chat wake-up restores from the carried snapshot:
-    Web only when the turn had it, and the turn's fetch count."""
+    Web only when the turn had it and the wake-up is not `restricted`, and
+    the turn's fetch count."""
     snap = snapshot if isinstance(snapshot, Mapping) else {}
     out: dict[str, Any] = {}
-    if snap.get("web_search") is True:
+    if snap.get("web_search") is True and not restricted:
         out["web_search"] = True
     fetches = snap.get("url_fetches")
     if isinstance(fetches, int) and fetches > 0:
