@@ -12,6 +12,7 @@ connection's tools stay entirely the connection's business.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -3666,31 +3667,45 @@ async def _platform_info(
     person's usage; budget limits, plan quotas, licences and usage only for a
     budget viewer, as everywhere else in the product."""
     from oc8.edition.tools import tenant_has_capability
-    from oc8.licensing import ALL_CAPABILITIES, get_plan_info_provider
+    from oc8.licensing import ALL_CAPABILITIES
+    from oc8.licensing import plan as plan_seam
+    from oc8.runtime.fencing import one_line
 
     settings = get_settings()
     held = sorted([c for c in ALL_CAPABILITIES if await tenant_has_capability(tenant_id, c)])
-    lines = [
-        f"oc8 version: {_oc8_version()}",
-        f"Edition: {'Enterprise' if held else 'Community'}",
-        f"Capabilities held: {', '.join(held) if held else 'none beyond Community'}",
-    ]
     viewer = await _may_view_budget(db, tenant_id=tenant_id, task=task, run_id=run_id)
     plan = None
-    provider = get_plan_info_provider()
+    provider = plan_seam.get_plan_info_provider()
     if provider is not None:
         try:
-            plan = await provider(tenant_id)
-        except Exception:
-            logger.warning("the plan info provider failed", exc_info=True)
+            plan = await asyncio.wait_for(
+                provider(tenant_id), timeout=plan_seam.PLAN_INFO_TIMEOUT_S
+            )
+        except TimeoutError:
+            logger.warning("plan info provider timed out for tenant %s", tenant_id)
+        except Exception as exc:
+            # The type only: the provider's message may carry its payload.
+            logger.warning(
+                "plan info provider failed for tenant %s: %s", tenant_id, type(exc).__name__
+            )
+    lines = [f"oc8 version: {_oc8_version()}"]
+    if plan is None:
+        lines.append(f"Edition: {'Enterprise' if held else 'Community'}")
+    elif plan.edition_label:
+        lines.append(f"Edition: {one_line(plan.edition_label, 80)}")
+    lines.append(f"Capabilities held: {', '.join(held) if held else 'none beyond Community'}")
     docs = settings.docs_url.strip()
     if plan is None:
         where = docs or "the organisation's administrator"
         lines.append(f"Plan: Plan details are not available on this installation; see {where}.")
     else:
-        lines.append(f"Plan: {plan.plan_name} ({plan.plan_code})")
-        if plan.features:
-            lines.append("Included: " + "; ".join(str(f) for f in plan.features))
+        lines.append(f"Plan: {one_line(plan.plan_name, 80)} ({one_line(plan.plan_code, 40)})")
+        features = [
+            one_line(str(f), plan_seam.MAX_FEATURE_CHARS)
+            for f in list(plan.features)[: plan_seam.MAX_FEATURES]
+        ]
+        if features:
+            lines.append("Included: " + "; ".join(features))
         if plan.resets_at is not None:
             lines.append(f"Quotas reset: {plan.resets_at.date().isoformat()}")
         if viewer:
@@ -3699,8 +3714,9 @@ async def _platform_info(
                 lines.append(f"Plan limits: {quotas}")
             if plan.licence_count is not None:
                 lines.append(f"Licences: {plan.licence_count}")
-        if plan.pricing_url:
-            lines.append(f"Plans and pricing: {plan.pricing_url}")
+        pricing = one_line(plan.pricing_url or "", 300)
+        if pricing.startswith("https://") and " " not in pricing:
+            lines.append(f"Plans and pricing: {pricing}")
     if viewer:
         budget = await get_budget(db, tenant_id=tenant_id, department_id=None)
         used = await current_month_tokens(db, tenant_id=tenant_id, department_id=None)
