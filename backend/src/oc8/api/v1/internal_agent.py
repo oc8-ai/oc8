@@ -39,6 +39,7 @@ from oc8.agent.control_tools import (
     ControlOutcome,
     audited_decision,
     execute_control_tool,
+    fetch_url_offered,
     has_readable_context,
     has_released_knowledge,
     offered_tools,
@@ -1706,6 +1707,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,
         edition_tools=edition.neutral_tools(),
         temporary_chat=await in_temporary_chat(db, ctx),
+        offer_fetch_url=fetch_url_offered(
+            agent,
+            source=run.source,
+            context=ctx,
+            skill_texts=[s.definition.instruction for s in active_skills],
+        ),
     )
     # Code mode (ruling 6): seed the generated SDK once tools are known so
     # every later /step can return it as sdk_py for the shell to write.

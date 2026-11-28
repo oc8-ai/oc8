@@ -37,6 +37,7 @@ from oc8.agent.control_tools import (
     audit_edition_call,
     audited_decision,
     execute_control_tool,
+    fetch_url_offered,
     has_readable_context,
     has_released_knowledge,
     offered_tools,
@@ -1380,6 +1381,12 @@ async def run_agent(
                     offer_direct_access=direct_run is not None,
                     offer_web_search=has_web_search,
                     temporary_chat=temporary_chat,
+                    offer_fetch_url=fetch_url_offered(
+                        agent,
+                        source=run_row.source if run_row is not None else None,
+                        context=run_row.context if run_row is not None else None,
+                        skill_texts=[s.definition.instruction for s in active_skills],
+                    ),
                 )
 
             # Per-run harness state (spec §3.3): the repeat-call tracker and the

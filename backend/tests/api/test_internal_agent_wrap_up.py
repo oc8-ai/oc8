@@ -123,3 +123,23 @@ async def test_a_run_that_is_not_a_chat_turn_keeps_the_step_limit_line(
     body = await _post_step(tenant, agent_id, run_id)
     assert body["text"] == "Reached step limit."
     assert calls == []
+
+
+async def test_the_isolated_step_offers_the_copilot_fetch_url_only_when_called_for(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §11.3, parity with the engine's offer
+    (tests/agents/test_fetch_url_answers.py)."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _fake_stream(calls)
+    )
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.is_tenant_assistant = True
+        run.source = "chat"
+        run.context = {**run.context, "task": "Alice: Was ist im Free Plan enthalten?"}
+        agent_id, run_id = agent.id, run.id
+    await _post_step(tenant, agent_id, run_id)
+    assert "fetch_url" not in {t.name for t in calls[0]["tools"]}

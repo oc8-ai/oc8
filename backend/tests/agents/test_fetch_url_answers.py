@@ -1,0 +1,291 @@
+"""fetch_url for answers (spec §11.3): a page comes back as its text, under the
+spill threshold, so the model sees the body rather than the `<head>`; a search
+engine's result page is refused; the Copilot's chat turn fetches at most
+MAX_FETCHES_PER_CHAT_TURN pages, and is offered the tool only when the Web
+switch is on or a URL was named. Agents are unaffected by the last two."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+
+from oc8 import models as m
+from oc8.agent.control_tools import (
+    FETCH_URL,
+    MAX_FETCHES_PER_CHAT_TURN,
+    execute_control_tool,
+    fetch_url_offered,
+    offered_tools,
+)
+from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
+from oc8.authz.pdp import Decision, Effect
+from oc8.modelrouter import ToolCall
+
+_PAGE = (
+    "<html><head><title>Pricing</title><style>body{color:red}</style>"
+    "<script>var tracking = 1;</script></head><body><nav>Home</nav>"
+    "<main><h1>Free plan</h1><p>Includes 3 agents and 1 million tokens.</p></main>"
+    + ("<p>filler paragraph</p>" * 3000)
+    + "</body></html>"
+)
+
+
+async def _seed(
+    db: Any, tenant: uuid.UUID, *, assistant: bool, source: str = "chat", **ctx: Any
+) -> tuple[m.Agent, m.Task, m.AgentRun]:
+    dept = m.Department(tenant_id=tenant, name="Ops", frame={})
+    db.add(dept)
+    await db.flush()
+    agent = m.Agent(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Copilot" if assistant else "Writer",
+        is_tenant_assistant=assistant,
+        definition={},
+        presentation={},
+        narrowing={},
+    )
+    db.add(agent)
+    await db.flush()
+    task = m.Task(tenant_id=tenant, department_id=dept.id, title="t", state="in_progress")
+    db.add(task)
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        source=source,
+        state="running",
+        context={"task": "Alice: read https://oc8.example/pricing", **ctx},
+    )
+    db.add(run)
+    await db.flush()
+    return agent, task, run
+
+
+async def _fetch(db: Any, agent: m.Agent, task: m.Task, run: m.AgentRun, url: str) -> str:
+    outcome = await execute_control_tool(
+        db,
+        tenant_id=agent.tenant_id,
+        agent=agent,
+        task=task,
+        tc=ToolCall(id="c", name="fetch_url", arguments={"url": url}),
+        decision=Decision(Effect.ALLOW),
+        assigned_skills=[],
+        active_skills=[],
+        mcp_conn=None,
+        originating_operator=None,
+        run_id=run.id,
+    )
+    assert outcome is not None
+    return outcome.output
+
+
+@pytest.fixture
+def fetched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: list[str] = []
+
+    async def fake_safe_fetch(url: str, **_: Any) -> tuple[str, str]:
+        seen.append(url)
+        return _PAGE, "text/html"
+
+    monkeypatch.setattr("oc8.knowledge.connectors.fetcher.safe_fetch", fake_safe_fetch)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_page_comes_back_as_text_under_the_spill_threshold(
+    app_session: Any, fetched: list[str]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        out = await _fetch(db, agent, task, run, "https://oc8.example/pricing")
+    assert "Includes 3 agents and 1 million tokens." in out
+    assert "<p>" not in out and "tracking" not in out and "color:red" not in out
+    # The step stamp goes in front; the whole result still is not spilled.
+    assert len(out) < SPILL_THRESHOLD_CHARS - 200
+    assert "[truncated" in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.google.com/search?q=oc8+free+plan",
+        "https://www.google.de/search?q=oc8",
+        "https://www.bing.com/search?q=oc8",
+        "https://duckduckgo.com/?q=oc8",
+        "https://html.duckduckgo.com/html/?q=oc8",
+        "https://search.yahoo.com/search?p=oc8",
+        "https://www.ecosia.org/search?q=oc8",
+        "https://www.startpage.com/do/search?q=oc8",
+        "https://search.brave.com/search?q=oc8",
+    ],
+)
+async def test_a_search_engine_result_page_is_refused(
+    app_session: Any, fetched: list[str], url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        out = await _fetch(db, agent, task, run, url)
+    assert out.startswith("ERROR") and "web_search" in out and "Web" in out
+    assert fetched == []
+
+
+@pytest.mark.asyncio
+async def test_a_non_search_page_on_a_search_engines_domain_is_read(
+    app_session: Any, fetched: list[str]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        out = await _fetch(db, agent, task, run, "https://developers.google.com/docs/api")
+    assert not out.startswith("ERROR")
+
+
+@pytest.mark.asyncio
+async def test_the_copilots_chat_turn_fetches_at_most_five_pages(
+    app_session: Any, fetched: list[str]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=True)
+        outs = [
+            await _fetch(db, agent, task, run, f"https://oc8.example/p{n}")
+            for n in range(MAX_FETCHES_PER_CHAT_TURN + 1)
+        ]
+    assert MAX_FETCHES_PER_CHAT_TURN == 5
+    assert all(not o.startswith("ERROR") for o in outs[:-1])
+    assert outs[-1].startswith("ERROR") and "5 pages" in outs[-1]
+    assert len(fetched) == MAX_FETCHES_PER_CHAT_TURN
+
+
+@pytest.mark.asyncio
+async def test_an_agent_has_no_fetch_cap(app_session: Any, fetched: list[str]) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        outs = [
+            await _fetch(db, agent, task, run, f"https://oc8.example/p{n}")
+            for n in range(MAX_FETCHES_PER_CHAT_TURN + 1)
+        ]
+    assert all(not o.startswith("ERROR") for o in outs)
+
+
+@pytest.mark.asyncio
+async def test_the_copilot_is_refused_a_fetch_its_turn_never_offered(
+    app_session: Any, fetched: list[str]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(
+            db, tenant, assistant=True, task="Alice: Was ist im Free Plan enthalten?"
+        )
+        out = await _fetch(db, agent, task, run, "https://oc8.example/pricing")
+    assert out.startswith("ERROR") and "not offered" in out
+    assert fetched == []
+
+
+def _assistant() -> m.Agent:
+    return m.Agent(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        department_id=uuid.uuid4(),
+        name="Copilot",
+        is_tenant_assistant=True,
+        definition={},
+    )
+
+
+def test_the_copilot_is_offered_fetch_url_only_when_the_turn_calls_for_it() -> None:
+    copilot = _assistant()
+    plain = {"task": "Alice: Was ist im Free Plan enthalten?"}
+    assert not fetch_url_offered(copilot, source="chat", context=plain)
+    # The Web switch.
+    assert fetch_url_offered(copilot, source="chat", context={**plain, "web_search": True})
+    # A URL in the person's turn, in what is pinned to it, or in an active skill.
+    assert fetch_url_offered(
+        copilot, source="chat", context={"task": "Alice: summarise https://x.example/a"}
+    )
+    assert fetch_url_offered(
+        copilot,
+        source="chat",
+        context={**plain, "context_manifest": [{"title": "Spec", "url": "https://x.example"}]},
+    )
+    assert fetch_url_offered(
+        copilot, source="chat", context=plain, skill_texts=["Check http://status.example daily"]
+    )
+    # Not a chat turn, or not the Copilot: as before.
+    assert fetch_url_offered(copilot, source="delegation", context=plain)
+    writer = m.Agent(tenant_id=uuid.uuid4(), department_id=uuid.uuid4(), name="Writer")
+    assert fetch_url_offered(writer, source="chat", context=plain)
+
+
+def test_offered_tools_withholds_fetch_url_when_told() -> None:
+    copilot = _assistant()
+
+    def names(**kw: Any) -> set[str]:
+        return {
+            t.name
+            for t in offered_tools(
+                copilot, assigned_skills=[], active_skills=[], mcp_tools=[], **kw
+            )
+        }
+
+    assert FETCH_URL.name in names()
+    assert FETCH_URL.name not in names(offer_fetch_url=False)
+
+
+def test_the_description_says_not_to_search_with_it() -> None:
+    text = FETCH_URL.description
+    assert "never to search" in text
+    assert "web_search" in text
+
+
+class _Answers:
+    def __init__(self) -> None:
+        self.tools: list[set[str]] = []
+
+    def __call__(self, *args: Any, **kw: Any) -> Any:
+        from oc8.modelrouter import CompletionResult, Usage, chunk_from_result
+
+        self.tools.append({t.name for t in kw.get("tools") or []})
+
+        async def _gen() -> Any:
+            yield chunk_from_result(
+                CompletionResult(
+                    text="An answer.",
+                    tool_calls=[],
+                    usage=Usage(tokens_in=1, tokens_out=1),
+                    stop_reason="stop",
+                    provider="fake",
+                    model="fake",
+                )
+            )
+
+        return _gen()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ctx", "offered"),
+    [
+        ({"task": "Alice: Was ist im Free Plan enthalten?"}, False),
+        ({"task": "Alice: Was ist im Free Plan enthalten?", "web_search": True}, True),
+        ({"task": "Alice: summarise https://oc8.example/pricing"}, True),
+    ],
+)
+async def test_the_engine_offers_the_copilot_fetch_url_only_when_called_for(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, ctx: dict[str, Any], offered: bool
+) -> None:
+    from oc8.agent.engine import run_agent
+
+    stream = _Answers()
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _seed(db, tenant, assistant=True, **ctx)
+        await run_agent(db, agent=agent, task_text=ctx["task"], tenant_id=tenant, run_id=run.id)
+    assert (FETCH_URL.name in stream.tools[0]) is offered
