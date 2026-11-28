@@ -1903,7 +1903,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         )
         try:
             res = await _complete(
-                wrap_up_messages(shaped),
+                wrap_up_messages(shaped, context_window_tokens=harness.caps.context_window_tokens),
                 with_prompt_cache_key(resolved_params, str(run.id)),
                 req_id,
                 tls=[],

@@ -245,12 +245,15 @@ def test_parallel_results_become_one_user_turn() -> None:
     assert all(f"hit {n}" in msgs[-1].content for n in range(3))
 
 
-def test_a_long_transcript_keeps_the_question_and_the_latest_work() -> None:
-    from oc8.agent.harness.wrap_up import WRAP_UP_MAX_CHARS
+def test_a_long_transcript_keeps_this_turns_question_and_the_latest_work() -> None:
+    from oc8.agent.harness.wrap_up import wrap_up_char_budget
 
     turns: list[NeutralMessage] = [
         NeutralMessage(role="system", content="sys"),
-        NeutralMessage(role="user", content="the question"),
+        # Earlier turns of the chat, replayed: the first to go.
+        NeutralMessage(role="user", content="an old question " + "o" * 20_000),
+        NeutralMessage(role="assistant", content="an old answer"),
+        NeutralMessage(role="user", content="this turn's question"),
     ]
     for n in range(40):
         turns.append(
@@ -268,15 +271,19 @@ def test_a_long_transcript_keeps_the_question_and_the_latest_work() -> None:
                 name="fetch_url",
             )
         )
-    msgs = wrap_up_messages(turns)
-    assert sum(len(str(msg.content)) for msg in msgs) <= WRAP_UP_MAX_CHARS + 2_000
-    assert msgs[0].content == "sys" and "the question" in str(msgs[1].content)
-    assert "page 39" in str(msgs[-1].content) and "page 0 " not in "".join(
-        str(x.content) for x in msgs
-    )
-    assert "earlier steps omitted" in "".join(str(x.content) for x in msgs)
+    window = 128_000
+    msgs = wrap_up_messages(turns, context_window_tokens=window)
+    text = "".join(str(x.content) for x in msgs)
+    assert sum(len(str(msg.content)) for msg in msgs) <= wrap_up_char_budget(window) + 2_000
+    assert msgs[0].content == "sys"
+    assert "this turn's question" in text and "an old question" not in text
+    assert "page 39" in str(msgs[-1].content) and "page 0 " not in text
+    assert "earlier steps omitted" in text
     roles = [msg.role for msg in msgs]
     assert all(a != b for a, b in itertools.pairwise(roles)), roles
+    # A smaller window cuts more.
+    small = wrap_up_messages(turns, context_window_tokens=32_000)
+    assert len("".join(str(x.content) for x in small)) < len(text)
 
 
 @pytest.mark.parametrize(

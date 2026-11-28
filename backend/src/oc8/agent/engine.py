@@ -1740,7 +1740,9 @@ async def run_agent(
                             primary=active_route.get("config"),
                             no_config_provider=active_route.get("provider", provider),
                             no_config_model=active_route.get("model", model),
-                            messages=wrap_up_messages(shaped),
+                            messages=wrap_up_messages(
+                                shaped, context_window_tokens=harness.caps.context_window_tokens
+                            ),
                             tools=[],
                             params=with_prompt_cache_key(
                                 resolved_params,

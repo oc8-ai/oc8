@@ -48,14 +48,23 @@ def wrap_up_applies(source: str | None, context: Mapping[str, Any] | None) -> bo
     return not is_followup(context)
 
 
-#: The wrap-up request's size, in characters, beyond which its oldest
-#: steps are cut (roughly 100k tokens): the step that ran out may already
-#: have been near the model's window, and this call must not fail on it.
-WRAP_UP_MAX_CHARS = 400_000
+#: Characters per token assumed when sizing the wrap-up request (low on
+#: purpose: code, numbers and German run shorter than English prose), and the
+#: share of the model's window it may fill -- the rest is for the answer.
+_CHARS_PER_TOKEN = 3
+_WINDOW_SHARE = 0.75
 _OMITTED = "[{n} earlier steps omitted to fit]"
 
 
-def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]:
+def wrap_up_char_budget(context_window_tokens: int) -> int:
+    """How many characters the wrap-up request may hold for a model with this
+    context window (`ModelCaps.context_window_tokens`)."""
+    return int(max(1, context_window_tokens) * _WINDOW_SHARE * _CHARS_PER_TOKEN)
+
+
+def wrap_up_messages(
+    messages: Sequence[NeutralMessage], *, context_window_tokens: int = 128_000
+) -> list[NeutralMessage]:
     """The transcript as plain text turns plus the wrap-up instruction.
 
     A provider may refuse tool-call blocks in a request that offers no tools,
@@ -63,8 +72,12 @@ def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]
     turn naming the tool. Provider replay blocks belong to those calls and are
     dropped with them. Adjacent turns of one role are then merged (parallel
     results, the last result and the instruction), as strict providers
-    require alternating turns, and a transcript over WRAP_UP_MAX_CHARS loses
-    its oldest steps -- never the system prompt or the person's question."""
+    require alternating turns, and a transcript over the model's window
+    (`wrap_up_char_budget`) loses its oldest turns -- earlier chat turns
+    first, then this turn's oldest steps; never the system prompt or this
+    turn's question (the last message the person wrote)."""
+    # One flat turn per message, so this index holds in `flat` too.
+    question = max((i for i, msg in enumerate(messages) if msg.role == "user"), default=-1)
     flat: list[NeutralMessage] = []
     for message in messages:
         if message.role == "tool":
@@ -92,32 +105,42 @@ def wrap_up_messages(messages: Sequence[NeutralMessage]) -> list[NeutralMessage]
             )
         )
     flat.append(NeutralMessage(role="user", content=wrap_up_instruction()))
-    return _merge_roles(_tail_cut(flat))
+    return _merge_roles(_tail_cut(flat, question, wrap_up_char_budget(context_window_tokens)))
 
 
 def _size(message: NeutralMessage) -> int:
     return len(message.content) if isinstance(message.content, str) else len(_text_of(message))
 
 
-def _tail_cut(flat: list[NeutralMessage]) -> list[NeutralMessage]:
-    """Keep the head (system turns and the first user turn) and as many of
-    the latest turns as fit; one line says how many were left out."""
-    if sum(_size(msg) for msg in flat) <= WRAP_UP_MAX_CHARS:
+def _tail_cut(flat: list[NeutralMessage], question: int, budget: int) -> list[NeutralMessage]:
+    """Keep the system turns, this turn's question and as many of the latest
+    other turns as fit, in their order; one line says how many were left
+    out. `question` is the index of the person's message (-1: none). The
+    instruction at the end is always kept."""
+    if sum(_size(msg) for msg in flat) <= budget:
         return flat
-    head_end = next((i + 1 for i, msg in enumerate(flat) if msg.role == "user"), 0)
-    head, rest = flat[:head_end], flat[head_end:]
-    room = WRAP_UP_MAX_CHARS - sum(_size(msg) for msg in head)
-    kept: list[NeutralMessage] = []
-    for message in reversed(rest):
-        if kept and _size(message) > room:
+    pinned = {i for i, msg in enumerate(flat) if msg.role == "system" or i == question}
+    pinned.add(len(flat) - 1)
+    room = budget - sum(_size(flat[i]) for i in pinned)
+    keep = set(pinned)
+    for i in range(len(flat) - 1, -1, -1):
+        if i in pinned:
+            continue
+        if _size(flat[i]) > room:
             break
-        kept.append(message)
-        room -= _size(message)
-    kept.reverse()
-    dropped = len(rest) - len(kept)
-    if dropped:
-        head.append(NeutralMessage(role="user", content=_OMITTED.format(n=dropped)))
-    return head + kept
+        keep.add(i)
+        room -= _size(flat[i])
+    dropped = len(flat) - len(keep)
+    out: list[NeutralMessage] = []
+    marked = False
+    for i, msg in enumerate(flat):
+        if i not in keep:
+            if not marked:
+                out.append(NeutralMessage(role="user", content=_OMITTED.format(n=dropped)))
+                marked = True
+            continue
+        out.append(msg)
+    return out
 
 
 def _merge_roles(flat: list[NeutralMessage]) -> list[NeutralMessage]:
