@@ -746,9 +746,10 @@ async def test_build_run_preamble_grants_permissions_the_human_behind_the_chat_h
     assert perm(AGENT, VIEW) in preamble.copilot_permissions
     joined = "\n".join(msg.content for msg in preamble.messages if isinstance(msg.content, str))
     # member has no display_name set, so the run-context "Acting for" line
-    # falls back to subject -- also proves _gated_copilot_permissions reused
-    # this same resolved actor rather than re-resolving it a second time.
-    assert f"- Acting for: {member.subject}" in joined
+    # falls back to the (non-email) subject, fenced as profile text -- also
+    # proves _gated_copilot_permissions reused this same resolved actor
+    # rather than re-resolving it a second time.
+    assert f'<external source="member profile">\n{member.subject}\n</external>' in joined
 
 
 def test_system_prompt_has_no_status_opener_for_the_assistant() -> None:
