@@ -3502,6 +3502,8 @@ async def _dispatch_one_tool(
         tz=str(ctx.get("tz", "UTC")),
         source=source,
         error=tool_error,
+        tier=tier,
+        answer_next=wrap_up_applies(run.source, ctx),
     )
     output = shaped.output
     shaped.reminders.extend(flip_lines)

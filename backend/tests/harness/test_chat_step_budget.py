@@ -31,34 +31,63 @@ def test_the_assistants_chat_turn_gets_the_chat_budget() -> None:
     assert _max_steps({"max_steps": 40}, chat_assistant=True) == 40
 
 
-def test_the_same_tool_with_new_arguments_is_nudged_at_the_fourth_call() -> None:
+def _streak(calls: list[tuple[int, ToolCall]], tier: str | None = "read") -> list[str | None]:
     state: dict[str, Any] = {}
-    reminders: list[str | None] = []
-    for n in range(SAME_TOOL_STREAK + 1):
-        state, reminder = track_same_tool_streak(state, _call(url=f"https://x/{n}"))
-        reminders.append(reminder)
+    out: list[str | None] = []
+    for step, call in calls:
+        state, reminder = track_same_tool_streak(state, call, step_no=step, tier=tier)
+        out.append(reminder)
+    return out
+
+
+def test_a_reading_tool_with_new_arguments_is_nudged_at_the_fourth_step() -> None:
+    reminders = _streak([(n, _call(url=f"https://x/{n}")) for n in range(1, SAME_TOOL_STREAK + 2)])
     assert reminders[: SAME_TOOL_STREAK - 1] == [None] * (SAME_TOOL_STREAK - 1)
     nudge = reminders[SAME_TOOL_STREAK - 1]
-    assert nudge is not None and "'fetch_url' 4 times in a row" in nudge
+    assert nudge is not None and "'fetch_url' in 4 steps in a row" in nudge
+    # Advisory: a list of separate items may carry on.
+    assert "If these are rewordings of one lookup" in nudge and "carry on" in nudge
     # Once per streak, not on every call after it.
     assert reminders[SAME_TOOL_STREAK] is None
 
 
+def test_parallel_calls_in_one_step_count_once() -> None:
+    reminders = _streak([(1, _call(url=f"https://x/{n}")) for n in range(SAME_TOOL_STREAK * 2)])
+    assert reminders == [None] * (SAME_TOOL_STREAK * 2)
+
+
+@pytest.mark.parametrize("tier", ["write", "destructive", "outward", None])
+def test_a_bulk_write_is_never_nudged(tier: str | None) -> None:
+    calls = [(n, _call("update_record", id=n)) for n in range(1, 51)]
+    assert _streak(calls, tier=tier) == [None] * 50
+
+
+def test_shape_counts_only_reading_tools() -> None:
+    h = Harness()
+    notes: list[str] = []
+    for n in range(1, 10):
+        h.state.step_no = n
+        call = ToolCall(id="c", name="update_record", arguments={"id": n})
+        notes += h.shape(call, "ok", max_steps=200, tier="write").reminders
+        h.state.step_no = n
+    assert not notes
+    h2 = Harness()
+    for n in range(1, SAME_TOOL_STREAK + 1):
+        h2.state.step_no = n
+        notes += h2.shape(_call(url=f"https://x/{n}"), "ok", max_steps=200).reminders
+    assert any("in 4 steps in a row" in r for r in notes)
+
+
 def test_identical_calls_are_left_to_the_repeat_guard() -> None:
-    state: dict[str, Any] = {}
-    reminder = None
-    for _ in range(SAME_TOOL_STREAK):
-        state, reminder = track_same_tool_streak(state, _call(url="https://x"))
-    assert reminder is None
+    reminders = _streak([(n, _call(url="https://x")) for n in range(1, SAME_TOOL_STREAK + 1)])
+    assert reminders[-1] is None
 
 
 def test_another_tool_breaks_the_streak() -> None:
-    state: dict[str, Any] = {}
-    for n in range(SAME_TOOL_STREAK - 1):
-        state, _ = track_same_tool_streak(state, _call(url=f"https://x/{n}"))
-    state, _ = track_same_tool_streak(state, _call("search_knowledge", q="x"))
-    state, reminder = track_same_tool_streak(state, _call(url="https://y"))
-    assert reminder is None and state["count"] == 1
+    calls = [(n, _call(url=f"https://x/{n}")) for n in range(1, SAME_TOOL_STREAK)]
+    calls.append((SAME_TOOL_STREAK, _call("search_knowledge", q="x")))
+    calls.append((SAME_TOOL_STREAK + 1, _call(url="https://y")))
+    assert _streak(calls)[-1] is None
 
 
 def test_shape_says_three_steps_are_left_once() -> None:
@@ -68,8 +97,16 @@ def test_shape_says_three_steps_are_left_once() -> None:
     h.state.step_no = 22
     first = h.shape(_call("search_knowledge", q="a"), "x", max_steps=25).reminders
     second = h.shape(_call("read_context", id="b"), "x", max_steps=25).reminders
-    assert any(r.startswith("3 steps left") for r in first)
+    assert any(r.startswith("3 steps left in this run's budget") for r in first)
+    assert not any("answer next" in r for r in first)
     assert not any("steps left" in r for r in second)
+
+
+def test_a_chat_turn_is_told_to_answer_next() -> None:
+    h = Harness()
+    h.state.step_no = 22
+    notes = h.shape(_call(url="a"), "x", max_steps=25, answer_next=True).reminders
+    assert any(r.startswith("3 steps left -- answer next") for r in notes)
 
 
 def test_the_steps_left_note_survives_the_isolated_round_trip() -> None:

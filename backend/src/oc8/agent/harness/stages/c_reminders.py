@@ -68,35 +68,43 @@ def track_repeat_tool_call(
     )
 
 
-#: Consecutive calls of one tool with DIFFERENT arguments that earn a nudge
-#: (spec §11.5): fetching page after page, or searching with one rewording
-#: after another, is a loop the identical-call guard above never sees.
+#: Consecutive STEPS that call one reading tool with DIFFERENT arguments
+#: before an advisory nudge (spec §11.5): fetching page after page, or
+#: searching with one rewording after another, is a loop the identical-call
+#: guard above never sees. Only reading tools: a bulk write (one update per
+#: record) is the work itself, never a loop to talk the model out of.
 SAME_TOOL_STREAK = 4
 
 
 def track_same_tool_streak(
-    state: dict[str, Any], tc: ToolCall
+    state: dict[str, Any], tc: ToolCall, *, step_no: int, tier: str | None
 ) -> tuple[dict[str, Any], str | None]:
     """Advisory like track_repeat_tool_call, shared the same way by both
-    runtimes: counts consecutive calls to the same tool and, at the
-    SAME_TOOL_STREAK-th one, returns a nudge -- unless the arguments never
-    changed, which is the identical-call guard's to say.
+    runtimes. Counts consecutive steps that call the same `read`-tier tool
+    (`tier` is the call's risk tier, as the gate classified it) -- several
+    parallel calls in one step count once -- and, at the SAME_TOOL_STREAK-th
+    step, returns a nudge, unless the arguments never changed, which is the
+    identical-call guard's to say. Any other tier leaves the state alone.
 
-    `state` is `{"tool": str, "count": int, "sigs": list[str]}` or `{}`."""
+    `state` is `{"tool": str, "count": int, "step": int, "sigs": list[str]}`
+    or `{}`."""
+    if tier != "read":
+        return state, None
     sig = call_sig(tc)
-    if state.get("tool") == tc.name:
-        count = int(state.get("count", 0)) + 1
-        sigs = [*list(state.get("sigs") or [])[-(SAME_TOOL_STREAK - 1) :], sig]
-    else:
-        count, sigs = 1, [sig]
-    new_state = {"tool": tc.name, "count": count, "sigs": sigs}
+    sigs = [*list(state.get("sigs") or [])[-(SAME_TOOL_STREAK * 2) :], sig]
+    if state.get("tool") != tc.name:
+        return {"tool": tc.name, "count": 1, "step": step_no, "sigs": [sig]}, None
+    if state.get("step") == step_no:
+        return {**state, "sigs": sigs}, None
+    count = int(state.get("count", 0)) + 1
+    new_state = {"tool": tc.name, "count": count, "step": step_no, "sigs": sigs}
     if count != SAME_TOOL_STREAK or len(set(sigs)) == 1:
         return new_state, None
     return new_state, (
-        f"You have called '{tc.name}' {count} times in a row with different "
-        "arguments. Stop and look at what you already have: answer from it, "
-        "or say plainly what you could not find, instead of trying yet another "
-        "variation."
+        f"You have called '{tc.name}' in {count} steps in a row with different "
+        "arguments. If these are rewordings of one lookup, answer from what "
+        "you have and say what you could not find; if each call is a "
+        "separate item of the task, carry on."
     )
 
 
@@ -124,11 +132,17 @@ def tool_output_budget_reminder(total_chars: int) -> str:
 STEPS_LEFT_WARNING = 3
 
 
-def steps_left_reminder(steps_left: int) -> str:
-    """Said once per run when a step budget is nearly spent (spec §11.2), so the
-    model answers instead of starting work it cannot finish."""
+def steps_left_reminder(steps_left: int, *, answer_next: bool) -> str:
+    """Said once per run when a step budget is nearly spent (spec §11.2).
+    `answer_next` for a chat turn someone waits for; any other run is told
+    neutrally to finish or summarise."""
     unit = "step" if steps_left == 1 else "steps"
+    if answer_next:
+        return (
+            f"{steps_left} {unit} left -- answer next. Use what you already have; "
+            "say plainly what you could not find."
+        )
     return (
-        f"{steps_left} {unit} left -- answer next. Use what you already have; "
-        "say plainly what you could not find."
+        f"{steps_left} {unit} left in this run's budget -- finish, or summarise "
+        "what is done and what is still open."
     )

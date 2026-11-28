@@ -4073,6 +4073,8 @@ async def run_agent(
                             tz=tz,
                             source=source,
                             error=tool_error,
+                            tier=gate_verdict.tier if gate_verdict is not None else None,
+                            answer_next=wrap_up_due,
                         )
                         output = shaped.output
                         shaped.reminders.extend(flip_lines)

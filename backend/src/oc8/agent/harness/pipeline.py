@@ -27,6 +27,7 @@ from oc8.agent.harness.procedures import (
 from oc8.agent.harness.prompts import format_step_stamp, resolve_timezone
 from oc8.agent.harness.stages.b_approval import posture, render_preview
 from oc8.agent.harness.stages.b_read_before_write import read_before_write_denial
+from oc8.agent.harness.stages.b_risk_tier import CONTROL_TOOL_TIERS
 from oc8.agent.harness.stages.c_errors import ToolError, render_error
 from oc8.agent.harness.stages.c_provenance import fence_external
 from oc8.agent.harness.stages.c_reminders import (
@@ -184,11 +185,19 @@ class Harness:
         tz: str = "UTC",
         source: str = "oc8",
         error: ToolError | None = None,
+        tier: str | None = None,
+        answer_next: bool = False,
     ) -> ShapedResult:
         """C2 + C6 + C1 + C3 + C5: shape failures, fence successful external
         results, spill large results, stamp, count against the per-run budget,
         and track consecutive identical calls. Reminder order remains repeat
         nudge, then budget note.
+
+        `tier` is the call's risk tier as the gate classified it (None: a
+        core tool's own static tier, else not counted); only a `read` call
+        counts toward the same-tool streak. `answer_next` words the
+        steps-left note for a chat turn someone waits for
+        (`wrap_up.wrap_up_applies`).
         """
         if error is not None:
             output = render_error(tc.name, source, error)
@@ -210,12 +219,17 @@ class Harness:
             self.state.tool_output_budget_warned = True
             budget_note = tool_output_budget_reminder(self.state.tool_output_chars)
         self.state.repeat, repeat_reminder = track_repeat_tool_call(self.state.repeat, tc)
-        self.state.tool_streak, streak_reminder = track_same_tool_streak(self.state.tool_streak, tc)
+        self.state.tool_streak, streak_reminder = track_same_tool_streak(
+            self.state.tool_streak,
+            tc,
+            step_no=self.state.step_no,
+            tier=tier if tier is not None else CONTROL_TOOL_TIERS.get(tc.name),
+        )
         steps_left = max_steps - self.state.step_no
         steps_note: str | None = None
         if 1 <= steps_left <= STEPS_LEFT_WARNING and not self.state.steps_left_warned:
             self.state.steps_left_warned = True
-            steps_note = steps_left_reminder(steps_left)
+            steps_note = steps_left_reminder(steps_left, answer_next=answer_next)
         reminders = [
             r for r in (repeat_reminder, streak_reminder, budget_note, steps_note) if r is not None
         ]
