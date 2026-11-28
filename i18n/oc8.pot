@@ -4778,7 +4778,7 @@ msgstr ""
 msgid "per-agent, optional"
 msgstr ""
 
-msgid "Per-person data is recorded from version 0.23.0 on; older usage appears as “No person”."
+msgid "Per-person data is recorded from version 0.24.0 on; older usage appears as “No person”."
 msgstr ""
 
 msgid "Period"

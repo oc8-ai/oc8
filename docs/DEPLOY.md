@@ -477,14 +477,14 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.23.0:** deploy or restart the `ingestion-worker` before the
-  API (`backend`). From 0.23.0 a chat's large files are indexed as jobs on the
+- **Upgrading to 0.24.0:** deploy or restart the `ingestion-worker` before the
+  API (`backend`). From 0.24.0 a chat's large files are indexed as jobs on the
   shared ingestion stream, and an older ingestion worker cannot run them.
   `docker compose up -d --build` replaces both at once; with Helm or any
   rolling rollout, update the ingestion workers first. Two recording changes
   come with it: usage of a plugin-provided model (chat titles, chat
   checkpoints, the LLM gateway) is recorded under the plugin's provider name
-  from 0.23.0, where older rows carry the adapter's name -- a report grouped
+  from 0.24.0, where older rows carry the adapter's name -- a report grouped
   by provider splits the upgrade month between the two. And a model's context
   window must be at least 4096 tokens when it is saved; a row saved earlier
   with a smaller one keeps working as stored (the harness reads it as is), so
@@ -520,7 +520,7 @@ connections themselves.
 
   There is no worker-order constraint beyond the ingestion workers first.
 
-  Also new in 0.23.0:
+  Also new in 0.24.0:
   - **Web search, Python in the chat, speech:** see *Web search*, *Running
     Python in the chat* and *Dictation and reading answers aloud* above. The
     frontend image build now downloads the Pyodide files (or reuses a vendored

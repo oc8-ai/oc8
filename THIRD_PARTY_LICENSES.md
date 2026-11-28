@@ -32,7 +32,7 @@ This audit does not cover `capas/*`: each capa carries its own license per its m
 - Every reported license string was checked against the [SPDX license list](https://spdx.org/licenses/) and the FSF's [license compatibility guidance](https://www.gnu.org/licenses/license-list.html).
 - Last run: 2026-08-15. Corrected 2026-08-16: this audit's own commit had accidentally dropped `python-docx`, `openpyxl`, and `python-pptx` from `backend/pyproject.toml`'s dependency list (Office document text extraction, used by the Microsoft 365 plugin's connector and MCP tool bridge, both of which import into and run inside the backend process — not out of scope the way `plugins/*`-only dependencies are). Restored, along with their transitive dependencies (`et_xmlfile`, `lxml`, `pillow`, `xlsxwriter`) — all seven are MIT/BSD-family permissive, no conflict with LGPLv3.
 
-- Updated 2026-11-27 for 0.23.0 (chat experience): the packages that `katex`, `mermaid`, `remark-math` and `rehype-katex` bring into `frontend/` were added from the `license` fields of `frontend/package-lock.json` (only the dependency closure of those four that was not already listed; `khroma`, whose lock entry has no `license` field, from its own `license` file: MIT). The vendored Pyodide wheels were added from each wheel's own `METADATA` (`License-Expression`, or `License` and the `License ::` classifiers); the Pyodide lock file carries no licence data. Pyodide and its CPython build are listed under their upstream projects' licences, which the vendored files do not carry.
+- Updated 2026-11-27 for 0.24.0 (chat experience): the packages that `katex`, `mermaid`, `remark-math` and `rehype-katex` bring into `frontend/` were added from the `license` fields of `frontend/package-lock.json` (only the dependency closure of those four that was not already listed; `khroma`, whose lock entry has no `license` field, from its own `license` file: MIT). The vendored Pyodide wheels were added from each wheel's own `METADATA` (`License-Expression`, or `License` and the `License ::` classifiers); the Pyodide lock file carries no licence data. Pyodide and its CPython build are listed under their upstream projects' licences, which the vendored files do not carry.
 
 ## Backend production dependencies (87 packages)
 
@@ -199,7 +199,7 @@ This audit does not cover `capas/*`: each capa carries its own license per its m
 
 **Unlicense** (1): isbot@5.1.39
 
-## Frontend additions in 0.23.0 (173 packages)
+## Frontend additions in 0.24.0 (173 packages)
 
 **Apache-2.0** (6): @chevrotain/cst-dts-gen@13.2.0, @chevrotain/gast@13.2.0, @chevrotain/regexp-to-ast@13.2.0, @chevrotain/types@13.2.0, @chevrotain/utils@13.2.0, chevrotain@13.2.0
 
