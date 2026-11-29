@@ -16,6 +16,13 @@ STEP_LIMIT = "step_limit"
 #: runs out (and every run recorded before the marker existed).
 STEP_LIMIT_OUTPUT = "Reached step limit."
 
+#: The outputs of a run stopped by its own limits (`oc8.agent.run_limits`):
+#: its token limit, or the same call repeated without progress. Here, not
+#: there, because notifications classify them and must not import the agent
+#: package to do so.
+TOKEN_LIMIT_OUTPUT = "Reached token limit."
+NO_PROGRESS_OUTPUT = "Stopped: the same call kept repeating without progress."
+
 #: The isolated runtime's step-limit wrap-up answer, kept on the run so a
 #: retried /step after it returns the same answer, not the bare line.
 WRAP_UP_ANSWER_KEY = "wrap_up_answer"
