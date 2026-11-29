@@ -68,3 +68,13 @@ def one_line(text: str, limit: int) -> str:
     names placed on oc8's own lines; it does not fence."""
     flat = " ".join(_CONTROL_CHARS.sub(" ", _belt(text)).split())
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
+
+
+def profile_line(text: str, limit: int) -> str:
+    """`one_line` for text a member wrote about themselves (a display name),
+    placed inside an `<external>` fence (`agent.provenance.fence`). That fence
+    carries no nonce, so angle brackets -- which could close it early -- become
+    spaces, and so does every other non-printable character (zero-width and
+    bidi controls included), not only the line breaks `one_line` folds."""
+    printable = "".join(" " if not ch.isprintable() or ch in "<>" else ch for ch in str(text))
+    return one_line(printable, limit)

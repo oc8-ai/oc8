@@ -502,3 +502,32 @@ async def test_two_structured_questions_are_answered_with_their_option_keys(
         clar = await db.get(m.Clarification, office.sales_clar)
         assert clar is not None and clar.status == "answered"
         assert "Kontakt?: Placeholder" in clar.answer
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [{"other": "Stufe 2"}, {"q1": ["s2"]}, {"q1": "   "}],
+    ids=["foreign", "list", "blank"],
+)
+async def test_answers_without_the_plain_text_do_not_resume_a_plain_question(
+    app_session: AppSessionFactory, queue: _FakeQueue, answers: dict[str, Any]
+) -> None:
+    """A plain question's only slot is the plain id, written as text. An
+    `answers` body without that text would resume the run with an empty
+    answer -- the same question again -- so it is refused and stays open."""
+    office = await _office(app_session)
+
+    async with _http() as http:
+        got = await http.post(
+            f"/api/v1/clarifications/{office.sales_clar}/answer",
+            json={"answers": answers},
+            headers=_headers(office.tenant, "hos", "member"),
+        )
+    assert got.status_code == 422, got.text
+
+    async with app_session(office.tenant) as db:
+        clar = await db.get(m.Clarification, office.sales_clar)
+        assert clar is not None and clar.status == "open"
+        run = await db.get(m.AgentRun, office.sales_run)
+        assert run is not None and run.state == "waiting_for_input"
+    assert queue.enqueued == []

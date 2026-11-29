@@ -194,6 +194,10 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
       return running
         ? t("Checking the budget", "Prüft das Budget")
         : t("Checked the budget", "Budget geprüft");
+    case "platform_info":
+      return running
+        ? t("Checking oc8 and the plan", "Prüft oc8 und den Tarif")
+        : t("Checked oc8 and the plan", "oc8 und Tarif geprüft");
     case "kpi_overview":
       return running
         ? t("Checking the numbers", "Prüft die Zahlen")

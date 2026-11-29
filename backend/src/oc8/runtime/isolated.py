@@ -170,6 +170,10 @@ class DockerIsolatedRuntime:
             # leg that text is the approval's focused resume instruction, not the
             # original task.
             ctx["task"] = task_text
+            # That text is already flattened (`chat.turn_context`): a later leg
+            # of this run -- after an answered question or an offer -- must
+            # take it as it is, not prepend the transcript to it a second time.
+            ctx.pop("transcript_until", None)
             # Woken by the answer to the run's own ask_user: the leg before
             # parked on it, and the executor appended the answers to the task
             # text. A connected server's question is different -- its answer
@@ -189,6 +193,16 @@ class DockerIsolatedRuntime:
                 ctx["transcript"] = []
                 ctx["steps"] = 0
                 ctx.pop("isolated_result", None)
+                # And a fresh steps-left warning and same-tool streak, as the
+                # in-process engine's new Harness has on every leg: the leg
+                # before may have used both up.
+                harness_state = ctx.get("harness")
+                if isinstance(harness_state, dict):
+                    ctx["harness"] = {
+                        k: v
+                        for k, v in harness_state.items()
+                        if k not in ("steps_left_warned", "tool_streak", "empty_step_retried")
+                    }
             run_row.context = ctx
 
         # Release the executor's lock on the agent_run row BEFORE the container

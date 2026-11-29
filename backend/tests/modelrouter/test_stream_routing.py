@@ -213,3 +213,41 @@ async def test_without_a_model_config_there_is_exactly_one_attempt(
             )
         ]
     assert [c.text for c in chunks] == ["ok"]
+
+
+class _ReasonsThenCloses:
+    provider = "openai"
+
+    async def complete(self, req: CompletionRequest) -> Any:  # pragma: no cover
+        raise AssertionError("not used")
+
+    async def stream(self, req: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        from oc8.modelrouter.streaming import StreamEndedEarly
+
+        yield CompletionChunk(reasoning="The user is asking. From")
+        raise StreamEndedEarly("closed before the model answered")
+
+
+async def test_a_stream_that_only_reasoned_and_closed_falls_over(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No answer bytes went out, only reasoning: the next model may answer."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        second = await _model_config(db, tenant, model="gpt-4o-mini")
+        primary = await _model_config(db, tenant, fallbacks=[str(second.id)])
+        router = ModelRouter(get_settings())
+        good = _RecordingAdapter([CompletionChunk(text="Antwort", usage=Usage(1, 1))])
+        adapters = iter([_ReasonsThenCloses(), good])
+        monkeypatch.setattr(router, "_adapter", lambda *a, **k: next(adapters))
+        chunks = [
+            c
+            async for c in stream_completion_with_fallback(
+                db, router, tenant_id=tenant, agent_id=uuid.uuid4(), primary=primary,
+                no_config_provider="openai", no_config_model="gpt-4o",
+                messages=[NeutralMessage(role="user", content="hi")], tools=[],
+                params=ModelParams(), request_id=uuid.uuid4(), contains_restricted=False,
+            )
+        ]  # fmt: skip
+    assert "".join(c.text for c in chunks) == "Antwort"
+    assert good.called is True

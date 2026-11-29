@@ -16,6 +16,13 @@ The engine (`agent/engine.py`) and the isolated runtime
 (`api/v1/internal_agent.py`) both ask `stop_reason`, so the two never stop a
 run for different reasons. The outputs are what the run reports and what
 `notifications.events` sorts into the step-limit category.
+
+A chat turn someone waits for (`harness.wrap_up.step_limit_wrap_up_applies`)
+does not end on the bare line: like a turn out of steps, it makes one more
+model call, without tools, and answers from what it found (marked
+`ended_reason: step_limit`). That call comes after the token limit was
+reached -- one bounded completion, so the person gets an answer rather than
+"Reached token limit.". Every other run ends on the bare line, no call.
 """
 
 from __future__ import annotations

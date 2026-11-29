@@ -32,9 +32,12 @@ from oc8.agent.control_tools import (
     ENTER_AGENT_MODE,
     FIND_TOOLS,
     MAX_DELEGATION_DEPTH,  # re-exported for tests/coding/test_engine_delegation.py
+    MEMORY_WRITE,
     READ_RESOURCE,
     audit_edition_call,
+    audited_decision,
     execute_control_tool,
+    fetch_url_offered,
     has_readable_context,
     has_released_knowledge,
     offered_tools,
@@ -81,7 +84,7 @@ from oc8.agent.harness.stages.b_direct_access import (
 from oc8.agent.harness.stages.b_idempotency import record_for, replay_for
 from oc8.agent.harness.stages.b_outward import check_outward, remember_outward
 from oc8.agent.harness.stages.b_read_before_write import note_access
-from oc8.agent.harness.stages.b_risk_tier import classify_tier
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
     reserve_usage,
@@ -107,6 +110,16 @@ from oc8.agent.harness.step_timing import (
     note_usage,
     start_step,
 )
+from oc8.agent.harness.wrap_up import (
+    fallback_terms,
+    is_empty_step,
+    is_followup,
+    no_answer,
+    step_limit_wrap_up_applies,
+    wrap_up_applies,
+    wrap_up_messages,
+    wrap_up_reply,
+)
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import open_tool_session, resolve_auth_header
 from oc8.agent.mcp_env import resolve_mcp_env
@@ -118,7 +131,7 @@ from oc8.agent.offering import (
     unavailable_sentence,
 )
 from oc8.agent.outward import outward_target
-from oc8.agent.preamble import build_run_preamble
+from oc8.agent.preamble import Resume, build_run_preamble
 from oc8.agent.run_files import RunFiles, bind_run_files
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
@@ -127,6 +140,7 @@ from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
 from oc8.audit import append_event
+from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     NOT_THIS_CONNECTION,
     Decision,
@@ -149,6 +163,8 @@ from oc8.capas.claude_hooks.context import (
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.modes import AGENT, mode_from_context
+from oc8.chat.replay import chat_replay_of, prompt_cache_key
+from oc8.chat.temporary import NO_MEMORY_REFUSAL, in_temporary_chat
 from oc8.coding.tools import CODING_FRAME_KEY, CODING_TOOL_RIGHTS, Toolset
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
@@ -168,6 +184,7 @@ from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
 from oc8.memory.router import write_memory
 from oc8.metering import check_budget, record_usage, trigger_budget_hard_stop
+from oc8.metering.usage import usage_member_id
 from oc8.modelrouter import (
     NeutralMessage,
     NeutralTool,
@@ -196,6 +213,7 @@ from oc8.modelrouter.sampling import (
     resolve_params,
     truncated_without_answer,
 )
+from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, with_prompt_cache_key
 from oc8.observability import get_tracer, record_budget_exceeded, record_tool_call
@@ -219,7 +237,8 @@ from oc8.records.links import (
 from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
-from oc8.runtime.approval_resume import Decisions, claim_approval, drop_used
+from oc8.runtime.approval_resume import Decisions, claim_approval, drop_used, rejection_text
+from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
 from oc8.runtime.run_context import (
     append_tool_call,
     merge_context,
@@ -280,9 +299,11 @@ def _instruction_for(skill: LoadedSkill, harness: Harness) -> str:
     return instruction_block(skill, done)
 
 
-def _max_steps(definition: dict[str, Any] | None) -> int:
+def _max_steps(definition: dict[str, Any] | None, *, chat_assistant: bool = False) -> int:
     """Step budget for a run: an agent plugin may raise it per agent for longer,
-    multi-record workflows; otherwise the framework setting applies.
+    multi-record workflows; otherwise the framework setting applies -- the
+    smaller `assistant_chat_max_steps` for the tenant Assistant's chat turns
+    (`chat_assistant`, see `is_assistant_chat_turn`).
 
     Takes the run's PINNED definition (`resolve_version(...)["definition"]`),
     not the agent row, so every runtime bounds a run by the budget of the
@@ -290,7 +311,23 @@ def _max_steps(definition: dict[str, Any] | None) -> int:
     override = (definition or {}).get("max_steps")
     if isinstance(override, int) and override > 0:
         return override
+    if chat_assistant:
+        return max(1, get_settings().assistant_chat_max_steps)
     return max(1, get_settings().agent_max_steps)
+
+
+def is_assistant_chat_turn(agent: m.Agent, run: m.AgentRun | None) -> bool:
+    """The tenant Assistant answering a person in a chat -- a turn, or its
+    wake-up after a delegation or an approval: the run the chat step budget
+    applies to. Its delegated sub-runs are not chat turns, and a follow-up
+    (`context.followup`) is the Assistant's own errand: it keeps the
+    framework budget."""
+    return (
+        bool(agent.is_tenant_assistant)
+        and run is not None
+        and run.source == "chat"
+        and not is_followup(run.context)
+    )
 
 
 CancelCheck = Callable[[], Awaitable[bool]]
@@ -332,6 +369,14 @@ class RunResult:
     # the executor to park beside the readable `output`. None for a plain ask
     # and for every other status.
     pending_questions: list[dict[str, Any]] | None = None
+    # True once this leg read restricted data (`_mark_restricted`). The executor
+    # ORs it over the run's legs into `run.context["contains_restricted"]`.
+    contains_restricted: bool = False
+    # The window and the model this leg ended on, for the chat checkpoint
+    # (`oc8.chat.checkpoint`): the executor writes them into the run context.
+    # None when the leg never resolved a model (e.g. the budget gate).
+    context_window_tokens: int | None = None
+    model: str | None = None
 
 
 def _json_chunks(text: str) -> list[str]:
@@ -674,6 +719,17 @@ async def _open_tool_session_for(
     )
 
 
+def _card_connection(owner: m.McpConnection | None, *, core: bool) -> dict[str, str | None]:
+    """A held call's `connection_id` for its card: None for a core tool, the
+    connection's id for a connection tool, and nothing when that connection
+    is unresolved (approvals.allow_rules.rule_eligible refuses such a card)."""
+    if core:
+        return {"connection_id": None}
+    if owner is None:
+        return {}
+    return {"connection_id": str(owner.id)}
+
+
 async def run_agent(
     db: AsyncSession,
     *,
@@ -688,12 +744,13 @@ async def run_agent(
     delegation_depth: int = 0,
     cancel_check: CancelCheck | None = None,
     inbox_check: InboxCheck | None = None,
-    pre_decided: Decisions | Mapping[str, str] | None = None,
+    pre_decided: Decisions | None = None,
     originating_operator: str | None = None,
     task_images_raw: list[dict[str, str]] | None = None,
+    resume: Resume | None = None,
 ) -> RunResult:
     # Each approval covers one run of its call, claimed before it runs (`claim_approval`).
-    decided = Decisions.of(pre_decided)
+    decided = pre_decided
 
     async def _run() -> RunResult:
         settings = get_settings()
@@ -712,6 +769,8 @@ async def run_agent(
         # The slash command this turn was sent with, if any (chat/service.py
         # writes it into the run's context; oc8.chat.modes reads it back).
         chat_mode = mode_from_context(run_row.context if run_row is not None else None)
+        # The run (and chat) every tool event of this run names (spec §5.7).
+        audit_link = run_link(run_id, run_row.context if run_row is not None else None)
         # Every behavioural field below (model, narrowing, definition, mission,
         # team-lead flag) comes from the run's pinned version, never the live
         # row -- the same answer the isolated control plane and the MCP gateway
@@ -807,6 +866,11 @@ async def run_agent(
         # present in (follow-up, messenger, trigger, delegation) gets none.
         direct_run = (
             _direct.direct_access_run(run_row, agent) if agent.is_tenant_assistant else None
+        )
+        # Whose budget line every completion of this call is booked to:
+        # resolved once here, not per completion (Cost Center per member).
+        usage_member = (
+            direct_run.member_id if direct_run is not None else await usage_member_id(db, run_row)
         )
         if agent.is_tenant_assistant and toolset is None:
             # One row per key, of the department granting the strongest
@@ -1110,7 +1174,9 @@ async def run_agent(
         # separately-named call to _max_steps -- both the preamble's
         # step-budget line and the loop's own range bound must agree on the
         # same number.
-        max_steps = _max_steps(pinned["definition"])
+        max_steps = _max_steps(
+            pinned["definition"], chat_assistant=is_assistant_chat_turn(agent, run_row)
+        )
 
         # Seeded from the shared preamble so an isolated run gets exactly the same
         # context (memory, KB, roster, skills catalog) as this one -- see
@@ -1129,6 +1195,10 @@ async def run_agent(
             task=task,
             run_id=run_id,
             pinned=pinned,
+            # A chat turn reads its conversation here, as native turns; every
+            # other runtime gets it flattened (runtime/executor.py).
+            replay=chat_replay_of(run_row.context or {}) if run_row is not None else None,
+            resume=resume,
         )
         messages: list[NeutralMessage] = list(preamble.messages)
         if run_id is not None:
@@ -1146,12 +1216,28 @@ async def run_agent(
                 )
         assigned_skills = preamble.assigned_skills
         skill_tool_names = preamble.skill_tool_names
-        contains_restricted = preamble.contains_restricted
+        # One-way over the run: a run that starts already restricted (a
+        # wake-up that reads a restricted sub-run's result, a resumed leg)
+        # stays so, not only one whose own preamble read restricted text.
+        contains_restricted = preamble.contains_restricted or bool(
+            run_row is not None and (run_row.context or {}).get("contains_restricted")
+        )
+        if contains_restricted and run_row is not None:
+            # Restricted from the start (knowledge, replayed answers): on the
+            # run now, so a reply recorded after a crash honours it too (see
+            # _mark_restricted).
+            await merge_context(db, run_row, {"contains_restricted": True})
         has_knowledge = preamble.has_knowledge
         has_instruction_files = preamble.has_instruction_files
         copilot_permissions = preamble.copilot_permissions
         copilot_has_member = preamble.copilot_has_member
+        # Once per run, from the chat row itself: a delegated sub-run or a
+        # wake-up of a temporary chat keeps no notes either (`chat.temporary`).
+        temporary_chat = await in_temporary_chat(
+            db, run_row.context if run_row is not None else None
+        )
         produces_board = preamble.produces_board
+        has_web_search = preamble.has_web_search
         # C3's step stamp uses the SAME resolved timezone as A2's "Now" line
         # above, instead of re-resolving it -- consumed by the harness.shape()
         # call inside loop() below.
@@ -1264,13 +1350,28 @@ async def run_agent(
                 chat_mode=chat_mode,
             )
 
-            def _mark_restricted() -> None:
+            # Once per leg: the chat's base exists from the first large upload,
+            # before the turn is sent.
+            from oc8.chat.files_kb import chat_has_files
+
+            has_chat_files = await chat_has_files(
+                db, run_row.context if run_row is not None else None
+            )
+
+            async def _mark_restricted() -> None:
                 # One-way: restricted text is in the transcript from here on, so
                 # every later completion says so and the router refuses a cloud
                 # model or fallback. The step helpers below read the flag late,
                 # on purpose -- each call sees the run's current state.
                 nonlocal contains_restricted
                 contains_restricted = True
+                # Persisted now, not only through the RunResult: the call's
+                # result preview is already on the run's toolCalls (see
+                # _live_tool_call), and a leg that crashes before returning
+                # would otherwise leave the reply's work digest unrestricted
+                # (same one-way write as the isolated runtime's /step).
+                if run_row is not None:
+                    await merge_context(db, run_row, {"contains_restricted": True})
 
             def _offered() -> list[NeutralTool]:
                 # Shared with the isolated runtime so both offer the same list --
@@ -1290,6 +1391,7 @@ async def run_agent(
                     has_context=has_readable_context(
                         run_row.context if run_row is not None else None
                     ),
+                    has_chat_files=has_chat_files,
                     # The in-process engine is the one runtime with no
                     # /workspace mount of its own -- see offered_tools' docstring.
                     offer_write_output_file=True,
@@ -1301,6 +1403,14 @@ async def run_agent(
                     ),
                     edition_tools=edition.neutral_tools(),
                     offer_direct_access=direct_run is not None,
+                    offer_web_search=has_web_search,
+                    temporary_chat=temporary_chat,
+                    offer_fetch_url=fetch_url_offered(
+                        agent,
+                        source=run_row.source if run_row is not None else None,
+                        context=run_row.context if run_row is not None else None,
+                        skill_texts=[s.definition.instruction for s in active_skills],
+                    ),
                 )
 
             # Per-run harness state (spec §3.3): the repeat-call tracker and the
@@ -1317,6 +1427,26 @@ async def run_agent(
             raw_b5_grants = definition.get("b5_grants")
             b5_grants = raw_b5_grants if isinstance(raw_b5_grants, list) else []
 
+            def _call_tier(
+                tc: ToolCall,
+                *,
+                scopes: dict[str, Any] | None,
+                config: dict[str, Any],
+                advertised: str | None = None,
+            ) -> RiskTier:
+                """The call's risk tier, as the B gate tiers it: also stored on
+                a held call's card, which is what "always allow" reads."""
+                shown = advertised or tc.name
+                offered = next((tool for tool in _offered() if tool.name == shown), None)
+                return classify_tier(
+                    tc.name,
+                    scopes=scopes,
+                    config=config,
+                    annotations=offered.annotations if offered is not None else None,
+                    arguments=tc.arguments,
+                    core=is_core_call(tc.name, routed=shown != tc.name),
+                )
+
             def _gate(
                 tc: ToolCall,
                 *,
@@ -1331,16 +1461,7 @@ async def run_agent(
                 # annotations) is listed under the name the model saw, which a
                 # route qualifies. A routed name that matches a core tool is
                 # tiered as the connection's tool it is, not by the core tier.
-                shown = advertised or tc.name
-                offered = next((tool for tool in _offered() if tool.name == shown), None)
-                tier = classify_tier(
-                    tc.name,
-                    scopes=scopes,
-                    config=config,
-                    annotations=offered.annotations if offered is not None else None,
-                    arguments=tc.arguments,
-                    core=is_core_call(tc.name, routed=shown != tc.name),
-                )
+                tier = _call_tier(tc, scopes=scopes, config=config, advertised=advertised)
                 identity = record_identity(tc.name, tc.arguments, spec)
                 return harness.gate(
                     tc,
@@ -1520,10 +1641,11 @@ async def run_agent(
                     direct_access=direct_view,
                 )
                 verdict = decided.get(_call_sig(held)) if decided is not None else None
+                held_entry = decided.entry(_call_sig(held)) if decided is not None else {}
                 if decision.effect is Effect.DENY:
                     return "refuse", decision.reason or "denied", decision, False
                 if verdict == "reject":
-                    return "refuse", "operator rejected this action", decision, False
+                    return "refuse", rejection_text(held_entry), decision, False
                 if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
                     return "park", decision.reason or "", decision, False
                 gate = _gate(
@@ -1557,6 +1679,118 @@ async def run_agent(
             step_timings: list[dict[str, Any]] = []
             checkpoint_trace_delta: list[dict[str, Any]] = []
             tokens_since_checkpoint = 0
+            wrap_up_due = run_row is not None and wrap_up_applies(run_row.source, run_row.context)
+            limit_wrap_up_due = run_row is not None and step_limit_wrap_up_applies(
+                run_row.source, run_row.context
+            )
+
+            async def _stopped() -> RunResult | None:
+                """The interrupted result when the operator (or the person)
+                cancelled, else None. Asked at the top of every step and again
+                before a wrap-up answer, which is a model call of its own."""
+                if cancel_check is None or not await cancel_check():
+                    return None
+                # Operator cancelled (§7.2). Stop BEFORE the next model call so no
+                # further tokens are spent. The task genuinely didn't finish, so
+                # it's marked failed; the RUN carries the precise 'interrupted'
+                # state + cancellation_kind. pending_runs is carried out: a run
+                # cancelled after it already delegated must still publish those
+                # legitimately-created sub-runs.
+                task.state = "failed"
+                await maybe_checkpoint(
+                    db,
+                    tenant_id=tenant_id,
+                    agent_id=agent.id,
+                    task_id=task.id,
+                    anchor=anchor,
+                    tool_trace_delta=checkpoint_trace_delta,
+                    tokens_since_checkpoint=tokens_since_checkpoint,
+                    force=True,
+                    contains_restricted=contains_restricted,
+                )
+                return RunResult(
+                    task.id,
+                    agent.id,
+                    "interrupted",
+                    "Run cancelled by operator.",
+                    tool_trace,
+                    steps,
+                    pending_runs,
+                    rendered_components,
+                    todos,
+                    step_timings,
+                    contains_restricted=contains_restricted,
+                )
+
+            async def _wrap_up_answer() -> str:
+                """One completion without tools on the turn's route (spec
+                §11.1): its text is the reply, else the localized line. Booked
+                like a step, outside the step budget."""
+                said, plain = fallback_terms(run_row.context if run_row is not None else None)
+                said = said or task_text
+                req_id = uuid.uuid4()
+                rec = start_step(steps + 1)
+                step_timings.append(rec)
+                shaped, _ = mask_observations(
+                    messages, step_no=harness.state.step_no, ledger=harness.state.ledger
+                )
+                try:
+                    res = await accumulate_stream(
+                        stream_completion_with_fallback(
+                            db,
+                            router,
+                            tenant_id=tenant_id,
+                            agent_id=agent.id,
+                            primary=active_route.get("config"),
+                            no_config_provider=active_route.get("provider", provider),
+                            no_config_model=active_route.get("model", model),
+                            messages=wrap_up_messages(
+                                shaped,
+                                context_window_tokens=harness.caps.context_window_tokens,
+                                question_text=fallback_terms(
+                                    run_row.context if run_row is not None else None
+                                )[0],
+                            ),
+                            tools=[],
+                            params=with_prompt_cache_key(
+                                resolved_params,
+                                prompt_cache_key(
+                                    run_row.context if run_row is not None else None, run_id
+                                ),
+                            ),
+                            request_id=req_id,
+                            contains_restricted=contains_restricted,
+                        ),
+                        on_text=_live_token_delta,
+                    )
+                except Exception:
+                    logger.warning("run %s: the wrap-up answer failed", run_id, exc_info=True)
+                    await _finish_step_timing(rec, 0)
+                    return wrap_up_reply(None, turn_text=said, run_id=run_id, plain=plain)
+                await record_usage(
+                    db,
+                    tenant_id=tenant_id,
+                    request_id=req_id,
+                    model=res.model,
+                    provider=res.provider,
+                    tokens_in=res.usage.tokens_in,
+                    tokens_out=res.usage.tokens_out,
+                    cache_read_tokens=res.usage.cache_read_tokens,
+                    cache_write_tokens=res.usage.cache_write_tokens,
+                    agent_id=agent.id,
+                    department_id=agent.department_id,
+                    # Attributed like the step's own call (`_record`).
+                    skill_id=active_skills[-1].skill_id if active_skills else None,
+                    skill_version_id=(
+                        active_skills[-1].skill_version_id if active_skills else None
+                    ),
+                    creator_id=active_skills[-1].creator_id if active_skills else None,
+                    member_id=usage_member,
+                )
+                note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
+                await _finish_step_timing(rec, 0)
+                return wrap_up_reply(res.text, turn_text=said, run_id=run_id, plain=plain)
+
             # max_steps is the outer, already-computed closure variable (see
             # _run() above) -- not recomputed here, so the preamble's step
             # budget and this loop's own bound never drift apart. Todo
@@ -1568,6 +1802,11 @@ async def run_agent(
                 # budget does below -- and the same way the isolated runtime's
                 # /step does (oc8.agent.run_limits).
                 early_stop = stop_reason(pinned["definition"], step_timings, tool_trace)
+                if early_stop is not None and limit_wrap_up_due and run_row is not None:
+                    # A chat turn stopped this way still answers, through the
+                    # same wrap-up as a turn that ran out of steps.
+                    steps -= 1
+                    break
                 if early_stop is not None:
                     task.state = "done"
                     await maybe_checkpoint(
@@ -1666,7 +1905,7 @@ async def run_agent(
                             actor_id=agent.id,
                             category="tool_action",
                             action=f"tool.call:{tool_name}",
-                            resource={"tool": tool_name, "arguments": arguments},
+                            resource={"tool": tool_name, "arguments": arguments, **audit_link},
                             decision={
                                 "run": "allow",
                                 "refuse": "deny",
@@ -1733,6 +1972,7 @@ async def run_agent(
                                 rendered_components,
                                 todos,
                                 step_timings,
+                                contains_restricted=contains_restricted,
                             )
                         # The same replay-safety as the step loop's dispatch
                         # (B9), keyed on the merged call: an identical later
@@ -1759,6 +1999,7 @@ async def run_agent(
                             if effect == "run"
                             else None
                         )
+                        held_started_at = dt.datetime.now(dt.UTC)
                         held_hold = (
                             await reserve_usage(
                                 tenant_id=tenant_id,
@@ -1778,6 +2019,11 @@ async def run_agent(
                             if effect == "run" and replayed is None
                             else None
                         )
+                        # Whether the call went out (or its earlier answer was
+                        # replayed): only then is there a result to audit. A
+                        # usage refusal or an approval lost to a racing request
+                        # never reached the tool.
+                        held_dispatched = replayed is not None
                         if effect == "refuse":
                             finished = f"ERROR: {why}"
                         elif replayed is not None:
@@ -1804,6 +2050,7 @@ async def run_agent(
                             finished = f"ERROR: {_APPROVAL_USED}"
                         else:
                             held_reached = True
+                            held_dispatched = True
                             try:
                                 finished = await server.call(tool_name, arguments)
                                 await record_for(
@@ -1848,6 +2095,7 @@ async def run_agent(
                                     rendered_components,
                                     todos,
                                     step_timings,
+                                    contains_restricted=contains_restricted,
                                 )
                             except Exception as exc:
                                 finished = f"ERROR: {exc}"
@@ -1908,11 +2156,25 @@ async def run_agent(
                                 "result": str(finished)[:300],
                                 "step": 0,
                                 "connection": held_route[0],
-                                "state": call_state_for(
-                                    str(finished), dispatched=effect != "refuse"
-                                ),
+                                "state": call_state_for(str(finished), dispatched=held_dispatched),
                             }
                         )
+                        if held_dispatched:
+                            # With the trace entry, so call and result commit together.
+                            await audit_tool_result(
+                                db,
+                                tenant_id=tenant_id,
+                                agent_id=agent.id,
+                                tool=tool_name,
+                                link=audit_link,
+                                connection=held_route[0],
+                                ok=not str(finished).startswith("ERROR:"),
+                                duration_ms=int(
+                                    (dt.datetime.now(dt.UTC) - held_started_at).total_seconds()
+                                    * 1000
+                                ),
+                                originating_operator=originating_operator,
+                            )
                         if held_direct and direct_run is not None:
                             # Run log: whom the Copilot acted for (§8).
                             tool_trace[-1]["actingMember"] = str(direct_run.member_id)
@@ -1926,37 +2188,8 @@ async def run_agent(
                         session_start(prompt=task_text, **_hook_ctx()),
                     )
                     session_state["started"] = True
-                if cancel_check is not None and await cancel_check():
-                    # Operator cancelled (§7.2). Stop BEFORE the next model call so no
-                    # further tokens are spent. The task genuinely didn't finish, so
-                    # it's marked failed; the RUN carries the precise 'interrupted'
-                    # state + cancellation_kind. pending_runs is carried out: a run
-                    # cancelled after it already delegated must still publish those
-                    # legitimately-created sub-runs.
-                    task.state = "failed"
-                    await maybe_checkpoint(
-                        db,
-                        tenant_id=tenant_id,
-                        agent_id=agent.id,
-                        task_id=task.id,
-                        anchor=anchor,
-                        tool_trace_delta=checkpoint_trace_delta,
-                        tokens_since_checkpoint=tokens_since_checkpoint,
-                        force=True,
-                        contains_restricted=contains_restricted,
-                    )
-                    return RunResult(
-                        task.id,
-                        agent.id,
-                        "interrupted",
-                        "Run cancelled by operator.",
-                        tool_trace,
-                        steps,
-                        pending_runs,
-                        rendered_components,
-                        todos,
-                        step_timings,
-                    )
+                if (stopped := await _stopped()) is not None:
+                    return stopped
                 # Operator chat (§ live steering): drain any messages an operator
                 # sent to this running agent and inject them as user turns, so the
                 # agent sees the question on its next step and answers inline
@@ -2077,6 +2310,7 @@ async def run_agent(
                             rendered_components,
                             todos,
                             step_timings,
+                            contains_restricted=contains_restricted,
                         )
                     provider = model_config.provider
                     model = model_config.model
@@ -2150,6 +2384,7 @@ async def run_agent(
                             active_skills[-1].skill_version_id if active_skills else None
                         ),
                         creator_id=active_skills[-1].creator_id if active_skills else None,
+                        member_id=usage_member,
                     )
 
                 async def _compact(sampling_params: ModelParams = resolved_params) -> None:
@@ -2226,7 +2461,8 @@ async def run_agent(
                 ) -> tuple[Any, uuid.UUID]:
                     nonlocal key, resolved_messages, overflow_retried
                     stamped = with_prompt_cache_key(
-                        sampling_params, str(run_id) if run_id is not None else None
+                        sampling_params,
+                        prompt_cache_key(run_row.context if run_row is not None else None, run_id),
                     )
                     try:
                         return (
@@ -2283,6 +2519,7 @@ async def run_agent(
                         cache_hit=True,
                         saved_tokens_in=result.usage.tokens_in,
                         saved_tokens_out=result.usage.tokens_out,
+                        member_id=usage_member,
                     )
                 else:
 
@@ -2330,6 +2567,13 @@ async def run_agent(
                             resolved_params,
                             request_id,
                         )
+                    except StreamEndedEarly:
+                        # The provider closed before answering and the
+                        # fallback chain is spent: for a chat turn this is an
+                        # empty step, asked again just below.
+                        if not wrap_up_due:
+                            raise
+                        result = no_answer(active_route["provider"], active_route["model"])
                     except Exception:
                         # Retry exhaustion / hard provider failure: one-way escalate
                         # and retry once on a stronger tier when Auto is configured.
@@ -2406,6 +2650,31 @@ async def run_agent(
                             note_usage(step_rec, result.usage, max_tokens=step_budget)
                             if not result.tool_calls:
                                 result.tool_calls = _salvage_tool_calls(result.text, _offered())
+                    if (
+                        wrap_up_due
+                        and not harness.state.empty_step_retried
+                        and is_empty_step(result)
+                    ):
+                        # A chat turn's step wrote nothing and called nothing
+                        # (empty-answer round): asked once more, tools still
+                        # offered, so a question that needs one can call it.
+                        # Empty again, the wrap-up below answers.
+                        harness.state.empty_step_retried = True
+                        if (stopped := await _stopped()) is not None:
+                            return stopped
+                        empty_request_id = uuid.uuid4()
+                        try:
+                            result, empty_request_id = await _complete_with_overflow_retry(
+                                resolved_params,
+                                empty_request_id,
+                            )
+                        except StreamEndedEarly:
+                            result = no_answer(active_route["provider"], active_route["model"])
+                        else:
+                            await _record(result, empty_request_id)
+                            note_usage(step_rec, result.usage, max_tokens=step_budget)
+                        if not result.tool_calls:
+                            result.tool_calls = _salvage_tool_calls(result.text, _offered())
                     await cache_flow.store_if_matching(key, result, provider=provider, model=model)
                     note_reasoning(step_rec, result.reasoning, dropped=result.reasoning_dropped)
                     note_model(
@@ -2433,7 +2702,9 @@ async def run_agent(
                     # whatever it wrote before that is not an answer, and
                     # asking again would only be declined again.
                     refused = result.stop_reason == "refusal"
-                    if refused or truncated_without_answer(result):
+                    # A chat turn cut off without an answer is answered by
+                    # the wrap-up below instead of failing (empty-answer round).
+                    if refused or (truncated_without_answer(result) and not wrap_up_due):
                         # Truncated even after the retry above -- the model
                         # never produced an answer or a tool call, so this must
                         # never read as "done" (a genuine finish always has at
@@ -2478,6 +2749,7 @@ async def run_agent(
                             rendered_components,
                             todos,
                             step_timings,
+                            contains_restricted=contains_restricted,
                         )
 
                     open_todos = [t for t in todos if t.get("status") != "completed"]
@@ -2502,6 +2774,13 @@ async def run_agent(
                     # hit, not that everything got done -- say so in the output
                     # instead of silently looking like a clean finish.
                     output_text = result.text
+                    if wrap_up_due and not output_text.strip():
+                        # The last step wrote nothing -- after tools ran, or
+                        # empty even when asked again: the person would read
+                        # "no answer" (spec §11.1, empty-answer round).
+                        if (stopped := await _stopped()) is not None:
+                            return stopped
+                        output_text = await _wrap_up_answer()
                     if finish_verdict.exhausted_note is not None:
                         output_text = f"{output_text}\n\n{finish_verdict.exhausted_note}"
                     # The activity log below is written before the executor's
@@ -2567,6 +2846,7 @@ async def run_agent(
                         rendered_components,
                         todos,
                         step_timings,
+                        contains_restricted=contains_restricted,
                     )
 
                 messages.append(
@@ -2766,11 +3046,21 @@ async def run_agent(
                     # Reloaded for EVERY call: a grant revoked or a seat lost
                     # since the last call bites now (§4, Review Focus 4).
                     direct_view = await _direct_view()
+                    # A skill load is no connection's call either: `authorize`
+                    # decides it as a read (an early ALLOW, as here: unrouted,
+                    # not an edition call). Its `call_key` is only the run's
+                    # fallback connection, which it never reaches.
+                    skill_load = (
+                        tc.name in skill_tool_names
+                        and auth_tc.name == tc.name
+                        and not edition.claims(tc.name)
+                    )
                     direct_call = (
                         direct_run is not None
                         and call_key is not None
                         and call_key in direct_view.granted
                         and not is_core_call(auth_tc.name, routed=auth_tc.name != tc.name)
+                        and not skill_load
                     )
                     direct_nudge = False
                     decision = _authorize(
@@ -2803,6 +3093,14 @@ async def run_agent(
                         # when it is one, so it is decided as one.
                         routed=auth_tc.name != tc.name,
                     )
+                    if (
+                        tc.name == auth_tc.name == MEMORY_WRITE.name
+                        and decision.effect is not Effect.DENY
+                        and temporary_chat
+                    ):
+                        # A temporary chat keeps no notes -- refused here, before
+                        # a company write could park the run for an approval.
+                        decision = Decision(Effect.DENY, NO_MEMORY_REFUSAL)
                     if direct_call and decision.effect is not Effect.DENY:
                         decision = await _direct_right_check(
                             decision,
@@ -2845,20 +3143,35 @@ async def run_agent(
                     # again -- approve executes it, reject turns it into a DENY
                     # the model sees and moves past.
                     if decision.effect is Effect.REQUIRE_APPROVAL and decided:
-                        verdict = decided.get(_call_sig(tc))
-                        if verdict == "approve" and await _reserve(tc.id, _call_sig(tc)):
+                        decided_verdict = decided.get(_call_sig(tc))
+                        if decided_verdict == "approve" and await _reserve(tc.id, _call_sig(tc)):
                             # Set aside; claimed just before it runs: one
                             # approval, one call.
                             decision = Decision(Effect.ALLOW, "operator approved")
-                        elif verdict == "reject":
-                            decision = Decision(Effect.DENY, "operator rejected this action")
+                        elif decided_verdict == "reject":
+                            decision = Decision(
+                                Effect.DENY, rejection_text(decided.entry(_call_sig(tc)))
+                            )
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).
                     await _ask_when_reached(db, run_row, startup_unavailable, tc)
-                    record_tool_call(tool=tc.name, decision=decision.effect.value)
+                    # A reading core tool runs under the frame's routine verdict
+                    # on a connection it does not belong to (none at all on a
+                    # Copilot chat): what applies to it is an ALLOW, so that is
+                    # what the audit records, marked, with its result (spec
+                    # §5.7). `decision` itself stays as the PEP gave it. Only
+                    # the core tool itself: a routed call keeps its real name
+                    # in `auth_tc` and goes to the connection.
+                    audited, audit_terms = audited_decision(
+                        decision,
+                        tc.name,
+                        core_call=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                    )
+                    ran_despite_denial = bool(audit_terms)
+                    record_tool_call(tool=tc.name, decision=audited.effect.value)
                     with get_tracer().start_as_current_span("tool.call") as tool_span:
                         tool_span.set_attribute("tool", tc.name)
-                        tool_span.set_attribute("decision", decision.effect.value)
+                        tool_span.set_attribute("decision", audited.effect.value)
                         await append_event(
                             db,
                             tenant_id=tenant_id,
@@ -2869,12 +3182,17 @@ async def run_agent(
                             # An edition call keeps its arguments out of the audit; its own
                             # `edition_tool.called` event is the record of it.
                             resource=(
-                                {"tool": tc.name}
+                                {"tool": tc.name, **audit_link, **audit_terms}
                                 if edition.claims(tc.name)
-                                else {"tool": tc.name, "arguments": tc.arguments}
+                                else {
+                                    "tool": tc.name,
+                                    "arguments": tc.arguments,
+                                    **audit_link,
+                                    **audit_terms,
+                                }
                             ),
-                            decision=decision.effect.value,
-                            reason=decision.reason or None,
+                            decision=audited.effect.value,
+                            reason=audited.reason or None,
                             originating_operator=originating_operator,
                         )
                         pre_hook = await dispatch_claude_event(
@@ -2979,14 +3297,18 @@ async def run_agent(
                                 direct=direct_call,
                             )
                             if gate_verdict.effect == "ask":
-                                verdict = decided.get(_call_sig(tc)) if decided else None
+                                decided_verdict = decided.get(_call_sig(tc)) if decided else None
                                 if _approved(tc.id, _call_sig(tc)) or (
-                                    verdict == "approve" and await _reserve(tc.id, _call_sig(tc))
+                                    decided_verdict == "approve"
+                                    and await _reserve(tc.id, _call_sig(tc))
                                 ):
                                     decision = Decision(Effect.ALLOW, "operator approved")
-                                elif verdict == "reject":
+                                elif decided_verdict == "reject":
                                     decision = Decision(
-                                        Effect.DENY, "operator rejected this action"
+                                        Effect.DENY,
+                                        rejection_text(
+                                            decided.entry(_call_sig(tc)) if decided else {}
+                                        ),
                                     )
                                 else:
                                     decision = Decision(
@@ -3149,6 +3471,26 @@ async def run_agent(
                                             if read_ok_at_hold
                                             else {}
                                         ),
+                                        # What "always allow" reads
+                                        # (approvals.allow_rules): the call's
+                                        # tier and the connection, by id --
+                                        # None for a core tool, and no key
+                                        # at all for a connection tool whose
+                                        # connection is unresolved (never a
+                                        # rule: it would share a core tool's
+                                        # key).
+                                        "risk_tier": _call_tier(
+                                            auth_tc,
+                                            scopes=call_scopes,
+                                            config=call_config,
+                                            advertised=tc.name,
+                                        ),
+                                        **_card_connection(
+                                            owner,
+                                            core=is_core_call(
+                                                auth_tc.name, routed=auth_tc.name != tc.name
+                                            ),
+                                        ),
                                         **({"record_url": link} if link else {}),
                                         **(hold_terms[1] if hold_terms is not None else {}),
                                     },
@@ -3210,6 +3552,7 @@ async def run_agent(
                                 rendered_components,
                                 todos,
                                 step_timings,
+                                contains_restricted=contains_restricted,
                             )
 
                         # Ledger outward attribution must follow the tool that
@@ -3359,7 +3702,7 @@ async def run_agent(
                                     message=control.output.removeprefix("ERROR: ").strip(),
                                 )
                             if control.contains_restricted:
-                                _mark_restricted()
+                                await _mark_restricted()
                             if control.pending_run is not None:
                                 pending_runs.append(control.pending_run)
                             if control.activated_skill is not None:
@@ -3447,6 +3790,7 @@ async def run_agent(
                                     todos,
                                     step_timings,
                                     pending_questions=control.questions,
+                                    contains_restricted=contains_restricted,
                                 )
                             if control.suspend == "waiting_for_approval":
                                 # offer_direct_access asked the person (§3 step
@@ -3483,6 +3827,7 @@ async def run_agent(
                                     rendered_components,
                                     todos,
                                     step_timings,
+                                    contains_restricted=contains_restricted,
                                 )
                         elif decision.effect is Effect.DENY or server is None:
                             reason = decision.reason or "no tool server available"
@@ -3702,6 +4047,7 @@ async def run_agent(
                                             rendered_components,
                                             todos,
                                             step_timings,
+                                            contains_restricted=contains_restricted,
                                         )
                                     except Exception as exc:  # surface tool errors to the model
                                         tool_error = classify_exception(
@@ -3839,6 +4185,8 @@ async def run_agent(
                             tz=tz,
                             source=source,
                             error=tool_error,
+                            tier=gate_verdict.tier if gate_verdict is not None else None,
+                            answer_next=limit_wrap_up_due,
                         )
                         output = shaped.output
                         shaped.reminders.extend(flip_lines)
@@ -3919,6 +4267,24 @@ async def run_agent(
                         # was claimed already.
                         reserved.pop(tc.id, None)
                         tool_trace.append(_tool_call_entry)
+                        if _tool_call_dispatched and (
+                            decision.effect is Effect.ALLOW or ran_despite_denial
+                        ):
+                            # With the trace entry, so call and result commit
+                            # together. Sequential even for a parallel read
+                            # batch, so the chain keeps the calls' order.
+                            await audit_tool_result(
+                                db,
+                                tenant_id=tenant_id,
+                                agent_id=agent.id,
+                                tool=tc.name,
+                                link=audit_link,
+                                connection=None if control is not None else call_key,
+                                ok=succeeded,
+                                duration_ms=int(_tool_call_entry["durationMs"]),
+                                originating_operator=originating_operator,
+                                detail=control.result_detail if control is not None else None,
+                            )
                         await _live_tool_call(tool_trace[-1])
                         messages.append(
                             NeutralMessage(
@@ -3968,6 +4334,17 @@ async def run_agent(
                 await _finish_step_timing(step_rec, step_tool_wait_ms)
 
             task.state = "done"
+            limit_output = STEP_LIMIT_OUTPUT
+            if limit_wrap_up_due and run_row is not None:
+                # A chat turn answers with what it found instead of the bare
+                # line; the marker keeps the step-limit end readable.
+                if (stopped := await _stopped()) is not None:
+                    return stopped
+                await merge_context(db, run_row, {ENDED_REASON_KEY: STEP_LIMIT})
+                limit_output = await vet_answer_links(
+                    db, tenant_id=tenant_id, scope=links_scope, text=await _wrap_up_answer()
+                )
+                steps += 1
             await maybe_checkpoint(
                 db,
                 tenant_id=tenant_id,
@@ -3984,13 +4361,14 @@ async def run_agent(
                 task.id,
                 agent.id,
                 "done",
-                "Reached step limit.",
+                limit_output,
                 tool_trace,
                 steps,
                 pending_runs,
                 rendered_components,
                 todos,
                 step_timings,
+                contains_restricted=contains_restricted,
             )
 
         def _offerable(listed: list[NeutralTool], conn: m.McpConnection) -> list[NeutralTool]:
@@ -4146,7 +4524,13 @@ async def run_agent(
         # Every MCP call of this run keeps its binary results as this run's
         # files and resolves file arguments against them (agent/run_files.py).
         with bind_run_files(RunFiles.of(run_row) if run_row is not None else None):
-            return await _run_with_session_end()
+            result = await _run_with_session_end()
+        # The model the leg ended on: an Auto run's last concrete one.
+        result.context_window_tokens = resolve_caps(
+            model_config.params if model_config is not None else None
+        ).context_window_tokens
+        result.model = model
+        return result
 
     with get_tracer().start_as_current_span("agent.run") as span:
         span.set_attribute("tenant_id", str(tenant_id))

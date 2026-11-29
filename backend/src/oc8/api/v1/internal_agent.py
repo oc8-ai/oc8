@@ -37,13 +37,15 @@ from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     FIND_TOOLS,
     ControlOutcome,
+    audited_decision,
     execute_control_tool,
+    fetch_url_offered,
     has_readable_context,
     has_released_knowledge,
     offered_tools,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
-from oc8.agent.engine import _max_steps
+from oc8.agent.engine import _max_steps, is_assistant_chat_turn
 from oc8.agent.harness import Harness, resolve_caps
 from oc8.agent.harness.calls import call_sig as _call_sig
 from oc8.agent.harness.calls import unique_call_ids
@@ -102,6 +104,15 @@ from oc8.agent.harness.step_timing import (
     note_usage,
     start_step,
 )
+from oc8.agent.harness.wrap_up import (
+    fallback_terms,
+    is_empty_step,
+    no_answer,
+    step_limit_wrap_up_applies,
+    wrap_up_applies,
+    wrap_up_messages,
+    wrap_up_reply,
+)
 from oc8.agent.http_tools import resolve_http_login
 from oc8.agent.mcp_client import resolve_auth_header
 from oc8.agent.mcp_env import has_oauth_ref
@@ -118,6 +129,7 @@ from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
 from oc8.audit import append_event
+from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     Decision,
     Effect,
@@ -127,7 +139,9 @@ from oc8.authz.pdp import (
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
+from oc8.chat.files_kb import chat_has_files
 from oc8.chat.modes import ChatMode, mode_from_context, mode_refusal
+from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import McpLaunchEnv, run_mcp_env
@@ -135,6 +149,7 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.copilot.door import chat_door, door_of
 from oc8.edition.tools import edition_offer, registered_edition_tool
 from oc8.metering import record_usage
+from oc8.metering.usage import usage_member_id
 from oc8.modelrouter import (
     NeutralMessage,
     NeutralTool,
@@ -153,6 +168,7 @@ from oc8.modelrouter.sampling import (
     resolve_params,
     truncated_without_answer,
 )
+from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
 from oc8.realtime.emit import (
@@ -172,8 +188,19 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
-from oc8.runtime.approval_resume import Decisions, claim_approval, live_decisions
+from oc8.runtime.approval_resume import (
+    Decisions,
+    claim_approval,
+    live_decisions,
+    rejection_text,
+)
 from oc8.runtime.cancellation import run_stop
+from oc8.runtime.ended import (
+    ENDED_REASON_KEY,
+    STEP_LIMIT,
+    STEP_LIMIT_OUTPUT,
+    WRAP_UP_ANSWER_KEY,
+)
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
@@ -583,7 +610,11 @@ async def _answer_withheld_local_calls(
             actor_id=agent.id,
             category="tool_action",
             action=f"tool.call:{call.name}",
-            resource={"tool": call.name, "arguments": call.arguments},
+            resource={
+                "tool": call.name,
+                "arguments": call.arguments,
+                **run_link(run.id, run.context),
+            },
             decision="deny",
             reason=reason,
         )
@@ -940,11 +971,12 @@ def _held_call_verdict(
         # Always the connection's tool, whatever core tool shares its name.
         routed=True,
     )
-    verdict = (decisions if decisions is not None else Decisions(ctx)).get(_call_sig(held))
+    held_decisions = decisions if decisions is not None else Decisions(ctx)
+    verdict = held_decisions.get(_call_sig(held))
     if decision.effect is Effect.DENY:
         return "refuse", decision.reason or "denied", False
     if verdict == "reject":
-        return "refuse", "operator rejected this action", False
+        return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False
     if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
         return "park", decision.reason or "", False
     gate = _b_gate(
@@ -1086,7 +1118,7 @@ async def _finish_elicitation(
             actor_id=agent.id,
             category="tool_action",
             action=f"tool.call:{tool}",
-            resource={"tool": tool, "arguments": arguments},
+            resource={"tool": tool, "arguments": arguments, **run_link(run.id, run.context)},
             decision={"run": "allow", "refuse": "deny", "park": "require_approval"}[effect],
             reason=why or None,
             originating_operator=ctx.get("originating_operator"),
@@ -1105,6 +1137,10 @@ async def _finish_elicitation(
         return "waiting_for_approval", why
     refusal = why if effect == "refuse" else None
     dispatched = False
+    #: Answered by the tool or by a replay: only then is there a result to
+    #: audit. A usage refusal never reached the tool.
+    ran = False
+    held_started_at = dt.datetime.now(dt.UTC)
     if conn is None or not tool:
         output = "ERROR: the connection that asked for this answer is no longer available"
     elif refusal is not None:
@@ -1148,6 +1184,7 @@ async def _finish_elicitation(
             else None
         )
         if replayed is not None:
+            ran = True
             output = replayed
         elif held_hold is not None and held_hold.refusal is not None:
             await record_limit_refusal(
@@ -1162,6 +1199,7 @@ async def _finish_elicitation(
             output = held_hold.refusal
         else:
             dispatched = True
+            ran = True
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             held_reached = False
@@ -1275,6 +1313,19 @@ async def _finish_elicitation(
             "state": call_state_for(output, dispatched=dispatched),
         },
     ]
+    if ran:
+        # With the timeline entry, in this /step's transaction.
+        await audit_tool_result(
+            db,
+            tenant_id=run.tenant_id,
+            agent_id=agent.id,
+            tool=tool,
+            link=run_link(run.id, run.context),
+            connection=connection_name or None,
+            ok=not output.startswith("ERROR:"),
+            duration_ms=int((dt.datetime.now(dt.UTC) - held_started_at).total_seconds() * 1000),
+            originating_operator=ctx.get("originating_operator"),
+        )
     ctx["transcript"] = transcript
     run.context = ctx
     return None
@@ -1381,7 +1432,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         return StepResult(done=True, text=reason, status_override="interrupted")
 
     agent, dept, conn, pinned = await _load(db, run)
-    max_steps = _max_steps(pinned["definition"])
+    max_steps = _max_steps(pinned["definition"], chat_assistant=is_assistant_chat_turn(agent, run))
 
     ctx = dict(run.context)
 
@@ -1396,8 +1447,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # The run's token limit and a call repeated without progress stop it at
     # the same point, for the same reasons as in the engine
     # (oc8.agent.run_limits) -- also with no model call.
+    # A chat turn stopped by any of the three still answers (spec §11.1): it
+    # goes on to the one tool-less wrap-up completion below instead of ending
+    # here.
+    wrap_up_ok = wrap_up_applies(run.source, ctx)
     stop_text = (
-        "Reached step limit."
+        STEP_LIMIT_OUTPUT
         if int(ctx.get("steps", 0)) >= max_steps
         else stop_reason(
             pinned["definition"],
@@ -1405,7 +1460,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             [c for c in ctx.get("toolCalls") or [] if isinstance(c, dict)],
         )
     )
-    if stop_text is not None:
+    limit_wrap_up = (
+        stop_text is not None
+        and step_limit_wrap_up_applies(run.source, ctx)
+        and ctx.get(ENDED_REASON_KEY) != STEP_LIMIT
+    )
+    if stop_text is not None and not limit_wrap_up:
         # Close any open step timing left by the previous /step→/tool cycle.
         # Without this, `_t0` + step_wall_ms: 0 survive through /finish; the
         # common next-/step finish never runs on this early exit.
@@ -1437,7 +1497,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 db=db,
                 timing=step_timing_dto(closed_step_timing),
             )
-        return StepResult(done=True, text=stop_text, status_override="done")
+        # A retried /step after the wrap-up gets that answer again.
+        return StepResult(
+            done=True,
+            text=str(ctx.get(WRAP_UP_ANSWER_KEY) or stop_text),
+            status_override="done",
+        )
 
     transcript: list[dict[str, Any]] = list(ctx.get("transcript", []))
     parked_reason = await _finish_elicitation(
@@ -1547,10 +1612,18 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         # only runs on a run's FIRST step, so without this every later step of
         # the same run would have to guess -- and it is what forces a restricted
         # run to a local model and keeps it out of the department cache.
-        ctx["contains_restricted"] = preamble.contains_restricted
+        # One-way: a resume leg builds the preamble again on its fresh
+        # transcript, and must not clear what an earlier leg of the run read.
+        ctx["contains_restricted"] = (
+            bool(ctx.get("contains_restricted")) or preamble.contains_restricted
+        )
         ctx["has_knowledge"] = preamble.has_knowledge
         ctx["produces_board"] = preamble.produces_board
+        ctx["has_web_search"] = preamble.has_web_search
         ctx["has_instruction_files"] = preamble.has_instruction_files
+        # Persisted like has_knowledge: the chat's base exists from the first
+        # large upload, before the turn is sent.
+        ctx["has_chat_files"] = await chat_has_files(db, ctx)
         ctx["copilot_permissions"] = sorted(preamble.copilot_permissions)
         ctx["copilot_has_member"] = preamble.copilot_has_member
         # C3 (a later package) reads this back from run.context so the step
@@ -1658,12 +1731,21 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         copilot_permissions=copilot_permissions,
         copilot_has_member=copilot_has_member,
         has_context=has_readable_context(ctx),
+        has_chat_files=bool(ctx.get("has_chat_files", False)),
+        offer_web_search=bool(ctx.get("has_web_search", False)),
         offer_write_output_file=offer_write_output_file,
         offer_run_shell=offer_write_output_file,
         offer_run_program=caps.code_mode,
         chat_mode=mode_from_context(ctx),
         copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,
         edition_tools=edition.neutral_tools(),
+        temporary_chat=await in_temporary_chat(db, ctx),
+        offer_fetch_url=fetch_url_offered(
+            agent,
+            source=run.source,
+            context=ctx,
+            skill_texts=[s.definition.instruction for s in active_skills],
+        ),
     )
     # Code mode (ruling 6): seed the generated SDK once tools are known so
     # every later /step can return it as sdk_py for the shell to write.
@@ -1754,6 +1836,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         *,
         publish: bool = True,
         timing: StreamTiming | None = None,
+        tls: list[NeutralTool] | None = None,
     ) -> Any:
         return await accumulate_stream(
             stream_completion_with_fallback(
@@ -1765,7 +1848,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 no_config_provider=provider,
                 no_config_model=model,
                 messages=msgs,
-                tools=resolved_tools,
+                tools=resolved_tools if tls is None else tls,
                 params=sampling_params,
                 request_id=req_id,
                 contains_restricted=contains_restricted,
@@ -1774,6 +1857,15 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             on_reasoning=_live_reasoning_delta if publish else None,
             timing=timing,
         )
+
+    # The person this step's usage is booked to, resolved on the first record
+    # of the request and reused for the rest (Cost Center per member).
+    usage_member: list[uuid.UUID | None] = []
+
+    async def _usage_member() -> uuid.UUID | None:
+        if not usage_member:
+            usage_member.append(await usage_member_id(db, run))
+        return usage_member[0]
 
     async def _record(res: Any, req_id: uuid.UUID) -> None:
         await record_usage(
@@ -1788,6 +1880,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             cache_write_tokens=res.usage.cache_write_tokens,
             agent_id=agent.id,
             department_id=agent.department_id,
+            member_id=await _usage_member(),
         )
 
     async def _compact() -> None:
@@ -1814,6 +1907,69 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         harness.state.last_compacted_step = harness.state.step_no
         harness.state.ledger_sent_hash = ledger_fingerprint(harness.state.ledger)
 
+    async def _wrap_up_answer(rec: dict[str, Any] | None = None) -> str:
+        """The engine's `_wrap_up_answer`: one completion without tools on this
+        step's route, booked like a step; its text is the reply, else the
+        localized line (spec §11.1)."""
+        said, plain = fallback_terms(ctx)
+        req_id = uuid.uuid4()
+        shaped, _ = mask_observations(
+            _to_messages(transcript),
+            step_no=harness.state.step_no,
+            ledger=harness.state.ledger,
+        )
+        try:
+            res = await _complete(
+                wrap_up_messages(
+                    shaped,
+                    context_window_tokens=harness.caps.context_window_tokens,
+                    question_text=fallback_terms(ctx)[0],
+                ),
+                with_prompt_cache_key(resolved_params, str(run.id)),
+                req_id,
+                tls=[],
+            )
+        except Exception:
+            logger.warning("run %s: the wrap-up answer failed", run.id, exc_info=True)
+            return wrap_up_reply(None, turn_text=said, run_id=run.id, plain=plain)
+        await _record(res, req_id)
+        if rec is not None:
+            note_usage(rec, res.usage, max_tokens=resolved_params.max_tokens)
+        return wrap_up_reply(res.text, turn_text=said, run_id=run.id, plain=plain)
+
+    if limit_wrap_up:
+        step_timings = ctx.setdefault("stepTimings", [])
+        closed = (
+            [finish_step(step_timings[-1])] if step_timings and "_t0" in step_timings[-1] else []
+        )
+        harness.state.step_no = int(ctx.get("steps", 0)) + 1
+        wrap_rec = start_step(harness.state.step_no)
+        step_timings.append(wrap_rec)
+        # Links are vetted by the executor, as for every isolated reply.
+        answer = await _wrap_up_answer(wrap_rec)
+        note_tools(wrap_rec, 0)
+        closed.append(finish_step(wrap_rec))
+        ctx[ENDED_REASON_KEY] = STEP_LIMIT
+        ctx[WRAP_UP_ANSWER_KEY] = answer
+        harness.store(ctx)
+        ctx["transcript"] = transcript
+        run.context = ctx
+        flag_modified(run, "context")
+        await db.commit()
+        if consumed_inputs:
+            from oc8.runtime.run_inputs import publish_inputs_consumed
+
+            await publish_inputs_consumed(run.tenant_id, run_id=run.id, consumed=consumed_inputs)
+        for timing in closed:
+            await publish_run_step_timing(
+                run.tenant_id,
+                run_id=run.id,
+                agent_id=run.agent_id,
+                db=db,
+                timing=step_timing_dto(timing),
+            )
+        return StepResult(done=True, text=answer, status_override="done")
+
     # Step timings this request finishes but doesn't publish immediately --
     # every close below shares the one commit at the bottom of this loop
     # (`run.context = ctx; await db.commit()`), so publishing has to wait
@@ -1821,6 +1977,11 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     finished_step_timings: list[dict[str, Any]] = []
     #: Ids of the calls /step answered itself (`_answer_withheld_local_calls`).
     handed: set[str] = set()
+    #: The wrap-up answer that replaces an empty last step, if one was made.
+    wrapped_text: str | None = None
+    #: Why the run stopped while this step's model call ran (asked again
+    #: before the wrap-up, which is a billed call of its own).
+    stopped_text: str | None = None
 
     while True:
         ledger_hash = ledger_fingerprint(harness.state.ledger)
@@ -1941,14 +2102,22 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 cache_hit=True,
                 saved_tokens_in=result.usage.tokens_in,
                 saved_tokens_out=result.usage.tokens_out,
+                member_id=await _usage_member(),
             )
         else:
-            result, request_id = await _complete_with_overflow_retry(
-                resolved_params,
-                request_id,
-            )
-            await _record(result, request_id)
-            note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
+            try:
+                result, request_id = await _complete_with_overflow_retry(
+                    resolved_params,
+                    request_id,
+                )
+            except StreamEndedEarly:
+                # See engine.py: for a chat turn an empty step, asked again below.
+                if not wrap_up_ok:
+                    raise
+                result = no_answer(provider, model)
+            else:
+                await _record(result, request_id)
+                note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
             retry_params = bumped_for_length_retry(resolved_params, provider=provider)
             if (
                 truncated_without_answer(result)
@@ -1968,6 +2137,26 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 )
                 await _record(result, retry_request_id)
                 note_usage(step_rec, result.usage, max_tokens=retry_params.max_tokens)
+            if wrap_up_ok and not harness.state.empty_step_retried and is_empty_step(result):
+                # engine.py's empty-answer retry: once, tools still offered,
+                # after a Stop check; empty again, the wrap-up answers.
+                harness.state.empty_step_retried = True
+                late_stop = await run_stop(db, run)
+                if late_stop is not None:
+                    ctx.update(late_stop.context_patch)
+                    stopped_text = late_stop.reason
+                else:
+                    empty_request_id = uuid.uuid4()
+                    try:
+                        result, empty_request_id = await _complete_with_overflow_retry(
+                            resolved_params,
+                            empty_request_id,
+                        )
+                    except StreamEndedEarly:
+                        result = no_answer(provider, model)
+                    else:
+                        await _record(result, empty_request_id)
+                        note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
             await cache_flow.store_if_matching(key, result, provider=provider, model=model)
             note_reasoning(step_rec, result.reasoning, dropped=result.reasoning_dropped)
             note_model(
@@ -2008,7 +2197,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         )
         ctx["steps"] = int(ctx.get("steps", 0)) + 1
 
-        truncated_empty = truncated_without_answer(result)
+        # A chat turn cut off without an answer is answered by the wrap-up
+        # below instead of failing (engine.py, empty-answer round).
+        truncated_empty = truncated_without_answer(result) and not wrap_up_ok
         # The model declined the request (HTTP 200, "refusal"): whatever it
         # wrote before that is not an answer -- see engine.py's identical check.
         refused = result.stop_reason == "refusal" and not result.tool_calls
@@ -2031,6 +2222,23 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 continue
         if not result.tool_calls:
             note_tools(step_rec, 0)
+            if (
+                wrap_up_ok
+                and stopped_text is None
+                and not truncated_empty
+                and not refused
+                and not (result.text or "").strip()
+            ):
+                # The last step wrote nothing -- after tools ran, or empty
+                # even when asked again: the person would read "no answer"
+                # (spec §11.1, empty-answer round).
+                late_stop = await run_stop(db, run)
+                if late_stop is not None:
+                    ctx.update(late_stop.context_patch)
+                    stopped_text = late_stop.reason
+                else:
+                    # Its tokens are this step's.
+                    wrapped_text = await _wrap_up_answer(step_rec)
             finished_step_timings.append(finish_step(step_rec))
         else:
             answered = await _answer_withheld_local_calls(
@@ -2091,7 +2299,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # the step budget) was hit, not that everything got done -- say so in the
     # output instead of silently looking like a clean finish, same as
     # engine.py's identical check (see todo_continuation_exhausted_note).
-    step_text = result.text
+    if stopped_text is not None:
+        return StepResult(done=True, text=stopped_text, status_override="interrupted")
+    step_text = result.text if wrapped_text is None else wrapped_text
     if verdict is not None and verdict.exhausted_note is not None:
         step_text = f"{step_text}\n\n{verdict.exhausted_note}"
     elif refused:
@@ -2490,6 +2700,11 @@ async def _dispatch_one_tool(
     principal: CurrentPrincipal,
     precomputed: tuple[str, ToolError | None, int] | None = None,
 ) -> ToolResult:
+    """Run one tool call of a /tool or /tools request.
+
+    Its clarification call is billed to a person resolved here, per dispatch
+    and only when that call runs: most dispatches bill nothing, so a lookup
+    for the whole batch up front would cost every batch for the rare one."""
     tc = ToolCall(id=body.id, name=body.name, arguments=body.arguments)
     from oc8.api.mcp_gateway import _connections
 
@@ -2620,7 +2835,7 @@ async def _dispatch_one_tool(
             approved_call = True
             decision = Decision(Effect.ALLOW, "operator approved")
         elif decisions.get(_call_sig(tc)) == "reject":
-            decision = Decision(Effect.DENY, "operator rejected this action")
+            decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
 
     tool_schema = next(
         (
@@ -2657,7 +2872,7 @@ async def _dispatch_one_tool(
                 approved_call = True
                 decision = Decision(Effect.ALLOW, "operator approved")
             elif decisions.get(_call_sig(tc)) == "reject":
-                decision = Decision(Effect.DENY, "operator rejected this action")
+                decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
             else:
                 decision = Decision(Effect.REQUIRE_APPROVAL, gate_verdict.preview)
         elif gate_verdict.effect == "deny":
@@ -2680,6 +2895,21 @@ async def _dispatch_one_tool(
         # once approved.
         decision = Decision(Effect.DENY, usage_limit_reason(full))
 
+    # A reading core tool runs under the frame's routine verdict on a
+    # connection it does not belong to: audited as the ALLOW that applied,
+    # with its result, like the in-process engine (spec §5.7).
+    # The task a core tool runs against; without one, none is dispatched.
+    task = await db.get(m.Task, run.task_id) if run.task_id is not None else None
+    # Only a call this endpoint dispatches to the core tool: never one a route
+    # renamed to a core name (it goes to the connection), never an edition
+    # call, and none without a task to run it against.
+    audited, audit_terms = audited_decision(
+        decision,
+        tc.name,
+        core_call=is_control_call and not is_edition_call and task is not None,
+    )
+    ran_despite_denial = bool(audit_terms)
+
     await append_event(
         db,
         tenant_id=run.tenant_id,
@@ -2690,12 +2920,17 @@ async def _dispatch_one_tool(
         # An edition call keeps its arguments out of the audit; its own
         # `edition_tool.called` event is the record of it.
         resource=(
-            {"tool": tc.name}
+            {"tool": tc.name, **run_link(run.id, run.context), **audit_terms}
             if edition.claims(tc.name)
-            else {"tool": tc.name, "arguments": tc.arguments}
+            else {
+                "tool": tc.name,
+                "arguments": tc.arguments,
+                **run_link(run.id, run.context),
+                **audit_terms,
+            }
         ),
-        decision=decision.effect.value,
-        reason=decision.reason or None,
+        decision=audited.effect.value,
+        reason=audited.reason or None,
         originating_operator=run.context.get("originating_operator"),
     )
 
@@ -2875,6 +3110,7 @@ async def _dispatch_one_tool(
                 cache_write_tokens=clarify_result.usage.cache_write_tokens,
                 agent_id=agent.id,
                 department_id=agent.department_id,
+                member_id=await usage_member_id(db, run),
             )
             reply_text = clarify_result.text or ""
         except Exception:
@@ -2898,8 +3134,8 @@ async def _dispatch_one_tool(
 
     # A core-owned tool goes through the SAME dispatcher as the in-process engine
     # (oc8.agent.control_tools). It returns None for a connection tool, which then
-    # falls through to the MCP server below.
-    task = await db.get(m.Task, run.task_id) if run.task_id is not None else None
+    # falls through to the MCP server below. (`task` is loaded before the
+    # tool.call audit, which needs to know whether a core tool can run.)
     # Tool-call timing, at parity with the in-process engine (agent/engine.py's
     # own `_tool_call_started_at`/`_tool_call_dispatched` pair, same key names
     # and same millisecond unit). Without this the container/isolated runtime
@@ -3340,10 +3576,14 @@ async def _dispatch_one_tool(
     shaped = harness.shape(
         tc,
         output,
-        max_steps=_max_steps(pinned["definition"]),
+        max_steps=_max_steps(
+            pinned["definition"], chat_assistant=is_assistant_chat_turn(agent, run)
+        ),
         tz=str(ctx.get("tz", "UTC")),
         source=source,
         error=tool_error,
+        tier=tier,
+        answer_next=step_limit_wrap_up_applies(run.source, ctx),
     )
     output = shaped.output
     shaped.reminders.extend(flip_lines)
@@ -3410,6 +3650,22 @@ async def _dispatch_one_tool(
         live_call["reason"] = denial_record_reason or (
             tool_error.message if tool_error is not None else None
         )
+    if dispatched and suspend is None and (decision.effect is Effect.ALLOW or ran_despite_denial):
+        # With the timeline entry and before the one commit below, so the call
+        # and its result commit together. A suspended call (asked a question,
+        # parked) has no result yet.
+        await audit_tool_result(
+            db,
+            tenant_id=run.tenant_id,
+            agent_id=agent.id,
+            tool=tc.name,
+            link=run_link(run.id, run.context),
+            connection=None if control is not None or conn is None else conn.name,
+            ok=succeeded,
+            duration_ms=duration_ms,
+            originating_operator=run.context.get("originating_operator"),
+            detail=control.result_detail if control is not None else None,
+        )
     await append_tool_call(db, run, live_call)
     await db.commit()
     await publish_run_tool_call(
@@ -3427,7 +3683,9 @@ async def _dispatch_one_tool(
     if suspend is not None:
         return ToolResult(status=suspend, output=output, spill=spill_payload)
     return ToolResult(
-        status="denied" if decision.effect is Effect.DENY else "ok",
+        # A core read that ran under the routine frame denial ran: "denied"
+        # would make the code-mode SDK raise ToolDenied over its output.
+        status=("denied" if decision.effect is Effect.DENY and not ran_despite_denial else "ok"),
         output=output,
         spill=spill_payload,
     )

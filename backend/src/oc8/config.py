@@ -47,6 +47,14 @@ class Settings(BaseSettings):
     # addresses stay refused whatever is listed.
     outbound_allowed_private: str = ""
 
+    # Web search for every tenant that has not chosen a provider of its own
+    # (oc8.websearch): "searxng" (with web_search_base_url, which may be an
+    # internal cluster address), "brave" or "tavily" (with web_search_api_key).
+    # Empty = no platform default. Never shown to a tenant.
+    web_search_provider: str = ""
+    web_search_base_url: str = ""
+    web_search_api_key: str = ""
+
     # Plugin discovery (§13): directories scanned for plugin folders, each
     # containing a plugin.toml. Comma-separated for multiple roots, like Odoo's
     # addons_path. Operator configuration -- never taken from a request.
@@ -73,6 +81,12 @@ class Settings(BaseSettings):
     # backstop -- it is just checked once per run, not per step, so this is
     # deliberately a large finite number, not literal infinity.
     agent_max_steps: int = 200
+    # The tenant Assistant's chat turns take far fewer steps: someone is waiting
+    # for the answer, and a question that 25 steps cannot settle is better
+    # answered with what was found than chased further (spec §11.2). A
+    # per-agent `max_steps` on the Assistant still wins; delegated runs and
+    # agent runs keep `agent_max_steps`. Env: OC8_ASSISTANT_CHAT_MAX_STEPS.
+    assistant_chat_max_steps: int = 25
     # Tokens (input + output, every step) one run may use before it stops;
     # an agent's `definition["max_run_tokens"]` overrides it. 0 is no limit.
     # See oc8.agent.run_limits.
@@ -355,6 +369,10 @@ class Settings(BaseSettings):
     s3_secret_key: str = ""
     s3_bucket: str = "oc8-uploads"
     s3_region: str = "us-east-1"
+    #: Most characters one chat file may carry into its chat's own knowledge
+    #: base (spec §5.4), on top of the upload size limit. ~500k tokens, so a
+    #: 300-page PDF fits; `MAX_DOCUMENT_LENGTH` still caps everything else.
+    chat_file_max_chars: int = 2_000_000
 
     log_sql: bool = Field(default=False)
     #: Root log level for every oc8 process. INFO by default because the level
@@ -393,6 +411,12 @@ class Settings(BaseSettings):
     # such as Keycloak's `/realms/<realm>/account`). Empty: the members screen
     # only says those details are managed by the identity provider.
     account_management_url: str = ""
+
+    # Where the product documentation is, for the Copilot's `platform_info`
+    # (it answers questions about oc8 itself from there, never from the web).
+    # Point it at an internal mirror on an air-gapped install; empty leaves
+    # the link out. Env: OC8_DOCS_URL.
+    docs_url: str = "https://github.com/oc8-ai/oc8/tree/main/docs"
 
     # Audit chain MAC (§12.5 hardening): when enabled, audit_event rows are
     # hashed with HMAC-SHA256 under a key derived from secret_kek instead of a

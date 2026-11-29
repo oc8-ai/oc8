@@ -16,6 +16,7 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.router import ModelRouter
+from oc8.modelrouter.speech import is_speech_model, refuse_speech_model
 from oc8.modelrouter.types import (
     CompletionChunk,
     CompletionRequest,
@@ -48,7 +49,12 @@ async def _budget_blocks(
 
 
 def is_retryable(exc: Exception) -> bool:
-    """5xx, 429, or a transport-level failure (timeout/connection error)."""
+    """5xx, 429, or a transport-level failure (timeout/connection error, or
+    a stream that closed before the model answered)."""
+    from oc8.modelrouter.streaming import StreamEndedEarly
+
+    if isinstance(exc, StreamEndedEarly):
+        return True
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
         return status == 429 or status >= 500
@@ -83,6 +89,20 @@ def params_for_model(params: ModelParams, supports_reasoning: bool | None) -> Mo
     return params
 
 
+async def _chain(db: AsyncSession, primary: m.ModelConfig) -> list[m.ModelConfig]:
+    """`primary` and its fallbacks, in order. A speech model never answers a
+    chat, whatever pinned it (a published version, the gateway, a title or
+    checkpoint call): as the primary it is refused before any call
+    (`NotAChatModel`), in the fallbacks it is skipped."""
+    refuse_speech_model(primary)
+    chain: list[m.ModelConfig] = [primary]
+    for fb_id in primary.fallbacks or []:
+        fb = await db.get(m.ModelConfig, uuid.UUID(str(fb_id)))
+        if fb is not None and not is_speech_model(fb):
+            chain.append(fb)
+    return chain
+
+
 async def complete_with_fallback(
     db: AsyncSession,
     router: ModelRouter,
@@ -105,17 +125,13 @@ async def complete_with_fallback(
     an agent without an assigned ModelConfig has no fallback chain to draw
     from, identical to today's behavior."""
     with get_tracer().start_as_current_span("model.complete") as span:
-        span.set_attribute(
-            "provider", no_config_provider if primary is None else primary.provider
-        )
+        span.set_attribute("provider", no_config_provider if primary is None else primary.provider)
         span.set_attribute("model", no_config_model if primary is None else primary.model)
         if primary is None:
             blocked = await _budget_blocks(db, tenant_id=tenant_id, provider=no_config_provider)
             if blocked is not None:
                 raise blocked
-            api_key = await resolve_model_key(
-                db, tenant_id=tenant_id, provider=no_config_provider
-            )
+            api_key = await resolve_model_key(db, tenant_id=tenant_id, provider=no_config_provider)
             base_url = await resolve_model_base_url(
                 db, tenant_id=tenant_id, provider=no_config_provider
             )
@@ -134,11 +150,7 @@ async def complete_with_fallback(
             )
             return await router.complete(req)
 
-        chain: list[m.ModelConfig] = [primary]
-        for fb_id in primary.fallbacks or []:
-            fb = await db.get(m.ModelConfig, uuid.UUID(str(fb_id)))
-            if fb is not None:
-                chain.append(fb)
+        chain = await _chain(db, primary)
 
         for i, config in enumerate(chain):
             is_last = i == len(chain) - 1
@@ -233,24 +245,18 @@ async def stream_completion_with_fallback(
     """Streaming counterpart of complete_with_fallback (§9.4).
 
     One rule differs, and it is the important one: a retryable failure is only
-    retried while NOTHING has been emitted yet. Once the first chunk is out, the
-    bytes are already on their way to the client, and falling over to the next
+    retried while NOTHING has been emitted yet (for a stream that ended early,
+    while no answer text or tool call has: its reasoning was all it sent).
+    Once the first chunk is out, the bytes are already on their way to the
+    client, and falling over to the next
     provider would append a second, overlapping answer to the same response. So
     after the first chunk the exception propagates and the caller ends the stream.
     """
     with get_tracer().start_as_current_span("model.stream") as span:
-        span.set_attribute(
-            "provider", no_config_provider if primary is None else primary.provider
-        )
+        span.set_attribute("provider", no_config_provider if primary is None else primary.provider)
         span.set_attribute("model", no_config_model if primary is None else primary.model)
 
-        chain: list[m.ModelConfig] = []
-        if primary is not None:
-            chain.append(primary)
-            for fb_id in primary.fallbacks or []:
-                fb = await db.get(m.ModelConfig, uuid.UUID(str(fb_id)))
-                if fb is not None:
-                    chain.append(fb)
+        chain = await _chain(db, primary) if primary is not None else []
 
         # No ModelConfig means no chain to draw from -- exactly one attempt, the
         # same as complete_with_fallback.
@@ -305,21 +311,21 @@ async def stream_completion_with_fallback(
                 api_key=api_key,
             )
             emitted = False
+            answered = False
             try:
                 async for chunk in router.stream(req):
+                    answered = answered or bool(chunk.text or chunk.tool_calls)
                     # Only a chunk that carries something counts: an empty one
                     # has put nothing on the wire, so it must not block fallback.
-                    if (
-                        chunk.text
-                        or chunk.reasoning
-                        or chunk.tool_calls
-                        or chunk.usage is not None
-                    ):
+                    if chunk.text or chunk.reasoning or chunk.tool_calls or chunk.usage is not None:
                         emitted = True
                     yield chunk
                 return
             except Exception as exc:
-                if emitted or is_last or not is_retryable(exc):
+                from oc8.modelrouter.streaming import StreamEndedEarly
+
+                blocked_by_output = answered if isinstance(exc, StreamEndedEarly) else emitted
+                if blocked_by_output or is_last or not is_retryable(exc):
                     raise
                 nxt = attempts[i + 1]
                 await append_event(

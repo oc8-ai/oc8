@@ -628,6 +628,26 @@ async def _close_out(db: AsyncSession, approval: m.ApprovalRequest) -> None:
         )
 
 
+async def _run_keys(db: AsyncSession, approval: m.ApprovalRequest) -> dict[str, str]:
+    """The run a card was raised in (`payload["run_id"]`) and that run's chat,
+    for the `resource` of its decision and expiry events: `/audit?run_id=`
+    and `?chat_session_id=` then list them next to the run's tool calls.
+    Empty for a card no run raised."""
+    raw = (approval.payload or {}).get("run_id")
+    if not raw:
+        return {}
+    try:
+        run_id = uuid.UUID(str(raw))
+    except ValueError:
+        return {}
+    keys = {"run_id": str(run_id)}
+    run = await db.get(m.AgentRun, run_id)
+    session = (run.context or {}).get("chat_session_id") if run is not None else None
+    if run is not None and run.tenant_id == approval.tenant_id and session:
+        keys["chat_session_id"] = str(session)
+    return keys
+
+
 async def expire_approval(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Close a pending request nobody can decide any more, because what it asks
     about has expired. Not a decision: nobody decided it and no effect runs, so
@@ -652,6 +672,7 @@ async def expire_approval(db: AsyncSession, approval: m.ApprovalRequest) -> None
             "agent_id": str(approval.agent_id),
             "department_id": str(approval.department_id) if approval.department_id else None,
             "action_type": approval.action_type,
+            **await _run_keys(db, approval),
         },
         decision="expired",
     )
@@ -1001,6 +1022,7 @@ async def decide_approval(
             "task_id": str(approval.task_id) if approval.task_id else None,
             "member_id": str(actor.member.id),
             "via": actor.via,
+            **await _run_keys(db, approval),
         },
         decision=approval.status,
         reason=reason or None,

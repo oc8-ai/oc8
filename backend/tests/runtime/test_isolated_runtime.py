@@ -70,14 +70,20 @@ async def _agent_and_run(
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
         )
         db.add(agent)
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id,
-            state=RunState.RUNNING.value, context=context or {"task": "verkauf etwas"},
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state=RunState.RUNNING.value,
+            context=context or {"task": "verkauf etwas"},
         )
         db.add(run)
         await db.flush()
@@ -101,9 +107,13 @@ async def test_run_gets_a_task_so_its_approval_can_resume_it(
             assert run is not None
             db.add(
                 m.ApprovalRequest(
-                    tenant_id=tenant, agent_id=agent_id, task_id=run.task_id,
-                    action_type="tool_send", status="pending",
-                    title="Nora wants to call create_record", detail="over threshold",
+                    tenant_id=tenant,
+                    agent_id=agent_id,
+                    task_id=run.task_id,
+                    action_type="tool_send",
+                    status="pending",
+                    title="Nora wants to call create_record",
+                    detail="over threshold",
                     payload={"tool": "create_record", "arguments": {"amount": 4000}},
                 )
             )
@@ -134,9 +144,7 @@ async def test_run_gets_a_task_so_its_approval_can_resume_it(
 
         ar = (
             await db.execute(
-                m.ApprovalRequest.__table__.select().where(
-                    m.ApprovalRequest.agent_id == agent_id
-                )
+                m.ApprovalRequest.__table__.select().where(m.ApprovalRequest.agent_id == agent_id)
             )
         ).first()
         assert ar is not None and ar.task_id == task.id
@@ -164,11 +172,14 @@ async def test_resume_leg_starts_clean_on_the_resume_instruction(
         "transcript": [
             {"role": "user", "content": "verkauf etwas"},
             {
-                "role": "assistant", "content": "",
+                "role": "assistant",
+                "content": "",
                 "tool_calls": [{"id": "c1", "name": "create_record", "arguments": {}}],
             },
         ],
         "isolated_result": {"status": "waiting_for_approval", "output": "over threshold"},
+        # The leg before had been told its steps run low and was on a streak.
+        "harness": {"steps_left_warned": True, "tool_streak": {"tool": "x", "count": 3}},
     }
     agent_id, run_id = await _agent_and_run(app_session, tenant, context=stale)
 
@@ -182,6 +193,7 @@ async def test_resume_leg_starts_clean_on_the_resume_instruction(
             seen["task"] = run.context.get("task")
             seen["transcript"] = run.context.get("transcript")
             seen["steps"] = run.context.get("steps")
+            seen["harness"] = run.context.get("harness") or {}
             run.context = {
                 **run.context,
                 "isolated_result": {"status": "done", "output": "angebot erstellt"},
@@ -193,13 +205,20 @@ async def test_resume_leg_starts_clean_on_the_resume_instruction(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         result = await DockerIsolatedRuntime().execute(
-            db, agent=agent, task_text="FREIGEGEBEN — create_record", tenant_id=tenant,
-            run_id=run_id, pre_decided={"create_record\n{}": "approve"},
+            db,
+            agent=agent,
+            task_text="FREIGEGEBEN — create_record",
+            tenant_id=tenant,
+            run_id=run_id,
+            pre_decided={"create_record\n{}": "approve"},
         )
 
     assert seen["task"] == "FREIGEGEBEN — create_record"
     assert seen["transcript"] == []
     assert seen["steps"] == 0
+    # A fresh leg, like the in-process engine's: its own warning and streak.
+    assert not seen["harness"].get("steps_left_warned")
+    assert not seen["harness"].get("tool_streak")
     assert result.status == "done"
 
     async with app_session(tenant) as db:
@@ -224,7 +243,8 @@ async def test_a_clarification_resume_starts_clean_on_the_answered_task(
         "transcript": [
             {"role": "user", "content": "plan the launch"},
             {
-                "role": "assistant", "content": "",
+                "role": "assistant",
+                "content": "",
                 "tool_calls": [
                     {"id": "c1", "name": "ask_user", "arguments": {"question": "Region?"}}
                 ],
@@ -253,8 +273,11 @@ async def test_a_clarification_resume_starts_clean_on_the_answered_task(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         result = await DockerIsolatedRuntime().execute(
-            db, agent=agent, task_text="plan the launch\n\nClarifications:\nEU",
-            tenant_id=tenant, run_id=run_id,
+            db,
+            agent=agent,
+            task_text="plan the launch\n\nClarifications:\nEU",
+            tenant_id=tenant,
+            run_id=run_id,
         )
 
     assert seen["task"] == "plan the launch\n\nClarifications:\nEU"
@@ -372,9 +395,14 @@ async def test_a_hard_budget_breach_blocks_the_run_before_any_container(
         db.add(m.Budget(tenant_id=tenant, department_id=None, hard_limit_tokens=1000))
         db.add(
             m.TokenUsageRecord(
-                tenant_id=tenant, request_id=uuid.uuid4(), model="opaas_ai:odoo-gpt",
-                provider="openai_compatible", tokens_in=900, tokens_out=900,
-                agent_id=agent_id, department_id=agent.department_id,
+                tenant_id=tenant,
+                request_id=uuid.uuid4(),
+                model="opaas_ai:odoo-gpt",
+                provider="openai_compatible",
+                tokens_in=900,
+                tokens_out=900,
+                agent_id=agent_id,
+                department_id=agent.department_id,
             )
         )
 
@@ -481,8 +509,12 @@ async def test_resume_continues_the_suspended_task_instead_of_opening_a_second(
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         second = await DockerIsolatedRuntime().execute(
-            db, agent=agent, task_text="Fortsetzung nach Freigabe. FREIGEGEBEN — create_record",
-            tenant_id=tenant, run_id=run_id, pre_decided={"create_record\n{}": "approve"},
+            db,
+            agent=agent,
+            task_text="Fortsetzung nach Freigabe. FREIGEGEBEN — create_record",
+            tenant_id=tenant,
+            run_id=run_id,
+            pre_decided={"create_record\n{}": "approve"},
         )
 
     assert second.task_id == first.task_id, "the resume leg must continue the same task"

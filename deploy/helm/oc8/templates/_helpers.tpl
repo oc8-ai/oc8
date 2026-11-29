@@ -160,6 +160,21 @@ app.kubernetes.io/component: {{ .component }}
       name: {{ include "oc8.fullname" . }}-secrets
       key: mistral-api-key
 {{- end }}
+{{- if .Values.oc8.webSearch.provider }}
+- name: OC8_WEB_SEARCH_PROVIDER
+  value: {{ .Values.oc8.webSearch.provider | quote }}
+{{- end }}
+{{- if .Values.oc8.webSearch.baseUrl }}
+- name: OC8_WEB_SEARCH_BASE_URL
+  value: {{ .Values.oc8.webSearch.baseUrl | quote }}
+{{- end }}
+{{- if .Values.oc8.webSearch.apiKey }}
+- name: OC8_WEB_SEARCH_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "oc8.fullname" . }}-secrets
+      key: web-search-api-key
+{{- end }}
 {{- $ollamaUrl := include "oc8.ollamaBaseUrl" . }}
 {{- if $ollamaUrl }}
 - name: OC8_OLLAMA_BASE_URL
@@ -172,6 +187,14 @@ app.kubernetes.io/component: {{ .component }}
 {{- if .Values.oc8.accountManagementUrl }}
 - name: OC8_ACCOUNT_MANAGEMENT_URL
   value: {{ .Values.oc8.accountManagementUrl | quote }}
+{{- end }}
+{{- if not (kindIs "invalid" .Values.oc8.docsUrl) }}
+- name: OC8_DOCS_URL
+  value: {{ .Values.oc8.docsUrl | quote }}
+{{- end }}
+{{- if .Values.oc8.assistantChatMaxSteps }}
+- name: OC8_ASSISTANT_CHAT_MAX_STEPS
+  value: {{ .Values.oc8.assistantChatMaxSteps | quote }}
 {{- end }}
 {{- end }}
 
