@@ -146,6 +146,14 @@ The app runs without a model, but an actual agent run needs one. Either:
   `deploy.resources.reservations.devices` block to the `ollama` service per the
   Ollama docs.
 
+A deployment that hosts the models itself can give every new organisation an
+*Auto* model with its tiers already set, so nobody has to add models first: it
+registers a provider with `oc8.modelrouter.auto_defaults.set_default_auto_tiers`
+(given 3 s per call) in the processes that create organisations. A plain
+installation registers none and starts without models, as before. What an
+admin set up is never overwritten. See
+[Seams for a deployment that embeds oc8](developer/architecture-overview.md#seams-for-a-deployment-that-embeds-oc8).
+
 ## Prebuilt agent runtime images
 
 The sandbox images for oc8's agent runtimes are published to GitHub Container
@@ -396,9 +404,35 @@ then names for plan questions.
 | --- | --- |
 | `OC8_ASSISTANT_CHAT_MAX_STEPS` | Steps one Copilot chat turn may take. Default `25`. A `max_steps` set on the Copilot itself wins. |
 | `OC8_DOCS_URL` | The documentation link the Copilot gives for questions about oc8. Default: the public docs on GitHub; point it at an internal mirror on an air-gapped install, or set it empty to leave the link out. |
+| `OC8_MODEL_STREAM_STALL_SECONDS` | How long a model may send nothing -- no first piece of an answer, or silence in the middle of one -- before the call is given up. Default `45`; `0` switches it off. |
 
-Helm: `oc8.assistantChatMaxSteps` and `oc8.docsUrl` (unset keeps the
-defaults; `docsUrl: ""` leaves the link out).
+Helm: `oc8.assistantChatMaxSteps`, `oc8.docsUrl` and
+`oc8.modelStreamStallSeconds` (unset keeps the defaults; `docsUrl: ""`
+leaves the link out, `modelStreamStallSeconds: 0` switches the limit off).
+
+**A model that goes silent.** A provider that accepts a request and then
+sends nothing used to be waited on for three minutes. Now such a call is
+given up after `OC8_MODEL_STREAM_STALL_SECONDS` and treated like a dropped
+connection: the model's fallbacks are tried, and a chat turn asks once more
+before it answers that the model did not reply. This applies to every
+streamed model call (agents, the Copilot, the LLM gateway), not only the
+Copilot's. A model that keeps sending -- its thinking counts -- is never cut,
+however long the whole answer takes. A local model (Ollama) gets four times
+the limit for the first piece (180 s at the default), because it may first
+load the model into memory. Raise the value if you use a model that thinks
+for a long time without streaming anything (some reasoning models send
+nothing until they are done).
+
+**Which model answers a chat turn on Auto.** An *Auto* model picks its fast,
+balanced or strong tier from what the person wrote in this turn: a short
+question goes to the fast tier; a request to analyse, compare, justify or
+plan (English or German), an attached image or a longer input to the
+balanced one; a long pasted document (over 12 000 characters) to the strong
+one. The system prompt, the earlier conversation and the tools on offer do
+not count. A tool error, an empty tool result or -- with *Cascade verify* on
+-- an answer that fails its check still moves the run up one tier for the
+rest of it. Each decision is in the audit
+log (`model_router` / `auto_route`) with what it was based on.
 
 ## Running Python in the chat
 
@@ -506,6 +540,26 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.25.0:** no migrations, no ordering constraint. Three
+  things behave differently:
+  - **Auto picks the tier from the current turn.** An *Auto* model used to
+    send every Copilot chat turn to its strong tier (the system prompt and
+    the tools on offer counted). It now judges what the person wrote this
+    turn, so short questions go to the fast tier and cost less, and only
+    requests to analyse or compare, images and long pasted input go higher;
+    see *The Copilot's chat turns* above. Expect the split of usage between
+    your tier models to shift towards the fast one. Agents on Auto are judged
+    by their task text in the same way. If answers get worse for a kind of
+    question, turn on *Cascade verify* for the Auto model (it moves a weak
+    answer up one tier) or point the fast tier at a stronger model.
+  - **A model that sends nothing for 45 s is given up** and the model's
+    fallbacks are tried (`OC8_MODEL_STREAM_STALL_SECONDS`; it was three
+    minutes). Raise the value, or set `0`, if you run a model that thinks for
+    longer than that without streaming anything.
+  - **Helm chart 0.13.0** adds `oc8.modelStreamStallSeconds`.
+
+  For deployments that embed oc8: new organisations can get a default Auto
+  model through `set_default_auto_tiers` (see *Giving agents a model*).
 - **Upgrading to 0.24.0:** deploy or restart the `ingestion-worker` before the
   API (`backend`). From 0.24.0 a chat's large files are indexed as jobs on the
   shared ingestion stream, and an older ingestion worker cannot run them.
