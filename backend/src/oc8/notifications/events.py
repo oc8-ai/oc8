@@ -18,10 +18,15 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.agent.run_limits import NO_PROGRESS_OUTPUT, TOKEN_LIMIT_OUTPUT
 from oc8.connections.acting import resolve_acting_person
 from oc8.notifications.service import Localized, notify
-from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
+from oc8.runtime.ended import (
+    ENDED_REASON_KEY,
+    NO_PROGRESS_OUTPUT,
+    STEP_LIMIT,
+    STEP_LIMIT_OUTPUT,
+    TOKEN_LIMIT_OUTPUT,
+)
 
 logger = logging.getLogger(__name__)
 
