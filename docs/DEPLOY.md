@@ -567,6 +567,10 @@ connections themselves.
     model that thinks (`OC8_MODEL_STREAM_STALL_SECONDS`, default `45`; it was
     three minutes throughout). Raise the value, or set `0`, if a model of
     yours needs longer.
+  - **Cards are for things worth looking at.** Agents used to be told to
+    show every figure as a card; a single figure or a one-line fact is now
+    answered in text, and a table with several rows, a chart or a record
+    still gets its card. Answers to short questions arrive a step sooner.
   - **Helm chart 0.13.0** adds `oc8.modelStreamStallSeconds`.
 
   For deployments that embed oc8: new organisations can get a default Auto

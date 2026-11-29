@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from pydantic import ValidationError
 from sqlalchemy import case, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import DBAPIError
@@ -30,7 +29,12 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.agent.components import COMPONENT_CATALOG
+from oc8.agent.components import (
+    COMPONENT_CATALOG,
+    PROPS_SHAPE,
+    ComponentPropsError,
+    validate_props,
+)
 from oc8.agent.harness.retrieval import ToolCard, rank_tools
 from oc8.agent.harness.stages.b_direct_access import OFFER_DIRECT_ACCESS_TOOL
 from oc8.agent.harness.state import HarnessState, ProcedureMark
@@ -759,12 +763,8 @@ READ_RUN_FILE = NeutralTool(
     description=(
         "Read the content of a file another agent run produced (via "
         "write_output_file, a spilled tool result, or by writing under "
-        "/workspace/output/). `filename` is that file's exact name. `run_id` "
-        "is optional: give it when you know which run produced the file. "
-        "`offset` and `limit` are optional character offsets into the file "
-        "(default: from the start, up to the built-in per-call cap). Only "
-        "works for text-extractable files -- produced images are not readable "
-        "through this tool."
+        "/workspace/output/). Only works for text-extractable files -- "
+        "produced images are not readable through this tool."
     ),
     parameters={
         "type": "object",
@@ -780,7 +780,10 @@ READ_RUN_FILE = NeutralTool(
             },
             "limit": {
                 "type": "integer",
-                "description": "Optional maximum number of characters to return.",
+                "description": (
+                    "Optional maximum number of characters to return (default: "
+                    "the built-in per-call cap)."
+                ),
             },
         },
         "required": ["filename"],
@@ -808,23 +811,21 @@ SEARCH_MEMORY = NeutralTool(
     },
 )
 
+_TEXT = {"type": "string"}
 RENDER_COMPONENT = NeutralTool(
     name="render_component",
     description=(
-        "REQUIRED whenever you present tabular data, a chart, or a single "
-        "record to the human -- never format that data as a markdown table, "
-        "bullet list, or prose description instead; call this tool with the "
-        "structured data as soon as you have it. 'record_card': one concrete "
-        "record you already looked up (a deal, a ticket, an order) -- a "
-        "title, a few key facts as label/value pairs, and an optional link "
-        "back to the source system. 'data_table': a multi-row report (e.g. a "
-        "daily timesheet or ticket summary) -- columns + rows. "
-        "'bar_chart'/'line_chart': one or more numeric series plotted "
-        "against labels. Only use data you already obtained through a real "
-        "tool call earlier in this conversation -- never invent or reuse "
-        "stale values, and never claim you rendered a component or fetched "
-        "fresh data unless you actually did so this turn. Every layout listed "
-        "here is available to you."
+        "Show the person a table, a chart or a record card in the chat. For "
+        "a table with several rows, a chart, or one record they will want to "
+        "look at (a deal, a ticket, an order) -- use it instead of a markdown "
+        "table. A single figure or a one-line fact is answered in plain text, "
+        "without this tool. `props` per component_key, optional ones in "
+        "brackets -- "
+        + "; ".join(f"{key}: {shape}" for key, shape in PROPS_SHAPE.items())
+        + ". Only use data you already obtained through a real tool call "
+        "earlier in this conversation -- never invent or reuse stale values, "
+        "and never claim you rendered a component or fetched fresh data "
+        "unless you actually did so this turn."
     ),
     parameters={
         "type": "object",
@@ -834,14 +835,42 @@ RENDER_COMPONENT = NeutralTool(
                 # Components are presentation only and on for every agent, so
                 # the model is given the whole catalogue -- no grant to check.
                 "enum": list(COMPONENT_CATALOG),
-                "description": (
-                    "Which layout to render: 'record_card', 'data_table', "
-                    "'bar_chart', or 'line_chart'."
-                ),
             },
+            # Every layout's fields in one flat object, not a oneOf per
+            # layout (see _BUILDER_OPERATION for why); which belong to which
+            # is in the description. `oc8.agent.components` enforces it, and
+            # takes the near-misses models send.
             "props": {
                 "type": "object",
-                "description": "The layout's own fields (see its description).",
+                "properties": {
+                    "title": _TEXT,
+                    "subtitle": _TEXT,
+                    "fields": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"label": _TEXT, "value": _TEXT},
+                            "required": ["label", "value"],
+                        },
+                    },
+                    "link_label": _TEXT,
+                    "link_url": _TEXT,
+                    "columns": {"type": "array", "items": _TEXT},
+                    "rows": {"type": "array", "items": {"type": "object"}},
+                    "caption": _TEXT,
+                    "labels": {"type": "array", "items": _TEXT},
+                    "series": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": _TEXT,
+                                "values": {"type": "array", "items": {"type": "number"}},
+                            },
+                            "required": ["name", "values"],
+                        },
+                    },
+                },
             },
         },
         "required": ["component_key", "props"],
@@ -893,12 +922,9 @@ PROPOSE_CHANGE = NeutralTool(
         "you NEVER apply one yourself. Use this for anything that changes how "
         "oc8 itself is set up: a new department, a new agent, changing an "
         "agent's mission, enabling a plugin, preparing an integration, or "
-        "setting a guardrail on one of an agent's tools. "
-        "The only supported operation_type values are: agent.mission.set, "
-        "trigger.create, plugin.enable, integration.prepare, "
-        "department.create, agent.create, agent.guardrail.set. `payload` "
-        "must contain only that operation's own fields, listed under "
-        "`payload` below -- any other key is rejected."
+        "setting a guardrail on one of an agent's tools. `payload` holds "
+        "only the chosen operation_type's own fields, listed under `payload` "
+        "-- any other key is rejected."
     ),
     parameters={
         "type": "object",
@@ -5310,16 +5336,10 @@ async def execute_control_tool(
 
     if tc.name == RENDER_COMPONENT.name:
         component_key = str(tc.arguments.get("component_key", "")).strip()
-        props_model = COMPONENT_CATALOG.get(component_key)
-        if props_model is None:
-            return ControlOutcome(output=f"ERROR: no such component '{component_key}'")
-        raw_props = tc.arguments.get("props")
-        if not isinstance(raw_props, dict):
-            return ControlOutcome(output="ERROR: render_component requires a `props` object")
         try:
-            props = props_model.model_validate(raw_props)
-        except ValidationError as exc:
-            return ControlOutcome(output=f"ERROR: invalid props for '{component_key}': {exc}")
+            props, ignored = validate_props(component_key, tc.arguments.get("props"))
+        except ComponentPropsError as exc:
+            return ControlOutcome(output=f"ERROR: {exc}")
         await append_event(
             db,
             tenant_id=tenant_id,
@@ -5341,8 +5361,11 @@ async def execute_control_tool(
             status="info",
             message=f"Zeigt Karte: {component_key}",
         )
+        # A dropped key is named, so the model can say it in words if it
+        # mattered -- in this step, not after a refused call.
+        note = f" Left out (no such field): {', '.join(ignored)}." if ignored else ""
         return ControlOutcome(
-            output=f"Rendered the '{component_key}' card for the human.",
+            output=f"Rendered the '{component_key}' card for the human.{note}",
             rendered_component={
                 "component_key": component_key,
                 "props": props.model_dump(mode="json"),
