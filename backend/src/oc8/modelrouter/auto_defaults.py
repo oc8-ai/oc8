@@ -23,6 +23,20 @@ The provider has a 3 s budget (`DEFAULT_AUTO_TIMEOUT_S`). A slower call, one
 that raises, or defaults that are refused are logged with the organisation's
 id and given up on: creating an organisation never fails for it.
 
+The provider is awaited INSIDE the transaction that creates the organisation,
+before it is committed. It must answer from what it is given (the id) and its
+own data: looking the organisation up through a session of its own finds
+nothing yet, and waits on nothing only because it finds nothing.
+
+Calls for one organisation are serialised by an advisory transaction lock, so
+its creation and a backfill running at the same moment create one Auto model,
+not two. The Auto model becomes the Copilot's only if at least one of its
+tiers can be called right now (a key is there); otherwise the models are
+created unflagged and the log says so.
+
+Not done here, because the models API does neither: no audit event is written
+for the created rows, and model and display names have no length limit.
+
 Modelled on `oc8.licensing.plan.set_plan_info_provider`.
 """
 
@@ -34,7 +48,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -43,6 +57,7 @@ from oc8.modelrouter.auto_router import (
     AUTO_PROVIDER,
     TIER_ORDER,
     AutoRouterError,
+    _tier_connected,
     check_auto_tier_targets,
 )
 from oc8.modelrouter.registry import (
@@ -224,15 +239,32 @@ async def _create(
             .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.used_by_copilot.is_(True))
             .limit(1)
         )
-        if chosen.first() is None:
-            # Single-select, as the models API keeps it.
-            await db.execute(
-                update(m.ModelConfig)
-                .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.id != auto.id)
-                .values(used_by_copilot=False)
+        if chosen.first() is not None:
+            return auto
+        # The check the router makes before it picks a tier. An Auto model
+        # none of whose tiers can be called (no key yet) would leave the
+        # Copilot without an answer; the models are there for when it can.
+        connected = False
+        for cfg_id in tiers.values():
+            cfg = await db.get(m.ModelConfig, uuid.UUID(cfg_id))
+            if cfg is not None and await _tier_connected(db, cfg, tenant_id=tenant_id):
+                connected = True
+                break
+        if not connected:
+            logger.info(
+                "default auto model for tenant %s is not the Copilot's: "
+                "none of its tiers is connected yet",
+                tenant_id,
             )
-            auto.used_by_copilot = True
-            await db.flush()
+            return auto
+        # Single-select, as the models API keeps it.
+        await db.execute(
+            update(m.ModelConfig)
+            .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.id != auto.id)
+            .values(used_by_copilot=False)
+        )
+        auto.used_by_copilot = True
+        await db.flush()
     return auto
 
 
@@ -250,29 +282,39 @@ async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.Model
     if provider is None:
         return None
     try:
-        if await _has_auto(db, tenant_id):
-            return None
-        try:
-            defaults = await asyncio.wait_for(provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S)
-        except TimeoutError:
-            logger.warning("default auto tiers provider timed out for tenant %s", tenant_id)
-            return None
-        except Exception as exc:
-            # The type only: the provider's message may carry its payload.
-            logger.warning(
-                "default auto tiers provider failed for tenant %s: %s",
-                tenant_id,
-                type(exc).__name__,
+        async with db.begin_nested():
+            # One at a time per organisation: its creation and a backfill
+            # must not both find "no Auto model yet". Held to the end of the
+            # caller's transaction.
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"default-auto:{tenant_id}"},
             )
-            return None
-        if defaults is None:
-            return None
-        try:
-            async with db.begin_nested():
-                auto = await _create(db, tenant_id, defaults)
-        except _Refused as exc:
-            logger.warning("default auto tiers refused for tenant %s: %s", tenant_id, exc)
-            return None
+            if await _has_auto(db, tenant_id):
+                return None
+            try:
+                defaults = await asyncio.wait_for(
+                    provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S
+                )
+            except TimeoutError:
+                logger.warning("default auto tiers provider timed out for tenant %s", tenant_id)
+                return None
+            except Exception as exc:
+                # The type only: the provider's message may carry its payload.
+                logger.warning(
+                    "default auto tiers provider failed for tenant %s: %s",
+                    tenant_id,
+                    type(exc).__name__,
+                )
+                return None
+            if defaults is None:
+                return None
+            try:
+                async with db.begin_nested():
+                    auto = await _create(db, tenant_id, defaults)
+            except _Refused as exc:
+                logger.warning("default auto tiers refused for tenant %s: %s", tenant_id, exc)
+                return None
         logger.info("created the default auto model for tenant %s", tenant_id)
         return auto
     except Exception as exc:

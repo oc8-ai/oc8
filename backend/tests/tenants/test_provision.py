@@ -286,7 +286,9 @@ async def test_a_new_tenant_gets_the_deployments_default_auto_model(
             autos = [cfg for cfg in rows if is_auto_config(cfg)]
             assert len(rows) == 3 and len(autos) == 1
             assert set(tier_map(autos[0])) == {"fast", "strong"}
-            assert autos[0].used_by_copilot is True
+            # No key for the provider in this test: the models exist, but an
+            # Auto model nobody can call is not made the Copilot's.
+            assert autos[0].used_by_copilot is False
         assert asked == [hosted.tenant_id]
 
         async def broken(tenant_id: uuid.UUID) -> AutoTierDefaults | None:

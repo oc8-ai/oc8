@@ -180,7 +180,17 @@ What an admin set up is never overwritten. An organisation that already has
 an Auto model is skipped before the provider is asked; a chat model it
 already has for a tier's provider and model is used as it is; and
 `use_for_copilot` makes the new Auto model the Copilot's only when no model
-was chosen for it yet.
+was chosen for it yet and at least one tier can be called right now (its
+key is there). Without a usable key the models are still created, unflagged,
+and the log says so.
+
+The provider is awaited inside the transaction that creates the organisation,
+before that transaction commits. Answer from the id you are given and your
+own data; do not look the organisation up through a database session of your
+own -- it is not visible there yet. Calls for one organisation are serialised
+by an advisory lock, so a backfill running next to a creation cannot create a
+second Auto model. As with a model added on the Models page, no audit event
+is written for the created rows.
 
 `create_tenant` calls `ensure_default_auto` for every new organisation. For
 organisations that existed before, call it yourself, inside a transaction of

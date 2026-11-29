@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.config import get_settings
 from oc8.modelrouter import auto_defaults
 from oc8.modelrouter.auto_defaults import (
     AutoTierDefaults,
@@ -52,6 +53,15 @@ _DEFAULTS = AutoTierDefaults(
 def _no_provider_left_behind() -> Iterator[None]:
     yield
     set_default_auto_tiers(None)
+
+
+@pytest.fixture(autouse=True)
+def _platform_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cloud tiers can be called (a platform key), as on a deployment
+    that hosts the models."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "anthropic_api_key", "sk-test", raising=False)
+    monkeypatch.setattr(settings, "openai_api_key", "sk-test", raising=False)
 
 
 def _register(defaults: AutoTierDefaults | None) -> list[uuid.UUID]:
@@ -305,3 +315,46 @@ async def test_a_speech_model_is_never_a_tier(
         # A chat model of the same name is created next to it instead.
         assert auto is not None
         assert tier_map(auto)["fast"] != speech.id
+
+
+async def test_an_auto_model_nobody_can_call_does_not_become_the_copilots(
+    app_session: AppSessionFactory,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The models are created -- an admin only has to add the key -- but the
+    Copilot is not pointed at a model that cannot answer."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "anthropic_api_key", "", raising=False)
+    monkeypatch.setattr(settings, "openai_api_key", "", raising=False)
+    tenant = uuid.uuid4()
+    _register(_DEFAULTS)
+    async with app_session(tenant) as db:
+        with caplog.at_level(logging.INFO, logger="oc8.modelrouter.auto_defaults"):
+            auto = await ensure_default_auto(db, tenant)
+        assert auto is not None
+        assert len(await _models(db, tenant)) == 4
+        assert not any(cfg.used_by_copilot for cfg in await _models(db, tenant))
+    assert str(tenant) in caplog.text and "none of its tiers is connected" in caplog.text
+
+
+async def test_it_takes_a_tenant_lock_before_it_looks_for_an_auto_model(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two calls for one tenant at once (creation and a backfill) must not
+    both find "no Auto model yet" and create one each."""
+    tenant = uuid.uuid4()
+    _register(_DEFAULTS)
+    async with app_session(tenant) as db:
+        seen: list[str] = []
+        real = db.execute
+
+        async def spy(statement: Any, *args: Any, **kw: Any) -> Any:
+            seen.append(str(statement))
+            return await real(statement, *args, **kw)
+
+        monkeypatch.setattr(db, "execute", spy)
+        assert await ensure_default_auto(db, tenant) is not None
+    lock = next(i for i, sql in enumerate(seen) if "pg_advisory_xact_lock" in sql)
+    first_look = next(i for i, sql in enumerate(seen) if "model_config" in sql)
+    assert lock < first_look
