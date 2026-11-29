@@ -97,8 +97,8 @@ oc8:
   # Seconds a model stream may send nothing (no first chunk, or silence after
   # one) before the call is given up and the fallbacks are tried
   # (OC8_MODEL_STREAM_STALL_SECONDS). Unset (~) keeps the backend default, 45;
-  # 0 switches the limit off. A local model gets four times this for its
-  # first chunk.
+  # 0 switches the limit off. The first chunk gets longer: four times this
+  # for a local model or one that thinks, twice for any other.
   modelStreamStallSeconds: ~
 
   otelSdkDisabled: true

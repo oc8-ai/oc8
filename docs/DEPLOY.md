@@ -417,11 +417,20 @@ connection: the model's fallbacks are tried, and a chat turn asks once more
 before it answers that the model did not reply. This applies to every
 streamed model call (agents, the Copilot, the LLM gateway), not only the
 Copilot's. A model that keeps sending -- its thinking counts -- is never cut,
-however long the whole answer takes. A local model (Ollama) gets four times
-the limit for the first piece (180 s at the default), because it may first
-load the model into memory. Raise the value if you use a model that thinks
-for a long time without streaming anything (some reasoning models send
-nothing until they are done).
+however long the whole answer takes. The first piece of an answer gets
+longer than a pause in the middle of one:
+
+- a local model (Ollama) gets four times the limit (180 s at the default),
+  because it may first load the model into memory;
+- a call that asks the model to think -- every model marked *Can think*,
+  unless its effort is switched off -- gets four times the limit too, because
+  some models think without sending anything until they are done;
+- any other call gets twice the limit (90 s), because a request may wait in
+  the provider's queue.
+
+After the first piece the plain limit applies to all three. Keepalive
+comments a provider sends on an otherwise silent connection do not count as
+activity; only content does.
 
 **Which model answers a chat turn on Auto.** An *Auto* model picks its fast,
 balanced or strong tier from what the person wrote in this turn: a short
@@ -552,10 +561,12 @@ connections themselves.
     by their task text in the same way. If answers get worse for a kind of
     question, turn on *Cascade verify* for the Auto model (it moves a weak
     answer up one tier) or point the fast tier at a stronger model.
-  - **A model that sends nothing for 45 s is given up** and the model's
-    fallbacks are tried (`OC8_MODEL_STREAM_STALL_SECONDS`; it was three
-    minutes). Raise the value, or set `0`, if you run a model that thinks for
-    longer than that without streaming anything.
+  - **A model that goes silent is given up** and the model's fallbacks are
+    tried: after 45 s of silence in the middle of an answer, after 90 s
+    without a first piece, and after 180 s without one for a local model or a
+    model that thinks (`OC8_MODEL_STREAM_STALL_SECONDS`, default `45`; it was
+    three minutes throughout). Raise the value, or set `0`, if a model of
+    yours needs longer.
   - **Helm chart 0.13.0** adds `oc8.modelStreamStallSeconds`.
 
   For deployments that embed oc8: new organisations can get a default Auto

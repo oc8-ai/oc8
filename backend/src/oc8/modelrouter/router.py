@@ -279,7 +279,7 @@ class ModelRouter:
         """
         adapter, resolved, canonical, model = self._guard_and_resolve(req)
         # A silent stream is given up (streaming.with_stall_limit); a local
-        # runtime gets longer for its first chunk, while it loads the model.
+        # runtime gets the long first-chunk allowance, while it loads the model.
         stall_seconds = self._settings.model_stream_stall_seconds
         local = canonical == "ollama"
         started = time.monotonic()

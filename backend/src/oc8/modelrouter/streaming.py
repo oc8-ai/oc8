@@ -76,12 +76,26 @@ class StreamStalled(StreamEndedEarly):
     waiting out the HTTP timeout."""
 
 
-#: A local runtime loads the model into memory before its first token, which
-#: can take minutes on a cold start; a cloud API has no such phase. So a local
-#: model's FIRST chunk may take this many times the stall limit -- 180 s at the
-#: default of 45, the wait a cold local model always had. Between chunks the
-#: plain limit applies to both.
-LOCAL_FIRST_CHUNK_FACTOR = 4
+#: How many times the stall limit a stream's FIRST chunk may take. Between
+#: chunks the plain limit applies to every stream.
+#: A plain call: a request often queues at the provider before its first token.
+FIRST_CHUNK_FACTOR = 2
+#: A local runtime loads the model into memory first, and a call that asks the
+#: model to reason may think without streaming anything (some reasoning models
+#: send nothing until they are done). 180 s at the default of 45 -- the wait
+#: every call had before the limit existed.
+SLOW_START_FIRST_CHUNK_FACTOR = 4
+_NO_EFFORT = frozenset({"", "off", "none"})
+
+
+def asks_to_reason(req: CompletionRequest) -> bool:
+    """Whether the call carries a reasoning level or an effort that is not
+    switched off. `resolve_params` sets one for every model that can think and
+    neither for one that cannot, so this also reads as "a thinking model"."""
+    params = req.params
+    if params.reasoning is not None:
+        return True
+    return params.effort is not None and params.effort.strip().lower() not in _NO_EFFORT
 
 
 async def with_stall_limit(
@@ -259,18 +273,21 @@ async def stream_with_fallback(
     The fallback keeps every provider usable through the gateway: a harness gets
     one chunk with the complete answer instead of an error.
 
-    ``stall_seconds`` > 0 gives a silent stream up (`with_stall_limit`);
-    ``local`` allows a local runtime longer for its first chunk. Here rather
-    than in each adapter, so no provider -- a plugin's included -- is left
-    out. The single-chunk fallback is one blocking call and is not timed.
+    ``stall_seconds`` > 0 gives a silent stream up (`with_stall_limit`). The
+    first chunk gets longer: four times the limit for a ``local`` runtime or a
+    call that asks the model to reason, twice for any other. Here rather than
+    in each adapter, so no provider -- a plugin's included -- is left out.
+    The single-chunk fallback is one blocking call and is not timed.
     """
     stream = getattr(adapter, "stream", None)
     if callable(stream):
         chunks: AsyncIterator[CompletionChunk] = stream(req)
         if stall_seconds > 0:
+            slow_start = local or asks_to_reason(req)
+            factor = SLOW_START_FIRST_CHUNK_FACTOR if slow_start else FIRST_CHUNK_FACTOR
             chunks = with_stall_limit(
                 chunks,
-                first_chunk_seconds=stall_seconds * (LOCAL_FIRST_CHUNK_FACTOR if local else 1),
+                first_chunk_seconds=stall_seconds * factor,
                 between_chunks_seconds=stall_seconds,
                 what=f"the stream from {req.provider}/{req.model}",
             )

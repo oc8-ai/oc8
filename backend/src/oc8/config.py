@@ -90,10 +90,14 @@ class Settings(BaseSettings):
     # How long a model stream may send nothing -- no first chunk, or silence
     # after one -- before it is given up as a failed call, so the fallback
     # chain and the chat's empty-step round take over (the HTTP timeout alone
-    # waits three minutes). A stream that keeps sending is never cut. A local
-    # model (Ollama) gets four times this for its first chunk, while it loads.
-    # 0 switches it off. Raise it for a model that thinks for a long time
-    # without streaming anything. Env: OC8_MODEL_STREAM_STALL_SECONDS.
+    # waits three minutes). A stream that keeps sending is never cut. The
+    # first chunk gets longer than the silence between chunks, in three cases:
+    #   - a local model (Ollama), which may load into memory first: 4x;
+    #   - a call that asks the model to reason (a reasoning level or effort is
+    #     set -- every model marked "can think"), since some models think
+    #     without streaming anything: 4x;
+    #   - any other call, which may queue at the provider: 2x.
+    # 0 switches it off. Env: OC8_MODEL_STREAM_STALL_SECONDS.
     model_stream_stall_seconds: int = 45
     # Tokens (input + output, every step) one run may use before it stops;
     # an agent's `definition["max_run_tokens"]` overrides it. 0 is no limit.
