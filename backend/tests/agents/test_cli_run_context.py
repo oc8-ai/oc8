@@ -82,9 +82,40 @@ async def test_a_chat_run_names_the_person_behind_the_conversation(
         assistant, task = await _assistant_dept_task(db, tenant)
         member = await _chat_member(db, tenant, assistant, task, name="Anna Berg")
         ctx = await run_context(db, tenant_id=tenant, task=task, run_id=None, now=_NOW)
-    assert f"(login: {member.subject})" in ctx
+    # The login is an email address: it stays out of the prompt, which goes to
+    # a model provider. The display name is what the run is told.
+    assert member.subject not in ctx
+    assert "login" not in ctx
     assert "grants no permissions" in ctx
     assert '<external source="member profile">\nAnna Berg\n</external>' in ctx
+
+
+async def test_a_login_that_is_not_an_email_address_is_told(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_dept_task(db, tenant)
+        member = await _chat_member(db, tenant, assistant, task, name="Anna Berg")
+        member.subject = "aberg"
+        await db.flush()
+        ctx = await run_context(db, tenant_id=tenant, task=task, run_id=None, now=_NOW)
+    assert "(login: aberg)" in ctx
+
+
+async def test_an_email_login_without_a_display_name_names_nobody(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_dept_task(db, tenant)
+        member = await _chat_member(db, tenant, assistant, task, name="Anna Berg")
+        member.display_name = ""
+        await db.flush()
+        ctx = await run_context(db, tenant_id=tenant, task=task, run_id=None, now=_NOW)
+    assert member.subject not in ctx
+    assert "acting for the person who started this conversation" in ctx
+    assert "They have set no display name." in ctx
 
 
 async def test_a_turn_posted_by_another_operator_names_nobody(
