@@ -12,6 +12,7 @@ from oc8.agent.components import (
     ComponentPropsError,
     DataTableProps,
     RecordCardProps,
+    left_out_note,
     validate_props,
 )
 
@@ -270,3 +271,91 @@ def test_every_component_has_a_shape_line_and_it_names_the_real_fields() -> None
 def test_an_unknown_component_is_refused() -> None:
     with pytest.raises(ComponentPropsError, match="no such component"):
         validate_props("nope", {})
+
+
+# --- review round: edge shapes
+
+
+def test_duplicate_column_headings_keep_both_values() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {"columns": ["Betrag", "Betrag", "Betrag"], "rows": [["1", "2", "3"], {"Betrag": "9"}]},
+    )
+    dumped = props.model_dump()
+    keys = [c["key"] for c in dumped["columns"]]
+    assert len(set(keys)) == 3
+    assert [c["label"] for c in dumped["columns"]] == ["Betrag", "Betrag", "Betrag"]
+    assert [dumped["rows"][0][k] for k in keys] == ["1", "2", "3"]
+    # A row keyed by the heading fills every column of that heading, as before.
+    assert [dumped["rows"][1][k] for k in keys] == ["9", "9", "9"]
+
+
+def test_a_null_title_is_a_missing_title() -> None:
+    props, _ = validate_props("data_table", {"title": None, "columns": ["a"]})
+    assert props.model_dump()["title"] == ""
+    props, _ = validate_props(
+        "bar_chart", {"title": None, "labels": ["a"], "series": [{"name": "s", "values": [1]}]}
+    )
+    assert props.model_dump()["title"] == ""
+    with pytest.raises(ComponentPropsError, match="title"):
+        validate_props("record_card", {"title": None})
+
+
+def test_numeric_headings_and_labels_become_text() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {"columns": [2024, {"key": 2025, "label": 2025}], "rows": [[1, 2], {"2024": 3}]},
+    )
+    dumped = props.model_dump()
+    assert dumped["columns"] == [
+        {"key": "2024", "label": "2024"},
+        {"key": "2025", "label": "2025"},
+    ]
+    assert dumped["rows"] == [{"2024": "1", "2025": "2"}, {"2024": "3"}]
+    props, _ = validate_props(
+        "line_chart", {"labels": [2023, 2024.5, "Q1"], "series": [{"name": 7, "values": [1, 2, 3]}]}
+    )
+    dumped = props.model_dump()
+    assert dumped["labels"] == ["2023", "2024.5", "Q1"]
+    assert dumped["series"][0]["name"] == "7"
+    props, _ = validate_props("record_card", {"title": 2024, "fields": [{"label": 1, "value": 2}]})
+    assert props.model_dump()["title"] == "2024"
+    assert props.model_dump()["fields"] == [{"label": "1", "value": "2"}]
+
+
+def test_dropped_nested_keys_are_named_too() -> None:
+    _, ignored = validate_props(
+        "record_card",
+        {"title": "x", "facts": [{"label": "a", "value": "1", "icon": "x"}], "source": "y"},
+    )
+    assert ignored == ["fields[].icon", "source"]
+    _, ignored = validate_props(
+        "data_table", {"columns": [{"key": "a", "label": "A", "width": 3}], "rows": []}
+    )
+    assert ignored == ["columns[].width"]
+    _, ignored = validate_props(
+        "bar_chart", {"labels": ["a"], "series": [{"name": "s", "values": [1], "color": "red"}]}
+    )
+    assert ignored == ["series[].color"]
+
+
+def test_what_the_model_is_told_is_bounded_whatever_it_sent() -> None:
+    """Key names are the model's own text: they come back cut, and only a few."""
+    huge = {f"{'k' * 500}{i}": "v" for i in range(50)}
+    _, ignored = validate_props("record_card", {"title": "x", **huge})
+    note = left_out_note(ignored)
+    assert len(note) <= 300
+    assert note.count("…") == 5
+    assert "k" * 41 not in note
+    assert "45 more" in note
+    assert left_out_note([]) == ""
+
+    with pytest.raises(ComponentPropsError) as info:
+        validate_props(
+            "data_table",
+            {"columns": ["a"], "rows": [{("x" * 900): {"nested": 1}} for _ in range(10)]},
+        )
+    message = str(info.value)
+    assert len(message) <= 300
+    assert "x" * 41 not in message
+    assert message.endswith(PROPS_SHAPE["data_table"])

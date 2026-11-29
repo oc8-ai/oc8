@@ -33,6 +33,7 @@ from oc8.agent.components import (
     COMPONENT_CATALOG,
     PROPS_SHAPE,
     ComponentPropsError,
+    left_out_note,
     validate_props,
 )
 from oc8.agent.harness.retrieval import ToolCard, rank_tools
@@ -5363,9 +5364,8 @@ async def execute_control_tool(
         )
         # A dropped key is named, so the model can say it in words if it
         # mattered -- in this step, not after a refused call.
-        note = f" Left out (no such field): {', '.join(ignored)}." if ignored else ""
         return ControlOutcome(
-            output=f"Rendered the '{component_key}' card for the human.{note}",
+            output=f"Rendered the '{component_key}' card for the human.{left_out_note(ignored)}",
             rendered_component={
                 "component_key": component_key,
                 "props": props.model_dump(mode="json"),
