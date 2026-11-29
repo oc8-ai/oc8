@@ -58,6 +58,15 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // _CHARS_PER_TOKEN)
 
 
+class StreamEndedEarly(RuntimeError):
+    """The provider closed a stream that never finished: no answer text, no
+    tool call, and none of the marks of a finished completion (a
+    `finish_reason`, usage, `[DONE]`). Seen with a model that streamed some
+    reasoning, went silent and closed the connection. It is a failed call,
+    retryable like a dropped connection (`fallback.is_retryable`), never an
+    empty answer."""
+
+
 @runtime_checkable
 class SupportsStreaming(Protocol):
     async def stream(self, req: CompletionRequest) -> AsyncIterator[CompletionChunk]: ...
@@ -122,6 +131,9 @@ async def stream_openai_sse(
     # Inline <think> reasoning arrives inside `content`, possibly with a tag
     # split across two chunks; the splitter moves it to `reasoning`.
     think = ThinkTagSplitter()
+    # What tells a finished completion from a dropped one (StreamEndedEarly).
+    finished = False
+    answered = False
     try:
         async with c.stream("POST", url, json=body, headers=headers) as resp:
             await araise_for_status_with_body(resp)
@@ -132,6 +144,7 @@ async def stream_openai_sse(
                     continue
                 data_str = line[len("data:") :].strip()
                 if data_str == _DONE:
+                    finished = True
                     break
                 try:
                     data = json.loads(data_str)
@@ -144,6 +157,8 @@ async def stream_openai_sse(
                 chunk = _chunk_from_openai(data)
                 if chunk is None:
                     continue
+                finished = finished or bool(chunk.stop_reason) or chunk.usage is not None
+                answered = answered or bool(chunk.text or chunk.tool_calls)
                 if chunk.text:
                     chunk.text, inline = think.feed(chunk.text)
                     chunk.reasoning += inline
@@ -151,6 +166,8 @@ async def stream_openai_sse(
         held_text, held_reasoning = think.flush()
         if held_text or held_reasoning:
             yield CompletionChunk(text=held_text, reasoning=held_reasoning)
+        if not finished and not answered and not held_text:
+            raise StreamEndedEarly(f"the stream from {url} closed before the model answered")
     finally:
         if owned:
             await c.aclose()

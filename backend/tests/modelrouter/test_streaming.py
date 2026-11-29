@@ -183,3 +183,55 @@ def test_the_token_estimate_is_only_used_when_nothing_was_reported() -> None:
     assert estimate_tokens("abcd") >= 1
     # Monotonic in length, so more output can never bill less.
     assert estimate_tokens("a" * 400) > estimate_tokens("a" * 40)
+
+
+async def test_a_stream_that_closes_after_reasoning_only_is_a_failed_completion() -> None:
+    """Seen live: reasoning deltas, then the provider went silent and closed --
+    no content, no tool call, no finish_reason, no usage, no [DONE]. That is a
+    failed call, raised as retryable, not an empty answer."""
+    from oc8.modelrouter.fallback import is_retryable
+    from oc8.modelrouter.streaming import StreamEndedEarly
+
+    body = _sse(
+        '{"choices":[{"delta":{"reasoning_content":"The user is asking which"}}]}',
+        '{"choices":[{"delta":{"reasoning_content":" courier account. From"}}]}',
+    )
+    seen: list[str] = []
+    async with _client(body) as c:
+        with pytest.raises(StreamEndedEarly) as info:
+            async for ch in stream_openai_sse("http://x/v1/chat/completions", {}, {}, client=c):
+                seen.append(ch.reasoning)
+    assert "".join(seen).startswith("The user is asking")
+    assert is_retryable(info.value)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # A finished empty answer: finish_reason says the model stopped.
+        ('{"choices":[{"delta":{},"finish_reason":"stop"}]}',),
+        # Reasoning only, cut by the answer budget: a real (length) finish.
+        (
+            '{"choices":[{"delta":{"reasoning_content":"thinking"}}]}',
+            '{"choices":[{"delta":{},"finish_reason":"length"}]}',
+        ),
+        # [DONE] or usage alone also mark a stream the provider finished.
+        ("[DONE]",),
+        ('{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":0}}',),
+    ],
+)
+async def test_a_finished_completion_is_never_misread_as_cut_off(lines: tuple[str, ...]) -> None:
+    async with _client(_sse(*lines)) as c:
+        chunks = [
+            ch async for ch in stream_openai_sse("http://x/v1/chat/completions", {}, {}, client=c)
+        ]
+    assert not any(ch.text for ch in chunks)
+
+
+async def test_an_answer_cut_off_without_a_finish_is_passed_on() -> None:
+    """Text arrived: what came is kept, as before (only an empty stream fails)."""
+    async with _client(_sse('{"choices":[{"delta":{"content":"Partial"}}]}')) as c:
+        chunks = [
+            ch async for ch in stream_openai_sse("http://x/v1/chat/completions", {}, {}, client=c)
+        ]
+    assert "".join(ch.text for ch in chunks) == "Partial"
