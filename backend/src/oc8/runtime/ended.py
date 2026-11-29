@@ -19,3 +19,11 @@ STEP_LIMIT_OUTPUT = "Reached step limit."
 #: The isolated runtime's step-limit wrap-up answer, kept on the run so a
 #: retried /step after it returns the same answer, not the bare line.
 WRAP_UP_ANSWER_KEY = "wrap_up_answer"
+
+#: What a run stopped by its token limit, or by a call repeated without
+#: progress, ends with (`oc8.agent.run_limits` decides when). They live here
+#: so `notifications.events` can sort them without importing `oc8.agent`,
+#: whose package import pulls in the engine and, through it, this module's
+#: readers again.
+TOKEN_LIMIT_OUTPUT = "Reached token limit."
+NO_PROGRESS_OUTPUT = "Stopped: the same call kept repeating without progress."
