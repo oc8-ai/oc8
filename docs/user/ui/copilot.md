@@ -247,7 +247,8 @@ Copilot works in legs of up to 25 steps (a step is one model turn, with the
 tools it calls). A message is one leg; when Copilot waits for your approval or
 your answer, or hands work to an agent and picks up the result, it goes on with
 a fresh 25. With 3 steps left in a leg, Copilot is told to answer next. When
-the steps run out, or Copilot ends without writing anything, it answers once
+the steps run out, the run uses up its token limit, Copilot repeats the same
+call without progress, or Copilot ends without writing anything, it answers once
 more without tools from what it has found and says plainly what it could not
 find; if even that fails, you get a short note pointing to the run (a link in
 the web app, the words "the run in oc8" in a messenger channel). Copilot

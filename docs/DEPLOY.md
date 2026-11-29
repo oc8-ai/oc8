@@ -377,7 +377,11 @@ A Copilot chat turn takes at most 25 steps per leg: a turn that waits for an
 approval or an answer, or picks up a delegated result, continues with a fresh
 25. When they run out, or a step ends without text after the turn's tool
 calls, the Copilot answers once more without tools from what it found, and
-says what it could not find. Agents, the Copilot's delegated work and its
+says what it could not find. The same goes for a turn stopped by the run's
+token limit or by a call repeated without progress: it makes that one
+tool-less answer call even though the token limit was reached, so the
+person gets an answer; agent runs end on the bare line. Agents, the
+Copilot's delegated work and its
 follow-ups keep the agents' budget (200 steps, or an agent's own); a
 follow-up that runs out of steps still answers. The Copilot answers questions
 about oc8 itself and the organisation's plan from the platform (the
