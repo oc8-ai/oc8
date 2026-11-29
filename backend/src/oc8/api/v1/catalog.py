@@ -15,10 +15,18 @@ from oc8.api.v1._serializers import integration_to_dto, model_to_dto, skill_to_d
 from oc8.authz.permissions import INTEGRATION, MANAGE, MODEL, SKILL, VIEW, perm
 from oc8.config import get_settings
 from oc8.credentials.service import create_credential
-from oc8.modelrouter.auto_router import AUTO_MODEL, AUTO_PROVIDER, TIER_ORDER, is_auto_config
+from oc8.modelrouter.auto_router import (
+    AUTO_MODEL,
+    AUTO_PROVIDER,
+    TIER_ORDER,
+    AutoRouterError,
+    check_auto_tier_targets,
+    is_auto_config,
+)
 from oc8.modelrouter.discovery import DiscoveryError, discover_models
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import (
+    MIN_CONTEXT_WINDOW,
     available_provider_entries,
     default_supports_reasoning,
     provider_infos,
@@ -185,30 +193,10 @@ async def _validate_auto_tier_targets(
     db: DbSession, tenant_id: uuid.UUID, tiers: dict[str, str]
 ) -> None:
     """Tier targets must exist, belong to this tenant, and not be nested auto configs."""
-    for name, raw_id in tiers.items():
-        try:
-            cfg_id = uuid.UUID(str(raw_id))
-        except ValueError as exc:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"auto tier {name!r} is not a valid model config id",
-            ) from exc
-        target = await db.get(m.ModelConfig, cfg_id)
-        if target is None or target.tenant_id != tenant_id:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"auto tier {name!r} points at an unknown model config",
-            )
-        if is_auto_config(target):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"auto tier {name!r} must not point at another auto model",
-            )
-        if is_speech_model(target):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"auto tier {name!r} must not point at a speech model",
-            )
+    try:
+        await check_auto_tier_targets(db, tenant_id, tiers)
+    except AutoRouterError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
 @router.post(
@@ -254,13 +242,6 @@ async def discover_provider_models(
             "This provider doesn't support automatic model discovery yet.",
         ) from None
     return ModelDiscoverResponse(models=models)
-
-
-#: The smallest context window a model may be recorded with. A chat
-#: checkpoints at 40 % / 70 % of the window and replays the turns that fit;
-#: below this the system prefix and one turn no longer fit, and every turn of
-#: every chat on the model would checkpoint. 0 or None stays "not recorded".
-MIN_CONTEXT_WINDOW = 4096
 
 
 async def _validated(

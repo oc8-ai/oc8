@@ -120,6 +120,28 @@ def tier_map(cfg: m.ModelConfig) -> dict[str, uuid.UUID]:
     return out
 
 
+async def check_auto_tier_targets(
+    db: AsyncSession, tenant_id: uuid.UUID, tiers: dict[str, Any]
+) -> None:
+    """The rules for what an Auto config's tiers may point at: each target
+    exists, belongs to this tenant, is not itself an Auto config and is not a
+    speech model. Raises `AutoRouterError` naming the tier. One set of rules
+    for the models API and for defaults a deployment provides
+    (`oc8.modelrouter.auto_defaults`)."""
+    for name, raw_id in tiers.items():
+        try:
+            cfg_id = uuid.UUID(str(raw_id))
+        except ValueError as exc:
+            raise AutoRouterError(f"auto tier {name!r} is not a valid model config id") from exc
+        target = await db.get(m.ModelConfig, cfg_id)
+        if target is None or target.tenant_id != tenant_id:
+            raise AutoRouterError(f"auto tier {name!r} points at an unknown model config")
+        if is_auto_config(target):
+            raise AutoRouterError(f"auto tier {name!r} must not point at another auto model")
+        if is_speech_model(target):
+            raise AutoRouterError(f"auto tier {name!r} must not point at a speech model")
+
+
 def _run_state(run: m.AgentRun | None) -> dict[str, Any]:
     if run is None:
         return {}

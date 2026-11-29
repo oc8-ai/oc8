@@ -116,6 +116,79 @@ it — but it's worth knowing that tenant isolation is enforced at the
 database layer, not by an `if tenant_id ==` check scattered through
 application code.
 
+## Seams for a deployment that embeds oc8
+
+A capa extends what a tenant can do. A few things only the *deployment*
+knows -- a hosted offering knows each organisation's plan and which models it
+hosts; Community knows neither. For those, core has a small provider seam: a
+Python callable the deployment registers at startup, in every process that
+needs it. With none registered the feature is simply absent.
+
+| Seam | Registers | Asked when |
+| --- | --- | --- |
+| `oc8.licensing.set_plan_info_provider` | `async (tenant_id) -> PlanInfo \| None` | the Copilot's `platform_info` tool answers a plan question |
+| `oc8.modelrouter.auto_defaults.set_default_auto_tiers` | `async (tenant_id) -> AutoTierDefaults \| None` | an organisation is created (`create_tenant`) |
+
+Both follow the same rules: the provider gets 3 seconds; a slower call or one
+that raises is logged with the organisation's id and treated as "nothing
+known" -- it never fails the turn or the creation.
+
+### Default Auto tiers
+
+```python
+from uuid import UUID
+
+from oc8.modelrouter.auto_defaults import (
+    AutoTierDefaults,
+    DefaultTierModel,
+    set_default_auto_tiers,
+)
+
+
+async def default_tiers(tenant_id: UUID) -> AutoTierDefaults | None:
+    return AutoTierDefaults(
+        tiers={
+            "fast": DefaultTierModel(provider="my_provider", model="small"),
+            "balanced": DefaultTierModel(provider="my_provider", model="medium"),
+            "strong": DefaultTierModel(
+                provider="my_provider",
+                model="large",
+                display_name="Large",
+                supports_vision=True,
+                context_window=200_000,
+            ),
+        },
+        use_for_copilot=True,
+    )
+
+
+set_default_auto_tiers(default_tiers)
+```
+
+The provider only names the models. Core creates the rows
+(`ensure_default_auto(db, tenant_id)`): one model per tier and one *Auto*
+model that routes between them, checked by the rules the models API applies
+-- `provider` must be one the organisation may use (built in, or from a
+plugin enabled for it; the built-in provider plugins are enabled before the
+provider is asked), locality `cloud` or `local`, a context window of at
+least 4096 tokens when one is given, and at least one of `fast`, `balanced`,
+`strong`. Defaults that break a rule create nothing and are logged. No key is
+stored: each model resolves its key as any model does (the organisation's
+own, else the platform's).
+
+What an admin set up is never overwritten. An organisation that already has
+an Auto model is skipped before the provider is asked; a chat model it
+already has for a tier's provider and model is used as it is; and
+`use_for_copilot` makes the new Auto model the Copilot's only when no model
+was chosen for it yet.
+
+`create_tenant` calls `ensure_default_auto` for every new organisation. For
+organisations that existed before, call it yourself, inside a transaction of
+a session that may write that organisation's rows -- it adds and flushes, and
+leaves the commit to you. It creates an Auto model for any organisation that
+has none, so run such a backfill once, not on a schedule: an admin who
+deleted the Auto model on purpose would get it back.
+
 ## Next
 
 - [Capa Types](plugin-types.md) for the full type/folder table.
