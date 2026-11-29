@@ -67,6 +67,11 @@ class StreamEndedEarly(RuntimeError):
     retryable like a dropped connection (`fallback.is_retryable`), never an
     empty answer."""
 
+    #: What had arrived when the stream was given up, set by
+    #: `accumulate_stream`: the usage the provider reported, if any, and for
+    #: a `StreamStalled` after text the part of the answer that was written.
+    partial: CompletionResult | None = None
+
 
 class StreamStalled(StreamEndedEarly):
     """The provider sent nothing at all -- not even a keepalive -- for longer

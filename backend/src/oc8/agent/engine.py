@@ -17,6 +17,7 @@ import datetime as dt
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
@@ -111,7 +112,9 @@ from oc8.agent.harness.step_timing import (
     start_step,
 )
 from oc8.agent.harness.wrap_up import (
+    abandoned_usage,
     fallback_terms,
+    given_up_step,
     is_empty_step,
     is_followup,
     no_answer,
@@ -261,6 +264,9 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+#: The clock a model call's wait is measured with; a module name so a test can
+#: move it instead of waiting.
+_clock = time.monotonic
 
 
 def _active_procedures(
@@ -2509,6 +2515,10 @@ async def run_agent(
                             retry_request_id,
                         )
 
+                # Set once the model went silent this step: nothing more is
+                # asked of it this turn (no second ask, no cascade check, no
+                # wrap-up), each of which would be the same wait again.
+                model_silent = False
                 if cached_result is not None:
                     result = cached_result
                     note_model(step_rec, model_wait_ms=0, ttft_ms=None)
@@ -2575,18 +2585,49 @@ async def run_agent(
                         active_route["model"] = model
                         return True
 
+                    async def _given_up(
+                        exc: StreamEndedEarly, asked_at: float, msgs: list[NeutralMessage]
+                    ) -> Any:
+                        """The step an abandoned stream stands for on a chat
+                        turn; a run nobody waits for fails as it did on a
+                        timeout, with what the call used booked first."""
+                        nonlocal model_silent
+                        if not wrap_up_due:
+                            usage = abandoned_usage(exc, msgs)
+                            if usage is not None:
+                                await _record(
+                                    no_answer(
+                                        active_route["provider"], active_route["model"], usage
+                                    ),
+                                    uuid.uuid4(),
+                                )
+                            raise exc
+                        result, model_silent, live_note = given_up_step(
+                            exc,
+                            provider=active_route["provider"],
+                            model=active_route["model"],
+                            messages=msgs,
+                            turn_text=route_turn_text,
+                            waited_s=_clock() - asked_at,
+                            stall_seconds=settings.model_stream_stall_seconds,
+                        )
+                        if live_note:
+                            # The live view has the text; it gets the line too.
+                            await _live_token_delta(live_note)
+                        return result
+
+                    asked_at = _clock()
                     try:
                         result, request_id = await _complete_with_overflow_retry(
                             resolved_params,
                             request_id,
                         )
-                    except StreamEndedEarly:
+                    except StreamEndedEarly as exc:
                         # The provider closed before answering and the
                         # fallback chain is spent: for a chat turn this is an
-                        # empty step, asked again just below.
-                        if not wrap_up_due:
-                            raise
-                        result = no_answer(active_route["provider"], active_route["model"])
+                        # empty step, asked again just below -- unless the
+                        # provider is plainly not answering (`_given_up`).
+                        result = await _given_up(exc, asked_at, resolved_messages)
                     except Exception:
                         # Retry exhaustion / hard provider failure: one-way escalate
                         # and retry once on a stronger tier when Auto is configured.
@@ -2628,6 +2669,7 @@ async def run_agent(
                     # Phase-2 cascade: heuristic or cheap self-check, then escalate once.
                     if (
                         auto_cfg is not None
+                        and not model_silent
                         and not cascade_flag["attempted"]
                         and cascade_verify_enabled(auto_cfg)
                         and not result.tool_calls
@@ -2666,6 +2708,7 @@ async def run_agent(
                                 result.tool_calls = _salvage_tool_calls(result.text, _offered())
                     if (
                         wrap_up_due
+                        and not model_silent
                         and not harness.state.empty_step_retried
                         and is_empty_step(result)
                     ):
@@ -2677,19 +2720,26 @@ async def run_agent(
                         if (stopped := await _stopped()) is not None:
                             return stopped
                         empty_request_id = uuid.uuid4()
+                        asked_at = _clock()
                         try:
                             result, empty_request_id = await _complete_with_overflow_retry(
                                 resolved_params,
                                 empty_request_id,
                             )
-                        except StreamEndedEarly:
-                            result = no_answer(active_route["provider"], active_route["model"])
+                        except StreamEndedEarly as exc:
+                            result = await _given_up(exc, asked_at, resolved_messages)
+                            if result.usage.tokens_in or result.usage.tokens_out:
+                                await _record(result, empty_request_id)
                         else:
                             await _record(result, empty_request_id)
                             note_usage(step_rec, result.usage, max_tokens=step_budget)
                         if not result.tool_calls:
                             result.tool_calls = _salvage_tool_calls(result.text, _offered())
-                    await cache_flow.store_if_matching(key, result, provider=provider, model=model)
+                    if not model_silent:
+                        # Never an abandoned call's stand-in or half answer.
+                        await cache_flow.store_if_matching(
+                            key, result, provider=provider, model=model
+                        )
                     note_reasoning(step_rec, result.reasoning, dropped=result.reasoning_dropped)
                     note_model(
                         step_rec,
@@ -2794,7 +2844,17 @@ async def run_agent(
                         # "no answer" (spec §11.1, empty-answer round).
                         if (stopped := await _stopped()) is not None:
                             return stopped
-                        output_text = await _wrap_up_answer()
+                        if model_silent:
+                            # The model is not answering: a wrap-up call
+                            # would only wait on it once more.
+                            said, plain = fallback_terms(
+                                run_row.context if run_row is not None else None
+                            )
+                            output_text = wrap_up_reply(
+                                None, turn_text=said or task_text, run_id=run_id, plain=plain
+                            )
+                        else:
+                            output_text = await _wrap_up_answer()
                     if finish_verdict.exhausted_note is not None:
                         output_text = f"{output_text}\n\n{finish_verdict.exhausted_note}"
                     # The activity log below is written before the executor's

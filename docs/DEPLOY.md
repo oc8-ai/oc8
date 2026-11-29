@@ -413,8 +413,11 @@ leaves the link out, `modelStreamStallSeconds: 0` switches the limit off).
 **A model that goes silent.** A provider that accepts a request and then
 sends nothing used to be waited on for three minutes. Now such a call is
 given up after `OC8_MODEL_STREAM_STALL_SECONDS` and treated like a dropped
-connection: the model's fallbacks are tried, and a chat turn asks once more
-before it answers that the model did not reply. This applies to every
+connection: the model's fallbacks are tried. If none answers, a chat turn
+is not asked a second time -- that would be the same wait again -- and ends
+with a line saying no answer could be put together; an agent run fails, as
+it did on a timeout. A model that stops in the middle of an answer keeps
+what it wrote, with a line saying the answer was cut off. This applies to every
 streamed model call (agents, the Copilot, the LLM gateway), not only the
 Copilot's. A model that keeps sending -- its thinking counts -- is never cut,
 however long the whole answer takes. The first piece of an answer gets
@@ -434,6 +437,12 @@ call; after that the plain limit applies to all three. Anything the provider
 sends counts as a sign of life -- content, a usage report, a keepalive
 comment or a ping -- so a model that is working behind keepalives is never
 cut. Only a connection on which nothing at all arrives is given up.
+
+A call that was given up is booked with the token figures the provider had
+reported by then, or with an estimate when it had written text but reported
+nothing. A call that sent nothing at all is booked with nothing, because oc8
+cannot know whether the provider counted it; if your provider bills such
+calls, its invoice will be slightly above oc8's usage figures.
 
 **Which model answers a chat turn on Auto.** An *Auto* model picks its fast,
 balanced or strong tier from what the person wrote in this turn: a short
