@@ -21,6 +21,7 @@ import { DevSignIn } from "../components/dev-sign-in";
 import { registerAppWorker } from "../lib/app-worker";
 import { THEME_COLORS } from "../lib/theme-color";
 import { useKeyboardInset } from "../hooks/use-keyboard-inset";
+import { rememberReturnPath } from "../lib/return-path";
 
 const AUTH_CONFIG_URL =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "http://localhost:8099/api/v1";
@@ -136,6 +137,7 @@ function AuthGate({ children }: { children: ReactNode }) {
         typeof window !== "undefined" && GATE_PUBLIC_ROUTES.has(window.location.pathname);
       if (!onPublicRoute) {
         if (typeof window !== "undefined") {
+          rememberReturnPath(window.location.pathname, window.location.search);
           window.location.href = "/login";
         }
         return (

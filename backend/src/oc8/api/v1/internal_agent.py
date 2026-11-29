@@ -121,6 +121,7 @@ from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.run_files import RunFiles
+from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
 from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_identity
@@ -1443,15 +1444,28 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # far above any real budget and must never be the thing that actually
     # stops a run. No model call, no cost, on this path -- ctx["steps"] isn't
     # incremented here, so a resumed/retried request stays idempotent.
-    # A chat turn that ran out of steps still answers (spec §11.1): it goes on
-    # to the one tool-less wrap-up completion below instead of ending here.
+    # The run's token limit and a call repeated without progress stop it at
+    # the same point, for the same reasons as in the engine
+    # (oc8.agent.run_limits) -- also with no model call.
+    # A chat turn stopped by any of the three still answers (spec §11.1): it
+    # goes on to the one tool-less wrap-up completion below instead of ending
+    # here.
     wrap_up_ok = wrap_up_applies(run.source, ctx)
+    stop_text = (
+        STEP_LIMIT_OUTPUT
+        if int(ctx.get("steps", 0)) >= max_steps
+        else stop_reason(
+            pinned["definition"],
+            [t for t in ctx.get("stepTimings") or [] if isinstance(t, dict)],
+            [c for c in ctx.get("toolCalls") or [] if isinstance(c, dict)],
+        )
+    )
     limit_wrap_up = (
-        int(ctx.get("steps", 0)) >= max_steps
+        stop_text is not None
         and step_limit_wrap_up_applies(run.source, ctx)
         and ctx.get(ENDED_REASON_KEY) != STEP_LIMIT
     )
-    if int(ctx.get("steps", 0)) >= max_steps and not limit_wrap_up:
+    if stop_text is not None and not limit_wrap_up:
         # Close any open step timing left by the previous /step→/tool cycle.
         # Without this, `_t0` + step_wall_ms: 0 survive through /finish; the
         # common next-/step finish never runs on this early exit.
@@ -1486,7 +1500,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         # A retried /step after the wrap-up gets that answer again.
         return StepResult(
             done=True,
-            text=str(ctx.get(WRAP_UP_ANSWER_KEY) or STEP_LIMIT_OUTPUT),
+            text=str(ctx.get(WRAP_UP_ANSWER_KEY) or stop_text),
             status_override="done",
         )
 
