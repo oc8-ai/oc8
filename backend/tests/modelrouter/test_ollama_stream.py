@@ -194,3 +194,17 @@ def test_message_to_ollama_plain_string_content_is_unaffected() -> None:
     out = _message_to_ollama(NeutralMessage(role="user", content="hi there"))
     assert out == {"role": "user", "content": "hi there"}
     assert "images" not in out
+
+
+async def test_a_line_without_content_is_reported_as_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = _ndjson(
+        '{"message":{"role":"assistant","content":""},"done":false}',
+        "not json",
+        '{"message":{"role":"assistant","content":"Hi"},"done":false}',
+    )
+    _patch_stream(monkeypatch, body)
+    chunks = await _chunks(OllamaAdapter(base_url="http://ollama"))
+    assert [c.heartbeat for c in chunks] == [True, True, False]
+    assert chunks[-1].text == "Hi"

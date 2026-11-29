@@ -420,17 +420,20 @@ Copilot's. A model that keeps sending -- its thinking counts -- is never cut,
 however long the whole answer takes. The first piece of an answer gets
 longer than a pause in the middle of one:
 
-- a local model (Ollama) gets four times the limit (180 s at the default),
-  because it may first load the model into memory;
+- a local model (Ollama, or any model whose locality is set to *local*) gets
+  four times the limit (180 s at the default), because it may first load the
+  model into memory;
 - a call that asks the model to think -- every model marked *Can think*,
   unless its effort is switched off -- gets four times the limit too, because
   some models think without sending anything until they are done;
 - any other call gets twice the limit (90 s), because a request may wait in
   the provider's queue.
 
-After the first piece the plain limit applies to all three. Keepalive
-comments a provider sends on an otherwise silent connection do not count as
-activity; only content does.
+The longer wait lasts until the model writes its first text, thinking or tool
+call; after that the plain limit applies to all three. Anything the provider
+sends counts as a sign of life -- content, a usage report, a keepalive
+comment or a ping -- so a model that is working behind keepalives is never
+cut. Only a connection on which nothing at all arrives is given up.
 
 **Which model answers a chat turn on Auto.** An *Auto* model picks its fast,
 balanced or strong tier from what the person wrote in this turn: a short

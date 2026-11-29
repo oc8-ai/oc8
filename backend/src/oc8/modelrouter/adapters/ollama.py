@@ -14,6 +14,7 @@ from oc8.modelrouter.http_errors import araise_for_status_with_body, raise_for_s
 from oc8.modelrouter.levels import EFFORT_FOR_LEVEL
 from oc8.modelrouter.reasoning import ThinkTagSplitter, split_think_tags
 from oc8.modelrouter.reasoning_support import ollama_has_think_levels
+from oc8.modelrouter.streaming import heartbeat
 from oc8.modelrouter.types import (
     CompletionChunk,
     CompletionRequest,
@@ -176,6 +177,7 @@ class OllamaAdapter:
                         data = json.loads(line)
                     except (ValueError, TypeError):
                         logger.debug("skipping unparseable ollama stream line: %r", line[:120])
+                        yield heartbeat()
                         continue
                     message = data.get("message") or {}
                     chunk = CompletionChunk()
@@ -210,8 +212,9 @@ class OllamaAdapter:
                         )
                         chunk.stop_reason = _stop_reason(data, saw_tool_call=saw_tool_call)
                         carries = True
-                    if carries:
-                        yield chunk
+                    # A line with nothing to forward still shows the runtime
+                    # is alive (the stall limit).
+                    yield chunk if carries else heartbeat()
 
     async def embed(self, text: str, model: str) -> list[float]:
         async with httpx.AsyncClient(timeout=60.0) as client:

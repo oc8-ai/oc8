@@ -23,6 +23,7 @@ from oc8.modelrouter.streaming import (
     SLOW_START_FIRST_CHUNK_FACTOR,
     StreamEndedEarly,
     StreamStalled,
+    heartbeat,
     stream_with_fallback,
 )
 from oc8.modelrouter.types import (
@@ -272,3 +273,132 @@ async def test_a_stalled_model_falls_over_to_the_next_one(
         ]
     assert "".join(c.text for c in chunks) == "Antwort"
     assert stalled.closed is True
+
+
+# --- activity is anything the provider sends, not only content (review I2/I3)
+
+
+async def test_a_provider_that_only_sends_keepalives_is_alive() -> None:
+    """A tool call buffered behind keepalives, a ping while the model thinks:
+    the provider is working. The markers reset the clock and go no further."""
+    script = [(LIMIT * 0.6, heartbeat()) for _ in range(8)]
+    script.append((LIMIT * 0.6, CompletionChunk(text="here it is")))
+    chunks = await _drain(_Scripted(script), stall_seconds=LIMIT)
+    assert [c.text for c in chunks] == ["here it is"]
+    assert not any(c.heartbeat for c in chunks)
+
+
+async def test_keepalives_keep_a_stream_alive_between_chunks_too() -> None:
+    script = [(0.0, CompletionChunk(text="a"))]
+    script += [(LIMIT * 0.6, heartbeat()) for _ in range(4)]
+    script.append((LIMIT * 0.6, CompletionChunk(text="b")))
+    chunks = await _drain(_Scripted(script), stall_seconds=LIMIT)
+    assert [c.text for c in chunks] == ["a", "b"]
+
+
+async def test_keepalives_that_stop_do_not_save_a_dead_stream() -> None:
+    adapter = _Scripted([(0.0, heartbeat()), (0.0, heartbeat())], tail=1.0)
+    with pytest.raises(StreamStalled):
+        await _drain(adapter, stall_seconds=LIMIT)
+    assert adapter.closed is True
+
+
+async def test_markers_never_reach_the_caller_even_with_the_limit_off() -> None:
+    adapter = _Scripted([(0.0, heartbeat()), (0.0, CompletionChunk(text="a")), (0.0, heartbeat())])
+    assert [c.text for c in await _drain(adapter, stall_seconds=0)] == ["a"]
+    assert [c.text for c in await _drain(adapter)] == ["a"]
+
+
+async def test_a_usage_only_chunk_does_not_end_the_first_chunk_allowance() -> None:
+    """Anthropic reports the input tokens (`message_start`) within a second,
+    long before a thinking model writes anything."""
+    usage_first = [
+        (0.0, CompletionChunk(usage=Usage(10, 0))),
+        (LIMIT * 1.5, CompletionChunk(text="answer")),
+    ]
+    chunks = await _drain(_Scripted(usage_first), stall_seconds=LIMIT)
+    assert [c.text for c in chunks] == ["", "answer"]
+
+    req = _req()
+    req.params = ModelParams(reasoning="thorough")
+    thinking = _Scripted(
+        [
+            (0.0, CompletionChunk(usage=Usage(10, 0))),
+            (0.0, heartbeat()),
+            (LIMIT * 3, CompletionChunk(reasoning="so")),
+            (LIMIT * 0.5, CompletionChunk(text="answer")),
+        ]
+    )
+    chunks = [c async for c in stream_with_fallback(thinking, req, stall_seconds=LIMIT)]
+    assert chunks[-1].text == "answer"
+
+    # The allowance ends with the first content, for whoever had it.
+    silent = _Scripted(
+        [
+            (0.0, CompletionChunk(usage=Usage(10, 0))),
+            (0.0, CompletionChunk(reasoning="so")),
+            (LIMIT * 1.5, CompletionChunk(text="late")),
+        ]
+    )
+    with pytest.raises(StreamStalled):
+        _ = [c async for c in stream_with_fallback(silent, req, stall_seconds=LIMIT)]
+
+
+async def test_a_stall_says_whether_an_answer_had_started() -> None:
+    with pytest.raises(StreamStalled) as before:
+        await _drain(
+            _Scripted([(0.0, CompletionChunk(reasoning="r"))], tail=1.0), stall_seconds=LIMIT
+        )
+    assert before.value.after_text is False
+    with pytest.raises(StreamStalled) as after:
+        await _drain(
+            _Scripted([(0.0, CompletionChunk(text="Half"))], tail=1.0), stall_seconds=LIMIT
+        )
+    assert after.value.after_text is True
+
+
+@pytest.mark.parametrize(("locality", "cut"), [("local", False), ("cloud", True)])
+async def test_a_model_marked_local_gets_the_long_first_chunk_whatever_its_provider(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, locality: str, cut: bool
+) -> None:
+    """A local server behind the OpenAI-compatible provider loads its model
+    like Ollama does; the model's own locality says so."""
+    tenant = uuid.uuid4()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "model_stream_stall_seconds", LIMIT)
+    # Without a key the router would send an openai request to Ollama.
+    monkeypatch.setattr(settings, "openai_api_key", "sk-test", raising=False)
+    async with app_session(tenant) as db:
+        primary = m.ModelConfig(
+            tenant_id=tenant, provider="openai", model="served-here", locality=locality, params={}
+        )
+        db.add(primary)
+        await db.flush()
+        router = ModelRouter(settings)
+        loading = _Scripted([(LIMIT * 3, CompletionChunk(text="loaded", usage=Usage(1, 1)))])
+        monkeypatch.setattr(router, "_adapter", lambda *a, **k: loading)
+
+        async def run() -> list[str]:
+            return [
+                c.text
+                async for c in stream_completion_with_fallback(
+                    db,
+                    router,
+                    tenant_id=tenant,
+                    agent_id=uuid.uuid4(),
+                    primary=primary,
+                    no_config_provider="openai",
+                    no_config_model="x",
+                    messages=[NeutralMessage(role="user", content="hi")],
+                    tools=[],
+                    params=ModelParams(),
+                    request_id=uuid.uuid4(),
+                    contains_restricted=False,
+                )
+            ]
+
+        if cut:
+            with pytest.raises(StreamStalled):
+                await run()
+        else:
+            assert await run() == ["loaded"]

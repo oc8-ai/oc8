@@ -260,16 +260,25 @@ async def stream_completion_with_fallback(
 
         # No ModelConfig means no chain to draw from -- exactly one attempt, the
         # same as complete_with_fallback.
-        attempts: list[tuple[str, str, dict[str, Any] | None, uuid.UUID | None, bool | None]] = (
-            [(no_config_provider, no_config_model, None, None, None)]
+        attempts: list[
+            tuple[str, str, dict[str, Any] | None, uuid.UUID | None, bool | None, bool]
+        ] = (
+            [(no_config_provider, no_config_model, None, None, None, False)]
             if not chain
             else [
-                (c.provider, c.model, c.params or {}, c.credential_id, bool(c.supports_reasoning))
+                (
+                    c.provider,
+                    c.model,
+                    c.params or {},
+                    c.credential_id,
+                    bool(c.supports_reasoning),
+                    c.locality == "local",
+                )
                 for c in chain
             ]
         )
 
-        for i, (provider, model, cfg_params, credential_id, thinks) in enumerate(attempts):
+        for i, (provider, model, cfg_params, credential_id, thinks, local) in enumerate(attempts):
             is_last = i == len(attempts) - 1
             blocked = await _budget_blocks(db, tenant_id=tenant_id, provider=provider)
             if blocked is not None:
@@ -309,6 +318,7 @@ async def stream_completion_with_fallback(
                 contains_restricted=contains_restricted,
                 base_url=base_url,
                 api_key=api_key,
+                local_model=local,
             )
             emitted = False
             answered = False

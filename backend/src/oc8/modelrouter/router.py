@@ -281,7 +281,7 @@ class ModelRouter:
         # A silent stream is given up (streaming.with_stall_limit); a local
         # runtime gets the long first-chunk allowance, while it loads the model.
         stall_seconds = self._settings.model_stream_stall_seconds
-        local = canonical == "ollama"
+        local = canonical == "ollama" or req.local_model
         started = time.monotonic()
         try:
             sent = False

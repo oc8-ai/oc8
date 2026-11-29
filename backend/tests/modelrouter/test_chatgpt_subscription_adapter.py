@@ -718,3 +718,18 @@ def test_a_real_access_token_still_becomes_a_bearer_header() -> None:
         "http://x", json.dumps({"access_token": "tok", "account_id": "acct_1"})
     )
     assert adapter._headers()["Authorization"] == "Bearer tok"
+
+
+async def test_stream_reports_events_it_does_not_forward_as_activity() -> None:
+    """Tool-call arguments arrive as deltas this adapter does not forward (the
+    whole call comes with `output_item.done`); they still show the provider
+    is alive, which the stall limit needs to know."""
+    body = _sse(
+        {"type": "response.created", "response": {"id": "r1"}},
+        {"type": "response.function_call_arguments.delta", "delta": '{"a"'},
+        {"type": "response.output_text.delta", "item_id": "m1", "output_index": 0, "delta": "Hi"},
+    )
+    async with _client(body) as c:
+        chunks = [ch async for ch in stream_responses_sse("http://x/responses", {}, {}, client=c)]
+    assert [ch.heartbeat for ch in chunks] == [True, True, False]
+    assert chunks[-1].text == "Hi"

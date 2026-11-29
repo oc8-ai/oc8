@@ -69,11 +69,24 @@ class StreamEndedEarly(RuntimeError):
 
 
 class StreamStalled(StreamEndedEarly):
-    """The provider sent nothing for longer than the stall limit
-    (`Settings.model_stream_stall_seconds`): no first chunk, or silence after
-    one. Given up like a stream the provider closed itself, so the fallback
-    chain and the engine's empty-step round take over, instead of the call
-    waiting out the HTTP timeout."""
+    """The provider sent nothing at all -- not even a keepalive -- for longer
+    than the stall limit (`Settings.model_stream_stall_seconds`). Given up
+    like a stream the provider closed itself, so the fallback chain takes
+    over instead of the call waiting out the HTTP timeout.
+
+    `after_text` tells the two cases apart that a caller must not treat
+    alike: False, nothing of the answer was written yet and another model may
+    answer; True, part of the answer is already in front of the person."""
+
+    def __init__(self, message: str, *, after_text: bool = False) -> None:
+        super().__init__(message)
+        self.after_text = after_text
+
+
+def heartbeat() -> CompletionChunk:
+    """The marker an adapter yields for a line or event it does not forward
+    (`CompletionChunk.heartbeat`)."""
+    return CompletionChunk(heartbeat=True)
 
 
 #: How many times the stall limit a stream's FIRST chunk may take. Between
@@ -105,15 +118,22 @@ async def with_stall_limit(
     between_chunks_seconds: float,
     what: str,
 ) -> AsyncIterator[CompletionChunk]:
-    """`chunks`, given up with `StreamStalled` when the next one takes longer
-    than the limit. Only the wait for the provider is timed -- never what the
-    reader does with a chunk -- and any chunk, reasoning included, restarts
-    the clock: a stream that keeps sending is never cut."""
+    """`chunks` without their heartbeat markers, given up with
+    `StreamStalled` when the provider sends nothing for longer than the limit.
+
+    Anything received restarts the clock -- content, usage, a heartbeat -- so
+    a stream that keeps sending is never cut. The longer first-chunk limit
+    lasts until the first chunk with text, reasoning or a tool call: an early
+    usage report or a keepalive is no sign the model has started. Only the
+    wait for the provider is timed, never what the reader does with a chunk.
+    A limit of 0 or less times nothing; the markers are swallowed all the same.
+    """
     it = chunks.__aiter__()
     limit = first_chunk_seconds
+    after_text = False
     try:
         while True:
-            timer = asyncio.timeout(limit)
+            timer = asyncio.timeout(limit if limit > 0 else None)
             try:
                 async with timer:
                     chunk = await anext(it)
@@ -123,9 +143,15 @@ async def with_stall_limit(
                 # A TimeoutError of the adapter's own is not ours to rename.
                 if not timer.expired():
                     raise
-                raise StreamStalled(f"{what} sent nothing for {limit:g} s; giving it up") from None
+                raise StreamStalled(
+                    f"{what} sent nothing for {limit:g} s; giving it up", after_text=after_text
+                ) from None
+            if chunk.heartbeat:
+                continue
+            if chunk.text or chunk.reasoning or chunk.tool_calls:
+                limit = between_chunks_seconds
+            after_text = after_text or bool(chunk.text)
             yield chunk
-            limit = between_chunks_seconds
     finally:
         aclose = getattr(it, "aclose", None)
         if aclose is not None:
@@ -204,8 +230,14 @@ async def stream_openai_sse(
             await araise_for_status_with_body(resp)
             async for line in resp.aiter_lines():
                 line = line.strip()
-                # Comments (": keepalive") and blank separators carry no payload.
-                if not line or not line.startswith("data:"):
+                # A blank line only separates events.
+                if not line:
+                    continue
+                # Comments (": keepalive") carry no payload, and neither does
+                # any line skipped below -- but each shows the provider is
+                # alive, which the stall limit needs to know (`heartbeat`).
+                if not line.startswith("data:"):
+                    yield heartbeat()
                     continue
                 data_str = line[len("data:") :].strip()
                 if data_str == _DONE:
@@ -216,11 +248,11 @@ async def stream_openai_sse(
                 except (ValueError, TypeError):
                     # A provider quirk must not cost the run; skip the line.
                     logger.debug("skipping unparseable stream line: %r", data_str[:120])
+                    yield heartbeat()
                     continue
-                if not isinstance(data, dict):
-                    continue
-                chunk = _chunk_from_openai(data)
+                chunk = _chunk_from_openai(data) if isinstance(data, dict) else None
                 if chunk is None:
+                    yield heartbeat()
                     continue
                 finished = finished or bool(chunk.stop_reason) or chunk.usage is not None
                 answered = answered or bool(chunk.text or chunk.tool_calls)
@@ -281,17 +313,16 @@ async def stream_with_fallback(
     """
     stream = getattr(adapter, "stream", None)
     if callable(stream):
-        chunks: AsyncIterator[CompletionChunk] = stream(req)
-        if stall_seconds > 0:
-            slow_start = local or asks_to_reason(req)
-            factor = SLOW_START_FIRST_CHUNK_FACTOR if slow_start else FIRST_CHUNK_FACTOR
-            chunks = with_stall_limit(
-                chunks,
-                first_chunk_seconds=stall_seconds * factor,
-                between_chunks_seconds=stall_seconds,
-                what=f"the stream from {req.provider}/{req.model}",
-            )
-        async for chunk in chunks:
+        slow_start = local or asks_to_reason(req)
+        factor = SLOW_START_FIRST_CHUNK_FACTOR if slow_start else FIRST_CHUNK_FACTOR
+        # Always, also with the limit off: this is where the adapters'
+        # heartbeat markers end.
+        async for chunk in with_stall_limit(
+            stream(req),
+            first_chunk_seconds=stall_seconds * factor,
+            between_chunks_seconds=stall_seconds,
+            what=f"the stream from {req.provider}/{req.model}",
+        ):
             yield chunk
         return
 

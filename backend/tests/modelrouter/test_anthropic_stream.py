@@ -134,9 +134,7 @@ async def test_ping_and_content_block_stop_carry_nothing(monkeypatch: pytest.Mon
 
 
 async def test_an_error_status_raises_with_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_stream(
-        monkeypatch, b'{"error":{"message":"overloaded"}}', status_code=529
-    )
+    _patch_stream(monkeypatch, b'{"error":{"message":"overloaded"}}', status_code=529)
     with pytest.raises(httpx.HTTPStatusError, match="overloaded"):
         await _chunks(AnthropicAdapter(api_key="sk-ant-test"))
 
@@ -153,3 +151,20 @@ async def test_a_malformed_line_does_not_kill_the_stream(monkeypatch: pytest.Mon
     _patch_stream(monkeypatch, body)
     chunks = await _chunks(AnthropicAdapter(api_key="sk-ant-test"))
     assert "".join(c.text for c in chunks) == "ab"
+
+
+async def test_pings_and_events_without_content_are_reported_as_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ping` and `content_block_start` of a text block carry nothing to
+    forward, but they show the provider is alive (the stall limit)."""
+    body = _sse(
+        ("message_start", '{"message":{"usage":{"input_tokens":7}}}'),
+        ("ping", '{"type":"ping"}'),
+        ("content_block_start", '{"index":0,"content_block":{"type":"text","text":""}}'),
+        ("content_block_delta", '{"index":0,"delta":{"type":"text_delta","text":"Hi"}}'),
+    )
+    _patch_stream(monkeypatch, body)
+    chunks = await _chunks(AnthropicAdapter(api_key="sk-ant-test"))
+    assert [c.heartbeat for c in chunks] == [False, True, True, False]
+    assert chunks[0].usage is not None and chunks[-1].text == "Hi"
