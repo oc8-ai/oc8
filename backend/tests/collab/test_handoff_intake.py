@@ -159,7 +159,7 @@ async def test_the_brief_says_it_is_one_job_and_carries_the_payload() -> None:
         payload={"kunde": "Acme", "wert": "12.400 EUR"}, created_by=uuid.uuid4(),
     )
     text = brief(handoff, "sales.deal.won")
-    assert "EIN Auftrag" in text
+    assert "ONE assignment" in text
     assert "delegate_task" in text
     assert "Acme" in text and "12.400 EUR" in text, "verbatim: summarising it here would"
 

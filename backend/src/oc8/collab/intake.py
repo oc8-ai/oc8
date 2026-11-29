@@ -42,14 +42,13 @@ def brief(handoff: m.Handoff, type_name: str) -> str:
     deciding what the other department meant.
     """
     lines = [
-        f"Übergabe aus einer anderen Abteilung: {type_name}.",
+        f"Handoff from another department: {type_name}.",
         "",
-        "Das ist EIN Auftrag, kein Ticket. Zerlege ihn in Teilaufgaben und gib "
-        "sie an deine Kolleginnen und Kollegen weiter (delegate_task), soweit "
-        "du sie nicht selbst erledigen musst. Melde dich, wenn alles verteilt "
-        "ist.",
+        "This is ONE assignment, not a ticket. Break it into subtasks and hand "
+        "them to your colleagues (delegate_task) unless you have to do them "
+        "yourself. Report back once everything is handed out.",
         "",
-        "Inhalt der Übergabe:",
+        "Content of the handoff:",
     ]
     for key, value in (handoff.payload or {}).items():
         lines.append(f"- {key}: {value}")
@@ -80,13 +79,13 @@ async def route_to_team_lead(
         return None
 
     handoff_type = await db.get(m.HandoffType, handoff.handoff_type_id)
-    type_name = handoff_type.name if handoff_type is not None else "Übergabe"
+    type_name = handoff_type.name if handoff_type is not None else "Handoff"
 
     task = m.Task(
         tenant_id=tenant_id,
         department_id=dept.id,
         assigned_agent_id=lead.id,
-        title=f"Übergabe: {type_name}",
+        title=f"Handoff: {type_name}",
         state="in_progress",
     )
     db.add(task)

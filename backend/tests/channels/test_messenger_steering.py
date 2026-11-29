@@ -135,7 +135,7 @@ async def test_the_steering_acknowledgement_obeys_the_channel_gate(
     await _say(app_session, tenant, impl, "Nur die aus Berlin, bitte.")
 
     sent = impl.say.await_args
-    assert sent is not None and "laufende Antwort" not in sent.args[1]
+    assert sent is not None and "running answer" not in sent.args[1]
     assert [r.id for r in await _runs(app_session, tenant)] == [run_id]
 
 
@@ -173,7 +173,7 @@ async def test_abbrechen_stops_the_running_run(
     assert events and events[0].resource["door"] == CHANNEL
     assert inputs == [], "the stop word is not passed on as text"
     sent = impl.say.await_args
-    assert sent is not None and sent.args[1] == "Gestoppt."
+    assert sent is not None and sent.args[1] == "Stopped."
 
 
 async def test_somebody_elses_running_run_is_not_steered(
@@ -321,7 +321,7 @@ async def test_a_stop_word_stops_a_run_that_takes_no_messages(
         ).scalar_one_or_none()
     assert cancel is not None
     sent = impl.say.await_args
-    assert sent is not None and sent.args[1] == "Gestoppt."
+    assert sent is not None and sent.args[1] == "Stopped."
 
 
 async def test_a_full_queue_is_refused_in_german(

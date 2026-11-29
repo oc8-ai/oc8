@@ -4054,15 +4054,15 @@ async def execute_control_tool(
         if not recalled.strip():
             return ControlOutcome(
                 output=(
-                    "Dazu ist nichts notiert. Behandle den Fall als neu -- erfinde "
-                    "keine Vorgeschichte."
+                    "Nothing is recorded about this. Treat the case as new -- do not "
+                    "invent a history."
                 )
             )
         trail = await _lookup_trail(
             db,
             agent,
-            line=f"Erinnert sich an: {query}",
-            withheld_line="Erinnert sich",
+            line=f"Recalls: {query}",
+            withheld_line="Recalls",
             query=query,
             found=recalled[:500],
         )
@@ -4167,8 +4167,8 @@ async def execute_control_tool(
         trail = await _lookup_trail(
             db,
             agent,
-            line=f"Schlägt nach: {query}",
-            withheld_line="Schlägt nach",
+            line=f"Looks up: {query}",
+            withheld_line="Looks up",
             query=query,
             found=context[:500] or None,
         )
@@ -4221,9 +4221,9 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=skipped_note
                 + (
-                    "Dazu steht nichts in der Wissensdatenbank. Sage dem Kunden "
-                    "nichts, was du dir selbst zusammenreimst -- frage nach oder "
-                    "gib an einen Menschen ab."
+                    "There is nothing about this in the knowledge base. Tell the "
+                    "customer nothing you pieced together yourself -- ask back or "
+                    "hand over to a person."
                 )
             )
         # The caller marks the run: every later completion then carries
@@ -4868,9 +4868,9 @@ async def execute_control_tool(
             )
             return ControlOutcome(
                 output=(
-                    "Notiert, aber noch NICHT freigegeben: Firmenwissen muss ein "
-                    "Mensch bestaetigen. Handle vorerst nicht danach und nenne es "
-                    "keinem Kunden gegenueber als gesetzt."
+                    "Recorded, but NOT approved yet: company knowledge has to be "
+                    "confirmed by a person. Do not act on it for now, and do not "
+                    "present it to any customer as settled."
                 )
             )
         try:
@@ -4964,8 +4964,8 @@ async def execute_control_tool(
             )
         return ControlOutcome(
             output=(
-                f"Vorschlag erstellt (Proposal {proposal.id}). Ein Mensch muss ihn "
-                "in oc8 bestätigen, bevor er wirksam wird."
+                f"Proposal created ({proposal.id}). A person has to confirm it "
+                "in oc8 before it takes effect."
             )
         )
 

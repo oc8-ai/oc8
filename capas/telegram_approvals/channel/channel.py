@@ -85,8 +85,8 @@ def render(notice: ApprovalNotice) -> str:
     if notice.content_withheld:
         lines += [
             "",
-            "Der Inhalt dieser Anfrage darf nicht über Telegram gehen.",
-            "Bitte in oc8 öffnen und dort entscheiden.",
+            "The content of this request may not go through Telegram.",
+            "Please open it in oc8 and decide there.",
         ]
         return "\n".join(lines)[:_MAX_TEXT]
     if notice.amount_text:
@@ -94,22 +94,21 @@ def render(notice: ApprovalNotice) -> str:
     if notice.detail:
         lines += ["", _escape(notice.detail)]
     if notice.record_url:
-        # A bare URL, deliberately unlabelled: Telegram auto-links it, and this
-        # renderer's surrounding copy is historically German while capa code is
-        # English-only -- a URL needs neither language. Placed before the
+        # A bare URL, deliberately unlabelled: Telegram auto-links it, and a
+        # URL needs no label in any language. Placed before the
         # expiry line so the _MAX_TEXT truncation below can never cut a link in
         # half (a half URL is worse than none).
         lines += ["", _escape(notice.record_url)]
     if notice.expires_at is not None:
-        lines += ["", f"Läuft ab: {notice.expires_at:%d.%m.%Y %H:%M}"]
+        lines += ["", f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}"]
     return "\n".join(lines)[:_MAX_TEXT]
 
 
 def keyboard(notice: ApprovalNotice) -> dict[str, Any] | None:
     """The buttons, or None when there is nothing to press.
 
-    A redacted notice gets NO buttons on purpose: a button labelled "Voll
-    erstatten" tells you what the request is about even with the text removed,
+    A redacted notice gets NO buttons on purpose: a button labelled "Full
+    refund" tells you what the request is about even with the text removed,
     which is exactly what withholding it was for.
     """
     if notice.content_withheld:
@@ -126,12 +125,12 @@ def keyboard(notice: ApprovalNotice) -> dict[str, Any] | None:
     if not rows:
         rows = [
             [
-                {"text": "✅ Freigeben", "callback_data": f"{notice.approval_id}:approve"},
-                {"text": "✖️ Ablehnen", "callback_data": f"{notice.approval_id}:reject"},
+                {"text": "✅ Approve", "callback_data": f"{notice.approval_id}:approve"},
+                {"text": "✖️ Reject", "callback_data": f"{notice.approval_id}:reject"},
             ]
         ]
     else:
-        rows.append([{"text": "✖️ Ablehnen", "callback_data": f"{notice.approval_id}:reject"}])
+        rows.append([{"text": "✖️ Reject", "callback_data": f"{notice.approval_id}:reject"}])
     return {"inline_keyboard": rows}
 
 
@@ -328,13 +327,13 @@ class TelegramChannel:
         """
         if handle is None:
             return
-        said = {"approved": "freigegeben", "rejected": "abgelehnt"}.get(outcome, outcome)
+        said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         await self._post(
             "editMessageText",
             {
                 "chat_id": external_id,
                 "message_id": handle,
-                "text": f"{render(notice)}\n\n<i>Entschieden: {_escape(said)}</i>",
+                "text": f"{render(notice)}\n\n<i>Decided: {_escape(said)}</i>",
                 "parse_mode": "HTML",
             },
         )

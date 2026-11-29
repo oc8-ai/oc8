@@ -449,7 +449,7 @@ async def test_the_drop_is_announced_to_the_model() -> None:
         _long("user", 10, "aktuell "),
     ]
     kept = trim_to_budget(messages, budget_tokens=2000)
-    assert any("gekürzt" in msg.content or "trimmed" in msg.content.lower() for msg in kept)
+    assert any("shortened" in msg.content.lower() for msg in kept)
 
 
 async def test_a_tool_result_never_outlives_its_call() -> None:

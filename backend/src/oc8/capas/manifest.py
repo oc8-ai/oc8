@@ -274,6 +274,10 @@ class SkillTemplateSpec(BaseModel):
     requires_tools: list[str] = []
     requires_kbs: list[str] = []
     guardrails: list[str] = []
+    #: Names this skill shipped under before. A shipped skill is found again by
+    #: its name, so a rename would otherwise leave the old row -- and every
+    #: assignment on it -- behind and create a second one.
+    previous_names: list[str] = []
     #: Where this skill's own `references/`/`assets/`/`scripts/` directories
     #: live, relative to the CAPA root -- "" for a skill whose SKILL.md sits at
     #: the capa root itself, "skills/<slug>" for one nested under skills/, and

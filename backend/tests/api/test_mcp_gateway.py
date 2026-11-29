@@ -1676,7 +1676,7 @@ async def test_a_knowledge_lookup_with_no_grants_says_so_rather_than_failing(
     )
     assert code == 200, body
     assert body["result"].get("isError") is not True
-    assert "nichts" in body["result"]["content"][0]["text"].lower()
+    assert "nothing" in body["result"]["content"][0]["text"].lower()
 
 
 async def test_render_component_is_offered_through_the_gateway(

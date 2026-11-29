@@ -334,8 +334,8 @@ async def test_a_standard_agents_rows_stay_exactly_as_they_were(
         audit = await _audit(db, "knowledge.searched")
     by_message = {r.message: r.detail for r in rows}
     assert by_message == {
-        f"Erinnert sich an: {_QUERY}": _RECALLED,
-        f"Schlägt nach: {_QUERY}": _RECALLED,
+        f"Recalls: {_QUERY}": _RECALLED,
+        f"Looks up: {_QUERY}": _RECALLED,
     }
     assert len(audit) == 1
     assert audit[0].resource == {

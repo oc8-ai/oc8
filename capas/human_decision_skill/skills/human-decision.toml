@@ -1,26 +1,27 @@
-name = "Menschliche Entscheidung"
+name = "Human decision"
+previous_names = ["Menschliche Entscheidung"]
 category = "support"
-description = "Stellt eine Entscheidungsanfrage mit Optionen und Empfehlung, damit ein Kollege sie ohne Nachfragen treffen kann."
+description = "Raises a decision request with options and a recommendation, so a colleague can make it without asking back."
 
 instruction = """
-Etwas muss ein Mensch entscheiden — Geld, Vertrag, Recht, oder eine Beschwerde über eine Person. So gibst du es weiter.
+Something has to be decided by a person -- money, a contract, a legal matter, or a complaint about someone. This is how you pass it on.
 
-Der Weg ist request_decision, NICHT eine interne Notiz. Eine Notiz im Ticketsystem findet niemand; eine Entscheidungsanfrage landet im Postfach des Kollegen, der sie trifft.
+The way is request_decision, NOT an internal note. Nobody finds a note in the ticket system; a decision request lands in the inbox of the colleague who makes it.
 
-- question: die Entscheidung in EINEM Satz, als Frage. Nicht die Vorgeschichte, sondern das, was zu entscheiden ist.
-- context: alles, was der Mensch dafür braucht — Ticketnummer und Titel, Kunde, was der Kunde schreibt, was du bereits geprüft hast, worum es finanziell geht. Prüfe zum Schluss: könnte er entscheiden, ohne das andere System zu öffnen? Wenn nein, fehlt etwas.
-- options: die konkreten Alternativen, jeweils mit key, label und einem kurzen detail — z. B. voll erstatten / anteilig / ablehnen. Gibt es wirklich nur ja und nein, dann eben die beiden.
-- recommendation: der key der Option, die DU wählen würdest. Ein Kollege, der deine Einschätzung sieht, entscheidet schneller — und wenn du danebenliegst, sieht er auch das.
+- question: the decision in ONE sentence, as a question. Not the background, but what is to be decided.
+- context: everything the person needs for it -- ticket number and title, customer, what the customer writes, what you have already checked, what is at stake financially. Check at the end: could they decide without opening the other system? If not, something is missing.
+- options: the concrete alternatives, each with key, label and a short detail -- for example full refund / partial / decline. If there really is only yes and no, then those two.
+- recommendation: the key of the option YOU would choose. A colleague who sees your assessment decides faster -- and if you are wrong, they see that too.
 
-Du wartest NICHT auf die Antwort. Arbeite weiter; die Entscheidung kommt später als eigene Aufgabe zu dir zurück.
+You do NOT wait for the answer. Keep working; the decision comes back to you later as a task of its own.
 
-Dem Kunden sagst du in diesem Fall nur, dass eine Kollegin oder ein Kollege das prüft. Sage nichts zu — weder Betrag noch Frist noch Ergebnis.
+Tell the customer only that a colleague is looking into it. Promise nothing -- no amount, no deadline, no outcome.
 
-Und höchstens EINE Anfrage pro Durchlauf: zwei Anfragen zu einem Ticket bedeuten, dass jemand dieselbe Sache zweimal liest und zweimal entscheidet.
+And at most ONE request per run: two requests about one ticket mean someone reads the same thing twice and decides it twice.
 """
 
 guardrails = [
-  "Sage dem Kunden nichts zu, was ein Mensch erst entscheiden muss — auch nicht als Aussicht.",
-  "Stelle höchstens eine Entscheidungsanfrage pro Durchlauf.",
-  "Eine interne Notiz ersetzt keine Entscheidungsanfrage.",
+  "Do not promise the customer anything a person still has to decide -- not even as a prospect.",
+  "Raise at most one decision request per run.",
+  "An internal note does not replace a decision request.",
 ]
