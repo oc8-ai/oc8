@@ -440,8 +440,18 @@ balanced one; a long pasted document (over 12 000 characters) to the strong
 one. The system prompt, the earlier conversation and the tools on offer do
 not count. A tool error, an empty tool result or -- with *Cascade verify* on
 -- an answer that fails its check still moves the run up one tier for the
-rest of it. Each decision is in the audit
-log (`model_router` / `auto_route`) with what it was based on.
+rest of it. Each decision is in the audit log (`model_router` /
+`auto_route`) with what it was based on.
+
+Every chat turn is judged on its own, also a short follow-up to a hard
+question ("and for last year?"): it goes to the fast tier. Where that is not
+wanted, turn on *Cascade verify* for the Auto model, or pick a fixed model
+for the chat. The tier an agent settled on in earlier runs (shown on the
+agent as its learned tier) is applied only to runs nobody is chatting in --
+scheduled, triggered and delegated work -- and is neither applied to nor
+changed by a chat turn. Learned tiers from before 0.25.0 are ignored: they
+were all "strong", for the reason above, and each agent learns its tier
+again from its next runs.
 
 ## Running Python in the chat
 
@@ -558,7 +568,9 @@ connections themselves.
     requests to analyse or compare, images and long pasted input go higher;
     see *The Copilot's chat turns* above. Expect the split of usage between
     your tier models to shift towards the fast one. Agents on Auto are judged
-    by their task text in the same way. If answers get worse for a kind of
+    by their task text in the same way, and the tier each agent had learned
+    is forgotten once (it was "strong" for all of them); chat turns no longer
+    use or change a learned tier at all. If answers get worse for a kind of
     question, turn on *Cascade verify* for the Auto model (it moves a weak
     answer up one tier) or point the fast tier at a stronger model.
   - **A model that goes silent is given up** and the model's fallbacks are

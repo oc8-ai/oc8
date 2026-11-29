@@ -14,6 +14,7 @@ from tests.conftest import AppSessionFactory
 from oc8 import models as m
 from oc8.agent.engine import run_agent
 from oc8.modelrouter import CompletionChunk, CompletionResult, Usage, chunk_from_result
+from oc8.modelrouter.auto_router import TIER_ORDER, agent_affinity, store_agent_affinity
 from oc8.runtime.states import RunState
 
 pytestmark = pytest.mark.asyncio
@@ -25,8 +26,13 @@ async def _route(
     *,
     task_text: str,
     context: dict[str, Any],
+    source: str = "manual",
+    affinity: str | None = None,
+    learned: list[dict[str, Any]] | None = None,
 ) -> str:
-    """The model the first completion of an Auto run went to."""
+    """The model the first completion of an Auto run went to. `affinity` is a
+    tier the agent has stored from earlier runs; `learned` receives what it
+    has stored afterwards."""
     tenant = uuid.uuid4()
     models: list[str] = []
 
@@ -78,14 +84,24 @@ async def _route(
         db.add(auto)
         await db.flush()
         agent.model_config_id = auto.id
+        if affinity is not None:
+            store_agent_affinity(
+                agent, tier=affinity, config_id=tiers[TIER_ORDER.index(affinity)].id
+            )
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state=RunState.RUNNING.value, context=context
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state=RunState.RUNNING.value,
+            context=context,
+            source=source,
         )
         db.add(run)
         await db.flush()
         await run_agent(
             db, agent=agent, task_text=task_text, tenant_id=tenant, run_id=run.id, mcp_conn=conn
         )
+        if learned is not None:
+            learned.append(agent_affinity(agent))
     assert models
     return models[0]
 
@@ -150,3 +166,55 @@ async def test_a_run_nobody_typed_is_judged_by_its_task_text(
         await _route(app_session, monkeypatch, task_text="go", context={"task": "go"})
         == "fast-model"
     )
+
+
+async def test_a_chat_turn_ignores_and_leaves_the_agents_stored_tier(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = "Wie viel Budget ist noch übrig?"
+    learned: list[dict[str, Any]] = []
+    assert (
+        await _route(
+            app_session,
+            monkeypatch,
+            task_text=f"user: {said}",
+            context={"task": f"user: {said}", "turn_message": said},
+            source="chat",
+            affinity="strong",
+            learned=learned,
+        )
+        == "fast-model"
+    )
+    # Not lowered either: the chat turn did not touch it.
+    assert learned[0]["tier"] == "strong"
+
+    learned = []
+    await _route(
+        app_session,
+        monkeypatch,
+        task_text=f"user: {said}",
+        context={"task": f"user: {said}", "turn_message": said},
+        source="chat",
+        learned=learned,
+    )
+    assert learned == [{}]
+
+
+async def test_an_agent_run_applies_and_stores_its_tier(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    learned: list[dict[str, Any]] = []
+    assert (
+        await _route(
+            app_session,
+            monkeypatch,
+            task_text="go",
+            context={"task": "go"},
+            affinity="strong",
+            learned=learned,
+        )
+        == "strong-model"
+    )
+    learned = []
+    await _route(app_session, monkeypatch, task_text="go", context={"task": "go"}, learned=learned)
+    assert learned[0]["tier"] == "fast" and learned[0]["v"] == 2

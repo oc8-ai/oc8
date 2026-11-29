@@ -159,14 +159,24 @@ def _store_run_state(run: m.AgentRun | None, state: dict[str, Any]) -> None:
 
 
 _AFFINITY_KEY = "auto_router_affinity"
+#: The format of a stored affinity. Values without it were learned while the
+#: estimate put every run that was offered tools on the strong tier, so they
+#: say nothing about the agent's work and are read as "none stored".
+_AFFINITY_VERSION = 2
+
+
+def _stored_affinity(agent: m.Agent | None) -> dict[str, Any]:
+    raw = (agent.definition or {}).get(_AFFINITY_KEY) if agent is not None else None
+    return dict(raw) if isinstance(raw, dict) else {}
 
 
 def agent_affinity(agent: m.Agent | None) -> dict[str, Any]:
-    """Cross-run preferred tier for an agent (same work → same model)."""
-    if agent is None:
-        return {}
-    raw = (agent.definition or {}).get(_AFFINITY_KEY)
-    return dict(raw) if isinstance(raw, dict) else {}
+    """Cross-run preferred tier for an agent (same work → same model). Only
+    for runs nobody is chatting in: a chat turn is judged on its own text
+    (`resolve_auto_config(use_affinity=False)`), or one hard turn would keep
+    every later one on the strong tier, since an affinity only ever rises."""
+    stored = _stored_affinity(agent)
+    return stored if stored.get("v") == _AFFINITY_VERSION else {}
 
 
 def store_agent_affinity(
@@ -185,7 +195,11 @@ def store_agent_affinity(
     if previous.get("tier") in TIER_ORDER:
         if TIER_ORDER.index(tier) < TIER_ORDER.index(str(previous["tier"])):
             return
-    definition[_AFFINITY_KEY] = {"tier": tier, "config_id": str(config_id)}
+    definition[_AFFINITY_KEY] = {
+        "tier": tier,
+        "config_id": str(config_id),
+        "v": _AFFINITY_VERSION,
+    }
     agent.definition = definition
 
 
@@ -195,9 +209,11 @@ def remember_agent_route(
     *,
     run: m.AgentRun | None,
     concrete: m.ModelConfig | None,
+    use_affinity: bool = True,
 ) -> None:
-    """Persist affinity from run latch or the concrete model just used."""
-    if agent is None or not is_auto_config(auto_cfg):
+    """Persist affinity from run latch or the concrete model just used.
+    Nothing for a chat turn (`use_affinity=False`)."""
+    if not use_affinity or agent is None or not is_auto_config(auto_cfg):
         return
     state = _run_state(run)
     tier = str(state.get("tier") or "")
@@ -545,6 +561,7 @@ async def resolve_auto_config(
     contains_restricted: bool = False,
     force_escalate: bool = False,
     escalate_reason: str | None = None,
+    use_affinity: bool = True,
 ) -> tuple[m.ModelConfig, RoutingDecision]:
     """Resolve an Auto ModelConfig to a concrete one.
 
@@ -555,7 +572,9 @@ async def resolve_auto_config(
     as a whole only sizes the request against each tier's context window.
 
     Honours run latch (session affinity) and cross-run agent affinity floor.
-    Escalation is one-way.
+    Escalation is one-way. `use_affinity=False` is for a chat turn: the
+    agent's stored tier is neither applied nor (by the callers) written, and
+    the decision log says it was skipped.
     """
     if not is_auto_config(auto_cfg):
         raise AutoRouterError("resolve_auto_config called with a non-auto ModelConfig")
@@ -571,8 +590,16 @@ async def resolve_auto_config(
     state = _run_state(run)
     latched_tier = str(state.get("tier") or "")
     already_escalated = bool(state.get("escalated"))
-    affinity = agent_affinity(agent)
-    affinity_tier = str(affinity.get("tier") or "")
+    stored_tier = str(_stored_affinity(agent).get("tier") or "")
+    affinity_tier = str(agent_affinity(agent).get("tier") or "")
+    # What became of a stored affinity, for the decision log.
+    affinity_note: str | None = None
+    if stored_tier and not affinity_tier:
+        affinity_note = "ignored_old_format"
+    elif affinity_tier and not use_affinity:
+        affinity_note = "skipped_chat_turn"
+    if affinity_note is not None:
+        affinity_tier = ""
 
     require_local = contains_restricted
     capable = await _load_capable(
@@ -623,6 +650,7 @@ async def resolve_auto_config(
     ):
         chosen_tier = affinity_tier
         reason = "agent_affinity"
+        affinity_note = "applied"
 
     if latched_tier in capable:
         if TIER_ORDER.index(latched_tier) >= TIER_ORDER.index(chosen_tier):
@@ -655,6 +683,10 @@ async def resolve_auto_config(
             reason = "restricted_requires_local"
             escalated = True
 
+    if affinity_note == "skipped_chat_turn":
+        reason += f" (agent affinity {stored_tier} not applied: chat turn)"
+    elif affinity_note == "ignored_old_format":
+        reason += f" (agent affinity {stored_tier} ignored: old format)"
     concrete = capable[chosen_tier]
     decision = RoutingDecision(
         tier=chosen_tier,
@@ -669,7 +701,8 @@ async def resolve_auto_config(
             "n_tools": len(tools or []),
             "contains_restricted": contains_restricted,
             "shadow_only": shadow_only,
-            "agent_affinity": affinity_tier or None,
+            "agent_affinity": stored_tier or None,
+            "affinity": affinity_note,
         },
         shadow_would_tier=natural_tier if shadow_only else None,
         escalated=escalated or already_escalated,
@@ -729,6 +762,7 @@ async def escalate_auto_router(
     turn_text: str | None = None,
     needs_vision: bool = False,
     contains_restricted: bool = False,
+    use_affinity: bool = True,
 ) -> tuple[m.ModelConfig, RoutingDecision] | None:
     """Bump one tier and latch. Returns None if already at the top capable tier."""
     if not is_auto_config(auto_cfg):
@@ -748,10 +782,12 @@ async def escalate_auto_router(
         contains_restricted=contains_restricted,
         force_escalate=True,
         escalate_reason=reason,
+        use_affinity=use_affinity,
     )
     if decision.tier == before:
         return None
-    store_agent_affinity(agent, tier=decision.tier, config_id=decision.config_id)
+    if use_affinity:
+        store_agent_affinity(agent, tier=decision.tier, config_id=decision.config_id)
     return concrete, decision
 
 

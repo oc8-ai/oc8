@@ -791,6 +791,9 @@ async def run_agent(
         route_turn_text = (
             fallback_terms(run_row.context if run_row is not None else None)[0] or task_text
         )
+        # A chat turn is judged on its own: the agent's tier remembered from
+        # earlier runs is neither applied to it nor learned from it.
+        route_affinity = not (run_row is not None and run_row.source == "chat")
         cascade_flag = {"attempted": False, "escalated": False}
         # Mutated in place each step so nested completions see an escalation
         # without rebinding the names they close over.
@@ -2294,6 +2297,7 @@ async def run_agent(
                             messages=messages,
                             tools=resolved_tools,
                             turn_text=route_turn_text,
+                            use_affinity=route_affinity,
                             needs_vision=bool(task_images),
                             contains_restricted=contains_restricted,
                         )
@@ -2550,6 +2554,7 @@ async def run_agent(
                             messages=msgs,
                             tools=tls,
                             turn_text=route_turn_text,
+                            use_affinity=route_affinity,
                             needs_vision=bool(task_images),
                             contains_restricted=contains_restricted,
                         )
@@ -2821,7 +2826,13 @@ async def run_agent(
                             source=("task_success_escalated" if escalated else "task_success_weak"),
                             turn_text=route_turn_text,
                         )
-                        remember_agent_route(agent, auto_cfg, run=run_row, concrete=model_config)
+                        remember_agent_route(
+                            agent,
+                            auto_cfg,
+                            run=run_row,
+                            concrete=model_config,
+                            use_affinity=route_affinity,
+                        )
                     await record_activity(
                         db,
                         tenant_id=tenant_id,
@@ -3273,6 +3284,7 @@ async def run_agent(
                                     messages=messages,
                                     tools=_offered(),
                                     turn_text=route_turn_text,
+                                    use_affinity=route_affinity,
                                     needs_vision=bool(task_images),
                                     contains_restricted=contains_restricted,
                                 )
@@ -4235,6 +4247,7 @@ async def run_agent(
                                 messages=messages,
                                 tools=_offered(),
                                 turn_text=route_turn_text,
+                                use_affinity=route_affinity,
                                 needs_vision=bool(task_images),
                                 contains_restricted=contains_restricted,
                             )

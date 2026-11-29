@@ -831,3 +831,103 @@ def test_a_preference_label_is_taken_from_the_turn_when_given() -> None:
         auto, messages=messages, needs_strong=True, source="cascade:self_check", turn_text=turn
     )
     assert auto.params["preference_learned"][0]["text"] == turn
+
+
+async def _agent_row(db: Any, tenant: uuid.UUID, definition: dict[str, Any]) -> m.Agent:
+    dept = m.Department(tenant_id=tenant, name="Ops", frame={})
+    db.add(dept)
+    await db.flush()
+    agent = m.Agent(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Sticky",
+        definition=definition,
+        presentation={},
+    )
+    db.add(agent)
+    await db.flush()
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_is_judged_on_its_own_whatever_the_agent_remembers(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """Affinity only ever rises, so one hard turn would put every later chat
+    turn of the agent on the strong tier for good."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, fast, balanced, strong = await _seed_tiers(db, tenant)
+        agent = await _agent_row(db, tenant, {})
+        store_agent_affinity(agent, tier="strong", config_id=strong.id)
+        run = _FakeRun()
+
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent, run=run,  # type: ignore[arg-type]
+            messages=[], turn_text="Wie viel Budget ist noch übrig?", use_affinity=False,
+        )  # fmt: skip
+        assert concrete.id == fast.id
+        assert decision.signals["agent_affinity"] == "strong"
+        assert decision.signals["affinity"] == "skipped_chat_turn"
+        assert "affinity" in decision.reason and "chat" in decision.reason
+
+        # Escalation within the run still works, and teaches the agent nothing.
+        bumped = await escalate_auto_router(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent, run=run,  # type: ignore[arg-type]
+            reason="tool_error", messages=[], turn_text="x", use_affinity=False,
+        )  # fmt: skip
+        assert bumped is not None and bumped[0].id == balanced.id
+
+        fresh = await _agent_row(db, tenant, {})
+        bumped = await escalate_auto_router(
+            db, auto, tenant_id=tenant, agent_id=fresh.id, agent=fresh, run=_FakeRun(),  # type: ignore[arg-type]
+            reason="tool_error", messages=[], turn_text="x", use_affinity=False,
+        )  # fmt: skip
+        assert bumped is not None
+        assert agent_affinity(fresh) == {}
+        remember_agent_route(fresh, auto, run=None, concrete=strong, use_affinity=False)
+        assert agent_affinity(fresh) == {}
+
+
+@pytest.mark.asyncio
+async def test_an_affinity_learned_under_the_old_estimate_is_ignored(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """The old estimate put every run with tools on strong, so every agent on
+    Auto has `strong` stored. Only an affinity written since counts."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, fast, _balanced, strong = await _seed_tiers(db, tenant)
+        old = {"tier": "strong", "config_id": str(strong.id)}
+        agent = await _agent_row(db, tenant, {"auto_router_affinity": old})
+        assert agent_affinity(agent) == {}
+
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent,
+            messages=[], turn_text="go",
+        )  # fmt: skip
+        assert concrete.id == fast.id
+        assert decision.signals["affinity"] == "ignored_old_format"
+        assert "affinity" in decision.reason
+
+        # A weaker tier may replace the old value: it was never a real finding.
+        store_agent_affinity(agent, tier="fast", config_id=fast.id)
+        assert agent_affinity(agent) == {"tier": "fast", "config_id": str(fast.id), "v": 2}
+
+
+@pytest.mark.asyncio
+async def test_an_agent_run_still_starts_on_the_tier_it_learned(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, _fast, _balanced, strong = await _seed_tiers(db, tenant)
+        agent = await _agent_row(db, tenant, {})
+        store_agent_affinity(agent, tier="strong", config_id=strong.id)
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent,
+            messages=[], turn_text="go",
+        )  # fmt: skip
+        assert concrete.id == strong.id
+        assert decision.reason == "agent_affinity"
+        assert decision.signals["affinity"] == "applied"

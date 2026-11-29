@@ -178,6 +178,9 @@ async def _session_model(
                 message.content for message in messages if isinstance(message.content, str)
             ),
             contains_restricted=contains_restricted,
+            # A chat's summary, like its turns, is not held to the agent's
+            # remembered tier.
+            use_affinity=False,
         )
         return config, config.provider, config.model
     return config, provider, model
