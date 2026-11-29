@@ -339,7 +339,8 @@ print("files", sorted(f for f in os.listdir(".") if f.endswith(".csv")))
 test("an import whose package never arrives is given up", async ({ page }) => {
   hang = /^numpy-/;
   const [stuck, after] = await run(page, ["import numpy", "print('next')"], undefined, {
-    loadTimeoutMs: 5000,
+    // Long enough for the second run to load Python cold in a slow browser.
+    loadTimeoutMs: 20_000,
   });
   expect(stuck).toBe("error: Loading Python and its packages took too long.");
   expect((after as Result).stdout).toBe("next\n");
