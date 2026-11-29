@@ -106,6 +106,8 @@ from oc8.agent.harness.step_timing import (
 )
 from oc8.agent.harness.wrap_up import (
     fallback_terms,
+    is_empty_step,
+    no_answer,
     step_limit_wrap_up_applies,
     wrap_up_applies,
     wrap_up_messages,
@@ -165,6 +167,7 @@ from oc8.modelrouter.sampling import (
     resolve_params,
     truncated_without_answer,
 )
+from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
 from oc8.realtime.emit import (
@@ -2088,12 +2091,19 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 member_id=await _usage_member(),
             )
         else:
-            result, request_id = await _complete_with_overflow_retry(
-                resolved_params,
-                request_id,
-            )
-            await _record(result, request_id)
-            note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
+            try:
+                result, request_id = await _complete_with_overflow_retry(
+                    resolved_params,
+                    request_id,
+                )
+            except StreamEndedEarly:
+                # See engine.py: for a chat turn an empty step, asked again below.
+                if not wrap_up_ok:
+                    raise
+                result = no_answer(provider, model)
+            else:
+                await _record(result, request_id)
+                note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
             retry_params = bumped_for_length_retry(resolved_params, provider=provider)
             if (
                 truncated_without_answer(result)
@@ -2113,6 +2123,26 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 )
                 await _record(result, retry_request_id)
                 note_usage(step_rec, result.usage, max_tokens=retry_params.max_tokens)
+            if wrap_up_ok and not harness.state.empty_step_retried and is_empty_step(result):
+                # engine.py's empty-answer retry: once, tools still offered,
+                # after a Stop check; empty again, the wrap-up answers.
+                harness.state.empty_step_retried = True
+                late_stop = await run_stop(db, run)
+                if late_stop is not None:
+                    ctx.update(late_stop.context_patch)
+                    stopped_text = late_stop.reason
+                else:
+                    empty_request_id = uuid.uuid4()
+                    try:
+                        result, empty_request_id = await _complete_with_overflow_retry(
+                            resolved_params,
+                            empty_request_id,
+                        )
+                    except StreamEndedEarly:
+                        result = no_answer(provider, model)
+                    else:
+                        await _record(result, empty_request_id)
+                        note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
             await cache_flow.store_if_matching(key, result, provider=provider, model=model)
             note_reasoning(step_rec, result.reasoning, dropped=result.reasoning_dropped)
             note_model(
@@ -2153,7 +2183,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         )
         ctx["steps"] = int(ctx.get("steps", 0)) + 1
 
-        truncated_empty = truncated_without_answer(result)
+        # A chat turn cut off without an answer is answered by the wrap-up
+        # below instead of failing (engine.py, empty-answer round).
+        truncated_empty = truncated_without_answer(result) and not wrap_up_ok
         # The model declined the request (HTTP 200, "refusal"): whatever it
         # wrote before that is not an answer -- see engine.py's identical check.
         refused = result.stop_reason == "refusal" and not result.tool_calls
@@ -2178,13 +2210,14 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             note_tools(step_rec, 0)
             if (
                 wrap_up_ok
+                and stopped_text is None
                 and not truncated_empty
                 and not refused
                 and not (result.text or "").strip()
-                and any(msg.tool_calls for msg in _to_messages(transcript))
             ):
-                # Tools ran and the last step wrote nothing: the person
-                # would read "no answer" (spec §11.1).
+                # The last step wrote nothing -- after tools ran, or empty
+                # even when asked again: the person would read "no answer"
+                # (spec §11.1, empty-answer round).
                 late_stop = await run_stop(db, run)
                 if late_stop is not None:
                     ctx.update(late_stop.context_patch)

@@ -106,7 +106,8 @@ async def test_an_empty_step_after_tool_calls_gets_the_wrap_up(
     body = await _post_step(tenant, agent_id, run_id)
     assert body["done"] is True
     assert body["text"] == "Wrapped."
-    assert [bool(c["tools"]) for c in calls] == [True, False]
+    # Asked once more with tools (empty-answer round), then the wrap-up.
+    assert [bool(c["tools"]) for c in calls] == [True, True, False]
 
 
 async def test_a_run_that_is_not_a_chat_turn_keeps_the_step_limit_line(
@@ -161,8 +162,9 @@ async def test_the_empty_step_wrap_up_books_its_tokens_on_the_step(
     tenant = uuid.uuid4()
     agent_id, run_id = await _chat_run(app_session, tenant, steps=1, transcript=_earlier_call())
     await _post_step(tenant, agent_id, run_id)
-    # The step's own call (5 in) and the wrap-up's (5 in) on one step.
-    assert sum(int(t.get("tokensIn") or 0) for t in timings) == 10
+    # The step's own call, its one empty-answer retry and the wrap-up
+    # (5 in each), all on one step.
+    assert sum(int(t.get("tokensIn") or 0) for t in timings) == 15
 
 
 async def test_a_retried_step_after_the_wrap_up_returns_the_same_answer(
@@ -206,3 +208,94 @@ async def test_a_stop_during_the_empty_step_gets_no_wrap_up(
     body = await _post_step(tenant, agent_id, run_id)
     assert body["status_override"] == "interrupted"
     assert [bool(c["tools"]) for c in calls] == [True]
+
+
+def _scripted(calls: list[dict[str, Any]], *actions: str) -> Any:
+    """One action per call: "empty" or the answer text."""
+    queue = list(actions)
+
+    async def fake_stream(*args: object, **kw: Any) -> Any:
+        calls.append(kw)
+        action = queue.pop(0) if queue else "unexpected"
+        if action != "empty":
+            yield CompletionChunk(text=action, provider="fake", model="fake")
+        yield CompletionChunk(usage=Usage(tokens_in=5, tokens_out=2), stop_reason="stop")
+
+    return fake_stream
+
+
+def _question_only() -> list[dict[str, Any]]:
+    return _earlier_call()[:2]
+
+
+async def test_an_empty_first_step_with_no_tools_is_asked_once_more(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback",
+        _scripted(calls, "empty", "The answer."),
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=0, transcript=_question_only())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"] == "The answer."
+    assert [bool(c["tools"]) for c in calls] == [True, True]
+
+
+async def test_empty_twice_in_isolation_answers_with_the_fallback_line(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback",
+        _scripted(calls, "empty", "empty", "empty"),
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=0, transcript=_question_only())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"].startswith("Ich konnte diesmal keine Antwort formulieren")
+    assert [bool(c["tools"]) for c in calls] == [True, True, False]
+
+
+async def test_a_stop_before_the_isolated_extra_call_ends_the_turn(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.runtime.cancellation import RunStop
+
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback",
+        _scripted(calls, "empty", "never asked"),
+    )
+    probes = {"n": 0}
+
+    async def stop_second_time(_db: Any, _run: Any) -> Any:
+        probes["n"] += 1
+        if probes["n"] < 2:
+            return None
+        return RunStop(kind="operator", reason="Run cancelled by operator.", recorded_kind=None)
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.run_stop", stop_second_time)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=0, transcript=_question_only())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["status_override"] == "interrupted"
+    assert len(calls) == 1
+
+
+async def test_a_quiet_followup_may_end_empty_in_isolation(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _scripted(calls, "empty")
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(
+        app_session, tenant, steps=0, transcript=_question_only(),
+        followup={"responsibility_id": str(uuid.uuid4())},
+    )  # fmt: skip
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"] == ""
+    assert len(calls) == 1

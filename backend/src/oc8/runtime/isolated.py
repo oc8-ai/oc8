@@ -201,7 +201,7 @@ class DockerIsolatedRuntime:
                     ctx["harness"] = {
                         k: v
                         for k, v in harness_state.items()
-                        if k not in ("steps_left_warned", "tool_streak")
+                        if k not in ("steps_left_warned", "tool_streak", "empty_step_retried")
                     }
             run_row.context = ctx
 
