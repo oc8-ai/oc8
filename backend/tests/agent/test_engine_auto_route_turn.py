@@ -218,3 +218,38 @@ async def test_an_agent_run_applies_and_stores_its_tier(
     learned = []
     await _route(app_session, monkeypatch, task_text="go", context={"task": "go"}, learned=learned)
     assert learned[0]["tier"] == "fast" and learned[0]["v"] == 2
+
+
+async def test_an_empty_message_with_a_long_file_is_judged_by_the_files_size(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody drops a document and sends nothing with it."""
+    task = "user: \n\n[Attached file: report.txt]\n" + "Zeile. " * 3000
+    assert (
+        await _route(
+            app_session,
+            monkeypatch,
+            task_text=task,
+            context={"task": task, "turn_message": "", "attached_chars": 21_000},
+            source="chat",
+        )
+        == "strong-model"
+    )
+
+
+async def test_an_empty_message_is_never_judged_by_what_the_run_appended(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing typed, the task text is pinned context and the mode
+    directive -- not the person's request."""
+    task = "user: \n\nPinned context: analyse and compare the security audit step by step."
+    assert (
+        await _route(
+            app_session,
+            monkeypatch,
+            task_text=task,
+            context={"task": task, "turn_message": ""},
+            source="chat",
+        )
+        == "fast-model"
+    )

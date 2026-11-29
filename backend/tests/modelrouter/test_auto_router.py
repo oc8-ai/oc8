@@ -28,6 +28,7 @@ from oc8.modelrouter.auto_router import (
     remember_agent_route,
     resolve_auto_config,
     store_agent_affinity,
+    turn_signals,
 )
 from oc8.modelrouter.types import NeutralMessage, NeutralTool
 from tests.audit.helpers import flush_audit
@@ -931,3 +932,34 @@ async def test_an_agent_run_still_starts_on_the_tier_it_learned(
         assert concrete.id == strong.id
         assert decision.reason == "agent_affinity"
         assert decision.signals["affinity"] == "applied"
+
+
+def test_files_attached_to_the_turn_count_towards_its_length() -> None:
+    """A long document is a long input, pasted or attached. Only its size is
+    judged: what it says is not the person's request."""
+    assert estimate_complexity(turn_text="", attached_chars=15_000) == ComplexityTier.STRONG
+    assert estimate_complexity(turn_text="Fasse zusammen", attached_chars=5_000) == (
+        ComplexityTier.BALANCED
+    )
+    assert estimate_complexity(turn_text="Was steht da?", attached_chars=300) == (
+        ComplexityTier.FAST
+    )
+    signals = turn_signals("Was steht da?", attached_chars=5_000)
+    assert signals["turn_chars"] == len("Was steht da?")
+    assert signals["attached_chars"] == 5_000
+
+
+@pytest.mark.asyncio
+async def test_the_decision_log_says_how_much_was_attached(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, _fast, _balanced, strong = await _seed_tiers(db, tenant)
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, messages=[],
+            turn_text="", attached_chars=20_000,
+        )  # fmt: skip
+        assert concrete.id == strong.id
+        assert decision.signals["attached_chars"] == 20_000
+        assert decision.signals["turn_chars"] == 0

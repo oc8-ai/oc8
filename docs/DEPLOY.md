@@ -448,9 +448,10 @@ calls, its invoice will be slightly above oc8's usage figures.
 balanced or strong tier from what the person wrote in this turn: a short
 question goes to the fast tier; a request to analyse, compare, justify or
 plan (English or German), an attached image or a longer input to the
-balanced one; a long pasted document (over 12 000 characters) to the strong
-one. The system prompt, the earlier conversation and the tools on offer do
-not count. A tool error, an empty tool result or -- with *Cascade verify* on
+balanced one; a long document (over 12 000 characters), pasted or attached
+as a file, to the strong one. Only the size of an attached file counts, not
+its wording. The system prompt, the earlier conversation and the tools on
+offer do not count. A tool error, an empty tool result or -- with *Cascade verify* on
 -- an answer that fails its check still moves the run up one tier for the
 rest of it. Each decision is in the audit log (`model_router` /
 `auto_route`) with what it was based on.

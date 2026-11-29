@@ -793,10 +793,17 @@ async def run_agent(
         auto_cfg: m.ModelConfig | None = model_config if is_auto_config(model_config) else None
         # What the Auto router judges: the person's own message of a chat turn
         # (`task_text` carries pinned context and a mode directive on top of
-        # it), else the task text of a run nobody typed.
+        # it), else the task text of a run nobody typed. A chat turn sent
+        # with nothing typed is judged as nothing typed -- by the size of its
+        # files alone -- never by what the run appended.
+        _route_ctx = (run_row.context if run_row is not None else None) or {}
         route_turn_text = (
-            fallback_terms(run_row.context if run_row is not None else None)[0] or task_text
+            str(_route_ctx.get("turn_message") or "")
+            if "turn_message" in _route_ctx
+            else (fallback_terms(_route_ctx)[0] or task_text)
         )
+        # The text held by files sent with this turn (`chat.files_kb`).
+        route_attached_chars = int(_route_ctx.get("attached_chars") or 0)
         # A chat turn is judged on its own: the agent's tier remembered from
         # earlier runs is neither applied to it nor learned from it.
         route_affinity = not (run_row is not None and run_row.source == "chat")
@@ -2303,6 +2310,7 @@ async def run_agent(
                             messages=messages,
                             tools=resolved_tools,
                             turn_text=route_turn_text,
+                            attached_chars=route_attached_chars,
                             use_affinity=route_affinity,
                             needs_vision=bool(task_images),
                             contains_restricted=contains_restricted,
@@ -2564,6 +2572,7 @@ async def run_agent(
                             messages=msgs,
                             tools=tls,
                             turn_text=route_turn_text,
+                            attached_chars=route_attached_chars,
                             use_affinity=route_affinity,
                             needs_vision=bool(task_images),
                             contains_restricted=contains_restricted,
@@ -3344,6 +3353,7 @@ async def run_agent(
                                     messages=messages,
                                     tools=_offered(),
                                     turn_text=route_turn_text,
+                                    attached_chars=route_attached_chars,
                                     use_affinity=route_affinity,
                                     needs_vision=bool(task_images),
                                     contains_restricted=contains_restricted,
@@ -4307,6 +4317,7 @@ async def run_agent(
                                 messages=messages,
                                 tools=_offered(),
                                 turn_text=route_turn_text,
+                                attached_chars=route_attached_chars,
                                 use_affinity=route_affinity,
                                 needs_vision=bool(task_images),
                                 contains_restricted=contains_restricted,

@@ -239,28 +239,37 @@ def _normalise(text: str) -> str:
     return unicodedata.normalize("NFC", text or "")
 
 
-def turn_signals(turn_text: str, *, needs_vision: bool = False) -> dict[str, Any]:
+def turn_signals(
+    turn_text: str, *, needs_vision: bool = False, attached_chars: int = 0
+) -> dict[str, Any]:
     """What `estimate_complexity` looks at, as it goes into the decision log.
     Counts and flags only -- never the text itself."""
     text = _normalise(turn_text)
     return {
         "turn_chars": len(text),
+        "attached_chars": max(0, attached_chars),
         "has_code": "```" in text,
         "keyword_hit": bool(_COMPLEX_KEYWORDS.search(text)),
         "needs_vision": needs_vision,
     }
 
 
-def estimate_complexity(*, turn_text: str, needs_vision: bool = False) -> ComplexityTier:
+def estimate_complexity(
+    *, turn_text: str, needs_vision: bool = False, attached_chars: int = 0
+) -> ComplexityTier:
     """Heuristic complexity class — no ML, sub-millisecond.
 
     Judges the turn being answered: what the person wrote (or the task text of
     a run nobody typed) and whether it carries an image. The system prompt, the
     history and the offered tools are deliberately not inputs: they are the
     same for every turn of an agent, so they would put every turn on one tier.
+
+    `attached_chars` is the text held by files sent with the turn. It counts
+    towards the length like pasted text; keywords and code are looked for in
+    what the person wrote only, since a document's wording is not a request.
     """
-    signals = turn_signals(turn_text, needs_vision=needs_vision)
-    chars = signals["turn_chars"]
+    signals = turn_signals(turn_text, needs_vision=needs_vision, attached_chars=attached_chars)
+    chars = signals["turn_chars"] + signals["attached_chars"]
 
     score = 0
     if needs_vision:
@@ -557,6 +566,7 @@ async def resolve_auto_config(
     messages: list[Any] | None = None,
     tools: list[Any] | None = None,
     turn_text: str | None = None,
+    attached_chars: int = 0,
     needs_vision: bool = False,
     contains_restricted: bool = False,
     force_escalate: bool = False,
@@ -626,7 +636,9 @@ async def resolve_auto_config(
         )
 
     judged = turn_text if turn_text is not None else _last_user_text(messages)
-    desired = estimate_complexity(turn_text=judged, needs_vision=needs_vision)
+    desired = estimate_complexity(
+        turn_text=judged, needs_vision=needs_vision, attached_chars=attached_chars
+    )
     pref = (
         preference_score(messages=messages, examples=examples, text=judged)
         if use_preference
@@ -695,7 +707,7 @@ async def resolve_auto_config(
         signals={
             "desired": desired.value,
             "judged": "turn" if turn_text is not None else "last_user_message",
-            **turn_signals(judged, needs_vision=needs_vision),
+            **turn_signals(judged, needs_vision=needs_vision, attached_chars=attached_chars),
             # Not inputs to the estimate; logged to size the request.
             "n_messages": len(messages or []),
             "n_tools": len(tools or []),
@@ -760,6 +772,7 @@ async def escalate_auto_router(
     messages: list[Any] | None = None,
     tools: list[Any] | None = None,
     turn_text: str | None = None,
+    attached_chars: int = 0,
     needs_vision: bool = False,
     contains_restricted: bool = False,
     use_affinity: bool = True,
@@ -778,6 +791,7 @@ async def escalate_auto_router(
         messages=messages,
         tools=tools,
         turn_text=turn_text,
+        attached_chars=attached_chars,
         needs_vision=needs_vision,
         contains_restricted=contains_restricted,
         force_escalate=True,
