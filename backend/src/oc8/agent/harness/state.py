@@ -89,6 +89,8 @@ class HarnessState:
     tool_streak: dict[str, Any] = field(default_factory=dict)
     #: True once the "steps left" reminder was said this run.
     steps_left_warned: bool = False
+    #: True once a chat turn's empty step was asked again (`empty_answer`).
+    empty_step_retried: bool = False
     #: Todo-continuation nudges issued so far (bounded independently of steps).
     todo_rounds: int = 0
     #: Re-verification nudges issued so far (bounded independently of steps).
@@ -178,6 +180,7 @@ class HarnessState:
             repeat=dict(raw.get("repeat") or {}),
             tool_streak=dict(raw.get("tool_streak") or {}),
             steps_left_warned=bool(raw.get("steps_left_warned", False)),
+            empty_step_retried=bool(raw.get("empty_step_retried", False)),
             todo_rounds=int(raw.get("todo_rounds", 0)),
             verify_rounds=int(raw.get("verify_rounds", 0)),
             procedure_rounds=int(raw.get("procedure_rounds", 0)),

@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from oc8.agent.harness.prompts import wrap_up_fallback, wrap_up_instruction
-from oc8.modelrouter.types import NeutralMessage
+from oc8.modelrouter.types import CompletionResult, NeutralMessage, Usage
 
 _ARGS_PREVIEW_CHARS = 300
 
@@ -238,3 +238,24 @@ def fallback_terms(context: Mapping[str, Any] | None) -> tuple[str, bool]:
     ctx = context or {}
     said = ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")
     return str(said or ""), bool(ctx.get("chat_channel"))
+
+
+def is_empty_step(result: CompletionResult) -> bool:
+    """A step that wrote nothing and called nothing, and finished for no
+    reason that explains it: asked once more on a chat turn (empty-answer
+    round). A refusal would be refused again, and a step cut off by the
+    answer budget already had its own retry with a larger one."""
+    return (
+        not result.tool_calls
+        and not (result.text or "").strip()
+        and result.stop_reason not in ("refusal", "length")
+    )
+
+
+def no_answer(provider: str, model: str) -> CompletionResult:
+    """The step a stream that closed before answering stands for
+    (`StreamEndedEarly`): empty, and nothing was billed for it."""
+    return CompletionResult(
+        text="", tool_calls=[], usage=Usage(), stop_reason="ended_early",
+        provider=provider, model=model,
+    )  # fmt: skip

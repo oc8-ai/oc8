@@ -165,7 +165,9 @@ async def test_an_empty_last_step_after_tool_calls_gets_the_wrap_up(
     result, ctx = await _run(app_session, tenant, agent_id, run_id)
     assert result.output == "Here is what I found."
     assert "ended_reason" not in ctx
-    assert [bool(c["tools"]) for c in stream.calls] == [True, True, False]
+    # The empty step is asked once more with tools (empty-answer round),
+    # then the tool-less wrap-up answers.
+    assert [bool(c["tools"]) for c in stream.calls] == [True, True, True, False]
 
 
 @pytest.mark.asyncio

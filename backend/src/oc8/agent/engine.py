@@ -112,7 +112,9 @@ from oc8.agent.harness.step_timing import (
 )
 from oc8.agent.harness.wrap_up import (
     fallback_terms,
+    is_empty_step,
     is_followup,
+    no_answer,
     step_limit_wrap_up_applies,
     wrap_up_applies,
     wrap_up_messages,
@@ -210,6 +212,7 @@ from oc8.modelrouter.sampling import (
     resolve_params,
     truncated_without_answer,
 )
+from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, with_prompt_cache_key
 from oc8.observability import get_tracer, record_budget_exceeded, record_tool_call
@@ -2527,6 +2530,13 @@ async def run_agent(
                             resolved_params,
                             request_id,
                         )
+                    except StreamEndedEarly:
+                        # The provider closed before answering and the
+                        # fallback chain is spent: for a chat turn this is an
+                        # empty step, asked again just below.
+                        if not wrap_up_due:
+                            raise
+                        result = no_answer(active_route["provider"], active_route["model"])
                     except Exception:
                         # Retry exhaustion / hard provider failure: one-way escalate
                         # and retry once on a stronger tier when Auto is configured.
@@ -2603,6 +2613,31 @@ async def run_agent(
                             note_usage(step_rec, result.usage, max_tokens=step_budget)
                             if not result.tool_calls:
                                 result.tool_calls = _salvage_tool_calls(result.text, _offered())
+                    if (
+                        wrap_up_due
+                        and not harness.state.empty_step_retried
+                        and is_empty_step(result)
+                    ):
+                        # A chat turn's step wrote nothing and called nothing
+                        # (empty-answer round): asked once more, tools still
+                        # offered, so a question that needs one can call it.
+                        # Empty again, the wrap-up below answers.
+                        harness.state.empty_step_retried = True
+                        if (stopped := await _stopped()) is not None:
+                            return stopped
+                        empty_request_id = uuid.uuid4()
+                        try:
+                            result, empty_request_id = await _complete_with_overflow_retry(
+                                resolved_params,
+                                empty_request_id,
+                            )
+                        except StreamEndedEarly:
+                            result = no_answer(active_route["provider"], active_route["model"])
+                        else:
+                            await _record(result, empty_request_id)
+                            note_usage(step_rec, result.usage, max_tokens=step_budget)
+                        if not result.tool_calls:
+                            result.tool_calls = _salvage_tool_calls(result.text, _offered())
                     await cache_flow.store_if_matching(key, result, provider=provider, model=model)
                     note_reasoning(step_rec, result.reasoning, dropped=result.reasoning_dropped)
                     note_model(
@@ -2630,7 +2665,9 @@ async def run_agent(
                     # whatever it wrote before that is not an answer, and
                     # asking again would only be declined again.
                     refused = result.stop_reason == "refusal"
-                    if refused or truncated_without_answer(result):
+                    # A chat turn cut off without an answer is answered by
+                    # the wrap-up below instead of failing (empty-answer round).
+                    if refused or (truncated_without_answer(result) and not wrap_up_due):
                         # Truncated even after the retry above -- the model
                         # never produced an answer or a tool call, so this must
                         # never read as "done" (a genuine finish always has at
@@ -2700,9 +2737,10 @@ async def run_agent(
                     # hit, not that everything got done -- say so in the output
                     # instead of silently looking like a clean finish.
                     output_text = result.text
-                    if wrap_up_due and tool_trace and not output_text.strip():
-                        # Tools ran and the last step wrote nothing: the
-                        # person would read "no answer" (spec §11.1).
+                    if wrap_up_due and not output_text.strip():
+                        # The last step wrote nothing -- after tools ran, or
+                        # empty even when asked again: the person would read
+                        # "no answer" (spec §11.1, empty-answer round).
                         if (stopped := await _stopped()) is not None:
                             return stopped
                         output_text = await _wrap_up_answer()
