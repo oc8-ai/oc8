@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -30,14 +31,25 @@ AUTO_PROVIDER = "auto"
 AUTO_MODEL = "router"
 TIER_ORDER: tuple[str, ...] = ("fast", "balanced", "strong")
 
+# Words that ask for reasoning rather than a lookup. English and German; the
+# German ones are stems (`analysier\w*` covers analysiere/analysieren/...)
+# because the verb endings vary, and each umlaut also matches its ae/oe/ue
+# spelling. `\b` and `\w` are Unicode-aware on str patterns; the text is
+# NFC-normalised before matching (`_normalise`) so a decomposed umlaut hits too.
 _COMPLEX_KEYWORDS = re.compile(
     r"\b("
-    r"analys[ee]r?|analysis|architect|debug|refactor|migrate|prove|reason|"
+    r"analy[sz]e[sd]?|analysis|architect|debug|refactor|migrate|prove|reason|"
     r"step[- ]by[- ]step|complex|multi[- ]?step|compare|evaluate|design|"
-    r"implement|algorithm|security|compliance|legal|audit"
+    r"implement|algorithm|security|compliance|legal|audit|"
+    r"analysier\w*|vergleich\w*|bewert\w*|begr(?:ü|ue)nd\w*|"
+    r"schritt f(?:ü|ue)r schritt|architektur\w*|sicherheit\w*|rechtlich\w*|"
+    r"vertr(?:a|ä|ae)g\w*|migrier\w*|refaktorier\w*|konzept\w*|strategi\w*|"
+    r"entw(?:i|e)rf\w*|implementier\w*"
     r")\b",
     re.IGNORECASE,
 )
+# A turn this long is a pasted document: strong on its own.
+_PASTED_CHARS = 12_000
 _UNCERTAIN = re.compile(
     r"\b(i'?m not sure|cannot determine|need more (info|context)|"
     r"unsure|unclear|as an ai)\b",
@@ -104,9 +116,7 @@ def tier_map(cfg: m.ModelConfig) -> dict[str, uuid.UUID]:
         except ValueError as exc:
             raise AutoRouterError(f"tier {key!r} is not a valid model config id") from exc
     if not out:
-        raise AutoRouterError(
-            "auto ModelConfig needs at least one of tiers.fast|balanced|strong"
-        )
+        raise AutoRouterError("auto ModelConfig needs at least one of tiers.fast|balanced|strong")
     return out
 
 
@@ -187,43 +197,45 @@ def remember_agent_route(
         store_agent_affinity(agent, tier=name, config_id=concrete.id)
 
 
-def estimate_complexity(
-    *,
-    messages: list[Any] | None = None,
-    tools: list[Any] | None = None,
-    needs_vision: bool = False,
-) -> ComplexityTier:
-    """Heuristic complexity class — no ML, sub-millisecond."""
-    text_parts: list[str] = []
-    for msg in messages or []:
-        content = getattr(msg, "content", None)
-        if isinstance(content, str):
-            text_parts.append(content)
-        elif isinstance(content, list):
-            for part in content:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    text_parts.append(part["text"])
-                elif isinstance(part, str):
-                    text_parts.append(part)
-    blob = "\n".join(text_parts)
-    chars = len(blob)
-    n_msgs = len(messages or [])
-    n_tools = len(tools or [])
+def _normalise(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "")
+
+
+def turn_signals(turn_text: str, *, needs_vision: bool = False) -> dict[str, Any]:
+    """What `estimate_complexity` looks at, as it goes into the decision log.
+    Counts and flags only -- never the text itself."""
+    text = _normalise(turn_text)
+    return {
+        "turn_chars": len(text),
+        "has_code": "```" in text,
+        "keyword_hit": bool(_COMPLEX_KEYWORDS.search(text)),
+        "needs_vision": needs_vision,
+    }
+
+
+def estimate_complexity(*, turn_text: str, needs_vision: bool = False) -> ComplexityTier:
+    """Heuristic complexity class — no ML, sub-millisecond.
+
+    Judges the turn being answered: what the person wrote (or the task text of
+    a run nobody typed) and whether it carries an image. The system prompt, the
+    history and the offered tools are deliberately not inputs: they are the
+    same for every turn of an agent, so they would put every turn on one tier.
+    """
+    signals = turn_signals(turn_text, needs_vision=needs_vision)
+    chars = signals["turn_chars"]
 
     score = 0
-    if n_tools:
-        score += 2
     if needs_vision:
         score += 2
-    if chars > 12_000 or n_msgs > 24:
-        score += 3
-    elif chars > 4_000 or n_msgs > 10:
+    if chars > _PASTED_CHARS:
+        score += 5
+    elif chars > 4_000:
         score += 2
     elif chars > 800:
         score += 1
-    if _COMPLEX_KEYWORDS.search(blob):
+    if signals["keyword_hit"]:
         score += 2
-    if "```" in blob:
+    if signals["has_code"]:
         score += 1
 
     if score >= 5:
@@ -282,8 +294,11 @@ def preference_score(
     *,
     messages: list[Any] | None,
     examples: list[dict[str, Any]] | None,
+    text: str | None = None,
 ) -> float | None:
     """Lightweight preference signal in [0, 1] — higher means prefer strong.
+
+    Scores `text` when given (the judged turn), else every message's text.
 
     Overlap against labeled examples
     ``{"text": "...", "needs_strong": true}``. Learned cascade/task labels use
@@ -291,12 +306,13 @@ def preference_score(
     """
     if not examples:
         return None
-    blob = " ".join(
-        getattr(msg, "content", "")
-        if isinstance(getattr(msg, "content", None), str)
-        else ""
-        for msg in (messages or [])
-    ).lower()
+    if text is not None:
+        blob = text.lower()
+    else:
+        blob = " ".join(
+            getattr(msg, "content", "") if isinstance(getattr(msg, "content", None), str) else ""
+            for msg in (messages or [])
+        ).lower()
     if not blob.strip():
         return 0.0
     tokens = set(re.findall(r"[a-z0-9]{3,}", blob))
@@ -359,19 +375,22 @@ def record_preference_label(
     messages: list[Any] | None,
     needs_strong: bool,
     source: str,
+    turn_text: str | None = None,
 ) -> bool:
     """Append a labeled preference example onto the Auto ModelConfig.
 
-    Ring-buffer capped at ``_MAX_LEARNED_EXAMPLES``. No-op when preference
-    router is disabled or the prompt excerpt is too short. Returns True when
-    a label was stored.
+    The example is `turn_text` when given, else the last user message (which
+    in an agent run may be a harness reminder -- pass the turn). Ring-buffer
+    capped at ``_MAX_LEARNED_EXAMPLES``. No-op when preference router is
+    disabled or the prompt excerpt is too short. Returns True when a label
+    was stored.
     """
     if not is_auto_config(auto_cfg):
         return False
     params = auto_params(auto_cfg)
     if not bool(params.get("preference_router")):
         return False
-    text = _prompt_excerpt_for_label(messages)
+    text = turn_text.strip()[:800] if turn_text is not None else _prompt_excerpt_for_label(messages)
     if len(text) < _MIN_LABEL_CHARS:
         return False
     learned = [ex for ex in (params.get("preference_learned") or []) if isinstance(ex, dict)]
@@ -499,12 +518,19 @@ async def resolve_auto_config(
     agent: m.Agent | None = None,
     messages: list[Any] | None = None,
     tools: list[Any] | None = None,
+    turn_text: str | None = None,
     needs_vision: bool = False,
     contains_restricted: bool = False,
     force_escalate: bool = False,
     escalate_reason: str | None = None,
 ) -> tuple[m.ModelConfig, RoutingDecision]:
     """Resolve an Auto ModelConfig to a concrete one.
+
+    `turn_text` is what the complexity estimate judges: the person's message
+    of this turn, or the task text of a run nobody typed. A caller that has it
+    passes it; without it the last user message of `messages` is judged, which
+    in an agent run can be a harness reminder or a mid-run note. `messages`
+    as a whole only sizes the request against each tier's context window.
 
     Honours run latch (session affinity) and cross-run agent affinity floor.
     Escalation is one-way.
@@ -550,10 +576,13 @@ async def resolve_auto_config(
             "(configure credentials or fix unhealthy tier targets)"
         )
 
-    desired = estimate_complexity(
-        messages=messages, tools=tools, needs_vision=needs_vision
+    judged = turn_text if turn_text is not None else _last_user_text(messages)
+    desired = estimate_complexity(turn_text=judged, needs_vision=needs_vision)
+    pref = (
+        preference_score(messages=messages, examples=examples, text=judged)
+        if use_preference
+        else None
     )
-    pref = preference_score(messages=messages, examples=examples) if use_preference else None
     if pref is not None and pref >= 0.55:
         desired = ComplexityTier.STRONG
     elif pref is not None and pref >= 0.35 and desired == ComplexityTier.FAST:
@@ -611,9 +640,11 @@ async def resolve_auto_config(
         reason=reason,
         signals={
             "desired": desired.value,
+            "judged": "turn" if turn_text is not None else "last_user_message",
+            **turn_signals(judged, needs_vision=needs_vision),
+            # Not inputs to the estimate; logged to size the request.
             "n_messages": len(messages or []),
             "n_tools": len(tools or []),
-            "needs_vision": needs_vision,
             "contains_restricted": contains_restricted,
             "shadow_only": shadow_only,
             "agent_affinity": affinity_tier or None,
@@ -673,6 +704,7 @@ async def escalate_auto_router(
     agent: m.Agent | None = None,
     messages: list[Any] | None = None,
     tools: list[Any] | None = None,
+    turn_text: str | None = None,
     needs_vision: bool = False,
     contains_restricted: bool = False,
 ) -> tuple[m.ModelConfig, RoutingDecision] | None:
@@ -689,6 +721,7 @@ async def escalate_auto_router(
         agent=agent,
         messages=messages,
         tools=tools,
+        turn_text=turn_text,
         needs_vision=needs_vision,
         contains_restricted=contains_restricted,
         force_escalate=True,

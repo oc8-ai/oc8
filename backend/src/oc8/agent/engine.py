@@ -785,6 +785,12 @@ async def run_agent(
         # Virtual Auto ModelConfig: keep the policy row and resolve a concrete
         # target before each completion (session latch + one-way escalation).
         auto_cfg: m.ModelConfig | None = model_config if is_auto_config(model_config) else None
+        # What the Auto router judges: the person's own message of a chat turn
+        # (`task_text` carries pinned context and a mode directive on top of
+        # it), else the task text of a run nobody typed.
+        route_turn_text = (
+            fallback_terms(run_row.context if run_row is not None else None)[0] or task_text
+        )
         cascade_flag = {"attempted": False, "escalated": False}
         # Mutated in place each step so nested completions see an escalation
         # without rebinding the names they close over.
@@ -2287,6 +2293,7 @@ async def run_agent(
                             agent=agent,
                             messages=messages,
                             tools=resolved_tools,
+                            turn_text=route_turn_text,
                             needs_vision=bool(task_images),
                             contains_restricted=contains_restricted,
                         )
@@ -2542,6 +2549,7 @@ async def run_agent(
                             reason=reason,
                             messages=msgs,
                             tools=tls,
+                            turn_text=route_turn_text,
                             needs_vision=bool(task_images),
                             contains_restricted=contains_restricted,
                         )
@@ -2639,6 +2647,7 @@ async def run_agent(
                                 messages=resolved_messages,
                                 needs_strong=True,
                                 source=f"cascade:{verdict.via}",
+                                turn_text=route_turn_text,
                             )
                             cascade_request_id = uuid.uuid4()
                             result, cascade_request_id = await _complete_with_overflow_retry(
@@ -2810,6 +2819,7 @@ async def run_agent(
                             messages=messages,
                             needs_strong=escalated,
                             source=("task_success_escalated" if escalated else "task_success_weak"),
+                            turn_text=route_turn_text,
                         )
                         remember_agent_route(agent, auto_cfg, run=run_row, concrete=model_config)
                     await record_activity(
@@ -3262,6 +3272,7 @@ async def run_agent(
                                     reason="tool_error",
                                     messages=messages,
                                     tools=_offered(),
+                                    turn_text=route_turn_text,
                                     needs_vision=bool(task_images),
                                     contains_restricted=contains_restricted,
                                 )
@@ -4223,6 +4234,7 @@ async def run_agent(
                                 ),
                                 messages=messages,
                                 tools=_offered(),
+                                turn_text=route_turn_text,
                                 needs_vision=bool(task_images),
                                 contains_restricted=contains_restricted,
                             )

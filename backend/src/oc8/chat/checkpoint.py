@@ -159,7 +159,9 @@ async def _session_model(
     contains_restricted: bool,
 ) -> tuple[m.ModelConfig | None, str, str]:
     """(primary, provider, model) for the summary: the session's own model,
-    not the cheapest tier. An Auto config routes `messages` as a run would."""
+    not the cheapest tier. An Auto config judges the turns being summarised
+    as the input of this one task -- they are what the model has to read, so
+    a long conversation is summarised by a strong tier."""
     from oc8.modelrouter.auto_router import is_auto_config, resolve_auto_config
 
     config, provider, model = await session_model_config(db, session=session, agent=agent)
@@ -172,6 +174,9 @@ async def _session_model(
             agent_id=agent.id,
             agent=agent,
             messages=messages,
+            turn_text="\n".join(
+                message.content for message in messages if isinstance(message.content, str)
+            ),
             contains_restricted=contains_restricted,
         )
         return config, config.provider, config.model
