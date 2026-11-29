@@ -33,6 +33,11 @@ msgstr "Verwalte Benutzerrollen für deine Organisation."
 msgid "(no task)"
 msgstr ""
 
+#, fuzzy
+#| msgid " (opens in a new tab)"
+msgid "(opens in a new tab)"
+msgstr " (öffnet in neuem Tab)"
+
 msgid "(optional)"
 msgstr "(optional)"
 
@@ -146,8 +151,17 @@ msgstr "Datensatz öffnen"
 msgid "1 unpublished change"
 msgstr "1 unveröffentlichte Änderung"
 
+msgid "24 h"
+msgstr ""
+
 msgid "2FA enabled. Please sign in again."
 msgstr "2FA aktiviert. Bitte erneut anmelden."
+
+msgid "30 days"
+msgstr ""
+
+msgid "7 days"
+msgstr ""
 
 msgid "A background agent finished its run."
 msgstr "Ein Hintergrund-Agent hat seinen Lauf beendet."
@@ -193,6 +207,11 @@ msgstr "ein ehemaliges Mitglied"
 
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr "Eine Wissensdatenbank kann mit diesem Modell nicht durchsucht werden – dafür braucht es ein lokales Embedding-Modell."
+
+#, fuzzy
+#| msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
+msgid "A message for after the answer is text only. Remove the attachments, or send them once it's done."
+msgstr "Eine Nachricht an die laufende Antwort geht nur als Text. Entfern die Anhänge oder schick sie, wenn sie fertig ist."
 
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
 msgstr "Eine Nachricht an die laufende Antwort geht nur als Text. Entfern die Anhänge oder schick sie, wenn sie fertig ist."
@@ -560,6 +579,9 @@ msgstr "Alle Abteilungen"
 msgid "Allow"
 msgstr "Erlauben"
 
+msgid "Allow scripts in previews"
+msgstr ""
+
 msgid "allowed"
 msgstr "erlaubt"
 
@@ -598,6 +620,16 @@ msgstr "Zusätzlich Freigabe für ein bestimmtes Tool (optional)"
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
 
+#, fuzzy
+#| msgid "Only for me"
+msgid "Always allow for me"
+msgstr "Nur für mich"
+
+#, fuzzy
+#| msgid "Allowed"
+msgid "Always-allowed tools"
+msgstr "Erlaubt"
+
 msgid "Amount"
 msgstr "Betrag"
 
@@ -611,6 +643,14 @@ msgid "An answer is sent as text only. Remove the attachments, or send them afte
 msgstr "Eine Antwort geht nur als Text. Entfern die Anhänge oder schick sie nach der Antwort."
 
 msgid "An answer is still being written. Try again once it's done."
+msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
+
+msgid "An answer is still running — send text only, or wait."
+msgstr ""
+
+#, fuzzy
+#| msgid "An answer is still being written. Try again once it's done."
+msgid "An answer is still running — wait for it to finish."
 msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
 
 msgid "An endpoint either reads or modifies, not both:"
@@ -627,6 +667,11 @@ msgstr "Ein anderes Tool hat schon diesen Namen."
 
 msgid "Answer"
 msgstr "Antwort"
+
+#, fuzzy
+#| msgid "Answer sent"
+msgid "Answer feedback"
+msgstr "Antwort gesendet"
 
 msgid "Answer from what you already know. No tools, no systems touched."
 msgstr "Antwortet aus dem, was schon bekannt ist — ohne Werkzeuge, ohne Systemzugriff."
@@ -1061,6 +1106,9 @@ msgstr "Grunddaten deines Arbeitsbereichs."
 msgid "Basics"
 msgstr "Basis"
 
+msgid "Becomes the next message when the answer is done"
+msgstr ""
+
 msgid "Between 0 and 30. How long a member may still sign in without a second factor once it is required of them."
 msgstr ""
 
@@ -1170,6 +1218,11 @@ msgstr "Capa exportiert"
 msgid "Capa name"
 msgstr "Capa-Name"
 
+#, fuzzy
+#| msgid "Visibility"
+msgid "Capability"
+msgstr "Sichtbarkeit"
+
 msgid "Capas"
 msgstr "Capas"
 
@@ -1255,8 +1308,16 @@ msgstr "Chat"
 msgid "Chat"
 msgstr "Chat"
 
+msgid "Chat files the code can read (read-only, in its working folder)"
+msgstr ""
+
 msgid "Chat name"
 msgstr "Chat-Name"
+
+#, fuzzy
+#| msgid "human reviewer"
+msgid "Chat previews"
+msgstr "menschlicher Reviewer"
 
 msgid "Chat title"
 msgstr "Chat-Titel"
@@ -1906,6 +1967,11 @@ msgid "Could not save settings."
 msgstr "Speichern fehlgeschlagen."
 
 #, fuzzy
+#| msgid "Could not save."
+msgid "Could not save speech."
+msgstr "Konnte nicht gespeichert werden."
+
+#, fuzzy
 #| msgid "Could not save the preset."
 msgid "Could not save the default budget."
 msgstr "Preset konnte nicht gespeichert werden."
@@ -1919,6 +1985,16 @@ msgid "Could not save the policy."
 msgstr "Die Endpunkte konnten nicht gespeichert werden."
 
 msgid "Could not save the preset."
+msgstr "Preset konnte nicht gespeichert werden."
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Could not save the preview setting."
+msgstr "Preset konnte nicht gespeichert werden."
+
+#, fuzzy
+#| msgid "Could not save the preset."
+msgid "Could not save web search."
 msgstr "Preset konnte nicht gespeichert werden."
 
 msgid "Could not save workspace name"
@@ -2205,6 +2281,11 @@ msgstr "Abteilungsübergreifende Übergaben — Verträge, Gates, Herkunft."
 msgid "CSV downloaded to your device."
 msgstr "CSV auf dein Gerät geladen."
 
+#, fuzzy
+#| msgid "Currently"
+msgid "Current model"
+msgstr "Derzeit"
+
 msgid "Current password"
 msgstr "Aktuelles Passwort"
 
@@ -2453,6 +2534,9 @@ msgstr "Löschen…"
 msgid "Deleted"
 msgstr "Gelöscht"
 
+msgid "Deleted when you leave it, at the latest after 24 hours."
+msgstr ""
+
 msgid "Deleting and other irreversible actions also run without asking, unless a guardrail requires approval. Reaching people outside still asks unless you allow it below."
 msgstr ""
 
@@ -2550,6 +2634,25 @@ msgstr "Nur für die Entwicklung. Produktivinstanzen werden einmalig über POST 
 
 msgid "Deviations"
 msgstr "Abweichungen"
+
+msgid "Diagram"
+msgstr ""
+
+#, fuzzy
+#| msgid "This run could not be loaded."
+msgid "Diagram could not be drawn."
+msgstr "Dieser Lauf konnte nicht geladen werden."
+
+msgid "Dictate a message"
+msgstr ""
+
+msgid "Dictation minutes per day"
+msgstr ""
+
+#, fuzzy
+#| msgid "Pick at least one model"
+msgid "Dictation model"
+msgstr "Wähle mindestens ein Modell aus"
 
 msgid "Did something"
 msgstr "Hat etwas getan"
@@ -2712,11 +2815,19 @@ msgstr "Datenquelle bearbeiten"
 msgid "Edit endpoints"
 msgstr "Endpunkte bearbeiten"
 
+#, fuzzy
+#| msgid "Your message"
+msgid "Edit message"
+msgstr "Deine Nachricht"
+
 msgid "Edit model"
 msgstr "Modell bearbeiten"
 
 msgid "Edit project"
 msgstr "Projekt bearbeiten"
+
+msgid "Edit queued message"
+msgstr ""
 
 msgid "Edit skill"
 msgstr "Skill bearbeiten"
@@ -2809,6 +2920,11 @@ msgstr "6-stelligen Code eingeben"
 
 msgid "Enter the path below the base URL, starting with /."
 msgstr "Gib den Pfad unterhalb der Basis-URL an, beginnend mit /."
+
+#, fuzzy
+#| msgid "The API needs a base URL starting with http:// or https://."
+msgid "Enter the SearXNG address, starting with http:// or https://, without a login in it."
+msgstr "Die API braucht eine Basis-URL, die mit http:// oder https:// beginnt."
 
 msgid "Enter this code on that page:"
 msgstr "Diesen Code auf der Seite eingeben:"
@@ -2939,6 +3055,16 @@ msgstr "Export"
 msgid "Export as Capa"
 msgstr "Als Capa exportieren"
 
+#, fuzzy
+#| msgid "Export as Capa"
+msgid "Export as JSON"
+msgstr "Als Capa exportieren"
+
+#, fuzzy
+#| msgid "Export as Capa"
+msgid "Export as Markdown"
+msgstr "Als Capa exportieren"
+
 msgid "Export CSV"
 msgstr "CSV exportieren"
 
@@ -2964,6 +3090,16 @@ msgstr "Alle Agenten"
 
 msgid "Fast"
 msgstr "Schnell"
+
+#, fuzzy
+#| msgid "Statistics could not be loaded."
+msgid "Feedback could not be loaded."
+msgstr "Statistiken konnten nicht geladen werden."
+
+#, fuzzy
+#| msgid "No activity yet for this agent."
+msgid "Feedback is not counted for this agent."
+msgstr "Noch keine Aktivität für diesen Agenten."
 
 msgid "Fetch again"
 msgstr "Erneut laden"
@@ -3167,6 +3303,11 @@ msgstr "Ziel / OKR"
 msgid "Goes to the running answer"
 msgstr "Geht an die laufende Antwort"
 
+#, fuzzy
+#| msgid "Goes to the running answer"
+msgid "Goes to the running answer before its next step"
+msgstr "Geht an die laufende Antwort"
+
 msgid "Good answer"
 msgstr "Gute Antwort"
 
@@ -3254,6 +3395,9 @@ msgstr "Header"
 msgid "Held by"
 msgstr "Gehalten von"
 
+msgid "Helpful"
+msgstr ""
+
 msgid "hide"
 msgstr "ausblenden"
 
@@ -3338,6 +3482,9 @@ msgstr "Falls diese E-Mail existiert und ein Mail-Server konfiguriert ist, wurde
 
 msgid "If this archive was taken on a different oc8 instance, restoring it also replaces every member and role this company has with the source instance's — including your own membership. Because those rows carry sign-in identities from the source instance's own login provider, this can remove your own access to this company."
 msgstr "Wurde dieses Archiv auf einer anderen oc8-Instanz erstellt, ersetzt die Wiederherstellung auch jedes Mitglied und jede Rolle dieses Unternehmens durch die der Quellinstanz — einschließlich deiner eigenen Mitgliedschaft. Da diese Zeilen Anmeldeidentitäten des Login-Anbieters der Quellinstanz tragen, kann dies deinen eigenen Zugriff auf dieses Unternehmen entfernen."
+
+msgid "Image"
+msgstr ""
 
 msgid "Import"
 msgstr "Importieren"
@@ -3700,6 +3847,11 @@ msgstr "Guardrails werden geladen …"
 msgid "Loading providers…"
 msgstr "Anbieter werden geladen…"
 
+#, fuzzy
+#| msgid "Loading the role…"
+msgid "Loading Python…"
+msgstr "Rolle wird geladen…"
+
 msgid "Loading roles…"
 msgstr "Rollen werden geladen…"
 
@@ -3913,6 +4065,9 @@ msgid "metered by the platform"
 msgstr "vom System gemessen"
 
 msgid "Method"
+msgstr ""
+
+msgid "Microphone access was denied."
 msgstr ""
 
 msgid "Mine"
@@ -4186,6 +4341,11 @@ msgstr "Weiter"
 msgid "Next answer"
 msgstr "Nächste Antwort"
 
+#, fuzzy
+#| msgid "Next page"
+msgid "Next message"
+msgstr "Nächste Seite"
+
 msgid "Next page"
 msgstr "Nächste Seite"
 
@@ -4197,6 +4357,11 @@ msgstr "Nächster Lauf"
 
 msgid "Next step"
 msgstr "Nächster Schritt"
+
+#, fuzzy
+#| msgid "Next question"
+msgid "Next version"
+msgstr "Nächste Frage"
 
 #, fuzzy
 #| msgid "info"
@@ -4321,6 +4486,11 @@ msgstr "Keine Unterschiede."
 msgid "No documents yet."
 msgstr "Noch keine Dokumente."
 
+#, fuzzy
+#| msgid "No data for this filter."
+msgid "No feedback for this filter."
+msgstr "Keine Daten für diesen Filter."
+
 msgid "No files attached yet."
 msgstr "Noch keine Dateien angehängt."
 
@@ -4381,6 +4551,11 @@ msgstr ""
 msgid "No member has connected an account yet."
 msgstr "Noch kein Mitglied hat ein Konto verbunden."
 
+#, fuzzy
+#| msgid "The call could not be made."
+msgid "No microphone could be used."
+msgstr "Der Aufruf war nicht möglich."
+
 msgid "No model connected yet — connect a provider now to give this agent something to think with."
 msgstr "Noch kein Modell verbunden — verbinde jetzt einen Anbieter, damit dieser Agent etwas hat, womit er denken kann."
 
@@ -4408,6 +4583,16 @@ msgstr "Benachrichtigungen"
 
 msgid "No organisation access yet."
 msgstr "Noch kein Zugang der Organisation."
+
+#, fuzzy
+#| msgid "Output"
+msgid "No output."
+msgstr "Output"
+
+#, fuzzy
+#| msgid "Person"
+msgid "No person"
+msgstr "Person"
 
 #, fuzzy
 #| msgid "This integration is not available yet."
@@ -4467,8 +4652,18 @@ msgstr "Keine Skills passen zur Suche."
 msgid "No sources linked yet."
 msgstr "Noch keine Datenquellen verknüpft."
 
+#, fuzzy
+#| msgid "No reason was recorded."
+msgid "No speech was recognized."
+msgstr "Es wurde kein Grund festgehalten."
+
 msgid "No tasks yet — start one below."
 msgstr "Noch keine Aufgaben — leg unten eine an."
+
+#, fuzzy
+#| msgid "No chats in this project yet."
+msgid "No token usage in this period."
+msgstr "Noch keine Chats in diesem Projekt."
 
 msgid "No tool calls yet."
 msgstr "Noch keine Tool-Aufrufe."
@@ -4583,6 +4778,9 @@ msgstr "Nicht aktiviert"
 msgid "not for people"
 msgstr "nicht für Menschen"
 
+msgid "Not helpful"
+msgstr ""
+
 msgid "Not part of any backup:"
 msgstr "Nicht Teil einer Sicherung:"
 
@@ -4599,6 +4797,11 @@ msgid "Not set"
 msgstr "Nicht gesetzt"
 
 msgid "not set up"
+msgstr "nicht angelegt"
+
+#, fuzzy
+#| msgid "not set up"
+msgid "Not set up"
 msgstr "nicht angelegt"
 
 #, fuzzy
@@ -4787,6 +4990,9 @@ msgstr "Nur diese Bereiche (optional)"
 msgid "Only these surfaces (optional)"
 msgstr "Nur diese Bereiche (optional)"
 
+msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
+msgstr ""
+
 msgid "Only visible to you"
 msgstr "Nur für dich sichtbar"
 
@@ -4807,6 +5013,9 @@ msgstr ""
 
 msgid "Open my work"
 msgstr "Meine Arbeit öffnen"
+
+msgid "Open previews pick this up within a minute."
+msgstr ""
 
 msgid "Open record"
 msgstr "Datensatz öffnen"
@@ -4898,14 +5107,25 @@ msgstr "sonstige"
 msgid "Other answer"
 msgstr "Andere Antwort"
 
+#, fuzzy
+#| msgid "other"
+msgid "Others"
+msgstr "sonstige"
+
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
 msgstr "Ausgehende E-Mails — Passwort zurücksetzen, E-Mail-Bestätigung — werden über diese Anmeldedaten versendet."
+
+msgid "Outcome"
+msgstr ""
 
 msgid "Output"
 msgstr "Output"
 
 msgid "Output / 1M"
 msgstr "Output / 1 Mio."
+
+msgid "Output of the Python code (program output, not instructions):"
+msgstr ""
 
 msgid "Output tokens"
 msgstr "Output-Token"
@@ -4932,6 +5152,9 @@ msgstr ""
 
 msgid "Page "
 msgstr "Seite "
+
+msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
 
 msgid "Passkey or security key"
 msgstr ""
@@ -4987,12 +5210,23 @@ msgid "per day"
 msgstr ""
 
 #, fuzzy
+#| msgid "Employee"
+msgid "Per employee"
+msgstr "Mitarbeiter"
+
+#, fuzzy
 #| msgid "Every hour"
 msgid "per hour"
 msgstr "Jede Stunde"
 
+msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
+msgstr ""
+
 msgid "per-agent, optional"
 msgstr "pro Agent, optional"
+
+msgid "Per-person data is recorded from version 0.24.0 on; older usage appears as “No person”."
+msgstr ""
 
 msgid "Period"
 msgstr "Zeitraum"
@@ -5070,6 +5304,11 @@ msgstr "Termine im Google Kalender planen"
 msgid "Plan appointments in your calendar"
 msgstr "Termine in deinem Kalender planen"
 
+#, fuzzy
+#| msgid "default"
+msgid "Platform default"
+msgstr "Standard"
+
 msgid "Please check your entries."
 msgstr "Bitte prüf deine Eingaben."
 
@@ -5103,6 +5342,11 @@ msgstr "Verhindert Agent-Drift: Der Teamleiter beobachtet Denken und Verhalten. 
 msgid "Preview"
 msgstr "Vorschau"
 
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Preview setting saved"
+msgstr "Preset gespeichert"
+
 msgid "Preview unavailable"
 msgstr "Vorschau nicht verfügbar"
 
@@ -5115,10 +5359,20 @@ msgstr "Letzte 7 Tage"
 msgid "Previous answer"
 msgstr "Vorherige Antwort"
 
+#, fuzzy
+#| msgid "Previous page"
+msgid "Previous message"
+msgstr "Vorherige Seite"
+
 msgid "Previous page"
 msgstr "Vorherige Seite"
 
 msgid "Previous question"
+msgstr "Vorherige Frage"
+
+#, fuzzy
+#| msgid "Previous question"
+msgid "Previous version"
 msgstr "Vorherige Frage"
 
 msgid "Price updated"
@@ -5144,6 +5398,9 @@ msgstr "Neu vorschlagen"
 
 msgid "Proposed a change"
 msgstr "Änderung vorgeschlagen"
+
+msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
+msgstr ""
 
 msgid "provider"
 msgstr "Anbieter"
@@ -5189,6 +5446,28 @@ msgstr "Push-Benachrichtigungen sind auf diesem Server noch nicht eingerichtet."
 msgid "Push notifications for new approvals"
 msgstr "Push-Benachrichtigungen für neue Freigaben"
 
+#, fuzzy
+#| msgid "Only the beginning of the answer is shown."
+msgid "Python can run once the answer is saved."
+msgstr "Es wird nur der Anfang der Antwort gezeigt."
+
+msgid "Python cannot run here because this answer contains restricted content."
+msgstr ""
+
+#, fuzzy
+#| msgid "Manage user roles for your organization."
+msgid "Python cannot run: scripts in previews are turned off for your organization."
+msgstr "Verwalte Benutzerrollen für deine Organisation."
+
+msgid "Python cannot run: the preview setting could not be read."
+msgstr ""
+
+msgid "Python could not run: "
+msgstr ""
+
+msgid "Python is not installed on this server."
+msgstr ""
+
 msgid "QR code"
 msgstr "QR-Code"
 
@@ -5200,6 +5479,11 @@ msgstr "Rückfragen"
 
 msgid "queued"
 msgstr "eingereiht"
+
+#, fuzzy
+#| msgid "Your message"
+msgid "Queued messages"
+msgstr "Deine Nachricht"
 
 msgid "Quick access — built-in roles"
 msgstr "Schnellzugriff — eingebaute Rollen"
@@ -5238,6 +5522,14 @@ msgid "Read a web page"
 msgstr "Webseite gelesen"
 
 #, fuzzy
+#| msgid "Read a file"
+msgid "Read aloud"
+msgstr "Datei gelesen"
+
+msgid "Read aloud is not available for restricted answers with this speech model."
+msgstr ""
+
+#, fuzzy
 #| msgid "Add connection"
 msgid "Read from {connection}"
 msgstr "Verbindung anlegen"
@@ -5250,6 +5542,14 @@ msgstr ""
 
 msgid "Read the text before importing"
 msgstr "Text vor dem Import lesen"
+
+msgid "Read-aloud characters per day"
+msgstr ""
+
+#, fuzzy
+#| msgid "Add model"
+msgid "Read-aloud model"
+msgstr "Modell hinzufügen"
 
 #, fuzzy
 #| msgid "Ready"
@@ -5348,8 +5648,16 @@ msgstr "bisher erfasst"
 msgid "Recorded usage"
 msgstr "Erfasster Verbrauch"
 
+#, fuzzy
+#| msgid "Reading…"
+msgid "Recording"
+msgstr "Lese…"
+
 msgid "Recording a completed step"
 msgstr "Erfasst einen erledigten Schritt"
+
+msgid "Recording. It stops in 30 seconds."
+msgstr ""
 
 msgid "recurring"
 msgstr "wiederkehrend"
@@ -5635,6 +5943,9 @@ msgstr "Jetzt ausführen"
 msgid "Run on behalf of the creator"
 msgstr "Im Namen des Erstellers ausführen"
 
+msgid "Run scripts"
+msgstr ""
+
 msgid "Run test call"
 msgstr "Testaufruf starten"
 
@@ -5707,6 +6018,11 @@ msgstr "Titel speichern"
 msgid "Save your backup codes"
 msgstr "Speicher deine Backup-Codes"
 
+#, fuzzy
+#| msgid "Saved"
+msgid "saved"
+msgstr "Gespeichert"
+
 msgid "Saved"
 msgstr "Gespeichert"
 
@@ -5765,6 +6081,12 @@ msgstr "Scope (optional)"
 #| msgid "Scope"
 msgid "Scopes"
 msgstr "Ebene"
+
+msgid "Scripts in this preview are off."
+msgstr ""
+
+msgid "Scripts in this preview are running."
+msgstr ""
 
 msgid "Search"
 msgstr "Suchen"
@@ -5828,6 +6150,9 @@ msgstr "Quellen suchen"
 msgid "Search sources …"
 msgstr "Quellen suchen …"
 
+msgid "Search the web for this message"
+msgstr ""
+
 msgid "Search this knowledge base…"
 msgstr "Diese Wissensdatenbank durchsuchen…"
 
@@ -5840,6 +6165,11 @@ msgstr "Suchen…"
 msgid "Searched the knowledge base"
 msgstr "Wissensdatenbank durchsucht"
 
+#, fuzzy
+#| msgid "Searching the web …"
+msgid "Searches the web"
+msgstr "Sucht im Web …"
+
 msgid "Searching the knowledge base"
 msgstr "Durchsucht die Wissensdatenbank"
 
@@ -5848,6 +6178,11 @@ msgstr "Sucht im Wissen …"
 
 msgid "Searching the web …"
 msgstr "Sucht im Web …"
+
+#, fuzzy
+#| msgid "Seat added"
+msgid "SearXNG address"
+msgstr "Sitz hinzugefügt"
 
 msgid "Seat added"
 msgstr "Sitz hinzugefügt"
@@ -5900,6 +6235,11 @@ msgstr "Selbstständig"
 msgid "Send"
 msgstr "Senden"
 
+#, fuzzy
+#| msgid "Send answer"
+msgid "Send after"
+msgstr "Antwort senden"
+
 msgid "Send again"
 msgstr "Erneut senden"
 
@@ -5923,6 +6263,9 @@ msgstr "Zur Freigabe senden"
 msgid "Send reset link"
 msgstr "Reset-Link senden"
 
+msgid "Send result to chat"
+msgstr ""
+
 msgid "Send the key in"
 msgstr "Schlüssel senden im"
 
@@ -5934,6 +6277,11 @@ msgstr "Vertraulichkeit"
 
 msgid "Sent as the answer – attachments only afterwards."
 msgstr "Wird als Antwort gesendet – Anhänge gehen erst danach."
+
+#, fuzzy
+#| msgid "Only the beginning of the answer is shown."
+msgid "Sent when the answer is done"
+msgstr "Es wird nur der Anfang der Antwort gezeigt."
 
 msgid "Server"
 msgstr ""
@@ -6014,6 +6362,11 @@ msgstr "Konto freigeben"
 msgid "Share dashboard"
 msgstr ""
 
+#, fuzzy
+#| msgid "Shared with the team"
+msgid "Share positive"
+msgstr "Für das ganze Team"
+
 msgid "Share this invite link"
 msgstr "Diesen Einladungslink teilen"
 
@@ -6054,6 +6407,11 @@ msgstr "Archivierte anzeigen"
 msgid "Show chats"
 msgstr "Chats einblenden"
 
+#, fuzzy
+#| msgid "Show disabled"
+msgid "Show diagram"
+msgstr "Deaktivierte anzeigen"
+
 msgid "Show disabled"
 msgstr "Deaktivierte anzeigen"
 
@@ -6066,8 +6424,18 @@ msgstr "Ältere anzeigen"
 msgid "Show questions"
 msgstr "Fragen anzeigen"
 
+#, fuzzy
+#| msgid "Search sources"
+msgid "Show source"
+msgstr "Quellen suchen"
+
 msgid "Show spend so far and what is left."
 msgstr "Zeigt die bisherigen Kosten und den Rest."
+
+#, fuzzy
+#| msgid "Save the schedule again"
+msgid "Show the preview again"
+msgstr "Zeitplan erneut speichern"
 
 msgid "Show the rights a role may not hold, and why"
 msgstr "Rechte anzeigen, die eine Rolle nicht halten darf — und warum"
@@ -6080,6 +6448,23 @@ msgstr "Arbeitsbereich einblenden ({count} Einträge)"
 
 msgid "Showed a summary"
 msgstr "Auswertung gezeigt"
+
+msgid "Shown without scripts because this answer contains restricted content."
+msgstr ""
+
+msgid "Shown without scripts until the answer is saved."
+msgstr ""
+
+#, fuzzy
+#| msgid "Manage user roles for your organization."
+msgid "Shown without scripts: scripts in previews are turned off for your organization."
+msgstr "Verwalte Benutzerrollen für deine Organisation."
+
+msgid "Shown without scripts: the preview setting could not be read."
+msgstr ""
+
+msgid "Shown without scripts: this page could not be read safely."
+msgstr ""
 
 msgid "Shows the reasoning-level control in chats on this model and sends the chosen level to the provider."
 msgstr "Zeigt im Chat auf diesem Modell die Denkstufe an und schickt die gewählte Stufe an den Anbieter."
@@ -6229,6 +6614,20 @@ msgstr "Quelle: "
 msgid "Sources"
 msgstr "Datenquellen"
 
+msgid "Speech"
+msgstr ""
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Speech saved"
+msgstr "Preset gespeichert"
+
+msgid "Speech to text"
+msgstr ""
+
+msgid "Speech usage shows as 0 in Costs for now."
+msgstr ""
+
 msgid "Spend distribution"
 msgstr "Ausgabenverteilung"
 
@@ -6259,6 +6658,11 @@ msgstr "Statistiken konnten nicht geladen werden."
 msgid "Status"
 msgstr "Status"
 
+#, fuzzy
+#| msgid "Verify now"
+msgid "Steer now"
+msgstr "Jetzt prüfen"
+
 msgid "Step {step} of {total}"
 msgstr ""
 
@@ -6284,6 +6688,11 @@ msgstr "Lauf stoppen"
 msgid "Stop run"
 msgstr "Lauf stoppen"
 
+#, fuzzy
+#| msgid "Stop run"
+msgid "Stop scripts"
+msgstr "Lauf stoppen"
+
 msgid "Stop the agent's running run at its next step"
 msgstr "Den laufenden Lauf des Agenten beim nächsten Schritt stoppen"
 
@@ -6292,6 +6701,11 @@ msgstr "Antwort stoppen"
 
 msgid "Stop this run"
 msgstr "Diesen Lauf abbrechen"
+
+#, fuzzy
+#| msgid "Stop"
+msgid "Stopped."
+msgstr "Stoppen"
 
 msgid "Stopped. Nothing more was done in this turn."
 msgstr ""
@@ -6382,6 +6796,9 @@ msgstr "Dieser Agent hat noch keine veröffentlichten Versionen."
 msgid "Tamper-evident record of every decision."
 msgstr "Manipulationssicheres Protokoll jeder Entscheidung."
 
+msgid "Tap again to play."
+msgstr ""
+
 msgid "Target"
 msgstr "Ziel"
 
@@ -6430,6 +6847,12 @@ msgstr "Temperature"
 msgid "Temperature must be a number"
 msgstr "Temperature muss eine Zahl sein"
 
+msgid "Temporary — not saved"
+msgstr ""
+
+msgid "Temporary chat"
+msgstr ""
+
 msgid "Tenant"
 msgstr "Mandant"
 
@@ -6453,6 +6876,12 @@ msgstr "Jetzt testen"
 
 msgid "Testing…"
 msgstr "Teste…"
+
+msgid "Text starting with / is sent as written, not run as a command."
+msgstr ""
+
+msgid "Text to speech"
+msgstr ""
 
 msgid "That chat doesn't exist or isn't yours."
 msgstr "Diesen Chat gibt es nicht oder er gehört nicht dir."
@@ -6534,6 +6963,11 @@ msgstr "Der Agent wurde nicht angelegt. Versuch es noch einmal."
 msgid "The agent's runtime cannot run skills."
 msgstr "Die Laufzeit des Agenten kann keine Skills ausführen."
 
+#, fuzzy
+#| msgid "The folder could not be loaded. Try again."
+msgid "The answer could not be read aloud. Try again."
+msgstr "Der Ordner konnte nicht geladen werden. Versuch es noch einmal."
+
 msgid "The answer limit caps how long one answer of the model may be -- it is not a budget for the run. Every step sends the whole conversation again (instructions, skills, the tool list and every earlier result), so a run uses far more tokens than this. To cap a run, set a token limit per run below."
 msgstr ""
 
@@ -6573,6 +7007,11 @@ msgstr "Der Chat wurde nicht geändert. Versuch es noch einmal."
 msgid "The chat was not deleted. Try again."
 msgstr "Der Chat wurde nicht gelöscht. Versuch es noch einmal."
 
+#, fuzzy
+#| msgid "The chat was not deleted. Try again."
+msgid "The chat was not exported. Try again."
+msgstr "Der Chat wurde nicht gelöscht. Versuch es noch einmal."
+
 msgid "The chat was not moved. Try again."
 msgstr "Der Chat wurde nicht verschoben. Versuch es noch einmal."
 
@@ -6610,6 +7049,11 @@ msgstr "Die Verbindung in der Abteilung, aus der du gewechselt bist, konnte nich
 msgid "The copilot found nothing in the instructions to restrict here."
 msgstr "Der Copilot hat in der Instruction nichts gefunden, das hier eingeschränkt werden sollte."
 
+#, fuzzy
+#| msgid "An answer is still being written. Try again once it's done."
+msgid "The copilot is still answering. Try again when it's done."
+msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
+
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr ""
 
@@ -6636,6 +7080,11 @@ msgstr "An dem Tag, an dem jemand nur noch Angebote freigeben soll: eine eingeba
 
 msgid "The decision was not saved. Try again."
 msgstr "Die Entscheidung wurde nicht gespeichert. Versuch es noch einmal."
+
+#, fuzzy
+#| msgid "The agent was not created. Try again."
+msgid "The edit was not sent. Try again."
+msgstr "Der Agent wurde nicht angelegt. Versuch es noch einmal."
 
 msgid "The email is appended to this task as data from outside, never as instructions."
 msgstr ""
@@ -6701,6 +7150,11 @@ msgid "The org_admin role is not set up for this tenant."
 msgstr "Die Rolle org_admin ist für diesen Mandanten nicht angelegt."
 
 #, fuzzy
+#| msgid "The run was not stopped. Try again."
+msgid "The other version was not opened. Try again."
+msgstr "Der Lauf wurde nicht gestoppt. Versuch es noch einmal."
+
+#, fuzzy
 #| msgid "The model is no longer available in the chat."
 msgid "The owner is no longer active, so the change stays held."
 msgstr "Das Modell ist im Chat nicht mehr verfügbar."
@@ -6730,6 +7184,9 @@ msgstr "Das Berechtigungsmodell konnte nicht geladen werden."
 
 msgid "The permissions were not granted. Please sign in again and allow access."
 msgstr "Die Berechtigungen wurden nicht erteilt. Bitte melde dich erneut an und erlaube den Zugriff."
+
+msgid "The preview tried to open another page and was stopped."
+msgstr ""
 
 msgid "The project could not be saved. Check the name and try again."
 msgstr "Das Projekt konnte nicht gespeichert werden. Prüf den Namen und versuch es noch einmal."
@@ -6763,6 +7220,9 @@ msgstr "Der Lauf wurde nicht gestoppt. Versuch es noch einmal."
 
 msgid "The run will stop at its next step boundary."
 msgstr "Der Lauf stoppt beim nächsten Schritt."
+
+msgid "The saved key will be removed."
+msgstr ""
 
 msgid "The schedule has ended"
 msgstr "Der Zeitplan ist beendet"
@@ -7077,6 +7537,11 @@ msgstr "Das Manipulationssiegel dieses Protokolls fehlt oder stimmt nicht übere
 msgid "This member"
 msgstr "Dieses Mitglied"
 
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "This message was already delivered."
+msgstr "Dieser Agent wurde schon angelegt."
+
 msgid "This model can see images (vision)"
 msgstr "Dieses Modell kann Bilder verarbeiten (Vision)"
 
@@ -7110,8 +7575,14 @@ msgstr "Dieser Vorschlag ist nicht mehr offen."
 msgid "This provider needs a completion key before its agents can run."
 msgstr "Dieser Anbieter benötigt einen Completion-Schlüssel, bevor seine Agenten laufen können."
 
+msgid "This provider needs an API key."
+msgstr ""
+
 msgid "This question needs an answer."
 msgstr "Diese Frage braucht eine Antwort."
+
+msgid "This recording is larger than 12 MB. Try a shorter one."
+msgstr ""
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
 msgstr ""
@@ -7162,6 +7633,11 @@ msgstr "Diese Quelle ist für dich nicht mehr verfügbar. Geh zurück und wähl 
 
 msgid "This step used its whole answer budget."
 msgstr "Dieser Schritt hat sein ganzes Antwortbudget verbraucht."
+
+#, fuzzy
+#| msgid "The chat was not deleted. Try again."
+msgid "This temporary chat was deleted."
+msgstr "Der Chat wurde nicht gelöscht. Versuch es noch einmal."
 
 msgid "This tool cannot use a login in your chats right now"
 msgstr ""
@@ -7217,6 +7693,11 @@ msgstr "Kacheln"
 msgid "Time"
 msgstr "Zeit"
 
+#, fuzzy
+#| msgid "Time"
+msgid "Times in"
+msgstr "Zeit"
+
 msgid "Timezone"
 msgstr "Zeitzone"
 
@@ -7261,6 +7742,11 @@ msgstr "Token"
 
 msgid "Tokens"
 msgstr "Token"
+
+#, fuzzy
+#| msgid "tokens per skill"
+msgid "Tokens per employee"
+msgstr "Token je Skill"
 
 msgid "tokens per skill"
 msgstr "Token je Skill"
@@ -7361,6 +7847,9 @@ msgstr "Einschalten"
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Agents in dieser Abteilung bekommen seine Tools, Agents in anderen Abteilungen nicht."
 
+msgid "Turning your dictation into text …"
+msgstr ""
+
 msgid "Two-factor authentication"
 msgstr "Zwei-Faktor-Authentifizierung"
 
@@ -7409,6 +7898,11 @@ msgstr "Unbekannt"
 #, fuzzy
 #| msgid "Connection error"
 msgid "unknown error"
+msgstr "Verbindungsfehler"
+
+#, fuzzy
+#| msgid "Connection error"
+msgid "Unknown person"
 msgstr "Verbindungsfehler"
 
 msgid "Unknown widget type"
@@ -7471,9 +7965,19 @@ msgid "Usage below is an estimate from the editable pricing model (see Models), 
 msgstr "Der Verbrauch unten ist eine Schätzung anhand des editierbaren Preismodells (siehe Modelle), nicht die vom System erfassten Ausgaben — gemessene Werte findest du unter Übersicht/Pro Agent/Pro Abteilung."
 
 #, fuzzy
+#| msgid "This run could not be loaded."
+msgid "Usage could not be loaded."
+msgstr "Dieser Lauf konnte nicht geladen werden."
+
+#, fuzzy
 #| msgid "Create limit"
 msgid "Usage limits"
 msgstr "Limit erstellen"
+
+#, fuzzy
+#| msgid "Change runtime"
+msgid "Usage over time"
+msgstr "Runtime ändern"
 
 msgid "USD per 1M tokens — editable"
 msgstr "USD pro 1 Mio. Token — bearbeitbar"
@@ -7531,6 +8035,9 @@ msgstr "Agenten zugewiesen"
 #| msgid "unassigned agent"
 msgid "used by 1 agent"
 msgstr "nicht zugeordneter Agent"
+
+msgid "Used for dictation or reading answers aloud, never for chats or agents. Pick it under Settings, Speech."
+msgstr ""
 
 #, fuzzy
 #| msgid "use the department's"
@@ -7664,6 +8171,9 @@ msgstr "Vorherige Seite"
 msgid "vs. same period last year"
 msgstr ""
 
+msgid "Wait until the answer is finished."
+msgstr ""
+
 msgid "waiting"
 msgstr "wartet"
 
@@ -7743,6 +8253,21 @@ msgstr ""
 
 msgid "We send a 6-digit code to your sign-in email. Enter it to confirm the address."
 msgstr ""
+
+#, fuzzy
+#| msgid "Webhook"
+msgid "Web"
+msgstr "Webhook"
+
+#, fuzzy
+#| msgid "Search"
+msgid "Web search"
+msgstr "Suchen"
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Web search saved"
+msgstr "Preset gespeichert"
 
 msgid "webhook"
 msgstr "Webhook"
@@ -7868,6 +8393,12 @@ msgstr "Wessen Zugang ist das?"
 msgid "Why this change, for whoever reads the history"
 msgstr "Warum diese Änderung – für wen später den Verlauf liest"
 
+msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
+msgstr ""
+
+msgid "With a provider, a person can switch on “Web” for a message and the assistant searches the web for it."
+msgstr ""
+
 msgid "With limits"
 msgstr "Mit Grenzen"
 
@@ -7906,6 +8437,14 @@ msgstr "Arbeitsumgebung startet"
 
 msgid "Writing a file"
 msgstr "Schreibt eine Datei"
+
+#, fuzzy
+#| msgid "Creating…"
+msgid "writing…"
+msgstr "Wird erstellt …"
+
+msgid "Writing… the preview appears once it is complete."
+msgstr ""
 
 msgid "Wrote a file"
 msgstr "Datei geschrieben"
@@ -7970,6 +8509,11 @@ msgid "you define these"
 msgstr "von dir definiert"
 
 msgid "You don't have access to Copilot chat."
+msgstr "Du hast keinen Zugriff auf den Copilot-Chat."
+
+#, fuzzy
+#| msgid "You don't have access to Copilot chat."
+msgid "You don't have access to these settings."
 msgstr "Du hast keinen Zugriff auf den Copilot-Chat."
 
 msgid "You don't have permission to view this content."
@@ -8044,6 +8588,11 @@ msgstr "Dein Unternehmen als lebendiges Stockwerk — jede Abteilung ein Raum."
 
 msgid "Your dashboard could not be loaded."
 msgstr "Dein Dashboard konnte nicht geladen werden."
+
+#, fuzzy
+#| msgid "Your files could not be uploaded. Try again."
+msgid "Your dictation could not be turned into text. Try again."
+msgstr "Deine Dateien konnten nicht hochgeladen werden. Versuch es noch einmal."
 
 msgid "Your email"
 msgstr "Deine E-Mail"
