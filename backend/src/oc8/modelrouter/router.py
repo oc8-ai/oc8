@@ -278,11 +278,17 @@ class ModelRouter:
         "time to full answer" exactly as it does for a non-streamed call.
         """
         adapter, resolved, canonical, model = self._guard_and_resolve(req)
+        # A silent stream is given up (streaming.with_stall_limit); a local
+        # runtime gets longer for its first chunk, while it loads the model.
+        stall_seconds = self._settings.model_stream_stall_seconds
+        local = canonical == "ollama"
         started = time.monotonic()
         try:
             sent = False
             try:
-                async for chunk in stream_with_fallback(adapter, resolved):
+                async for chunk in stream_with_fallback(
+                    adapter, resolved, stall_seconds=stall_seconds, local=local
+                ):
                     sent = True
                     # Stamped here, not left to the adapter: `canonical`/`model`
                     # are what resolve() actually decided (a BYOK-missing-key
@@ -307,7 +313,9 @@ class ModelRouter:
                     dropped = follow_up is not None
                 if follow_up is None:
                     raise
-                async for chunk in stream_with_fallback(adapter, follow_up):
+                async for chunk in stream_with_fallback(
+                    adapter, follow_up, stall_seconds=stall_seconds, local=local
+                ):
                     chunk.provider = canonical
                     chunk.model = model
                     if dropped:

@@ -17,6 +17,7 @@ Two rules encoded here:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -65,6 +66,56 @@ class StreamEndedEarly(RuntimeError):
     reasoning, went silent and closed the connection. It is a failed call,
     retryable like a dropped connection (`fallback.is_retryable`), never an
     empty answer."""
+
+
+class StreamStalled(StreamEndedEarly):
+    """The provider sent nothing for longer than the stall limit
+    (`Settings.model_stream_stall_seconds`): no first chunk, or silence after
+    one. Given up like a stream the provider closed itself, so the fallback
+    chain and the engine's empty-step round take over, instead of the call
+    waiting out the HTTP timeout."""
+
+
+#: A local runtime loads the model into memory before its first token, which
+#: can take minutes on a cold start; a cloud API has no such phase. So a local
+#: model's FIRST chunk may take this many times the stall limit -- 180 s at the
+#: default of 45, the wait a cold local model always had. Between chunks the
+#: plain limit applies to both.
+LOCAL_FIRST_CHUNK_FACTOR = 4
+
+
+async def with_stall_limit(
+    chunks: AsyncIterator[CompletionChunk],
+    *,
+    first_chunk_seconds: float,
+    between_chunks_seconds: float,
+    what: str,
+) -> AsyncIterator[CompletionChunk]:
+    """`chunks`, given up with `StreamStalled` when the next one takes longer
+    than the limit. Only the wait for the provider is timed -- never what the
+    reader does with a chunk -- and any chunk, reasoning included, restarts
+    the clock: a stream that keeps sending is never cut."""
+    it = chunks.__aiter__()
+    limit = first_chunk_seconds
+    try:
+        while True:
+            timer = asyncio.timeout(limit)
+            try:
+                async with timer:
+                    chunk = await anext(it)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                # A TimeoutError of the adapter's own is not ours to rename.
+                if not timer.expired():
+                    raise
+                raise StreamStalled(f"{what} sent nothing for {limit:g} s; giving it up") from None
+            yield chunk
+            limit = between_chunks_seconds
+    finally:
+        aclose = getattr(it, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 @runtime_checkable
@@ -201,16 +252,29 @@ def chunk_from_result(result: CompletionResult) -> CompletionChunk:
 
 
 async def stream_with_fallback(
-    adapter: Any, req: CompletionRequest
+    adapter: Any, req: CompletionRequest, *, stall_seconds: float = 0, local: bool = False
 ) -> AsyncIterator[CompletionChunk]:
     """Stream from ``adapter``, or synthesise a single chunk if it cannot stream.
 
     The fallback keeps every provider usable through the gateway: a harness gets
     one chunk with the complete answer instead of an error.
+
+    ``stall_seconds`` > 0 gives a silent stream up (`with_stall_limit`);
+    ``local`` allows a local runtime longer for its first chunk. Here rather
+    than in each adapter, so no provider -- a plugin's included -- is left
+    out. The single-chunk fallback is one blocking call and is not timed.
     """
     stream = getattr(adapter, "stream", None)
     if callable(stream):
-        async for chunk in stream(req):
+        chunks: AsyncIterator[CompletionChunk] = stream(req)
+        if stall_seconds > 0:
+            chunks = with_stall_limit(
+                chunks,
+                first_chunk_seconds=stall_seconds * (LOCAL_FIRST_CHUNK_FACTOR if local else 1),
+                between_chunks_seconds=stall_seconds,
+                what=f"the stream from {req.provider}/{req.model}",
+            )
+        async for chunk in chunks:
             yield chunk
         return
 
