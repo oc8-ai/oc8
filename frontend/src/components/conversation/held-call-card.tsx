@@ -17,18 +17,6 @@ import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 /** The arguments that carry a message's text, in the order looked for. */
 const BODY_KEYS = ["body", "text", "message", "content", "body_text", "body_html", "comment"];
 const SUBJECT_KEYS = ["subject", "title"];
-/** What a file attachment may hold besides its name and stay "a file". */
-const FILE_KEYS = new Set([
-  "filename",
-  "name",
-  "mimetype",
-  "mime_type",
-  "content_type",
-  "size",
-  "data",
-  "datas",
-  "content",
-]);
 
 export interface MessageShape {
   subject: string | null;
@@ -37,41 +25,21 @@ export interface MessageShape {
   fields: { key: string; value: string }[];
 }
 
-/** "offer.pdf (application/pdf, 12 kB)" for an object that is clearly a
- *  file; null for anything else, which is then shown whole. */
-function fileLabel(v: unknown): string | null {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const o = v as Record<string, unknown>;
-  if (!Object.keys(o).every((k) => FILE_KEYS.has(k))) return null;
-  const type = o.mimetype ?? o.mime_type ?? o.content_type;
-  if (o.filename === undefined && type === undefined) return null;
-  if (o.filename !== undefined && o.name !== undefined && o.filename !== o.name) return null;
-  const name = o.filename ?? o.name;
-  if (typeof name !== "string" || !name) return null;
-  const payload = o.data ?? o.datas ?? o.content;
-  const bytes =
-    typeof o.size === "number" ? o.size : typeof payload === "string" ? payload.length : null;
-  const size =
-    bytes === null ? null : bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} kB`;
-  const extra = [typeof type === "string" ? type : null, size].filter(Boolean).join(", ");
-  return extra ? `${name} (${extra})` : name;
-}
-
-/** An argument as the person reads it. Every argument is shown -- what is
- *  approved is the whole call, so nothing in it may be left out: an empty
- *  value says so, an attachment by its name, anything else as JSON. */
+/** An argument as the person reads it. Every argument is shown whole --
+ *  what is approved is the whole call, so nothing in it may be shortened:
+ *  an empty value says so, a list of plain values is joined, anything else
+ *  is its full JSON (a long one scrolls, it is never cut). */
 export function argText(value: unknown): string {
-  if (typeof value === "string") return value.trim() ? value : "—";
+  if (typeof value === "string") return value !== "" ? value : "—";
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (value === null || value === undefined) return "—";
   if (Array.isArray(value)) {
     if (value.length === 0) return "—";
-    if (value.every((v) => typeof v === "string" || typeof v === "number")) return value.join(", ");
-    // A file by its name, type and size: only an object that is clearly
-    // one (a filename or a type, nothing but file fields, no second name).
-    // Anything else -- a recipient's address beside their name -- is whole.
-    const files = value.map(fileLabel);
-    if (files.every((f): f is string => f !== null)) return files.join(", ");
+    // Joined only while that cannot run two entries together.
+    if (
+      value.every((v) => typeof v === "number" || (typeof v === "string" && v && !v.includes(",")))
+    )
+      return value.join(", ");
   }
   return JSON.stringify(value);
 }
@@ -180,7 +148,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
               {message.fields.map((f) => (
                 <div key={f.key} className="flex gap-2">
                   <dt className="w-24 shrink-0 text-muted-foreground">{label(f.key)}</dt>
-                  <dd className="min-w-0 break-words">{f.value}</dd>
+                  <dd className="max-h-40 min-w-0 overflow-y-auto break-all">{f.value}</dd>
                 </div>
               ))}
               {message.subject && (
@@ -201,7 +169,9 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
             {Object.entries(args).map(([key, v]) => (
               <div key={key} className="flex gap-2">
                 <dt className="w-24 shrink-0 text-muted-foreground">{label(key)}</dt>
-                <dd className="min-w-0 break-words font-mono">{argText(v)}</dd>
+                <dd className="max-h-40 min-w-0 overflow-y-auto break-all font-mono">
+                  {argText(v)}
+                </dd>
               </div>
             ))}
           </dl>
