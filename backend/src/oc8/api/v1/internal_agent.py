@@ -24,7 +24,7 @@ import logging
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -650,14 +650,106 @@ def _routed_connection(
     return conn, str(pair[1])
 
 
-async def _discover_connection_tools(
+@dataclass(frozen=True)
+class _ConnectionLaunch:
+    """One connection, ready to list: everything the database had to say
+    about it (its login resolved into `env`) is in here, so listing it needs
+    no session."""
+
+    name: str
+    connection_id: uuid.UUID
+    transport: str
+    server_url: str
+    cfg: dict[str, Any]
+    env: dict[str, str]
+    reusable: bool
+    scopes: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class _PreparedTools:
+    #: Each connection's outcome, in order: a launch to list, or the reason it
+    #: offers nothing (None: absent without a word).
+    entries: list[tuple[str, _ConnectionLaunch | None, str | None]]
+    policies: Any
+    #: connection name -> the configuration notice its login raised.
+    notices: dict[str, dict[str, Any]]
+
+
+async def _prepare_connection_tools(
     db: DbSession,
     *,
     run: m.AgentRun,
-    agent: m.Agent,
     dept: m.Department | None,
     conns: list[m.McpConnection],
     pinned: Mapping[str, Any],
+) -> _PreparedTools:
+    """Resolve every connection's login -- the only part of listing that
+    touches the database -- one connection after another.
+
+    Never beside another use of `db`: an AsyncSession refuses overlapping
+    operations ("This session is provisioning a new connection; concurrent
+    operations are not permitted"), and a connection whose login lost that
+    race offered no tools to the run (live 2026-11-30, the mail assistant
+    without its email tools). The slow part, starting each bridge and asking
+    for its tools, is `_list_connection_tools`, which takes no session."""
+    frame = dept.frame if dept is not None else {}
+    policies = effective_tool_policies(frame, pinned["narrowing"] or {})
+    notices: dict[str, dict[str, Any]] = {}
+    entries: list[tuple[str, _ConnectionLaunch | None, str | None]] = []
+    for conn in conns:
+        policy = policies.get(conn.name)
+        if policy is None or not policy.enabled:
+            # Nothing on it could be offered: the gate denies every tool of a
+            # connection the frame does not grant or has switched off.
+            entries.append((conn.name, None, None))
+            continue
+        cfg = _mcp_params(conn)
+        try:
+            launch = await _mcp_env(conn, db, run, listing=True)
+        except ConnectionRequired as exc:
+            if not exc.is_notice:
+                # No login at all: the tool is simply not there for this
+                # run (only a call asks for a connection).
+                entries.append((conn.name, None, None))
+                continue
+            # An incomplete or ambiguous login: told to the model in the
+            # words a call would raise, and recorded as a notice.
+            notices[conn.name] = exc.as_notice(conn.name)
+            entries.append((conn.name, None, str(exc)))
+            continue
+        except Exception as exc:
+            logger.warning(
+                "connection %s (%s) offers no tools right now; the rest stay available",
+                conn.name,
+                conn.id,
+                exc_info=True,
+            )
+            entries.append(
+                (conn.name, None, " ".join(str(exc).split())[:200] or type(exc).__name__)
+            )
+            continue
+        entries.append(
+            (
+                conn.name,
+                _ConnectionLaunch(
+                    name=conn.name,
+                    connection_id=conn.id,
+                    transport=conn.transport,
+                    server_url=conn.server_url or "",
+                    cfg=cfg,
+                    env=launch.env,
+                    reusable=launch.reusable,
+                    scopes=_manifest_scopes(conn),
+                ),
+                None,
+            )
+        )
+    return _PreparedTools(entries=entries, policies=policies, notices=notices)
+
+
+async def _list_connection_tools(
+    prepared: _PreparedTools,
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, list[str]],
@@ -674,79 +766,71 @@ async def _discover_connection_tools(
 
     A connection that fails to list is not dropped silently: the caller tells
     the model, and the other connections stay in the list.
-    """
-    frame = dept.frame if dept is not None else {}
-    policies = effective_tool_policies(frame, pinned["narrowing"] or {})
-    #: connection name -> the configuration notice its listing raised.
-    notices: dict[str, dict[str, Any]] = {}
+
+    Takes no database session: it runs beside the preamble, which uses the
+    run's (see `_prepare_connection_tools`)."""
+    policies = prepared.policies
 
     async def _one(
-        conn: m.McpConnection,
+        name: str, launch: _ConnectionLaunch | None, refused: str | None
     ) -> tuple[str, list[Any], str | None, list[dict[str, str]], list[str]]:
-        policy = policies.get(conn.name)
-        if policy is None or not policy.enabled:
-            # Nothing on it could be offered: the gate denies every tool of a
-            # connection the frame does not grant or has switched off.
-            return conn.name, [], None, [], []
-        cfg = _mcp_params(conn)
+        if launch is None:
+            return name, [], refused, [], []
+        cfg = launch.cfg
+        env = launch.env
         try:
-            launch = await _mcp_env(conn, db, run, listing=True)
-            env = launch.env
-            reusable = launch.reusable
             headers = resolve_auth_header(cfg, env)
             command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
             listed = await mcp_pool.tools(
-                conn.id,
+                launch.connection_id,
                 command=command,
                 args=args,
                 env=env,
-                transport=conn.transport,
-                server_url=conn.server_url or "",
+                transport=launch.transport,
+                server_url=launch.server_url,
                 headers=headers,
                 http_tools=list(cfg.get("http_tools", [])),
                 login=resolve_http_login(cfg, env),
-                reusable=reusable,
+                reusable=launch.reusable,
             )
-            if conn.transport == "manual_http":
+            if launch.transport == "manual_http":
                 listed_resources, listed_prompts = [], []
             else:
                 listed_resources = await mcp_pool.resources(
-                    conn.id, command=command, args=args, env=env, reusable=reusable
+                    launch.connection_id,
+                    command=command,
+                    args=args,
+                    env=env,
+                    reusable=launch.reusable,
                 )
                 listed_prompts = await mcp_pool.prompt_names(
-                    conn.id, command=command, args=args, env=env, reusable=reusable
+                    launch.connection_id,
+                    command=command,
+                    args=args,
+                    env=env,
+                    reusable=launch.reusable,
                 )
-        except ConnectionRequired as exc:
-            if not exc.is_notice:
-                # No login at all: the tool is simply not there for this
-                # run (only a call asks for a connection).
-                return conn.name, [], None, [], []
-            # An incomplete or ambiguous login: told to the model in the
-            # words a call would raise, and recorded as a notice.
-            notices[conn.name] = exc.as_notice(conn.name)
-            return conn.name, [], str(exc), [], []
         except Exception as exc:
             logger.warning(
                 "connection %s (%s) offers no tools right now; the rest stay available",
-                conn.name,
-                conn.id,
+                name,
+                launch.connection_id,
                 exc_info=True,
             )
             reason = " ".join(str(exc).split())[:200] or type(exc).__name__
-            return conn.name, [], reason, [], []
+            return name, [], reason, [], []
         # Offered only what the gate would let through -- with one connection
         # too. That case used to keep the server's whole list, so a frame's
         # `only` withheld mail_* at call time while the model was still offered
         # every one of them (live 2026-11-13).
-        scopes = _manifest_scopes(conn)
         noted = [
             t
             for t in apply_tool_notes(listed, cfg)
-            if offers_tool(policies, connection_key=conn.name, tool=t.name, scopes=scopes)
+            if offers_tool(policies, connection_key=name, tool=t.name, scopes=launch.scopes)
         ]
-        return conn.name, noted, None, listed_resources, listed_prompts
+        return name, noted, None, listed_resources, listed_prompts
 
-    found = await asyncio.gather(*(_one(c) for c in conns))
+    found = await asyncio.gather(*(_one(*entry) for entry in prepared.entries))
     discovered: dict[str, list[Any]] = {}
     unavailable: list[dict[str, str]] = []
     resources: list[dict[str, str]] = []
@@ -755,8 +839,8 @@ async def _discover_connection_tools(
         discovered[name] = tools
         if reason:
             item: dict[str, Any] = {"name": name, "reason": reason}
-            if name in notices:
-                item["notice"] = notices[name]
+            if name in prepared.notices:
+                item["notice"] = prepared.notices[name]
             unavailable.append(item)
         for item in listed_resources:
             resources.append({**item, "connection": name})
@@ -780,6 +864,27 @@ async def _discover_connection_tools(
             )
     route_map = {name: [route.connection, route.tool] for name, route in routes.items()}
     return schemas, route_map, unavailable, resources, prompts
+
+
+async def _discover_connection_tools(
+    db: DbSession,
+    *,
+    run: m.AgentRun,
+    agent: m.Agent,
+    dept: m.Department | None,
+    conns: list[m.McpConnection],
+    pinned: Mapping[str, Any],
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, list[str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+    list[dict[str, str]],
+]:
+    """Both halves in a row, for a caller with nothing to overlap."""
+    del agent  # the run decides whose login (connections/access.py)
+    prepared = await _prepare_connection_tools(db, run=run, dept=dept, conns=conns, pinned=pinned)
+    return await _list_connection_tools(prepared)
 
 
 def _manifest_scopes(conn: m.McpConnection | None) -> dict[str, Any] | None:
@@ -1572,22 +1677,23 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             else False
         )
         task_row = await db.get(m.Task, run.task_id) if run.task_id is not None else None
-        # Overlap MCP tools/list (no DB) with preamble (DB): on a cold pool the
+        # Overlap MCP tools/list with the preamble: on a cold pool the
         # handshake was ~3s serial before the first model token; running it
         # beside preamble cuts that off the step-1 critical path. Every
         # connected system is listed, not only the oldest — a ticket-and-issue
-        # run otherwise never sees Jira.
+        # run otherwise never sees Jira. Only the listing overlaps: the logins
+        # are resolved first, on `db`, because the preamble uses `db` too and
+        # a session refuses two operations at once.
         from oc8.api.mcp_gateway import _connections
 
         tools_fetch: asyncio.Task[Any] | None = None
         if not tool_schemas_raw:
             conns = await _connections(db, run, dept)
             if conns:
-                tools_fetch = asyncio.create_task(
-                    _discover_connection_tools(
-                        db, run=run, agent=agent, dept=dept, conns=conns, pinned=pinned
-                    )
+                prepared_tools = await _prepare_connection_tools(
+                    db, run=run, dept=dept, conns=conns, pinned=pinned
                 )
+                tools_fetch = asyncio.create_task(_list_connection_tools(prepared_tools))
         try:
             preamble = await build_run_preamble(
                 db,

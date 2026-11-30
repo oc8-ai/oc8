@@ -156,6 +156,15 @@ def _secret_ref(credential_id: uuid.UUID, field_key: str) -> str:
 secret_ref_for = _secret_ref
 
 
+def _plain(values: dict[str, Any], secret_keys: set[str]) -> dict[str, Any]:
+    """The non-secret values, without blanks around them: a host pasted as
+    " mail.gmx.net" reached the bridge as is (live 2026-11-30). A secret is
+    never touched -- it may really contain one."""
+    return {
+        k: v.strip() if isinstance(v, str) else v for k, v in values.items() if k not in secret_keys
+    }
+
+
 async def create_credential(
     db: AsyncSession,
     *,
@@ -168,9 +177,7 @@ async def create_credential(
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=credential_type)
     secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
     refuse_urls_without_scheme(cred_type, field_values)
-    plain_values = keep_origins(
-        cred_type, {k: v for k, v in field_values.items() if k not in secret_keys}
-    )
+    plain_values = keep_origins(cred_type, _plain(field_values, secret_keys))
     # Backfill a non-secret field's TOML-declared `default` when the caller's
     # `field_values` omits it entirely. A `CredentialPicker` create-form only
     # ever shows `field.default` as a placeholder -- it never commits that
@@ -262,9 +269,7 @@ async def update_credential(
         secret_keys = {f.key for f in cred_type.fields if f.kind == "password"}
         # Only what this edit changes: a stored address is not re-judged.
         refuse_urls_without_scheme(cred_type, field_values)
-        plain_updates = keep_origins(
-            cred_type, {k: v for k, v in field_values.items() if k not in secret_keys}
-        )
+        plain_updates = keep_origins(cred_type, _plain(field_values, secret_keys))
         merged = {**cred.field_values, **plain_updates}
         # A blank secret leaves the stored one in place, so only a new
         # non-blank value or an existing ref makes a secret present.
