@@ -112,6 +112,7 @@ from oc8.agent.harness.step_timing import (
     start_step,
 )
 from oc8.agent.harness.wrap_up import (
+    abandoned_model,
     abandoned_usage,
     fallback_terms,
     given_up_step,
@@ -2606,7 +2607,10 @@ async def run_agent(
                             if usage is not None:
                                 await _record(
                                     no_answer(
-                                        active_route["provider"], active_route["model"], usage
+                                        *abandoned_model(
+                                            exc, active_route["provider"], active_route["model"]
+                                        ),
+                                        usage,
                                     ),
                                     uuid.uuid4(),
                                 )

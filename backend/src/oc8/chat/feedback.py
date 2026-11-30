@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.model_choice import session_model_config
+from oc8.metering.usage import raw_tokens_out
 
 
 async def answer_model(
@@ -45,7 +46,9 @@ async def answer_model(
                 usage.ts <= answer.created_at,
             )
             .group_by(usage.model)
-            .order_by(func.sum(usage.tokens_out).desc(), func.max(usage.ts).desc())
+            # The provider's count: a token weight must not decide which
+            # model wrote the most.
+            .order_by(func.sum(raw_tokens_out()).desc(), func.max(usage.ts).desc())
             .limit(1)
         )
         if model is not None:

@@ -277,6 +277,17 @@ def provider_gave_up(exc: StreamEndedEarly, *, waited_s: float, stall_seconds: f
     return stall_seconds > 0 and waited_s > stall_seconds
 
 
+def abandoned_model(exc: StreamEndedEarly, provider: str, model: str) -> tuple[str, str]:
+    """The (provider, model) an abandoned call is booked on: the one that was
+    streaming when it was given up, which after a fallback is not the one the
+    step started with (`provider`, `model`). Those stand in when the stream
+    sent nothing that named its model."""
+    partial = exc.partial
+    if partial is not None and partial.provider and partial.model:
+        return partial.provider, partial.model
+    return provider, model
+
+
 def abandoned_usage(exc: StreamEndedEarly, messages: Sequence[NeutralMessage]) -> Usage | None:
     """What to book for a call that was given up, or None for nothing.
 
@@ -358,4 +369,5 @@ def given_up_step(
         written = exc.partial.text.rstrip() if exc.partial is not None else ""
         return cut, True, cut.text[len(written) :]
     silent = provider_gave_up(exc, waited_s=waited_s, stall_seconds=stall_seconds)
-    return no_answer(provider, model, abandoned_usage(exc, messages)), silent, ""
+    booked_on = abandoned_model(exc, provider, model)
+    return no_answer(*booked_on, abandoned_usage(exc, messages)), silent, ""

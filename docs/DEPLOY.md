@@ -154,6 +154,94 @@ installation registers none and starts without models, as before. What an
 admin set up is never overwritten. See
 [Seams for a deployment that embeds oc8](developer/architecture-overview.md#seams-for-a-deployment-that-embeds-oc8).
 
+Two more hooks are for such a deployment. Neither does anything on a plain
+installation.
+
+**Re-applying the default Auto model.** When the deployment's default tiers
+change, `oc8.modelrouter.auto_defaults.refresh_default_auto(db, tenant_id)`
+brings an existing organisation along, and a service route does the same
+over HTTP:
+
+```bash
+curl -X POST -H "Authorization: Bearer $OC8_TENANT_PROVISIONING_TOKEN" \
+  http://backend:8099/admin/tenants/<tenant-id>/default-auto
+# 200 {"result": "created" | "updated" | "unchanged" | "skipped", "reason": null | "<code>"}
+```
+
+The route is outside `/api/v1`, takes the service bearer
+(`OC8_TENANT_PROVISIONING_TOKEN`; while that is empty every request gets
+401), answers 404 for an organisation that does not exist, and commits what
+it changed. `created`: the organisation had no Auto model. `updated` /
+`unchanged`: its Auto model is the one oc8 created from the defaults and
+nobody edited it since; its tiers now are the provider's. `skipped`: nothing
+was written -- no provider is registered or it had no answer, or the Auto
+model is an admin's. An Auto model counts as an admin's once it was made or
+edited on the Models page (any edit, also one that changes nothing), once a
+tier's model was pointed at another provider or model, and when it was
+created by a release before 0.29.0, which did not mark its own. A refresh
+only sets the tiers: the Copilot's model stays the one that was chosen, and a
+model no tier uses any more is kept. An edit an admin saves while the
+refresh is waiting for the provider is kept too.
+
+An organisation **without** an Auto model gets one -- also when an admin
+deleted it on purpose. Nothing records that it was removed, so do not run the
+refresh for every organisation on a schedule if admins may delete theirs.
+
+`reason` is set only with `skipped`, and is logged as well:
+
+| `reason` | Meaning | Try again? |
+| --- | --- | --- |
+| `provider_missing` | no provider is registered in this process | after registering one |
+| `provider_none` | the provider has no defaults for this organisation | no |
+| `provider_error`, `provider_timeout` | the provider raised, or took more than 3 s | yes |
+| `db_error` | the database refused or failed | yes |
+| `refused` | the defaults break a rule of the models API (see the log) | after correcting them |
+| `admin_owned` | the Auto model is an admin's | no |
+| `several_autos` | the organisation has more than one Auto model | no |
+
+A refresh that created or updated the Auto model writes an audit event
+(`model_router` / `default_auto_refresh`, actor `system`). The bundled Caddy does not publish
+`/admin/`: call the backend directly from inside your network, and keep the
+path off the public internet.
+
+**Token weights.** `oc8.metering.set_model_token_weights({"<model id>": 3.0})`
+makes a model's tokens count for more against the limits: a call it answered
+is booked with `ceil(tokens * weight)`, input and output each rounded up on
+their own, and the monthly budgets (organisation, department, provider) sum
+those. The key is the model id as configured on the Models page
+(`ModelConfig.model`) of the model that answered -- behind an Auto model or
+after a fallback, the model that did answer -- matched exactly: no provider
+prefix, case-sensitive. A model without a weight counts once; a weight below
+1 or above 1000, or one that is not a finite number, is refused with
+`ValueError`; `None` clears the weights.
+
+What it changes and what it does not:
+
+- **Cost figures** are priced on the tokens the provider counted, which a
+  weighted usage record keeps beside the counted ones (`rawTokensIn` /
+  `rawTokensOut` in the usage export). A weight never changes a cost.
+- **Token figures** in the Cost Center are the counted ones, the same number
+  the budget shows. Its "from cache" share compares the provider's cached
+  tokens with the counted input, so it reads low for a weighted model.
+- **A budget set in money** is converted to a token limit when it is saved:
+  the amount at the price of the scope's most-used model, multiplied by that
+  model's weight, so the budget still allows about the amount entered. It is
+  an estimate as soon as several models with different prices or weights are
+  used, and a budget saved before a weight was registered keeps its old
+  limit until it is saved again.
+- **The per-run token limit** (`OC8_AGENT_MAX_RUN_TOKENS`, or an agent's own)
+  counts the provider's tokens, not the weighted ones.
+- **It is only a control where the deployment decides which models an
+  organisation can use.** The key is a configured model id, matched exactly:
+  an organisation that may add models of its own can add the same model
+  under another id or through another provider, and it counts once.
+
+The weights live in the process, not in the database. Register them at
+startup in **every** process that books usage -- the API, the worker and
+whatever serves the LLM gateway (`/llm`) -- or the calls a process without
+them makes count once. They apply to calls booked from then on; usage records
+are never rewritten.
+
 ## Prebuilt agent runtime images
 
 The sandbox images for oc8's agent runtimes are published to GitHub Container
@@ -622,6 +710,17 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.29.0:** migration 0149 adds two nullable columns to
+  `token_usage_record` (`raw_tokens_in`, `raw_tokens_out`), without a default
+  and without a backfill, so no row is rewritten and the table is locked only
+  for the moment of the change. Downgrading past 0149 drops the two columns,
+  and with them the provider's counts of every weighted call: their cost
+  would then be computed from the weighted numbers. Nothing counts differently unless a
+  deployment registers token weights (see *Giving agents a model*). The usage
+  export gains the columns `rawTokensIn` and `rawTokensOut` after `tokensOut`;
+  a consumer that reads the CSV by position has to be adjusted. A streamed
+  call through the LLM gateway that a fallback model answered is now recorded
+  under that model, not the agent's first one.
 - **Upgrading to 0.28.0:** no migrations. Every agent other than the Copilot
   now has web search on all of its runs — scheduled and triggered ones
   included — when the organisation has a search provider. With Docker Compose

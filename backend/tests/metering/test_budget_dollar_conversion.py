@@ -8,9 +8,11 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.metering.budget import check_budget, convert_dollars_to_tokens
+from oc8.metering import record_usage, set_model_token_weights
+from oc8.metering.budget import check_budget, convert_dollars_to_tokens, set_budget
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -129,3 +131,114 @@ async def test_check_budget_logic_is_unchanged_by_this_feature(
         await db.flush()  # see flush note above -- avoid mid-block commit's GUC reset
         result = await check_budget(db, tenant_id=tenant, department_id=None)
         assert result.hard_exceeded is True  # 110 tokens used >= 100 hard limit -- pure token math
+
+
+async def _dollar_setup(
+    db: AsyncSession, tenant: uuid.UUID, provider: str, *, weight: float | None
+) -> None:
+    """A price of 10 / 30 per million for `model-a`, and one earlier call on
+    it so it is the reference model."""
+    set_model_token_weights({"model-a": weight} if weight is not None else None)
+    db.add(
+        m.ModelPrice(
+            provider=provider,
+            model_pattern="model-a",
+            price_in_usd_per_1m=10.0,
+            price_out_usd_per_1m=30.0,
+        )
+    )
+    await record_usage(
+        db,
+        tenant_id=tenant,
+        request_id=uuid.uuid4(),
+        model="model-a",
+        provider=provider,
+        tokens_in=10,
+        tokens_out=10,
+    )
+
+
+async def test_a_dollar_budget_on_a_weighted_model_allows_the_same_real_spend(
+    app_session: AppSessionFactory,
+) -> None:
+    """A money budget means money: with the reference model at weight 3 the
+    token limit is three times as high, so the weighted sum reaches it after
+    the same number of real tokens as without a weight."""
+    limits: dict[float | None, int] = {}
+    stopped_after: dict[float | None, int] = {}
+    try:
+        for weight in (None, 3.0):
+            tenant = uuid.uuid4()
+            provider = f"provider-{uuid.uuid4().hex[:8]}"
+            async with app_session(tenant) as db:
+                await _dollar_setup(db, tenant, provider, weight=weight)
+                tokens, ref_provider, ref_model = await convert_dollars_to_tokens(
+                    db, tenant_id=tenant, department_id=None, dollar_amount=1.0
+                )
+                assert (ref_provider, ref_model) == (provider, "model-a")
+                limits[weight] = tokens
+                await set_budget(
+                    db,
+                    tenant_id=tenant,
+                    department_id=None,
+                    soft_limit_tokens=None,
+                    hard_limit_tokens=tokens,
+                )
+                real = 20
+                while True:
+                    check = await check_budget(db, tenant_id=tenant, department_id=None)
+                    if check.hard_exceeded:
+                        break
+                    await record_usage(
+                        db,
+                        tenant_id=tenant,
+                        request_id=uuid.uuid4(),
+                        model="model-a",
+                        provider=provider,
+                        tokens_in=5000,
+                        tokens_out=5000,
+                    )
+                    real += 10_000
+                stopped_after[weight] = real
+    finally:
+        set_model_token_weights(None)
+    # $1 at a blended $20 per million is 50,000 tokens.
+    assert limits == {None: 50_000, 3.0: 150_000}
+    assert stopped_after[3.0] == stopped_after[None]
+
+
+async def test_the_reference_model_is_the_one_with_the_most_real_tokens(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    provider = f"provider-{uuid.uuid4().hex[:8]}"
+    try:
+        async with app_session(tenant) as db:
+            await _dollar_setup(db, tenant, provider, weight=3.0)
+            db.add(
+                m.ModelPrice(
+                    provider=provider,
+                    model_pattern="model-b",
+                    price_in_usd_per_1m=1.0,
+                    price_out_usd_per_1m=3.0,
+                )
+            )
+            # 20 real tokens on model-a count 60; 40 real tokens on model-b
+            # count 40. model-b is the one that was used more.
+            await record_usage(
+                db,
+                tenant_id=tenant,
+                request_id=uuid.uuid4(),
+                model="model-b",
+                provider=provider,
+                tokens_in=20,
+                tokens_out=20,
+            )
+            tokens, _provider, model = await convert_dollars_to_tokens(
+                db, tenant_id=tenant, department_id=None, dollar_amount=1.0
+            )
+            assert model == "model-b"
+            # Unweighted reference model: $1 at a blended $2 per million.
+            assert tokens == 500_000
+    finally:
+        set_model_token_weights(None)

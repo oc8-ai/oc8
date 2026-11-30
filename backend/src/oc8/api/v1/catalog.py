@@ -15,6 +15,7 @@ from oc8.api.v1._serializers import integration_to_dto, model_to_dto, skill_to_d
 from oc8.authz.permissions import INTEGRATION, MANAGE, MODEL, SKILL, VIEW, perm
 from oc8.config import get_settings
 from oc8.credentials.service import create_credential
+from oc8.modelrouter.auto_defaults import DEFAULTS_MARKER_KEY
 from oc8.modelrouter.auto_router import (
     AUTO_MODEL,
     AUTO_PROVIDER,
@@ -496,6 +497,10 @@ async def update_model(
         _set_capability(cfg, capability)
     if body.supports_reasoning is not None:
         cfg.supports_reasoning = body.supports_reasoning
+    if was_auto and DEFAULTS_MARKER_KEY in (cfg.params or {}):
+        # An admin's edit makes a default Auto model theirs, whatever it set:
+        # `refresh_default_auto` never overwrites it again.
+        cfg.params = {k: v for k, v in cfg.params.items() if k != DEFAULTS_MARKER_KEY}
     if canon == AUTO_PROVIDER:
         # Auto rows only carry router params; skip concrete-model fields below.
         if "used_by_copilot" in body.model_fields_set:

@@ -238,6 +238,12 @@ def create_app(
         for router in extension.service_routers():
             app.include_router(router)
 
+    # Core's own service-to-service routes, mounted like an edition's: no
+    # prefix, no principal, the service bearer checked by the router itself.
+    from oc8.api.admin_tenants import router as admin_tenants_router
+
+    app.include_router(admin_tenants_router, tags=["service"])
+
     from oc8.realtime.ws import router as realtime_router
 
     # No dependency here: this router is a WebSocket, which cannot carry an HTTP
