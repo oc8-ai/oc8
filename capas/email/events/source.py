@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
+from email.utils import parseaddr
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -87,14 +88,35 @@ def _terms(value: Any) -> list[str]:
     return [part.strip().lower() for part in str(value or "").split(",") if part.strip()]
 
 
+def _from_matches(term: str, sender: str) -> bool:
+    """Whether the mail's From meets one term of `from_contains`.
+
+    A term with an "@" is about the address, and only the parsed address is
+    looked at: "@example.com" is its domain, anything else the whole
+    address. The display name is whatever the sender typed and must not
+    meet it ("boss@example.com" <someone@elsewhere>). A term without an "@"
+    is a word, found in the address or in the display name."""
+    name, address = parseaddr(sender)
+    address = address.strip().lower()
+    if "@" in term:
+        if "@" not in address:
+            return False
+        return address.endswith(term) if term.startswith("@") else address == term
+    return term in address or term in name.lower()
+
+
 def wanted(event_config: dict[str, Any], payload: dict[str, Any]) -> bool:
     """Whether the trigger's filters let this mail start a run: its sender
-    contains one of `from_contains` and its subject one of
-    `subject_contains`, each only when set; compared without regard to case."""
-    for key, field in (("from_contains", "from"), ("subject_contains", "subject")):
-        terms = _terms(event_config.get(key))
-        if terms and not any(term in str(payload.get(field) or "").lower() for term in terms):
-            return False
+    meets one of `from_contains` (`_from_matches`) and its subject contains
+    one of `subject_contains`, each only when set; compared without regard
+    to case. A convenience, not a safeguard: a From header can be forged."""
+    senders = _terms(event_config.get("from_contains"))
+    sender = str(payload.get("from") or "")
+    if senders and not any(_from_matches(term, sender) for term in senders):
+        return False
+    subjects = _terms(event_config.get("subject_contains"))
+    if subjects and not any(t in str(payload.get("subject") or "").lower() for t in subjects):
+        return False
     return True
 
 

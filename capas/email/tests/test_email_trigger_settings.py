@@ -130,3 +130,27 @@ def test_a_trigger_saved_before_the_filters_existed_is_still_valid() -> None:
     assert refused is None
     assert config == {"folder": "Orders", "from_contains": "", "subject_contains": ""}
     assert stored_config(decl.config, {})[0]["folder"] == "INBOX"
+
+
+def test_an_address_filter_looks_at_the_address_not_at_the_display_name(
+    source: ModuleType,
+) -> None:
+    def wanted(term: str, sender: str) -> bool:
+        return bool(source.wanted({"from_contains": term}, {"from": sender, "subject": ""}))
+
+    # A display name is whatever the sender typed: a filter with an "@" is
+    # about the address and must not be met by a name that imitates one.
+    assert wanted("@acme.test", "Ann <ann@acme.test>")
+    assert not wanted("@acme.test", '"boss@acme.test" <someone@evil.test>')
+    assert not wanted("@acme.test", "ann@acme.test.evil.example <x@evil.test>")
+    assert wanted("ANN@ACME.TEST", "ann@acme.test")
+    # "@acme.test" is the domain, a full address the address: neither is met
+    # by a longer domain that merely starts the same.
+    assert not wanted("@acme.test", "ann@acme.test.evil.example")
+    assert not wanted("ann@acme.test", "joann@acme.test")
+    # Without an "@" it is a word: found in the address or in the name.
+    assert wanted("ann", "Somebody <ann@acme.test>")
+    assert wanted("support", "Support Team <help@acme.test>")
+    assert not wanted("support", "Ann <ann@acme.test>")
+    # A From that cannot be read as an address matches no address filter.
+    assert not wanted("@acme.test", "not an address")
