@@ -2984,6 +2984,9 @@ msgstr ""
 msgid "From scratch or from a template?"
 msgstr ""
 
+msgid "From scratch or one of {count} templates"
+msgstr ""
+
 msgid "From store"
 msgstr ""
 
@@ -4677,9 +4680,6 @@ msgid "Or enter manually:"
 msgstr ""
 
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
-msgstr ""
-
-msgid "Or start from a template ({count})"
 msgstr ""
 
 msgid "Organisation"

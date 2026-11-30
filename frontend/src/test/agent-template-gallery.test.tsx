@@ -12,17 +12,25 @@ const many = Array.from({ length: 19 }, (_, i) => ({
 }));
 
 describe("AgentTemplateGallery", () => {
-  it("pages 8 templates at a time, with From scratch always first", () => {
+  it("shows From scratch as the first tile of the same grid, beside 7 templates a page", () => {
     render(<AgentTemplateGallery templates={many} selected="" onSelect={() => {}} />);
     expect(screen.getByRole("button", { name: /From scratch/i })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
     expect(screen.getByText("Page 1 of 3")).toBeInTheDocument();
+    // One grid: "From scratch" and the templates are siblings, scratch first.
+    const scratch = screen.getByRole("button", { name: /From scratch/i });
+    const first = screen.getByRole("button", { name: /Template 00/ });
+    expect(scratch.parentElement).toBe(first.parentElement);
+    expect(scratch.parentElement?.firstElementChild).toBe(scratch);
+    expect(screen.queryByRole("button", { name: /Template 07/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Template 00/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Template 08/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Next page/i }));
-    expect(screen.getByRole("button", { name: /Template 08/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Template 07/ })).toBeInTheDocument();
+    // Still first on the next page.
+    expect(screen.getByRole("button", { name: /From scratch/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Previous page/i })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: /Next page/i }));
     expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
@@ -49,6 +57,7 @@ describe("AgentTemplateGallery", () => {
         onSelect={onSelect}
       />,
     );
+    // After "From scratch" (selected), the personal template leads.
     const tiles = screen.getAllByRole("button", { pressed: false });
     expect(tiles[0]).toHaveTextContent(/Zeta mail/);
     expect(tiles[0]).toHaveTextContent(/Personal/);
