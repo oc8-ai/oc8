@@ -162,8 +162,9 @@ class RunPreamble:
     #: Whether the agent produces at least one live board: `board_write` is offered
     #: to it alone (see oc8.boards.mission).
     produces_board: bool = False
-    #: Whether `web_search` is offered: the turn asked for the web and the
-    #: tenant has a provider (`oc8.websearch.service.offered`).
+    #: Whether `web_search` is offered (`oc8.websearch.service.offered`): the
+    #: Assistant's turn asked for the web, or the agent's own switch is on,
+    #: and the tenant has a provider.
     has_web_search: bool = False
     #: The tenant's resolved timezone label (resolve_timezone's first return
     #: value) -- read back by engine.py/internal_agent.py after this call so
@@ -211,6 +212,16 @@ WEB_SEARCH_NOTE = (
     "public facts, search with public terms only (never names, numbers or text "
     "from records, chats or files), and cite each web result you rely on by "
     "its number, e.g. [1]."
+)
+
+
+#: The same rules for an agent whose own switch offers `web_search` on every
+#: run: nobody switched it on "for this turn".
+AGENT_WEB_SEARCH_NOTE = (
+    "WEB: you can search the web -- use web_search for current or public "
+    "facts, search with public terms only (never names, numbers or text from "
+    "records, chats or files), and cite each web result you rely on by its "
+    "number, e.g. [1]."
 )
 
 
@@ -783,11 +794,19 @@ async def build_run_preamble(
     from oc8.websearch.service import offered as web_search_offered
 
     has_web_search = run is not None and await web_search_offered(
-        db, tenant_id=tenant_id, context=run.context
+        db,
+        tenant_id=tenant_id,
+        agent=agent,
+        definition=pinned["definition"] if pinned is not None else agent.definition,
+        context=run.context,
+        restricted=contains_restricted,
     )
-    if has_web_search:
+    if has_web_search and agent.is_tenant_assistant:
         # Per turn: "Web" is switched on message by message.
         _per_turn(WEB_SEARCH_NOTE)
+    elif has_web_search:
+        # An agent's standing capability, so it sits in the stable prefix.
+        messages.append(NeutralMessage(role="system", content=AGENT_WEB_SEARCH_NOTE))
 
     from oc8.boards.mission import board_section
 

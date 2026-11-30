@@ -45,8 +45,10 @@ async def _org(db: Any, tenant: uuid.UUID) -> None:
 
 
 async def _chat_run(
-    db: Any, tenant: uuid.UUID, **context: Any
+    db: Any, tenant: uuid.UUID, *, assistant: bool = True, **context: Any
 ) -> tuple[m.Agent, m.Task, m.AgentRun]:
+    """A chat run of the tenant Assistant (its Web switch is per message), or
+    of a department agent (`assistant=False`: its own switch decides)."""
     dept = m.Department(tenant_id=tenant, name="Ops", frame={})
     db.add(dept)
     await db.flush()
@@ -58,6 +60,7 @@ async def _chat_run(
         definition={},
         presentation={},
         narrowing={},
+        is_tenant_assistant=assistant,
     )
     db.add(agent)
     await db.flush()
@@ -128,23 +131,32 @@ class _Stream:
 async def test_offered_only_when_the_turn_asked_and_a_provider_exists(
     app_session: AppSessionFactory, fake: FakeSearch, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The tenant Assistant's rule (an agent's own switch:
+    `test_agent_web_search.py`)."""
     from oc8.config import get_settings
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         await _org(db, tenant)
+        copilot, _task, _run = await _chat_run(db, tenant)
+
+        async def is_offered(context: dict[str, Any] | None) -> bool:
+            return await offered(
+                db, tenant_id=tenant, agent=copilot, definition=copilot.definition, context=context
+            )
+
         # No provider anywhere: not offered, even with Web on.
-        assert not await offered(db, tenant_id=tenant, context={"web_search": True})
+        assert not await is_offered({"web_search": True})
         monkeypatch.setattr(get_settings(), "web_search_provider", "searxng")
         monkeypatch.setattr(get_settings(), "web_search_base_url", fake.base)
-        assert await offered(db, tenant_id=tenant, context={"web_search": True})
-        # A trigger's or a delegated run's context does not set it.
-        assert not await offered(db, tenant_id=tenant, context={"task": "check the inbox"})
-        assert not await offered(db, tenant_id=tenant, context=None)
-        assert not await offered(db, tenant_id=tenant, context={"web_search": "yes"})
+        assert await is_offered({"web_search": True})
+        # A wake-up's or a follow-up's context does not set it.
+        assert not await is_offered({"task": "check the inbox"})
+        assert not await is_offered(None)
+        assert not await is_offered({"web_search": "yes"})
         # The tenant switched it off: the platform default no longer applies.
         await save_tenant_setting(db, tenant_id=tenant, provider="off", base_url=None, api_key=None)
-        assert not await offered(db, tenant_id=tenant, context={"web_search": True})
+        assert not await is_offered({"web_search": True})
 
 
 async def test_the_tool_list_carries_it_only_when_offered() -> None:
@@ -394,8 +406,8 @@ async def test_a_run_without_web_never_offers_it(
     monkeypatch: pytest.MonkeyPatch,
     platform_searxng: FakeSearch,
 ) -> None:
-    """A trigger's run (no `web_search` in its context) has no web_search,
-    even with a provider configured."""
+    """The Assistant's run without the message's Web flag (no `web_search` in
+    its context) has no web_search, even with a provider configured."""
     from oc8.agent.engine import run_agent
     from tests.agent.test_engine_parallel_reads import (
         _fixture,
@@ -411,8 +423,9 @@ async def test_a_run_without_web_never_offers_it(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
+        agent.is_tenant_assistant = True
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state="running", source="cron", context={}
+            tenant_id=tenant, agent_id=agent.id, state="running", source="chat", context={}
         )
         db.add(run)
         await db.flush()
@@ -572,6 +585,9 @@ async def test_the_isolated_runtime_offers_it_only_with_a_provider_and_the_opt_i
         agent, _task, run = await _plain_agent_run(
             db, tenant, **({"web_search": True} if web else {})
         )
+        # The Assistant: an agent's own switch is `test_agent_web_search.py`.
+        agent.is_tenant_assistant = True
+        await db.flush()
         agent_id, run_id = agent.id, run.id
     await _post_step(tenant, agent_id, run_id)
     assert ("web_search" in {t.name for t in seen["tools"]}) is offered_tool

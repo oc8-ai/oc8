@@ -4,9 +4,10 @@ A delegation ends the Copilot's leg; its wake-up is a new run that answers
 the same person. Two facts of the turn must reach it, and only it: whether
 the person switched on Web for that message, and how many pages the turn
 already fetched (the per-turn fetch cap). They ride on the sub-run under one
-key -- never as `web_search` itself, which would offer the web to a
-department agent the person never asked to search -- and the wake-up
-restores them.
+key -- never as `web_search` itself: the person's switch is the Copilot's,
+and the sub-run's agent follows its own "Web search" switch
+(`oc8.websearch.service.wanted`), whether the turn had Web on or not -- and
+the wake-up restores them.
 
 Dependency-free, like `oc8.runtime.ended`, so the executor and the control
 tools can both import it.

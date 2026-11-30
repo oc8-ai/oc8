@@ -1,5 +1,9 @@
 """Which search provider a tenant uses, and whether a run is offered web search.
 
+Who gets it: the tenant Assistant on a turn whose person switched "Web" on;
+every other agent on each of its runs, unless its own switch is off
+(`agent.definition["web_search"]`, see `wanted`).
+
 Resolution order: the tenant's own setting, else the platform default
 (`OC8_WEB_SEARCH_*`), else no web search. A tenant can also switch it off for
 itself (`provider: "off"`), which wins over the platform default.
@@ -37,6 +41,10 @@ SETTINGS_KEY = "web_search"
 API_KEY_SECRET = "web_search/api_key"
 #: The run context key a chat turn sets when the person switched "Web" on.
 RUN_CONTEXT_KEY = "web_search"
+#: The key in `agent.definition` holding an agent's own switch (a bool; absent
+#: reads as on). Versioned with the definition, so a run follows the version
+#: it was pinned to. The tenant Assistant has none: see `wanted`.
+AGENT_DEFINITION_KEY = "web_search"
 
 Source = Literal["tenant", "platform"]
 
@@ -195,11 +203,46 @@ def requested(context: Mapping[str, Any] | None) -> bool:
     return (context or {}).get(RUN_CONTEXT_KEY) is True
 
 
-async def offered(
-    db: AsyncSession, *, tenant_id: uuid.UUID, context: Mapping[str, Any] | None
+def agent_switch(definition: Mapping[str, Any] | None) -> bool:
+    """An agent's own "Web search" switch (`definition["web_search"]`): on
+    unless it was switched off, so an agent that never had the key has it."""
+    return (definition or {}).get(AGENT_DEFINITION_KEY) is not False
+
+
+def wanted(
+    agent: m.Agent, *, definition: Mapping[str, Any] | None, context: Mapping[str, Any] | None
 ) -> bool:
-    """Whether `web_search` is offered on this run: asked for AND available."""
-    return requested(context) and await is_available(db, tenant_id=tenant_id)
+    """Whose choice web search is on this run. The tenant Assistant searches
+    for a person who switched "Web" on for that message; every other agent
+    follows its own switch on each of its runs (a chat, a schedule, a trigger,
+    a webhook, a delegated sub-run, a wake-up) -- the message's flag neither
+    adds to it nor overrides it. `definition` is the run's PINNED one
+    (`resolve_version`)."""
+    if agent.is_tenant_assistant:
+        return requested(context)
+    return agent_switch(definition)
+
+
+async def offered(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    agent: m.Agent,
+    definition: Mapping[str, Any] | None,
+    context: Mapping[str, Any] | None,
+    restricted: bool = False,
+) -> bool:
+    """Whether `web_search` is offered on this run: wanted (`wanted`) AND
+    available for the tenant. An agent's run that already holds restricted
+    material (`restricted`, or the run's own flag) is not offered it: nobody
+    asked for that search, and the dispatch would refuse every call. The
+    Assistant's turn keeps the tool the person switched on, and the refusal
+    that says why it cannot search."""
+    if not wanted(agent, definition=definition, context=context):
+        return False
+    if not agent.is_tenant_assistant and (restricted or (context or {}).get("contains_restricted")):
+        return False
+    return await is_available(db, tenant_id=tenant_id)
 
 
 #: A citation in an answer, as the chat renders it (`chat-markdown.tsx`):

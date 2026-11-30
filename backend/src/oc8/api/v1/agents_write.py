@@ -101,6 +101,7 @@ from oc8.schemas.dto import (
 )
 from oc8.schemas.requests import (
     AgentRenameRequest,
+    AgentWebSearchRequest,
     AssignSkillRequest,
     AutonomyRequest,
     CreateAgentRequest,
@@ -113,6 +114,8 @@ from oc8.schemas.requests import (
     PublishAgentVersionRequest,
     RuntimeAssignRequest,
 )
+from oc8.websearch.service import AGENT_DEFINITION_KEY as WEB_SEARCH_DEFINITION_KEY
+from oc8.websearch.service import agent_switch as web_search_switch
 
 router = APIRouter()
 
@@ -1045,6 +1048,60 @@ async def set_autonomy(
             "agent_id": str(agent.id),
             "before": before,
             "after": {"autonomy": body.autonomy, "grants": grants},
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
+    return await _agent_detail_dto(db, agent, reader_scope=None)
+
+
+@router.put(
+    "/agents/{agent_id}/web-search",
+    response_model=AgentDetailDTO,
+)
+async def set_web_search(
+    agent_id: uuid.UUID,
+    body: AgentWebSearchRequest,
+    db: DbSession,
+    request: Request,
+    actor: Annotated[HumanActor, Depends(require_agent_write())],
+) -> AgentDetailDTO:
+    """Whether this agent's runs may search the web. Written to the working
+    copy like every other behavioural field, so it takes effect on publish.
+    The organisation's own setting stays above it: with no provider, or with
+    web search switched off there, no agent searches."""
+    agent = await _load_agent(db, agent_id)
+    await authorize_agent_write(
+        request,
+        db,
+        actor,
+        agent.department_id,
+        not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
+    )
+    if agent.is_tenant_assistant:
+        # Its web search is the person's "Web" switch, message by message
+        # (`oc8.websearch.service.wanted`): a stored value would do nothing.
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The Assistant's web search is switched on per message, not per agent.",
+        )
+    principal = actor.principal
+    definition = dict(agent.definition or {})
+    before = web_search_switch(definition)
+    definition[WEB_SEARCH_DEFINITION_KEY] = body.enabled
+    agent.definition = definition
+    await db.flush()
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="authz",
+        action="agent.web_search.updated",
+        resource={
+            "agent_id": str(agent.id),
+            "before": {"web_search": before},
+            "after": {"web_search": body.enabled},
             "by": principal.subject,
         },
         principal=principal,

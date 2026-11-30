@@ -242,7 +242,17 @@ def _autonomy(office: _Office, department: str) -> tuple[str, str, dict[str, Any
     )
 
 
-#: The six routes decision 1 names (and the autonomy switch since), each with
+def _web_search(office: _Office, department: str) -> tuple[str, str, dict[str, Any]]:
+    # Whether an agent may search the web is an agent write like the rest.
+    return (
+        "PUT",
+        f"/api/v1/agents/{_agent_id(office, department)}/web-search",
+        {"enabled": False},
+    )
+
+
+#: The six routes decision 1 names (and the autonomy and web search switches
+#: since), each with
 #: the request that makes it succeed and the status/text the route already
 #: gives a genuinely missing resource.
 _MUTATIONS: dict[str, dict[str, Any]] = {
@@ -278,6 +288,11 @@ _MUTATIONS: dict[str, dict[str, Any]] = {
     },
     "autonomy": {
         "request": _autonomy,
+        "not_found_status": 404,
+        "not_found_text": "agent not found",
+    },
+    "web_search": {
+        "request": _web_search,
         "not_found_status": 404,
         "not_found_text": "agent not found",
     },

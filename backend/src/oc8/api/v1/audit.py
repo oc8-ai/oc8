@@ -89,9 +89,12 @@ _PERSONAL_CONTENT_KEYS: frozenset[str] = frozenset(
 )
 
 #: Events whose `before`/`after` hold metadata an admin already reads on the
-#: agent itself -- its name, its autonomy level -- not content. Every other
+#: agent itself -- its name, its autonomy level, its web search switch -- not
+#: content. Every other
 #: personal-agent event keeps them stripped (a mission before and after).
-_METADATA_CHANGE_ACTIONS: frozenset[str] = frozenset({"agent.renamed", "agent.autonomy.updated"})
+_METADATA_CHANGE_ACTIONS: frozenset[str] = frozenset(
+    {"agent.renamed", "agent.autonomy.updated", "agent.web_search.updated"}
+)
 
 
 def _content_keys(action: str) -> frozenset[str]:
