@@ -106,7 +106,9 @@ describe("NewAgentDialog in German", () => {
     }
   });
 
-  it("labels the default guardrail in German (E2E N10)", () => {
+  // The free-text "guardrail label" was only written into the prompt and
+  // never enforced; real guardrails are set per tool, so the field is gone.
+  it("has no free-text guardrail label on the last step", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={qc}>
@@ -118,7 +120,7 @@ describe("NewAgentDialog in German", () => {
     });
     fireEvent.change(screen.getAllByRole("textbox")[1], { target: { value: "Vertrieb" } });
     for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: /Weiter/ }));
-    expect(screen.getByDisplayValue("Freigabe ab 5.000 €")).toBeInTheDocument();
-    expect(screen.queryByDisplayValue("Approval from €5,000")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Guardrail-Beschriftung/)).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Freigabe ab 5.000 €")).not.toBeInTheDocument();
   });
 });

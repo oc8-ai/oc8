@@ -121,6 +121,11 @@ class TemplateConnectionDTO(CamelModel):
     provider: str | None
     credential_type: str | None
     available: bool
+    #: The key its tools have in a frame ("" when not installed).
+    tool_key: str = ""
+    #: Installed and enabled in the organisation; `available` also needs it
+    #: in the personal frame.
+    installed: bool = False
 
 
 class HireGrantsDTO(CamelModel):
@@ -239,6 +244,8 @@ def _connection_dtos(rows: list[TemplateConnection]) -> list[TemplateConnectionD
             provider=row.provider,
             credential_type=row.credential_type,
             available=row.available,
+            tool_key=row.tool_key,
+            installed=row.installed,
         )
         for row in rows
     ]

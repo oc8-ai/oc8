@@ -40,6 +40,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.repo import visible_agents
@@ -47,10 +48,11 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
 from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto
 from oc8.audit import append_event
+from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
 from oc8.authz.pdp import ConditionDatatype, ConditionOperator, Effect, UsageLimit
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, perm
-from oc8.authz.scope import HumanActor
+from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.boards.lifecycle import archive_department_boards, restore_department_boards
 from oc8.departments.frames import (
     FrameChangeRefused,
@@ -548,6 +550,17 @@ async def get_department_tools(
     )
 
 
+async def _caller_owns(db: AsyncSession, principal: Principal, dept: m.Department) -> bool:
+    """Whether the caller is the owner of this (personal) department."""
+    if dept.owner_member_id is None:
+        return False
+    try:
+        member, _scope = await scope_for_principal(db, principal)
+    except PermissionError:
+        return False
+    return member is not None and member.id == dept.owner_member_id
+
+
 @router.put(
     "/departments/{dept_id}/tools",
     response_model=DepartmentToolsDTO,
@@ -621,7 +634,12 @@ async def set_department_tools(
     try:
         # A department with an owner holds a loosening for the owner and
         # applies the rest; the cascade follows what is applied.
-        frame["tools"] = apply_held_tools(dept, new_tools, live_agents=await has_agents(db, dept))
+        frame["tools"] = apply_held_tools(
+            dept,
+            new_tools,
+            live_agents=await has_agents(db, dept),
+            by_owner=await _caller_owns(db, _p, dept),
+        )
         dept.frame = frame
         mark_frame_overridden(dept)
         await cascade_department_tools_change(
@@ -693,7 +711,12 @@ async def reset_department_tool(
         .all()
     )
     try:
-        new_tools = apply_held_tools(dept, new_tools, live_agents=await has_agents(db, dept))
+        new_tools = apply_held_tools(
+            dept,
+            new_tools,
+            live_agents=await has_agents(db, dept),
+            by_owner=await _caller_owns(db, _p, dept),
+        )
         frame["tools"] = new_tools
         dept.frame = frame
         mark_frame_overridden(dept)

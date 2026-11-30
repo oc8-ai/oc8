@@ -1076,6 +1076,10 @@ export interface TemplateConnectionDTO {
   provider: string | null;
   credentialType: string | null;
   available: boolean;
+  /** The key its tools have in a frame ("" when not installed). */
+  toolKey?: string;
+  /** Installed and enabled in the organisation. */
+  installed?: boolean;
 }
 
 /** One trigger an agent template ships. */

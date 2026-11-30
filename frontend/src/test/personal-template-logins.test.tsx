@@ -8,7 +8,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { getMock, connectOpen, seen } = vi.hoisted(() => ({
   getMock: vi.fn(),
   connectOpen: vi.fn(),
-  seen: { current: null as null | { ready: boolean; body: () => unknown } },
+  seen: {
+    current: null as null | {
+      ready: boolean;
+      body: () => unknown;
+      frameToolKeys: () => string[];
+    },
+  },
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -68,17 +74,17 @@ beforeEach(() => {
   );
 });
 
-function Harness({ template }: { template: PersonalTemplateDTO }) {
-  const logins = useTemplateLogins(template);
+function Harness({ template, admin }: { template: PersonalTemplateDTO; admin?: boolean }) {
+  const logins = useTemplateLogins(template, admin);
   seen.current = logins;
   return <TemplateLoginFields logins={logins} />;
 }
 
-function renderFields(tpl: PersonalTemplateDTO = base) {
+function renderFields(tpl: PersonalTemplateDTO = base, admin = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (t: PersonalTemplateDTO) => (
     <QueryClientProvider client={client}>
-      <Harness template={t} />
+      <Harness template={t} admin={admin} />
     </QueryClientProvider>
   );
   const view = render(ui(tpl));
@@ -195,5 +201,43 @@ describe("TemplateLoginFields", () => {
     expect(screen.queryByRole("button", { name: /connect a new one/i })).toBeNull();
     expect(seen.current?.ready).toBe(true);
     expect(getMock).not.toHaveBeenCalledWith("/connections/mine");
+  });
+
+  it("does not offer a service the organisation has not installed", async () => {
+    renderFields({
+      ...base,
+      connectionsAny: [
+        { ...EMAIL, toolKey: "email_tools", installed: true },
+        {
+          ...EMAIL,
+          integration: "google_workspace",
+          label: "google_workspace",
+          kind: "",
+          available: false,
+          installed: false,
+          toolKey: "",
+        },
+      ],
+    });
+    expect(await screen.findByLabelText(/ada@x/)).toBeInTheDocument();
+    expect(screen.queryByText("google_workspace")).toBeNull();
+    expect(screen.queryByText(/not available/i)).toBeNull();
+  });
+
+  it("lets an administrator pick an installed service the personal frame lacks", async () => {
+    const offFrame = { ...EMAIL, available: false, installed: true, toolKey: "email_tools" };
+    renderFields({ ...base, connectionsAny: [offFrame] }, true);
+    fireEvent.click(await screen.findByLabelText(/ada@x/));
+    fireEvent.click(screen.getByLabelText(CONSENT));
+    expect(seen.current?.ready).toBe(true);
+    // The wizard adds this to the personal frame before the hire.
+    expect(seen.current?.frameToolKeys()).toEqual(["email_tools"]);
+  });
+
+  it("does not let a member pick a service outside the personal frame", async () => {
+    const offFrame = { ...EMAIL, available: false, installed: true, toolKey: "email_tools" };
+    renderFields({ ...base, connectionsAny: [offFrame] });
+    expect(await screen.findByText(/none of the logins/i)).toBeInTheDocument();
+    expect(seen.current?.ready).toBe(false);
   });
 });

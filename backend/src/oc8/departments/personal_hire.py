@@ -73,6 +73,11 @@ class TemplateConnection:
     provider: str | None
     credential_type: str | None
     available: bool
+    #: The key its tools have in a frame ("" when not installed).
+    tool_key: str = ""
+    #: Installed and enabled in the organisation; `available` also needs it
+    #: in the personal frame, which an administrator may add it to.
+    installed: bool = False
 
 
 def _tool_enabled(frame_tools: Mapping[str, Any], tool_key: str) -> bool:
@@ -110,6 +115,8 @@ async def template_connections(
                 provider=integ.provider,
                 credential_type=integ.credential_type,
                 available=item.available and _tool_enabled(frame_tools, integ.tool_key),
+                tool_key=integ.tool_key,
+                installed=item.available,
             )
         )
     return out
