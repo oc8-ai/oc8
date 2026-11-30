@@ -32,6 +32,7 @@ def test_defaults_follow_the_kind() -> None:
 def test_text_is_trimmed_and_bounded() -> None:
     assert clean_value(_field(), "  hello ") == "hello"
     assert clean_value(_field(default="d"), None) == "d"
+    # A blank text takes its default, as before kinds existed.
     assert clean_value(_field(default="d"), "   ") == "d"
     with pytest.raises(SettingRefused, match="must be text"):
         clean_value(_field(), 5)
@@ -60,7 +61,7 @@ def test_a_select_takes_one_of_its_options() -> None:
     field = _field(kind="select", options=[{"value": "all"}, {"value": "new"}], default="all")
 
     assert clean_value(field, "new") == "new"
-    assert clean_value(field, "") == "all"
+    assert clean_value(field, None) == "all"
     with pytest.raises(SettingRefused, match="one of: all, new"):
         clean_value(field, "old")
 
@@ -102,7 +103,22 @@ def test_a_required_setting_must_have_a_value() -> None:
         clean_value(_field(required=True), "")
     with pytest.raises(SettingRefused, match="is required"):
         clean_value(_field(kind="list", required=True), [])
-    assert clean_value(_field(required=True, default="d"), "") == "d"
+    assert clean_value(_field(required=True, default="d"), None) == "d"
+    # Emptied on purpose, a required list is still refused.
+    with pytest.raises(SettingRefused, match="is required"):
+        clean_value(_field(kind="list", required=True, default="a"), [])
+
+
+def test_an_explicit_empty_value_clears_a_list_or_select_that_has_a_default() -> None:
+    # Left out, the default; emptied on purpose, empty -- or a person could
+    # never remove a default list or choice.
+    assert clean_value(_field(kind="list", default="a, b"), None) == ["a", "b"]
+    assert clean_value(_field(kind="list", default="a, b"), []) == []
+    assert clean_value(_field(kind="list", default="a, b"), "") == []
+    choice = _field(kind="select", options=[{"value": "all"}], default="all")
+    assert clean_value(choice, "") == ""
+    # A switch has no empty: it is on or off.
+    assert clean_value(_field(kind="boolean", default="true"), "") is True
 
 
 def test_stored_settings_get_defaults_for_what_a_newer_capa_added() -> None:

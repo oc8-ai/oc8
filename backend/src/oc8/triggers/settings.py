@@ -4,8 +4,9 @@
 `Trigger.event_config` holds one JSON value per declared setting: a string
 (`text`, `select`), a boolean (`boolean`) or a list of strings (`list`).
 `clean_value` turns what a person, a template or the Copilot handed over into
-that value or says why not (`SettingRefused`); it also takes each kind written
-as a string ("true", "a, b"), which is all a template or the Copilot can send.
+that value or says why not (`SettingRefused`): left out, a setting takes its
+default; a list or select emptied on purpose stays empty. It also takes each
+kind written as a string ("true", "a, b"), which is all a template or the Copilot can send.
 `stored_config` does the same for what is stored, before every poll: a
 setting a newer version of the capa added gets its default, one it dropped is
 left out, and a value that no longer fits is named instead of polled.
@@ -99,20 +100,31 @@ def _list(field: TriggerConfigField, given: Any) -> list[str]:
 
 
 def clean_value(field: TriggerConfigField, given: Any) -> SettingValue:
-    """`given` as the value `field` stores; a missing or blank one becomes its
-    default. Raises `SettingRefused`."""
+    """`given` as the value `field` stores. A value that is left out (None)
+    becomes the default. A list or a select that is emptied on purpose
+    (`[]`, `""`) stays empty, so its default can be removed. A blank text
+    still becomes its default, as it always has: the pollers written for
+    text settings (a mail folder) were never handed an empty one. A switch
+    has no empty. A required setting refuses an empty value. Raises
+    `SettingRefused`."""
     value: SettingValue
     if field.kind == "boolean":
         switch = _boolean(field, given)
         return default_value(field) if switch is None else switch
+    if given is None:
+        value = default_value(field)
+    elif field.kind == "list":
+        value = _list(field, given)
+    else:
+        value = _text(field, given)
+        if field.kind == "text" and not value:
+            value = field.default
     if field.kind == "list":
-        value = _list(field, given) or default_value(field)
         assert isinstance(value, list)
         _one_of(field, value)
-    else:
-        value = _text(field, given) or field.default
-        if value:
-            _one_of(field, [value])
+    elif value:
+        assert isinstance(value, str)
+        _one_of(field, [value])
     if field.required and not value:
         raise SettingRefused(f"the setting {field.key!r} is required")
     return value

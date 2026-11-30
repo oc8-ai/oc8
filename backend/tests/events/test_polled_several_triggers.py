@@ -362,6 +362,116 @@ async def test_a_failing_shared_poll_backs_every_trigger_off(
         assert rows[trigger_id].next_poll_at is not None
 
 
+async def test_the_group_carries_on_from_its_freshest_position_not_a_stale_members(
+    app_session: AppSessionFactory,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    polled, poller = await _shared(app_session)
+    older = await _trigger(app_session, polled, config={"channels": ["a"]})
+    newer = await _trigger(app_session, polled, task="B", config={"channels": ["b"]})
+    await poll_tick()
+    # The older trigger sat out for a while (its owner's confirmation was
+    # pending, say): its row kept an old position while the group moved on.
+    async with app_session(polled.tenant) as db:
+        rows = {
+            row.trigger_id: row for row in (await db.execute(select(m.EventSourceCursor))).scalars()
+        }
+        rows[older].cursor = {"seen": {"a": 0, "b": 0}}
+        rows[older].last_ok_at = datetime.now(tz=UTC) - timedelta(hours=1)
+        rows[newer].cursor = {"seen": {"a": 7, "b": 7}}
+        rows[newer].last_ok_at = datetime.now(tz=UTC)
+        for row in rows.values():
+            row.next_poll_at = None
+    poller.arrived = [_message(5, "a", "already dealt with"), _message(8, "b", "news")]
+
+    await poll_tick()
+
+    # Polled from where the group stands, so nothing is dragged back.
+    assert poller.calls[-1][1] == {"seen": {"a": 7, "b": 7}}
+    runs = await _runs(app_session, polled)
+    assert [run.context["event_payload"]["text"] for run in runs] == ["news"]
+    after = await _cursors(app_session, polled)
+    assert after[older].cursor == after[newer].cursor == {"seen": {"a": 7, "b": 8}}
+
+
+async def test_a_group_polled_a_moment_ago_is_not_polled_again(
+    app_session: AppSessionFactory,
+) -> None:
+    polled, poller = await _shared(app_session)
+    one = await _trigger(app_session, polled, config={"channels": ["a"]})
+    await _trigger(app_session, polled, config={"channels": ["b"]})
+    await poll_tick()
+    calls = len(poller.calls)
+
+    # A second replica that listed the trigger as due before the first one
+    # finished: by the time it holds the rows they are not due any more.
+    handled, covered = await sources._poll_group(polled.tenant, one, 60.0)
+
+    assert handled == 0 and len(covered) == 2
+    assert len(poller.calls) == calls
+
+
+async def test_a_sibling_from_before_baseline_ids_gets_one_with_the_new_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    polled = await polled_setup(app_session)
+    arriving = [event(1)]
+    register(polled, FakePoller(baseline_then(lambda _c: list(arriving))))
+    older = await _trigger(app_session, polled, task="Older")
+    await poll_tick()
+    async with app_session(polled.tenant) as db:
+        row = await db.scalar(select(m.EventSourceCursor))
+        assert row is not None
+        row.baseline_id = None  # as a cursor written before baselines had an id
+        row.next_poll_at = None
+    await poll_tick()  # fires d-1 under the oldest key form
+    assert len(await _runs(app_session, polled)) == 1
+    newer = await _trigger(app_session, polled, task="Newer")
+    await _due(app_session, polled)
+
+    await poll_tick()  # the newer one takes its baseline; the older sees d-1 again
+    rows = await _cursors(app_session, polled)
+    assert rows[older].baseline_id is not None
+    assert rows[older].baseline_id == rows[newer].baseline_id
+    # What the older one fired under its old key did not fire again.
+    assert len(await _runs(app_session, polled)) == 1
+    arriving[:] = [event(2)]
+    await _due(app_session, polled)
+
+    await poll_tick()  # both see d-2
+
+    # One run for it: the two now share a key.
+    runs = await _runs(app_session, polled)
+    assert [run.context["event_payload"]["id"] for run in runs] == [1, 2]
+    assert runs[1].context["trigger_id"] == str(older)
+
+
+async def test_a_capa_may_refuse_a_whole_trigger_config_on_save(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.triggers.service import InvalidTriggerConfig
+
+    polled = await polled_setup(app_session, config=CHANNELS)
+
+    def check(config: dict[str, Any]) -> str | None:
+        return None if config["channels"] else "name at least one channel to watch"
+
+    sources.register_poller(
+        polled.source,
+        EVENT_TYPE,
+        _Shared(),
+        credential_type=CREDENTIAL_TYPE,
+        merge=_merge,
+        match=_match,
+        check=check,
+    )
+
+    with pytest.raises(InvalidTriggerConfig, match="name at least one channel to watch"):
+        await _trigger(app_session, polled, config={"channels": []})
+    await _trigger(app_session, polled, config={"channels": ["a"]})
+
+
 def test_a_poller_shares_a_poll_only_with_both_merge_and_match() -> None:
     async def poller(*_args: Any) -> PollResult:
         return PollResult(next_cursor={})

@@ -100,12 +100,19 @@ async def test_the_source_is_asked_with_the_agents_login_and_answers_once(
 async def test_a_failing_source_falls_back_to_a_typed_value(
     client: AsyncClient, polled: Polled
 ) -> None:
+    asked: list[int] = []
+
     async def broken(_login: dict[str, str]) -> list[dict[str, str]]:
+        asked.append(1)
         raise RuntimeError(f"upstream said: bad password {SECRET}")
 
     options.register_option_source(polled.source, "folders", broken)
 
     resp = await _options(client, polled, "folder")
+    # A failure is remembered briefly too: an editor that is opened again
+    # does not hammer a source that is down.
+    assert (await _options(client, polled, "folder")).json()["available"] is False
+    assert len(asked) == 1
 
     assert resp.status_code == 200
     assert resp.json() == {"options": [], "available": False, "truncated": False}
@@ -250,3 +257,31 @@ async def test_saving_takes_each_kind_and_refuses_what_does_not_fit(
     assert (by_key["channels"]["kind"], by_key["channels"]["maxItems"]) == ("list", 2)
     assert by_key["filter"]["help"] == "Only items with this text."
     assert by_key["mentions"]["default"] == "true"
+
+
+async def test_no_database_session_is_held_while_the_source_is_asked(
+    client: AsyncClient, polled: Polled, app_session: AppSessionFactory
+) -> None:
+    from sqlalchemy import text
+
+    from oc8.db.engine import get_sessionmaker
+
+    in_transaction: list[int] = []
+
+    async def folders(_login: dict[str, str]) -> list[dict[str, str]]:
+        # What this request's connections are doing while the far system is
+        # asked: none of them sits in an open transaction.
+        async with get_sessionmaker()() as other:
+            rows = await other.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction' "
+                    "AND pid <> pg_backend_pid() AND datname = current_database()"
+                )
+            )
+            in_transaction.append(int(rows.scalar_one()))
+        return [{"value": "INBOX"}]
+
+    options.register_option_source(polled.source, "folders", folders)
+
+    assert (await _options(client, polled, "folder")).json()["available"] is True
+    assert in_transaction == [0]

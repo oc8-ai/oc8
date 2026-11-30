@@ -210,10 +210,15 @@ async def _event_config(
     for key, field in declared.items():
         value = given.get(key)
         try:
-            if field.default_from and (value is None or value == "" or isinstance(value, str)):
+            # A setting filled from the connection's setup has no "emptied on
+            # purpose": empty means "what the setup says".
+            if field.default_from and (value is None or isinstance(value, str)):
                 if not (value or "").strip():
-                    value = await connection_setup_value(
-                        db, spec, agent_id=agent_id, target=target, key=field.default_from
+                    value = (
+                        await connection_setup_value(
+                            db, spec, agent_id=agent_id, target=target, key=field.default_from
+                        )
+                        or None
                     )
             out[key] = clean_value(field, value)
         except SettingRefused as exc:
@@ -223,6 +228,13 @@ async def _event_config(
     )
     if refused is not None:
         raise InvalidTriggerConfig(refused)
+    # What only the capa can judge: the settings as a whole (a trigger that
+    # watches nothing, two settings that exclude each other).
+    check = spec.registered.check if spec.registered is not None else None
+    if check is not None:
+        reason = check(dict(out))
+        if reason:
+            raise InvalidTriggerConfig(" ".join(str(reason).split())[:300])
     return out
 
 

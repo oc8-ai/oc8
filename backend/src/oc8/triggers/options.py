@@ -11,8 +11,10 @@ resolved the same way, as the poller gets.
 
 Core keeps the answer small and cheap: one call may take
 `OPTIONS_TIMEOUT_SECONDS`, at most `TRIGGER_OPTIONS_MAX` choices are kept,
-each cut to what the setting can store, and an answer is reused for
-`OPTIONS_TTL_SECONDS` per login. A source that fails, takes too long or
+each cut to what the setting can store, an answer is reused for
+`OPTIONS_TTL_SECONDS` per login (a failure for `FAILURE_TTL_SECONDS`), and
+no database session is held while the far system is asked (`prepare`, then
+`ask`). A source that fails, takes too long or
 answers nonsense gives no choices and `available = False`; the editor then
 takes a typed value, which the save checks like any other. Nothing a source
 says is trusted as more than a suggestion: the value saved is validated
@@ -43,6 +45,8 @@ logger = logging.getLogger(__name__)
 OPTIONS_TIMEOUT_SECONDS: float = 15.0
 #: Seconds an answer is reused for the same login and source.
 OPTIONS_TTL_SECONDS: float = 60.0
+#: Seconds a failure is remembered.
+FAILURE_TTL_SECONDS: float = 30.0
 _LABEL_MAX = 200
 _CACHE_MAX = 500
 
@@ -121,7 +125,19 @@ def bounded(raw: Any, *, value_max: int) -> SettingOptions:
     return SettingOptions(options=out, truncated=truncated)
 
 
-async def setting_options(
+@dataclass(frozen=True)
+class Question:
+    """A source to ask, with everything read from the database already:
+    asking it needs no session (`ask`)."""
+
+    source: OptionSource
+    login: dict[str, str]
+    cache_key: tuple[Any, ...]
+    value_max: int
+    name: str
+
+
+async def prepare(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
@@ -130,11 +146,13 @@ async def setting_options(
     event_type: str,
     key: str,
     creator: uuid.UUID | None = None,
-) -> SettingOptions | None:
-    """The choices of the setting `key` of the polled event, read through the
-    login the agent is fixed to for the event capa's tools (the organisation's,
-    or `creator`'s own as `fixed_login` allows). None when the event or the
-    setting does not exist or takes no options from the connection."""
+) -> Question | SettingOptions | None:
+    """Everything the database knows for the choices of the setting `key` of
+    the polled event, read through the login the agent is fixed to for the
+    event capa's tools (the organisation's, or `creator`'s own as
+    `fixed_login` allows): a `Question` for `ask`, the answer itself when it
+    is known already (cached, or nobody to ask), or None when the event or
+    the setting does not exist or takes no options from the connection."""
     from oc8.events.sources import _login_fields, fixed_login, polled_event_spec
 
     spec = await polled_event_spec(db, event_source, event_type)
@@ -148,25 +166,65 @@ async def setting_options(
     if source is None or target is None:
         return SettingOptions(available=False)
     cache_key = (tenant_id, target.kind, target.id, event_source, declared.options_from, key)
-    now = time.monotonic()
     cached = _cache.get(cache_key)
-    if cached is not None and now - cached[0] < OPTIONS_TTL_SECONDS:
+    if cached is not None and time.monotonic() < cached[0]:
         return cached[1]
-    value_max = TRIGGER_LIST_ITEM_MAX if declared.kind == "list" else TRIGGER_CONFIG_VALUE_MAX
     try:
         login, _secrets = await _login_fields(db, tenant_id, target, spec, {}, owner=creator)
-        raw = await asyncio.wait_for(source(login), timeout=OPTIONS_TIMEOUT_SECONDS)
-        result = bounded(raw, value_max=value_max)
+    except Exception as exc:  # the login cannot be used right now
+        logger.warning("option source %s: no login (%s)", event_source, type(exc).__name__)
+        return SettingOptions(available=False)
+    return Question(
+        source=source,
+        login=login,
+        cache_key=cache_key,
+        value_max=TRIGGER_LIST_ITEM_MAX if declared.kind == "list" else TRIGGER_CONFIG_VALUE_MAX,
+        name=f"{event_source}/{declared.options_from}",
+    )
+
+
+async def ask(question: Question) -> SettingOptions:
+    """Ask the source. Holds no database session: the caller ends its
+    transaction first, so a slow far system never keeps a connection busy.
+    A failure is an answer too (`available = False`), remembered for
+    `FAILURE_TTL_SECONDS` so an editor opened again does not hammer a source
+    that is down."""
+    try:
+        raw = await asyncio.wait_for(
+            question.source(question.login), timeout=OPTIONS_TIMEOUT_SECONDS
+        )
+        result = bounded(raw, value_max=question.value_max)
+        ttl = OPTIONS_TTL_SECONDS
     except Exception as exc:  # the editor falls back to a typed value
         # The class only: a source's own words may quote the login.
-        logger.warning(
-            "option source %s/%s failed (%s)",
-            event_source,
-            declared.options_from,
-            type(exc).__name__,
-        )
-        return SettingOptions(available=False)
+        logger.warning("option source %s failed (%s)", question.name, type(exc).__name__)
+        result = SettingOptions(available=False)
+        ttl = FAILURE_TTL_SECONDS
     if len(_cache) >= _CACHE_MAX:
         _cache.clear()
-    _cache[cache_key] = (now, result)
+    _cache[question.cache_key] = (time.monotonic() + ttl, result)
     return result
+
+
+async def setting_options(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    event_source: str,
+    event_type: str,
+    key: str,
+    creator: uuid.UUID | None = None,
+) -> SettingOptions | None:
+    """`prepare` and `ask` in one, for a caller whose session may stay open
+    (a test, a script). The API ends its transaction between the two."""
+    prepared = await prepare(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        event_source=event_source,
+        event_type=event_type,
+        key=key,
+        creator=creator,
+    )
+    return await ask(prepared) if isinstance(prepared, Question) else prepared

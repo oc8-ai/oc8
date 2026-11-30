@@ -356,14 +356,14 @@ async def list_trigger_setting_options(
     (`options_from`), read through the agent's fixed login for the event
     capa's tools (`oc8.triggers.options`). For whoever may change the agent's
     triggers. `available = false` means: type the value."""
-    from oc8.triggers.options import setting_options
+    from oc8.triggers.options import Question, ask, prepare
 
     agent = await db.get(m.Agent, agent_id)
     not_found = HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
     if agent is None or agent.deleted_at is not None:
         raise not_found
     await _authorize_trigger_write(request, db, principal, agent.department_id, not_found)
-    found = await setting_options(
+    found = await prepare(
         db,
         tenant_id=principal.tenant_id,
         agent_id=agent_id,
@@ -372,6 +372,12 @@ async def list_trigger_setting_options(
         key=key,
         creator=await _caller_member_id(db, principal),
     )
+    if isinstance(found, Question):
+        # Everything the database knows is read: end the transaction, so no
+        # connection is held while the far system is asked. Nothing below
+        # touches the session again.
+        await db.commit()
+        found = await ask(found)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "this setting has no options to list")
     return TriggerSettingOptionsDTO(

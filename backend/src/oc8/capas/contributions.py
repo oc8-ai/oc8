@@ -145,6 +145,7 @@ class PluginContributions:
         credential_type: str | None = None,
         merge: Callable[..., Any] | None = None,
         match: Callable[..., Any] | None = None,
+        check: Callable[..., Any] | None = None,
     ) -> None:
         """A poller for an event this plugin declares polled in its manifest
         (`[[plugin.triggers]]` with `polled = true`). Its source is the plugin's
@@ -158,7 +159,11 @@ class PluginContributions:
         -> config` and `match(config, payload) -> bool` core polls once for
         all of an agent's triggers, with the merged settings, and hands each
         event to the first trigger whose settings match its payload
-        (`oc8.events.sources._poll_group`)."""
+        (`oc8.events.sources._poll_group`).
+
+        `check(config) -> str | None` judges a trigger's settings as a whole
+        when it is saved, after each one passed its own declaration: a
+        sentence why they are refused ("name a channel to watch"), or None."""
         from oc8.events.sources import RegisteredPoller
 
         if not event_type:
@@ -167,7 +172,9 @@ class PluginContributions:
             raise ValueError("a poller must be callable")
         if (merge is None) != (match is None):
             raise ValueError("a poller that shares a poll needs both merge and match")
-        self.pollers[event_type] = RegisteredPoller(poller, credential_type, merge, match)
+        if check is not None and not callable(check):
+            raise ValueError("a poller's check must be callable")
+        self.pollers[event_type] = RegisteredPoller(poller, credential_type, merge, match, check)
 
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:
         """The choices of a trigger setting that names `options_from = name`

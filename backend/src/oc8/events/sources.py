@@ -151,6 +151,9 @@ class RegisteredPoller:
     #: (`_poll_group`). Neither: each trigger is polled on its own.
     merge: Merge | None = None
     match: Match | None = None
+    #: `(config) -> str | None`: why a trigger's settings are refused as a
+    #: whole, asked when a trigger is saved (`triggers.service`).
+    check: Callable[[dict[str, Any]], str | None] | None = None
 
     @property
     def shared(self) -> bool:
@@ -243,6 +246,7 @@ def register_poller(
     credential_type: str | None = None,
     merge: Merge | None = None,
     match: Match | None = None,
+    check: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> None:
     if not source or not event_type:
         raise ValueError("a poller needs a source and an event type")
@@ -250,7 +254,7 @@ def register_poller(
         raise ValueError("a poller must be callable")
     if (merge is None) != (match is None):
         raise ValueError("a poller that shares a poll needs both merge and match")
-    _POLLERS[(source, event_type)] = RegisteredPoller(poller, credential_type, merge, match)
+    _POLLERS[(source, event_type)] = RegisteredPoller(poller, credential_type, merge, match, check)
 
 
 def get_poller(source: str, event_type: str) -> RegisteredPoller | None:
@@ -884,31 +888,51 @@ def event_key(
 
 
 async def _baseline_id(db: AsyncSession, trigger: m.Trigger, target: LoginTarget) -> uuid.UUID:
-    """The id of the baseline `trigger` takes now: the one a sibling -- another
-    trigger of its agent on the same event and login that holds a position --
-    fires from, so the two share idempotency keys (`event_key`); else new."""
+    """The id of the baseline `trigger` takes now: the one its siblings --
+    the agent's other triggers on the same event and login that hold a
+    position -- fire from, so they share idempotency keys (`event_key`);
+    else new.
+
+    Atomic per agent: the agent's row is locked first, so two triggers of
+    one agent that take their baseline at the same moment (two scheduler
+    replicas) cannot each draw an id of their own. A sibling whose cursor
+    is from before baselines had an id (NULL) is given the id too --
+    otherwise it would keep a key of its own and the two could both fire
+    for one event; what it fired under its old key stays fired
+    (`_fire_events` still honours every older form)."""
+    await db.execute(select(m.Agent.id).where(m.Agent.id == trigger.agent_id).with_for_update())
     column = (
         m.Trigger.event_target_credential_id
         if target.kind == "credential"
         else m.Trigger.event_target_oauth_connection_id
     )
-    shared = await db.scalar(
-        select(m.EventSourceCursor.baseline_id)
-        .join(m.Trigger, m.Trigger.id == m.EventSourceCursor.trigger_id)
-        .where(
-            m.Trigger.agent_id == trigger.agent_id,
-            m.Trigger.kind == "event",
-            m.Trigger.event_source == trigger.event_source,
-            m.Trigger.event_type == trigger.event_type,
-            m.Trigger.id != trigger.id,
-            column == target.id,
-            m.EventSourceCursor.cursor.is_not(None),
-            m.EventSourceCursor.baseline_id.is_not(None),
+    siblings = (
+        (
+            await db.execute(
+                select(m.EventSourceCursor)
+                .join(m.Trigger, m.Trigger.id == m.EventSourceCursor.trigger_id)
+                .where(
+                    m.Trigger.agent_id == trigger.agent_id,
+                    m.Trigger.kind == "event",
+                    m.Trigger.event_source == trigger.event_source,
+                    m.Trigger.event_type == trigger.event_type,
+                    m.Trigger.id != trigger.id,
+                    column == target.id,
+                    m.EventSourceCursor.cursor.is_not(None),
+                )
+                .order_by(m.Trigger.created_at, m.Trigger.id)
+                .with_for_update()
+            )
         )
-        .order_by(m.Trigger.created_at, m.Trigger.id)
-        .limit(1)
+        .scalars()
+        .all()
     )
-    return shared or uuid.uuid4()
+    shared = next((row.baseline_id for row in siblings if row.baseline_id is not None), None)
+    baseline = shared or uuid.uuid4()
+    for row in siblings:
+        if row.baseline_id is None:
+            row.baseline_id = baseline
+    return baseline
 
 
 async def _already_fired(tenant_id: uuid.UUID, key: str) -> bool:
@@ -950,13 +974,24 @@ async def _fire_events(
     of the agent's other triggers already fired counts as fired."""
     fired = 0
     for event in events:
-        legacy = event_key(source, event.delivery_id, trigger_id, target, baseline_id)
         key = event_key(
             source, event.delivery_id, trigger_id, target, baseline_id, agent_id=agent_id
         )
-        if await _already_fired(tenant_id, key) or (
-            legacy != key and await _already_fired(tenant_id, legacy)
-        ):
+        # Every form the key ever had for this trigger: named by the agent
+        # (now), by the trigger, and from before baselines had an id.
+        forms = dict.fromkeys(
+            [
+                key,
+                event_key(source, event.delivery_id, trigger_id, target, baseline_id),
+                event_key(source, event.delivery_id, trigger_id, target, None),
+            ]
+        )
+        fired_before = False
+        for form in forms:
+            if await _already_fired(tenant_id, form):
+                fired_before = True
+                break
+        if fired_before:
             continue
         if fired >= MAX_EVENTS_PER_TICK:
             return False
@@ -1248,6 +1283,10 @@ async def _poll_group(
         }
         if len(rows) != len(ids):
             return 0, ids  # another replica is polling the group
+        if not any(row.next_poll_at is None or row.next_poll_at <= now for row in rows.values()):
+            # Listed as due before another replica polled it: checked again
+            # on the locked rows, as `_poll_trigger` does.
+            return 0, ids
         assert lead.event_source is not None and lead.event_type is not None
         retired = [await _agent_retired(db, member) for member in members]
         if any(retired):
@@ -1283,7 +1322,19 @@ async def _poll_group(
             ready.append((member, rows[member.id], checked[2]))
         if not ready or target is None:
             return 0, ids
-        position = next((row for _t, row, _c in ready if row.cursor is not None), None)
+        # Where the group stands is its freshest position: the cursor of the
+        # member polled successfully last. A member that sat out (its
+        # confirmation was pending, its settings did not fit) kept an old
+        # one, which must neither drag the group back nor be lost: it simply
+        # adopts the group's. Inside the cursor the poller keeps a position
+        # per thing watched, so what only that member watched starts from
+        # now, like anything that becomes watched later.
+        holders = [row for _t, row, _c in ready if row.cursor is not None]
+        position = max(
+            holders,
+            key=lambda row: row.last_ok_at or datetime.min.replace(tzinfo=UTC),
+            default=None,
+        )
         cursor = position.cursor if position is not None else None
         baseline_id = position.baseline_id if position is not None else None
         secret_forms: list[str] = []
