@@ -1,0 +1,16 @@
+kind = "preset"
+connection = "primary"
+key = "no_deletions"
+label = "With approval, never deletes"
+summary = "Like \"Approval before posting\", except deleting messages is not possible at all."
+recommended = false
+read = true
+modify = true
+approval_actions = ["modify"]
+approval_eur = ""
+only = [
+    "slack_list_channels", "slack_read_messages", "slack_read_thread",
+    "slack_get_message", "slack_lookup_user", "slack_get_attachment",
+    "slack_send_message", "slack_reply", "slack_send_direct_message",
+    "slack_add_reaction", "slack_edit_message", "slack_upload_file",
+]

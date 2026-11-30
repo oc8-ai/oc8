@@ -1,0 +1,21 @@
+# Operator setup form, interpreted generically by core. The bot lives entirely
+# in the shared credentials store (one login = one bot); this form only
+# chooses it. Which agent is which bot is the agent's own tool setting (a
+# fixed login).
+title = "Set up Slack"
+description = "Connect a Slack bot. 1. At api.slack.com/apps create an app in your own workspace (an app distributed to other workspaces outside the Slack Marketplace reads far too slowly for a bot). 2. Under OAuth & Permissions add the Bot Token Scopes chat:write, channels:history, groups:history, im:history, channels:read, groups:read, im:read, im:write, users:read, reactions:write, files:read and files:write. 3. Install the app to the workspace and copy the Bot User OAuth Token (xoxb-...). 4. Under App Home allow users to send messages to the app, if it should answer direct messages. 5. Invite the bot to each channel it should read or write in (/invite). 6. Save the token as a login here."
+submit_label = "Save & test"
+
+[[fields]]
+key = "department"
+label = "Department"
+kind = "department"
+required = false
+help = "The chosen bot is enabled for this department; leave it empty to enable it for all departments."
+
+[[fields]]
+key = "bot"
+label = "Bot"
+kind = "credential"
+credential_type = "slack_bot"
+help = "The login is only chosen here, never copied: its token is read from the login each time the tools start, so replacing the token takes effect everywhere."

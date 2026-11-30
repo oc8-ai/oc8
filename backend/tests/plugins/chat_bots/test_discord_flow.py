@@ -8,9 +8,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
 
-import httpx
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
@@ -22,68 +20,9 @@ from oc8.runtime.queue import RunQueue
 from oc8.triggers import options
 from tests.conftest import AppSessionFactory
 from tests.plugins.chat_bots import flow
+from tests.plugins.chat_bots.fakes import SALES, SUPPORT, TOKEN, Discord
 
 pytestmark = pytest.mark.asyncio
-
-TOKEN = "discord-bot-token.s3cr3t"
-BOT = {"id": "900000000000000001", "username": "helper", "global_name": "Helper", "bot": True}
-ANN = {"id": "500000000000000001", "username": "ann", "global_name": "Ann"}
-GUILD = "800000000000000001"
-SUPPORT, SALES = "700000000000000001", "700000000000000002"
-
-
-class Discord:
-    def __init__(self) -> None:
-        self.messages: dict[str, list[dict[str, Any]]] = {SUPPORT: [], SALES: []}
-        self._next = 100000000000000000
-
-    def post(self, channel: str, text: str, *, mention: bool = False) -> str:
-        self._next += 1
-        self.messages[channel].append(
-            {
-                "id": str(self._next),
-                "channel_id": channel,
-                "type": 0,
-                "author": ANN,
-                "content": text,
-                "timestamp": "2026-11-30T10:00:00+00:00",
-                "mentions": [BOT] if mention else [],
-                "attachments": [],
-            }
-        )
-        return str(self._next)
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.host == "discord.com"
-        assert request.headers["Authorization"] == f"Bot {TOKEN}"
-        path = request.url.path.removeprefix("/api/v10")
-        if path == "/users/@me":
-            return httpx.Response(200, json=BOT)
-        if path == "/users/@me/guilds":
-            return httpx.Response(200, json=[{"id": GUILD, "name": "Acme"}])
-        if path == f"/guilds/{GUILD}/channels":
-            return httpx.Response(
-                200,
-                json=[
-                    {"id": SUPPORT, "type": 0, "name": "support", "position": 0},
-                    {"id": SALES, "type": 0, "name": "sales", "position": 1},
-                ],
-            )
-        if path == f"/guilds/{GUILD}/threads/active":
-            return httpx.Response(200, json={"threads": []})
-        if found := re.fullmatch(r"/channels/(\d+)", path):
-            name = "support" if found.group(1) == SUPPORT else "sales"
-            return httpx.Response(
-                200, json={"id": found.group(1), "type": 0, "name": name, "guild_id": GUILD}
-            )
-        if found := re.fullmatch(r"/channels/(\d+)/messages", path):
-            stored = self.messages[found.group(1)]
-            after = int(request.url.params.get("after", "0"))
-            limit = int(request.url.params["limit"])
-            newer = [m for m in stored if int(m["id"]) > after]
-            page = newer[:limit] if "after" in request.url.params else newer[-limit:]
-            return httpx.Response(200, json=list(reversed(page)))
-        raise AssertionError(f"unexpected Discord call {request.method} {path}")
 
 
 @pytest.fixture(autouse=True)
