@@ -1260,6 +1260,7 @@ def _imap_search(
             s = _SIZE.search(raw)
             meta[int(m.group(1))] = {
                 "unread": b"\\Seen" not in (f.group(1) if f else b""),
+                "answered": b"\\Answered" in (f.group(1) if f else b""),
                 "size": int(s.group(1)) if s else 0,
             }
         _, headers = conn.uid("FETCH", uid_set, f"(UID BODY.PEEK[HEADER.FIELDS {_HEADER_FIELDS}])")
@@ -1276,7 +1277,7 @@ def _imap_search(
                 "subject": _header(msg, "Subject"),
                 "date": _header(msg, "Date"),
                 "message_id": _header(msg, "Message-ID"),
-                **meta.get(uid, {"unread": False, "size": 0}),
+                **meta.get(uid, {"unread": False, "answered": False, "size": 0}),
             }
         return [found[u] for u in uids if u in found]
 
@@ -2144,9 +2145,36 @@ def reply(
     )
     _attach(msg, _attachment_data(attachments))
     result = _deliver(account, guard, msg, recipients)
+    marked = _mark_answered(account, guard, mail_id)
+    if marked:
+        note = " ".join(n for n in (note, marked) if n)
     if note:
         result["note"] = " ".join(n for n in (note, result.get("note")) if n)
     return result
+
+
+_NOT_MARKED_NOTE = "The reply was sent, but the original could not be marked as answered and read."
+
+
+def _mark_answered(account: Account, guard: Guard | None, mail_id: str) -> str:
+    """Mark the answered mail `\\Answered` and `\\Seen`, like a mail program
+    does: it is done, and a later search must not offer it again as open.
+    The reply is already out, so a failure here is a note, never an error.
+    POP3 keeps no flags: nothing to do."""
+    if account.incoming_protocol == "pop3":
+        return ""
+    try:
+        parsed_id = ImapId.parse(mail_id)
+        with imap_session(account, guard) as conn:
+            _select_id(conn, parsed_id, readonly=False)
+            _ok(
+                *conn.uid("STORE", str(parsed_id.uid), "+FLAGS", "(\\Answered \\Seen)"),
+                "The server refused to change the mail's flags.",
+            )
+    except Exception as exc:
+        logger.info("marking an answered mail failed: %s", type(exc).__name__)
+        return _NOT_MARKED_NOTE
+    return ""
 
 
 def _domain(address: str) -> str:

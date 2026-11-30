@@ -112,4 +112,52 @@ describe("Live tab layout", () => {
     expect(fit(720)).toBe("320px");
     rect.mockRestore();
   });
+
+  it("does not leave the Copilot button's room empty under the chat on a wide screen", () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      top: 447,
+      bottom: 900,
+      left: 0,
+      right: 0,
+      width: 0,
+      height: 0,
+    } as DOMRect);
+    const original = window.matchMedia;
+    const media = (wide: boolean) =>
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: (query: string) => ({
+          matches: wide,
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+        }),
+      });
+    const frame = () => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+      const view = render(
+        <QueryClientProvider client={new QueryClient()}>
+          {/* 32px page margin, 112px bottom padding kept for the button. */}
+          <main style={{ paddingTop: "32px", paddingBottom: "112px" }}>
+            <LiveTimeline agentId="a" departmentId={null} promptStarters={[]} />
+          </main>
+        </QueryClientProvider>,
+      );
+      const style = screen.getByTestId("live-frame").style;
+      const out = { height: style.height, marginBottom: style.marginBottom };
+      view.unmount();
+      return out;
+    };
+    // Wide: down to one page margin, the rest of the padding given back, so
+    // the page itself does not scroll.
+    media(true);
+    expect(frame()).toEqual({ height: "421px", marginBottom: "-80px" });
+    // Narrow: the composer would sit under the button -- the room stays.
+    media(false);
+    expect(frame()).toEqual({ height: "341px", marginBottom: "" });
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: original });
+    rect.mockRestore();
+  });
 });
