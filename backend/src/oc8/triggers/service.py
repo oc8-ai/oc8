@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import secrets
 import uuid
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
 #: unguessable on its own, not just unique.
 _WEBHOOK_TOKEN_BYTES = 32
 
+
+logger = logging.getLogger(__name__)
 
 #: How many triggers one agent may have on the same polled event.
 MAX_TRIGGERS_PER_POLLED_EVENT = 10
@@ -232,7 +235,21 @@ async def _event_config(
     # watches nothing, two settings that exclude each other).
     check = spec.registered.check if spec.registered is not None else None
     if check is not None:
-        reason = check(dict(out))
+        try:
+            reason = check(dict(out))
+        except Exception as exc:
+            # A capa's bug is a refused save, not a server error; what it
+            # raised may quote settings or internals, so only its class is
+            # logged and nothing of it is shown.
+            logger.warning(
+                "trigger settings check of %s/%s failed (%s)",
+                spec.source,
+                spec.event_type,
+                type(exc).__name__,
+            )
+            raise InvalidTriggerConfig(
+                "the settings could not be checked: try again, or change them"
+            ) from None
         if reason:
             raise InvalidTriggerConfig(" ".join(str(reason).split())[:300])
     return out

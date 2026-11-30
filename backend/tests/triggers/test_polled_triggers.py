@@ -341,3 +341,30 @@ async def test_another_integrity_error_is_not_reported_as_a_duplicate(
     monkeypatch.setattr("oc8.triggers.service._check_polled_target", passes)
     with pytest.raises(IntegrityError):
         await _create(app_session, polled, target=uuid.uuid4())
+
+
+async def test_a_capas_check_that_raises_refuses_the_save_without_its_words(
+    app_session: AppSessionFactory, polled: Polled, caplog: pytest.LogCaptureFixture
+) -> None:
+    from oc8.events.sources import register_poller
+    from tests.events.polled import CREDENTIAL_TYPE
+
+    def check(_config: dict[str, Any]) -> str | None:
+        raise KeyError("an internal detail s3cr3t")
+
+    register_poller(
+        polled.source,
+        polled.event_type,
+        FakePoller(_never),
+        credential_type=CREDENTIAL_TYPE,
+        check=check,
+    )
+
+    # A bug in a capa's check is a refused save, never a server error, and
+    # nothing of what it raised reaches the person.
+    with pytest.raises(InvalidTriggerConfig) as refused:
+        await _create(app_session, polled, target=polled.credential_id)
+
+    assert str(refused.value) == "the settings could not be checked: try again, or change them"
+    assert "s3cr3t" not in str(refused.value)
+    assert "KeyError" in caplog.text and "s3cr3t" not in caplog.text

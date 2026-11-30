@@ -921,7 +921,9 @@ async def _baseline_id(db: AsyncSession, trigger: m.Trigger, target: LoginTarget
                     m.EventSourceCursor.cursor.is_not(None),
                 )
                 .order_by(m.Trigger.created_at, m.Trigger.id)
-                .with_for_update()
+                # Only the cursor rows: the sibling triggers themselves are
+                # read, not changed, and stay free for whoever edits them.
+                .with_for_update(of=m.EventSourceCursor)
             )
         )
         .scalars()
