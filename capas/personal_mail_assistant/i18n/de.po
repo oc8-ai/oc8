@@ -1,0 +1,13 @@
+#
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Personal mail assistant"
+msgstr "Persönlicher Mail-Assistent"
+
+msgid ""
+"Your own assistant for your mailbox: reads new mail, sorts it, answers what "
+"it can and asks you about the rest"
+msgstr ""
+"Dein eigener Assistent für dein Postfach: liest neue Mails, sortiert sie, "
+"beantwortet, was er kann, und fragt dich beim Rest"
