@@ -893,6 +893,17 @@ def match(config: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
     return bool(payload.get("mentions_bot")) or not _on(config.get("only_mentions"), True)
 
 
+def check(config: Mapping[str, Any]) -> str | None:
+    """Why a trigger's settings are refused as a whole: one that watches
+    nothing would never start the agent, and say nothing about it."""
+    if not _channels(config.get("channels")) and not _on(config.get("direct_messages"), True):
+        return (
+            "Choose at least one channel to watch, or switch direct messages on: with "
+            "neither, this trigger would never fire."
+        )
+    return None
+
+
 def render_summary(payload: Mapping[str, Any]) -> str:
     """The plain text the agent's run receives for a new message: where it
     came from, the id the tools take, who wrote it, its files, and last its

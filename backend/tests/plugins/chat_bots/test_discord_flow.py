@@ -87,6 +87,8 @@ async def test_two_triggers_on_one_bot_start_one_run_per_message_with_the_messag
         client, tenant, agent_id, "discord", eventConfig={"only_mentions": "sometimes"}
     )
     assert refused.status_code == 422 and "on or off" in refused.json()["detail"]
+    nothing = await flow.create_trigger(client, tenant, agent_id, "discord", eventConfig={})
+    assert nothing.status_code == 422 and "would never fire" in nothing.json()["detail"]
     support = await flow.create_trigger(
         client, tenant, agent_id, "discord", name="Support", eventConfig={"channels": [SUPPORT]}
     )

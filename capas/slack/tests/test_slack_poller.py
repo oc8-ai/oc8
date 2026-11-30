@@ -472,3 +472,12 @@ async def test_a_conversation_that_cannot_be_read_is_named_dropped_and_the_rest_
     assert [e.payload["text"] for e in result.events] == ["Still heard"]
     assert any(f"conversation {SALES} cannot be read" in r for r in result.skipped)
     assert SALES not in result.next_cursor["channels"]
+
+
+def test_a_trigger_that_watches_nothing_is_refused_on_save(slack_core_api: ModuleType) -> None:
+    check = slack_core_api.check
+    assert "never fire" in check({"channels": [], "direct_messages": False})
+    # Entries that are no ids watch nothing either.
+    assert "never fire" in check({"channels": ["general"], "direct_messages": "false"})
+    assert check({"channels": [SUPPORT], "direct_messages": False}) is None
+    assert check({"channels": [], "direct_messages": True}) is None

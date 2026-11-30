@@ -456,3 +456,12 @@ async def test_a_server_the_bot_was_removed_from_is_named_and_the_rest_still_pol
     # What was lost is forgotten: when access returns it starts from then.
     assert other not in result.next_cursor["channels"]
     assert other not in result.next_cursor["info"]
+
+
+def test_a_trigger_that_watches_nothing_is_refused_on_save(discord_core_api: ModuleType) -> None:
+    check = discord_core_api.check
+    assert "never fire" in check({"channels": [], "dm_users": [], "only_mentions": True})
+    # Entries that are no ids watch nothing either.
+    assert "never fire" in check({"channels": ["support"], "dm_users": []})
+    assert check({"channels": [SUPPORT]}) is None
+    assert check({"channels": [], "dm_users": [ANN]}) is None

@@ -17,7 +17,7 @@ kind = "preset"
 connection = "primary"
 key = "answer_on_its_own"
 label = "Answer on its own, max 200 replies a day"
-summary = "Reads messages and answers them on its own, without approval: it can reply in the thread of a message and add reactions, up to 200 replies a day per agent (the count resets at 00:00 UTC; a reply counts once it was handed to the tool, even if posting then failed). It answers anyone who can write to it, and may tell them what it knows. It cannot start conversations, send direct messages or files, edit or delete. For a workspace with sensitive channels, choose Approval before posting."
+summary = "Reads messages and answers them on its own, without approval: it can reply in the thread of a message and add reactions, up to 200 replies and 500 reactions a day per agent (the counts reset at 00:00 UTC; a reply counts once it was handed to the tool, even if posting then failed). It answers anyone who can write to it, and may tell them what it knows. It cannot start conversations, send direct messages or files, edit or delete. For a workspace with sensitive channels, choose Approval before posting."
 recommended = false
 read = true
 modify = true
@@ -30,4 +30,7 @@ only = [
 ]
 limits = [
     { tools = ["slack_reply"], max = 200, per = "day" },
+    # A reaction reaches people too, if less loudly: bounded on its own, so a
+    # loop cannot decorate a channel without end.
+    { tools = ["slack_add_reaction"], max = 500, per = "day" },
 ]

@@ -74,6 +74,11 @@ async def channel_options(login_fields: dict[str, str]) -> list[dict[str, str]]:
 
 def register(contrib: Any) -> None:
     contrib.add_poller(
-        EVENT_TYPE, poll, credential_type=CREDENTIAL_TYPE, merge=api.merge, match=api.match
+        EVENT_TYPE,
+        poll,
+        credential_type=CREDENTIAL_TYPE,
+        merge=api.merge,
+        match=api.match,
+        check=api.check,
     )
     contrib.add_trigger_options("channels", channel_options)

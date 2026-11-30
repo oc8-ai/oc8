@@ -95,6 +95,9 @@ def test_loading_the_capa_registers_a_shared_poller_and_the_channel_choices() ->
     assert registered.credential_type == "discord_bot"
     # One poll for all of an agent's triggers on the event.
     assert registered.shared
+    # ... and a trigger that watches nothing is refused when it is saved.
+    assert registered.check is not None
+    assert registered.check({"channels": []}) is not None
     assert callable(trigger_options_for("discord")["channels"])
 
 
@@ -197,9 +200,10 @@ def test_presets_default_to_approval_and_cap_answering_on_its_own() -> None:
     assert answer.approval_actions == []
     assert sorted(answer.only) == sorted([*READ, "discord_reply", "discord_add_reaction"])
     assert [limit.to_json() for limit in answer.limits] == [
-        {"tools": ["discord_reply"], "max": 200, "per": "day"}
+        {"tools": ["discord_reply"], "max": 200, "per": "day"},
+        {"tools": ["discord_add_reaction"], "max": 500, "per": "day"},
     ]
-    assert "200 replies a day per agent" in answer.summary
+    assert "200 replies and 500 reactions a day per agent" in answer.summary
     assert "anyone who can write to it" in answer.summary
     # Every preset names only tools that exist.
     for preset in presets.values():
