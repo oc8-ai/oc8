@@ -17,6 +17,18 @@ import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 /** The arguments that carry a message's text, in the order looked for. */
 const BODY_KEYS = ["body", "text", "message", "content", "body_text", "body_html", "comment"];
 const SUBJECT_KEYS = ["subject", "title"];
+/** What a file attachment may hold besides its name and stay "a file". */
+const FILE_KEYS = new Set([
+  "filename",
+  "name",
+  "mimetype",
+  "mime_type",
+  "content_type",
+  "size",
+  "data",
+  "datas",
+  "content",
+]);
 
 export interface MessageShape {
   subject: string | null;
@@ -35,8 +47,13 @@ export function argText(value: unknown): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return "—";
     if (value.every((v) => typeof v === "string" || typeof v === "number")) return value.join(", ");
+    // By name only for a plain file: an object holding anything more (a
+    // recipient's address beside their name) is shown whole.
     const names = value.map((v) =>
-      v && typeof v === "object"
+      v &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      Object.keys(v).every((k) => FILE_KEYS.has(k))
         ? ((v as Record<string, unknown>).filename ?? (v as Record<string, unknown>).name)
         : undefined,
     );
