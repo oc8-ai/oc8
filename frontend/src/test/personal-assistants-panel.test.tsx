@@ -1,13 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { granted, getMock, postMock, toastErrorMock, toastSuccessMock } = vi.hoisted(() => ({
+const { granted, getMock } = vi.hoisted(() => ({
   granted: { current: new Set<string>() },
   getMock: vi.fn(),
-  postMock: vi.fn(),
-  toastErrorMock: vi.fn(),
-  toastSuccessMock: vi.fn(),
 }));
 
 vi.mock("@/lib/governance-hooks", () => ({
@@ -15,35 +13,29 @@ vi.mock("@/lib/governance-hooks", () => ({
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
-  return { ...actual, api: { get: getMock, post: postMock } };
+  return { ...actual, api: { get: getMock, post: vi.fn() } };
 });
-vi.mock("sonner", () => ({ toast: { error: toastErrorMock, success: toastSuccessMock } }));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
   return {
     ...actual,
-    Link: ({ children, params }: { children: React.ReactNode; params?: { id: string } }) => (
-      <a href={`/agents/${params?.id}`}>{children}</a>
-    ),
+    Link: ({
+      children,
+      to,
+      params,
+    }: {
+      children: ReactNode;
+      to: string;
+      params?: { id: string };
+    }) => <a href={params ? to.replace("$id", params.id) : to}>{children}</a>,
   };
 });
 
 import { ApiError } from "@/lib/api";
 import { PersonalAssistantsPanel } from "@/components/personal-assistants-panel";
+import { hireErrorText } from "@/lib/personal-hire";
 
 const DEPT = { id: "d1", name: "Ada's assistants", kind: "personal" };
-const TEMPLATES: unknown[] = [
-  {
-    capaId: "c1",
-    name: "helper",
-    label: "Helper",
-    summary: "Helps you",
-    hireToken: "tok1",
-    grants: { tools: [], skills: [] },
-    connectionsAny: [],
-    connectionsOptional: [],
-  },
-];
 
 let mine: { enabled: boolean; department: unknown };
 let agents: unknown[];
@@ -53,19 +45,15 @@ beforeEach(() => {
   mine = { enabled: true, department: null };
   agents = [];
   getMock.mockReset();
-  postMock.mockReset();
-  toastErrorMock.mockReset();
-  toastSuccessMock.mockReset();
   getMock.mockImplementation((path: string) => {
     if (path === "/personal-department") return Promise.resolve(mine);
-    if (path === "/personal-department/templates") return Promise.resolve(TEMPLATES);
     if (path.startsWith("/agents")) return Promise.resolve({ items: agents, totalCount: 1 });
     return Promise.resolve([]);
   });
-  postMock.mockResolvedValue({ agentId: "a9", departmentId: "d1" });
 });
 
-function renderPanel(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+function renderPanel() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
       <PersonalAssistantsPanel />
@@ -74,95 +62,6 @@ function renderPanel(qc = new QueryClient({ defaultOptions: { queries: { retry: 
 }
 
 describe("PersonalAssistantsPanel", () => {
-  it("lists personal templates and hires one", async () => {
-    renderPanel();
-    expect(await screen.findByText("Helper")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: /hire/i }));
-    await waitFor(() =>
-      expect(postMock).toHaveBeenCalledWith("/personal-department/agents", {
-        capaId: "c1",
-        hireToken: "tok1",
-      }),
-    );
-    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
-  });
-
-  it("refetches the templates when the one-click hire answers hire_changed", async () => {
-    postMock.mockRejectedValue(new ApiError("x", 409, { detail: { error: "hire_changed" } }));
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const spy = vi.spyOn(qc, "invalidateQueries");
-    renderPanel(qc);
-    fireEvent.click(await screen.findByRole("button", { name: /hire/i }));
-    await waitFor(() =>
-      expect(spy).toHaveBeenCalledWith({ queryKey: ["personal-department", "templates"] }),
-    );
-  });
-
-  it("opens the dialog for a template that grants tools even with no login", async () => {
-    TEMPLATES.push({
-      capaId: "c3",
-      name: "g",
-      label: "Granting helper",
-      summary: "",
-      hireToken: "tok3",
-      grants: { tools: ["calendar"], skills: [] },
-      connectionsAny: [],
-      connectionsOptional: [],
-    });
-    try {
-      renderPanel();
-      await screen.findByText("Granting helper");
-      fireEvent.click(screen.getAllByRole("button", { name: /hire/i })[1]);
-      expect(
-        await screen.findByLabelText(/let this assistant use my account/i),
-      ).toBeInTheDocument();
-      expect(postMock).not.toHaveBeenCalled();
-    } finally {
-      TEMPLATES.pop();
-    }
-  });
-
-  it("opens the hire dialog for a template that connects to a login", async () => {
-    TEMPLATES.push({
-      capaId: "c2",
-      name: "mail",
-      label: "Mail helper",
-      summary: "",
-      hireToken: "tok2",
-      grants: { tools: ["email"], skills: [] },
-      connectionsAny: [
-        {
-          integration: "email",
-          label: "Email",
-          kind: "credential",
-          provider: null,
-          credentialType: "mail_account",
-          available: true,
-        },
-      ],
-      connectionsOptional: [],
-    });
-    try {
-      renderPanel();
-      await screen.findByText("Mail helper");
-      fireEvent.click(screen.getAllByRole("button", { name: /hire/i })[1]);
-      expect(
-        await screen.findByLabelText(/let this assistant use my account/i),
-      ).toBeInTheDocument();
-      expect(postMock).not.toHaveBeenCalled();
-    } finally {
-      TEMPLATES.pop();
-    }
-  });
-
-  it("refreshes the admin's personal-department list after a hire", async () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const spy = vi.spyOn(qc, "invalidateQueries");
-    renderPanel(qc);
-    fireEvent.click(await screen.findByRole("button", { name: /hire/i }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: ["personal-departments"] }));
-  });
-
   it("lists my personal agents linking to their pages", async () => {
     mine = { enabled: true, department: DEPT };
     agents = [{ id: "a1", name: "Pia" }];
@@ -172,13 +71,27 @@ describe("PersonalAssistantsPanel", () => {
     expect(getMock).toHaveBeenCalledWith(expect.stringContaining("departmentId=d1"));
   });
 
-  it("says personal departments are off and offers no hire", async () => {
+  it("sends the member to their personal department to hire, like any agent", async () => {
+    mine = { enabled: true, department: DEPT };
+    renderPanel();
+    const link = (await screen.findByText(/open my personal department/i)).closest("a");
+    expect(link).toHaveAttribute("href", "/departments/d1");
+    expect(screen.queryByRole("button", { name: /hire/i })).toBeNull();
+  });
+
+  it("points to the departments list before the department exists", async () => {
+    renderPanel();
+    const link = (await screen.findByText(/open my personal department/i)).closest("a");
+    expect(link).toHaveAttribute("href", "/departments");
+  });
+
+  it("says personal departments are off", async () => {
     mine = { enabled: false, department: DEPT };
     agents = [{ id: "a1", name: "Pia" }];
     renderPanel();
     expect(await screen.findByText("Pia")).toBeInTheDocument();
     expect(screen.getByText(/new hires are (turned )?off/i)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /hire/i })).toBeNull();
+    expect(screen.queryByText(/open my personal department/i)).toBeNull();
   });
 
   it("renders nothing without department:own", async () => {
@@ -189,29 +102,24 @@ describe("PersonalAssistantsPanel", () => {
       expect(getMock).not.toHaveBeenCalled();
     });
   });
+});
 
-  it("disables the button while hiring", async () => {
-    postMock.mockReturnValue(new Promise(() => {}));
-    renderPanel();
-    const btn = await screen.findByRole("button", { name: /hire/i });
-    fireEvent.click(btn);
-    await waitFor(() => expect(btn).toBeDisabled());
-  });
-
+describe("hireErrorText", () => {
+  const t = (en: string) => en;
   it.each([
     [409, { error: "personal_agent_limit" }, /maximum number of personal assistants/i],
     [403, { error: "personal_departments_disabled" }, /turned off/i],
     [404, "plugin not enabled", /not available/i],
     [422, { error: "template_not_personal" }, /not available/i],
+    [422, { error: "login_not_usable" }, /can't be used/i],
+    [409, { error: "hire_changed" }, /changed/i],
+    [422, { code: "credential_incomplete", missing: ["host"] }, /missing details/i],
     [400, "tools outside the frame", /organisation's rules/i],
     [500, "boom", /couldn't hire/i],
-  ])("maps a %s hire error to a readable toast", async (status, detail, text) => {
-    const body = { detail };
-    postMock.mockRejectedValue(
-      new ApiError(typeof detail === "string" ? detail : JSON.stringify(detail), status, body),
-    );
-    renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: /hire/i }));
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringMatching(text)));
+  ])("maps a %s hire error to a readable reason", (status, detail, text) => {
+    const err = new ApiError(typeof detail === "string" ? detail : JSON.stringify(detail), status, {
+      detail,
+    });
+    expect(hireErrorText(err, t)).toMatch(text);
   });
 });

@@ -1,7 +1,6 @@
 import { ApiError } from "@/lib/api";
 import { errorCode } from "@/lib/hire-error";
 import type { Connection } from "@/lib/connections";
-import type { PersonalTemplateDTO } from "@/lib/hooks";
 import type { useT } from "@/lib/i18n";
 
 type T = ReturnType<typeof useT>;
@@ -75,18 +74,6 @@ export function hireErrorText(err: unknown, t: T): string {
       "Dieser Assistent ist nach den Regeln deiner Organisation nicht erlaubt",
     );
   return t("Couldn't hire the assistant", "Assistent konnte nicht eingestellt werden");
-}
-
-/** Whether the hire needs the dialog: the member consents to what the
- *  assistant gets (any tool or skill) and chooses its logins. Only a template
- *  that connects to nothing and grants nothing hires in one click. */
-export function needsHireDialog(tpl: PersonalTemplateDTO): boolean {
-  return (
-    tpl.connectionsAny.length > 0 ||
-    tpl.connectionsOptional.length > 0 ||
-    tpl.grants.tools.length > 0 ||
-    tpl.grants.skills.length > 0
-  );
 }
 
 /** The member's own logins of `integration` a hire may bind: OAuth that is

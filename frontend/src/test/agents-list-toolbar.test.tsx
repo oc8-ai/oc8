@@ -33,6 +33,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 const useAgentsMock = vi.fn();
 
 vi.mock("@/lib/hooks", () => ({
+  useMyPersonalDepartment: () => ({ data: undefined }),
+  usePersonalTemplates: () => ({ data: [] }),
+  useAgentTemplates: () => ({ data: [] }),
+  useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useAgents: (params: unknown) => useAgentsMock(params),
   useDepartments: () => ({ data: { items: [], totalCount: 0 } }),
   useRestoreAgent: () => ({ mutate: vi.fn(), isPending: false }),

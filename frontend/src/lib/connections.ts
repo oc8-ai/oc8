@@ -217,10 +217,11 @@ export function useIntegrations() {
   });
 }
 
-export function useMyConnections() {
+export function useMyConnections(enabled = true) {
   return useQuery({
     queryKey: connectionKeys.mine,
     queryFn: () => api.get<Connection[]>("/connections/mine"),
+    enabled,
   });
 }
 
