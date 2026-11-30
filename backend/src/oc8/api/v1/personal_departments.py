@@ -27,8 +27,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agents.hire import unusable_model_reason
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1._serializers import department_to_dto
+from oc8.api.v1._template_preview import TemplateAgentPreviewDTO, template_preview_dto
 from oc8.api.v1.departments import (
     DepartmentToolsDTO,
     DepartmentToolsWriteRequest,
@@ -47,7 +49,12 @@ from oc8.authz.permissions import (
 )
 from oc8.authz.scope import scope_for_principal
 from oc8.capas.manifest import TemplateAgent
-from oc8.capas.service import PluginError, instantiate_agent, template_scope
+from oc8.capas.service import (
+    HireOverrides,
+    PluginError,
+    instantiate_agent,
+    template_scope,
+)
 from oc8.departments.frames import FrameChangeRefused, deviation_counts, validate_frame_tools
 from oc8.departments.owner_confirmation import (
     ConfirmationChanged,
@@ -134,6 +141,7 @@ class PersonalTemplateDTO(CamelModel):
     #: version, its setup, the frame tools or the skills changed since.
     hire_token: str
     grants: HireGrantsDTO
+    agent: TemplateAgentPreviewDTO
     #: Left out for a template that connects to nothing.
     #: The member chooses a login for one of these at hire.
     connections_any: list[TemplateConnectionDTO] = []
@@ -167,6 +175,14 @@ class HirePersonalRequest(CamelModel):
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=_AGENT_NAME_MAX_LENGTH)]
         | None
     ) = None
+    #: What the hire wizard changed on top of the template; None keeps the
+    #: template's. Like the name, none of them grants anything.
+    role_title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = (
+        None
+    )
+    mission: Annotated[str, StringConstraints(max_length=20000)] | None = None
+    model_config_id: uuid.UUID | None = None
+    avatar_color: Annotated[str, StringConstraints(max_length=64)] | None = None
     #: The login for one of the template's `connections_any`.
     connection: HireConnection | None = None
     #: Logins for any of the template's `connections_optional`.
@@ -340,6 +356,7 @@ async def list_personal_templates(
                 summary=str(mf.get("summary", "")),
                 hire_token=offer.token,
                 grants=HireGrantsDTO(tools=offer.tools, skills=offer.skills),
+                agent=await template_preview_dto(db, version),
                 **connections,
             )
         )
@@ -414,6 +431,10 @@ async def hire_personal_agent(
         raise HTTPException(unprocessable, {"error": exc.error}) from exc
     if bindings and not body.confirm_share:
         raise HTTPException(unprocessable, {"error": "confirm_share_required"})
+    if body.model_config_id is not None:
+        reason = await unusable_model_reason(db, body.model_config_id)
+        if reason is not None:
+            raise HTTPException(unprocessable, reason)
     try:
         dept = await get_or_create_personal_department(db, member=member)
     except PersonalDepartmentsDisabled as exc:  # pragma: no cover - checked above
@@ -450,6 +471,12 @@ async def hire_personal_agent(
             owner_hire=True,
             hired_by=member.id,
             bindings=bindings,
+            overrides=HireOverrides(
+                role_title=body.role_title,
+                mission=body.mission,
+                model_config_id=body.model_config_id,
+                avatar_color=body.avatar_color,
+            ),
         )
     except PersonalDepartmentRefused as exc:  # the cap, or the owner left (`instantiate_agent`)
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc

@@ -149,6 +149,15 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
         listed = await c.get("/api/v1/personal-department/templates", headers=member)
         assert listed.status_code == 200, listed.text
         (offer,) = [t for t in listed.json() if t["capaId"] == template_id]
+        # What the template fills the hire wizard with.
+        assert offer["agent"]["name"] == "Mail assistant"
+        assert offer["agent"]["roleTitle"] == "Personal mail assistant"
+        assert "mailbox" in offer["agent"]["mission"]
+        assert {(t["kind"], t["source"]) for t in offer["agent"]["triggers"]} == {
+            ("event", "email"),
+            ("event", "google_workspace"),
+            ("event", "microsoft365"),
+        }
 
         r = await c.post(
             "/api/v1/personal-department/agents",
@@ -157,6 +166,11 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
                 "hireToken": offer["hireToken"],
                 "connection": {"integration": "email", "credentialId": credential_id},
                 "confirmShare": True,
+                # Changed in the wizard on top of the template.
+                "name": "Ada's inbox",
+                "roleTitle": "Inbox helper",
+                "mission": "Answer only mails from customers.",
+                "avatarColor": "oklch(0.7 0.1 200)",
             },
             headers=member,
         )
@@ -166,6 +180,10 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
+        assert agent.name == "Ada's inbox"
+        assert agent.role_title == "Inbox helper"
+        assert agent.mission == "Answer only mails from customers."
+        assert agent.presentation["avatar_color"] == "oklch(0.7 0.1 200)"
         dept = await db.get(m.Department, agent.department_id)
         assert dept is not None and dept.kind == "personal" and dept.owner_member_id == member_id
 

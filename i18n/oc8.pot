@@ -371,6 +371,9 @@ msgstr ""
 msgid "Add…"
 msgstr ""
 
+msgid "Additional trigger"
+msgstr ""
+
 msgid "Admin"
 msgstr ""
 
@@ -863,9 +866,6 @@ msgstr ""
 msgid "Assignment cleared — that person’s token decides again."
 msgstr ""
 
-msgid "Assistant hired"
-msgstr ""
-
 msgid "Assistants"
 msgstr ""
 
@@ -936,9 +936,6 @@ msgid "Autonomy saved"
 msgstr ""
 
 msgid "Available"
-msgstr ""
-
-msgid "Available assistants"
 msgstr ""
 
 msgid "Available in chat"
@@ -2984,6 +2981,9 @@ msgstr ""
 msgid "from the department"
 msgstr ""
 
+msgid "From the template"
+msgstr ""
+
 msgid "from their sign-in"
 msgstr ""
 
@@ -3138,9 +3138,6 @@ msgid "Hide the text"
 msgstr ""
 
 msgid "Hide work panel"
-msgstr ""
-
-msgid "Hire"
 msgstr ""
 
 msgid "Hire a new agent"
@@ -3354,6 +3351,9 @@ msgid "Its runs then use the creator's personal accounts. Anyone who can reach t
 msgstr ""
 
 msgid "Its scheduled follow-ups are switched off too."
+msgstr ""
+
+msgid "Its skills and the tools the department offers."
 msgstr ""
 
 msgid "Judge against this department's model"
@@ -3833,6 +3833,9 @@ msgstr ""
 msgid "More than 500 entries – pick a parent folder."
 msgstr ""
 
+msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
+msgstr ""
+
 msgid "Move holders to"
 msgstr ""
 
@@ -3882,6 +3885,9 @@ msgid "Name updated"
 msgstr ""
 
 msgid "Name your workspace"
+msgstr ""
+
+msgid "Name, role and instructions are filled in from the template — change them as you like."
 msgstr ""
 
 msgid "Narrowed"
@@ -4238,9 +4244,6 @@ msgstr ""
 msgid "No person"
 msgstr ""
 
-msgid "No personal assistants are available yet."
-msgstr ""
-
 msgid "No personal departments yet."
 msgstr ""
 
@@ -4296,6 +4299,9 @@ msgid "No speech was recognized."
 msgstr ""
 
 msgid "No tasks yet — start one below."
+msgstr ""
+
+msgid "No template"
 msgstr ""
 
 msgid "No token usage in this period."
@@ -4605,6 +4611,9 @@ msgid "Open guardrails →"
 msgstr ""
 
 msgid "Open in a larger editor"
+msgstr ""
+
+msgid "Open my personal department"
 msgstr ""
 
 msgid "Open my work"
@@ -6113,6 +6122,9 @@ msgstr ""
 msgid "Start from"
 msgstr ""
 
+msgid "Start from a template"
+msgstr ""
+
 msgid "Started by hand"
 msgstr ""
 
@@ -6300,6 +6312,9 @@ msgid "Temperature"
 msgstr ""
 
 msgid "Temperature must be a number"
+msgstr ""
+
+msgid "Template"
 msgstr ""
 
 msgid "Temporary — not saved"
@@ -7094,6 +7109,9 @@ msgstr ""
 msgid "To adjust it, just keep typing what should be different."
 msgstr ""
 
+msgid "to hire an assistant, like any agent."
+msgstr ""
+
 msgid "To the running run · taken into account at the next step"
 msgstr ""
 
@@ -7652,7 +7670,7 @@ msgstr ""
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
 
-msgid "What this assistant gets"
+msgid "What the template gives this agent"
 msgstr ""
 
 msgid "What this role is for"
