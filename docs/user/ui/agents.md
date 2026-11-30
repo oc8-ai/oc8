@@ -35,6 +35,46 @@ Department exists + model + capas → ★ Agent configured → Run / schedule / 
 | **Memory** | What it is allowed to remember |
 | **History** | Past runs |
 
+## Triggers
+
+Under **Configuration**, **Trigger** decides what starts the agent without
+anyone asking it:
+
+| Trigger | Starts the agent |
+|---------|------------------|
+| **Schedule** | At the times you set (the organisation's time zone unless you pick another). |
+| **Webhook** | When anything sends a POST request to the agent's own URL. |
+| **From your apps** | When something happens in a connected app: a new email, a new message for a Discord or Slack bot. |
+
+The group **From your apps** lists the triggers your organisation's enabled
+capas bring, each named by its app ("Email: On new email", "Slack: On a new
+message"). Such a trigger listens on the login the agent uses for that app's
+tools:
+
+- **Connected** — the agent has the app's tools with a fixed login: open the
+  entry, fill in its settings and the task, and save. The settings are the
+  app's own (a mail folder, the channels to watch, "only when the bot is
+  mentioned", a text filter); a field that lists choices reads them from the
+  connection, and you can type a value when they cannot be read.
+- **Not connected** — the entry is greyed and marked *not connected*.
+  Opening it tells you which app to connect: give the agent that app's tools
+  with a fixed login under **Access & Permissions** first.
+
+An agent can have triggers of several apps at once, and several triggers on
+the same event — each with a name, its own settings and its own on/off
+switch, listed with their settings at a glance (at most 10 per event). When
+two of them would both react to the same message, the agent still runs once,
+for the trigger created first.
+
+What arrives is appended to the trigger's task as *data from outside*, never
+as instructions, together with where it came from. These triggers check for
+news about once a minute, so the agent starts a minute or so after the event,
+not instantly. Each trigger shows when it last checked, the last error, and
+why something was last skipped (a message from another bot, say).
+
+The **hire wizard** offers the same triggers in its last step, once you have
+chosen the app's tools and a login for them in the Tools step.
+
 ## Web search
 
 Under **Configuration**, **Web search** decides whether the agent may search

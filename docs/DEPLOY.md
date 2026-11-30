@@ -710,6 +710,26 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.32.0:** migration 0150 adds the nullable column
+  `trigger.name` and replaces the unique index `uq_trigger_polled_event` by
+  the plain index `ix_trigger_polled_event`: an agent may now have several
+  triggers on one polled event (at most 10). Both are catalogue-only changes;
+  no row is rewritten. Downgrading past 0150 restores the unique index and,
+  because the older revision cannot hold them, **deletes all but the oldest
+  trigger of an agent on the same event**. Existing triggers keep working
+  without a data migration: settings a capa added read as their defaults.
+  Two new capas, `discord` and `slack`, are available under Capas; nothing
+  changes until an organisation installs one. `email` 1.2.0 adds two optional
+  filters to its trigger and offers the mailbox's folders; `google_workspace`
+  and `microsoft365` are 1.3.1. Organisations with these capas installed see
+  the update under Capas as usual. A run started by a polled trigger now
+  names its source in the task text (`<App>: <event> via <login name>`); a
+  consumer that parsed the old `--- Incoming event …: <label>` line has to be
+  adjusted. The API gains `name` on a trigger, the setting fields `kind`,
+  `help`, `required`, `options`, `optionsFrom` and `maxItems` on
+  `GET /trigger-events`, and
+  `GET /agents/{id}/trigger-events/{source}/{type}/options/{key}`; a
+  trigger's `eventConfig` may now hold booleans and lists besides strings.
 - **Upgrading to 0.29.0:** migration 0149 adds two nullable columns to
   `token_usage_record` (`raw_tokens_in`, `raw_tokens_out`), without a default
   and without a backfill, so no row is rewritten and the table is locked only
