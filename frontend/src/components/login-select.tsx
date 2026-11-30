@@ -32,6 +32,7 @@ export function OwnerTag({ owner }: { owner: LoginOwner }) {
 }
 
 const NEW = "__new__";
+const NONE = "__none__";
 
 /** A dropdown of the logins a hire may use for one service: the person's own
  *  on top, the organisation's below, each tagged, and "connect a new one". */
@@ -43,6 +44,8 @@ export function LoginSelect({
   onChange,
   ariaLabel,
   onConnectNew,
+  fallback,
+  onClear,
 }: {
   service: LoginService;
   departmentId: string;
@@ -52,19 +55,30 @@ export function LoginSelect({
   ariaLabel: string;
   /** Connect a new login inline instead of in the connect dialog. */
   onConnectNew?: () => void;
+  /** The bound login when it is none of the viewer's options (e.g. another
+   *  member's own account): shown, not offered. */
+  fallback?: { label: string; owner?: LoginOwner } | null;
+  /** Offers "no fixed login" while one is chosen. */
+  onClear?: () => void;
 }) {
   const t = useT();
   const options = useLoginOptions(service, { departmentId, personal });
   const [connecting, setConnecting] = useState(false);
   const own = options.filter((o) => o.owner === "me");
   const shared = options.filter((o) => o.owner === "organisation");
-  const chosen = options.find((o) => o.id === value);
+  const chosen =
+    options.find((o) => o.id === value) ??
+    (value && fallback ? { id: value, label: fallback.label, owner: fallback.owner } : undefined);
 
   return (
     <>
       <Select
         value={chosen ? chosen.id : ""}
         onValueChange={(id) => {
+          if (id === NONE) {
+            onClear?.();
+            return;
+          }
           if (id === NEW) {
             if (onConnectNew) onConnectNew();
             else setConnecting(true);
@@ -80,13 +94,20 @@ export function LoginSelect({
             // which drops the flex gap between the name and the tag.
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate">{chosen.label}</span>
-              <OwnerTag owner={chosen.owner} />
+              {chosen.owner && <OwnerTag owner={chosen.owner} />}
             </div>
           ) : (
             <SelectValue placeholder={t("Choose a login …", "Zugang wählen …")} />
           )}
         </SelectTrigger>
         <SelectContent>
+          {chosen && !options.some((o) => o.id === chosen.id) && (
+            <SelectItem value={chosen.id} disabled>
+              <span className="flex items-center gap-2.5">
+                {chosen.label} {chosen.owner && <OwnerTag owner={chosen.owner} />}
+              </span>
+            </SelectItem>
+          )}
           {own.length > 0 && (
             <SelectGroup>
               <SelectLabel className="text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -115,6 +136,16 @@ export function LoginSelect({
                 </SelectItem>
               ))}
             </SelectGroup>
+          )}
+          {onClear && chosen && (
+            <>
+              <SelectSeparator />
+              <SelectItem value={NONE}>
+                <span className="text-muted-foreground">
+                  {t("No fixed login", "Kein fester Zugang")}
+                </span>
+              </SelectItem>
+            </>
           )}
           {(service.integration || onConnectNew) && (
             <>

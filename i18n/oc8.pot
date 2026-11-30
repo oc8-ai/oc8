@@ -4178,6 +4178,9 @@ msgstr ""
 msgid "No files attached yet."
 msgstr ""
 
+msgid "No fixed login"
+msgstr ""
+
 msgid "No follow-ups are scheduled."
 msgstr ""
 
