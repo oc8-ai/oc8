@@ -282,6 +282,38 @@ async def test_reply_keeps_the_thread_and_marks_itself_automatic(
     assert "> please have a look." in text
 
 
+async def test_a_reply_marks_the_original_answered_and_read(
+    tools: ModuleType, greenmail: Any, mail_env: Callable[..., dict[str, str]], make_mail: Any
+) -> None:
+    """A mail the agent answered is done: a later search (and the owner's
+    mail program) shows it answered and read, so it is not offered again as
+    open (live 2026-11-30: the assistant offered a draft for a mail it had
+    already answered)."""
+    greenmail.append(make_mail(subject="Question", message_id="<q2@example.com>"))
+    [hit] = await call(tools, "mail_search")
+    assert hit["unread"] is True and hit["answered"] is False
+
+    result = await call(tools, "mail_reply", id=hit["id"], body="Answer.")
+    assert result["status"] == "sent"
+
+    [after] = await call(tools, "mail_search")
+    assert after["unread"] is False and after["answered"] is True
+    [flags] = _flags(greenmail, "INBOX")
+    assert b"\\Answered" in flags and b"\\Seen" in flags
+
+
+async def test_reading_a_mail_leaves_it_unread(
+    tools: ModuleType, greenmail: Any, mail_env: Callable[..., dict[str, str]], make_mail: Any
+) -> None:
+    """Only answering marks a mail: one the agent merely read stays unread,
+    for the owner to see."""
+    greenmail.append(make_mail(subject="FYI"))
+    [hit] = await call(tools, "mail_search")
+    await call(tools, "mail_get", id=hit["id"])
+    [after] = await call(tools, "mail_search")
+    assert after["unread"] is True and after["answered"] is False
+
+
 async def test_forward_attaches_the_original(
     tools: ModuleType, greenmail: Any, mail_env: Callable[..., dict[str, str]], make_mail: Any
 ) -> None:

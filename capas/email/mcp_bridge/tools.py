@@ -224,8 +224,9 @@ TOOLS: list[Tool] = [
         description=(
             "Search the mailbox, newest first. Every filter is optional; text filters "
             "match when the field contains the value. Returns each mail's id, sender, "
-            "recipients, subject, date and whether it is unread. On POP3 only the inbox "
-            "exists, there is no unread flag, and the newest 200 mails are searched."
+            "recipients, subject, date, whether it is unread and whether it was answered "
+            "(a reply was sent). On POP3 only the inbox exists, there are no unread or "
+            "answered flags, and the newest 200 mails are searched."
         ),
         inputSchema={
             "type": "object",
@@ -286,7 +287,8 @@ TOOLS: list[Tool] = [
         name="mail_reply",
         description=(
             "Reply to a mail, in its thread, quoting it. `reply_all` also answers "
-            "everyone else it was sent to." + _LIMITS
+            "everyone else it was sent to. The original is then marked answered and "
+            "read." + _LIMITS
         ),
         inputSchema={
             "type": "object",
