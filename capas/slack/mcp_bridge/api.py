@@ -87,10 +87,16 @@ PAGE = 15
 #: A thread is followed this long after its last message.
 THREAD_SECONDS = 24 * 3600
 
-_CHANNEL = re.compile(r"^[CDG][A-Z0-9]{2,20}$")
-_USER = re.compile(r"^[UW][A-Z0-9]{2,20}$")
-_FILE = re.compile(r"^F[A-Z0-9]{2,20}$")
-_TS = re.compile(r"^[0-9]{1,12}\.[0-9]{1,9}$")
+# Ids are taken in exactly one spelling each (always `fullmatch`, never
+# trimmed): core keys its one-per-target rule on the argument as the model
+# wrote it, so two spellings of one target would be two targets to core and
+# one to Slack.
+_CHANNEL = re.compile(r"[CDG][A-Z0-9]{2,20}")
+_USER = re.compile(r"[UW][A-Z0-9]{2,20}")
+_FILE = re.compile(r"F[A-Z0-9]{2,20}")
+#: A message's `ts` as Slack writes it: ten digits, a dot, six digits.
+_TS = re.compile(r"[1-9][0-9]{9}\.[0-9]{6}")
+_EMOJI = re.compile(r"[a-z0-9_+'\-]{1,80}(::skin-tone-[2-6])?")
 _CONTROL = re.compile("[\\x00-\\x1f\\x7f\\u2028\\u2029]")
 _AUTH_ERRORS = frozenset(
     {"invalid_auth", "not_authed", "account_inactive", "token_revoked", "token_expired"}
@@ -115,10 +121,15 @@ class SlackError(RuntimeError):
 
 
 def _id(pattern: re.Pattern[str], value: Any, what: str, example: str) -> str:
-    text = str(value if value is not None else "").strip()
-    if not pattern.match(text):
-        raise SlackError(f"`{what}` must be a Slack id like {example}.", reason="invalid")
-    return text
+    """`value` when it is exactly an id of that kind; nothing is trimmed or
+    converted, so one id has one spelling."""
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise SlackError(
+            f"`{what}` must be a Slack id exactly like {example} (no spaces or other "
+            "characters around it).",
+            reason="invalid",
+        )
+    return value
 
 
 def channel_id(value: Any, what: str = "channel_id") -> str:
@@ -142,17 +153,21 @@ class MessageId:
 
     @classmethod
     def parse(cls, value: Any, what: str = "message_id") -> MessageId:
-        parts = str(value if value is not None else "").strip().split(":")
+        """The one spelling of a message's id: `C…:ts`, or `C…:thread_ts:ts`
+        for a reply in a thread (never with the parent's own `ts` twice).
+        Anything else -- spaces, a line break, a shortened `ts` -- is
+        refused, never repaired: core keys its rules on the string itself."""
+        parts = value.split(":") if isinstance(value, str) else []
         if (
             len(parts) in (2, 3)
-            and _CHANNEL.match(parts[0])
-            and all(_TS.match(part) for part in parts[1:])
+            and _CHANNEL.fullmatch(parts[0])
+            and all(_TS.fullmatch(part) for part in parts[1:])
+            and (len(parts) == 2 or parts[1] != parts[2])
         ):
-            thread = parts[1] if len(parts) == 3 and parts[1] != parts[2] else ""
-            return cls(parts[0], thread, parts[-1])
+            return cls(parts[0], parts[1] if len(parts) == 3 else "", parts[-1])
         raise SlackError(
-            f"`{what}` must be a message id as the new-message event or a read tool gave "
-            "it, like C0123ABCD:1700000000.000100.",
+            f"`{what}` must be a message id exactly as the new-message event or a read "
+            "tool gave it, like C0123ABCD:1700000000.000100.",
             reason="invalid",
         )
 
@@ -463,10 +478,20 @@ class Client:
 
     async def lookup(self, wanted: MessageId) -> dict[str, Any]:
         """The message `wanted` names, read back from Slack. Raises when it
-        is not there: a made-up id names nothing."""
-        found: list[dict[str, Any]] = []
+        is not there, or when the id's thread part is not the message's real
+        thread: a made-up id names nothing, and a message has one id."""
         try:
-            if not wanted.thread:
+            if wanted.thread:
+                body = await self.call(
+                    "conversations.replies",
+                    channel=wanted.channel,
+                    ts=wanted.thread,
+                    oldest=wanted.ts,
+                    latest=wanted.ts,
+                    inclusive="true",
+                    limit=5,
+                )
+            else:
                 body = await self.call(
                     "conversations.history",
                     channel=wanted.channel,
@@ -475,28 +500,16 @@ class Client:
                     inclusive="true",
                     limit=1,
                 )
-                found = list(body.get("messages") or [])
-            if not any(str(m.get("ts")) == wanted.ts for m in found):
-                # A reply in a thread is not part of the history.
-                body = await self.call(
-                    "conversations.replies",
-                    channel=wanted.channel,
-                    ts=wanted.root,
-                    oldest=wanted.ts,
-                    latest=wanted.ts,
-                    inclusive="true",
-                    limit=5,
-                )
-                found = list(body.get("messages") or [])
+            found = list(body.get("messages") or [])
         except SlackError as exc:
             if exc.reason != "invalid":
                 raise
             found = []
         match_ = next((dict(m) for m in found if str(m.get("ts")) == wanted.ts), None)
-        if match_ is None:
+        if match_ is None or MessageId.of(wanted.channel, match_) != wanted:
             raise SlackError(
                 "There is no such message in that conversation (or the bot is not in it). "
-                "Use a message id as the new-message event or a read tool gave it.",
+                "Use a message id exactly as the new-message event or a read tool gave it.",
                 reason="invalid",
             )
         return match_
@@ -610,10 +623,11 @@ class Client:
         return {"message_id": str(wanted), "deleted": True}
 
     async def react(self, wanted: MessageId, emoji: str) -> dict[str, Any]:
-        name = emoji.strip().strip(":")
-        if not re.fullmatch(r"[a-z0-9_+'\-]{1,80}(::skin-tone-[2-6])?", name):
+        name = emoji
+        if not _EMOJI.fullmatch(name):
             raise SlackError(
-                "`emoji` must be an emoji's name, like thumbsup or white_check_mark.",
+                "`emoji` must be an emoji's name without colons, like thumbsup or "
+                "white_check_mark.",
                 reason="invalid",
             )
         await self.call("reactions.add", channel=wanted.channel, timestamp=wanted.ts, name=name)
@@ -748,14 +762,34 @@ def file_argument(value: Any) -> tuple[str, bytes, str]:
 # --- the "new message" trigger ----------------------------------------------------
 
 
+def _listed(value: Any) -> list[str]:
+    return [str(i) for i in value] if isinstance(value, list) else str(value or "").split(",")
+
+
 def _channels(value: Any) -> list[str]:
-    items = value if isinstance(value, list) else str(value or "").replace(";", ",").split(",")
-    return list(dict.fromkeys(i.strip() for i in map(str, items) if _CHANNEL.match(i.strip())))
+    """A setting's channel ids: only exact ids count (`_misspelt` names the
+    rest), so a setting and a tool name a channel the same way."""
+    return list(dict.fromkeys(i for i in _listed(value) if _CHANNEL.fullmatch(i)))
 
 
 def _users(value: Any) -> list[str]:
-    items = value if isinstance(value, list) else str(value or "").replace(";", ",").split(",")
-    return list(dict.fromkeys(i.strip() for i in map(str, items) if _USER.match(i.strip())))
+    return list(dict.fromkeys(i for i in _listed(value) if _USER.fullmatch(i)))
+
+
+def _misspelt(config: Mapping[str, Any]) -> list[str]:
+    """Why entries of the trigger's lists are ignored: they are no ids."""
+    notes = []
+    for key, pattern, example in (
+        ("channels", _CHANNEL, "C0123ABCD"),
+        ("ignore_from", _USER, "U0123ABCD"),
+    ):
+        for item in _listed(config.get(key)):
+            if item and not pattern.fullmatch(item):
+                notes.append(
+                    f"the setting {key} holds {item[:40]!r}, which is no id like "
+                    f"{example}: it is ignored"
+                )
+    return notes
 
 
 def _on(value: Any, default: bool) -> bool:
@@ -886,8 +920,8 @@ async def poll(
     }
     users: dict[str, str] = {str(k): str(v) for k, v in dict(previous.get("users") or {}).items()}
     started = str(previous.get("started") or "") or _now()
-    skipped: list[str] = []
     rules = [r for r in config.get("rules") or [config] if isinstance(r, Mapping)]
+    skipped: list[str] = list(dict.fromkeys(n for rule in rules for n in _misspelt(rule)))
     known = previous.get("bot")
     if isinstance(known, Mapping) and known.get("user_id"):
         client.known_as(

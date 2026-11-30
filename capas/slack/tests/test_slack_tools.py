@@ -110,7 +110,7 @@ async def test_lookup_user_gives_the_display_name(
 async def test_ids_are_checked_before_any_call(
     slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
 ) -> None:
-    with pytest.raises(slack_api.SlackError, match="must be a Slack id like C0123ABCD"):
+    with pytest.raises(slack_api.SlackError, match="must be a Slack id exactly like C0123ABCD"):
         await slack_call("slack_read_messages", channel_id="general")
     with pytest.raises(slack_api.SlackError, match="must be a message id"):
         await slack_call("slack_get_message", message_id="1700000000.000100")
@@ -241,11 +241,13 @@ async def test_a_reaction_takes_the_emojis_name(
 ) -> None:
     asked = slack.post(SUPPORT, ANN, "Thanks")
 
-    await slack_call("slack_add_reaction", message_id=f"{SUPPORT}:{asked}", emoji=":thumbsup:")
+    await slack_call("slack_add_reaction", message_id=f"{SUPPORT}:{asked}", emoji="thumbsup")
 
     assert slack.reactions == [(SUPPORT, asked, "thumbsup")]
-    with pytest.raises(slack_api.SlackError, match="must be an emoji's name"):
-        await slack_call("slack_add_reaction", message_id=f"{SUPPORT}:{asked}", emoji="👍")
+    for spelling in ("👍", ":thumbsup:", " thumbsup", "thumbsup\n", "ThumbsUp"):
+        with pytest.raises(slack_api.SlackError, match="must be an emoji's name"):
+            await slack_call("slack_add_reaction", message_id=f"{SUPPORT}:{asked}", emoji=spelling)
+    assert len(slack.reactions) == 1
 
 
 async def test_only_the_bots_own_messages_are_edited_or_deleted(
@@ -472,3 +474,114 @@ async def test_the_bridge_answers_a_failure_as_an_error_result_and_content_as_js
     assert failed.content[0].text.startswith("ERROR: `channel_id` must be a Slack id")
     unknown = await run("slack_ban_everyone")
     assert unknown.is_error
+
+
+# --- one spelling per id ----------------------------------------------------
+#
+# Core keys its one-per-target rule, its usage limits and "always allow" on a
+# call's arguments as the model wrote them. An id the bridge accepted in two
+# spellings would be two targets to core and one to Slack.
+
+
+async def test_a_message_id_has_exactly_one_spelling(
+    slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
+) -> None:
+    asked = slack.post(SUPPORT, ANN, "A question")
+    reply = slack.post(SUPPORT, BOB, "A reply", thread=asked)
+    canonical = f"{SUPPORT}:{asked}"
+    seconds, micros = asked.split(".")
+
+    for spelling in (
+        f" {canonical}",  # surrounding whitespace
+        f"{canonical} ",
+        f"{canonical}\n",  # a trailing line break ($ would let it through)
+        f"{canonical}\t",
+        f"{SUPPORT}:{asked}:{asked}",  # the parent's ts twice
+        f"{SUPPORT.lower()}:{asked}",
+        f"{SUPPORT}:{seconds}.{micros.rstrip('0')}",  # a shortened ts
+        f"{SUPPORT}:0{asked}",
+        f"{SUPPORT}:+{asked}",
+        f"{SUPPORT}::{asked}",
+        f"{SUPPORT}:{asked}:",
+        asked,  # no channel
+        1700000001.0001,  # not text at all
+    ):
+        with pytest.raises(slack_api.SlackError, match="must be a message id exactly"):
+            await slack_call("slack_reply", message_id=spelling, text="Hi")
+        with pytest.raises(slack_api.SlackError, match="must be a message id exactly"):
+            await slack_call("slack_add_reaction", message_id=spelling, emoji="thumbsup")
+    assert slack.requests == []
+
+    # A reply in a thread is named with its thread, and only so; a top-level
+    # message never with one.
+    for wrong in (
+        f"{SUPPORT}:{reply}",
+        f"{SUPPORT}:{reply}:{asked}",
+        f"{SUPPORT}:{asked}:{reply}x",
+    ):
+        with pytest.raises(slack_api.SlackError):
+            await slack_call("slack_reply", message_id=wrong, text="Hi")
+    assert slack.called("chat.postMessage") == []
+
+    await slack_call("slack_reply", message_id=canonical, text="Hi")
+    await slack_call("slack_reply", message_id=f"{SUPPORT}:{asked}:{reply}", text="Hi again")
+    assert len(slack.called("chat.postMessage")) == 2
+
+
+@pytest.mark.parametrize(
+    ("tool", "argument", "good"),
+    [
+        ("slack_send_message", "channel_id", SUPPORT),
+        ("slack_read_messages", "channel_id", SUPPORT),
+        ("slack_send_direct_message", "user_id", ANN),
+        ("slack_lookup_user", "user_id", ANN),
+        ("slack_get_attachment", "file_id", "F0LOG0001"),
+    ],
+)
+async def test_every_other_id_has_exactly_one_spelling(
+    slack: FakeSlack,
+    slack_call: Callable[..., Any],
+    slack_api: ModuleType,
+    tool: str,
+    argument: str,
+    good: str,
+) -> None:
+    for spelling in (f" {good}", f"{good} ", f"{good}\n", good.lower(), f"#{good}", 12345):
+        with pytest.raises(slack_api.SlackError, match="must be a Slack id exactly"):
+            await slack_call(
+                tool,
+                **{argument: spelling, "text": "Hi"} if "send" in tool else {argument: spelling},
+            )
+    assert slack.requests == []
+
+
+async def test_a_thread_is_named_by_its_first_message_only(
+    slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
+) -> None:
+    asked = slack.post(SUPPORT, ANN, "A question")
+    reply = slack.post(SUPPORT, BOB, "A reply", thread=asked)
+
+    with pytest.raises(slack_api.SlackError, match="the thread's first message"):
+        await slack_call("slack_read_thread", thread_id=f"{SUPPORT}:{asked}:{reply}")
+    thread = await slack_call("slack_read_thread", thread_id=f"{SUPPORT}:{asked}")
+    assert thread["thread_id"] == f"{SUPPORT}:{asked}"
+
+
+async def test_an_argument_the_tool_does_not_declare_is_refused(
+    slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
+) -> None:
+    asked = slack.post(SUPPORT, ANN, "A question")
+
+    # Core would key this send by the made-up message_id instead of the
+    # channel, were the bridge to ignore it: a second "different" send.
+    with pytest.raises(slack_api.SlackError, match="`message_id` is not an argument of slack_send"):
+        await slack_call(
+            "slack_send_message", channel_id=SUPPORT, text="Hi", message_id=f"{SUPPORT}:{asked}"
+        )
+    with pytest.raises(
+        slack_api.SlackError, match="`channel_id` is not an argument of slack_reply"
+    ):
+        await slack_call(
+            "slack_reply", message_id=f"{SUPPORT}:{asked}", channel_id=SALES, text="Hi"
+        )
+    assert slack.requests == []

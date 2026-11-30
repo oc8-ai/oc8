@@ -66,7 +66,12 @@ async def test_a_mention_in_a_watched_channel_becomes_one_event(
         "<@900000000000000001> where is my order?",
         mention_bot=True,
         attachments=[
-            {"id": "9", "filename": "order.pdf", "size": 2048, "content_type": "application/pdf"}
+            {
+                "id": "400000000000000009",
+                "filename": "order.pdf",
+                "size": 2048,
+                "content_type": "application/pdf",
+            }
         ],
     )
 
@@ -91,7 +96,14 @@ async def test_a_mention_in_a_watched_channel_becomes_one_event(
         "text": "<@900000000000000001> where is my order?",
         "text_truncated": False,
         "time": "2026-11-30T10:00:00+00:00",
-        "attachments": [{"id": "9", "name": "order.pdf", "type": "application/pdf", "size": 2048}],
+        "attachments": [
+            {
+                "id": "400000000000000009",
+                "name": "order.pdf",
+                "type": "application/pdf",
+                "size": 2048,
+            }
+        ],
     }
     assert event.summary.splitlines()[:7] == [
         "Platform: Discord, through the bot Helper",
@@ -103,7 +115,7 @@ async def test_a_mention_in_a_watched_channel_becomes_one_event(
         f"From: Ann (user id {ANN})",
         "The message mentions the bot.",
     ]
-    assert "- attachment id 9: order.pdf (application/pdf, 2 KB)" in event.summary
+    assert "- attachment id 400000000000000009: order.pdf (application/pdf, 2 KB)" in event.summary
     assert event.summary.endswith("Text:\n> <@900000000000000001> where is my order?")
     # The position moved past both messages: nothing fires twice.
     assert (await discord_source.poll(LOGIN, MENTIONS, result.next_cursor)).events == []
@@ -335,3 +347,17 @@ async def test_the_channel_choices_name_channel_and_server(
         {"value": SUPPORT, "label": "#support (Acme)"},
         {"value": SALES, "label": "#sales (Acme)"},
     ]
+
+
+async def test_a_setting_entry_that_is_no_id_is_named_and_ignored(
+    discord_source: ModuleType, discord: FakeDiscord
+) -> None:
+    config = {"channels": [f" {SUPPORT}", "support", SALES], "only_mentions": False}
+
+    result = await discord_source.poll(LOGIN, config, {"v": 1})
+
+    # Only the exact id is watched; the others are said, not guessed at.
+    assert list(result.next_cursor["channels"]) == [SALES]
+    assert any(f"' {SUPPORT}'" in reason and "is ignored" in reason for reason in result.skipped)
+    assert not discord.calls(rf"GET /channels/{SUPPORT}.*")
+    assert any("'support'" in reason for reason in result.skipped)

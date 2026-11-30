@@ -99,7 +99,13 @@ async def test_get_message_cuts_long_text_and_lists_attachments(
         ANN,
         "x" * 5000,
         attachments=[
-            {"id": "1", "filename": "log.txt", "size": 12, "content_type": "text/plain", "url": "x"}
+            {
+                "id": "400000000000000001",
+                "filename": "log.txt",
+                "size": 12,
+                "content_type": "text/plain",
+                "url": "x",
+            }
         ],
     )
 
@@ -107,7 +113,7 @@ async def test_get_message_cuts_long_text_and_lists_attachments(
 
     assert len(message["text"]) == 4000 and message["text_truncated"] is True
     assert message["attachments"] == [
-        {"id": "1", "name": "log.txt", "type": "text/plain", "size": 12}
+        {"id": "400000000000000001", "name": "log.txt", "type": "text/plain", "size": 12}
     ]
 
 
@@ -335,7 +341,7 @@ async def test_an_attachment_comes_back_as_a_file_of_the_run(
         "See the log",
         attachments=[
             {
-                "id": "77",
+                "id": "400000000000000077",
                 "filename": "log.txt",
                 "size": 9,
                 "content_type": "text/plain",
@@ -345,7 +351,10 @@ async def test_an_attachment_comes_back_as_a_file_of_the_run(
     )
 
     found = await discord_call(
-        "discord_get_attachment", channel_id=SUPPORT, message_id=message_id, attachment_id="77"
+        "discord_get_attachment",
+        channel_id=SUPPORT,
+        message_id=message_id,
+        attachment_id="400000000000000077",
     )
 
     assert isinstance(found, discord_tools.FileContent)
@@ -372,13 +381,18 @@ async def test_an_attachment_is_size_capped_and_only_fetched_from_discords_hosts
             SUPPORT,
             ANN,
             "file",
-            attachments=[{"id": "1", "filename": "f.bin", "size": size, "url": url}],
+            attachments=[
+                {"id": "400000000000000001", "filename": "f.bin", "size": size, "url": url}
+            ],
         )
 
     elsewhere = attached("https://evil.example/attachments/f.bin", 5)
     with pytest.raises(discord_api.DiscordError, match="not on Discord's file servers"):
         await discord_call(
-            "discord_get_attachment", channel_id=SUPPORT, message_id=elsewhere, attachment_id="1"
+            "discord_get_attachment",
+            channel_id=SUPPORT,
+            message_id=elsewhere,
+            attachment_id="400000000000000001",
         )
     assert all(r.url.host != "evil.example" for r in discord.requests)
 
@@ -386,14 +400,20 @@ async def test_an_attachment_is_size_capped_and_only_fetched_from_discords_hosts
     declared = attached("https://cdn.discordapp.com/big.bin", 5000)
     with pytest.raises(discord_api.DiscordError, match="at most 4 B is fetched"):
         await discord_call(
-            "discord_get_attachment", channel_id=SUPPORT, message_id=declared, attachment_id="1"
+            "discord_get_attachment",
+            channel_id=SUPPORT,
+            message_id=declared,
+            attachment_id="400000000000000001",
         )
     # A size that lies is still cut while reading.
     discord.files["/liar.bin"] = b"123456789"
     liar = attached("https://cdn.discordapp.com/liar.bin", 1)
     with pytest.raises(discord_api.DiscordError, match="larger than 4 B"):
         await discord_call(
-            "discord_get_attachment", channel_id=SUPPORT, message_id=liar, attachment_id="1"
+            "discord_get_attachment",
+            channel_id=SUPPORT,
+            message_id=liar,
+            attachment_id="400000000000000001",
         )
 
 
@@ -491,3 +511,110 @@ async def test_the_bridge_answers_a_failure_as_an_error_result_and_content_as_js
     assert failed.content[0].text.startswith("ERROR: `channel_id` must be a Discord id")
     unknown = await run("discord_ban_everyone")
     assert unknown.is_error
+
+
+# --- one spelling per id ----------------------------------------------------
+#
+# Core keys its one-per-target rule, its usage limits and "always allow" on a
+# call's arguments as the model wrote them. An id the bridge accepted in two
+# spellings would be two targets to core and one to Discord.
+
+
+@pytest.mark.parametrize(
+    ("tool", "argument"),
+    [
+        ("discord_reply", "message_id"),
+        ("discord_reply", "channel_id"),
+        ("discord_send_message", "channel_id"),
+        ("discord_add_reaction", "message_id"),
+        ("discord_edit_message", "message_id"),
+        ("discord_delete_message", "message_id"),
+        ("discord_send_direct_message", "user_id"),
+        ("discord_read_thread", "thread_id"),
+        ("discord_get_attachment", "attachment_id"),
+    ],
+)
+async def test_an_id_has_exactly_one_spelling(
+    discord: FakeDiscord,
+    discord_call: Callable[..., Any],
+    discord_api: ModuleType,
+    tool: str,
+    argument: str,
+) -> None:
+    asked = discord.post(SUPPORT, ANN, "A question")
+    good = {
+        "channel_id": SUPPORT,
+        "message_id": asked,
+        "thread_id": THREAD,
+        "user_id": ANN,
+        "attachment_id": "400000000000000001",
+        "text": "Hi",
+        "emoji": "👍",
+    }
+    wanted = REQUIRED[tool]
+    canonical = good[argument]
+
+    for spelling in (
+        f" {canonical}",  # surrounding whitespace
+        f"{canonical} ",
+        f"{canonical}\n",  # a trailing line break ($ would let it through)
+        f"0{canonical}",  # a leading zero
+        f"+{canonical}",
+        f"{canonical}.0",
+        "\uff11" * 18,  # digits, but not ASCII ones
+        int(canonical),  # not text at all
+        "12345",  # too short for an id
+    ):
+        arguments = {key: good[key] for key in wanted} | {argument: spelling}
+        with pytest.raises(discord_api.DiscordError, match="17 to 20 digits and nothing else"):
+            await discord_call(tool, **arguments)
+    assert discord.requests == []
+
+
+REQUIRED = {
+    "discord_reply": ("channel_id", "message_id", "text"),
+    "discord_send_message": ("channel_id", "text"),
+    "discord_add_reaction": ("channel_id", "message_id", "emoji"),
+    "discord_edit_message": ("channel_id", "message_id", "text"),
+    "discord_delete_message": ("channel_id", "message_id"),
+    "discord_send_direct_message": ("user_id", "text"),
+    "discord_read_thread": ("thread_id",),
+    "discord_get_attachment": ("channel_id", "message_id", "attachment_id"),
+}
+
+
+async def test_an_emoji_has_exactly_one_spelling(
+    discord: FakeDiscord, discord_call: Callable[..., Any], discord_api: ModuleType
+) -> None:
+    asked = discord.post(SUPPORT, ANN, "Thanks")
+
+    for spelling in (" 👍", "👍\n", ":thumbsup:", "a b", "party:12", "x" * 40):
+        with pytest.raises(discord_api.DiscordError, match="must be one emoji"):
+            await discord_call(
+                "discord_add_reaction", channel_id=SUPPORT, message_id=asked, emoji=spelling
+            )
+    assert discord.reactions == []
+    await discord_call(
+        "discord_add_reaction",
+        channel_id=SUPPORT,
+        message_id=asked,
+        emoji="party:400000000000000009",
+    )
+    assert discord.reactions == [(SUPPORT, asked, "party%3A400000000000000009")]
+
+
+async def test_an_argument_the_tool_does_not_declare_is_refused(
+    discord: FakeDiscord, discord_call: Callable[..., Any], discord_api: ModuleType
+) -> None:
+    asked = discord.post(SUPPORT, ANN, "A question")
+
+    # Core would key this send by the made-up message_id instead of the
+    # channel, were the bridge to ignore it: a second "different" send.
+    with pytest.raises(discord_api.DiscordError, match="`message_id` is not an argument of"):
+        await discord_call("discord_send_message", channel_id=SUPPORT, text="Hi", message_id=asked)
+    with pytest.raises(discord_api.DiscordError, match="`thread_id` is not an argument of"):
+        await discord_call(
+            "discord_reply", channel_id=SUPPORT, message_id=asked, text="Hi", thread_id=THREAD
+        )
+    assert discord.messages[SUPPORT] == [discord.messages[SUPPORT][0]]
+    assert not discord.calls(r"POST .*")

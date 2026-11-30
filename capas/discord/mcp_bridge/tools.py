@@ -55,6 +55,16 @@ def _limit(args: dict[str, Any], default: int = 20, most: int = 50) -> int:
     return max(1, min(value, most))
 
 
+def _ident(args: dict[str, Any], key: str, *, required: bool = True) -> Any:
+    """An id argument exactly as it was given: ids are never trimmed or
+    converted (`api.snowflake`)."""
+    if args.get(key) in (None, ""):
+        if required:
+            raise DiscordError(f"`{key}` is required.", reason="invalid")
+        return ""
+    return args[key]
+
+
 async def discord_list_channels(args: dict[str, Any]) -> Any:
     channels, truncated = await _client().channels(limit=200)
     return {"channels": channels, "truncated": truncated}
@@ -62,10 +72,13 @@ async def discord_list_channels(args: dict[str, Any]) -> Any:
 
 async def _read(args: dict[str, Any], channel_key: str, *, oldest_first: bool) -> Any:
     client = _client()
-    channel_id = _text(args, channel_key, required=True)
+    channel_id = _ident(args, channel_key)
     limit = _limit(args)
     raw = await client.messages(
-        channel_id, limit=limit, before=_text(args, "before"), after=_text(args, "after")
+        channel_id,
+        limit=limit,
+        before=_ident(args, "before", required=False),
+        after=_ident(args, "after", required=False),
     )
     messages = [api.shape_message(m) for m in raw]
     if oldest_first:
@@ -86,65 +99,59 @@ async def discord_read_thread(args: dict[str, Any]) -> Any:
 
 
 async def discord_get_message(args: dict[str, Any]) -> Any:
-    raw = await _client().message(
-        _text(args, "channel_id", required=True), _text(args, "message_id", required=True)
-    )
+    raw = await _client().message(_ident(args, "channel_id"), _ident(args, "message_id"))
     return api.shape_message(raw)
 
 
 async def discord_lookup_user(args: dict[str, Any]) -> Any:
-    return await _client().user(_text(args, "user_id", required=True))
+    return await _client().user(_ident(args, "user_id"))
 
 
 async def discord_get_attachment(args: dict[str, Any]) -> Any:
     details, data = await _client().attachment(
-        _text(args, "channel_id", required=True),
-        _text(args, "message_id", required=True),
-        _text(args, "attachment_id", required=True),
+        _ident(args, "channel_id"),
+        _ident(args, "message_id"),
+        _ident(args, "attachment_id"),
     )
     return FileContent(name=details["name"], mime_type=details["type"], data=data, details=details)
 
 
 async def discord_send_message(args: dict[str, Any]) -> Any:
-    return await _client().send(
-        _text(args, "channel_id", required=True), _text(args, "text", required=True)
-    )
+    return await _client().send(_ident(args, "channel_id"), _text(args, "text", required=True))
 
 
 async def discord_reply(args: dict[str, Any]) -> Any:
     return await _client().send(
-        _text(args, "channel_id", required=True),
+        _ident(args, "channel_id"),
         _text(args, "text", required=True),
-        reply_to=_text(args, "message_id", required=True),
+        reply_to=_ident(args, "message_id"),
     )
 
 
 async def discord_send_direct_message(args: dict[str, Any]) -> Any:
     client = _client()
-    channel_id = await client.dm_channel(_text(args, "user_id", required=True))
+    channel_id = await client.dm_channel(_ident(args, "user_id"))
     return await client.send(channel_id, _text(args, "text", required=True))
 
 
 async def discord_add_reaction(args: dict[str, Any]) -> Any:
     return await _client().react(
-        _text(args, "channel_id", required=True),
-        _text(args, "message_id", required=True),
-        _text(args, "emoji", required=True),
+        _ident(args, "channel_id"),
+        _ident(args, "message_id"),
+        _ident(args, "emoji"),
     )
 
 
 async def discord_edit_message(args: dict[str, Any]) -> Any:
     return await _client().edit(
-        _text(args, "channel_id", required=True),
-        _text(args, "message_id", required=True),
+        _ident(args, "channel_id"),
+        _ident(args, "message_id"),
         _text(args, "text", required=True),
     )
 
 
 async def discord_delete_message(args: dict[str, Any]) -> Any:
-    return await _client().delete(
-        _text(args, "channel_id", required=True), _text(args, "message_id", required=True)
-    )
+    return await _client().delete(_ident(args, "channel_id"), _ident(args, "message_id"))
 
 
 async def discord_upload_file(args: dict[str, Any]) -> Any:
@@ -153,9 +160,9 @@ async def discord_upload_file(args: dict[str, Any]) -> Any:
     if name:
         file = (api.one_line(name, 200).replace("/", "_"), file[1], file[2])
     return await _client().send(
-        _text(args, "channel_id", required=True),
+        _ident(args, "channel_id"),
         _text(args, "text"),
-        reply_to=_text(args, "message_id"),
+        reply_to=_ident(args, "message_id", required=False),
         file=file,
     )
 
@@ -356,7 +363,29 @@ TOOLS: list[Tool] = [
     ),
 ]
 
-CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
+Handler = Callable[[dict[str, Any]], Awaitable[Any]]
+
+
+def _strict(tool: Tool, handler: Handler) -> Handler:
+    """`handler`, refusing an argument its tool does not declare. Core reads
+    which record a call is about from the arguments (`focus_spec`); an extra
+    one the tool ignored would let two calls to the same place look like
+    calls to different ones."""
+    allowed = set(tool.input_schema.get("properties") or {})
+
+    async def run(args: dict[str, Any]) -> Any:
+        unknown = sorted(set(args) - allowed)
+        if unknown:
+            raise DiscordError(
+                f"`{api.one_line(unknown[0], 40)}` is not an argument of {tool.name}.",
+                reason="invalid",
+            )
+        return await handler(args)
+
+    return run
+
+
+_HANDLERS: dict[str, Handler] = {
     "discord_list_channels": discord_list_channels,
     "discord_read_messages": discord_read_messages,
     "discord_read_thread": discord_read_thread,
@@ -370,4 +399,8 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "discord_edit_message": discord_edit_message,
     "discord_delete_message": discord_delete_message,
     "discord_upload_file": discord_upload_file,
+}
+
+CALL_HANDLERS: dict[str, Handler] = {
+    tool.name: _strict(tool, _HANDLERS[tool.name]) for tool in TOOLS
 }

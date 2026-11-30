@@ -390,3 +390,17 @@ async def test_the_channel_choices_are_what_the_bot_is_in(
         {"value": SUPPORT, "label": "#support"},
         {"value": SALES, "label": "#sales (private)"},
     ]
+
+
+async def test_a_setting_entry_that_is_no_id_is_named_and_ignored(
+    slack_source: ModuleType, slack: FakeSlack
+) -> None:
+    config = {**EVERYTHING, "channels": [f" {SUPPORT}", "general", SALES], "ignore_from": ["bob"]}
+
+    result = await slack_source.poll(LOGIN, config, {"v": 1})
+
+    # Only the exact id is watched; the others are said, not guessed at.
+    assert list(result.next_cursor["channels"]) == [SALES]
+    assert any("' C0SUPPORT'" in reason and "is ignored" in reason for reason in result.skipped)
+    assert any("'general'" in reason for reason in result.skipped)
+    assert any("ignore_from holds 'bob'" in reason for reason in result.skipped)

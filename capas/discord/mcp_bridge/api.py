@@ -77,7 +77,13 @@ _WRITTEN = frozenset({0, 19})
 _TEXT_CHANNELS = frozenset({0, 5})
 _DM = 1
 _THREADS = frozenset({10, 11, 12})
-_SNOWFLAKE = re.compile(r"^[0-9]{5,25}$")
+# An id is taken in exactly one spelling (always `fullmatch`, never trimmed
+# or converted): core keys its one-per-target rule on the argument as the
+# model wrote it, so two spellings of one target would be two targets to
+# core and one to Discord. A snowflake is 17 to 20 digits, no leading zero.
+_SNOWFLAKE = re.compile(r"[1-9][0-9]{16,19}")
+#: One emoji: a Unicode one, or `name:id` for a server's own.
+_EMOJI = re.compile(r"[^\s:<>/\\\x00-\x1f\x7f]{1,32}|[A-Za-z0-9_]{2,32}:[1-9][0-9]{16,19}")
 _CONTROL = re.compile("[\\x00-\\x1f\\x7f\\u2028\\u2029]")
 
 #: Swapped for an `httpx.MockTransport` by the tests; None is the network.
@@ -96,11 +102,14 @@ class DiscordError(RuntimeError):
 
 
 def snowflake(value: Any, what: str) -> str:
-    """A Discord id as text, or an error naming `what`."""
-    text = str(value if value is not None else "").strip()
-    if not _SNOWFLAKE.match(text):
-        raise DiscordError(f"`{what}` must be a Discord id (digits only).", reason="invalid")
-    return text
+    """`value` when it is exactly a Discord id; nothing is trimmed or
+    converted, so one id has one spelling."""
+    if not isinstance(value, str) or not _SNOWFLAKE.fullmatch(value):
+        raise DiscordError(
+            f"`{what}` must be a Discord id: 17 to 20 digits and nothing else (no spaces).",
+            reason="invalid",
+        )
+    return value
 
 
 def one_line(value: Any, limit: int = 200) -> str:
@@ -361,8 +370,8 @@ class Client:
     ) -> tuple[dict[str, Any], bytes]:
         """One attachment of a message: its details and its bytes, from
         Discord's own CDN only and at most `MAX_FILE_BYTES`."""
+        wanted = snowflake(attachment_id, "attachment_id")
         raw = await self.message(channel_id, message_id)
-        wanted = str(attachment_id).strip()
         found = next((a for a in raw.get("attachments") or [] if str(a.get("id")) == wanted), None)
         if found is None:
             raise DiscordError(
@@ -505,8 +514,7 @@ class Client:
         return {"channel_id": str(channel_id), "message_id": str(message_id), "deleted": True}
 
     async def react(self, channel_id: str, message_id: str, emoji: str) -> dict[str, Any]:
-        emoji = emoji.strip().strip(":")
-        if not emoji or len(emoji) > 64 or _CONTROL.search(emoji):
+        if not isinstance(emoji, str) or not _EMOJI.fullmatch(emoji):
             raise DiscordError(
                 "`emoji` must be one emoji (e.g. 👍), or name:id for a server's own.",
                 reason="invalid",
@@ -611,10 +619,24 @@ def file_argument(value: Any) -> tuple[str, bytes, str]:
 # --- the "new message" trigger ----------------------------------------------------
 
 
+def _listed(value: Any) -> list[str]:
+    return [str(i) for i in value] if isinstance(value, list) else str(value or "").split(",")
+
+
 def _ids(value: Any) -> list[str]:
-    """A list setting's ids, without what is no Discord id."""
-    items = value if isinstance(value, list) else str(value or "").replace(";", ",").split(",")
-    return list(dict.fromkeys(i.strip() for i in map(str, items) if _SNOWFLAKE.match(i.strip())))
+    """A list setting's ids: only exact ids count (`_misspelt` names the
+    rest), so a setting and a tool name a channel the same way."""
+    return list(dict.fromkeys(i for i in _listed(value) if _SNOWFLAKE.fullmatch(i)))
+
+
+def _misspelt(config: Mapping[str, Any]) -> list[str]:
+    """Why entries of the trigger's lists are ignored: they are no ids."""
+    return [
+        f"the setting {key} holds {item[:40]!r}, which is no Discord id: it is ignored"
+        for key in ("channels", "dm_users", "ignore_from")
+        for item in _listed(config.get(key))
+        if item and not _SNOWFLAKE.fullmatch(item)
+    ]
 
 
 def merge(configs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -732,8 +754,8 @@ async def poll(
         str(k): dict(v) for k, v in dict(previous.get("info") or {}).items()
     }
     dms: dict[str, str] = {str(k): str(v) for k, v in dict(previous.get("dms") or {}).items()}
-    skipped: list[str] = []
     rules = [r for r in config.get("rules") or [config] if isinstance(r, Mapping)]
+    skipped: list[str] = list(dict.fromkeys(n for rule in rules for n in _misspelt(rule)))
     bot = await client.me()
 
     async def learn(channel_id: str) -> dict[str, str]:
