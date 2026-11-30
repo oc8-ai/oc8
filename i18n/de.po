@@ -3244,6 +3244,11 @@ msgstr "Aus einem Chat"
 msgid "From scratch or from a template?"
 msgstr "Vorlage"
 
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or one of {count} templates"
+msgstr "Vorlage"
+
 msgid "From store"
 msgstr "Aus Store"
 
@@ -5098,11 +5103,6 @@ msgstr "Oder manuell eingeben:"
 
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr "Oder sende ihnen einen Link, damit sie selbst ein Passwort setzen. Zuerst wird die E-Mail versucht; ist kein Mailserver konfiguriert, erhältst du stattdessen einen kopierbaren Link."
-
-#, fuzzy
-#| msgid "Start from"
-msgid "Or start from a template ({count})"
-msgstr "Vorlage"
 
 msgid "Organisation"
 msgstr "Organisation"

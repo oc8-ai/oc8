@@ -3898,6 +3898,10 @@ msgid "From scratch or from a template?"
 msgstr "Partir de"
 
 #, fuzzy
+msgid "From scratch or one of {count} templates"
+msgstr "Partir de"
+
+#, fuzzy
 msgid "From store"
 msgstr "Depuis le catalogue"
 
@@ -6097,10 +6101,6 @@ msgstr "Ou saisissez manuellement :"
 #, fuzzy
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr "Ou envoyez-leur un lien pour définir leur propre mot de passe. L'e-mail est tenté en premier ; si aucun serveur de messagerie n'est configuré, vous obtenez un lien à copier."
-
-#, fuzzy
-msgid "Or start from a template ({count})"
-msgstr "Partir de"
 
 #, fuzzy
 msgid "Organisation"

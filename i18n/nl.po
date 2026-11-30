@@ -3000,6 +3000,11 @@ msgstr "Uit een chat"
 msgid "From scratch or from a template?"
 msgstr "Beginnen vanuit"
 
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or one of {count} templates"
+msgstr "Beginnen vanuit"
+
 msgid "From store"
 msgstr "Uit de store"
 
@@ -4706,11 +4711,6 @@ msgstr "Of voer handmatig in:"
 
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr "Of stuur ze een link om zelf een wachtwoord in te stellen. Eerst wordt de mail geprobeerd; als er geen mailserver is geconfigureerd, krijg je in plaats daarvan een link om te kopiëren."
-
-#, fuzzy
-#| msgid "Start from"
-msgid "Or start from a template ({count})"
-msgstr "Beginnen vanuit"
 
 msgid "Organisation"
 msgstr "Organisatie"
