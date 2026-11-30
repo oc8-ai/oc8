@@ -17,6 +17,10 @@ No index, grant or policy changes: the columns are read only next to
 and the table's row-level security and its INSERT/SELECT-only grant to the
 runtime role (migration 0001) cover new columns as they are.
 
+Downgrading drops the columns and with them the provider's counts of every
+weighted call; cost for those rows would then be computed from the weighted
+numbers.
+
 Revision ID: 0149
 Revises: 0148
 """

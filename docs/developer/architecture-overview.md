@@ -224,7 +224,15 @@ in a session bound to the organisation and commits.
   Copilot flag and the Auto model's other settings are not touched.
 - Anything else -> `"skipped"`, and nothing is written: no provider, no
   answer from it (none, an error, more than 3 seconds), refused defaults, or
-  an Auto model that is an admin's.
+  an Auto model that is an admin's. `refresh_default_auto_outcome(db,
+  tenant_id)` returns the same result with the reason code
+  (`provider_missing`, `provider_none`, `provider_error`, `provider_timeout`,
+  `admin_owned`, `several_autos`, `refused`, `db_error`); the route passes it
+  on as `reason`, and it is logged.
+
+The Auto model is read again and locked after the provider answered, so an
+edit an admin saves in the meantime is kept. An Auto model an admin deleted
+is created again by a refresh: nothing records the deletion.
 
 Core knows its own Auto model by a marker in the model's params:
 `"defaults": {"created_by_defaults": true, "hash": "<sha256>"}`, the hash
@@ -253,12 +261,18 @@ on `coalesce(raw_tokens_in, tokens_in)`. Cached and saved token columns and
 `platform_units` are never weighted.
 
 The key is `ModelConfig.model` of the model that answered, matched exactly.
-A weight must be a finite number of at least 1 (`ValueError` otherwise, and
+A weight must be a finite number from 1 to 1000 (`ValueError` otherwise, and
 the previous registration stays). The mapping is copied and replaces the
 whole registry. It is process-wide: register it in every process that books
 usage -- API, worker and LLM gateway. A usage record that names the Auto
 model itself (which no runtime writes) counts at the highest registered
 weight and is logged.
+
+A weight is only a control where the deployment decides which models an
+organisation can use: the same model added under another id or provider
+counts once. The per-run token limit counts the provider's tokens. A budget
+set in money is converted with the reference model's weight
+(`convert_dollars_to_tokens`), so it still allows about the amount entered.
 
 ## Next
 
