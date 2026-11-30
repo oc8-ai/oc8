@@ -4528,6 +4528,11 @@ msgstr "Keine Daten für diesen Filter."
 msgid "No files attached yet."
 msgstr "Noch keine Dateien angehängt."
 
+#, fuzzy
+#| msgid "No login"
+msgid "No fixed login"
+msgstr "Keine Anmeldung"
+
 msgid "No follow-ups are scheduled."
 msgstr "Es sind keine Wiedervorlagen geplant."
 

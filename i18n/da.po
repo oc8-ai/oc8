@@ -4838,6 +4838,11 @@ msgstr "Ingen data for dette filter."
 msgid "No files attached yet."
 msgstr "Endnu ingen filer vedhæftet."
 
+#, fuzzy
+#| msgid "Login"
+msgid "No fixed login"
+msgstr "Login"
+
 msgid "No follow-ups are scheduled."
 msgstr ""
 

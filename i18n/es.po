@@ -5444,6 +5444,10 @@ msgid "No files attached yet."
 msgstr "Aún no hay archivos adjuntos."
 
 #, fuzzy
+msgid "No fixed login"
+msgstr "Sin acceso"
+
+#, fuzzy
 msgid "No follow-ups are scheduled."
 msgstr "No hay seguimientos programados."
 

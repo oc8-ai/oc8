@@ -5444,6 +5444,10 @@ msgid "No files attached yet."
 msgstr "Aucun fichier joint pour l'instant."
 
 #, fuzzy
+msgid "No fixed login"
+msgstr "Sans connexion"
+
+#, fuzzy
 msgid "No follow-ups are scheduled."
 msgstr "Aucune relance n'est planifiée."
 
