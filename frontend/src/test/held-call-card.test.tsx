@@ -1,0 +1,113 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LanguageProvider } from "@/lib/i18n";
+import type { Approval } from "@/lib/hooks";
+
+const state = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  standing: { seats: [] as unknown[], decidesEverywhere: true },
+}));
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hooks")>();
+  return {
+    ...actual,
+    useDecideApproval: () => ({ mutate: state.mutate, isPending: false }),
+    useStanding: () => state.standing,
+  };
+});
+
+import { HeldCallCard, messageShape } from "@/components/conversation/held-call-card";
+
+const base: Approval = {
+  id: "ap-1",
+  agentId: "ag-1",
+  title: "Mail assistant wants to call mail_reply",
+  detail: "Approval before sending",
+  amount: null,
+  time: "",
+  status: "pending",
+  actionType: "tool_send",
+  runId: "run-1",
+  departmentId: "dept-1",
+  toolName: "mail_reply",
+  toolArguments: {
+    id: "INBOX:1:7",
+    to: ["anna@acme.de"],
+    subject: "Re: Anfrage oc8",
+    body: "Hallo Anna,\ndanke für die Anfrage.",
+  },
+};
+
+function renderCard(approval: Approval = base) {
+  window.localStorage.setItem("oc8-lang", "de");
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <LanguageProvider>
+        <HeldCallCard approval={approval} />
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("messageShape", () => {
+  it("reads a call with a text as a message, whatever system it goes to", () => {
+    expect(messageShape({ channel: "#sales", text: "Done." })).toEqual({
+      subject: null,
+      body: "Done.",
+      fields: [{ key: "channel", value: "#sales" }],
+    });
+    expect(messageShape({ model: "res.partner", id: 7 })).toBeNull();
+  });
+});
+
+describe("HeldCallCard", () => {
+  beforeEach(() => {
+    state.mutate.mockReset();
+    state.standing = { seats: [], decidesEverywhere: true };
+  });
+
+  it("shows a held message with recipients, subject and text", () => {
+    renderCard();
+    expect(screen.getByText("Diese Nachricht senden?")).toBeInTheDocument();
+    expect(screen.getByText("anna@acme.de")).toBeInTheDocument();
+    expect(screen.getByText("Re: Anfrage oc8")).toBeInTheDocument();
+    expect(screen.getByText(/danke für die Anfrage/)).toBeInTheDocument();
+  });
+
+  it("sends it through the approval, and says so", async () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(state.mutate).toHaveBeenCalledWith(
+      { approvalId: "ap-1", decision: "approve" },
+      expect.anything(),
+    );
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Freigegeben"));
+  });
+
+  it("discards it", () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+    expect(state.mutate).toHaveBeenCalledWith(
+      { approvalId: "ap-1", decision: "reject" },
+      expect.anything(),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("nichts wurde gesendet");
+  });
+
+  it("offers no buttons to someone who may not decide", () => {
+    state.standing = { seats: [], decidesEverywhere: false };
+    renderCard();
+    expect(screen.queryByRole("button", { name: "Senden" })).toBeNull();
+    expect(screen.getByText("Wartet auf eine Freigabe.")).toBeInTheDocument();
+  });
+
+  it("shows any other held call as its arguments", () => {
+    renderCard({ ...base, toolName: "odoo_write", toolArguments: { model: "sale.order", id: 7 } });
+    expect(screen.getByText("Diese Aktion erlauben?")).toBeInTheDocument();
+    expect(screen.getByText("sale.order")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Erlauben" })).toBeInTheDocument();
+  });
+});
