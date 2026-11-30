@@ -152,6 +152,7 @@ import { thresholdField, valueSpecByName } from "@/lib/value-spec";
 import { useConfirm } from "@/hooks/use-confirm";
 import { chatModels } from "@/lib/model-capability";
 import { AgentAutonomyPanel } from "@/components/agent-autonomy-panel";
+import { AgentWebSearchPanel } from "@/components/agent-web-search-panel";
 
 // One empty list for a reader who may not list knowledge bases (403): a
 // fresh `[]` per render would re-run the knowledge seeding effect below on
@@ -587,6 +588,9 @@ function AgentDetail() {
           </Panel>
           <div className="md:col-span-2">
             <AgentAutonomyPanel agent={agent} mayManage={mayManage} />
+          </div>
+          <div className="md:col-span-2">
+            <AgentWebSearchPanel agent={agent} mayManage={mayManage} />
           </div>
           <AssignedModelPanel agent={agent} models={models} mayManage={mayManage} />
           <AgentRuntimePanel

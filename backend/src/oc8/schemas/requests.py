@@ -212,6 +212,14 @@ class AutonomyRequest(CamelModel):
     grants: list[Literal["outward", "destructive", "irreversible"]] = Field(default_factory=list)
 
 
+class AgentWebSearchRequest(CamelModel):
+    """An agent's own "Web search" switch (`agent.definition["web_search"]`,
+    read by `oc8.websearch.service.wanted`): whether its runs are offered
+    `web_search` when the organisation has a search provider."""
+
+    enabled: bool
+
+
 class InstructionsRequest(CamelModel):
     instructions: str = ""
 

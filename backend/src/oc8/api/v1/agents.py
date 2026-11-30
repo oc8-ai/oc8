@@ -70,6 +70,7 @@ from oc8.schemas.dto import (
     ToolUsageDTO,
 )
 from oc8.schemas.paging import Page
+from oc8.websearch.service import agent_switch as web_search_switch
 
 router = APIRouter()
 
@@ -664,6 +665,7 @@ async def _agent_detail_dto(
         max_run_tokens=(agent.definition or {}).get("max_run_tokens"),
         autonomy=autonomy_of(agent.definition),
         autonomy_grants=autonomy_grants_of(agent.definition),
+        web_search=web_search_switch(agent.definition),
         current_version_id=(
             str(agent.current_version_id) if agent.current_version_id is not None else None
         ),

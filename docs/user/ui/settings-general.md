@@ -27,7 +27,7 @@ backup/restore entry points, and guided setup.
 | Organization | Tenant profile |
 | Credentials / secrets | Secret store entry (see also [Credentials](credentials.md)) |
 | Chat previews | **Allow scripts in previews** — see below |
-| Web search | The provider for Copilot's **Web** switch — see below |
+| Web search | The provider for Copilot's **Web** switch and the agents' web search — see below |
 | Speech | Dictation and read-aloud models and daily limits — see below |
 | Backup and restore | Operator hooks — full runbook in Install docs |
 | Guided setup | Wizard-style continuation |
@@ -47,12 +47,13 @@ see [Copilot — Artifacts](copilot.md#artifacts).
 ## Web search
 
 The provider Copilot searches with when someone switches **Web** on for a
-message:
+message, and every other agent whose own **Web search** setting is on (see
+[Agents — Web search](agents.md#web-search)):
 
 | Choice | Meaning |
 |--------|---------|
 | **Platform default** | The search your oc8 platform provides (shown when the operator set one up; it says "Provided by your oc8 platform"). Its address and key are not shown. Without one, this reads **Not set up**: no Web switch. |
-| **Off** | No web search for your organisation, platform default or not. |
+| **Off** | No web search for your organisation, platform default or not — for Copilot and for every agent, whatever an agent's own setting says. |
 | **SearXNG** | Your own SearXNG: its address. |
 | **Brave** / **Tavily** | An API key. It is stored with your organisation's secrets and never shown again (the field says "saved"); leave it empty to keep it. Choosing a provider without a key removes the stored one. |
 

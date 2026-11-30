@@ -470,10 +470,11 @@ services:
       - oc8-caddy-data:/data
       - oc8-caddy-config:/config
 
-  # Web search for the Copilot's Web switch, bundled so it works without an
-  # account or a key anywhere. No port is published: only the backend and the
-  # workers reach it, and it reaches the search engines. A search is sent only
-  # on a turn where the person switched Web on. To run without it, set
+  # Web search for the Copilot's Web switch and the agents' own web search,
+  # bundled so it works without an account or a key anywhere. No port is
+  # published: only the backend and the workers reach it, and it reaches the
+  # search engines. A search is sent only when an agent calls web_search
+  # (docs/DEPLOY.md, "Web search": who is offered it). To run without it, set
   # OC8_WEB_SEARCH_PROVIDER=off (or another provider) in .env and start with
   # `--scale searxng=0`.
   searxng:

@@ -288,6 +288,34 @@ async def test_tools_list_advertises_the_connections_tools(
     assert body["result"]["tools"][0]["inputSchema"]["type"] == "object"
 
 
+async def test_the_gateway_has_no_web_search_even_with_the_agents_switch_on(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's web search (on by default, `oc8.websearch.service.wanted`)
+    is the in-process and the isolated runtime's: a runtime behind this
+    gateway is neither offered `web_search` nor can it call it, provider or
+    not."""
+    from oc8.config import get_settings
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    monkeypatch.setattr(get_settings(), "web_search_provider", "searxng")
+    monkeypatch.setattr(get_settings(), "web_search_base_url", "http://127.0.0.1:9")
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _t = await _seed(db, tenant)
+
+    token = _token(tenant, agent_id, run_id)
+    code, body = await _rpc(token, "tools/list")
+    assert code == 200, body
+    assert "web_search" not in [t["name"] for t in body["result"]["tools"]]
+    code, body = await _rpc(
+        token, "tools/call", {"name": "web_search", "arguments": {"query": "oc8"}}
+    )
+    assert code == 200, body
+    assert body["result"]["isError"] is True
+    assert "not available through the tool gateway" in body["result"]["content"][0]["text"]
+
+
 async def test_tools_list_hides_what_the_frame_forbids(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

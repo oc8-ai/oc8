@@ -114,8 +114,11 @@ function wrap(node: React.ReactNode) {
   return render(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
 }
 
+/** The Copilot's own chat (`agentMode`), where Web is the person's switch. */
 function mountChat() {
-  return wrap(<Conversation agentId="a" sessionId="s" onSessionChange={vi.fn()} variant="full" />);
+  return wrap(
+    <Conversation agentId="a" sessionId="s" onSessionChange={vi.fn()} variant="full" agentMode />,
+  );
 }
 
 function type(text: string) {
@@ -263,6 +266,21 @@ describe("the composer's Web switch", () => {
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("a department agent's chat", () => {
+  it("has no Web switch and sends no web flag: the agent's own setting decides", async () => {
+    // Even with the switch left on in the Copilot's chat.
+    window.localStorage.setItem(WEB_CHOICE_STORAGE_KEY, "1");
+    wrap(<Conversation agentId="a" sessionId="s" onSessionChange={vi.fn()} variant="full" />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /Message/ })).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Web" })).toBeNull();
+    type("hello");
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(send.mock.calls[0][0]).not.toHaveProperty("web");
+    // Nothing asks whether the organisation has a provider for it.
+    expect(api.get).not.toHaveBeenCalledWith("/chat/web-search");
   });
 });
 

@@ -922,6 +922,13 @@ class AgentDetailDTO(AgentDTO):
     #: unasked (`b_approval.posture`). See `PUT /agents/{id}/autonomy`.
     autonomy: str = "default"
     autonomy_grants: list[str] = []
+    #: `definition["web_search"]` of the working copy: the agent's own "Web
+    #: search" switch, on unless it was switched off
+    #: (`oc8.websearch.service.agent_switch`). Whether a run then searches
+    #: also takes a provider for the organisation. See
+    #: `PUT /agents/{id}/web-search`. (The tenant Assistant has no such
+    #: switch -- its web search is per message -- and no agent page either.)
+    web_search: bool = True
     #: The version that actually runs. The thin shape `lib/skills.ts` already
     #: uses for skills -- an id plus the number, and no client-side version
     #: state machine. Whether the working copy has DRIFTED from it is a separate

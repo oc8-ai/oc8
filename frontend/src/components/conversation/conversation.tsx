@@ -424,7 +424,9 @@ function ConversationBody(props: ConversationProps) {
   const editMessage = useEditMessage(props.sessionId);
   // The composer's "Web" switch; it goes with a send, a regenerate and an
   // edit alike, and only while the tenant has a search provider.
-  const webAvailable = useWebSearchAvailable();
+  // The Web switch is the Copilot's chat alone (`agentMode`): another agent
+  // searches by its own "Web search" setting, which a message cannot override.
+  const webAvailable = useWebSearchAvailable(!!props.agentMode) && !!props.agentMode;
   const [webChoice, setWebChoice] = useWebChoice();
   const web = webAvailable && webChoice;
   const setLeaf = useSetLeaf(props.sessionId);

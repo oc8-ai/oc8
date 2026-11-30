@@ -522,7 +522,7 @@ WEB_SEARCH = NeutralTool(
     },
 )
 
-#: How many times one run (one chat turn) may search the web.
+#: How many times one run (for the Copilot: one chat turn) may search the web.
 MAX_WEB_SEARCHES_PER_RUN = 6
 
 
@@ -1766,10 +1766,10 @@ def offered_tools(
     temporary chat keeps nothing, so memory_write is not offered to any agent
     there. The dispatch refuses it as well.
 
-    `offer_web_search` is the run preamble's `has_web_search`: the turn asked
-    for the web (`web: true`, `oc8.websearch.service.requested`) and the
-    tenant has a provider. The dispatch checks both again, and the run's
-    restricted flag.
+    `offer_web_search` is the run preamble's `has_web_search`
+    (`oc8.websearch.service.offered`): the Assistant's turn asked for the web
+    (`web: true`), or the agent's own switch is on, and the tenant has a
+    provider. The dispatch checks both again, and the run's restricted flag.
 
     `offer_fetch_url` is `fetch_url_offered(...)`: False only on a Copilot
     chat turn that neither switched on Web nor named a URL. The dispatch
@@ -2977,8 +2977,17 @@ async def _create_delegation(
             ):
                 if executing_run.context.get(carried) is not None:
                     context[carried] = executing_run.context[carried]
+            # The brief may quote what the delegating run read: a restricted
+            # run's sub-run is restricted from its first call -- one-way, as
+            # on every leg (`executor._delegating_run_restricted` does the
+            # same for the wake-up) -- so its model stays local and it is
+            # neither offered nor allowed a web search.
+            if executing_run.context.get("contains_restricted"):
+                context["contains_restricted"] = True
             # Web and the fetch count of the chat turn, for its wake-up only
-            # (`oc8.runtime.chat_turn`): the sub-run itself never gains Web.
+            # (`oc8.runtime.chat_turn`). The sub-run does not take the turn's
+            # Web switch: its agent's own switch decides
+            # (`oc8.websearch.service.wanted`).
             from oc8.runtime.chat_turn import CHAT_TURN_KEY, turn_snapshot
 
             if chat_session_id and (snap := turn_snapshot(executing_run.context)):
@@ -3672,13 +3681,14 @@ WEB_SEARCH_COUNT_KEY = "web_searches"
 WEB_SEARCH_HITS_KEY = "web_search_hits"
 
 WEB_SEARCH_NOT_REQUESTED = "ERROR: web search is not switched on for this turn."
+WEB_SEARCH_AGENT_OFF = "ERROR: web search is switched off for this agent."
 WEB_SEARCH_RESTRICTED = (
     "ERROR: web search is not available in this conversation: it contains "
     "restricted material, and a search query leaves the organisation."
 )
 WEB_SEARCH_UNAVAILABLE = "ERROR: web search is not set up for this organisation."
 WEB_SEARCH_LIMIT = (
-    f"ERROR: the limit of {MAX_WEB_SEARCHES_PER_RUN} web searches for this turn "
+    f"ERROR: the limit of {MAX_WEB_SEARCHES_PER_RUN} web searches for this run "
     "is reached. Answer with what you found, and say what is still open."
 )
 
@@ -3811,11 +3821,14 @@ async def _web_search(
     agent: m.Agent,
     tc: ToolCall,
     run_id: uuid.UUID | None,
+    pinned: Mapping[str, Any] | None = None,
 ) -> ControlOutcome:
     """`web_search`: one search with the tenant's provider (`oc8.websearch`).
 
-    Decided on THIS run's row, so every runtime sees the same state: the turn
-    must have asked for the web, the run must not carry restricted material
+    Decided on THIS run's row, so every runtime sees the same state: the
+    search must be wanted (`oc8.websearch.service.wanted`: the Assistant's
+    turn asked for the web; any other agent's own switch is on, read from the
+    run's `pinned` version), the run must not carry restricted material
     (the query leaves the organisation, like a cloud model's prompt would), and
     at most MAX_WEB_SEARCHES_PER_RUN searches.
 
@@ -3833,7 +3846,7 @@ async def _web_search(
     from oc8.runtime.run_context import merge_context
     from oc8.websearch import providers
     from oc8.websearch.providers import SearchHit, WebSearchError, clamp_results
-    from oc8.websearch.service import requested, resolve_config
+    from oc8.websearch.service import resolve_config, wanted
 
     query = " ".join(str(tc.arguments.get("query", "")).split())[:400]
     if not query:
@@ -3841,8 +3854,13 @@ async def _web_search(
     if run_id is None:
         return ControlOutcome(output=WEB_SEARCH_NOT_REQUESTED)
     run = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
-    if run is None or not requested(run.context):
+    if run is None:
         return ControlOutcome(output=WEB_SEARCH_NOT_REQUESTED)
+    definition = pinned["definition"] if pinned is not None else agent.definition
+    if not wanted(agent, definition=definition, context=run.context):
+        return ControlOutcome(
+            output=(WEB_SEARCH_NOT_REQUESTED if agent.is_tenant_assistant else WEB_SEARCH_AGENT_OFF)
+        )
     if (run.context or {}).get("contains_restricted"):
         return ControlOutcome(output=WEB_SEARCH_RESTRICTED)
     if _searches_done(run.context or {}) >= MAX_WEB_SEARCHES_PER_RUN:
@@ -4347,7 +4365,9 @@ async def execute_control_tool(
         return ControlOutcome(output=f"[{content_type}] {truncated}")
 
     if tc.name == WEB_SEARCH.name:
-        return await _web_search(db, tenant_id=tenant_id, agent=agent, tc=tc, run_id=run_id)
+        return await _web_search(
+            db, tenant_id=tenant_id, agent=agent, tc=tc, run_id=run_id, pinned=pinned
+        )
 
     if tc.name == READ_REFERENCE_FILE.name:
         skill_name = str(tc.arguments.get("skill", "")).strip()
