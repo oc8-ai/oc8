@@ -33,16 +33,26 @@ const SETTINGS_KEY = ["settings", "web-search"] as const;
 const AVAILABLE_KEY = ["chat", "web-search"] as const;
 export const WEB_CHOICE_STORAGE_KEY = "oc8-chat-web-search";
 
-/** Whether this tenant (or the platform) has a search provider. `enabled`
- *  false asks nothing and answers false. */
-export function useWebSearchAvailable(enabled = true): boolean {
-  const { data } = useQuery({
+/** Whether this tenant (or the platform) has a search provider, with the
+ *  question's own state: "no" is only known once it was answered. */
+export function useWebSearchAvailability(enabled = true): {
+  available: boolean;
+  isLoading: boolean;
+  isError: boolean;
+} {
+  const { data, isLoading, isError } = useQuery({
     queryKey: AVAILABLE_KEY,
     queryFn: () => api.get<{ available: boolean }>("/chat/web-search"),
     staleTime: 60_000,
     enabled,
   });
-  return data?.available === true;
+  return { available: data?.available === true, isLoading, isError };
+}
+
+/** Whether this tenant (or the platform) has a search provider. `enabled`
+ *  false asks nothing and answers false. */
+export function useWebSearchAvailable(enabled = true): boolean {
+  return useWebSearchAvailability(enabled).available;
 }
 
 function readChoice(): boolean {

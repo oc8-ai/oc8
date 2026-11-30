@@ -3,13 +3,15 @@ import { Panel } from "@/components/app-shell";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
 import { useSetAgentWebSearch, type AgentDetail } from "@/lib/hooks-agent-detail";
-import { useWebSearchAvailable } from "@/lib/web-search";
+import { useWebSearchAvailability } from "@/lib/web-search";
 
 // An agent's own "Web search" switch (definition.web_search): on unless it
 // was switched off, for every run of the agent -- a chat, a schedule, a
 // trigger, a delegated task. The organisation's setting stays above it: with
 // no search provider (or web search switched off there) no agent searches,
-// so the switch then shows off and cannot be changed.
+// so the switch then shows off and cannot be changed. That is said only once
+// the organisation's setting is known: while it is being asked the switch
+// waits, and when it could not be read the switch stays usable.
 export function AgentWebSearchPanel({
   agent,
   mayManage,
@@ -19,7 +21,9 @@ export function AgentWebSearchPanel({
 }) {
   const t = useT();
   const save = useSetAgentWebSearch(agent.id);
-  const available = useWebSearchAvailable();
+  const search = useWebSearchAvailability();
+  // Known to be missing: asked, answered, and the answer was no.
+  const unavailable = !search.available && !search.isLoading && !search.isError;
   const enabled = agent.webSearch !== false;
 
   function onChange(next: boolean) {
@@ -55,8 +59,8 @@ export function AgentWebSearchPanel({
       <div className="mt-3 flex items-center gap-3">
         <Switch
           aria-label={t("Web search", "Websuche")}
-          checked={available && enabled}
-          disabled={!mayManage || !available || save.isPending}
+          checked={!unavailable && enabled}
+          disabled={!mayManage || unavailable || search.isLoading || save.isPending}
           onCheckedChange={onChange}
         />
         <span className="text-sm">
@@ -69,7 +73,15 @@ export function AgentWebSearchPanel({
           "Suchanfragen gehen an den Suchanbieter der Organisation; nie genutzt, sobald ein Lauf eingeschränkte Inhalte enthält.",
         )}
       </p>
-      {!available && (
+      {search.isError && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t(
+            "Couldn't check whether your organisation has web search set up. The agent only searches when it has.",
+            "Es ließ sich nicht prüfen, ob für eure Organisation eine Websuche eingerichtet ist. Der Agent sucht nur, wenn das der Fall ist.",
+          )}
+        </p>
+      )}
+      {unavailable && (
         <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
           {t(
             "Your organisation has no web search set up, so no agent searches. An admin sets it up under Settings → Web search.",
@@ -77,7 +89,7 @@ export function AgentWebSearchPanel({
           )}
         </p>
       )}
-      {mayManage && available && (
+      {mayManage && !unavailable && (
         <p className="mt-2 text-xs text-muted-foreground">
           {t(
             "Takes effect when you publish this version.",

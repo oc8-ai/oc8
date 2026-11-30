@@ -1898,6 +1898,9 @@ msgstr ""
 msgid "Couldn't cancel run"
 msgstr ""
 
+msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
+msgstr ""
+
 msgid "Couldn't create a link code"
 msgstr ""
 

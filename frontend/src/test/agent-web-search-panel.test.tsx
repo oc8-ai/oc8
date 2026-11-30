@@ -7,14 +7,14 @@ import type { AgentDetail } from "@/lib/hooks-agent-detail";
 // search provider.
 
 const mutate = vi.fn();
-const available = vi.hoisted(() => ({ value: true }));
+const search = vi.hoisted(() => ({ available: true, isLoading: false, isError: false }));
 vi.mock("@/lib/hooks-agent-detail", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/hooks-agent-detail")>();
   return { ...actual, useSetAgentWebSearch: () => ({ mutate, isPending: false }) };
 });
 vi.mock("@/lib/web-search", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/web-search")>()),
-  useWebSearchAvailable: () => available.value,
+  useWebSearchAvailability: () => search,
 }));
 
 import { AgentWebSearchPanel } from "@/components/agent-web-search-panel";
@@ -26,7 +26,7 @@ function agent(over: Partial<AgentDetail> = {}): AgentDetail {
 describe("AgentWebSearchPanel", () => {
   beforeEach(() => {
     mutate.mockReset();
-    available.value = true;
+    Object.assign(search, { available: true, isLoading: false, isError: false });
   });
 
   it("is on for an agent that never had it set, and says where searches go", () => {
@@ -58,7 +58,7 @@ describe("AgentWebSearchPanel", () => {
   });
 
   it("is disabled with a hint while the organisation has no web search", () => {
-    available.value = false;
+    search.available = false;
     render(<AgentWebSearchPanel agent={agent()} mayManage />);
     const toggle = screen.getByRole("switch", { name: "Web search" });
     expect(toggle).toBeDisabled();
@@ -67,5 +67,27 @@ describe("AgentWebSearchPanel", () => {
     expect(screen.getByText(/Your organisation has no web search set up/)).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("does not claim there is no web search while it is still asking", () => {
+    Object.assign(search, { available: false, isLoading: true });
+    render(<AgentWebSearchPanel agent={agent()} mayManage />);
+    const toggle = screen.getByRole("switch", { name: "Web search" });
+    // Not changeable yet, but shown as the agent's own setting, without the hint.
+    expect(toggle).toBeDisabled();
+    expect(toggle).toBeChecked();
+    expect(screen.queryByText(/has no web search set up/)).toBeNull();
+  });
+
+  it("keeps the switch usable when the organisation's setting could not be read", () => {
+    Object.assign(search, { available: false, isError: true });
+    render(<AgentWebSearchPanel agent={agent()} mayManage />);
+    const toggle = screen.getByRole("switch", { name: "Web search" });
+    expect(toggle).toBeEnabled();
+    expect(toggle).toBeChecked();
+    expect(screen.queryByText(/has no web search set up/)).toBeNull();
+    expect(screen.getByText(/Couldn't check whether your organisation/)).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(mutate).toHaveBeenCalledWith({ enabled: false }, expect.anything());
   });
 });
