@@ -34,6 +34,8 @@ const TERMINAL = new Set(["done", "failed", "interrupted"]);
 const LIVE_FRAME =
   "flex h-[calc(100dvh-14rem)] min-h-[20rem] flex-col overflow-hidden rounded-lg border border-border";
 const MIN_FRAME_PX = 320;
+/** Wide enough that the centred composer stays clear of the Copilot button. */
+const WIDE = "(min-width: 1024px)";
 
 /** The frame's height so the page ends at the viewport's bottom: the
  *  viewport less everything above the frame (app header, agent card, tabs)
@@ -43,6 +45,7 @@ const MIN_FRAME_PX = 320;
 function useFitViewport() {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | null>(null);
+  const [giveBack, setGiveBack] = useState(0);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -50,10 +53,23 @@ function useFitViewport() {
       const rect = el.getBoundingClientRect();
       const top = rect.top + window.scrollY;
       // Nothing follows the frame on the page but the page's own padding.
+      // That bottom padding is mostly room for the floating Copilot button
+      // (7rem), kept so a list's last rows can scroll out from under it.
+      // The chat does not scroll the page: on a wide screen the button only
+      // covers the frame's empty corner (the composer is centred), so the
+      // frame ends one page margin above the bottom, like it starts below
+      // the tabs, and gives the rest of the padding back -- no empty band
+      // under the chat. On a narrow one the composer reaches the button.
       const page = el.closest("main");
-      const below = page ? parseFloat(getComputedStyle(page).paddingBottom) || 0 : 0;
+      const style = page ? getComputedStyle(page) : null;
+      const padding = style ? parseFloat(style.paddingBottom) || 0 : 0;
+      const margin = style ? parseFloat(style.paddingTop) || 0 : 0;
+      const wide = window.matchMedia?.(WIDE).matches ?? false;
+      const below = wide ? Math.min(padding, margin) : padding;
       const next = Math.max(MIN_FRAME_PX, Math.floor(window.innerHeight - top - below));
       setHeight((prev) => (prev === next ? prev : next));
+      const back = Math.max(0, Math.floor(padding - below));
+      setGiveBack((prev) => (prev === back ? prev : back));
     };
     fit();
     window.addEventListener("resize", fit);
@@ -68,7 +84,13 @@ function useFitViewport() {
       observer?.disconnect();
     };
   }, []);
-  return { ref, style: height !== null && height > 0 ? { height } : undefined };
+  return {
+    ref,
+    style:
+      height !== null && height > 0
+        ? { height, ...(giveBack > 0 ? { marginBottom: -giveBack } : {}) }
+        : undefined,
+  };
 }
 
 type Translate = (en: string, de?: string) => string;
