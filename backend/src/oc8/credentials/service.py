@@ -533,6 +533,21 @@ async def _load_validator(
     return getattr(importlib.import_module(module_path), attr)
 
 
+#: Longest label a validator may answer with.
+CHECK_LABEL_MAX = 80
+
+
+def check_label(answer: Any) -> str | None:
+    """What a validator answered, as the short label shown with a passed
+    check ("signed in as ..."): a string, on one line, without characters
+    that do not print, cut at `CHECK_LABEL_MAX`. Anything else is no label.
+    It is the far system's word for the login -- shown, never trusted."""
+    if not isinstance(answer, str):
+        return None
+    text = " ".join("".join(c if c.isprintable() else " " for c in answer).split())
+    return text[:CHECK_LABEL_MAX] or None
+
+
 async def _run_validate(
     db: AsyncSession,
     *,
@@ -540,16 +555,18 @@ async def _run_validate(
     credential_type: str,
     cred_type: Any,
     values: dict[str, str],
-) -> None:
-    """Run the type's validator. Raises CredentialCheckFailed only."""
+) -> str | None:
+    """Run the type's validator. Raises CredentialCheckFailed only. A
+    validator may return a short label for the login it checked (the
+    account's or bot's name, `check_label`); most return nothing."""
     if not cred_type.validate_entry_point:
-        return
+        return None
     await asyncio.to_thread(_guard_url_fields, cred_type, values)
     try:
         validate = await _load_validator(
             db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
         )
-        await validate(values)
+        return check_label(await validate(values))
     except CredentialCheckFailed:
         raise
     except Exception as exc:
@@ -568,12 +585,13 @@ async def check_credential_values(
     tenant_id: uuid.UUID,
     credential_type: str,
     field_values: dict[str, Any],
-) -> None:
+) -> str | None:
     """Validate values that are not stored ("Verbindung prüfen"). Raises
-    CredentialCheckFailed; stores nothing."""
+    CredentialCheckFailed; stores nothing. Returns the validator's label for
+    the login, when it gave one."""
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=credential_type)
     values = collect_required_values(cred_type, field_values)
-    await _run_validate(
+    return await _run_validate(
         db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type, values=values
     )
 
@@ -600,15 +618,16 @@ async def test_credential(
     tenant_id: uuid.UUID,
     credential_id: uuid.UUID,
     owner: OwnerFilter = "any",
-) -> None:
-    """Raises on failure; on success, records last_tested_at/last_test_ok."""
+) -> str | None:
+    """Raises on failure; on success, records last_tested_at/last_test_ok
+    and returns the validator's label for the login, when it gave one."""
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id, owner=owner)
     cred_type = await get_credential_type(db, tenant_id=tenant_id, name=cred.credential_type)
     if not cred_type.validate_entry_point:
         cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
         cred.last_test_ok = True
         await db.flush()
-        return
+        return None
     values: dict[str, str] = {}
     for field in cred_type.fields:
         try:
@@ -626,7 +645,7 @@ async def test_credential(
             # already tolerates it not being in `config`.
             continue
     try:
-        await _run_validate(
+        label = await _run_validate(
             db,
             tenant_id=tenant_id,
             credential_type=cred.credential_type,
@@ -641,3 +660,4 @@ async def test_credential(
     cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
     cred.last_test_ok = True
     await db.flush()
+    return label

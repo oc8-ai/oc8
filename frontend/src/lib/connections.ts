@@ -77,6 +77,8 @@ export interface CredentialCheck {
   ok: boolean;
   reason: "auth" | "unreachable" | "invalid" | null;
   detail: string | null;
+  //: When ok and the login's check said who it is (a bot's name).
+  label?: string | null;
 }
 
 export interface ConnectionRequiredInfo {

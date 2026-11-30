@@ -35,10 +35,14 @@ def _load_api() -> ModuleType:
     return module
 
 
-async def validate_slack_bot(values: dict[str, str]) -> None:
+async def validate_slack_bot(values: dict[str, str]) -> str:
+    """Passes when the token is accepted, and says which bot it is: core
+    shows that beside the passed check."""
     api = _load_api()
     try:
         async with api.Client.from_fields(values) as client:
-            await api.check_login(client)
+            bot = await api.check_login(client)
+            label: str = f"{bot.name} ({bot.team})" if bot.team else bot.name
+            return label
     except api.SlackError as exc:
         raise CredentialCheckFailed(str(exc), reason=exc.reason) from None

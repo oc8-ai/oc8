@@ -1523,9 +1523,6 @@ msgstr ""
 msgid "Connection"
 msgstr ""
 
-msgid "Connection checked: it works."
-msgstr ""
-
 msgid "Connection error"
 msgstr ""
 
@@ -1533,6 +1530,9 @@ msgid "Connection log"
 msgstr ""
 
 msgid "Connection test failed: {detail}"
+msgstr ""
+
+msgid "Connection works: signed in as {name}."
 msgstr ""
 
 msgid "Connection works."

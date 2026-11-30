@@ -57,6 +57,17 @@ export function oneLineBenefit(integration: Integration, t: T): string {
       );
 }
 
+/** What a passed check says: that it works, and who the login is when the
+ *  far system told us (the capa's check may name the bot or account). */
+export function checkOkText(check: CredentialCheck, t: T): string {
+  return check.label
+    ? t(
+        "Connection works: signed in as {name}.",
+        "Verbindung funktioniert: angemeldet als {name}.",
+      ).replace("{name}", () => check.label ?? "")
+    : t("Connection works.", "Verbindung funktioniert.");
+}
+
 export function checkErrorText(check: CredentialCheck, t: T): string {
   if (check.reason === "auth") {
     return t(

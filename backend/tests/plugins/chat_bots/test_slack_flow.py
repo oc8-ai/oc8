@@ -203,3 +203,50 @@ async def test_one_agent_listens_on_slack_and_discord_at_once(
     assert runs[on_discord.json()["id"]].context["event_payload"]["platform"] == "discord"
     # Neither token reached the other platform (the fakes assert their own).
     assert all(method != "chat.postMessage" for method, _p in slack.calls)
+
+
+async def test_the_connection_test_says_which_bot_the_token_belongs_to(
+    app_session: AppSessionFactory, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.credentials.service import check_credential_values, test_credential
+
+    tenant = uuid.uuid4()
+    flow.fake_api(monkeypatch, "slack", Slack())
+    flow.fake_api(monkeypatch, "discord", Discord())
+    await flow.organisation(app_session, tenant)
+    await flow.install(client, tenant, "slack")
+    await flow.install(client, tenant, "discord")
+    stored = await flow.bot_login(
+        app_session, tenant, credential_type="discord_bot", name="A bot", token=TOKEN
+    )
+
+    async with app_session(tenant) as db:
+        # A validator may answer with a short label: who the login is.
+        assert (
+            await check_credential_values(
+                db,
+                tenant_id=tenant,
+                credential_type="slack_bot",
+                field_values={"token": SLACK_TOKEN},
+            )
+            == "helper (Acme)"
+        )
+        assert await test_credential(db, tenant_id=tenant, credential_id=stored) == "Helper"
+
+    # The API hands it on with the result.
+    checked = await client.post(
+        f"/api/v1/connections/credentials/{stored}/test", headers=flow.headers(tenant)
+    )
+    assert checked.status_code == 200, checked.text
+    assert checked.json() == {"ok": True, "reason": None, "detail": None, "label": "Helper"}
+
+
+def test_a_validators_label_is_one_short_line() -> None:
+    from oc8.credentials.service import check_label
+
+    assert check_label("  Helper\n(Acme)\x00 ") == "Helper (Acme)"
+    assert check_label("x" * 500) == "x" * 80
+    # Anything that is no text is no label.
+    assert check_label(None) is None
+    assert check_label({"name": "x"}) is None
+    assert check_label("   ") is None

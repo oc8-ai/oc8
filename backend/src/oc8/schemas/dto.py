@@ -2178,6 +2178,9 @@ class CredentialCheckDTO(CamelModel):
     #: "auth" | "unreachable" | "invalid"; None when ok.
     reason: str | None = None
     detail: str | None = None
+    #: When ok and the login's validator said who it is (a bot's or an
+    #: account's name): one short line, the far system's own word.
+    label: str | None = None
 
 
 class AgentToolAccessDTO(CamelModel):

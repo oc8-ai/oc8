@@ -46,6 +46,7 @@ import {
 import { ReturnError } from "./return-error";
 import {
   checkErrorText,
+  checkOkText,
   dataSourceBlockText,
   inUseDescription,
   incompleteText,
@@ -263,7 +264,7 @@ export function ConnectionsPage({
   const runTest = async (c: Connection) => {
     try {
       const result = await test.mutateAsync(c.id);
-      if (result.ok) toast.success(t("Connection works.", "Verbindung funktioniert."));
+      if (result.ok) toast.success(checkOkText(result, t));
       else toast.error(checkErrorText(result, t));
     } catch {
       toast.error(

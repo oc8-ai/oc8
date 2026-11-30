@@ -20,7 +20,7 @@ import {
   urlFieldsWithoutScheme,
 } from "./login-fields";
 import { RequiredMark } from "./required-mark";
-import { checkErrorText, incompleteText, noSchemeText, saveErrorText } from "./texts";
+import { checkErrorText, checkOkText, incompleteText, noSchemeText, saveErrorText } from "./texts";
 import { whereToFind } from "./where-to-find";
 
 const INPUT =
@@ -227,9 +227,7 @@ function CredentialForm({
       )}
       {result && (
         <p role="status" className={result.ok ? "text-sm" : "text-sm text-destructive"}>
-          {result.ok
-            ? t("Connection checked: it works.", "Verbindung geprüft: Sie funktioniert.")
-            : checkErrorText(result, t)}
+          {result.ok ? checkOkText(result, t) : checkErrorText(result, t)}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
