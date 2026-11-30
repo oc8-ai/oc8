@@ -577,11 +577,19 @@ msgstr "Erlauben"
 msgid "Allow scripts in previews"
 msgstr ""
 
+#, fuzzy
+#| msgid "Only these surfaces (optional)"
+msgid "Allow this action?"
+msgstr "Nur diese Bereiche (optional)"
+
 msgid "allowed"
 msgstr "erlaubt"
 
 msgid "Allowed"
 msgstr "Erlaubt"
+
+msgid "Allowed — the agent carries on."
+msgstr ""
 
 #, fuzzy
 #| msgid "Allowed"
@@ -825,6 +833,9 @@ msgstr "Wirklich zustimmen?"
 
 msgid "Approved"
 msgstr "Zugestimmt"
+
+msgid "Approved — the agent sends it now."
+msgstr ""
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
@@ -2679,6 +2690,9 @@ msgstr ""
 
 msgid "Discard"
 msgstr "Verwerfen"
+
+msgid "Discarded — nothing was sent."
+msgstr ""
 
 msgid "Disconnect"
 msgstr "Trennen"
@@ -5763,6 +5777,11 @@ msgstr "Ablehnen"
 msgid "Rejected"
 msgstr "Abgelehnt"
 
+#, fuzzy
+#| msgid "Rejected"
+msgid "Rejected."
+msgstr "Abgelehnt"
+
 msgid "Remove"
 msgstr "Entfernen"
 
@@ -6353,6 +6372,11 @@ msgstr ""
 msgid "Send the key in"
 msgstr "Schlüssel senden im"
 
+#, fuzzy
+#| msgid "Your message"
+msgid "Send this message?"
+msgstr "Deine Nachricht"
+
 msgid "Sending…"
 msgstr "Wird gesendet…"
 
@@ -6672,6 +6696,11 @@ msgstr "Das hat schon jemand entschieden."
 msgid "Somebody holds this role. Choose where they go first."
 msgstr "Diese Rolle wird gehalten. Wähle zuerst, wohin die Halter wechseln."
 
+#, fuzzy
+#| msgid "Somebody already decided this."
+msgid "Someone else has decided already."
+msgstr "Das hat schon jemand entschieden."
+
 msgid "something"
 msgstr "etwas"
 
@@ -6809,6 +6838,11 @@ msgid "Store a provider credential"
 msgstr "Provider-Zugangsdaten hinterlegen"
 
 msgid "subject"
+msgstr "Subjekt"
+
+#, fuzzy
+#| msgid "subject"
+msgid "Subject"
 msgstr "Subjekt"
 
 msgid "success"
@@ -8281,6 +8315,11 @@ msgstr "wartet"
 
 msgid "Waiting"
 msgstr "Wartet"
+
+#, fuzzy
+#| msgid "Waiting for approval"
+msgid "Waiting for an approver."
+msgstr "Wartet auf Freigabe"
 
 msgid "Waiting for answers…"
 msgstr "Wartet auf Antworten …"
