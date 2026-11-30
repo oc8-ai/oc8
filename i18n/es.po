@@ -468,6 +468,9 @@ msgstr "Añadir widget"
 msgid "Add…"
 msgstr "Añadir…"
 
+msgid "Additional trigger"
+msgstr ""
+
 #, fuzzy
 msgid "Admin"
 msgstr "Admin"
@@ -1109,9 +1112,6 @@ msgstr "Asignando…"
 msgid "Assignment cleared — that person’s token decides again."
 msgstr "Asignación borrada: vuelve a decidir el token de esa persona."
 
-msgid "Assistant hired"
-msgstr ""
-
 #, fuzzy
 msgid "Assistants"
 msgstr "Asignado a agentes"
@@ -1204,10 +1204,6 @@ msgstr "Instrucciones guardadas"
 #, fuzzy
 msgid "Available"
 msgstr "Disponible"
-
-#, fuzzy
-msgid "Available assistants"
-msgstr "Disponible en:"
 
 #, fuzzy
 msgid "Available in chat"
@@ -3900,6 +3896,10 @@ msgid "from the department"
 msgstr "del departamento"
 
 #, fuzzy
+msgid "From the template"
+msgstr "del departamento"
+
+#, fuzzy
 msgid "from their sign-in"
 msgstr "de su inicio de sesión"
 
@@ -4102,9 +4102,6 @@ msgstr "Ocultar el texto"
 #, fuzzy
 msgid "Hide work panel"
 msgstr "Ocultar panel de trabajo"
-
-msgid "Hire"
-msgstr ""
 
 #, fuzzy
 msgid "Hire a new agent"
@@ -4376,6 +4373,9 @@ msgstr "Sus ejecuciones usan entonces las cuentas personales del creador. Cualqu
 #, fuzzy
 msgid "Its scheduled follow-ups are switched off too."
 msgstr "Sus seguimientos programados también se desactivan."
+
+msgid "Its skills and the tools the department offers."
+msgstr ""
 
 #, fuzzy
 msgid "Judge against this department's model"
@@ -4995,6 +4995,9 @@ msgstr "usar el del departamento"
 msgid "More than 500 entries – pick a parent folder."
 msgstr "Más de 500 entradas – elige una carpeta superior."
 
+msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
+msgstr ""
+
 #, fuzzy
 msgid "Move holders to"
 msgstr "Mover a los titulares a"
@@ -5059,6 +5062,9 @@ msgstr "Nombre actualizado"
 #, fuzzy
 msgid "Name your workspace"
 msgstr "Ponle nombre a tu espacio de trabajo"
+
+msgid "Name, role and instructions are filled in from the template — change them as you like."
+msgstr ""
 
 #, fuzzy
 msgid "Narrowed"
@@ -5529,10 +5535,6 @@ msgid "No person"
 msgstr "Persona"
 
 #, fuzzy
-msgid "No personal assistants are available yet."
-msgstr "Esta integración aún no está disponible."
-
-#, fuzzy
 msgid "No personal departments yet."
 msgstr "Aún no hay departamentos."
 
@@ -5607,6 +5609,9 @@ msgstr "No se registró ningún motivo."
 #, fuzzy
 msgid "No tasks yet — start one below."
 msgstr "Aún no hay tareas: inicia una abajo."
+
+msgid "No template"
+msgstr ""
 
 #, fuzzy
 msgid "No token usage in this period."
@@ -6005,6 +6010,10 @@ msgstr "Abrir barreras de protección →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+msgid "Open my personal department"
+msgstr "todos los departamentos"
 
 #, fuzzy
 msgid "Open my work"
@@ -7963,6 +7972,10 @@ msgid "Start from"
 msgstr "Empezar desde"
 
 #, fuzzy
+msgid "Start from a template"
+msgstr "Empezar desde"
+
+#, fuzzy
 msgid "Started by hand"
 msgstr "Iniciado a mano"
 
@@ -8207,6 +8220,10 @@ msgstr "Temperatura"
 #, fuzzy
 msgid "Temperature must be a number"
 msgstr "La temperatura debe ser un número"
+
+#, fuzzy
+msgid "Template"
+msgstr "Temperatura"
 
 msgid "Temporary — not saved"
 msgstr ""
@@ -9228,6 +9245,9 @@ msgstr "Hasta (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr "Para ajustarlo, sigue escribiendo lo que debería ser distinto."
 
+msgid "to hire an assistant, like any agent."
+msgstr ""
+
 #, fuzzy
 msgid "To the running run · taken into account at the next step"
 msgstr "A la ejecución en curso · se tiene en cuenta en el siguiente paso"
@@ -9943,8 +9963,8 @@ msgid "What the agent is told to do on every scheduled run — its standing Inst
 msgstr ""
 
 #, fuzzy
-msgid "What this assistant gets"
-msgstr "¿Qué está esperándome?"
+msgid "What the template gives this agent"
+msgstr "¿Qué impulsa a este agente?"
 
 #, fuzzy
 msgid "What this role is for"

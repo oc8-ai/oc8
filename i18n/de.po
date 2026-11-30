@@ -409,6 +409,9 @@ msgstr "Widget hinzufügen"
 msgid "Add…"
 msgstr "Hinzufügen…"
 
+msgid "Additional trigger"
+msgstr ""
+
 msgid "Admin"
 msgstr "Administrator"
 
@@ -943,9 +946,6 @@ msgstr "Weise zu…"
 msgid "Assignment cleared — that person’s token decides again."
 msgstr "Zuweisung entfernt — für diese Person entscheidet wieder ihr Token."
 
-msgid "Assistant hired"
-msgstr ""
-
 #, fuzzy
 #| msgid "Assigned to agents"
 msgid "Assistants"
@@ -1025,11 +1025,6 @@ msgstr "Anweisungen gespeichert"
 
 msgid "Available"
 msgstr "Verfügbar"
-
-#, fuzzy
-#| msgid "Available in:"
-msgid "Available assistants"
-msgstr "Verfügbar in:"
 
 msgid "Available in chat"
 msgstr "Im Chat verfügbar"
@@ -3244,6 +3239,11 @@ msgstr "Noch keine MCP-Verbindungen."
 msgid "from the department"
 msgstr "aus der Abteilung"
 
+#, fuzzy
+#| msgid "from the department"
+msgid "From the template"
+msgstr "aus der Abteilung"
+
 msgid "from their sign-in"
 msgstr "aus ihrer Anmeldung"
 
@@ -3409,9 +3409,6 @@ msgstr "Text ausblenden"
 
 msgid "Hide work panel"
 msgstr "Arbeitsbereich ausblenden"
-
-msgid "Hire"
-msgstr ""
 
 #, fuzzy
 #| msgid "Create a new agent"
@@ -3637,6 +3634,9 @@ msgstr "Die Läufe nutzen dann die persönlichen Konten der Person, die den Ausl
 
 msgid "Its scheduled follow-ups are switched off too."
 msgstr "Die geplanten Wiedervorlagen werden ebenfalls abgeschaltet."
+
+msgid "Its skills and the tools the department offers."
+msgstr ""
 
 msgid "Judge against this department's model"
 msgstr "Gegen das Modell dieser Abteilung prüfen"
@@ -4143,6 +4143,9 @@ msgstr "Abteilung verwenden"
 msgid "More than 500 entries – pick a parent folder."
 msgstr "Mehr als 500 Einträge – wähle einen übergeordneten Ordner."
 
+msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
+msgstr ""
+
 msgid "Move holders to"
 msgstr "Halter übertragen an"
 
@@ -4193,6 +4196,9 @@ msgstr "Name aktualisiert"
 
 msgid "Name your workspace"
 msgstr "Arbeitsbereich benennen"
+
+msgid "Name, role and instructions are filled in from the template — change them as you like."
+msgstr ""
 
 msgid "Narrowed"
 msgstr "Eingeschränkt"
@@ -4595,11 +4601,6 @@ msgid "No person"
 msgstr "Person"
 
 #, fuzzy
-#| msgid "This integration is not available yet."
-msgid "No personal assistants are available yet."
-msgstr "Diese Integration ist noch nicht verfügbar."
-
-#, fuzzy
 #| msgid "No departments yet."
 msgid "No personal departments yet."
 msgstr "Noch keine Departments."
@@ -4659,6 +4660,9 @@ msgstr "Es wurde kein Grund festgehalten."
 
 msgid "No tasks yet — start one below."
 msgstr "Noch keine Aufgaben — leg unten eine an."
+
+msgid "No template"
+msgstr ""
 
 #, fuzzy
 #| msgid "No chats in this project yet."
@@ -5010,6 +5014,11 @@ msgstr "Guardrails öffnen →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "all departments"
+msgid "Open my personal department"
+msgstr "alle Abteilungen"
 
 msgid "Open my work"
 msgstr "Meine Arbeit öffnen"
@@ -6651,6 +6660,11 @@ msgstr "dauerhafter System-Prompt"
 msgid "Start from"
 msgstr "Vorlage"
 
+#, fuzzy
+#| msgid "Start from"
+msgid "Start from a template"
+msgstr "Vorlage"
+
 msgid "Started by hand"
 msgstr "Von Hand gestartet"
 
@@ -6851,6 +6865,11 @@ msgstr "Temperature"
 
 msgid "Temperature must be a number"
 msgstr "Temperature muss eine Zahl sein"
+
+#, fuzzy
+#| msgid "Temperature"
+msgid "Template"
+msgstr "Temperature"
 
 msgid "Temporary — not saved"
 msgstr ""
@@ -7718,6 +7737,9 @@ msgstr "Bis (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr "Zum Anpassen schreib einfach weiter, was anders sein soll."
 
+msgid "to hire an assistant, like any agent."
+msgstr ""
+
 msgid "To the running run · taken into account at the next step"
 msgstr "An den laufenden Lauf · wird beim nächsten Schritt berücksichtigt"
 
@@ -8347,9 +8369,9 @@ msgid "What the agent is told to do on every scheduled run — its standing Inst
 msgstr ""
 
 #, fuzzy
-#| msgid "What is waiting on me?"
-msgid "What this assistant gets"
-msgstr "Was wartet auf mich?"
+#| msgid "What powers this agent?"
+msgid "What the template gives this agent"
+msgstr "Was treibt diesen Agenten an?"
 
 msgid "What this role is for"
 msgstr "Wofür diese Rolle da ist"
