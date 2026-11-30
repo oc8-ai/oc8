@@ -217,9 +217,6 @@ msgstr "Een run is geparkeerd en er is niemand om goedkeuring gevraagd"
 msgid "A seat is granted per department by an administrator and takes effect on your next request — no new sign-in."
 msgstr "Een seat wordt per afdeling door een beheerder toegekend en gaat in bij je volgende verzoek — zonder opnieuw in te loggen."
 
-msgid "A short note for the profile card"
-msgstr "Een korte notitie voor de profielkaart"
-
 msgid "A skill is no longer available."
 msgstr "Een skill is niet meer beschikbaar."
 
@@ -708,9 +705,6 @@ msgstr "goedkeuring voor"
 
 msgid "Approval for:"
 msgstr "Goedkeuring voor:"
-
-msgid "Approval from €5,000"
-msgstr "Goedkeuring vanaf € 5.000"
 
 msgid "Approval granted"
 msgstr "Goedkeuring verleend"
@@ -3077,9 +3071,6 @@ msgstr "verleent niets"
 msgid "Group by"
 msgstr "Groeperen op"
 
-msgid "Guardrail label"
-msgstr "Label van de vangrail"
-
 msgid "Guardrails"
 msgstr "Vangrails"
 
@@ -3381,9 +3372,6 @@ msgstr "Beoordelen tegen het model van de afdeling"
 
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Beoordelen tegen een getal alleen om te kijken — er wordt niets opgeslagen."
-
-msgid "Just a label for this card — it doesn't change what the agent can actually do."
-msgstr "Dit label is alleen zichtbaar op deze kaart. De rechten van de agent blijven hetzelfde."
 
 msgid "just now"
 msgstr "zojuist"
@@ -6483,6 +6471,9 @@ msgstr "De API weigerde de login. Controleer de login."
 msgid "The arguments must be a JSON object."
 msgstr "De argumenten moeten een JSON-object zijn."
 
+msgid "The assistant reads and acts with this account — only for you."
+msgstr ""
+
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr "De assistent gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
 
@@ -7743,7 +7734,9 @@ msgstr "Waar het geld naartoe gaat"
 msgid "Where this person stands, and at which level."
 msgstr "Waar iemand staat, en op welk niveau."
 
-msgid "Which login should it use?"
+#, fuzzy
+#| msgid "Which login should it use?"
+msgid "Which account should it use?"
 msgstr "Welke aanmeldgegevens moet de agent gebruiken?"
 
 msgid "Which model should think?"
@@ -7868,6 +7861,9 @@ msgstr "Je kunt deze vraag lezen, maar niet beantwoorden — je seat in deze afd
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Je kunt elke tegel daarna verplaatsen, vergroten, verkleinen of verwijderen."
 
+msgid "You can take this back any time on the assistant's page."
+msgstr ""
+
 msgid "You can't pin that"
 msgstr "Dat kun je niet vastzetten"
 
@@ -7952,6 +7948,11 @@ msgstr "Jouw bedrijf"
 msgid "Your company as a living floor — each department a room."
 msgstr "Je bedrijf als levende verdieping — elke afdeling een eigen ruimte."
 
+#, fuzzy
+#| msgid "Your seats"
+msgid "Your consent"
+msgstr "Jouw seats"
+
 msgid "Your dashboard could not be loaded."
 msgstr "Je dashboard kon niet worden geladen."
 
@@ -7996,6 +7997,9 @@ msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr "Je organisatie vereist een tweede factor. Voeg eerst een andere methode toe."
+
+msgid "Your own {service} login"
+msgstr ""
 
 msgid "Your own answer replaces the ticked options."
 msgstr "Je eigen antwoord vervangt de aangevinkte opties."
