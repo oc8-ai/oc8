@@ -22,14 +22,23 @@ def test_event_descriptors_are_value_safe_metadata_only() -> None:
         "polled",
         "config",
         "editor_label",
+        "task_default",
     ]
-    # A setting declares how it is shown and filled, never a value.
+    # A setting declares how it is shown, filled and chosen from, never a
+    # value: its choices are the capa's static ones or the NAME of an option
+    # source, which is asked through the agent's login only when a person
+    # edits a trigger (`oc8.triggers.options`).
     assert [field.name for field in fields(AutomationEventConfigField)] == [
         "key",
         "label",
         "kind",
         "default",
         "default_from",
+        "help",
+        "required",
+        "options",
+        "options_from",
+        "max_items",
     ]
 
 
