@@ -42,6 +42,9 @@ args = ["-m", "mcp_bridge"]
 # per task (focus_spec below names the record): one reply per message, one new
 # message or file per channel, one direct message per user. A long answer is
 # split into several messages inside ONE call, so it still counts once.
+# A reply is keyed by the message it answers (a Discord message id is unique
+# across channels), exactly as a mail reply is keyed by its mail; the bridge
+# refuses a reply whose message is not in the channel named.
 outward_tools = [
     "discord_send_message", "discord_reply", "discord_send_direct_message",
     "discord_upload_file",

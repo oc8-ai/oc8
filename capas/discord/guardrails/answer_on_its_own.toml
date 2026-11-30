@@ -2,8 +2,11 @@
 # written and reacts, without approval. It cannot start a conversation
 # (discord_send_message, discord_send_direct_message), post files, or edit or
 # delete. A preset limits tools, not their arguments, so a reply can be to any
-# message the bot can see; core's outward rule holds it to one reply per
-# message in each task, and the daily count bounds a loop or a flood: at most
+# message the bot can see -- but only ever to a message: the bridge posts a
+# reply solely as an answer to a real message of the channel it names
+# (api.Client._replied_to), so discord_reply cannot be used as a general send.
+# Core's outward rule keys a reply by the message it answers (as it keys a
+# mail reply by its mail) and holds it to one reply per message in each task, and the daily count bounds a loop or a flood: at most
 # 200 replies per agent and UTC day. Chat is denser than mail (the mail capa's
 # cap is 50): a support channel easily sees a hundred questions a day, and a
 # long answer split into several messages still counts once.

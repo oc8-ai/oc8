@@ -412,11 +412,17 @@ class Client:
         file: tuple[str, bytes, str] | None = None,
     ) -> dict[str, Any]:
         """Post `text` to a channel, split into several messages when it is
-        longer than one may be; the first one answers `reply_to` and carries
+        longer than one may be; the first one answers `reply_to` -- which
+        must be a message of this channel (`_replied_to`) -- and carries
         `file`. Mentions: only users are ever pinged (never @everyone, @here
         or a role), and a reply pings its author."""
         channel = snowflake(channel_id, "channel_id")
         parts = split_message(text) if text.strip() or file is None else [""]
+        if reply_to:
+            # A reply goes to a real message in THIS channel or not at all:
+            # it must never turn into a free-standing post somewhere the
+            # caller named, which is what a reply-only guardrail rules out.
+            await self._replied_to(channel, snowflake(reply_to, "message_id"))
         ids: list[str] = []
         for index, part in enumerate(parts):
             body: dict[str, Any] = {
@@ -424,9 +430,13 @@ class Client:
                 "allowed_mentions": {"parse": ["users"], "replied_user": True},
             }
             if index == 0 and reply_to:
+                # `fail_if_not_exists` true (Discord's default): were the
+                # message deleted meanwhile, Discord refuses instead of
+                # posting a plain message.
                 body["message_reference"] = {
                     "message_id": snowflake(reply_to, "message_id"),
-                    "fail_if_not_exists": False,
+                    "channel_id": channel,
+                    "fail_if_not_exists": True,
                 }
             if index == 0 and file is not None:
                 name, data, mime = file
@@ -441,6 +451,23 @@ class Client:
                 sent = await self.request("POST", f"/channels/{channel}/messages", json_body=body)
             ids.append(str(sent["id"]))
         return {"channel_id": channel, "message_ids": ids, "messages": len(ids)}
+
+    async def _replied_to(self, channel: str, message_id: str) -> None:
+        try:
+            raw = await self.message(channel, message_id)
+        except DiscordError as exc:
+            if exc.reason != "invalid":
+                raise
+            raise DiscordError(
+                "There is no such message in that channel, so nothing was posted: a reply "
+                "needs the channel id and message id of a real message (as the new-message "
+                "event or a read tool gave them).",
+                reason="invalid",
+            ) from None
+        if str(raw.get("channel_id") or channel) != channel:
+            raise DiscordError(
+                "That message is in another channel, so nothing was posted.", reason="invalid"
+            )
 
     async def _own(self, channel_id: str, message_id: str, verb: str) -> None:
         raw = await self.message(channel_id, message_id)

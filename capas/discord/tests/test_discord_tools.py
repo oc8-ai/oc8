@@ -152,7 +152,51 @@ async def test_reply_answers_the_message_in_its_channel(
 
     reply = discord.messages[THREAD][-1]
     assert reply["content"] == "Yes."
-    assert reply["message_reference"] == {"message_id": asked, "fail_if_not_exists": False}
+    assert reply["message_reference"] == {
+        "message_id": asked,
+        "channel_id": THREAD,
+        "fail_if_not_exists": True,
+    }
+
+
+async def test_a_reply_to_no_real_message_of_that_channel_posts_nothing(
+    discord: FakeDiscord, call: Callable[..., Any], api: ModuleType
+) -> None:
+    elsewhere = discord.post(SALES, ANN, "A question on sales")
+
+    # A reply-only guardrail must not be a way to post anywhere: an id that
+    # names nothing, or a message of another channel, is refused -- never
+    # turned into a free-standing message.
+    for message_id in ("100000000000009999", elsewhere):
+        with pytest.raises(api.DiscordError, match="no such message in that channel"):
+            await call("discord_reply", channel_id=SUPPORT, message_id=message_id, text="Hi all")
+        with pytest.raises(api.DiscordError, match="no such message in that channel"):
+            await call(
+                "discord_upload_file",
+                channel_id=SUPPORT,
+                message_id=message_id,
+                file=_file("a.txt", b"x"),
+            )
+    assert discord.messages[SUPPORT] == []
+    assert discord.uploads == []
+    assert not discord.calls(r"POST /channels/\d+/messages")
+
+
+async def test_a_message_deleted_while_replying_is_discords_refusal_not_a_plain_post(
+    discord: FakeDiscord, call: Callable[..., Any], api: ModuleType
+) -> None:
+    asked = discord.post(SUPPORT, ANN, "Soon gone")
+    discord.script(
+        r"POST /channels/\d+/messages",
+        httpx.Response(
+            400,
+            json={"code": 50035, "message": "Invalid Form Body: Unknown message"},
+        ),
+    )
+
+    with pytest.raises(api.DiscordError, match="rejected the request"):
+        await call("discord_reply", channel_id=SUPPORT, message_id=asked, text="Too late")
+    assert [m["content"] for m in discord.messages[SUPPORT]] == ["Soon gone"]
 
 
 async def test_a_long_answer_is_split_into_several_messages_instead_of_failing(
