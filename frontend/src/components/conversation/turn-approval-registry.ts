@@ -15,6 +15,7 @@ import { useMyDirectAccessApprovals } from "@/lib/direct-access-api";
 import type { Approval } from "@/lib/hooks";
 
 import { DirectAccessCard } from "./direct-access-card";
+import { HeldCallCard, useHeldCallApprovals } from "./held-call-card";
 
 export interface TurnApprovalCardEntry {
   /** The approvals this card answers, pending ones. Called as a hook, once
@@ -32,4 +33,7 @@ export interface TurnApprovalCardEntry {
 export const TURN_APPROVAL_CARDS: Record<string, TurnApprovalCardEntry> = {
   // The Copilot's direct access: the person's own offers and held writes.
   direct_access: { useApprovals: useMyDirectAccessApprovals, Card: DirectAccessCard },
+  // A tool call the agent's guardrail holds (a message to send, a write):
+  // answered in the turn as well as under My work.
+  held_call: { useApprovals: useHeldCallApprovals, Card: HeldCallCard },
 };
