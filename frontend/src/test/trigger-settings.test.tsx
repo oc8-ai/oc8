@@ -305,6 +305,24 @@ describe("trigger settings", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("This is required.");
   });
 
+  it("says when a typed list entry is too long instead of dropping it", () => {
+    panel();
+    const typed = screen.getByLabelText("Channels", { selector: "input" });
+
+    fireEvent.change(typed, { target: { value: "x".repeat(101) } });
+    fireEvent.keyDown(typed, { key: "Enter" });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "An entry is at most 100 characters; that one was not added.",
+    );
+    // What was typed stays, to be corrected.
+    expect(typed).toHaveValue("x".repeat(101));
+    fireEvent.change(typed, { target: { value: "C7" } });
+    fireEvent.keyDown(typed, { key: "Enter" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Channels" })).getByText("C7")).toBeTruthy();
+  });
+
   it("sums a trigger's settings up in a few words", () => {
     expect(
       settingsSummary(

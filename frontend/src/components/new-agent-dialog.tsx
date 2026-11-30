@@ -1187,6 +1187,7 @@ export function NewAgentDialog({
                       events={triggerEvents ?? []}
                       tools={tools}
                       logins={credentialId}
+                      pickable={connections.filter((c) => !!c.credentialType).map((c) => c.name)}
                       selected={trigger}
                       onSelect={(id, event) => {
                         const draft = capaTriggerDraft(event, t, lang);

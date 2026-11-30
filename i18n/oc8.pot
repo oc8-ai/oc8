@@ -41,6 +41,9 @@ msgstr ""
 msgid "{app} login"
 msgstr ""
 
+msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
@@ -609,6 +612,9 @@ msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
 msgid "An endpoint either reads or modifies, not both:"
+msgstr ""
+
+msgid "An entry is at most {n} characters; that one was not added."
 msgstr ""
 
 msgid "Analytics"

@@ -231,18 +231,24 @@ function ListInput({
 }) {
   const t = useT();
   const [draft, setDraft] = useState("");
+  const [tooLong, setTooLong] = useState(false);
   const max = field.maxItems || 20;
   const full = value.length >= max;
   const labelOf = (raw: string) => choices.find((c) => c.value === raw)?.label ?? raw;
 
   function add(raw: string) {
     const next = [...value];
+    const refused: string[] = [];
     for (const part of splitList(raw)) {
       if (next.length >= max) break;
-      if (part.length <= LIST_ITEM_MAX && !next.includes(part)) next.push(part);
+      // An entry that is too long is said and kept in the field to be
+      // corrected, never dropped without a word.
+      if (part.length > LIST_ITEM_MAX) refused.push(part);
+      else if (!next.includes(part)) next.push(part);
     }
     onChange(next);
-    setDraft("");
+    setTooLong(refused.length > 0);
+    setDraft(refused.join(", "));
   }
 
   const open = choices.filter((c) => !value.includes(c.value));
@@ -290,7 +296,10 @@ function ListInput({
           value={draft}
           disabled={full}
           maxLength={LIST_ITEM_MAX * 4}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setTooLong(false);
+          }}
           onKeyDown={(e) => {
             if ((e.key === "Enter" || e.key === ",") && draft.trim()) {
               e.preventDefault();
@@ -305,6 +314,14 @@ function ListInput({
           }
           className={cn(INPUT, "mt-0")}
         />
+      )}
+      {tooLong && (
+        <span role="alert" className="block text-[11px] text-destructive">
+          {t(
+            "An entry is at most {n} characters; that one was not added.",
+            "Ein Eintrag hat höchstens {n} Zeichen; dieser wurde nicht hinzugefügt.",
+          ).replace("{n}", String(LIST_ITEM_MAX))}
+        </span>
       )}
     </div>
   );

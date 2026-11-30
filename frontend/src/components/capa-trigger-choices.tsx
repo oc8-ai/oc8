@@ -48,6 +48,7 @@ export function CapaTriggerChoices({
   events,
   tools,
   logins,
+  pickable,
   selected,
   onSelect,
   settings,
@@ -62,6 +63,10 @@ export function CapaTriggerChoices({
   tools: string[];
   /** Tool key -> the login picked for it. */
   logins: Record<string, string>;
+  /** The tool keys whose login is picked in the wizard (a stored login). An
+   *  app that signs in through a connection of its own (OAuth, a personal
+   *  account) is not among them: its trigger is added after hiring. */
+  pickable: string[];
   /** The chosen trigger id (`capaTriggerId`), or a standard kind. */
   selected: string;
   onSelect: (id: string, event: TriggerEventDTO) => void;
@@ -94,12 +99,17 @@ export function CapaTriggerChoices({
                 "Add the {app} tools in the Tools step to use this trigger.",
                 "Füge im Schritt Tools die {app}-Tools hinzu, um diesen Auslöser zu nutzen.",
               ).replace("{app}", app)
-            : !hasLogin
-              ? t(
-                  "Pick a login for {app} in the Tools step to use this trigger.",
-                  "Wähle im Schritt Tools eine Anmeldung für {app}, um diesen Auslöser zu nutzen.",
-                ).replace("{app}", app)
-              : "";
+            : hasLogin
+              ? ""
+              : pickable.includes(event.toolKey ?? "")
+                ? t(
+                    "Pick a login for {app} in the Tools step to use this trigger.",
+                    "Wähle im Schritt Tools eine Anmeldung für {app}, um diesen Auslöser zu nutzen.",
+                  ).replace("{app}", app)
+                : t(
+                    "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected.",
+                    "{app} meldet sich nach dem Einstellen an: Füge diesen Auslöser auf der Seite des Agenten hinzu, sobald der Agent verbunden ist.",
+                  ).replace("{app}", app);
           const on = selected === id;
           return (
             <button
