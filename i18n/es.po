@@ -6272,6 +6272,10 @@ msgid "Person"
 msgstr "Persona"
 
 #, fuzzy
+msgid "Personal"
+msgstr "Persona"
+
+#, fuzzy
 msgid "Personal · manual only"
 msgstr "Personal · solo manual"
 
