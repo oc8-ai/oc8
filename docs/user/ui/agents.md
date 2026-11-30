@@ -53,7 +53,15 @@ setting decides.
   restricted content never searches — a search query leaves your
   organisation. At most six searches per run, and each one is in the
   [audit trail](audit.md).
-- Agents on the Claude Code, Codex and OpenCode runtimes have no web search.
+- Six searches is the limit of one run. An agent that runs often — a busy
+  trigger, a frequent schedule — searches often; with a paid search provider
+  that costs money. Switch it off for agents that do not need it.
+- Only knowledge classified as restricted keeps a run from searching. An
+  agent that works unattended may put text from a trigger or a connected
+  system into a search. Switch it off for agents that handle data that must
+  not leave your organisation.
+- Agents on the nanoclaw, Claude Code, Codex and OpenCode runtimes have no
+  web search.
 
 Copilot is different: it searches only for a message you sent with **Web** on
 (see [Copilot — Web search](copilot.md#web-search)).

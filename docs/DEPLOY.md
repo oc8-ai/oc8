@@ -363,6 +363,20 @@ Who searches:
 The limits are the same for all of them: at most six searches per run, never
 on a run that holds restricted content (a search query leaves the
 organisation), and every search is in the audit trail without its results.
+A task handed on by a run that holds restricted content starts restricted
+too, so the agent that receives it does not search either.
+
+Volume and cost: six searches is the limit of one run, not of an agent. A run
+that is woken again, or a schedule or trigger that fires often, adds up. With
+a paid provider (Brave, Tavily) that costs money; with the bundled SearXNG the
+search engines may slow down or block your server. Switch web search off for
+agents that do not need it.
+
+What the restricted rule does not cover: only knowledge classified as
+restricted marks a run restricted. An agent that runs unattended may still
+put text from a trigger's payload or from a connected system into a search
+query, although it is told to search with public terms only. Switch web
+search off for agents that handle such data.
 
 **Docker Compose brings a default with it.** The stack runs a
 [SearXNG](https://docs.searxng.org/) container (`searxng`, configured in
@@ -390,8 +404,9 @@ Helm: `oc8.webSearch.provider`, `oc8.webSearch.baseUrl` and `oc8.webSearch.apiKe
 (the key is kept in the chart's Secret).
 
 Web search is offered only to agents on the in-process and isolated runtimes;
-an agent on an external runtime that reaches oc8 through the MCP gateway (the
-Claude Code, Codex and OpenCode images) is not offered `web_search`.
+an agent on an external runtime that reaches oc8 through the MCP gateway
+(nanoclaw and the Claude Code, Codex and OpenCode images) is not offered
+`web_search`, whatever its switch says.
 
 An organisation's own setting wins over the default, and an organisation can
 switch web search off for itself (Settings → Web search → **Off**): then
@@ -616,8 +631,14 @@ connections themselves.
   the agent (per agent), choose **Off** under Settings → Web search (the whole
   organisation), or set `OC8_WEB_SEARCH_PROVIDER=off` (the platform default).
   The Copilot is unchanged: it searches only on a message with **Web** on.
-  Agents on the Claude Code, Codex and OpenCode runtimes still have no
-  `web_search`. The composer's Web switch now shows in the Copilot's chat
+  Agents on the nanoclaw, Claude Code, Codex and OpenCode runtimes still have
+  no `web_search`. Each run may search up to six times, and frequent
+  schedules or triggers add up: a paid provider bills for it, and the search
+  engines behind the bundled SearXNG may slow down or block your server. Only
+  knowledge classified as restricted keeps a run from searching, so an
+  unattended agent may put text from a trigger's payload or a connected
+  system into a query. Switch web search off for agents that do not need it
+  or that handle such data. The composer's Web switch now shows in the Copilot's chat
   only; in another agent's chat that agent's own setting decides.
 - **Upgrading to 0.27.0:** no migrations. The Docker Compose stack now starts a
   `searxng` container and uses it as the default web search, so the Copilot's
