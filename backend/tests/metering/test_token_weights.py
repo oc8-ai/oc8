@@ -81,6 +81,17 @@ def test_a_weight_that_is_not_a_number_is_refused(weight: object) -> None:
         set_model_token_weights({"model-a": weight})  # type: ignore[dict-item]
 
 
+@pytest.mark.parametrize("weight", [1000.5, 1e9, 10**400, float(10**300) * 10])
+def test_a_weight_above_the_ceiling_is_refused(weight: float) -> None:
+    with pytest.raises(ValueError):
+        set_model_token_weights({"model-a": weight})
+
+
+def test_the_ceiling_itself_is_accepted() -> None:
+    set_model_token_weights({"model-a": 1000})
+    assert get_model_token_weight("model-a") == 1000.0
+
+
 @pytest.mark.parametrize("model", ["", "   ", " model-a", "model-a "])
 def test_a_blank_or_padded_model_id_is_refused(model: str) -> None:
     with pytest.raises(ValueError):

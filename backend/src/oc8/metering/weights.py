@@ -25,7 +25,16 @@ counts the call at the highest registered weight and logs a warning, instead
 of letting it through at 1.
 
 A weight is at least 1: the hook makes a model count for more, never for
-less than the provider billed.
+less than the provider billed. It is at most `MAX_MODEL_TOKEN_WEIGHT`.
+
+What a weight does not reach. The key is a configured model id, so an
+organisation that may add models of its own can add the same model under
+another id or another provider and have it count once: weights are a control
+only where the deployment decides which models an organisation can use. The
+per-run token limit (`agent_max_run_tokens`) counts the provider's tokens,
+not the weighted ones. A budget set in money is converted with the reference
+model's weight (`oc8.metering.budget.convert_dollars_to_tokens`), so it
+still allows about the budgeted spend.
 
 The registry is process-wide and holds no database state, like
 `oc8.licensing.plan.set_plan_info_provider`. Register the same weights in
@@ -41,6 +50,11 @@ import math
 from collections.abc import Mapping
 from decimal import Decimal
 
+#: The largest weight accepted. Far above any real price ratio between two
+#: models; a larger number is a mistake (a price, a token count), and would
+#: use up an allowance with one call.
+MAX_MODEL_TOKEN_WEIGHT = 1000
+
 _weights: dict[str, float] = {}
 
 
@@ -48,7 +62,7 @@ def set_model_token_weights(weights: Mapping[str, float] | None) -> None:
     """Register (or, with None, clear) the weight of each model id. Replaces
     the whole registry. Raises ValueError, changing nothing, for a model id
     that is empty or has surrounding whitespace, and for a weight that is not
-    a finite number of at least 1."""
+    a finite number from 1 to `MAX_MODEL_TOKEN_WEIGHT`."""
     checked: dict[str, float] = {}
     for model, weight in (weights or {}).items():
         if not isinstance(model, str) or not model or model != model.strip():
@@ -56,8 +70,15 @@ def set_model_token_weights(weights: Mapping[str, float] | None) -> None:
         # bool is an int to Python; True as a weight is a mistake, not 1.
         if isinstance(weight, bool) or not isinstance(weight, int | float):
             raise ValueError(f"token weight of {model!r} is not a number: {weight!r}")
-        if not math.isfinite(weight) or weight < 1:
-            raise ValueError(f"token weight of {model!r} must be a finite number >= 1: {weight!r}")
+        try:
+            in_range = math.isfinite(weight) and 1 <= weight <= MAX_MODEL_TOKEN_WEIGHT
+        except OverflowError:  # an int too large for a float
+            in_range = False
+        if not in_range:
+            raise ValueError(
+                f"token weight of {model!r} must be a finite number from 1 to "
+                f"{MAX_MODEL_TOKEN_WEIGHT}"
+            )
         checked[model] = float(weight)
     global _weights
     _weights = checked
