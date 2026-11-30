@@ -251,8 +251,16 @@ class TokenUsageRecord(Base, PkMixin, TenantMixin):
     provider: Mapped[str] = mapped_column(Text, nullable=False)
     tokens_in: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     tokens_out: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    #: The parts of `tokens_in` read from / written to the provider's prompt
-    #: cache (migration 0126); `tokens_in` is always the whole prompt.
+    #: What the provider counted, kept only when a token weight made
+    #: `tokens_in`/`tokens_out` differ from it (`oc8.metering.weights`,
+    #: migration 0149). NULL means the two are the same: every row from before
+    #: that revision and every call at weight 1. Limits sum `tokens_*`; cost
+    #: is computed from `coalesce(raw_tokens_*, tokens_*)`.
+    raw_tokens_in: Mapped[int | None] = mapped_column(BigInteger)
+    raw_tokens_out: Mapped[int | None] = mapped_column(BigInteger)
+    #: The parts of the provider's prompt count read from / written to the provider's prompt
+    #: cache (migration 0126). Never weighted: no limit counts them, and cost
+    #: needs them as the provider reported them.
     cache_read_tokens: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default=text("0")
     )

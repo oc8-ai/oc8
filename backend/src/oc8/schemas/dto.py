@@ -1128,8 +1128,13 @@ class TokenUsageExportRowDTO(CamelModel):
     member_name: str | None
     model: str
     provider: str
+    #: The counted tokens, what the budget sums.
     tokens_in: int
     tokens_out: int
+    #: What the provider counted, what `cost_micros` is priced on. The same as
+    #: the counted tokens unless a token weight applied to the call.
+    raw_tokens_in: int
+    raw_tokens_out: int
     cache_hit: bool
     saved_tokens_in: int
     saved_tokens_out: int

@@ -20,6 +20,7 @@ from oc8.metering.budget import (
     trigger_budget_hard_stop,
 )
 from oc8.metering.usage import record_usage
+from oc8.metering.weights import get_model_token_weight, set_model_token_weights
 
 __all__ = [
     "ProviderBudgetCheck",
@@ -32,10 +33,12 @@ __all__ = [
     "check_budget",
     "current_month_tokens",
     "get_budget",
+    "get_model_token_weight",
     "list_budgets",
     "record_usage",
     "resolve_budget_incident",
     "resume_budget_scope",
     "set_budget",
+    "set_model_token_weights",
     "trigger_budget_hard_stop",
 ]

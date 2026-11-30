@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.approvals.service import raise_approval
 from oc8.audit import append_event
 from oc8.metering.pricing import active_price_rows, price_as_of
+from oc8.metering.weights import get_model_token_weight
 from oc8.models.core import Agent, ModelConfig
 from oc8.models.ops import ApprovalRequest, Budget, TokenUsageRecord
 from oc8.models.run import AgentRun, RunCancellation
@@ -56,9 +57,20 @@ async def convert_dollars_to_tokens(
     recorded in this scope over the trailing 30 days (tenant-wide when
     department_id is None, else that department only), (2) the tenant's
     Copilot-flagged ModelConfig if the scope has no usage yet, (3) raise
-    ValueError -- never silently guess a reference model."""
+    ValueError -- never silently guess a reference model.
+
+    "Most tokens" and the price are about the provider's own token counts,
+    not the weighted ones a limit sums (`oc8.metering.weights`). The limit is
+    compared with the weighted sum, though, so the converted amount is
+    multiplied by the reference model's weight: a money budget then allows
+    about the budgeted spend on that model, weighted or not. It is an
+    approximation as soon as the scope uses several models, with different
+    prices or different weights -- as the conversion always was."""
     since = datetime.now(tz=UTC) - timedelta(days=30)
-    total = func.sum(TokenUsageRecord.tokens_in + TokenUsageRecord.tokens_out)
+    total = func.sum(
+        func.coalesce(TokenUsageRecord.raw_tokens_in, TokenUsageRecord.tokens_in)
+        + func.coalesce(TokenUsageRecord.raw_tokens_out, TokenUsageRecord.tokens_out)
+    )
     query = select(TokenUsageRecord.provider, TokenUsageRecord.model, total.label("total")).where(
         TokenUsageRecord.tenant_id == tenant_id, TokenUsageRecord.ts >= since
     )
@@ -93,7 +105,7 @@ async def convert_dollars_to_tokens(
     if price is None:
         raise ValueError(f"no reference model: {provider}/{model} has no price on record")
     blended_usd_per_1m = (price[0] + price[1]) / 2
-    tokens = round(dollar_amount * 1_000_000 / blended_usd_per_1m)
+    tokens = round(dollar_amount * 1_000_000 / blended_usd_per_1m * get_model_token_weight(model))
     return tokens, provider, model
 
 

@@ -19,6 +19,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import MANAGE, MODEL, perm
 from oc8.metering.pricing import active_price_rows, cost_micros_from_price, price_as_of
 from oc8.metering.reconciliation import fetch_anthropic_cost, fetch_openai_cost
+from oc8.metering.usage import raw_tokens_in, raw_tokens_out
 from oc8.modelrouter.keys import model_admin_key_ref
 from oc8.schemas.dto import ReconciliationDTO
 from oc8.secrets.service import SecretNotFound, resolve_secret
@@ -38,8 +39,10 @@ async def _oc8_calculated_cost_for_day(
         await db.execute(
             select(
                 m.TokenUsageRecord.model,
-                m.TokenUsageRecord.tokens_in,
-                m.TokenUsageRecord.tokens_out,
+                # The provider's own counts: this is compared with its bill,
+                # which knows nothing of a token weight.
+                raw_tokens_in(),
+                raw_tokens_out(),
                 m.TokenUsageRecord.cache_read_tokens,
                 m.TokenUsageRecord.cache_write_tokens,
             ).where(
