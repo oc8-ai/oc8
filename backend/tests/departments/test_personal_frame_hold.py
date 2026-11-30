@@ -390,3 +390,25 @@ async def test_contracts_are_refused_on_a_department_with_an_owner(
     assert (await _dept(app_session, agent.tenant_id, agent.department_id)).frame["emits"] == [
         "x.done"
     ]
+
+
+async def test_the_owners_own_loosening_applies_at_once(app_session: AppSessionFactory) -> None:
+    """An administrator who owns the personal department would only be
+    confirming their own change: it applies, nothing waits."""
+    w = await owned_world(app_session, tools={"a": _R}, tool_key="a")
+    async with app_session(w.tenant) as db:
+        owner = await db.get(m.OrgMember, w.member_id)
+        assert owner is not None
+        subject = owner.subject
+    token = get_identity_provider().mint(tenant_id=w.tenant, subject=subject, role="org_admin")
+    async with _http() as c:
+        r = await c.put(
+            f"/api/v1/departments/{w.department_id}/tools",
+            json={"tools": {"a": _RW, "b": _R}},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert r.status_code == 200, r.text
+
+    dept = await _dept(app_session, w.tenant, w.department_id)
+    assert _same_tools(dept.frame["tools"], {"a": _RW, "b": _R})
+    assert dept.pending_frame_tools is None

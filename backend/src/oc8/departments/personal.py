@@ -228,7 +228,11 @@ async def has_agents(db: AsyncSession, dept: m.Department) -> bool:
 
 
 def apply_held_tools(
-    dept: m.Department, requested: dict[str, Any], *, live_agents: bool
+    dept: m.Department,
+    requested: dict[str, Any],
+    *,
+    live_agents: bool,
+    by_owner: bool = False,
 ) -> dict[str, Any]:
     """The frame tools to write now for an administrator's `requested` write.
 
@@ -253,7 +257,10 @@ def apply_held_tools(
     malformed = sorted(key for key, policy in requested.items() if not _readable(policy))
     if malformed:
         raise FrameToolsInvalid({"error": "frame_tools_malformed", "keys": malformed})
-    if not live_agents:
+    # The hold waits for the owner; when the owner writes it (an
+    # administrator changing their own personal department), they are the
+    # one who would confirm it, so it applies at once.
+    if not live_agents or by_owner:
         dept.pending_frame_tools = None
         return copy.deepcopy(dict(requested))
     current = {

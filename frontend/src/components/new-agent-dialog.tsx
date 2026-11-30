@@ -1,6 +1,8 @@
 import { fill } from "@/components/connections/texts";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import {
   Check,
   ChevronLeft,
@@ -25,6 +27,7 @@ import {
 } from "@/components/agent-identity-fields";
 import { AgentAvatar, hueFromOklch } from "@/components/agent-avatar";
 import { AddToolPicker } from "@/components/add-tool-picker";
+import { preferredPreset } from "@/lib/preferred-preset";
 import { ModelPicker } from "@/components/model-picker";
 import { chatModels } from "@/lib/model-capability";
 import { CronBuilder } from "@/components/cron-builder";
@@ -215,7 +218,12 @@ export function NewAgentDialog({
   );
   const template = templateOptions.find((o) => o.capaId === templateId) ?? null;
   const personalTemplate = template?.personal ?? null;
-  const logins = useTemplateLogins(personalTemplate ?? NO_TEMPLATE);
+  // An administrator may hand their own personal assistant any tool: what
+  // the personal frame lacks is added to it on hire (they may change that
+  // frame anyway). Everyone else picks from what the frame offers.
+  const isAdmin = may("department:manage");
+  const logins = useTemplateLogins(personalTemplate ?? NO_TEMPLATE, isAdmin);
+  const qc = useQueryClient();
   const hirePersonal = useHirePersonalTemplate();
   const instantiate = useInstantiateAgentTemplate();
   const [llm, setLlm] = useState<string>("");
@@ -230,10 +238,6 @@ export function NewAgentDialog({
   const orgTimezone = useOrgTimezone();
   const [pickedZone, setPickedZone] = useState<string | null>(null);
   const timezone = pickedZone ?? orgTimezone;
-  const [guardrail, setGuardrail] = useState(() =>
-    t("Approval from €5,000", "Freigabe ab 5.000 €"),
-  );
-
   // Per-tool login choice + approval cap, keyed like `tools` -- the same
   // by-name convention NarrowingEditor uses (agents.$id.tsx): the tool key IS
   // the tool's connection name. Tool selection here GRANTS access via
@@ -356,6 +360,41 @@ export function NewAgentDialog({
     return frame.enabled ? "enabled" : "disabled";
   }
 
+  // A personal department's frame is closed: a member picks from what it
+  // offers, an administrator from everything (added to the frame on hire).
+  function mayPick(key: string): boolean {
+    return !isPersonalDept || isAdmin || frameState(key) === "enabled";
+  }
+
+  // Adds tools to the personal department's frame (an administrator hiring
+  // into their own one), so the hire stays within it. `policies` maps a tool
+  // key to the guardrail chosen for it, or null for the capa's recommended
+  // one. The owner's own write applies at once.
+  async function widenPersonalFrame(policies: Record<string, GuardrailValue | null>) {
+    const keys = Object.keys(policies);
+    if (keys.length === 0) return;
+    const path = `/departments/${encodeURIComponent(identity.departmentId)}/tools`;
+    const current = (await api.get<{ tools: Record<string, Record<string, unknown>> }>(path)).tools;
+    const next = { ...current };
+    for (const key of keys) {
+      const conn = connections.find((c) => c.name === key);
+      const policy = policies[key] ?? (conn ? preferredPreset(conn) : null);
+      next[key] = {
+        ...(next[key] ?? {}),
+        enabled: true,
+        read: policy ? policy.read : true,
+        modify: policy ? policy.modify : false,
+        approval_eur: policy?.approvalEur ?? null,
+        approval_actions: policy?.approvalActions ?? [],
+        only: policy?.only ?? [],
+        conditions: policy?.conditions ?? [],
+        limits: policy?.limits ?? [],
+      };
+    }
+    await api.put(path, { tools: next });
+    await qc.invalidateQueries({ queryKey: ["departments", identity.departmentId, "tools"] });
+  }
+
   function inheritedNarrowing(): Record<string, unknown> {
     const toolsPayload: Record<string, unknown> = {};
     for (const key of tools) {
@@ -376,10 +415,10 @@ export function NewAgentDialog({
     return toolsPayload;
   }
 
-  function agentOnlyNarrowing(): Record<string, unknown> {
+  function agentOnlyNarrowing(widened: string[] = []): Record<string, unknown> {
     const toolsPayload: Record<string, unknown> = {};
     for (const key of tools) {
-      if (frameState(key) !== "absent") continue;
+      if (frameState(key) !== "absent" && !widened.includes(key)) continue;
       const policy = toolPolicies[key] ?? null;
       toolsPayload[key] = {
         enabled: true,
@@ -425,9 +464,17 @@ export function NewAgentDialog({
     let agentId: string;
     try {
       if (picked.personal) {
+        let hireToken = picked.personal.hireToken;
+        const missing = logins.frameToolKeys();
+        if (missing.length > 0) {
+          await widenPersonalFrame(Object.fromEntries(missing.map((k) => [k, null])));
+          // The offer names the frame's tools: take the fresh one.
+          const fresh = await api.get<PersonalTemplateDTO[]>("/personal-department/templates");
+          hireToken = fresh.find((tpl) => tpl.capaId === picked.capaId)?.hireToken ?? hireToken;
+        }
         const hired = await hirePersonal.mutateAsync({
           capaId: picked.capaId,
-          hireToken: picked.personal.hireToken,
+          hireToken,
           ...overrides,
           ...logins.body(),
           confirmShare: true,
@@ -485,9 +532,27 @@ export function NewAgentDialog({
     // `frameState`). Silent would be the bug: a login was still picked and
     // pinned for it, so without the warning below the agent looks fully
     // configured and simply can't reach the tool the first time it tries.
-    const notInDeptFrame = tools.filter((key) => frameState(key) === "disabled");
+    // An administrator hiring into their own personal department: the
+    // tools its (closed) frame lacks are added to it first.
+    const widened =
+      isPersonalDept && isAdmin ? tools.filter((key) => frameState(key) !== "enabled") : [];
+    if (widened.length > 0) {
+      try {
+        await widenPersonalFrame(
+          Object.fromEntries(widened.map((key) => [key, toolPolicies[key] ?? null])),
+        );
+      } catch (err) {
+        toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
+          description: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
+    const notInDeptFrame = tools.filter(
+      (key) => frameState(key) === "disabled" && !widened.includes(key),
+    );
     const inherited = inheritedNarrowing();
-    const agentOnly = agentOnlyNarrowing();
+    const agentOnly = agentOnlyNarrowing(widened);
 
     try {
       const agent = await createAgent.mutateAsync({
@@ -501,7 +566,6 @@ export function NewAgentDialog({
           provider: model?.provider ?? "Ollama",
           llm: model?.name ?? "",
           tools: selectedTools.map((i) => i.name),
-          guardrails: guardrail ? [guardrail] : [],
           schedule: trigger,
           avatar_color: AVATAR_COLORS[identity.avatarIdx],
         },
@@ -903,7 +967,9 @@ export function NewAgentDialog({
 
           {pickerOpen && (
             <AddToolPicker
-              addableNames={connections.filter((c) => !tools.includes(c.name)).map((c) => c.name)}
+              addableNames={connections
+                .filter((c) => !tools.includes(c.name) && mayPick(c.name))
+                .map((c) => c.name)}
               connections={connections}
               onAdd={(name, policy) => {
                 toggleTool(name);
@@ -917,23 +983,6 @@ export function NewAgentDialog({
           {step === 3 && (
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,320px)]">
               <div className="space-y-4">
-                <Field label={t("Guardrail label", "Guardrail-Beschriftung")}>
-                  <input
-                    value={guardrail}
-                    onChange={(e) => setGuardrail(e.target.value)}
-                    placeholder={t(
-                      "A short note for the profile card",
-                      "Eine kurze Notiz für die Profilkarte",
-                    )}
-                    className="w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
-                  />
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    {t(
-                      "Just a label for this card — it doesn't change what the agent can actually do.",
-                      "Nur eine Beschriftung für diese Karte — sie ändert nicht, was der Agent tatsächlich darf.",
-                    )}
-                  </p>
-                </Field>
                 {template && template.agent.triggers.length > 0 && (
                   <Field label={t("From the template", "Aus der Vorlage")}>
                     <ul className="space-y-1 text-sm">
@@ -1034,7 +1083,6 @@ export function NewAgentDialog({
                 llm={selectedModel?.name ?? ""}
                 provider={selectedModel?.provider ?? ""}
                 trigger={trigger}
-                guardrail={guardrail}
                 toolIds={tools}
                 mcpTools={mcpTools}
               />
@@ -1090,7 +1138,6 @@ function ProfileCard({
   llm,
   provider,
   trigger,
-  guardrail,
   toolIds,
   mcpTools,
 }: {
@@ -1101,7 +1148,6 @@ function ProfileCard({
   llm: string;
   provider: string;
   trigger: string;
-  guardrail: string;
   toolIds: string[];
   mcpTools: McpTool[];
 }) {
@@ -1160,9 +1206,6 @@ function ProfileCard({
         </Row>
         <Row icon={<Zap className="h-3 w-3" />} label={t("Trigger", "Auslöser")}>
           <span className="font-medium text-foreground">{triggerLabel}</span>
-        </Row>
-        <Row icon={<Shield className="h-3 w-3" />} label="Guardrail">
-          <span className="text-foreground">{guardrail || "—"}</span>
         </Row>
       </dl>
 

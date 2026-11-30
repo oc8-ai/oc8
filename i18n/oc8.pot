@@ -209,9 +209,6 @@ msgstr ""
 msgid "A seat is granted per department by an administrator and takes effect on your next request — no new sign-in."
 msgstr ""
 
-msgid "A short note for the profile card"
-msgstr ""
-
 msgid "A skill is no longer available."
 msgstr ""
 
@@ -699,9 +696,6 @@ msgid "approval for"
 msgstr ""
 
 msgid "Approval for:"
-msgstr ""
-
-msgid "Approval from €5,000"
 msgstr ""
 
 msgid "Approval granted"
@@ -3065,9 +3059,6 @@ msgstr ""
 msgid "Group by"
 msgstr ""
 
-msgid "Guardrail label"
-msgstr ""
-
 msgid "Guardrails"
 msgstr ""
 
@@ -3366,9 +3357,6 @@ msgid "Judge against this department's model"
 msgstr ""
 
 msgid "Judging against your number for this look only — nothing is saved."
-msgstr ""
-
-msgid "Just a label for this card — it doesn't change what the agent can actually do."
 msgstr ""
 
 msgid "just now"
@@ -6461,6 +6449,9 @@ msgstr ""
 msgid "The arguments must be a JSON object."
 msgstr ""
 
+msgid "The assistant reads and acts with this account — only for you."
+msgstr ""
+
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr ""
 
@@ -7715,7 +7706,7 @@ msgstr ""
 msgid "Where this person stands, and at which level."
 msgstr ""
 
-msgid "Which login should it use?"
+msgid "Which account should it use?"
 msgstr ""
 
 msgid "Which model should think?"
@@ -7838,6 +7829,9 @@ msgstr ""
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr ""
 
+msgid "You can take this back any time on the assistant's page."
+msgstr ""
+
 msgid "You can't pin that"
 msgstr ""
 
@@ -7922,6 +7916,9 @@ msgstr ""
 msgid "Your company as a living floor — each department a room."
 msgstr ""
 
+msgid "Your consent"
+msgstr ""
+
 msgid "Your dashboard could not be loaded."
 msgstr ""
 
@@ -7965,6 +7962,9 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
+msgstr ""
+
+msgid "Your own {service} login"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."

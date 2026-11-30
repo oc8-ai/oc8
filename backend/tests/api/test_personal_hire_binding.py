@@ -663,6 +663,8 @@ async def test_templates_list_their_alternatives_with_availability(
             "provider": None,
             "credentialType": CREDENTIAL_TYPE,
             "available": True,
+            "toolKey": world.tool_key,
+            "installed": True,
         },
         {
             "integration": off_frame,
@@ -670,13 +672,18 @@ async def test_templates_list_their_alternatives_with_availability(
             "kind": "credential",
             "provider": None,
             "credentialType": CREDENTIAL_TYPE,
+            # Installed, only not in the personal frame: an administrator may
+            # add it there.
             "available": False,
+            "toolKey": f"{off_frame}_tools",
+            "installed": True,
         },
     ]
     assert template["grants"] == {"tools": [world.tool_key], "skills": []}
     assert isinstance(template["hireToken"], str) and template["hireToken"]
     (nowhere,) = template["connectionsOptional"]
     assert nowhere["integration"] == "nowhere" and nowhere["available"] is False
+    assert nowhere["installed"] is False and nowhere["toolKey"] == ""
 
 
 async def test_a_login_of_another_organisation_is_refused(app_session: AppSessionFactory) -> None:
