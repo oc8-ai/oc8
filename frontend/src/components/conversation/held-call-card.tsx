@@ -17,8 +17,6 @@ import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 /** The arguments that carry a message's text, in the order looked for. */
 const BODY_KEYS = ["body", "text", "message", "content", "body_text", "body_html", "comment"];
 const SUBJECT_KEYS = ["subject", "title"];
-/** Never shown: what only identifies the call's target to the system. */
-const HIDDEN_KEYS = new Set(["attachments"]);
 
 export interface MessageShape {
   subject: string | null;
@@ -27,25 +25,37 @@ export interface MessageShape {
   fields: { key: string; value: string }[];
 }
 
-function asText(value: unknown): string | null {
-  if (typeof value === "string") return value.trim() ? value : null;
+/** An argument as the person reads it. Every argument is shown -- what is
+ *  approved is the whole call, so nothing in it may be left out: an empty
+ *  value says so, an attachment by its name, anything else as JSON. */
+export function argText(value: unknown): string {
+  if (typeof value === "string") return value.trim() ? value : "—";
   if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (Array.isArray(value) && value.every((v) => typeof v === "string" || typeof v === "number"))
-    return value.length ? value.join(", ") : null;
-  return null;
+  if (value === null || value === undefined) return "—";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "—";
+    if (value.every((v) => typeof v === "string" || typeof v === "number")) return value.join(", ");
+    const names = value.map((v) =>
+      v && typeof v === "object"
+        ? ((v as Record<string, unknown>).filename ?? (v as Record<string, unknown>).name)
+        : undefined,
+    );
+    if (names.every((n) => typeof n === "string" && n)) return names.join(", ");
+  }
+  return JSON.stringify(value);
 }
 
-/** The call as a message, when one of its arguments is a text to send. */
+/** The call as a message, when exactly one of its arguments is a text to
+ *  send. Two texts would leave the person guessing which one goes out: the
+ *  card then lists the arguments as they are. */
 export function messageShape(args: Record<string, unknown>): MessageShape | null {
-  const bodyKey = BODY_KEYS.find((k) => typeof args[k] === "string" && args[k]);
-  if (!bodyKey) return null;
+  const bodyKeys = BODY_KEYS.filter((k) => typeof args[k] === "string" && args[k]);
+  if (bodyKeys.length !== 1) return null;
+  const bodyKey = bodyKeys[0];
   const subjectKey = SUBJECT_KEYS.find((k) => typeof args[k] === "string" && args[k]);
   const fields = Object.entries(args)
-    .filter(([k]) => k !== bodyKey && k !== subjectKey && !HIDDEN_KEYS.has(k))
-    .flatMap(([key, v]) => {
-      const value = asText(v);
-      return value ? [{ key, value }] : [];
-    });
+    .filter(([k]) => k !== bodyKey && k !== subjectKey)
+    .map(([key, v]) => ({ key, value: argText(v) }));
   return {
     subject: subjectKey ? String(args[subjectKey]) : null,
     body: String(args[bodyKey]),
@@ -160,7 +170,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
             {Object.entries(args).map(([key, v]) => (
               <div key={key} className="flex gap-2">
                 <dt className="w-24 shrink-0 text-muted-foreground">{label(key)}</dt>
-                <dd className="min-w-0 break-words font-mono">{asText(v) ?? JSON.stringify(v)}</dd>
+                <dd className="min-w-0 break-words font-mono">{argText(v)}</dd>
               </div>
             ))}
           </dl>

@@ -59,6 +59,26 @@ describe("messageShape", () => {
     });
     expect(messageShape({ model: "res.partner", id: 7 })).toBeNull();
   });
+
+  it("leaves out no argument of what is approved", () => {
+    const shape = messageShape({
+      to: ["anna@acme.de"],
+      body: "Hi",
+      cc: [],
+      attachments: [{ filename: "offer.pdf", data: "…" }],
+      headers: { "Reply-To": "x@evil.test" },
+    });
+    expect(shape?.fields).toEqual([
+      { key: "to", value: "anna@acme.de" },
+      { key: "cc", value: "—" },
+      { key: "attachments", value: "offer.pdf" },
+      { key: "headers", value: '{"Reply-To":"x@evil.test"}' },
+    ]);
+  });
+
+  it("is no message when two texts could go out", () => {
+    expect(messageShape({ body: "shown", text: "sent" })).toBeNull();
+  });
 });
 
 describe("HeldCallCard", () => {
