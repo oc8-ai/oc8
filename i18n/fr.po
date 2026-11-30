@@ -189,6 +189,9 @@ msgstr "Une capa installée sous un ancien nom n’a pas pu être désactivée. 
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr "Une Capa est tout ce qui s'installe dans oc8 : un modèle d'agent, un pack d'outils MCP, un ensemble de garde-fous, un modèle de département, un runtime ou un bundle regroupant plusieurs de ces éléments."
 
+msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
+msgstr ""
+
 msgid "A dashboard can only go to an agent of its own department."
 msgstr ""
 
@@ -385,10 +388,6 @@ msgid "Add a passkey"
 msgstr "Ajouter un accès"
 
 #, fuzzy
-msgid "Add access"
-msgstr "Ajouter un accès"
-
-#, fuzzy
 msgid "Add another provider"
 msgstr "Ajouter un autre fournisseur"
 
@@ -411,10 +410,6 @@ msgstr "Ajouter du contexte"
 #, fuzzy
 msgid "Add custom MCP server"
 msgstr "Ajouter un serveur MCP personnalisé"
-
-#, fuzzy
-msgid "Add custom server or API"
-msgstr "Ajouter un serveur ou une API personnalisés"
 
 #, fuzzy
 msgid "Add each endpoint yourself: method, path and parameters."
@@ -971,6 +966,10 @@ msgstr "Approuvé"
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
+
+#, fuzzy
+msgid "Apps and credentials"
+msgstr "Modifier les identifiants"
 
 #, fuzzy
 msgid "Archive"
@@ -4162,6 +4161,9 @@ msgstr "Comment dois-je traiter les chats de ce projet ?"
 msgid "How should this base get content?"
 msgstr "Comment la base doit-elle obtenir son contenu ?"
 
+msgid "How this connection is listed. Empty: the app's name."
+msgstr ""
+
 #, fuzzy
 msgid "Human oversight"
 msgstr "Supervision humaine"
@@ -4298,10 +4300,6 @@ msgstr "Échec de l'installation."
 #, fuzzy
 msgid "Installed"
 msgstr "Installé"
-
-#, fuzzy
-msgid "Installed, not available yet"
-msgstr "Installé, pas encore disponible"
 
 #, fuzzy
 msgid "Installing…"
@@ -5159,6 +5157,10 @@ msgid "New chat"
 msgstr "Nouveau chat"
 
 #, fuzzy
+msgid "New connection"
+msgstr "Tester la connexion"
+
+#, fuzzy
 msgid "New cost limit"
 msgstr "Nouvelle limite de coûts"
 
@@ -5351,8 +5353,15 @@ msgid "No connected data sources yet — create one first from the Sources tab, 
 msgstr "Aucune source de données connectée pour l'instant : créez-en d'abord une depuis l'onglet Sources, ou ignorez cette étape."
 
 #, fuzzy
+msgid "No connection matches your search."
+msgstr "Aucun outil ne correspond à votre recherche."
+
+#, fuzzy
 msgid "No connection matches."
 msgstr "Aucune connexion ne correspond."
+
+msgid "No connection of your own yet. Add one with “New connection”."
+msgstr ""
 
 #, fuzzy
 msgid "No connection was created to test."
@@ -5537,9 +5546,8 @@ msgstr "Aucune donnée pour ce filtre."
 msgid "No notifications"
 msgstr "Notifications"
 
-#, fuzzy
-msgid "No organisation access yet."
-msgstr "Aucun accès à l'organisation pour l'instant."
+msgid "No organisation connection yet. Add one with “New connection”."
+msgstr ""
 
 #, fuzzy
 msgid "No output."
@@ -5850,6 +5858,10 @@ msgid "Nothing matches that."
 msgstr "Rien ne correspond."
 
 #, fuzzy
+msgid "Nothing matches your search."
+msgstr "Aucun outil ne correspond à votre recherche."
+
+#, fuzzy
 msgid "Nothing new on disk. Drop a folder containing a plugin.toml into the plugins directory, then reload."
 msgstr "Rien de nouveau sur le disque. Déposez le dossier contenant plugin.toml dans le répertoire des plugins, puis rechargez."
 
@@ -6107,14 +6119,6 @@ msgid "Organisation"
 msgstr "Organisation"
 
 #, fuzzy
-msgid "Organisation access active"
-msgstr "Accès à l'organisation actif"
-
-#, fuzzy
-msgid "Organisation accesses"
-msgstr "Accès à l'organisation"
-
-#, fuzzy
 msgid "organisation account"
 msgstr "Accès à l'organisation"
 
@@ -6195,6 +6199,10 @@ msgstr "Page "
 
 msgid "Page {page} of {pages}"
 msgstr ""
+
+#, fuzzy
+msgid "Pages"
+msgstr "Page "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
@@ -6345,6 +6353,13 @@ msgstr "Choisissez au moins un modèle"
 #, fuzzy
 msgid "Pick at least one tier model (fast, balanced, or strong)"
 msgstr "Choisissez au moins un modèle de niveau (rapide, équilibré ou puissant)"
+
+#, fuzzy
+msgid "Pick what to connect for the organisation."
+msgstr "Vous n'êtes pas autorisé à connecter ce compte pour l'organisation."
+
+msgid "Pick what to connect for yourself."
+msgstr ""
 
 #, fuzzy
 msgid "Pie"
@@ -7346,6 +7361,14 @@ msgid "Search Capas…"
 msgstr "Rechercher des Capas…"
 
 #, fuzzy
+msgid "Search connections"
+msgstr "Vérifier la connexion"
+
+#, fuzzy
+msgid "Search connections …"
+msgstr "Rechercher des outils…"
+
+#, fuzzy
 msgid "Search data sources…"
 msgstr "Rechercher des sources de données…"
 
@@ -7404,10 +7427,6 @@ msgstr "Rechercher des sources …"
 #, fuzzy
 msgid "Search templates"
 msgstr "Rechercher des personnes"
-
-#, fuzzy
-msgid "Search templates …"
-msgstr "Rechercher des départements…"
 
 msgid "Search the web for this message"
 msgstr ""
@@ -8247,10 +8266,6 @@ msgstr "Température"
 #, fuzzy
 msgid "Temperature must be a number"
 msgstr "La température doit être un nombre"
-
-#, fuzzy
-msgid "Template pages"
-msgstr "Température"
 
 msgid "Temporary — not saved"
 msgstr ""

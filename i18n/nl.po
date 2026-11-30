@@ -163,6 +163,9 @@ msgstr "Een capa die onder een eerdere naam is geïnstalleerd, kon niet worden u
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr "Een Capa is alles wat je in oc8 kunt installeren — een agentsjabloon, een MCP-toolpakket, een set vangrails, een afdelingssjabloon, een runtime, of een bundel van meerdere."
 
+msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
+msgstr ""
+
 msgid "A dashboard can only go to an agent of its own department."
 msgstr "Een dashboard kan alleen naar een medewerker van de eigen afdeling gaan."
 
@@ -316,9 +319,6 @@ msgstr "Modelconfiguratie toevoegen"
 msgid "Add a passkey"
 msgstr "Passkey toevoegen"
 
-msgid "Add access"
-msgstr "Toegang toevoegen"
-
 msgid "Add another provider"
 msgstr "Nog een provider toevoegen"
 
@@ -336,9 +336,6 @@ msgstr "Context toevoegen"
 
 msgid "Add custom MCP server"
 msgstr "Eigen MCP-server toevoegen"
-
-msgid "Add custom server or API"
-msgstr "Eigen server of API toevoegen"
 
 msgid "Add each endpoint yourself: method, path and parameters."
 msgstr "Voeg elk endpoint zelf toe: methode, pad en parameters."
@@ -765,6 +762,11 @@ msgstr "Goedgekeurd"
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr "Goedgekeurd door een persoon, maar niet uitgevoerd in deze run."
+
+#, fuzzy
+#| msgid "Edit credential"
+msgid "Apps and credentials"
+msgstr "Inloggegevens bewerken"
 
 msgid "Archive"
 msgstr "Archiveren"
@@ -3208,6 +3210,9 @@ msgstr "Hoe moet ik werken aan chats in dit project?"
 msgid "How should this base get content?"
 msgstr "Hoe moet de kennisbank zijn inhoud krijgen?"
 
+msgid "How this connection is listed. Empty: the app's name."
+msgstr ""
+
 msgid "Human oversight"
 msgstr "Menselijk toezicht"
 
@@ -3312,9 +3317,6 @@ msgstr "Installatie mislukt."
 
 msgid "Installed"
 msgstr "Geïnstalleerd"
-
-msgid "Installed, not available yet"
-msgstr "Geïnstalleerd, nog niet beschikbaar"
 
 msgid "Installing…"
 msgstr "Installeren…"
@@ -3986,6 +3988,11 @@ msgstr "Nieuwe goedkeuring aangevraagd"
 msgid "New chat"
 msgstr "Nieuwe chat"
 
+#, fuzzy
+#| msgid "Test connection"
+msgid "New connection"
+msgstr "Koppeling testen"
+
 msgid "New cost limit"
 msgstr "Nieuwe kostenlimiet"
 
@@ -4130,8 +4137,16 @@ msgstr "Geen vergelijking"
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr "Nog geen gekoppelde databronnen — maak er eerst een op het tabblad Bronnen, of sla deze stap over."
 
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "No connection matches your search."
+msgstr "Geen tools komen overeen met je zoekopdracht."
+
 msgid "No connection matches."
 msgstr "Geen koppeling komt overeen."
+
+msgid "No connection of your own yet. Add one with “New connection”."
+msgstr ""
 
 msgid "No connection was created to test."
 msgstr "Er is geen verbinding gemaakt om te testen."
@@ -4273,8 +4288,8 @@ msgstr "Geen notitie voor deze periode"
 msgid "No notifications"
 msgstr "Geen meldingen"
 
-msgid "No organisation access yet."
-msgstr "Nog geen toegang tot de organisatie."
+msgid "No organisation connection yet. Add one with “New connection”."
+msgstr ""
 
 msgid "No output."
 msgstr "Geen output."
@@ -4515,6 +4530,11 @@ msgstr "Er wacht niets op jou."
 msgid "Nothing matches that."
 msgstr "Hier komt niets mee overeen."
 
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "Nothing matches your search."
+msgstr "Geen tools komen overeen met je zoekopdracht."
+
 msgid "Nothing new on disk. Drop a folder containing a plugin.toml into the plugins directory, then reload."
 msgstr "Niets nieuws op schijf. Zet een map met een plugin.toml in de pluginmap en laad opnieuw."
 
@@ -4715,12 +4735,6 @@ msgstr "Of stuur ze een link om zelf een wachtwoord in te stellen. Eerst wordt d
 msgid "Organisation"
 msgstr "Organisatie"
 
-msgid "Organisation access active"
-msgstr "Organisatietoegang actief"
-
-msgid "Organisation accesses"
-msgstr "Organisatietoegangen"
-
 msgid "organisation account"
 msgstr "organisatieaccount"
 
@@ -4786,6 +4800,11 @@ msgstr "Pagina "
 
 msgid "Page {page} of {pages}"
 msgstr ""
+
+#, fuzzy
+#| msgid "Page "
+msgid "Pages"
+msgstr "Pagina "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
@@ -4905,6 +4924,14 @@ msgstr "Kies minstens één model"
 
 msgid "Pick at least one tier model (fast, balanced, or strong)"
 msgstr "Kies minstens één niveaumodel (snel, gebalanceerd of sterk)"
+
+#, fuzzy
+#| msgid "You are not allowed to connect this account for the organisation."
+msgid "Pick what to connect for the organisation."
+msgstr "Je mag dit account niet voor de organisatie koppelen."
+
+msgid "Pick what to connect for yourself."
+msgstr ""
 
 msgid "Pie"
 msgstr "Cirkeldiagram"
@@ -5674,6 +5701,16 @@ msgstr "Zoek op naam of inlog"
 msgid "Search Capas…"
 msgstr "Zoek Capas…"
 
+#, fuzzy
+#| msgid "Check connection"
+msgid "Search connections"
+msgstr "Koppeling controleren"
+
+#, fuzzy
+#| msgid "Search tools…"
+msgid "Search connections …"
+msgstr "Zoek tools…"
+
 msgid "Search data sources…"
 msgstr "Zoek databronnen…"
 
@@ -5720,11 +5757,6 @@ msgstr "Zoek bronnen …"
 #| msgid "Search people"
 msgid "Search templates"
 msgstr "Zoek mensen"
-
-#, fuzzy
-#| msgid "Search departments…"
-msgid "Search templates …"
-msgstr "Zoek afdelingen…"
 
 msgid "Search the web for this message"
 msgstr "Zoek op het web naar dit bericht"
@@ -6372,11 +6404,6 @@ msgstr "Temperatuur"
 
 msgid "Temperature must be a number"
 msgstr "Temperatuur moet een getal zijn"
-
-#, fuzzy
-#| msgid "Temperature"
-msgid "Template pages"
-msgstr "Temperatuur"
 
 msgid "Temporary — not saved"
 msgstr "Tijdelijk — niet opgeslagen"

@@ -179,6 +179,9 @@ msgstr ""
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr "En Capa er alt, der kan installeres i oc8 — en agentskabelon, en MCP-tool-pakke, et guardrail-sæt, en afdelingsskabelon, en runtime eller en samling af flere."
 
+msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
+msgstr ""
+
 msgid "A dashboard can only go to an agent of its own department."
 msgstr ""
 
@@ -344,11 +347,6 @@ msgstr "Tilføj en modelkonfiguration"
 msgid "Add a passkey"
 msgstr "Adgang"
 
-#, fuzzy
-#| msgid "Access"
-msgid "Add access"
-msgstr "Adgang"
-
 msgid "Add another provider"
 msgstr "Tilføj endnu en udbyder"
 
@@ -369,11 +367,6 @@ msgid "Add context"
 msgstr "Tilføj forbindelse"
 
 msgid "Add custom MCP server"
-msgstr "Tilføj egen MCP-server"
-
-#, fuzzy
-#| msgid "Add custom MCP server"
-msgid "Add custom server or API"
 msgstr "Tilføj egen MCP-server"
 
 msgid "Add each endpoint yourself: method, path and parameters."
@@ -873,6 +866,11 @@ msgstr "Godkendt"
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
+
+#, fuzzy
+#| msgid "Edit credential"
+msgid "Apps and credentials"
+msgstr "Redigér adgangsoplysninger"
 
 #, fuzzy
 #| msgid "Archived"
@@ -3728,6 +3726,9 @@ msgstr ""
 msgid "How should this base get content?"
 msgstr ""
 
+msgid "How this connection is listed. Empty: the app's name."
+msgstr ""
+
 msgid "Human oversight"
 msgstr "Menneskelig overvågning"
 
@@ -3836,11 +3837,6 @@ msgstr "Installation mislykkedes."
 
 msgid "Installed"
 msgstr "Installeret"
-
-#, fuzzy
-#| msgid "Not available: "
-msgid "Installed, not available yet"
-msgstr "Ikke tilgængelig: "
 
 msgid "Installing…"
 msgstr "Installerer…"
@@ -4580,6 +4576,11 @@ msgstr "godkendelse påkrævet"
 msgid "New chat"
 msgstr "Ny chat"
 
+#, fuzzy
+#| msgid "Test connection"
+msgid "New connection"
+msgstr "Test forbindelse"
+
 msgid "New cost limit"
 msgstr "Ny omkostningsgrænse"
 
@@ -4755,9 +4756,17 @@ msgid "No connected data sources yet — create one first from the Sources tab, 
 msgstr "Endnu ingen forbundne datakilder — opret først en under fanen Kilder, eller spring dette trin over."
 
 #, fuzzy
+#| msgid "No tools match your search."
+msgid "No connection matches your search."
+msgstr "Ingen tools matcher din søgning."
+
+#, fuzzy
 #| msgid "No MCP connections yet."
 msgid "No connection matches."
 msgstr "Endnu ingen MCP-forbindelser."
+
+msgid "No connection of your own yet. Add one with “New connection”."
+msgstr ""
 
 #, fuzzy
 #| msgid "No MCP connections yet."
@@ -4927,10 +4936,8 @@ msgstr "Ingen data for dette filter."
 msgid "No notifications"
 msgstr "Notifikationer"
 
-#, fuzzy
-#| msgid "No files attached yet."
-msgid "No organisation access yet."
-msgstr "Endnu ingen filer vedhæftet."
+msgid "No organisation connection yet. Add one with “New connection”."
+msgstr ""
 
 #, fuzzy
 #| msgid "Output"
@@ -5217,6 +5224,11 @@ msgstr "Intet venter på dig."
 msgid "Nothing matches that."
 msgstr ""
 
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "Nothing matches your search."
+msgstr "Ingen tools matcher din søgning."
+
 msgid "Nothing new on disk. Drop a folder containing a plugin.toml into the plugins directory, then reload."
 msgstr "Intet nyt på disken. Læg en mappe med en plugin.toml i plugin-mappen, og genindlæs derefter."
 
@@ -5457,16 +5469,6 @@ msgstr "Organisation"
 
 #, fuzzy
 #| msgid "Organization updated"
-msgid "Organisation access active"
-msgstr "Organisation opdateret"
-
-#, fuzzy
-#| msgid "Organization updated"
-msgid "Organisation accesses"
-msgstr "Organisation opdateret"
-
-#, fuzzy
-#| msgid "Organization updated"
 msgid "organisation account"
 msgstr "Organisation opdateret"
 
@@ -5540,6 +5542,11 @@ msgstr "Side "
 
 msgid "Page {page} of {pages}"
 msgstr ""
+
+#, fuzzy
+#| msgid "Page "
+msgid "Pages"
+msgstr "Side "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
@@ -5670,6 +5677,14 @@ msgid "Pick at least one model"
 msgstr "Vælg mindst én model"
 
 msgid "Pick at least one tier model (fast, balanced, or strong)"
+msgstr ""
+
+#, fuzzy
+#| msgid "Organization"
+msgid "Pick what to connect for the organisation."
+msgstr "Organisation"
+
+msgid "Pick what to connect for yourself."
 msgstr ""
 
 msgid "Pie"
@@ -6564,6 +6579,16 @@ msgstr "Søg efter navn eller login"
 msgid "Search Capas…"
 msgstr "Søg efter Capas…"
 
+#, fuzzy
+#| msgid "Test connection"
+msgid "Search connections"
+msgstr "Test forbindelse"
+
+#, fuzzy
+#| msgid "Search tools…"
+msgid "Search connections …"
+msgstr "Søg efter tools…"
+
 msgid "Search data sources…"
 msgstr "Søg efter datakilder…"
 
@@ -6618,11 +6643,6 @@ msgstr "Søg efter datakilder…"
 #| msgid "Search people"
 msgid "Search templates"
 msgstr "Søg efter personer"
-
-#, fuzzy
-#| msgid "Search departments…"
-msgid "Search templates …"
-msgstr "Søg efter afdelinger…"
 
 msgid "Search the web for this message"
 msgstr ""
@@ -7372,11 +7392,6 @@ msgstr "Temperatur"
 
 msgid "Temperature must be a number"
 msgstr "Temperatur skal være et tal"
-
-#, fuzzy
-#| msgid "Temperature"
-msgid "Template pages"
-msgstr "Temperatur"
 
 msgid "Temporary — not saved"
 msgstr ""
