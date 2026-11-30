@@ -76,21 +76,24 @@ async def test_each_result_is_reported_and_committed(
     url = f"/admin/tenants/{tenant}/default-auto"
     async with _http() as http:
         r = await http.post(url, headers=_AUTH)
-        assert (r.status_code, r.json()) == (200, {"result": "skipped"})
+        assert (r.status_code, r.json()) == (
+            200,
+            {"result": "skipped", "reason": "provider_missing"},
+        )
         assert await _auto(app_session, tenant) is None
 
         _register(_DEFAULTS)
         r = await http.post(url, headers=_AUTH)
-        assert (r.status_code, r.json()) == (200, {"result": "created"})
+        assert (r.status_code, r.json()) == (200, {"result": "created", "reason": None})
         created = await _auto(app_session, tenant)
         assert created is not None
 
         r = await http.post(url, headers=_AUTH)
-        assert (r.status_code, r.json()) == (200, {"result": "unchanged"})
+        assert (r.status_code, r.json()) == (200, {"result": "unchanged", "reason": None})
 
         _register(_CHANGED)
         r = await http.post(url, headers=_AUTH)
-        assert (r.status_code, r.json()) == (200, {"result": "updated"})
+        assert (r.status_code, r.json()) == (200, {"result": "updated", "reason": None})
         updated = await _auto(app_session, tenant)
         assert updated is not None and updated.id == created.id
         assert tier_map(updated)["fast"] != tier_map(created)["fast"]
@@ -121,6 +124,7 @@ async def test_a_missing_or_wrong_bearer_is_refused(
     async with _http() as http:
         r = await http.post(f"/admin/tenants/{tenant}/default-auto", headers=headers)
     assert r.status_code == 401, r.text
+    assert r.headers["www-authenticate"] == "Bearer"
     assert asked == []
     assert await _auto(app_session, tenant) is None
 
@@ -151,3 +155,53 @@ async def test_an_operator_token_is_not_the_service_bearer(
             headers={"Authorization": f"Bearer {operator}"},
         )
     assert r.status_code == 401, r.text
+
+
+async def _refresh_events(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[m.AuditEvent]:
+    async with app_session(tenant) as db:
+        rows = await db.execute(
+            select(m.AuditEvent)
+            .where(m.AuditEvent.tenant_id == tenant, m.AuditEvent.action == "default_auto_refresh")
+            .order_by(m.AuditEvent.seq)
+        )
+        return list(rows.scalars().all())
+
+
+async def test_a_refresh_that_wrote_something_is_audited(
+    owner_session: OwnerSessionFactory, app_session: AppSessionFactory
+) -> None:
+    tenant = await _tenant(owner_session)
+    url = f"/admin/tenants/{tenant}/default-auto"
+    async with _http() as http:
+        # Nothing written, nothing to audit.
+        assert (await http.post(url, headers=_AUTH)).json()["result"] == "skipped"
+        assert await _refresh_events(app_session, tenant) == []
+
+        _register(_DEFAULTS)
+        assert (await http.post(url, headers=_AUTH)).json()["result"] == "created"
+        assert (await http.post(url, headers=_AUTH)).json()["result"] == "unchanged"
+        _register(_CHANGED)
+        assert (await http.post(url, headers=_AUTH)).json()["result"] == "updated"
+
+    auto = await _auto(app_session, tenant)
+    assert auto is not None
+    events = await _refresh_events(app_session, tenant)
+    assert [e.resource["result"] for e in events] == ["created", "updated"]
+    for event in events:
+        assert (event.actor_type, event.actor_id, event.category) == (
+            "system",
+            None,
+            "model_router",
+        )
+        assert event.resource["model_config_id"] == str(auto.id)
+    assert events[-1].resource["tiers"] == auto.params["tiers"]
+
+
+async def test_a_skip_names_its_reason(
+    owner_session: OwnerSessionFactory, app_session: AppSessionFactory
+) -> None:
+    tenant = await _tenant(owner_session)
+    _register(None)
+    async with _http() as http:
+        r = await http.post(f"/admin/tenants/{tenant}/default-auto", headers=_AUTH)
+    assert (r.status_code, r.json()) == (200, {"result": "skipped", "reason": "provider_none"})
