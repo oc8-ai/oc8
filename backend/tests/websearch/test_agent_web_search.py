@@ -14,6 +14,7 @@ import pytest
 from oc8 import models as m
 from oc8.agent.control_tools import (
     WEB_SEARCH_AGENT_OFF,
+    WEB_SEARCH_LIMIT,
     WEB_SEARCH_NOT_REQUESTED,
     WEB_SEARCH_RESTRICTED,
 )
@@ -54,6 +55,11 @@ async def test_the_switch_is_on_unless_it_was_switched_off() -> None:
     assert agent_switch({"web_search": False}) is False
     # Only an explicit `false` is "off": anything unreadable keeps the default.
     assert agent_switch({"web_search": "no"}) is True
+
+
+async def test_the_limit_is_worded_for_a_run_not_a_turn() -> None:
+    # An agent's scheduled or triggered run has no "turn".
+    assert "for this run" in WEB_SEARCH_LIMIT and "turn" not in WEB_SEARCH_LIMIT
 
 
 async def test_an_agent_is_offered_it_on_any_run_with_a_provider(

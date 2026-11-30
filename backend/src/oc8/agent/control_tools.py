@@ -522,7 +522,7 @@ WEB_SEARCH = NeutralTool(
     },
 )
 
-#: How many times one run (one chat turn) may search the web.
+#: How many times one run (for the Copilot: one chat turn) may search the web.
 MAX_WEB_SEARCHES_PER_RUN = 6
 
 
@@ -3688,7 +3688,7 @@ WEB_SEARCH_RESTRICTED = (
 )
 WEB_SEARCH_UNAVAILABLE = "ERROR: web search is not set up for this organisation."
 WEB_SEARCH_LIMIT = (
-    f"ERROR: the limit of {MAX_WEB_SEARCHES_PER_RUN} web searches for this turn "
+    f"ERROR: the limit of {MAX_WEB_SEARCHES_PER_RUN} web searches for this run "
     "is reached. Answer with what you found, and say what is still open."
 )
 
