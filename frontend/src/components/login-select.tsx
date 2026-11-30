@@ -76,10 +76,12 @@ export function LoginSelect({
       >
         <SelectTrigger aria-label={ariaLabel} className="h-10 bg-background/40">
           {chosen ? (
-            <span className="flex min-w-0 items-center gap-2">
+            // A div, not a span: the trigger line-clamps its direct spans,
+            // which drops the flex gap between the name and the tag.
+            <div className="flex min-w-0 items-center gap-2">
               <span className="truncate">{chosen.label}</span>
               <OwnerTag owner={chosen.owner} />
-            </span>
+            </div>
           ) : (
             <SelectValue placeholder={t("Choose a login …", "Zugang wählen …")} />
           )}
@@ -92,7 +94,7 @@ export function LoginSelect({
               </SelectLabel>
               {own.map((o) => (
                 <SelectItem key={o.id} value={o.id}>
-                  <span className="flex items-center gap-2">
+                  <span className="flex items-center gap-2.5">
                     {o.label} <OwnerTag owner="me" />
                   </span>
                 </SelectItem>
@@ -107,7 +109,7 @@ export function LoginSelect({
               </SelectLabel>
               {shared.map((o) => (
                 <SelectItem key={o.id} value={o.id}>
-                  <span className="flex items-center gap-2">
+                  <span className="flex items-center gap-2.5">
                     {o.label} <OwnerTag owner="organisation" />
                   </span>
                 </SelectItem>
