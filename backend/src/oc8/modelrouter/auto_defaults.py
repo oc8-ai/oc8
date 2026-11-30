@@ -34,6 +34,21 @@ not two. The Auto model becomes the Copilot's only if at least one of its
 tiers can be called right now (a key is there); otherwise the models are
 created unflagged and the log says so.
 
+Re-applying the defaults (`refresh_default_auto`). A deployment whose
+default tiers change calls it for an organisation it already has. It updates
+only an Auto model core created and nobody edited since, which is what the
+marker in the Auto model's `params["defaults"]` says:
+`{"created_by_defaults": true, "hash": <sha256>}`, the hash over the tiers
+core applied (per tier: the tier model's id, provider and model id). The
+models API removes the marker on any edit of the Auto model, also one that
+sets what was there already, and a tier model an admin pointed at another
+provider or model no longer matches the hash. Without a matching marker the
+Auto model is the admin's and is skipped unasked -- also a default Auto model
+created before the marker existed: whether it was changed since cannot be
+known, and nothing is guessed. An update sets the tiers and nothing else: the
+Copilot flag stays where it is, the Auto model's other settings stay, and a
+model no tier points at any more is kept (an agent may use it).
+
 Not done here, because the models API does neither: no audit event is written
 for the created rows, and model and display names have no length limit.
 
@@ -43,10 +58,13 @@ Modelled on `oc8.licensing.plan.set_plan_info_provider`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Any, Literal
 
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,6 +77,7 @@ from oc8.modelrouter.auto_router import (
     AutoRouterError,
     _tier_connected,
     check_auto_tier_targets,
+    tier_map,
 )
 from oc8.modelrouter.registry import (
     MIN_CONTEXT_WINDOW,
@@ -209,9 +228,57 @@ async def _tier_model(
     return cfg
 
 
-async def _create(
+#: The key in an Auto model's params that says core created it from the
+#: deployment's defaults (see the module docstring).
+DEFAULTS_MARKER_KEY = "defaults"
+
+
+async def _tiers_hash(db: AsyncSession, tenant_id: uuid.UUID, tiers: Mapping[str, Any]) -> str:
+    """sha256 over what the tiers point at: per tier the tier model's id, its
+    provider and its model id, as they are in the database now. A tier whose
+    model is gone hashes as such, so it never matches what core applied."""
+    spec: dict[str, list[str | None]] = {}
+    for name in sorted(str(n) for n in tiers):
+        cfg: m.ModelConfig | None = None
+        try:
+            cfg = await db.get(m.ModelConfig, uuid.UUID(str(tiers[name])))
+        except ValueError:
+            pass
+        if cfg is not None and cfg.tenant_id != tenant_id:
+            cfg = None
+        spec[name] = [
+            str(tiers[name]),
+            cfg.provider if cfg is not None else None,
+            cfg.model if cfg is not None else None,
+        ]
+    canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def _marker(
+    db: AsyncSession, tenant_id: uuid.UUID, tiers: Mapping[str, str]
+) -> dict[str, Any]:
+    return {"created_by_defaults": True, "hash": await _tiers_hash(db, tenant_id, tiers)}
+
+
+async def _is_untouched_default(db: AsyncSession, auto: m.ModelConfig) -> bool:
+    """Whether `auto` is core's own: it carries the marker, and its tiers
+    still are what core applied."""
+    params = auto.params or {}
+    marker = params.get(DEFAULTS_MARKER_KEY)
+    if not isinstance(marker, dict) or marker.get("created_by_defaults") is not True:
+        return False
+    tiers = params.get("tiers")
+    if not isinstance(tiers, dict) or not tiers:
+        return False
+    return bool(marker.get("hash") == await _tiers_hash(db, auto.tenant_id, tiers))
+
+
+async def _tiers(
     db: AsyncSession, tenant_id: uuid.UUID, defaults: AutoTierDefaults
-) -> m.ModelConfig:
+) -> dict[str, str]:
+    """tier -> model config id for `defaults`, creating the tier models the
+    organisation does not have yet, or `_Refused`."""
     checked = await _checked(db, tenant_id, defaults)
     tiers: dict[str, str] = {}
     for name in TIER_ORDER:
@@ -222,6 +289,13 @@ async def _create(
         await check_auto_tier_targets(db, tenant_id, tiers)
     except AutoRouterError as exc:
         raise _Refused(str(exc)) from exc
+    return tiers
+
+
+async def _create(
+    db: AsyncSession, tenant_id: uuid.UUID, defaults: AutoTierDefaults
+) -> m.ModelConfig:
+    tiers = await _tiers(db, tenant_id, defaults)
     auto = m.ModelConfig(
         tenant_id=tenant_id,
         provider=AUTO_PROVIDER,
@@ -229,7 +303,7 @@ async def _create(
         locality="cloud",
         display_name=defaults.display_name.strip() or "Auto",
         credential_id=None,
-        params={"tiers": tiers},
+        params={"tiers": tiers, DEFAULTS_MARKER_KEY: await _marker(db, tenant_id, tiers)},
     )
     db.add(auto)
     await db.flush()
@@ -268,6 +342,32 @@ async def _create(
     return auto
 
 
+async def _lock(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """One at a time per organisation: its creation, a backfill and a refresh
+    must not both find "no Auto model yet", nor update the same one. Held to
+    the end of the caller's transaction."""
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"default-auto:{tenant_id}"},
+    )
+
+
+async def _ask(provider: DefaultAutoTiersProvider, tenant_id: uuid.UUID) -> AutoTierDefaults | None:
+    """The provider's defaults for the organisation, or None: it has none,
+    failed or took longer than `DEFAULT_AUTO_TIMEOUT_S`."""
+    try:
+        return await asyncio.wait_for(provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S)
+    except TimeoutError:
+        logger.warning("default auto tiers provider timed out for tenant %s", tenant_id)
+        return None
+    except Exception as exc:
+        # The type only: the provider's message may carry its payload.
+        logger.warning(
+            "default auto tiers provider failed for tenant %s: %s", tenant_id, type(exc).__name__
+        )
+        return None
+
+
 async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.ModelConfig | None:
     """Give `tenant_id` the deployment's default Auto model, once.
 
@@ -283,30 +383,10 @@ async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.Model
         return None
     try:
         async with db.begin_nested():
-            # One at a time per organisation: its creation and a backfill
-            # must not both find "no Auto model yet". Held to the end of the
-            # caller's transaction.
-            await db.execute(
-                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-                {"key": f"default-auto:{tenant_id}"},
-            )
+            await _lock(db, tenant_id)
             if await _has_auto(db, tenant_id):
                 return None
-            try:
-                defaults = await asyncio.wait_for(
-                    provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S
-                )
-            except TimeoutError:
-                logger.warning("default auto tiers provider timed out for tenant %s", tenant_id)
-                return None
-            except Exception as exc:
-                # The type only: the provider's message may carry its payload.
-                logger.warning(
-                    "default auto tiers provider failed for tenant %s: %s",
-                    tenant_id,
-                    type(exc).__name__,
-                )
-                return None
+            defaults = await _ask(provider, tenant_id)
             if defaults is None:
                 return None
             try:
@@ -322,3 +402,90 @@ async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.Model
             "default auto model not created for tenant %s: %s", tenant_id, type(exc).__name__
         )
         return None
+
+
+type RefreshResult = Literal["created", "updated", "unchanged", "skipped"]
+
+
+async def refresh_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> RefreshResult:
+    """Re-apply the deployment's default Auto tiers to `tenant_id`.
+
+    - `"created"`: the organisation had no Auto model and got the default
+      one, exactly as `ensure_default_auto` creates it (unflagged when an
+      admin already chose the Copilot's model).
+    - `"updated"`: its Auto model is core's own and untouched, and its tiers
+      were set to the provider's. Tier models it lacked were created; none
+      was deleted; the Copilot flag was not moved.
+    - `"unchanged"`: as above, and the tiers already were the provider's.
+    - `"skipped"`: nothing was written. No provider is registered; the Auto
+      model is an admin's (made or edited by one, or created before core
+      marked its own); the organisation has several Auto models; or the
+      provider has no defaults for it, failed, took too long, or its
+      defaults were refused.
+
+    Never raises for any of these. add/flush only, inside a savepoint, under
+    the same advisory lock as `ensure_default_auto` -- the caller owns the
+    transaction and commits it.
+    """
+    provider = _provider
+    if provider is None:
+        return "skipped"
+    try:
+        async with db.begin_nested():
+            await _lock(db, tenant_id)
+            autos = list(
+                (
+                    await db.execute(
+                        select(m.ModelConfig)
+                        .where(
+                            m.ModelConfig.tenant_id == tenant_id,
+                            m.ModelConfig.provider == AUTO_PROVIDER,
+                        )
+                        .limit(2)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            # An admin's Auto model is skipped before the provider is asked.
+            if len(autos) > 1 or (autos and not await _is_untouched_default(db, autos[0])):
+                return "skipped"
+            defaults = await _ask(provider, tenant_id)
+            if defaults is None:
+                return "skipped"
+            try:
+                async with db.begin_nested():
+                    if not autos:
+                        await _create(db, tenant_id, defaults)
+                        result: RefreshResult = "created"
+                    else:
+                        result = await _apply(db, autos[0], defaults)
+            except _Refused as exc:
+                logger.warning("default auto tiers refused for tenant %s: %s", tenant_id, exc)
+                return "skipped"
+        if result != "unchanged":
+            logger.info("%s the default auto model for tenant %s", result, tenant_id)
+        return result
+    except Exception as exc:
+        logger.warning(
+            "default auto model not refreshed for tenant %s: %s", tenant_id, type(exc).__name__
+        )
+        return "skipped"
+
+
+async def _apply(
+    db: AsyncSession, auto: m.ModelConfig, defaults: AutoTierDefaults
+) -> Literal["updated", "unchanged"]:
+    """Point core's own Auto model at `defaults`' tiers. Only the tiers and
+    the marker change."""
+    tiers = await _tiers(db, auto.tenant_id, defaults)
+    if {name: uuid.UUID(cfg_id) for name, cfg_id in tiers.items()} == tier_map(auto):
+        return "unchanged"
+    # jsonb: replaced whole, or SQLAlchemy never notices the mutation.
+    auto.params = {
+        **(auto.params or {}),
+        "tiers": tiers,
+        DEFAULTS_MARKER_KEY: await _marker(db, auto.tenant_id, tiers),
+    }
+    await db.flush()
+    return "updated"
