@@ -174,6 +174,20 @@ below 30) — one setting for the whole installation; a capa cannot ask for a
 shorter one. A polled trigger therefore reacts within about a minute, not at
 once. Write that into your capa's documentation.
 
+**Whatever becomes watched later starts from then.** A channel added to a
+trigger, a switch turned on, a trigger that joins a shared poll: none of them
+may be handed what arrived before it was watched. Keep a position (or a
+"watched since") per thing inside the cursor and give a newly watched one the
+current position; drop what is no longer watched, so that watching it again
+starts over. And guard each outside call that concerns one place only (one
+server, one channel): skip that place, name it in `skipped`, keep polling the
+rest.
+
+**Refusing a whole config.** What only the capa can judge about a trigger's
+settings together -- a trigger that watches nothing -- is said when the
+trigger is saved: pass `check=fn` to `add_poller`, where `fn(config)` returns
+a sentence or None.
+
 ## Choices from the connection
 
 A setting with `options_from = "channels"` asks the capa for its choices
@@ -232,6 +246,9 @@ def match(config: dict, payload: dict) -> bool:
 contrib.add_poller("chat.message_received", poll, credential_type="chat_bot",
                    merge=merge, match=match)
 ```
+
+The shared position is the group's freshest one (the cursor of the member
+polled successfully last); a member that sat out for a while adopts it.
 
 Core then calls the poller once per agent and tick with `merge`'s config and
 hands each event to the first trigger, oldest first, whose settings `match`

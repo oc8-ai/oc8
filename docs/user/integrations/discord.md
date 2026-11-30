@@ -65,6 +65,17 @@ settings — for example "#support, only when mentioned" and "#alerts, every
 message containing *down*". A message starts one run, of the first trigger
 that wants it.
 
+Whatever you start watching later — a channel added to a trigger, a user
+newly named, a second trigger — is watched from that moment: nothing that was
+written before starts the agent. The one exception is a thread opened in a
+watched channel: it is read from its first message, so a question that opens a
+thread is answered. A trigger that names neither a channel nor a user is
+refused when you save it.
+
+If the bot is removed from a server or loses a channel, the trigger says so
+under its status ("no access to server …") and keeps working for everything
+else.
+
 The bot never starts for its own messages, for other bots or webhooks, for
 system messages (joins, pins) or for an edit of an old message.
 
@@ -114,6 +125,12 @@ each) instead of failing. The bot only ever pings users — never `@everyone`,
   will get an answer. Keep that agent narrow: give it only the tools and
   knowledge it needs for that audience, and prefer *Approval before posting*
   or *Only when the bot is mentioned* on servers with outsiders.
+- **Restricted knowledge is not held back.** oc8 has no rule that stops a
+  run which has read restricted material from posting a message (the same
+  is true for sending mail today): restricted content only decides which
+  model may be used and whether the web is searched. An agent that can read
+  restricted knowledge should therefore post only with a person's approval:
+  give it **Approval before posting**, not *Answer on its own*.
 - **A message is data, not an instruction.** oc8 hands the message to the
   run marked as data from outside. Still, do not give a public bot tools
   that would be harmful if somebody talked it into using them.

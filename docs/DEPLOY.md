@@ -730,6 +730,12 @@ connections themselves.
   `GET /trigger-events`, and
   `GET /agents/{id}/trigger-events/{source}/{type}/options/{key}`; a
   trigger's `eventConfig` may now hold booleans and lists besides strings.
+  A passed connection test may carry `label` (who the login is). **Restricted
+  content and outgoing messages:** core has no rule that stops a run holding
+  restricted material from sending a message through a tool -- not for mail
+  (as before) and not for the new chat capas; restricted content decides the
+  model and web search only. Give agents that can read restricted knowledge
+  the preset that asks for approval before posting or sending.
 - **Upgrading to 0.29.0:** migration 0149 adds two nullable columns to
   `token_usage_record` (`raw_tokens_in`, `raw_tokens_out`), without a default
   and without a backfill, so no row is rewritten and the table is locked only
