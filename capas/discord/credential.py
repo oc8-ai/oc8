@@ -38,6 +38,7 @@ def _load_api() -> ModuleType:
 async def validate_discord_bot(values: dict[str, str]) -> None:
     api = _load_api()
     try:
-        await api.check_login(api.Client.from_fields(values))
+        async with api.Client.from_fields(values) as client:
+            await api.check_login(client)
     except api.DiscordError as exc:
         raise CredentialCheckFailed(str(exc), reason=exc.reason) from None

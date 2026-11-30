@@ -361,3 +361,98 @@ async def test_a_setting_entry_that_is_no_id_is_named_and_ignored(
     assert any(f"' {SUPPORT}'" in reason and "is ignored" in reason for reason in result.skipped)
     assert not discord.calls(rf"GET /channels/{SUPPORT}.*")
     assert any("'support'" in reason for reason in result.skipped)
+
+
+# --- what becomes watched later ----------------------------------------------------
+
+
+async def test_a_thread_started_after_the_baseline_is_read_from_its_beginning(
+    discord_source: ModuleType, discord: FakeDiscord
+) -> None:
+    del discord.channels[THREAD]  # no thread yet
+    cursor = await baseline(discord_source, MENTIONS)
+    # Somebody opens a thread and asks the bot in its very first message.
+    first = await discord_source.poll(LOGIN, MENTIONS, cursor)
+    # A thread's id is the moment it was opened: after the channel was last
+    # read, before its own first message.
+    new_thread = "100000000000001000"
+    discord.channels[new_thread] = {
+        "id": new_thread,
+        "type": 11,
+        "name": "help me",
+        "guild_id": "800000000000000001",
+        "parent_id": SUPPORT,
+    }
+    discord.messages[new_thread] = []
+    asked = discord.post(new_thread, ANN, "<@900000000000000001> help", mention_bot=True)
+
+    result = await discord_source.poll(LOGIN, MENTIONS, first.next_cursor)
+
+    assert [e.payload["message_id"] for e in result.events] == [asked]
+    assert result.events[0].payload["parent_id"] == SUPPORT
+    assert (await discord_source.poll(LOGIN, MENTIONS, result.next_cursor)).events == []
+
+
+async def test_a_thread_older_than_the_watch_starts_from_now(
+    discord_source: ModuleType, discord: FakeDiscord
+) -> None:
+    # The thread exists with messages before its parent is watched at all.
+    discord.post(THREAD, ANN, "<@900000000000000001> old question", mention_bot=True)
+    cursor = await baseline(discord_source, {"channels": [SALES], "only_mentions": True})
+    both = {"channels": [SALES, SUPPORT], "only_mentions": True}
+
+    result = await discord_source.poll(LOGIN, both, cursor)
+
+    assert result.events == []
+    assert result.next_cursor["channels"][THREAD] == discord.messages[THREAD][-1]["id"]
+
+
+async def test_a_user_named_later_starts_from_now(
+    discord_source: ModuleType, discord: FakeDiscord
+) -> None:
+    cursor = await baseline(discord_source, EVERYTHING)
+    discord.post(DM, ANN, "Written before Ann was named")
+
+    result = await discord_source.poll(LOGIN, {**EVERYTHING, "dm_users": [ANN]}, cursor)
+
+    assert result.events == []
+    said = discord.post(DM, ANN, "Written after")
+    later = await discord_source.poll(LOGIN, {**EVERYTHING, "dm_users": [ANN]}, result.next_cursor)
+    assert [e.payload["message_id"] for e in later.events] == [said]
+
+
+# --- losing access to one place does not stop the others --------------------------
+
+
+async def test_a_server_the_bot_was_removed_from_is_named_and_the_rest_still_polled(
+    discord_source: ModuleType, discord: FakeDiscord
+) -> None:
+    import httpx
+
+    other = "700000000000000900"
+    discord.channels[other] = {
+        "id": other,
+        "type": 0,
+        "name": "lost",
+        "guild_id": "800000000000000002",
+    }
+    discord.messages[other] = []
+    config = {"channels": [other, SUPPORT], "only_mentions": False, "dm_users": [ANN]}
+    cursor = await baseline(discord_source, config)
+    # The bot is removed from the second server: everything there is 403.
+    del discord.messages[other]
+    discord.script(
+        "GET /guilds/800000000000000002/threads/active",
+        httpx.Response(403, json={"message": "Missing Access", "code": 50001}),
+    )
+    discord.post(SUPPORT, ANN, "Still heard")
+    discord.post(DM, ANN, "Me too")
+
+    result = await discord_source.poll(LOGIN, config, cursor)
+
+    assert sorted(e.payload["text"] for e in result.events) == ["Me too", "Still heard"]
+    assert any("no access to server 800000000000000002" in r for r in result.skipped)
+    assert any(f"channel {other} cannot be read" in r for r in result.skipped)
+    # What was lost is forgotten: when access returns it starts from then.
+    assert other not in result.next_cursor["channels"]
+    assert other not in result.next_cursor["info"]

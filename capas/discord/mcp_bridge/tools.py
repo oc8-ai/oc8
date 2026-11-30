@@ -33,8 +33,26 @@ class FileContent:
     details: dict[str, Any]
 
 
+_shared: dict[str, Client] = {}
+
+
 def _client() -> Client:
-    return Client.from_env(os.environ)
+    """The bridge process's one client: its connection pool is reused from
+    call to call (`__main__` closes it when the bridge ends). A new one when
+    the token in the environment is another."""
+    token = os.environ.get(api.TOKEN_ENV, "")
+    client = _shared.get(token)
+    if client is None:
+        client = Client.from_env(os.environ)
+        _shared.clear()
+        _shared[token] = client
+    return client
+
+
+async def close() -> None:
+    for client in _shared.values():
+        await client.aclose()
+    _shared.clear()
 
 
 def _text(args: dict[str, Any], key: str, *, required: bool = False) -> str:

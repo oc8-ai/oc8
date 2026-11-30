@@ -172,6 +172,29 @@ class Client:
                 "No bot token is set. Choose a Discord bot login for this agent.", reason="auth"
             )
         self._bot: Bot | None = None
+        self._http: httpx.AsyncClient | None = None
+        #: The transport the connection pool was opened on (the tests swap it).
+        self.opened_on: Any = None
+
+    def _client(self) -> httpx.AsyncClient:
+        """One connection pool for all of this client's calls: a poll, or a
+        bridge process, reuses its connections. Closed by `aclose` (or
+        `async with`)."""
+        if self._http is None or self.opened_on is not transport:
+            self._http = httpx.AsyncClient(timeout=TIMEOUT, transport=transport)
+            self.opened_on = transport
+        return self._http
+
+    async def aclose(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+    async def __aenter__(self) -> Client:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.aclose()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Client:
@@ -205,16 +228,15 @@ class Client:
         waited = 0.0
         while True:
             try:
-                async with httpx.AsyncClient(timeout=TIMEOUT, transport=transport) as http:
-                    response = await http.request(
-                        method,
-                        f"{API}{path}",
-                        params=params,
-                        json=json_body,
-                        files=files,
-                        data=data,
-                        headers=headers,
-                    )
+                response = await self._client().request(
+                    method,
+                    f"{API}{path}",
+                    params=params,
+                    json=json_body,
+                    files=files,
+                    data=data,
+                    headers=headers,
+                )
             except httpx.TimeoutException:
                 raise DiscordError(
                     "Discord did not answer in time. Try again.", reason="unreachable"
@@ -390,19 +412,18 @@ class Client:
             raise DiscordError("The attachment is not on Discord's file servers.", reason="invalid")
         data = bytearray()
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT, transport=transport) as http:
-                async with http.stream("GET", url) as response:
-                    if response.status_code != 200:
+            async with self._client().stream("GET", url) as response:
+                if response.status_code != 200:
+                    raise DiscordError(
+                        f"The attachment could not be fetched (HTTP {response.status_code})."
+                    )
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > MAX_FILE_BYTES:
                         raise DiscordError(
-                            f"The attachment could not be fetched (HTTP {response.status_code})."
+                            f"The attachment is larger than {_size(MAX_FILE_BYTES)}.",
+                            reason="invalid",
                         )
-                    async for chunk in response.aiter_bytes():
-                        data.extend(chunk)
-                        if len(data) > MAX_FILE_BYTES:
-                            raise DiscordError(
-                                f"The attachment is larger than {_size(MAX_FILE_BYTES)}.",
-                                reason="invalid",
-                            )
         except httpx.HTTPError as exc:
             raise DiscordError(
                 f"The attachment could not be fetched ({type(exc).__name__}).",
@@ -737,9 +758,14 @@ async def poll(
 
     The cursor keeps the last message id seen per channel
     (`{"channels": {id: last_id}}`) and what was learnt about a channel
-    (`info`), a user's direct-message channel (`dms`). A channel without a
-    position -- on the first poll, or newly watched -- only records where it
-    stands now: nothing that is already there fires. Never an event for the
+    (`info`), a user's direct-message channel (`dms`). Whatever becomes
+    watched later -- a channel added to a trigger, a user newly named, a
+    trigger that joins the poll -- has no position and only records where
+    it stands now: nothing that is already there fires. The one exception
+    is a thread opened under a channel since that channel was last read:
+    it is read from its beginning. A server or channel the bot lost access
+    to is named in `skipped`, left out of the cursor, and the rest is still
+    polled. Never an event for the
     bot's own messages, another bot's or a webhook's, a system message, or
     an edit (an edited message keeps its id, which is behind the position).
 
@@ -758,6 +784,8 @@ async def poll(
     dms: dict[str, str] = {str(k): str(v) for k, v in dict(previous.get("dms") or {}).items()}
     rules = [r for r in config.get("rules") or [config] if isinstance(r, Mapping)]
     skipped: list[str] = list(dict.fromkeys(n for rule in rules for n in _misspelt(rule)))
+    #: Where each channel stood when this poll began.
+    previous_positions = dict(positions)
     bot = await client.me()
 
     async def learn(channel_id: str) -> dict[str, str]:
@@ -784,12 +812,34 @@ async def poll(
     # Threads are channels of their own: a watched channel's active threads
     # are watched with it. One call per server.
     threads: list[str] = []
+    lost: set[str] = set()
     for guild in dict.fromkeys(info[c]["guild"] for c in watched if info[c]["guild"]):
-        active = await client.request("GET", f"/guilds/{guild}/threads/active")
+        try:
+            active = await client.request("GET", f"/guilds/{guild}/threads/active")
+        except DiscordError as exc:
+            # One server gone (the bot was removed from it) must not stop
+            # the poll for every other server, channel and direct message.
+            if exc.reason != "invalid":
+                raise
+            skipped.append(f"no access to server {guild}: its threads are not read ({exc})")
+            continue
         for thread in (active or {}).get("threads") or []:
             parent = str(thread.get("parent_id") or "")
             if parent in watched:
                 thread_id = str(thread["id"])
+                # A thread opened since its channel was last read is read
+                # from its beginning: its first message may be the one that
+                # asks the bot. (A thread's id is the moment it was opened.)
+                # One that is older than that -- its channel is newly
+                # watched, or it was archived and came back -- starts from
+                # now, like anything else that becomes watched later.
+                seen_parent = previous_positions.get(parent)
+                if (
+                    thread_id not in positions
+                    and seen_parent is not None
+                    and _newer(thread_id, seen_parent)
+                ):
+                    positions[thread_id] = thread_id
                 info[thread_id] = {
                     "name": one_line(thread.get("name"), 100),
                     "guild": guild,
@@ -826,13 +876,16 @@ async def poll(
         last = positions.get(channel_id)
         if last is None:
             newest = await _guarded(client, channel_id, skipped, limit=1)
-            if newest is not None:
+            if newest is None:
+                lost.add(channel_id)
+            else:
                 positions[channel_id] = str(newest[0]["id"]) if newest else "0"
             continue
         if full:
             continue  # its position stays; the next poll reads it
         found = await _guarded(client, channel_id, skipped, limit=PAGE, after=last)
         if found is None:
+            lost.add(channel_id)
             continue
         for raw in sorted(found, key=lambda m: int(m["id"])):
             message_id = str(raw["id"])
@@ -872,11 +925,13 @@ async def poll(
 
     # Forget what is no longer watched, so the cursor stays small and a
     # channel watched again later starts from then.
-    kept = set(targets)
+    # ... and what can no longer be read (no access, gone): when it comes
+    # back it starts from then, not from where it was lost.
+    kept = set(targets) - lost
     next_cursor = {
         "v": 1,
         "channels": {k: v for k, v in positions.items() if k in kept},
-        "info": {k: v for k, v in info.items() if k in kept or k in watched},
+        "info": {k: v for k, v in info.items() if (k in kept or k in watched) and k not in lost},
         "dms": {k: v for k, v in dms.items() if v in kept},
     }
     return next_cursor, ([] if cursor is None else events), skipped
