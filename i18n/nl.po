@@ -1,17 +1,5 @@
 msgid ""
-msgstr ""
-"Project-Id-Version: oc8\n"
-"PO-Revision-Date: 2026-11-26 16:38+0000\n"
-"Last-Translator: Erwin van der Ploeg <erwin@odooexperts.nl>\n"
-"Language-Team: Dutch <https://translate.oc8.ai/projects/oc8/core-ui/nl/>\n"
-"Language: nl\n"
-"MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=UTF-8\n"
-"Content-Transfer-Encoding: 8bit\n"
-"X-Native-Name: Nederlands\n"
-"X-Flag: 🇳🇱\n"
-"Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 2026.11.1\n"
+msgstr "Project-Id-Version: oc8\nPO-Revision-Date: 2026-11-30 09:16+0000\nLast-Translator: Erwin van der Ploeg <erwin@odooexperts.nl>\nLanguage-Team: Dutch <https://translate.oc8.ai/projects/oc8/core-ui/nl/>\nLanguage: nl\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nX-Native-Name: Nederlands\nX-Flag: 🇳🇱\nPlural-Forms: nplurals=2; plural=n != 1;\nX-Generator: Weblate 2026.11.1\n"
 
 msgid " (opens in a new tab)"
 msgstr " (opent in een nieuw tabblad)"
@@ -35,12 +23,10 @@ msgid "(no longer allowed by your organisation)"
 msgstr "(niet langer toegestaan door uw organisatie)"
 
 msgid "(no task)"
-msgstr ""
+msgstr "(geen taak)"
 
-#, fuzzy
-#| msgid " (opens in a new tab)"
 msgid "(opens in a new tab)"
-msgstr " (opent in een nieuw tabblad)"
+msgstr "(opent in een nieuw tabblad)"
 
 msgid "(optional)"
 msgstr "(optioneel)"
@@ -103,7 +89,7 @@ msgid "{name} will send mail and messages to customers and partners without a pe
 msgstr "{name} verstuurt e-mails en berichten naar klanten en partners zonder dat elk bericht afzonderlijk door een persoon wordt goedgekeurd. Er zijn echter vangrails en gebruikslimieten van kracht; stel daarom voor elke tool die berichten verstuurt een daglimiet in, zodat een eventuele fout niet kan leiden tot het versturen van honderden berichten."
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
-msgstr ""
+msgstr "{tokens} tokens zijn niet meegenomen in de bovenstaande kosten, omdat deze modellen geen prijs hebben: {models}. Voeg een prijs toe onder Modellen → Modelprijzen."
 
 msgid "{tools}: {name} can use it once the department turns it on in its tool settings."
 msgstr "{tools}: {name} kan dit gebruiken zodra de afdeling het inschakelt in de instellingen voor tools."
@@ -136,18 +122,16 @@ msgid "1 unpublished change"
 msgstr "1 niet-gepubliceerde wijziging"
 
 msgid "24 h"
-msgstr ""
+msgstr "24 u"
 
 msgid "2FA enabled. Please sign in again."
 msgstr "2FA ingeschakeld. Log opnieuw in."
 
 msgid "30 days"
-msgstr ""
+msgstr "30 dagen"
 
-#, fuzzy
-#| msgid "per day"
 msgid "7 days"
-msgstr "per dag"
+msgstr "7 dagen"
 
 msgid "A background agent finished its run."
 msgstr "Een achtergrondagent heeft zijn run afgerond."
@@ -194,10 +178,8 @@ msgstr "een voormalig lid"
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr "Een kennisbank kan niet met dit model worden doorzocht – er is een lokaal embeddingmodel nodig."
 
-#, fuzzy
-#| msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
 msgid "A message for after the answer is text only. Remove the attachments, or send them once it's done."
-msgstr "Een bericht aan het lopende antwoord kan alleen tekst zijn. Verwijder de bijlagen, of verstuur ze zodra het klaar is."
+msgstr "Een bericht dat je na het antwoord verstuurt, mag alleen tekst bevatten. Verwijder de bijlagen of verstuur ze zodra het antwoord klaar is."
 
 msgid "A message to the running answer is text only. Remove the attachments, or send them once it's done."
 msgstr "Een bericht aan het lopende antwoord kan alleen tekst zijn. Verwijder de bijlagen, of verstuur ze zodra het klaar is."
@@ -542,7 +524,7 @@ msgid "Allow"
 msgstr "Toestaan"
 
 msgid "Allow scripts in previews"
-msgstr ""
+msgstr "Scripts toestaan in voorvertoningen"
 
 msgid "allowed"
 msgstr "toegestaan"
@@ -580,15 +562,11 @@ msgstr "Vereis ook goedkeuring voor een specifieke tool (optioneel)"
 msgid "Also update the {count} agents that use this skill"
 msgstr "Werk ook de {count} agents bij die deze skill gebruiken"
 
-#, fuzzy
-#| msgid "Only for me"
 msgid "Always allow for me"
-msgstr "Alleen voor mij"
+msgstr "Altijd toestaan voor mij"
 
-#, fuzzy
-#| msgid "Allowed methods"
 msgid "Always-allowed tools"
-msgstr "Toegestane methoden"
+msgstr "Altijd toegestane hulpmiddelen"
 
 msgid "Amount"
 msgstr "Bedrag"
@@ -606,12 +584,10 @@ msgid "An answer is still being written. Try again once it's done."
 msgstr "Er wordt nog een antwoord geschreven. Probeer het opnieuw zodra het klaar is."
 
 msgid "An answer is still running — send text only, or wait."
-msgstr ""
+msgstr "Er wordt nog een antwoord gegenereerd — stuur alleen tekst of wacht."
 
-#, fuzzy
-#| msgid "An answer is still being written. Try again once it's done."
 msgid "An answer is still running — wait for it to finish."
-msgstr "Er wordt nog een antwoord geschreven. Probeer het opnieuw zodra het klaar is."
+msgstr "Er wordt nog een antwoord gegenereerd — wacht tot het klaar is."
 
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Een endpoint leest of wijzigt, niet beide:"
@@ -628,10 +604,8 @@ msgstr "Een andere tool heeft deze naam al."
 msgid "Answer"
 msgstr "Antwoord"
 
-#, fuzzy
-#| msgid "Answer sent"
 msgid "Answer feedback"
-msgstr "Antwoord verstuurd"
+msgstr "Feedback op antwoorden"
 
 msgid "Answer from what you already know. No tools, no systems touched."
 msgstr "Antwoord vanuit wat je al weet. Geen tools, geen systemen aangeraakt."
@@ -642,10 +616,8 @@ msgstr "Antwoord in je eigen woorden"
 msgid "Answer it"
 msgstr "Beantwoorden"
 
-#, fuzzy
-#| msgid "Hard limit (tokens)"
 msgid "Answer limit per step (tokens)"
-msgstr "Harde limiet (tokens)"
+msgstr "Antwoordlimiet per stap (tokens)"
 
 msgid "Answer sent"
 msgstr "Antwoord verstuurd"
@@ -1035,7 +1007,7 @@ msgid "Basics"
 msgstr "Basis"
 
 msgid "Becomes the next message when the answer is done"
-msgstr ""
+msgstr "Wordt het volgende bericht zodra het antwoord klaar is"
 
 msgid "Between 0 and 30. How long a member may still sign in without a second factor once it is required of them."
 msgstr "Tussen 0 en 30. Hoe lang een lid nog kan inloggen zonder tweede factor, nadat dit voor hem of haar verplicht is gesteld."
@@ -1142,10 +1114,8 @@ msgstr "Capa geëxporteerd"
 msgid "Capa name"
 msgstr "Capa-naam"
 
-#, fuzzy
-#| msgid "Visibility"
 msgid "Capability"
-msgstr "Zichtbaarheid"
+msgstr "Mogelijkheid"
 
 msgid "Capas"
 msgstr "Capas"
@@ -1223,15 +1193,13 @@ msgid "Chat"
 msgstr "Chat"
 
 msgid "Chat files the code can read (read-only, in its working folder)"
-msgstr ""
+msgstr "Chatbestanden die de code kan lezen (alleen-lezen, in de werkmap)"
 
 msgid "Chat name"
 msgstr "Chatnaam"
 
-#, fuzzy
-#| msgid "human reviewer"
 msgid "Chat previews"
-msgstr "menselijke beoordelaar"
+msgstr "Chatvoorvertoningen"
 
 msgid "Chat title"
 msgstr "Chattitel"
@@ -1260,10 +1228,8 @@ msgstr "Koppeling controleren"
 msgid "Checked a colleague"
 msgstr "Collega gecontroleerd"
 
-#, fuzzy
-#| msgid "Checked the department"
 msgid "Checked oc8 and the plan"
-msgstr "Afdeling gecontroleerd"
+msgstr "oc8 en het plan gecontroleerd"
 
 msgid "Checked the budget"
 msgstr "Budget gecontroleerd"
@@ -1280,10 +1246,8 @@ msgstr "Gecontroleerd wat een beslissing nodig heeft"
 msgid "Checking a colleague"
 msgstr "Collega controleren"
 
-#, fuzzy
-#| msgid "Checking the department"
 msgid "Checking oc8 and the plan"
-msgstr "Afdeling controleren"
+msgstr "oc8 en het plan worden gecontroleerd"
 
 msgid "Checking the budget"
 msgstr "Budget controleren"
@@ -1846,10 +1810,8 @@ msgstr "Instelling voor prompt-caching opslaan mislukt"
 msgid "Could not save settings."
 msgstr "Instellingen opslaan mislukt."
 
-#, fuzzy
-#| msgid "Could not save."
 msgid "Could not save speech."
-msgstr "Opslaan mislukt."
+msgstr "Kon spraak niet opslaan."
 
 msgid "Could not save the default budget."
 msgstr "Het standaardbudget kon niet worden opgeslagen."
@@ -1863,15 +1825,11 @@ msgstr "Het beleid kon niet worden opgeslagen."
 msgid "Could not save the preset."
 msgstr "Preset opslaan mislukt."
 
-#, fuzzy
-#| msgid "Could not save the preset."
 msgid "Could not save the preview setting."
-msgstr "Preset opslaan mislukt."
+msgstr "De instelling voor voorvertoningen kon niet worden opgeslagen."
 
-#, fuzzy
-#| msgid "Could not save the preset."
 msgid "Could not save web search."
-msgstr "Preset opslaan mislukt."
+msgstr "Kon de zoekopdracht op internet niet opslaan."
 
 msgid "Could not save workspace name"
 msgstr "Werkruimtenaam opslaan mislukt"
@@ -2131,10 +2089,8 @@ msgstr "Overdrachten tussen afdelingen — contracten, poorten, herkomst."
 msgid "CSV downloaded to your device."
 msgstr "CSV is naar je apparaat gedownload."
 
-#, fuzzy
-#| msgid "Currently"
 msgid "Current model"
-msgstr "Momenteel"
+msgstr "Huidig model"
 
 msgid "Current password"
 msgstr "Huidig wachtwoord"
@@ -2359,7 +2315,7 @@ msgid "Deleted"
 msgstr "Verwijderd"
 
 msgid "Deleted when you leave it, at the latest after 24 hours."
-msgstr ""
+msgstr "Wordt verwijderd zodra je het verlaat, uiterlijk na 24 uur."
 
 msgid "Deleting and other irreversible actions also run without asking, unless a guardrail requires approval. Reaching people outside still asks unless you allow it below."
 msgstr "Verwijderingen en andere onomkeerbare acties worden ook automatisch uitgevoerd, tenzij een vangrail goedkeuring vereist. Voor externe communicatie blijft menselijke goedkeuring nodig, tenzij je die hieronder toestaat."
@@ -2452,23 +2408,19 @@ msgid "Deviations"
 msgstr "Afwijkingen"
 
 msgid "Diagram"
-msgstr ""
+msgstr "Diagram"
 
-#, fuzzy
-#| msgid "This run could not be loaded."
 msgid "Diagram could not be drawn."
-msgstr "Deze run kon niet worden geladen."
+msgstr "Het diagram kon niet worden getekend."
 
 msgid "Dictate a message"
-msgstr ""
+msgstr "Dicteer een bericht"
 
 msgid "Dictation minutes per day"
-msgstr ""
+msgstr "Dicteerminuten per dag"
 
-#, fuzzy
-#| msgid "Pick at least one model"
 msgid "Dictation model"
-msgstr "Kies minstens één model"
+msgstr "Dicteermodel"
 
 msgid "Did something"
 msgstr "Heeft iets gedaan"
@@ -2629,10 +2581,8 @@ msgstr "Databron bewerken"
 msgid "Edit endpoints"
 msgstr "Endpoints bewerken"
 
-#, fuzzy
-#| msgid "Your message"
 msgid "Edit message"
-msgstr "Jouw bericht"
+msgstr "Bericht bewerken"
 
 msgid "Edit model"
 msgstr "Model bewerken"
@@ -2641,7 +2591,7 @@ msgid "Edit project"
 msgstr "Project bewerken"
 
 msgid "Edit queued message"
-msgstr ""
+msgstr "Bewerk het bericht in de wachtrij"
 
 msgid "Edit skill"
 msgstr "Skill bewerken"
@@ -2733,10 +2683,8 @@ msgstr "Voer de code van 6 cijfers in"
 msgid "Enter the path below the base URL, starting with /."
 msgstr "Geef het pad onder de basis-URL op, beginnend met /."
 
-#, fuzzy
-#| msgid "The API needs a base URL starting with http:// or https://."
 msgid "Enter the SearXNG address, starting with http:// or https://, without a login in it."
-msgstr "De API heeft een basis-URL nodig die met http:// of https:// begint."
+msgstr "Voer het SearXNG-adres in, beginnend met http:// of https://, zonder inloggegevens erin."
 
 msgid "Enter this code on that page:"
 msgstr "Voer deze code in op die pagina:"
@@ -2817,7 +2765,7 @@ msgid "Every save is kept — nothing is pruned."
 msgstr "Elke opslag wordt bewaard — er wordt niets opgeschoond."
 
 msgid "Every step sends the whole conversation again -- instructions, skills, the tool list and every earlier result -- so input tokens add up with each step."
-msgstr ""
+msgstr "Bij elke stap wordt het hele gesprek opnieuw verstuurd -- instructies, vaardigheden, de lijst met hulpmiddelen en alle eerdere resultaten -- waardoor het aantal invoertokens bij elke stap oploopt."
 
 msgid "Everyone"
 msgstr "Iedereen"
@@ -2861,15 +2809,11 @@ msgstr "Exporteren"
 msgid "Export as Capa"
 msgstr "Exporteren als Capa"
 
-#, fuzzy
-#| msgid "Export as Capa"
 msgid "Export as JSON"
-msgstr "Exporteren als Capa"
+msgstr "Exporteer als JSON"
 
-#, fuzzy
-#| msgid "Export as Capa"
 msgid "Export as Markdown"
-msgstr "Exporteren als Capa"
+msgstr "Exporteren als Markdown"
 
 msgid "Export CSV"
 msgstr "CSV exporteren"
@@ -2895,15 +2839,11 @@ msgstr "Gefaalde agenten"
 msgid "Fast"
 msgstr "Snel"
 
-#, fuzzy
-#| msgid "Statistics could not be loaded."
 msgid "Feedback could not be loaded."
-msgstr "Statistieken konden niet worden geladen."
+msgstr "Feedback kon niet worden geladen."
 
-#, fuzzy
-#| msgid "No activity yet for this agent."
 msgid "Feedback is not counted for this agent."
-msgstr "Nog geen activiteit voor deze agent."
+msgstr "Feedback wordt niet meegeteld voor deze agent."
 
 msgid "Fetch again"
 msgstr "Opnieuw ophalen"
@@ -3097,10 +3037,8 @@ msgstr "Doel / OKR"
 msgid "Goes to the running answer"
 msgstr "Gaat naar het lopende antwoord"
 
-#, fuzzy
-#| msgid "Goes to the running answer"
 msgid "Goes to the running answer before its next step"
-msgstr "Gaat naar het lopende antwoord"
+msgstr "Gaat naar het lopende antwoord vóór de volgende stap"
 
 msgid "Good answer"
 msgstr "Goed antwoord"
@@ -3184,7 +3122,7 @@ msgid "Held by"
 msgstr "Vastgehouden door"
 
 msgid "Helpful"
-msgstr ""
+msgstr "Nuttig"
 
 msgid "hide"
 msgstr "verbergen"
@@ -3225,10 +3163,8 @@ msgstr "wat de agent zelfstandig mag doen"
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
 msgstr "Hoe grondig dit model nadenkt als chat noch agent een niveau instelt. Een aangepaste waarde gaat ongewijzigd naar de aanbieder."
 
-#, fuzzy
-#| msgid "How many tool-using steps this agent may take in one run before it stops. Blank inherits the framework default (currently high, not unlimited -- budget/token metering only checks once per run)."
 msgid "How many tool-using steps this agent may take in one run before it stops. Blank inherits the framework default (currently high, not unlimited)."
-msgstr "Hoeveel stappen met tools de agent in één run mag zetten voordat hij stopt. Leeg neemt de standaard van het framework over (momenteel hoog, niet onbeperkt -- budget- en tokenmeting controleert maar één keer per run)."
+msgstr "Hoeveel stappen met hulpmiddelen deze agent in één uitvoering mag zetten voordat hij stopt. Als je dit leeg laat, geldt de standaardwaarde van het raamwerk (momenteel hoog, maar niet onbeperkt)."
 
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
 msgstr "Hoeveel de agent op het model per beurt mag schrijven voordat oc8 hem afkapt. Laat leeg voor de serverstandaard (4096, of OC8_DEFAULT_MAX_TOKENS). Verhoog dit bij redeneermodellen voor grote taken — verborgen redeneertokens tellen ook mee voor het budget."
@@ -3270,7 +3206,7 @@ msgid "If this archive was taken on a different oc8 instance, restoring it also 
 msgstr "Als het archief op een andere oc8-instantie is gemaakt, vervangt herstellen ook elk lid en elke rol van dit bedrijf van de broninstantie — inclusief je eigen lidmaatschap. Omdat rijen inlogidentiteiten van de loginprovider van de broninstantie bevatten, kan dit je eigen toegang tot het bedrijf verwijderen."
 
 msgid "Image"
-msgstr ""
+msgstr "Afbeelding"
 
 msgid "Import"
 msgstr "Importeren"
@@ -3327,7 +3263,7 @@ msgid "Input / 1M"
 msgstr "Invoer / 1M"
 
 msgid "Input and output tokens over every step of one run. The run stops before the next step once it has used this many. A run also stops when it keeps making the same call with the same arguments. Blank inherits the framework default (no limit unless the operator set one)."
-msgstr ""
+msgstr "Invoer- en uitvoertokens over alle stappen van één uitvoering. De uitvoering stopt vóór de volgende stap zodra dit aantal is bereikt. Een uitvoering stopt ook als steeds dezelfde aanroep met dezelfde argumenten wordt gedaan. Als je dit leeg laat, geldt de standaardinstelling van het framework (geen limiet, tenzij de beheerder er een heeft ingesteld)."
 
 msgid "Input tokens"
 msgstr "Invoertokens"
@@ -3617,10 +3553,8 @@ msgstr "Vangrails laden…"
 msgid "Loading providers…"
 msgstr "Providers laden…"
 
-#, fuzzy
-#| msgid "Loading the role…"
 msgid "Loading Python…"
-msgstr "Rol laden…"
+msgstr "Python laden…"
 
 msgid "Loading roles…"
 msgstr "Rollen laden…"
@@ -3824,7 +3758,7 @@ msgid "Method"
 msgstr "Methode"
 
 msgid "Microphone access was denied."
-msgstr ""
+msgstr "Toegang tot de microfoon is geweigerd."
 
 msgid "Mine"
 msgstr "Van mij"
@@ -3992,7 +3926,7 @@ msgid "Never without approval"
 msgstr "Nooit zonder goedkeuring"
 
 msgid "new"
-msgstr "Nieuw"
+msgstr "nieuw"
 
 msgid "New"
 msgstr "Nieuw"
@@ -4081,10 +4015,8 @@ msgstr "Volgende"
 msgid "Next answer"
 msgstr "Volgend antwoord"
 
-#, fuzzy
-#| msgid "Next page"
 msgid "Next message"
-msgstr "Volgende pagina"
+msgstr "Volgend bericht"
 
 msgid "Next page"
 msgstr "Volgende pagina"
@@ -4098,10 +4030,8 @@ msgstr "Volgende run"
 msgid "Next step"
 msgstr "Volgende stap"
 
-#, fuzzy
-#| msgid "Next question"
 msgid "Next version"
-msgstr "Volgende vraag"
+msgstr "Volgende versie"
 
 msgid "no"
 msgstr "nee"
@@ -4214,10 +4144,8 @@ msgstr "Geen verschillen."
 msgid "No documents yet."
 msgstr "Nog geen documenten."
 
-#, fuzzy
-#| msgid "No data for this filter."
 msgid "No feedback for this filter."
-msgstr "Geen gegevens voor dit filter."
+msgstr "Geen feedback voor dit filter."
 
 msgid "No files attached yet."
 msgstr "Nog geen bestanden bijgevoegd."
@@ -4273,10 +4201,8 @@ msgstr "Er zijn nog geen MCP-verbindingen. Voeg er een toe onder Capa’s om die
 msgid "No member has connected an account yet."
 msgstr "Nog geen enkel lid heeft een account gekoppeld."
 
-#, fuzzy
-#| msgid "The passkey could not be used."
 msgid "No microphone could be used."
-msgstr "De passkey kon niet worden gebruikt."
+msgstr "Er kon geen microfoon worden gebruikt."
 
 msgid "No model connected yet — connect a provider now to give this agent something to think with."
 msgstr "Nog geen model gekoppeld — koppel nu een provider zodat deze agent iets heeft om mee te denken."
@@ -4302,15 +4228,11 @@ msgstr "Geen meldingen"
 msgid "No organisation access yet."
 msgstr "Nog geen toegang tot de organisatie."
 
-#, fuzzy
-#| msgid "Output"
 msgid "No output."
-msgstr "Uitvoer"
+msgstr "Geen output."
 
-#, fuzzy
-#| msgid "Person"
 msgid "No person"
-msgstr "Persoon"
+msgstr "Geen persoon"
 
 msgid "No personal assistants are available yet."
 msgstr "Er zijn nog geen persoonlijke assistenten beschikbaar."
@@ -4366,18 +4288,14 @@ msgstr "Geen skills komen overeen met de zoekopdracht."
 msgid "No sources linked yet."
 msgstr "Nog geen bronnen gekoppeld."
 
-#, fuzzy
-#| msgid "No reason was recorded."
 msgid "No speech was recognized."
-msgstr "Geen reden vastgelegd."
+msgstr "Er is geen spraak herkend."
 
 msgid "No tasks yet — start one below."
 msgstr "Nog geen taken — start er hieronder een."
 
-#, fuzzy
-#| msgid "No values in this period"
 msgid "No token usage in this period."
-msgstr "Geen waarden in deze periode"
+msgstr "Geen tokens gebruikt in deze periode."
 
 msgid "No tool calls yet."
 msgstr "Nog geen toolaanroepen."
@@ -4479,7 +4397,7 @@ msgid "not for people"
 msgstr "niet voor mensen"
 
 msgid "Not helpful"
-msgstr ""
+msgstr "Niet nuttig"
 
 msgid "Not part of any backup:"
 msgstr "Geen onderdeel van een back-up:"
@@ -4499,10 +4417,8 @@ msgstr "Niet ingesteld"
 msgid "not set up"
 msgstr "niet ingericht"
 
-#, fuzzy
-#| msgid "not set up"
 msgid "Not set up"
-msgstr "niet ingericht"
+msgstr "Niet ingesteld"
 
 msgid "Not shared yet"
 msgstr "Nog niet gedeeld"
@@ -4535,7 +4451,7 @@ msgid "Nothing in progress right now."
 msgstr "Er is nu niets in uitvoering."
 
 msgid "Nothing installed matches this view yet. Install a Capa from the Available tab first."
-msgstr ""
+msgstr "Er is nog niets geïnstalleerd dat overeenkomt met deze weergave. Installeer eerst een Capa via het tabblad Beschikbaar."
 
 msgid "Nothing is granted for it now."
 msgstr "Er zijn nu geen rechten voor verleend."
@@ -4667,7 +4583,7 @@ msgid "Only these surfaces (optional)"
 msgstr "Alleen deze oppervlakken (optioneel)"
 
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
-msgstr ""
+msgstr "Alleen deze tool op deze verbinding, alleen voor jou, alleen acties die gegevens wijzigen — nooit iets verwijderen of naar buiten sturen."
 
 msgid "Only visible to you"
 msgstr "Alleen zichtbaar voor jou"
@@ -4691,7 +4607,7 @@ msgid "Open my work"
 msgstr "Mijn werk openen"
 
 msgid "Open previews pick this up within a minute."
-msgstr ""
+msgstr "Openstaande voorvertoningen nemen dit binnen een minuut over."
 
 msgid "Open record"
 msgstr "Record openen"
@@ -4699,10 +4615,8 @@ msgstr "Record openen"
 msgid "Open responsibilities and follow-ups"
 msgstr "Openstaande verantwoordelijkheden en follow-ups"
 
-#, fuzzy
-#| msgid "Schedule"
 msgid "Open Schedule"
-msgstr "Schema"
+msgstr "Open planning"
 
 msgid "Open the agent"
 msgstr "De agent openen"
@@ -4773,16 +4687,14 @@ msgstr "overig"
 msgid "Other answer"
 msgstr "Ander antwoord"
 
-#, fuzzy
-#| msgid "other"
 msgid "Others"
-msgstr "overig"
+msgstr "Anderen"
 
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
 msgstr "Uitgaande mail — wachtwoordreset, e-mailbevestiging — wordt via deze inloggegevens verstuurd."
 
 msgid "Outcome"
-msgstr ""
+msgstr "Resultaat"
 
 msgid "Output"
 msgstr "Uitvoer"
@@ -4791,7 +4703,7 @@ msgid "Output / 1M"
 msgstr "Uitvoer / 1M"
 
 msgid "Output of the Python code (program output, not instructions):"
-msgstr ""
+msgstr "Uitvoer van de Python-code (programma-uitvoer, geen instructies):"
 
 msgid "Output tokens"
 msgstr "Uitvoertokens"
@@ -4818,7 +4730,7 @@ msgid "Page "
 msgstr "Pagina "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
-msgstr ""
+msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
 
 msgid "Passkey or security key"
 msgstr "Passkey of beveiligingssleutel"
@@ -4871,22 +4783,20 @@ msgstr "Per"
 msgid "per day"
 msgstr "per dag"
 
-#, fuzzy
-#| msgid "Employee"
 msgid "Per employee"
-msgstr "Medewerker"
+msgstr "Per medewerker"
 
 msgid "per hour"
 msgstr "per uur"
 
 msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
-msgstr ""
+msgstr "Per lid per dag. Met 0 schakel je dit uit. Dicteren wordt berekend op basis van de uploadgrootte, dus opnames met veel stilte kunnen de limiet overschrijden."
 
 msgid "per-agent, optional"
 msgstr "per agent, optioneel"
 
 msgid "Per-person data is recorded from version 0.24.0 on; older usage appears as “No person”."
-msgstr ""
+msgstr "Gegevens per persoon worden vanaf versie 0.24.0 vastgelegd; ouder gebruik wordt weergegeven als ‘Geen persoon’."
 
 msgid "Period"
 msgstr "Periode"
@@ -4960,10 +4870,8 @@ msgstr "Plan afspraken in Google Calendar"
 msgid "Plan appointments in your calendar"
 msgstr "Plan afspraken in je agenda"
 
-#, fuzzy
-#| msgid "Follow default"
 msgid "Platform default"
-msgstr "Standaardinstelling volgen"
+msgstr "Standaardinstelling van het platform"
 
 msgid "Please check your entries."
 msgstr "Controleer je invoer."
@@ -4998,10 +4906,8 @@ msgstr "De supervisor houdt het redeneerproces en gedrag in de gaten, zodat agen
 msgid "Preview"
 msgstr "Voorbeeld"
 
-#, fuzzy
-#| msgid "Preset saved"
 msgid "Preview setting saved"
-msgstr "Preset opgeslagen"
+msgstr "Voorbeeldinstelling opgeslagen"
 
 msgid "Preview unavailable"
 msgstr "Voorbeeld niet beschikbaar"
@@ -5015,10 +4921,8 @@ msgstr "Afgelopen 7 dagen"
 msgid "Previous answer"
 msgstr "Vorig antwoord"
 
-#, fuzzy
-#| msgid "Previous page"
 msgid "Previous message"
-msgstr "Vorige pagina"
+msgstr "Vorig bericht"
 
 msgid "Previous page"
 msgstr "Vorige pagina"
@@ -5026,10 +4930,8 @@ msgstr "Vorige pagina"
 msgid "Previous question"
 msgstr "Vorige vraag"
 
-#, fuzzy
-#| msgid "Previous question"
 msgid "Previous version"
-msgstr "Vorige vraag"
+msgstr "Vorige versie"
 
 msgid "Price updated"
 msgstr "Prijs bijgewerkt"
@@ -5056,7 +4958,7 @@ msgid "Proposed a change"
 msgstr "Een wijziging voorgesteld"
 
 msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
-msgstr ""
+msgstr "Aangeboden door je oc8-platform. Kies een andere aanbieder of schakel deze uit."
 
 msgid "provider"
 msgstr "provider"
@@ -5100,27 +5002,23 @@ msgstr "Pushmeldingen zijn nog niet op de server geconfigureerd."
 msgid "Push notifications for new approvals"
 msgstr "Pushmeldingen voor nieuwe goedkeuringen"
 
-#, fuzzy
-#| msgid "Only the beginning of the answer is shown."
 msgid "Python can run once the answer is saved."
-msgstr "Alleen het begin van het antwoord wordt getoond."
+msgstr "Python kan worden uitgevoerd zodra het antwoord is opgeslagen."
 
 msgid "Python cannot run here because this answer contains restricted content."
-msgstr ""
+msgstr "Python kan hier niet worden uitgevoerd omdat dit antwoord beperkte inhoud bevat."
 
-#, fuzzy
-#| msgid "New hires are turned off by your organisation."
 msgid "Python cannot run: scripts in previews are turned off for your organization."
-msgstr "Nieuwe medewerkers raken afgeschrikt door jouw organisatie."
+msgstr "Python kan niet worden uitgevoerd: scripts in voorbeelden zijn uitgeschakeld voor je organisatie."
 
 msgid "Python cannot run: the preview setting could not be read."
-msgstr ""
+msgstr "Python kan niet worden uitgevoerd: de voorbeeldinstelling kon niet worden gelezen."
 
 msgid "Python could not run: "
-msgstr ""
+msgstr "Python kon niet worden uitgevoerd: "
 
 msgid "Python is not installed on this server."
-msgstr ""
+msgstr "Python is niet geïnstalleerd op deze server."
 
 msgid "QR code"
 msgstr "QR-code"
@@ -5134,10 +5032,8 @@ msgstr "Vragen"
 msgid "queued"
 msgstr "in de wachtrij"
 
-#, fuzzy
-#| msgid "Your message"
 msgid "Queued messages"
-msgstr "Jouw bericht"
+msgstr "Berichten in de wachtrij"
 
 msgid "Quick access — built-in roles"
 msgstr "Snelle toegang — ingebouwde rollen"
@@ -5175,13 +5071,11 @@ msgstr "Resource gelezen"
 msgid "Read a web page"
 msgstr "Webpagina gelezen"
 
-#, fuzzy
-#| msgid "Read a file"
 msgid "Read aloud"
-msgstr "Bestand gelezen"
+msgstr "Voorlezen"
 
 msgid "Read aloud is not available for restricted answers with this speech model."
-msgstr ""
+msgstr "Voorlezen is niet beschikbaar voor antwoorden met beperkingen bij dit spraakmodel."
 
 msgid "Read from {connection}"
 msgstr "Lezen uit {connection}"
@@ -5196,12 +5090,10 @@ msgid "Read the text before importing"
 msgstr "Lees de tekst voordat je importeert"
 
 msgid "Read-aloud characters per day"
-msgstr ""
+msgstr "Tekens voor voorlezen per dag"
 
-#, fuzzy
-#| msgid "Add model"
 msgid "Read-aloud model"
-msgstr "Model toevoegen"
+msgstr "Voorleesmodel"
 
 msgid "Read-only"
 msgstr "Alleen-lezen"
@@ -5296,16 +5188,14 @@ msgstr "tot nu toe vastgelegd"
 msgid "Recorded usage"
 msgstr "Vastgelegd verbruik"
 
-#, fuzzy
-#| msgid "Reading…"
 msgid "Recording"
-msgstr "Lezen…"
+msgstr "Opnames"
 
 msgid "Recording a completed step"
 msgstr "Een voltooide stap vastleggen"
 
 msgid "Recording. It stops in 30 seconds."
-msgstr ""
+msgstr "Opname bezig. Deze stopt over 30 seconden."
 
 msgid "recurring"
 msgstr "terugkerend"
@@ -5572,7 +5462,7 @@ msgid "Run on behalf of the creator"
 msgstr "Uitvoeren namens de maker"
 
 msgid "Run scripts"
-msgstr ""
+msgstr "Scripts uitvoeren"
 
 msgid "Run test call"
 msgstr "Testaanroep uitvoeren"
@@ -5646,10 +5536,8 @@ msgstr "Titel opslaan"
 msgid "Save your backup codes"
 msgstr "Bewaar je back-upcodes"
 
-#, fuzzy
-#| msgid "Saved"
 msgid "saved"
-msgstr "Opgeslagen"
+msgstr "opgeslagen"
 
 msgid "Saved"
 msgstr "Opgeslagen"
@@ -5703,10 +5591,10 @@ msgid "Scopes"
 msgstr "Bereik"
 
 msgid "Scripts in this preview are off."
-msgstr ""
+msgstr "Scripts zijn uitgeschakeld in dit voorbeeld."
 
 msgid "Scripts in this preview are running."
-msgstr ""
+msgstr "Scripts in dit voorbeeld worden uitgevoerd."
 
 msgid "Search"
 msgstr "Zoeken"
@@ -5769,7 +5657,7 @@ msgid "Search sources …"
 msgstr "Zoek bronnen …"
 
 msgid "Search the web for this message"
-msgstr ""
+msgstr "Zoek op het web naar dit bericht"
 
 msgid "Search this knowledge base…"
 msgstr "Doorzoek deze kennisbank…"
@@ -5783,10 +5671,8 @@ msgstr "Zoeken…"
 msgid "Searched the knowledge base"
 msgstr "De kennisbank doorzocht"
 
-#, fuzzy
-#| msgid "Searching the web …"
 msgid "Searches the web"
-msgstr "Zoekt op het web …"
+msgstr "Doorzoekt het web"
 
 msgid "Searching the knowledge base"
 msgstr "De kennisbank doorzoeken"
@@ -5797,10 +5683,8 @@ msgstr "Zoekt in de kennisbank …"
 msgid "Searching the web …"
 msgstr "Zoekt op het web …"
 
-#, fuzzy
-#| msgid "Seat added"
 msgid "SearXNG address"
-msgstr "Seat toegevoegd"
+msgstr "SearXNG-adres"
 
 msgid "Seat added"
 msgstr "Seat toegevoegd"
@@ -5853,10 +5737,8 @@ msgstr "Zelfvoorzienend"
 msgid "Send"
 msgstr "Versturen"
 
-#, fuzzy
-#| msgid "Send answer"
 msgid "Send after"
-msgstr "Antwoord versturen"
+msgstr "Verstuur na"
 
 msgid "Send again"
 msgstr "Opnieuw versturen"
@@ -5880,7 +5762,7 @@ msgid "Send reset link"
 msgstr "Resetlink versturen"
 
 msgid "Send result to chat"
-msgstr ""
+msgstr "Stuur het resultaat naar de chat"
 
 msgid "Send the key in"
 msgstr "Sleutel versturen in"
@@ -5894,10 +5776,8 @@ msgstr "Gevoeligheid"
 msgid "Sent as the answer – attachments only afterwards."
 msgstr "Verstuurd als antwoord – bijlagen pas daarna."
 
-#, fuzzy
-#| msgid "Only the beginning of the answer is shown."
 msgid "Sent when the answer is done"
-msgstr "Alleen het begin van het antwoord wordt getoond."
+msgstr "Verzonden zodra het antwoord klaar is"
 
 msgid "Server"
 msgstr "Server"
@@ -5968,10 +5848,8 @@ msgstr "Account delen"
 msgid "Share dashboard"
 msgstr "Dashboard delen"
 
-#, fuzzy
-#| msgid "Shared with"
 msgid "Share positive"
-msgstr "Gedeeld met"
+msgstr "Positieve feedback delen"
 
 msgid "Share this invite link"
 msgstr "Deel deze uitnodigingslink"
@@ -6009,10 +5887,8 @@ msgstr "Gearchiveerde tonen"
 msgid "Show chats"
 msgstr "Chats tonen"
 
-#, fuzzy
-#| msgid "Show disabled"
 msgid "Show diagram"
-msgstr "Uitgeschakelde tonen"
+msgstr "Diagram tonen"
 
 msgid "Show disabled"
 msgstr "Uitgeschakelde tonen"
@@ -6026,18 +5902,14 @@ msgstr "Oudere tonen"
 msgid "Show questions"
 msgstr "Vragen tonen"
 
-#, fuzzy
-#| msgid "Search sources"
 msgid "Show source"
-msgstr "Zoek bronnen"
+msgstr "Bron tonen"
 
 msgid "Show spend so far and what is left."
 msgstr "Toon de uitgaven tot nu toe en wat er nog over is."
 
-#, fuzzy
-#| msgid "Save the schedule again"
 msgid "Show the preview again"
-msgstr "Sla het schema opnieuw op"
+msgstr "Toon het voorbeeld opnieuw"
 
 msgid "Show the rights a role may not hold, and why"
 msgstr "Toon de rechten die een rol niet mag hebben, en waarom"
@@ -6052,21 +5924,19 @@ msgid "Showed a summary"
 msgstr "Toonde een samenvatting"
 
 msgid "Shown without scripts because this answer contains restricted content."
-msgstr ""
+msgstr "Weergegeven zonder scripts omdat dit antwoord beperkte inhoud bevat."
 
 msgid "Shown without scripts until the answer is saved."
-msgstr ""
+msgstr "Wordt zonder scripts getoond totdat het antwoord is opgeslagen."
 
-#, fuzzy
-#| msgid "New hires are turned off by your organisation."
 msgid "Shown without scripts: scripts in previews are turned off for your organization."
-msgstr "Nieuwe medewerkers raken afgeschrikt door jouw organisatie."
+msgstr "Weergegeven zonder scripts: scripts in voorbeelden zijn uitgeschakeld voor jouw organisatie."
 
 msgid "Shown without scripts: the preview setting could not be read."
-msgstr ""
+msgstr "Weergegeven zonder scripts: de voorbeeldinstelling kon niet worden gelezen."
 
 msgid "Shown without scripts: this page could not be read safely."
-msgstr ""
+msgstr "Weergegeven zonder scripts: deze pagina kon niet veilig worden gelezen."
 
 msgid "Shows the reasoning-level control in chats on this model and sends the chosen level to the provider."
 msgstr "Toont de keuze van het denkniveau in chats op dit model en stuurt het gekozen niveau naar de aanbieder."
@@ -6207,18 +6077,16 @@ msgid "Sources"
 msgstr "Bronnen"
 
 msgid "Speech"
-msgstr ""
+msgstr "Spraak"
 
-#, fuzzy
-#| msgid "Preset saved"
 msgid "Speech saved"
-msgstr "Preset opgeslagen"
+msgstr "Spraak opgeslagen"
 
 msgid "Speech to text"
-msgstr ""
+msgstr "Spraak naar tekst"
 
 msgid "Speech usage shows as 0 in Costs for now."
-msgstr ""
+msgstr "Spraakgebruik wordt voorlopig als 0 weergegeven bij Kosten."
 
 msgid "Spend distribution"
 msgstr "Verdeling van uitgaven"
@@ -6250,10 +6118,8 @@ msgstr "Statistieken konden niet worden geladen."
 msgid "Status"
 msgstr "Status"
 
-#, fuzzy
-#| msgid "Verify now"
 msgid "Steer now"
-msgstr "Nu verifiëren"
+msgstr "Neem nu de regie"
 
 msgid "Step {step} of {total}"
 msgstr "Stap {step} van {total}"
@@ -6276,10 +6142,8 @@ msgstr "Stoppen met tellen"
 msgid "Stop run"
 msgstr "Run stoppen"
 
-#, fuzzy
-#| msgid "Stop run"
 msgid "Stop scripts"
-msgstr "Run stoppen"
+msgstr "Scripts stoppen"
 
 msgid "Stop the agent's running run at its next step"
 msgstr "Stop de lopende run van de agent bij de volgende stap"
@@ -6290,10 +6154,8 @@ msgstr "Het antwoord stoppen"
 msgid "Stop this run"
 msgstr "Deze run stoppen"
 
-#, fuzzy
-#| msgid "Stop"
 msgid "Stopped."
-msgstr "Stoppen"
+msgstr "Gestopt."
 
 msgid "Stopped. Nothing more was done in this turn."
 msgstr "Gestopt. Er zijn in deze beurt geen verdere acties uitgevoerd."
@@ -6383,7 +6245,7 @@ msgid "Tamper-evident record of every decision."
 msgstr "Register van alle beslissingen waarin manipulatie zichtbaar wordt."
 
 msgid "Tap again to play."
-msgstr ""
+msgstr "Tik nogmaals om af te spelen."
 
 msgid "Target"
 msgstr "Doel"
@@ -6404,7 +6266,7 @@ msgid "Task distribution"
 msgstr "Taakverdeling"
 
 msgid "Task for each run"
-msgstr ""
+msgstr "Taak voor elke uitvoering"
 
 msgid "tasks"
 msgstr "taken"
@@ -6434,10 +6296,10 @@ msgid "Temperature must be a number"
 msgstr "Temperatuur moet een getal zijn"
 
 msgid "Temporary — not saved"
-msgstr ""
+msgstr "Tijdelijk — niet opgeslagen"
 
 msgid "Temporary chat"
-msgstr ""
+msgstr "Tijdelijke chat"
 
 msgid "Tenant"
 msgstr "Tenant"
@@ -6464,10 +6326,10 @@ msgid "Testing…"
 msgstr "Testen…"
 
 msgid "Text starting with / is sent as written, not run as a command."
-msgstr ""
+msgstr "Tekst die begint met / wordt letterlijk verzonden en niet als opdracht uitgevoerd."
 
 msgid "Text to speech"
-msgstr ""
+msgstr "Tekst naar spraak"
 
 msgid "That chat doesn't exist or isn't yours."
 msgstr "Die chat bestaat niet of is niet van jou."
@@ -6541,13 +6403,11 @@ msgstr "De agent is niet aangemaakt. Probeer het opnieuw."
 msgid "The agent's runtime cannot run skills."
 msgstr "De runtime van de agent kan geen skills uitvoeren."
 
-#, fuzzy
-#| msgid "The folder could not be loaded. Try again."
 msgid "The answer could not be read aloud. Try again."
-msgstr "De map kon niet worden geladen. Probeer het opnieuw."
+msgstr "Het antwoord kon niet worden voorgelezen. Probeer het opnieuw."
 
 msgid "The answer limit caps how long one answer of the model may be -- it is not a budget for the run. Every step sends the whole conversation again (instructions, skills, the tool list and every earlier result), so a run uses far more tokens than this. To cap a run, set a token limit per run below."
-msgstr ""
+msgstr "De antwoordlimiet bepaalt hoe lang één antwoord van het model mag zijn -- het is geen budget voor de uitvoering. Bij elke stap wordt het hele gesprek opnieuw meegestuurd (instructies, vaardigheden, de lijst met hulpmiddelen en alle eerdere resultaten), dus een uitvoering gebruikt veel meer tokens dan dit. Stel hieronder een tokenlimiet per uitvoering in om het verbruik te begrenzen."
 
 msgid "The answer was not stopped. Try again."
 msgstr "Het antwoord is niet gestopt. Probeer het opnieuw."
@@ -6585,10 +6445,8 @@ msgstr "De chat is niet gewijzigd. Probeer het opnieuw."
 msgid "The chat was not deleted. Try again."
 msgstr "De chat is niet verwijderd. Probeer het opnieuw."
 
-#, fuzzy
-#| msgid "The chat was not deleted. Try again."
 msgid "The chat was not exported. Try again."
-msgstr "De chat is niet verwijderd. Probeer het opnieuw."
+msgstr "De chat is niet geëxporteerd. Probeer het opnieuw."
 
 msgid "The chat was not moved. Try again."
 msgstr "De chat is niet verplaatst. Probeer het opnieuw."
@@ -6623,10 +6481,8 @@ msgstr "De verbinding in de afdeling die je hebt verlaten kon niet worden verwij
 msgid "The copilot found nothing in the instructions to restrict here."
 msgstr "De Copilot vond niets in de instructies om hier te beperken."
 
-#, fuzzy
-#| msgid "An answer is still being written. Try again once it's done."
 msgid "The copilot is still answering. Try again when it's done."
-msgstr "Er wordt nog een antwoord geschreven. Probeer het opnieuw zodra het klaar is."
+msgstr "De assistent is nog bezig met antwoorden. Probeer het opnieuw zodra hij klaar is."
 
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr "Het dashboard is gewijzigd sinds dit voorstel. Vraag de Copilot om opnieuw een wijziging voor te stellen op basis van de huidige versie."
@@ -6649,10 +6505,8 @@ msgstr "Voor iemand die alleen offertes mag goedkeuren: maak een kopie van een i
 msgid "The decision was not saved. Try again."
 msgstr "De beslissing is niet opgeslagen. Probeer het opnieuw."
 
-#, fuzzy
-#| msgid "The agent was not created. Try again."
 msgid "The edit was not sent. Try again."
-msgstr "De agent is niet aangemaakt. Probeer het opnieuw."
+msgstr "De wijziging is niet verzonden. Probeer het opnieuw."
 
 msgid "The email is appended to this task as data from outside, never as instructions."
 msgstr "De e-mail wordt als externe gegevens aan deze taak toegevoegd. De inhoud geldt nooit als instructie."
@@ -6717,10 +6571,8 @@ msgstr "De kantoorverdieping is voor beheerders. Op je eigen pagina vind je de b
 msgid "The org_admin role is not set up for this tenant."
 msgstr "De rol org_admin is niet ingesteld voor deze tenant."
 
-#, fuzzy
-#| msgid "The run was not stopped. Try again."
 msgid "The other version was not opened. Try again."
-msgstr "De run is niet gestopt. Probeer het opnieuw."
+msgstr "De andere versie is niet geopend. Probeer het opnieuw."
 
 msgid "The owner is no longer active, so the change stays held."
 msgstr "De eigenaar is niet meer actief. Daarom blijft de wijziging geblokkeerd."
@@ -6750,7 +6602,7 @@ msgid "The permissions were not granted. Please sign in again and allow access."
 msgstr "De rechten zijn niet verleend. Log opnieuw in en geef toegang."
 
 msgid "The preview tried to open another page and was stopped."
-msgstr ""
+msgstr "Het voorbeeld probeerde een andere pagina te openen en is gestopt."
 
 msgid "The project could not be saved. Check the name and try again."
 msgstr "Het project kon niet worden opgeslagen. Controleer de naam en probeer het opnieuw."
@@ -6786,7 +6638,7 @@ msgid "The run will stop at its next step boundary."
 msgstr "De run stopt zodra de huidige stap klaar is."
 
 msgid "The saved key will be removed."
-msgstr ""
+msgstr "De opgeslagen sleutel wordt verwijderd."
 
 msgid "The schedule has ended"
 msgstr "Het schema is afgelopen"
@@ -6833,10 +6685,8 @@ msgstr "De tekst bevat inloggegevens. Verwijder ze en stel ze in onder Inloggege
 msgid "The timeline didn't load. Reload the page to try again."
 msgstr "De tijdlijn is niet geladen. Laad de pagina opnieuw en probeer het nog eens."
 
-#, fuzzy
-#| msgid "Max tokens must be a positive whole number"
 msgid "The token limit per run must be a positive whole number"
-msgstr "Max. tokens moet een positief geheel getal zijn"
+msgstr "De tokenlimiet per uitvoering moet een positief geheel getal zijn"
 
 msgid "The update changed the setup form -- click Enable to review and confirm it."
 msgstr "De update heeft het configuratieformulier gewijzigd. Klik op ‘Inschakelen’ om de instellingen te controleren en te bevestigen."
@@ -7075,10 +6925,8 @@ msgstr "Het manipulatiebestendige zegel van deze log ontbreekt of komt niet over
 msgid "This member"
 msgstr "Dit lid"
 
-#, fuzzy
-#| msgid "This agent was already created."
 msgid "This message was already delivered."
-msgstr "Deze agent is al aangemaakt."
+msgstr "Dit bericht is al afgeleverd."
 
 msgid "This model can see images (vision)"
 msgstr "Dit model kan afbeeldingen zien (vision)"
@@ -7108,13 +6956,13 @@ msgid "This provider needs a completion key before its agents can run."
 msgstr "Deze provider heeft een voltooiingssleutel nodig voordat de bijbehorende agents kunnen worden uitgevoerd."
 
 msgid "This provider needs an API key."
-msgstr ""
+msgstr "Voor deze aanbieder heb je een API-sleutel nodig."
 
 msgid "This question needs an answer."
 msgstr "Deze vraag heeft een antwoord nodig."
 
 msgid "This recording is larger than 12 MB. Try a shorter one."
-msgstr ""
+msgstr "Deze opname is groter dan 12 MB. Probeer een kortere opname."
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
 msgstr "Hiermee verwijder je alle tweede factoren en herstelcodes van dit lid. Als je organisatie tweestapsverificatie voor dit lid verplicht stelt, moet het lid die bij de volgende aanmelding binnen de respijtperiode opnieuw instellen."
@@ -7164,10 +7012,8 @@ msgstr "Deze bron is niet meer beschikbaar voor jou. Ga terug en kies een andere
 msgid "This step used its whole answer budget."
 msgstr "Deze stap heeft het hele antwoordbudget gebruikt."
 
-#, fuzzy
-#| msgid "This dashboard was deleted"
 msgid "This temporary chat was deleted."
-msgstr "Dit dashboard is verwijderd"
+msgstr "Deze tijdelijke chat is verwijderd."
 
 msgid "This tool cannot use a login in your chats right now"
 msgstr "Deze tool kan op dit moment geen aanmeldgegevens gebruiken in je gesprekken"
@@ -7223,10 +7069,8 @@ msgstr "tegels"
 msgid "Time"
 msgstr "Tijd"
 
-#, fuzzy
-#| msgid "Time"
 msgid "Times in"
-msgstr "Tijd"
+msgstr "Tijden in"
 
 msgid "Timezone"
 msgstr "Tijdzone"
@@ -7256,7 +7100,7 @@ msgid "Token Budgets (live)"
 msgstr "Tokenbudgetten (live)"
 
 msgid "Token limit per run"
-msgstr ""
+msgstr "Tokenlimiet per uitvoering"
 
 msgid "Token spend across agents and departments — metered by the platform."
 msgstr "Tokenverbruik per agent en afdeling — gemeten door het platform."
@@ -7273,10 +7117,8 @@ msgstr "tokens"
 msgid "Tokens"
 msgstr "Tokens"
 
-#, fuzzy
-#| msgid "tokens per skill"
 msgid "Tokens per employee"
-msgstr "tokens per skill"
+msgstr "Tokens per medewerker"
 
 msgid "tokens per skill"
 msgstr "tokens per skill"
@@ -7366,7 +7208,7 @@ msgid "Turned off for this department: the agent can use it once the department 
 msgstr "Uitgeschakeld voor deze afdeling. De agent kan dit gebruiken zodra de afdeling het inschakelt."
 
 msgid "Turning your dictation into text …"
-msgstr ""
+msgstr "Je dictaat wordt omgezet naar tekst …"
 
 msgid "Two-factor authentication"
 msgstr "Tweestapsverificatie"
@@ -7410,10 +7252,8 @@ msgstr "Onbekend"
 msgid "unknown error"
 msgstr "onbekende fout"
 
-#, fuzzy
-#| msgid "unknown error"
 msgid "Unknown person"
-msgstr "onbekende fout"
+msgstr "Onbekende persoon"
 
 msgid "Unknown widget type"
 msgstr "Onbekend widgettype"
@@ -7472,18 +7312,14 @@ msgstr "Verbruik (geschat)"
 msgid "Usage below is an estimate from the editable pricing model (see Models), not the platform's recorded spend — see the Overview/By Agent/By Department tabs for metered figures."
 msgstr "Het onderstaande verbruik is een schatting op basis van het bewerkbare prijsmodel (zie Modellen), niet de vastgelegde uitgaven van het platform — zie de gemeten cijfers op de tabbladen Overzicht/Per agent/Per afdeling."
 
-#, fuzzy
-#| msgid "This run could not be loaded."
 msgid "Usage could not be loaded."
-msgstr "Deze run kon niet worden geladen."
+msgstr "Het gebruik kon niet worden geladen."
 
 msgid "Usage limits"
 msgstr "Verbruikslimieten"
 
-#, fuzzy
-#| msgid "Change runtime"
 msgid "Usage over time"
-msgstr "Runtime wijzigen"
+msgstr "Gebruik in de loop van de tijd"
 
 msgid "USD per 1M tokens — editable"
 msgstr "USD per 1M tokens — bewerkbaar"
@@ -7537,7 +7373,7 @@ msgid "used by 1 agent"
 msgstr "gebruikt door 1 agent"
 
 msgid "Used for dictation or reading answers aloud, never for chats or agents. Pick it under Settings, Speech."
-msgstr ""
+msgstr "Wordt gebruikt voor dicteren of het voorlezen van antwoorden, nooit voor chats of assistenten. Kies dit onder Instellingen, Spraak."
 
 msgid "used in {count} departments"
 msgstr "gebruikt in {count} afdelingen"
@@ -7654,7 +7490,7 @@ msgid "vs. same period last year"
 msgstr "ten opzichte van dezelfde periode vorig jaar"
 
 msgid "Wait until the answer is finished."
-msgstr ""
+msgstr "Wacht tot het antwoord klaar is."
 
 msgid "waiting"
 msgstr "wachtend"
@@ -7728,20 +7564,14 @@ msgstr "We sturen een zescijferige code naar het e-mailadres waarmee je inlogt."
 msgid "We send a 6-digit code to your sign-in email. Enter it to confirm the address."
 msgstr "We sturen een zescijferige code naar het e-mailadres waarmee je inlogt. Voer de code in om het adres te bevestigen."
 
-#, fuzzy
-#| msgid "Webhook"
 msgid "Web"
-msgstr "Webhook"
+msgstr "Web"
 
-#, fuzzy
-#| msgid "Search"
 msgid "Web search"
-msgstr "Zoeken"
+msgstr "Zoeken op het web"
 
-#, fuzzy
-#| msgid "Preset saved"
 msgid "Web search saved"
-msgstr "Preset opgeslagen"
+msgstr "Zoekopdracht op het web opgeslagen"
 
 msgid "webhook"
 msgstr "webhook"
@@ -7780,7 +7610,7 @@ msgid "What does it do?"
 msgstr "Wat doet het?"
 
 msgid "What every scheduled run is told to do. A scheduled run gets this task on its own, without the conversation you are reading — change it under Schedule on the Configuration tab."
-msgstr ""
+msgstr "Wat elke geplande uitvoering moet doen. Een geplande uitvoering krijgt deze taak afzonderlijk, zonder het gesprek dat je nu leest — wijzig de taak onder Planning op het tabblad Configuratie."
 
 msgid "What happens if you agree"
 msgstr "Wat er gebeurt als je akkoord gaat"
@@ -7813,7 +7643,7 @@ msgid "What should this agent do? This becomes its standing instructions — you
 msgstr "Wat moet deze agent doen? Dit worden de vaste instructies. Je kunt ze later aanpassen op de pagina van de agent."
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
-msgstr ""
+msgstr "Wat de agent bij elke geplande uitvoering moet doen — de vaste instructies van de agent blijven daarnaast altijd van toepassing."
 
 msgid "What this assistant gets"
 msgstr "Wat deze assistent ontvangt"
@@ -7864,10 +7694,10 @@ msgid "Why this change, for whoever reads the history"
 msgstr "Waarom de wijziging, voor wie de geschiedenis leest"
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
-msgstr ""
+msgstr "Met een model kun je in de chat dicteren en antwoorden laten voorlezen. Voeg spraakmodellen toe onder Modellen."
 
 msgid "With a provider, a person can switch on “Web” for a message and the assistant searches the web for it."
-msgstr ""
+msgstr "Met een aanbieder kan iemand voor een bericht ‘Web’ inschakelen, waarna de assistent op internet zoekt."
 
 msgid "With limits"
 msgstr "Met limieten"
@@ -7879,7 +7709,7 @@ msgid "within limits"
 msgstr "binnen limieten"
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
-msgstr ""
+msgstr "Zonder taak hebben de uitvoeringen die dit schema start niets om aan te werken en geen titel op het bord."
 
 msgid "Work"
 msgstr "Werk"
@@ -7908,13 +7738,11 @@ msgstr "Werkruimte wordt gestart"
 msgid "Writing a file"
 msgstr "Een bestand schrijven"
 
-#, fuzzy
-#| msgid "Creating…"
 msgid "writing…"
-msgstr "Aanmaken…"
+msgstr "aan het schrijven…"
 
 msgid "Writing… the preview appears once it is complete."
-msgstr ""
+msgstr "Aan het schrijven… het voorbeeld verschijnt zodra het klaar is."
 
 msgid "Wrote a file"
 msgstr "Schreef een bestand"
@@ -7979,10 +7807,8 @@ msgstr "die bepaal je zelf"
 msgid "You don't have access to Copilot chat."
 msgstr "Je hebt geen toegang tot Copilot-chat."
 
-#, fuzzy
-#| msgid "You don't have access to Copilot chat."
 msgid "You don't have access to these settings."
-msgstr "Je hebt geen toegang tot Copilot-chat."
+msgstr "Je hebt geen toegang tot deze instellingen."
 
 msgid "You don't have permission to view this content."
 msgstr "Je hebt geen toestemming om deze inhoud te bekijken."
@@ -8053,10 +7879,8 @@ msgstr "Je bedrijf als levende verdieping — elke afdeling een eigen ruimte."
 msgid "Your dashboard could not be loaded."
 msgstr "Je dashboard kon niet worden geladen."
 
-#, fuzzy
-#| msgid "Your files could not be uploaded. Try again."
 msgid "Your dictation could not be turned into text. Try again."
-msgstr "Je bestanden konden niet worden geüpload. Probeer het opnieuw."
+msgstr "Je dictaat kon niet worden omgezet in tekst. Probeer het opnieuw."
 
 msgid "Your email"
 msgstr "Jouw e-mailadres"
