@@ -1122,6 +1122,18 @@ export function useMyPersonalDepartment(enabled = true) {
   });
 }
 
+/** Open (create on first use) the caller's personal department, so it is
+ *  listed among their departments before the first hire. Idempotent. */
+export function useOpenMyPersonalDepartment() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<PersonalDepartmentMineDTO>("/personal-department", {}),
+    onSuccess: (data) => {
+      qc.setQueryData(["personal-department"], data);
+    },
+  });
+}
+
 export function usePersonalTemplates(enabled = true) {
   return useQuery({
     queryKey: ["personal-department", "templates"],

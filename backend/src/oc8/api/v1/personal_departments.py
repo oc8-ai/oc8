@@ -250,6 +250,29 @@ async def get_my_personal_department(
     )
 
 
+@router.post(
+    "/personal-department",
+    response_model=PersonalDepartmentMineDTO,
+    dependencies=_OWN,
+)
+async def open_my_personal_department(
+    db: DbSession, principal: CurrentPrincipal
+) -> PersonalDepartmentMineDTO:
+    """The caller's personal department, created from the tenant defaults when
+    they have none yet, so it sits in their department list before the first
+    hire. Idempotent. A switched-off feature creates none (403) but still
+    returns one that already exists."""
+    member = await _caller_member(db, principal)
+    defaults = await personal_defaults(db, tenant_id=principal.tenant_id)
+    try:
+        dept = await get_or_create_personal_department(db, member=member)
+    except PersonalDepartmentsDisabled as exc:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, {"error": "personal_departments_disabled"}
+        ) from exc
+    return PersonalDepartmentMineDTO(enabled=defaults.enabled, department=department_to_dto(dept))
+
+
 @router.get(
     "/personal-department/templates",
     response_model=list[PersonalTemplateDTO],

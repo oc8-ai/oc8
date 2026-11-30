@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { AvailablePersonalAssistants } from "@/components/personal-assistants-panel";
 import { Panel, StatusPill } from "@/components/app-shell";
 import { InlineRename } from "@/components/inline-rename";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
@@ -320,6 +321,14 @@ function DepartmentDetail() {
 
           {lead && members.length > 1 && (
             <TaskDistribution lead={lead} members={members.filter((m) => m.id !== lead.id)} />
+          )}
+
+          {/* The owner's own personal department: the personal assistants
+              they may hire, the same list their profile shows. */}
+          {dept.kind === "personal" && !contentHidden && (
+            <Panel className="p-4">
+              <AvailablePersonalAssistants />
+            </Panel>
           )}
 
           {/* Team roster */}
