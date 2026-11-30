@@ -69,33 +69,33 @@ _CAPA = _import_capa()
 
 
 @pytest.fixture
-def api() -> ModuleType:
+def discord_api() -> ModuleType:
     return _CAPA["api"]
 
 
 @pytest.fixture
-def core_api() -> ModuleType:
+def discord_core_api() -> ModuleType:
     """`mcp_bridge/api.py` as the poller and the connection test see it."""
     return _CAPA["core_api"]
 
 
 @pytest.fixture
-def tools() -> ModuleType:
+def discord_tools() -> ModuleType:
     return _CAPA["tools"]
 
 
 @pytest.fixture
-def bridge() -> ModuleType:
+def discord_bridge() -> ModuleType:
     return _CAPA["bridge"]
 
 
 @pytest.fixture
-def source() -> ModuleType:
+def discord_source() -> ModuleType:
     return _CAPA["source"]
 
 
 @pytest.fixture
-def credential() -> ModuleType:
+def discord_credential() -> ModuleType:
     return _CAPA["credential"]
 
 
@@ -297,7 +297,7 @@ class FakeDiscord:
 
 
 @pytest.fixture(autouse=True)
-def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+def _discord_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both copies of the API module refuse to talk unless a test installs
     the fake: a test that forgets it fails instead of reaching Discord."""
 
@@ -310,7 +310,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def discord(
-    api: ModuleType, core_api: ModuleType, monkeypatch: pytest.MonkeyPatch
+    discord_api: ModuleType, discord_core_api: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[FakeDiscord]:
     """The fake API behind the capa's HTTP client -- the bridge's copy and
     the core process's; rate-limit waits are recorded on `waits`, never
@@ -322,16 +322,16 @@ def discord(
         waits.append(seconds)
 
     fake.waits = waits  # type: ignore[attr-defined]
-    for module in (api, core_api):
+    for module in (discord_api, discord_core_api):
         monkeypatch.setattr(module, "transport", httpx.MockTransport(fake))
         monkeypatch.setattr(module, "sleep", no_sleep)
-    monkeypatch.setenv(api.TOKEN_ENV, TOKEN)
+    monkeypatch.setenv(discord_api.TOKEN_ENV, TOKEN)
     yield fake
 
 
 @pytest.fixture
-def call(tools: ModuleType) -> Callable[..., Any]:
+def discord_call(discord_tools: ModuleType) -> Callable[..., Any]:
     async def run(name: str, **args: Any) -> Any:
-        return await tools.CALL_HANDLERS[name](args)
+        return await discord_tools.CALL_HANDLERS[name](args)
 
     return run

@@ -98,7 +98,9 @@ def test_loading_the_capa_registers_a_shared_poller_and_the_channel_choices() ->
     assert callable(trigger_options_for("discord")["channels"])
 
 
-def test_the_tool_key_is_discord_and_the_login_type_is_the_bot_token(api: ModuleType) -> None:
+def test_the_tool_key_is_discord_and_the_login_type_is_the_bot_token(
+    discord_api: ModuleType,
+) -> None:
     from oc8.connections.integrations import integration_from_manifest
 
     manifest = _manifest()
@@ -111,13 +113,13 @@ def test_the_tool_key_is_discord_and_the_login_type_is_the_bot_token(api: Module
     assert conn.config["args"] == ["-m", "mcp_bridge"]
     assert conn.config["env"]["PYTHONPATH"] == "/app/capas/discord"
     # The token reaches the bridge under the name the bridge reads.
-    assert conn.credential_env_fields == {api.TOKEN_ENV: "token"}
+    assert conn.credential_env_fields == {discord_api.TOKEN_ENV: "token"}
     (spec,) = [t for t in (manifest.credential_types or []) if t.name == "discord_bot"]
     assert [(f.key, f.kind) for f in spec.fields] == [("token", "password")]
     assert spec.validate_entry_point == "credential:validate_discord_bot"
 
 
-def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
+def test_scopes_cover_every_tool_and_nothing_else(discord_tools: ModuleType) -> None:
     manifest = _manifest()
     assert manifest.tool_pack is not None
     scopes = manifest.tool_pack.connections[0].scopes
@@ -125,8 +127,8 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
     assert scopes["read"] == READ
     assert scopes["modify"] == MODIFY
     declared = set(READ) | set(MODIFY)
-    assert declared == {t.name for t in tools.TOOLS}
-    assert declared == set(tools.CALL_HANDLERS)
+    assert declared == {t.name for t in discord_tools.TOOLS}
+    assert declared == set(discord_tools.CALL_HANDLERS)
 
 
 def test_posting_tools_are_outward_like_a_sent_mail() -> None:
