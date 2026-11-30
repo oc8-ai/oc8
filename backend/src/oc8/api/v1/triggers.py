@@ -38,8 +38,11 @@ from oc8.modelrouter.subscription_guard import (
 from oc8.schemas.dto import (
     TriggerDTO,
     TriggerEventConfigFieldDTO,
+    TriggerEventConfigOptionDTO,
     TriggerEventDTO,
     TriggerPollStatusDTO,
+    TriggerSettingOptionDTO,
+    TriggerSettingOptionsDTO,
 )
 from oc8.schemas.requests import CreateTriggerRequest, UpdateTriggerRequest
 from oc8.triggers.service import (
@@ -50,6 +53,7 @@ from oc8.triggers.service import (
     list_triggers_for_agent,
     polled_event_target,
     polled_settings,
+    saved_settings,
     update_trigger,
 )
 
@@ -185,6 +189,7 @@ def _dto_with(
         agent_id=str(t.agent_id),
         kind=t.kind,
         task_text=t.task_text,
+        name=t.name,
         enabled=t.enabled,
         cron_expression=t.cron_expression,
         timezone=t.timezone,
@@ -239,7 +244,7 @@ async def _changes_what_runs(db: DbSession, trigger: m.Trigger, body: UpdateTrig
             )
         except (InvalidTriggerConfig, ValueError):
             return True
-        if target != LoginTarget.of_trigger(trigger) or config != trigger.event_config:
+        if target != LoginTarget.of_trigger(trigger) or config != await saved_settings(db, trigger):
             return True
     return (
         (body.task_text is not None and body.task_text != trigger.task_text)
@@ -300,6 +305,8 @@ async def list_trigger_events(db: DbSession, principal: CurrentPrincipal) -> lis
                 tool_key=tool_key,
                 editor_label=event.editor_label,
                 editor_label_translations=_translations(i18n, event.editor_label),
+                task_default=event.task_default,
+                task_default_translations=_translations(i18n, event.task_default),
                 source_label=source_label,
                 source_label_translations=_translations(i18n, source_label),
                 config=[
@@ -310,12 +317,68 @@ async def list_trigger_events(db: DbSession, principal: CurrentPrincipal) -> lis
                         kind=field.kind,
                         default=field.default,
                         default_from=field.default_from,
+                        help=field.help,
+                        help_translations=_translations(i18n, field.help),
+                        required=field.required,
+                        options=[
+                            TriggerEventConfigOptionDTO(
+                                value=value,
+                                label=label or value,
+                                label_translations=_translations(i18n, label),
+                            )
+                            for value, label in field.options
+                        ],
+                        options_from=field.options_from,
+                        max_items=field.max_items,
                     )
                     for field in event.config
                 ],
             )
         )
     return out
+
+
+@router.get(
+    "/agents/{agent_id}/trigger-events/{event_source}/{event_type}/options/{key}",
+    response_model=TriggerSettingOptionsDTO,
+    dependencies=[Depends(require_departmental(perm(TRIGGER, MANAGE)))],
+)
+async def list_trigger_setting_options(
+    agent_id: uuid.UUID,
+    event_source: str,
+    event_type: str,
+    key: str,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
+) -> TriggerSettingOptionsDTO:
+    """The choices of one trigger setting that come from the connection
+    (`options_from`), read through the agent's fixed login for the event
+    capa's tools (`oc8.triggers.options`). For whoever may change the agent's
+    triggers. `available = false` means: type the value."""
+    from oc8.triggers.options import setting_options
+
+    agent = await db.get(m.Agent, agent_id)
+    not_found = HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    if agent is None or agent.deleted_at is not None:
+        raise not_found
+    await _authorize_trigger_write(request, db, principal, agent.department_id, not_found)
+    found = await setting_options(
+        db,
+        tenant_id=principal.tenant_id,
+        agent_id=agent_id,
+        event_source=event_source,
+        event_type=event_type,
+        key=key,
+        creator=await _caller_member_id(db, principal),
+    )
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this setting has no options to list")
+    return TriggerSettingOptionsDTO(
+        options=[TriggerSettingOptionDTO(value=v, label=label or v) for v, label in found.options],
+        available=found.available,
+        truncated=found.truncated,
+    )
 
 
 async def _authorize_trigger_write(
@@ -400,6 +463,7 @@ async def create_agent_trigger(
             event_target_oauth_connection_id=body.event_target_oauth_connection_id,
             event_target=target,
             event_config=body.event_config,
+            name=body.name,
         )
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
@@ -503,6 +567,7 @@ async def update_agent_trigger(
             event_config=body.event_config,
             event_target_credential_id=body.event_target_credential_id,
             event_target_oauth_connection_id=body.event_target_oauth_connection_id,
+            name=body.name,
         )
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

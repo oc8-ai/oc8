@@ -26,6 +26,14 @@ class AutomationEventConfigField:
     kind: str = "text"
     default: str = ""
     default_from: str = ""
+    help: str = ""
+    required: bool = False
+    #: `(value, label)` of each static choice of a select or a list.
+    options: tuple[tuple[str, str], ...] = ()
+    #: The option source the editor asks for the choices (`oc8.triggers.options`).
+    options_from: str = ""
+    #: A list's size limit; 0 for every other kind.
+    max_items: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +49,8 @@ class AutomationEventDescriptor:
     config: tuple[AutomationEventConfigField, ...] = ()
     #: The trigger editor's name for its tab; `label` when empty.
     editor_label: str = ""
+    #: The task text the editor suggests for a new trigger on it.
+    task_default: str = ""
 
 
 class DuplicateAutomationEvent(ValueError):
@@ -86,7 +96,10 @@ def _descriptor_from_manifest(plugin_name: str, value: Any) -> AutomationEventDe
     description = value.get("description", "")
     polled = value.get("polled", False)
     editor_label = value.get("editor_label", "")
-    if not all(isinstance(item, str) for item in (source, label, description, editor_label)):
+    task_default = value.get("task_default", "")
+    if not all(
+        isinstance(item, str) for item in (source, label, description, editor_label, task_default)
+    ):
         return None
     if not isinstance(polled, bool):
         return None
@@ -110,10 +123,16 @@ def _descriptor_from_manifest(plugin_name: str, value: Any) -> AutomationEventDe
                 kind=field.kind,
                 default=field.default,
                 default_from=field.default_from,
+                help=field.help,
+                required=field.required,
+                options=tuple((option.value, option.label) for option in field.options),
+                options_from=field.options_from,
+                max_items=field.max_items or 0,
             )
             for field in config
         ),
         editor_label=editor_label,
+        task_default=task_default,
     )
 
 

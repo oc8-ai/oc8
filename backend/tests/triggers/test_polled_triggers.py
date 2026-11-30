@@ -127,13 +127,40 @@ async def test_refused_for_a_login_the_agent_is_not_fixed_to(
         await _create(app_session, polled, agent_id=user_mode, target=polled.credential_id)
 
 
-async def test_refused_for_a_second_polled_trigger_of_the_type(
+async def test_an_agent_may_have_several_named_triggers_on_an_event_up_to_the_cap(
     app_session: AppSessionFactory, polled: Polled
 ) -> None:
-    await _create(app_session, polled, target=polled.credential_id)
+    from oc8.triggers.service import MAX_TRIGGERS_PER_POLLED_EVENT
 
-    with pytest.raises(InvalidTriggerConfig, match="already"):
+    for _ in range(MAX_TRIGGERS_PER_POLLED_EVENT):
         await _create(app_session, polled, target=polled.credential_id)
+
+    with pytest.raises(InvalidTriggerConfig, match="already has 10 triggers on this event"):
+        await _create(app_session, polled, target=polled.credential_id)
+
+
+async def test_a_trigger_is_named_on_one_line(
+    app_session: AppSessionFactory, polled: Polled
+) -> None:
+    async with app_session(polled.tenant) as db:
+        trigger = await create_trigger(
+            db,
+            tenant_id=polled.tenant,
+            agent_id=polled.agent_id,
+            kind="event",
+            task_text="x",
+            event_source=polled.source,
+            event_type=polled.event_type,
+            event_target_credential_id=polled.credential_id,
+            name="  Support\n channel ",
+        )
+        assert trigger.name == "Support channel"
+        await update_trigger(db, trigger, task_text="y")
+        assert trigger.name == "Support channel"
+        await update_trigger(db, trigger, name="")
+        assert trigger.name is None
+        with pytest.raises(InvalidTriggerConfig, match="at most 80"):
+            await update_trigger(db, trigger, name="x" * 81)
 
 
 async def test_a_pushed_event_takes_no_target(
@@ -274,53 +301,6 @@ async def test_re_enabling_resets_the_cursor_and_rechecks_the_login(
         assert row is not None and row.enabled is False
         with pytest.raises(InvalidTriggerConfig, match="fixed"):
             await update_trigger(db, row, enabled=True)
-
-
-async def test_the_database_holds_one_polled_trigger_per_agent_and_event(
-    app_session: AppSessionFactory, polled: Polled
-) -> None:
-    from sqlalchemy.exc import IntegrityError
-
-    await _create(app_session, polled, target=polled.credential_id)
-
-    with pytest.raises(IntegrityError):
-        async with app_session(polled.tenant) as db:
-            db.add(
-                m.Trigger(
-                    tenant_id=polled.tenant,
-                    agent_id=polled.agent_id,
-                    kind="event",
-                    task_text="again",
-                    event_source=polled.source,
-                    event_type=polled.event_type,
-                    event_target_credential_id=polled.credential_id,
-                )
-            )
-
-
-async def test_two_creates_at_once_leave_one_and_refuse_the_other_cleanly(
-    app_session: AppSessionFactory, polled: Polled
-) -> None:
-    import asyncio
-
-    async with app_session(polled.tenant) as first:
-        await create_trigger(
-            first,
-            tenant_id=polled.tenant,
-            agent_id=polled.agent_id,
-            kind="event",
-            task_text="first",
-            event_source=polled.source,
-            event_type=polled.event_type,
-            event_target_credential_id=polled.credential_id,
-        )
-        # The second create cannot see the first, uncommitted one; the unique
-        # index makes it wait for the commit below and then refuses it.
-        second = asyncio.create_task(_create(app_session, polled, target=polled.credential_id))
-        await asyncio.sleep(0.5)
-        assert not second.done()
-    with pytest.raises(InvalidTriggerConfig, match="already"):
-        await second
 
 
 async def test_re_enabling_while_the_capa_is_off_says_so(

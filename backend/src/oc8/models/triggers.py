@@ -30,6 +30,9 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
     agent_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     task_text: Mapped[str] = mapped_column(Text, nullable=False)
+    #: What a person calls it, to tell an agent's several triggers on one
+    #: event apart; NULL for one never named.
+    name: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(nullable=False, default=True)
 
     cron_expression: Mapped[str | None] = mapped_column(Text)
@@ -115,13 +118,13 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
             "AND event_target_oauth_connection_id IS NOT NULL)",
             name="ck_trigger_event_target_one",
         ),
-        # One polled trigger per agent and event (oc8.events.sources).
+        # An agent's triggers on one polled event (oc8.events.sources); several
+        # are allowed, the service caps them.
         Index(
-            "uq_trigger_polled_event",
+            "ix_trigger_polled_event",
             "agent_id",
             "event_source",
             "event_type",
-            unique=True,
             postgresql_where=text(
                 "event_target_credential_id IS NOT NULL "
                 "OR event_target_oauth_connection_id IS NOT NULL"

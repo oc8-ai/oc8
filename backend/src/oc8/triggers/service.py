@@ -9,8 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from croniter import CroniterBadCronError
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.connections.confirmation import save_may_stamp, stamp_trigger
@@ -36,21 +35,19 @@ if TYPE_CHECKING:
 _WEBHOOK_TOKEN_BYTES = 32
 
 
-_ONE_POLLED_TRIGGER = "the agent already has a trigger on this polled event"
+#: How many triggers one agent may have on the same polled event.
+MAX_TRIGGERS_PER_POLLED_EVENT = 10
+_TOO_MANY_POLLED_TRIGGERS = (
+    f"the agent already has {MAX_TRIGGERS_PER_POLLED_EVENT} triggers on this event, "
+    "which is the most it may have: change or remove one instead"
+)
+#: The longest name a trigger may be given.
+TRIGGER_NAME_MAX = 80
 _ORGANISATION_OR_OWN_LOGIN = (
     "a polled event listens on an organisation login, "
     "or on the department owner's own login acting for them"
 )
 _CAPA_NOT_ENABLED = "the event's capa is not enabled"
-
-
-def _violates(exc: IntegrityError, constraint: str) -> bool:
-    """Whether `exc` is a violation of the constraint or index `constraint`
-    (asyncpg names it on the driver error; its message names it too)."""
-    driver = getattr(exc.orig, "__cause__", None) or exc.orig
-    if getattr(driver, "constraint_name", None) == constraint:
-        return True
-    return f'"{constraint}"' in str(exc.orig)
 
 
 class InvalidTriggerConfig(ValueError):
@@ -193,42 +190,67 @@ async def _event_config(
     agent_id: uuid.UUID,
     target: LoginTarget,
     given: dict[str, Any] | None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """The trigger's settings for `spec`: only the keys its event declares,
-    each a string of at most `TRIGGER_CONFIG_VALUE_MAX` characters; one left
-    out or blank is filled from its `default`, or from its `default_from` key
-    of the login's connection setup (`connection_setup_value`; a person's own
-    login reads only its own setup, never the organisation's). A setting with
-    `allowed_from` only takes a value of that setup list (`setting_refusal`)."""
-    from oc8.capas.manifest import TRIGGER_CONFIG_VALUE_MAX
+    each checked against its declared kind (`oc8.triggers.settings`); one left
+    out or blank is filled from its `default`, or, for a text setting with
+    `default_from`, from that key of the login's connection setup
+    (`connection_setup_value`; a person's own login reads only its own setup,
+    never the organisation's). A setting with `allowed_from` only takes a
+    value of that setup list (`setting_refusal`)."""
     from oc8.events.sources import connection_setup_value, setting_refusal
+    from oc8.triggers.settings import SettingRefused, clean_value
 
     given = dict(given or {})
     declared = {field.key: field for field in spec.config}
     unknown = sorted(set(given) - set(declared))
     if unknown:
         raise InvalidTriggerConfig(f"the event takes no setting {unknown[0]!r}")
-    out: dict[str, str] = {}
+    out: dict[str, Any] = {}
     for key, field in declared.items():
         value = given.get(key)
-        if value is not None and not isinstance(value, str):
-            raise InvalidTriggerConfig(f"the setting {key!r} must be text")
-        value = (value or "").strip()
-        if len(value) > TRIGGER_CONFIG_VALUE_MAX:
-            raise InvalidTriggerConfig(
-                f"the setting {key!r} is longer than {TRIGGER_CONFIG_VALUE_MAX} characters"
-            )
-        if not value and field.default_from:
-            value = await connection_setup_value(
-                db, spec, agent_id=agent_id, target=target, key=field.default_from
-            )
-        out[key] = value or field.default
+        try:
+            if field.default_from and (value is None or value == "" or isinstance(value, str)):
+                if not (value or "").strip():
+                    value = await connection_setup_value(
+                        db, spec, agent_id=agent_id, target=target, key=field.default_from
+                    )
+            out[key] = clean_value(field, value)
+        except SettingRefused as exc:
+            raise InvalidTriggerConfig(str(exc)) from exc
     _allowed, refused = await setting_refusal(
         db, spec, agent_id=agent_id, target=target, config=out
     )
     if refused is not None:
         raise InvalidTriggerConfig(refused)
     return out
+
+
+async def saved_settings(db: AsyncSession, trigger: Trigger) -> dict[str, Any]:
+    """The trigger's stored settings as its event's declaration reads them
+    now (`triggers.settings.stored_config`): what a poll is handed. Lets a
+    caller tell a real change from settings a newer capa version only added
+    a default to. The stored ones as they are when the event is gone or one
+    no longer fits."""
+    from oc8.events.sources import polled_event_spec
+    from oc8.triggers.settings import stored_config
+
+    stored = dict(trigger.event_config or {})
+    if trigger.event_source is None or trigger.event_type is None:
+        return stored
+    spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
+    if spec is None:
+        return stored
+    config, refused = stored_config(spec.config, stored)
+    return stored if refused is not None else config
+
+
+def _name(name: str | None) -> str | None:
+    """A trigger's name on one line, or None for none."""
+    text = " ".join((name or "").split())
+    if len(text) > TRIGGER_NAME_MAX:
+        raise InvalidTriggerConfig(f"a trigger's name is at most {TRIGGER_NAME_MAX} characters")
+    return text or None
 
 
 async def polled_event_target(
@@ -279,18 +301,20 @@ async def create_trigger(
     event_target_oauth_connection_id: uuid.UUID | None = None,
     event_target: LoginTarget | None = None,
     event_config: dict[str, Any] | None = None,
+    name: str | None = None,
 ) -> Trigger:
     """The event target and `event_config` are for a polled event only: the
     login the agent is fixed to for the event capa's tools -- the
     organisation's, or the department owner's own when they create it acting
     for themselves (`_check_polled_target`) -- required, named by its id
     (`event_target_credential_id` or `event_target_oauth_connection_id`) or
-    as `event_target`; and the poller's settings. An agent has at most one
-    trigger per polled event."""
+    as `event_target`; and the poller's settings. An agent may have up to
+    `MAX_TRIGGERS_PER_POLLED_EVENT` triggers on one polled event, told apart
+    by `name`; one incoming event still starts one run (`events.sources`)."""
     target = event_target or _target(event_target_credential_id, event_target_oauth_connection_id)
     next_run_at = None
     polled = False
-    config: dict[str, str] = {}
+    config: dict[str, Any] = {}
     zone: str | None = None
     if kind == "cron":
         if cron_expression is None:
@@ -324,15 +348,22 @@ async def create_trigger(
             config = await _event_config(
                 db, spec, agent_id=agent_id, target=target, given=event_config
             )
-        if polled and await db.scalar(
-            select(Trigger.id).where(
-                Trigger.agent_id == agent_id,
-                Trigger.kind == "event",
-                Trigger.event_source == event_source,
-                Trigger.event_type == event_type,
+        if polled:
+            # Serialised on the agent's row, so two creates at once cannot
+            # both slip under the cap.
+            await db.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
+            held = await db.scalar(
+                select(func.count())
+                .select_from(Trigger)
+                .where(
+                    Trigger.agent_id == agent_id,
+                    Trigger.kind == "event",
+                    Trigger.event_source == event_source,
+                    Trigger.event_type == event_type,
+                )
             )
-        ):
-            raise InvalidTriggerConfig(_ONE_POLLED_TRIGGER)
+            if (held or 0) >= MAX_TRIGGERS_PER_POLLED_EVENT:
+                raise InvalidTriggerConfig(_TOO_MANY_POLLED_TRIGGERS)
     elif kind != "webhook":
         raise InvalidTriggerConfig(f"unknown trigger kind: {kind!r}")
     if not polled and (target is not None or event_config):
@@ -357,6 +388,7 @@ async def create_trigger(
         acts_for_creator=acts_for_creator and created_by_member_id is not None,
         kind=kind,
         task_text=task_text,
+        name=_name(name),
         cron_expression=cron_expression,
         timezone=zone,
         next_run_at=next_run_at,
@@ -367,21 +399,8 @@ async def create_trigger(
     )
     if polled and target is not None:
         target.put_on(trigger)
-    if polled:
-        # Two creates at once both pass the check above; the partial unique
-        # index (uq_trigger_polled_event) refuses the second. Inside a
-        # savepoint so the caller's transaction survives the refusal.
-        try:
-            async with db.begin_nested():
-                db.add(trigger)
-                await db.flush()
-        except IntegrityError as exc:
-            if _violates(exc, "uq_trigger_polled_event"):
-                raise InvalidTriggerConfig(_ONE_POLLED_TRIGGER) from exc
-            raise
-    else:
-        db.add(trigger)
-        await db.flush()
+    db.add(trigger)
+    await db.flush()
     if polled:
         from oc8.events.sources import reset_cursor
 
@@ -457,15 +476,19 @@ async def update_trigger(
     event_config: dict[str, Any] | None = None,
     event_target_credential_id: uuid.UUID | None = None,
     event_target_oauth_connection_id: uuid.UUID | None = None,
+    name: str | None = None,
 ) -> Trigger:
-    """`timezone` None keeps the zone the trigger has -- a row saved before
-    triggers carried one stays in UTC until someone names a zone.
+    """`name` None keeps the name; an empty one removes it. `timezone` None
+    keeps the zone the trigger has -- a row saved before triggers carried one
+    stays in UTC until someone names a zone.
 
     `event_config` and the target ids are for a polled trigger only: new
     settings (checked and filled as on create), and a new target, which must
     be the login the agent is fixed to now. A change to either
     starts a fresh baseline, so a different folder or login never replays its
     backlog."""
+    if name is not None:
+        trigger.name = _name(name)
     if task_text is not None:
         trigger.task_text = task_text
     target = _target(event_target_credential_id, event_target_oauth_connection_id)
@@ -526,7 +549,7 @@ async def polled_settings(
     *,
     event_config: dict[str, Any] | None,
     target: LoginTarget | None,
-) -> tuple[LoginTarget, dict[str, str]]:
+) -> tuple[LoginTarget, dict[str, Any]]:
     """What a polled trigger's target and settings would be after an update
     naming `event_config` and `target` (None keeps each): checked and filled
     as on create, for the trigger's creator and whether it acts for them as
@@ -580,7 +603,7 @@ async def _update_polled_settings(
     new_target, config = await polled_settings(
         db, trigger, event_config=event_config, target=target
     )
-    if new_target == _saved_target(trigger) and config == trigger.event_config:
+    if new_target == _saved_target(trigger) and config == await saved_settings(db, trigger):
         return
     if new_target != _saved_target(trigger) and trigger.last_skip_reason == EVENT_TARGET_CHANGED:
         trigger.last_skip_reason = None  # it listens on the agent's login again

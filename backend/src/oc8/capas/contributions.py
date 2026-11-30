@@ -22,7 +22,7 @@ that is precisely the shape that caused the earlier defect.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -54,6 +54,7 @@ class PluginContributions:
         self.hooks: dict[str, Callable[..., object]] = {}
         # event type -> the poller core calls for it (`oc8.events.sources`).
         self.pollers: dict[str, RegisteredPoller] = {}
+        self.trigger_options: dict[str, Callable[..., object]] = {}
 
     def add_connector(self, connector: Connector) -> None:
         type_id = getattr(connector, "type_id", "")
@@ -137,21 +138,49 @@ class PluginContributions:
         self.hooks[point] = fn
 
     def add_poller(
-        self, event_type: str, poller: Poller, *, credential_type: str | None = None
+        self,
+        event_type: str,
+        poller: Poller,
+        *,
+        credential_type: str | None = None,
+        merge: Callable[..., Any] | None = None,
+        match: Callable[..., Any] | None = None,
     ) -> None:
         """A poller for an event this plugin declares polled in its manifest
         (`[[plugin.triggers]]` with `polled = true`). Its source is the plugin's
         name. `credential_type` is the credential type the poller reads, when
         the plugin's tools sign in with a credential; a plugin whose tools sign
         in through an OAuth connection leaves it out, and a trigger on the
-        event then listens on an OAuth connection of the plugin's provider."""
+        event then listens on an OAuth connection of the plugin's provider.
+
+        An agent may have several triggers on the event, each with its own
+        settings. By default each is polled on its own. With `merge(configs)
+        -> config` and `match(config, payload) -> bool` core polls once for
+        all of an agent's triggers, with the merged settings, and hands each
+        event to the first trigger whose settings match its payload
+        (`oc8.events.sources._poll_group`)."""
         from oc8.events.sources import RegisteredPoller
 
         if not event_type:
             raise ValueError("a poller needs the event type it serves")
         if not callable(poller):
             raise ValueError("a poller must be callable")
-        self.pollers[event_type] = RegisteredPoller(poller, credential_type)
+        if (merge is None) != (match is None):
+            raise ValueError("a poller that shares a poll needs both merge and match")
+        self.pollers[event_type] = RegisteredPoller(poller, credential_type, merge, match)
+
+    def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:
+        """The choices of a trigger setting that names `options_from = name`
+        in this plugin's manifest: `async source(login_fields) -> [{"value":
+        ..., "label": ...}]`, called with the trigger's login while a person
+        edits the trigger (`oc8.triggers.options`). It must not block the
+        event loop and should answer within a few seconds; core bounds, caches
+        and, when it fails, falls back to a typed value."""
+        if not name:
+            raise ValueError("an option source needs its name")
+        if not callable(source):
+            raise ValueError("an option source must be callable")
+        self.trigger_options[name] = source
 
 
 _catalogue: dict[str, PluginContributions] = {}
@@ -200,6 +229,12 @@ def hooks_for(plugin_id: str) -> dict[str, Callable[..., object]]:
     manifest declared the point."""
     entry = _catalogue.get(plugin_id)
     return dict(entry.hooks) if entry is not None else {}
+
+
+def trigger_options_for(plugin_id: str) -> dict[str, Callable[..., object]]:
+    """Trigger option sources contributed by ONE plugin, by name."""
+    entry = _catalogue.get(plugin_id)
+    return dict(entry.trigger_options) if entry is not None else {}
 
 
 def pollers_for(plugin_id: str) -> dict[str, RegisteredPoller]:

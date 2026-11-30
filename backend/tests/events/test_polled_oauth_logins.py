@@ -234,13 +234,13 @@ async def test_the_database_refuses_two_targets(app_session: AppSessionFactory) 
             await db.flush()
 
 
-async def test_one_polled_trigger_per_agent_and_event_with_an_oauth_target(
+async def test_an_agent_may_have_several_triggers_on_an_event_with_an_oauth_target(
     app_session: AppSessionFactory,
 ) -> None:
     polled = await oauth_polled_setup(app_session)
-    await _trigger(app_session, polled)
-    with pytest.raises(InvalidTriggerConfig, match="already"):
-        await _trigger(app_session, polled)
+    first = await _trigger(app_session, polled)
+    second = await _trigger(app_session, polled)
+    assert first != second
 
 
 # --- the poll ------------------------------------------------------------------------------

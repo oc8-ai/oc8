@@ -5,6 +5,7 @@ failing source backs off without stopping the others."""
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -98,7 +99,9 @@ async def _key(
     row = await _cursor(app_session, polled, trigger_id)
     assert row.baseline_id is not None
     target = sources.LoginTarget("credential", polled.credential_id)
-    return sources.event_key(polled.source, delivery_id, trigger_id, target, row.baseline_id)
+    return sources.event_key(
+        polled.source, delivery_id, trigger_id, target, row.baseline_id, agent_id=polled.agent_id
+    )
 
 
 async def _runs(app_session: AppSessionFactory, polled: Polled) -> list[m.AgentRun]:
@@ -200,7 +203,8 @@ async def test_the_run_ends_with_the_untrusted_block_and_carries_the_payload(
     (run,) = await _runs(app_session, polled)
     task = str(run.context["task"])
     nonce, label, body = _block_parts(task)
-    assert label == LABEL
+    # The block names the event and the login it was read through.
+    assert re.fullmatch(rf"{LABEL} via Login [0-9a-f]{{6}}", label), label
     # The summary arrives unchanged and cannot close the block: only the
     # closing marker carries the nonce, and the nonce is not in the summary.
     assert body == summary
@@ -757,6 +761,11 @@ def test_a_baseline_from_before_baseline_ids_keeps_the_old_key() -> None:
     baseline = uuid.uuid4()
     assert sources.event_key("src", "d-1", trigger_id, target, baseline) == (
         f"src:d-1:{trigger_id}:credential:{target.id}:{baseline}"
+    )
+    # Named by the agent since an agent may have several triggers on an event.
+    agent_id = uuid.uuid4()
+    assert sources.event_key("src", "d-1", trigger_id, target, baseline, agent_id=agent_id) == (
+        f"src:d-1:agent:{agent_id}:credential:{target.id}:{baseline}"
     )
 
 
