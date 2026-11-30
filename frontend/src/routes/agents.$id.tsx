@@ -77,15 +77,18 @@ import {
   type RunSummaryDTO,
   type RunTodoDTO,
   type TriggerDTO,
+  useMyPersonalDepartment,
 } from "@/lib/hooks";
 import {
   useAgentToolAccess,
   useResetAgentToolAccess,
   useSetAgentToolAccess,
+  useIntegrations,
 } from "@/lib/connections";
 import { AgentBoardsSection } from "@/components/boards/agent-boards-section";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { CredentialPicker } from "@/components/credential-picker";
+import { LoginSelect } from "@/components/login-select";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import type { GuardrailValue } from "@/components/guardrail-preset-picker";
 import { ToolGuardrailTable, describeGuardrailSaveError } from "@/components/tool-guardrail-table";
@@ -147,7 +150,7 @@ import { formatMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useLang, useT } from "@/lib/i18n";
 import { formatTokens } from "@/lib/run-model-steps";
-import { useMayInDepartment, useMayManageAgent } from "@/lib/governance-hooks";
+import { useMay, useMayInDepartment, useMayManageAgent } from "@/lib/governance-hooks";
 import { thresholdField, valueSpecByName } from "@/lib/value-spec";
 import { useConfirm } from "@/hooks/use-confirm";
 import { chatModels } from "@/lib/model-capability";
@@ -1659,6 +1662,14 @@ export function AgentGuardrailsPanel({
   const access = useAgentToolAccess(agent.id);
   const setAccess = useSetAgentToolAccess(agent.id);
   const resetAccess = useResetAgentToolAccess(agent.id);
+  // A tool backed by an app (Email, Odoo, ...) picks from the person's own
+  // logins and the organisation's, like the hire wizard; only a custom
+  // connection without an app keeps the organisation-only picker.
+  const mayTools = useMay();
+  const { data: integrationList = [] } = useIntegrations();
+  const integrationByKey = new Map(integrationList.map((i) => [i.toolKey, i] as const));
+  const { data: myPersonal } = useMyPersonalDepartment(mayTools("department:own"));
+  const inMyPersonal = !!myPersonal?.department && myPersonal.department.id === agent.departmentId;
   const frame = agent.departmentFrameTools;
   const narrowing = agent.narrowingTools;
   const effective = agent.effectiveTools;
@@ -1787,6 +1798,7 @@ export function AgentGuardrailsPanel({
         ? "narrowed"
         : "inherited";
     const connection = connectionByName.get(key);
+    const integration = integrationByKey.get(key);
     const fixed = (access.data ?? []).find((a) => a.toolKey === key && a.mode === "fixed");
     const pickedCredentialId =
       fixed?.credentialId ??
@@ -1799,7 +1811,55 @@ export function AgentGuardrailsPanel({
       ownValue: own,
       status,
       loginPicker:
-        connection?.credentialType && mayManage ? (
+        integration && mayManage ? (
+          <LoginSelect
+            service={{
+              integration: integration.name,
+              kind: integration.kind,
+              credentialType: integration.credentialType,
+              provider: integration.provider,
+            }}
+            departmentId={agent.departmentId ?? ""}
+            personal={inMyPersonal}
+            value={fixed?.credentialId ?? fixed?.oauthConnectionId ?? pickedCredentialId}
+            fallback={
+              fixed?.targetLabel
+                ? {
+                    label: fixed.targetOwnerName
+                      ? `${fixed.targetLabel} (${fixed.targetOwnerName})`
+                      : fixed.targetLabel,
+                    // Another member's own account carries their name, no tag.
+                    owner: fixed.targetOwnerName ? undefined : ("organisation" as const),
+                  }
+                : null
+            }
+            ariaLabel={t(`Login for ${integration.label}`, `Zugang für ${integration.label}`)}
+            onClear={fixed ? () => void resetAccess.mutateAsync(key) : undefined}
+            onChange={async (id, owner) => {
+              try {
+                await setAccess.mutateAsync({
+                  toolKey: key,
+                  body: {
+                    mode: "fixed",
+                    ...(integration.kind === "oauth"
+                      ? { oauthConnectionId: id }
+                      : { credentialId: id }),
+                    // The person picks their own account for this agent.
+                    ...(owner === "me" ? { confirmShare: true } : {}),
+                  },
+                });
+              } catch (err) {
+                toast.error(
+                  t(
+                    "Could not link this credential",
+                    "Anmeldedaten konnten nicht verknüpft werden",
+                  ),
+                  { description: err instanceof Error ? err.message : String(err) },
+                );
+              }
+            }}
+          />
+        ) : connection?.credentialType && mayManage ? (
           <CredentialPicker
             credentialType={connection.credentialType}
             value={pickedCredentialId}
