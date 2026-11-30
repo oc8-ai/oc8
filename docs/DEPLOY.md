@@ -710,7 +710,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.32.0:** migration 0150 adds the nullable column
+- **Upgrading to 0.33.0:** migration 0150 adds the nullable column
   `trigger.name` and replaces the unique index `uq_trigger_polled_event` by
   the plain index `ix_trigger_polled_event`: an agent may now have several
   triggers on one polled event (at most 10). Both are catalogue-only changes;
