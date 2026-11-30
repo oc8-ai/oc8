@@ -1462,6 +1462,11 @@ msgstr "Vælg en afdeling."
 msgid "Choose a department."
 msgstr "Vælg en afdeling."
 
+#, fuzzy
+#| msgid "Choose an agent…"
+msgid "Choose a login …"
+msgstr "Vælg en agent…"
+
 msgid "Choose a login for this assistant."
 msgstr ""
 
@@ -2822,6 +2827,9 @@ msgstr "Beskriv groft, hvad denne agent skal gøre"
 msgid "Describe step by step what the skill should do…"
 msgstr "Beskriv trin for trin, hvad skillen skal gøre…"
 
+msgid "Describe the agent yourself: name, role, model, tools and triggers."
+msgstr ""
+
 msgid "Describe them by hand"
 msgstr ""
 
@@ -3472,6 +3480,16 @@ msgstr ""
 msgid "from extra parameters"
 msgstr "fra afdelingen"
 
+#, fuzzy
+#| msgid "From store"
+msgid "From scratch"
+msgstr "Fra store"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or from a template?"
+msgstr "Skabelon"
+
 msgid "From store"
 msgstr "Fra store"
 
@@ -3487,6 +3505,9 @@ msgstr "fra afdelingen"
 #| msgid "from the department"
 msgid "From the template"
 msgstr "fra afdelingen"
+
+msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
+msgstr ""
 
 msgid "from their sign-in"
 msgstr "fra deres login"
@@ -3573,11 +3594,6 @@ msgid "Guardrails"
 msgstr "Guardrails"
 
 msgid "Guardrails (one per line)"
-msgstr "Guardrails (én pr. linje)"
-
-#, fuzzy
-#| msgid "Guardrails (one per line)"
-msgid "Guardrails & Trigger"
 msgstr "Guardrails (én pr. linje)"
 
 msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
@@ -4030,9 +4046,6 @@ msgstr "Lad copiloten udarbejde dette ud fra en grov beskrivelse"
 msgid "Let the copilot read this agent's instructions and suggest guardrails"
 msgstr "Lad copiloten læse denne agents instruktioner og foreslå guardrails"
 
-msgid "Let this assistant use my account. It acts only for me."
-msgstr ""
-
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr "Lader et eksternt tool kalde oc8s Copilot via MCP som Dem, med Deres egne tilladelser."
 
@@ -4180,6 +4193,9 @@ msgstr "Login"
 
 msgid "Login failed"
 msgstr "Login mislykkedes"
+
+msgid "Login for {tool}"
+msgstr ""
 
 #, fuzzy
 #| msgid "No departments yet."
@@ -4481,9 +4497,6 @@ msgstr "Navn opdateret"
 
 msgid "Name your workspace"
 msgstr "Navngiv dit arbejdsområde"
-
-msgid "Name, role and instructions are filled in from the template — change them as you like."
-msgstr ""
 
 msgid "Narrowed"
 msgstr "Indsnævret"
@@ -4848,6 +4861,11 @@ msgid "No login set up yet"
 msgstr "Plugin-opsætning mislykkedes."
 
 #, fuzzy
+#| msgid "Plugin setup failed."
+msgid "No login yet — connect one."
+msgstr "Plugin-opsætning mislykkedes."
+
+#, fuzzy
 #| msgid "Role updated"
 msgid "No longer updated"
 msgstr "Rolle opdateret"
@@ -4982,8 +5000,10 @@ msgstr "Endnu intet forbrug registreret."
 msgid "No tasks yet — start one below."
 msgstr "Endnu ingen opgaver — start en nedenfor."
 
-msgid "No template"
-msgstr ""
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "No template matches your search."
+msgstr "Ingen tools matcher din søgning."
 
 #, fuzzy
 #| msgid "No data for this filter."
@@ -5426,6 +5446,11 @@ msgid "Or send them a link to set their own password. The mail is tried first; i
 msgstr ""
 
 #, fuzzy
+#| msgid "Start from"
+msgid "Or start from a template ({count})"
+msgstr "Skabelon"
+
+#, fuzzy
 #| msgid "Organization"
 msgid "Organisation"
 msgstr "Organisation"
@@ -5512,6 +5537,9 @@ msgstr ""
 
 msgid "Page "
 msgstr "Side "
+
+msgid "Page {page} of {pages}"
+msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
@@ -6333,9 +6361,6 @@ msgstr "rum"
 msgid "Routes each turn to a configured tier model"
 msgstr ""
 
-msgid "Rules, then go live."
-msgstr ""
-
 msgid "run"
 msgstr "kørsel"
 
@@ -6588,6 +6613,16 @@ msgstr "Søg efter datakilder…"
 #| msgid "Search data sources…"
 msgid "Search sources …"
 msgstr "Søg efter datakilder…"
+
+#, fuzzy
+#| msgid "Search people"
+msgid "Search templates"
+msgstr "Søg efter personer"
+
+#, fuzzy
+#| msgid "Search departments…"
+msgid "Search templates …"
+msgstr "Søg efter afdelinger…"
 
 msgid "Search the web for this message"
 msgstr ""
@@ -7119,12 +7154,12 @@ msgstr ""
 msgid "standing system prompt"
 msgstr "fast systemprompt"
 
-msgid "Start from"
-msgstr "Skabelon"
-
 #, fuzzy
 #| msgid "Start from"
-msgid "Start from a template"
+msgid "Start"
+msgstr "Skabelon"
+
+msgid "Start from"
 msgstr "Skabelon"
 
 #, fuzzy
@@ -7340,7 +7375,7 @@ msgstr "Temperatur skal være et tal"
 
 #, fuzzy
 #| msgid "Temperature"
-msgid "Template"
+msgid "Template pages"
 msgstr "Temperatur"
 
 msgid "Temporary — not saved"
@@ -7491,8 +7526,10 @@ msgstr ""
 msgid "The arguments must be a JSON object."
 msgstr ""
 
-msgid "The assistant reads and acts with this account — only for you."
-msgstr ""
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "The assistant reads and acts with this login."
+msgstr "Denne agent har endnu ikke produceret nogen filer."
 
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr ""
@@ -8378,6 +8415,11 @@ msgstr "Preset gemt"
 
 #, fuzzy
 #| msgid "Source removed"
+msgid "Trigger & review"
+msgstr "Kilde fjernet"
+
+#, fuzzy
+#| msgid "Source removed"
 msgid "Trigger removed"
 msgstr "Kilde fjernet"
 
@@ -8953,6 +8995,11 @@ msgstr "Hvad denne rolle er til"
 msgid "When it works"
 msgstr "Åbn mit arbejde"
 
+#, fuzzy
+#| msgid "Open my work"
+msgid "When it works, then go live."
+msgstr "Åbn mit arbejde"
+
 msgid "when this agent runs"
 msgstr "hvornår denne agent kører"
 
@@ -9107,9 +9154,6 @@ msgstr "Du kan læse dette spørgsmål, men ikke besvare det — din plads i den
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Du kan bagefter flytte, ændre størrelsen på eller fjerne enhver flise."
 
-msgid "You can take this back any time on the assistant's page."
-msgstr ""
-
 msgid "You can't pin that"
 msgstr ""
 
@@ -9204,11 +9248,6 @@ msgstr "Din virksomhed"
 msgid "Your company as a living floor — each department a room."
 msgstr "Deres virksomhed som en levende etage — hver afdeling et rum."
 
-#, fuzzy
-#| msgid "Your seats"
-msgid "Your consent"
-msgstr "Deres pladser"
-
 msgid "Your dashboard could not be loaded."
 msgstr "Dit dashboard kunne ikke indlæses."
 
@@ -9230,6 +9269,11 @@ msgstr "Din kø kunne ikke indlæses"
 
 msgid "Your IT administrator must approve this connection first. Please send them the link below."
 msgstr ""
+
+#, fuzzy
+#| msgid "Login"
+msgid "Your logins"
+msgstr "Login"
 
 #, fuzzy
 #| msgid "Your access"
@@ -9260,9 +9304,6 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
-msgstr ""
-
-msgid "Your own {service} login"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."

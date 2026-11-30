@@ -1640,6 +1640,10 @@ msgstr "Choisis un département"
 msgid "Choose a department."
 msgstr "Choisissez un département."
 
+#, fuzzy
+msgid "Choose a login …"
+msgstr "Choisir un agent…"
+
 msgid "Choose a login for this assistant."
 msgstr ""
 
@@ -3122,6 +3126,9 @@ msgstr "Décrivez approximativement ce que cet agent doit faire"
 msgid "Describe step by step what the skill should do…"
 msgstr "Décrivez étape par étape ce que la compétence doit faire…"
 
+msgid "Describe the agent yourself: name, role, model, tools and triggers."
+msgstr ""
+
 #, fuzzy
 msgid "Describe them by hand"
 msgstr "Décris-les à la main"
@@ -3883,6 +3890,14 @@ msgid "from extra parameters"
 msgstr "issu des paramètres supplémentaires"
 
 #, fuzzy
+msgid "From scratch"
+msgstr "Depuis un chat"
+
+#, fuzzy
+msgid "From scratch or from a template?"
+msgstr "Partir de"
+
+#, fuzzy
 msgid "From store"
 msgstr "Depuis le catalogue"
 
@@ -3897,6 +3912,9 @@ msgstr "du département"
 #, fuzzy
 msgid "From the template"
 msgstr "du département"
+
+msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
+msgstr ""
 
 #, fuzzy
 msgid "from their sign-in"
@@ -4002,10 +4020,6 @@ msgstr "Garde-fous"
 
 #, fuzzy
 msgid "Guardrails (one per line)"
-msgstr "Garde-fous (un par ligne)"
-
-#, fuzzy
-msgid "Guardrails & Trigger"
 msgstr "Garde-fous (un par ligne)"
 
 msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
@@ -4523,9 +4537,6 @@ msgstr "Laisser Copilot rédiger une description approximative"
 msgid "Let the copilot read this agent's instructions and suggest guardrails"
 msgstr "Laisser Copilot lire les instructions de l'agent et suggérer des garde-fous"
 
-msgid "Let this assistant use my account. It acts only for me."
-msgstr ""
-
 #, fuzzy
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr "Permet à un outil externe d'appeler le Copilot d'oc8 via MCP en votre nom, avec ses propres autorisations."
@@ -4708,6 +4719,10 @@ msgstr "Connexion"
 #, fuzzy
 msgid "Login failed"
 msgstr "Échec de la connexion"
+
+#, fuzzy
+msgid "Login for {tool}"
+msgstr "Cherche l'outil"
 
 #, fuzzy
 msgid "Login not usable in any department yet"
@@ -5057,9 +5072,6 @@ msgstr "Nom mis à jour"
 #, fuzzy
 msgid "Name your workspace"
 msgstr "Nommez votre espace de travail"
-
-msgid "Name, role and instructions are filled in from the template — change them as you like."
-msgstr ""
 
 #, fuzzy
 msgid "Narrowed"
@@ -5459,6 +5471,10 @@ msgid "No login set up yet"
 msgstr "Échec de la configuration du plugin."
 
 #, fuzzy
+msgid "No login yet — connect one."
+msgstr "Échec de la configuration du plugin."
+
+#, fuzzy
 msgid "No longer updated"
 msgstr "Rôle mis à jour"
 
@@ -5605,8 +5621,9 @@ msgstr "Aucun motif enregistré."
 msgid "No tasks yet — start one below."
 msgstr "Aucune tâche pour l'instant : lancez-en une ci-dessous."
 
-msgid "No template"
-msgstr ""
+#, fuzzy
+msgid "No template matches your search."
+msgstr "Aucun outil ne correspond à votre recherche."
 
 #, fuzzy
 msgid "No token usage in this period."
@@ -6082,6 +6099,10 @@ msgid "Or send them a link to set their own password. The mail is tried first; i
 msgstr "Ou envoyez-leur un lien pour définir leur propre mot de passe. L'e-mail est tenté en premier ; si aucun serveur de messagerie n'est configuré, vous obtenez un lien à copier."
 
 #, fuzzy
+msgid "Or start from a template ({count})"
+msgstr "Partir de"
+
+#, fuzzy
 msgid "Organisation"
 msgstr "Organisation"
 
@@ -6171,6 +6192,9 @@ msgstr ""
 #, fuzzy
 msgid "Page "
 msgstr "Page "
+
+msgid "Page {page} of {pages}"
+msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
@@ -7088,9 +7112,6 @@ msgstr "salles"
 msgid "Routes each turn to a configured tier model"
 msgstr "Oriente chaque tour vers le modèle de niveau configuré"
 
-msgid "Rules, then go live."
-msgstr ""
-
 #, fuzzy
 msgid "run"
 msgstr "exécution"
@@ -7379,6 +7400,14 @@ msgstr "Rechercher des sources"
 #, fuzzy
 msgid "Search sources …"
 msgstr "Rechercher des sources …"
+
+#, fuzzy
+msgid "Search templates"
+msgstr "Rechercher des personnes"
+
+#, fuzzy
+msgid "Search templates …"
+msgstr "Rechercher des départements…"
 
 msgid "Search the web for this message"
 msgstr ""
@@ -7966,11 +7995,11 @@ msgid "standing system prompt"
 msgstr "prompt système permanent"
 
 #, fuzzy
-msgid "Start from"
+msgid "Start"
 msgstr "Partir de"
 
 #, fuzzy
-msgid "Start from a template"
+msgid "Start from"
 msgstr "Partir de"
 
 #, fuzzy
@@ -8220,7 +8249,7 @@ msgid "Temperature must be a number"
 msgstr "La température doit être un nombre"
 
 #, fuzzy
-msgid "Template"
+msgid "Template pages"
 msgstr "Température"
 
 msgid "Temporary — not saved"
@@ -8388,8 +8417,9 @@ msgstr "L'API a refusé la connexion. Vérifie la connexion."
 msgid "The arguments must be a JSON object."
 msgstr "Les arguments doivent être un objet JSON."
 
-msgid "The assistant reads and acts with this account — only for you."
-msgstr ""
+#, fuzzy
+msgid "The assistant reads and acts with this login."
+msgstr "Cet agent n'a pas encore produit de fichiers."
 
 #, fuzzy
 msgid "The assistant returned no answer. Try again or rephrase."
@@ -9377,6 +9407,10 @@ msgid "Trigger"
 msgstr "Préréglage enregistré"
 
 #, fuzzy
+msgid "Trigger & review"
+msgstr "Source retirée"
+
+#, fuzzy
 msgid "Trigger removed"
 msgstr "Source retirée"
 
@@ -9987,6 +10021,10 @@ msgid "When it works"
 msgstr "Quand il travaille"
 
 #, fuzzy
+msgid "When it works, then go live."
+msgstr "Quand il travaille"
+
+#, fuzzy
 msgid "when this agent runs"
 msgstr "quand cet agent s'exécute"
 
@@ -10161,9 +10199,6 @@ msgstr "Vous pouvez lire cette question, mais pas y répondre : votre poste dan
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Vous pourrez ensuite réorganiser, redimensionner ou retirer la vignette."
 
-msgid "You can take this back any time on the assistant's page."
-msgstr ""
-
 #, fuzzy
 msgid "You can't pin that"
 msgstr "Vous ne pouvez pas épingler cela"
@@ -10274,10 +10309,6 @@ msgid "Your company as a living floor — each department a room."
 msgstr "Votre entreprise comme un étage vivant : une salle par département."
 
 #, fuzzy
-msgid "Your consent"
-msgstr "Vos postes"
-
-#, fuzzy
 msgid "Your dashboard could not be loaded."
 msgstr "Votre tableau de bord n'a pas pu être chargé."
 
@@ -10300,6 +10331,10 @@ msgstr "Vos fichiers n'ont pas pu être téléversés. Réessayez."
 #, fuzzy
 msgid "Your IT administrator must approve this connection first. Please send them the link below."
 msgstr "Votre administrateur informatique doit d'abord approuver la connexion. Envoyez-lui le lien ci-dessous."
+
+#, fuzzy
+msgid "Your logins"
+msgstr "Sans connexion"
 
 #, fuzzy
 msgid "Your message"
@@ -10332,9 +10367,6 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
-msgstr ""
-
-msgid "Your own {service} login"
 msgstr ""
 
 #, fuzzy
