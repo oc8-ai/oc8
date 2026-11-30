@@ -263,6 +263,40 @@ async def test_get_unknown_credential_raises_not_found(app_session: AppSessionFa
             await get_credential(db, tenant_id=tenant, credential_id=uuid.uuid4())
 
 
+async def test_plain_values_are_stored_without_surrounding_blanks(
+    app_session: AppSessionFactory,
+) -> None:
+    """A value pasted with a blank (" mail.gmx.net") reached the bridge as is
+    and broke the login (live 2026-11-30). Plain values are trimmed on create
+    and update; a secret is kept exactly as typed."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cred = await create_credential(
+            db,
+            tenant_id=tenant,
+            name="Prod S3",
+            credential_type="s3_api",
+            field_values={"region": " eu-central-1 ", "access_key": " AKIA WITH BLANKS "},
+        )
+        await db.commit()
+        cred_id = cred.id
+        assert cred.field_values == {"region": "eu-central-1"}
+
+    async with app_session(tenant) as db:
+        await update_credential(
+            db, tenant_id=tenant, credential_id=cred_id, field_values={"region": "\teu-west-1 "}
+        )
+        await db.commit()
+
+    async with app_session(tenant) as db:
+        reloaded = await get_credential(db, tenant_id=tenant, credential_id=cred_id)
+        assert reloaded.field_values == {"region": "eu-west-1"}
+        secret = await resolve_credential_field(
+            db, tenant_id=tenant, credential_id=cred_id, field_key="access_key"
+        )
+        assert secret == " AKIA WITH BLANKS "
+
+
 async def test_update_leaves_omitted_secret_field_untouched(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
