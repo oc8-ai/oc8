@@ -47,6 +47,7 @@ vi.mock("@/lib/hooks", () => ({
   useModels: () => ({ data: [] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => ({ data: [] }),
+  useTriggerEvents: () => ({ data: [] }),
   useMcpLogins: () => ({ data: [] }),
   useCredentialTypes: () => ({ data: [] }),
   useCredentials: () => ({ data: [] }),

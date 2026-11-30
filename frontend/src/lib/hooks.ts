@@ -2945,7 +2945,9 @@ export interface TriggerDTO {
   eventTargetCredentialId?: string | null;
   //: The same when that login is an OAuth connection (never both).
   eventTargetOauthConnectionId?: string | null;
-  eventConfig?: Record<string, string>;
+  eventConfig?: Record<string, TriggerSettingValue>;
+  //: What a person calls it, to tell several triggers on one event apart.
+  name?: string | null;
   //: How polling goes; null for every trigger that is not on a polled event.
   pollStatus?: TriggerPollStatus | null;
   //: Why the system switched it off, e.g. "event_target_changed".
@@ -2967,14 +2969,36 @@ export const EVENT_TARGET_CHANGED = "event_target_changed";
 /** A polled trigger held until the department's owner confirms the change. */
 export const NEEDS_CONFIRMATION = "needs_confirmation";
 
+/** What a trigger setting holds, by its kind: a string (text, select), a
+ *  boolean, or a list of strings. */
+export type TriggerSettingValue = string | boolean | string[];
+
+export interface TriggerEventConfigOption {
+  value: string;
+  label: string;
+  labelTranslations?: Record<string, string>;
+}
+
+/** A setting a trigger on an event takes, as its capa declares it. */
 export interface TriggerEventConfigField {
   key: string;
   label: string;
   labelTranslations: Record<string, string>;
-  kind: "text";
+  kind: "text" | "boolean" | "select" | "list";
+  //: As the capa writes it: "true"/"false" for a boolean, comma separated
+  //: for a list.
   default: string;
   //: Filled from this key of the login's connection setup when left empty.
   defaultFrom: string;
+  help?: string;
+  helpTranslations?: Record<string, string>;
+  required?: boolean;
+  //: The static choices of a select or a list.
+  options?: TriggerEventConfigOption[];
+  //: Set when the choices come from the connection (useTriggerSettingOptions).
+  optionsFrom?: string;
+  //: A list's size limit; 0 for every other kind.
+  maxItems?: number;
 }
 
 /** An event a trigger may listen on (GET /trigger-events). */
@@ -2996,6 +3020,36 @@ export interface TriggerEventDTO {
   //: The capa's display name, to tell two equal tab names apart.
   sourceLabel: string;
   sourceLabelTranslations: Record<string, string>;
+  //: The task text the editor suggests for a new trigger on it.
+  taskDefault?: string;
+  taskDefaultTranslations?: Record<string, string>;
+}
+
+export interface TriggerSettingOptions {
+  options: { value: string; label: string }[];
+  //: False: they could not be read; the editor takes a typed value.
+  available: boolean;
+  truncated: boolean;
+}
+
+/** The choices of a trigger setting that come from the connection, read
+ *  through the agent's fixed login. Never retried: a failure means "type it". */
+export function useTriggerSettingOptions(
+  agentId: string | undefined,
+  event: { source: string; type: string },
+  key: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["trigger-setting-options", agentId, event.source, event.type, key],
+    queryFn: () =>
+      api.get<TriggerSettingOptions>(
+        `/agents/${agentId}/trigger-events/${encodeURIComponent(event.source)}/${encodeURIComponent(event.type)}/options/${encodeURIComponent(key)}`,
+      ),
+    enabled: enabled && !!agentId,
+    staleTime: 60_000,
+    retry: false,
+  });
 }
 
 export function useTriggerEvents() {
@@ -3026,9 +3080,11 @@ export function useCreateAgentTrigger() {
       eventSource,
       eventType,
       eventConfig,
+      name,
     }: {
       agentId: string;
       taskText: string;
+      name?: string;
       //: "webhook" needs no cronExpression -- the token is generated
       //: server-side (agent tool login selection design's own "never
       //: client-supplied" rule applies here too: an unguessable value must
@@ -3042,7 +3098,7 @@ export function useCreateAgentTrigger() {
       //: which the server fills in.
       eventSource?: string;
       eventType?: string;
-      eventConfig?: Record<string, string>;
+      eventConfig?: Record<string, TriggerSettingValue>;
     }) =>
       api.post<TriggerDTO>(`/agents/${agentId}/triggers`, {
         kind,
@@ -3052,6 +3108,7 @@ export function useCreateAgentTrigger() {
         eventSource,
         eventType,
         eventConfig,
+        name,
       }),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-triggers", v.agentId] }),
   });
@@ -3071,9 +3128,12 @@ export function useUpdateAgentTrigger() {
       eventConfig,
       eventTargetCredentialId,
       eventTargetOauthConnectionId,
+      name,
     }: {
       agentId: string;
       triggerId: string;
+      //: A new name; "" removes it, left out keeps it.
+      name?: string;
       cronExpression?: string;
       //: A new zone for the schedule; left out keeps the one it has.
       timezone?: string;
@@ -3086,7 +3146,7 @@ export function useUpdateAgentTrigger() {
       enabled?: boolean;
       //: A polled event's settings, and the agent's current fixed login to
       //: listen on; a change to either starts from what is there now.
-      eventConfig?: Record<string, string>;
+      eventConfig?: Record<string, TriggerSettingValue>;
       eventTargetCredentialId?: string;
       eventTargetOauthConnectionId?: string;
     }) =>
@@ -3099,6 +3159,7 @@ export function useUpdateAgentTrigger() {
         eventConfig,
         eventTargetCredentialId,
         eventTargetOauthConnectionId,
+        name,
       }),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-triggers", v.agentId] }),
   });

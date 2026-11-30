@@ -37,6 +37,13 @@ import { CredentialPicker } from "@/components/credential-picker";
 import type { LoginOwner } from "@/lib/login-options";
 import { AgentTemplateGallery } from "@/components/agent-template-gallery";
 import {
+  CapaTriggerChoices,
+  capaTriggerDraft,
+  capaTriggerEvent,
+} from "@/components/capa-trigger-choices";
+import { eventSourceName } from "@/components/polled-event-trigger";
+import { type TriggerSettings, settingProblems } from "@/components/trigger-settings";
+import {
   type PersonalTemplateDTO,
   type TemplateAgentPreview,
   useAgentTemplates,
@@ -48,6 +55,7 @@ import {
   useHirePersonalTemplate,
   useInstantiateAgentTemplate,
   useMcpConnections,
+  useTriggerEvents,
   useModelProviders,
   useModels,
   useMyPersonalDepartment,
@@ -59,7 +67,7 @@ import { TemplateLoginFields, useTemplateLogins } from "@/components/personal-te
 import { hireErrorText } from "@/lib/personal-hire";
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
-import { useT } from "@/lib/i18n";
+import { useLang, useT } from "@/lib/i18n";
 import type { GuardrailValue } from "@/components/guardrail-preset-picker";
 import { mcpToolsFromConnections, type McpTool } from "@/lib/permissions";
 import { thresholdField, valueSpecByName } from "@/lib/value-spec";
@@ -253,7 +261,13 @@ export function NewAgentDialog({
   // or none): what a tool the department doesn't offer is granted with.
   const [toolPolicies, setToolPolicies] = useState<Record<string, GuardrailValue | null>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
+  const { lang } = useLang();
   const [trigger, setTrigger] = useState("on-demand");
+  // A trigger a capa brings (`capaTriggerId`): its settings and task.
+  const { data: triggerEvents } = useTriggerEvents();
+  const [eventSettings, setEventSettings] = useState<TriggerSettings>({});
+  const [eventTask, setEventTask] = useState("");
+  const [showEventProblems, setShowEventProblems] = useState(false);
   const [cronExpression, setCronExpression] = useState(DEFAULT_CRON);
   // The zone the schedule is read in: the organisation's unless picked.
   const orgTimezone = useOrgTimezone();
@@ -329,6 +343,9 @@ export function NewAgentDialog({
     setToolPolicies({});
     setLlm(models[0]?.id ?? "");
     setTrigger("on-demand");
+    setEventSettings({});
+    setEventTask("");
+    setShowEventProblems(false);
     setCronExpression(DEFAULT_CRON);
     setCredentialId({});
     setCredentialOwner({});
@@ -585,6 +602,21 @@ export function NewAgentDialog({
     }
     const model = models.find((m) => m.id === llm);
     const selectedTools = mcpTools.filter((i) => tools.includes(i.id));
+    // A capa's trigger is only kept while its tools and login still are.
+    const offered = capaTriggerEvent(triggerEvents, trigger);
+    const capaEvent =
+      offered?.toolKey && tools.includes(offered.toolKey) && credentialId[offered.toolKey]
+        ? offered
+        : undefined;
+    if (capaEvent) {
+      if (
+        Object.keys(settingProblems(capaEvent, eventSettings, t)).length > 0 ||
+        !eventTask.trim()
+      ) {
+        setShowEventProblems(true);
+        return;
+      }
+    }
 
     // A tool the department turned off is left out of the grant (see
     // `frameState`). Silent would be the bug: a login was still picked and
@@ -686,6 +718,28 @@ export function NewAgentDialog({
             ),
             {
               description: String(err),
+            },
+          );
+        }
+      } else if (capaEvent) {
+        // After the logins: the trigger listens on the login just fixed.
+        try {
+          await createTrigger.mutateAsync({
+            agentId: agent.id,
+            kind: "event",
+            eventSource: capaEvent.source,
+            eventType: capaEvent.type,
+            eventConfig: eventSettings,
+            taskText: eventTask.trim(),
+          });
+        } catch (err) {
+          toast.error(
+            t(
+              "Agent hired, but its {app} trigger could not be saved",
+              "Agent eingestellt, aber sein {app}-Auslöser konnte nicht gespeichert werden",
+            ).replace("{app}", eventSourceName(capaEvent, lang)),
+            {
+              description: err instanceof Error ? err.message : String(err),
             },
           );
         }
@@ -1128,6 +1182,34 @@ export function NewAgentDialog({
                       );
                     })}
                   </div>
+                  {!template && (
+                    <CapaTriggerChoices
+                      events={triggerEvents ?? []}
+                      tools={tools}
+                      logins={credentialId}
+                      selected={trigger}
+                      onSelect={(id, event) => {
+                        const draft = capaTriggerDraft(event, t, lang);
+                        setTrigger(id);
+                        setEventSettings(draft.settings);
+                        setEventTask(draft.taskText);
+                        setShowEventProblems(false);
+                      }}
+                      settings={eventSettings}
+                      onSettings={setEventSettings}
+                      taskText={eventTask}
+                      onTaskText={setEventTask}
+                      problems={
+                        showEventProblems && capaTriggerEvent(triggerEvents, trigger)
+                          ? settingProblems(
+                              capaTriggerEvent(triggerEvents, trigger)!,
+                              eventSettings,
+                              t,
+                            )
+                          : {}
+                      }
+                    />
+                  )}
                   {trigger === "schedule" && (
                     <div className="mt-3">
                       <CronBuilder
@@ -1167,6 +1249,10 @@ export function NewAgentDialog({
                 llm={selectedModel?.name ?? ""}
                 provider={selectedModel?.provider ?? ""}
                 trigger={trigger}
+                triggerName={(() => {
+                  const event = capaTriggerEvent(triggerEvents, trigger);
+                  return event ? `${eventSourceName(event, lang)}: ${event.label}` : undefined;
+                })()}
                 toolIds={tools}
                 mcpTools={mcpTools}
               />
@@ -1222,6 +1308,7 @@ function ProfileCard({
   llm,
   provider,
   trigger,
+  triggerName,
   toolIds,
   mcpTools,
 }: {
@@ -1232,6 +1319,7 @@ function ProfileCard({
   llm: string;
   provider: string;
   trigger: string;
+  triggerName?: string;
   toolIds: string[];
   mcpTools: McpTool[];
 }) {
@@ -1240,8 +1328,9 @@ function ProfileCard({
     () => mcpTools.filter((i) => toolIds.includes(i.id)),
     [mcpTools, toolIds],
   );
-  const triggerLabel =
-    trigger === "on-demand"
+  const triggerLabel = triggerName
+    ? triggerName
+    : trigger === "on-demand"
       ? t("On-Demand", "Bei Bedarf")
       : trigger === "schedule"
         ? t("Schedule", "Zeitplan")

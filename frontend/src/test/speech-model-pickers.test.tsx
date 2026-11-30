@@ -64,6 +64,7 @@ vi.mock("@/lib/hooks", () => ({
   }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => connectionsMock(),
+  useTriggerEvents: () => ({ data: [] }),
   useCredentialTypes: () => credentialTypesMock(),
   useCredentials: () => credentialsMock(),
   useCreateCredential: () => ({ mutateAsync: createCredentialMock, isPending: false }),
