@@ -504,7 +504,6 @@ async def test_a_message_id_has_exactly_one_spelling(
         f"{SUPPORT}::{asked}",
         f"{SUPPORT}:{asked}:",
         asked,  # no channel
-        1700000001.0001,  # not text at all
     ):
         with pytest.raises(slack_api.SlackError, match="must be a message id exactly"):
             await slack_call("slack_reply", message_id=spelling, text="Hi")
@@ -546,7 +545,7 @@ async def test_every_other_id_has_exactly_one_spelling(
     argument: str,
     good: str,
 ) -> None:
-    for spelling in (f" {good}", f"{good} ", f"{good}\n", good.lower(), f"#{good}", 12345):
+    for spelling in (f" {good}", f"{good} ", f"{good}\n", good.lower(), f"#{good}"):
         with pytest.raises(slack_api.SlackError, match="must be a Slack id exactly"):
             await slack_call(
                 tool,
@@ -585,3 +584,56 @@ async def test_an_argument_the_tool_does_not_declare_is_refused(
             "slack_reply", message_id=f"{SUPPORT}:{asked}", channel_id=SALES, text="Hi"
         )
     assert slack.requests == []
+
+
+# --- arguments are what the schema says, or the call is refused -------------
+
+
+def _string_arguments() -> list[tuple[str, str]]:
+    from .conftest import _CAPA
+
+    return [
+        (tool.name, name)
+        for tool in _CAPA["tools"].TOOLS
+        for name, spec in tool.input_schema["properties"].items()
+        if spec.get("type") == "string" and not spec.get("x-oc8-file")
+    ]
+
+
+@pytest.mark.parametrize(("tool", "argument"), _string_arguments())
+@pytest.mark.parametrize("value", [0, False, [], 0.0, {}, 7, True, ["x"]])
+async def test_a_text_argument_of_another_type_is_refused_before_any_call(
+    slack: FakeSlack,
+    slack_tools: ModuleType,
+    slack_api: ModuleType,
+    tool: str,
+    argument: str,
+    value: Any,
+) -> None:
+    # A falsy non-text id (0, false, []) once read as "no id given": a reply
+    # without its message became a plain post. Every argument is checked
+    # against its declared type in one place, before anything else.
+    with pytest.raises(slack_api.SlackError, match=f"`{argument}` must be text"):
+        await slack_tools.CALL_HANDLERS[tool]({argument: value})
+    assert slack.requests == []
+
+
+async def test_a_reply_never_falls_through_to_a_plain_post(
+    slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
+) -> None:
+    for value in (0, False, [], 0.0, {}, None, ""):
+        with pytest.raises(slack_api.SlackError):
+            await slack_call("slack_reply", **REPLY_BASE, message_id=value, text="Hi all")
+    assert slack.messages[SUPPORT] == []
+
+
+async def test_a_number_argument_must_be_a_number(
+    slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
+) -> None:
+    for value in ("5", True, 2.5, [5]):
+        with pytest.raises(slack_api.SlackError, match="`limit` must be a whole number"):
+            await slack_call("slack_read_messages", channel_id=SUPPORT, limit=value)
+    assert slack.requests == []
+
+
+REPLY_BASE: dict[str, Any] = {}

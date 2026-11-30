@@ -417,7 +417,7 @@ class Client:
         channel_id: str,
         text: str,
         *,
-        reply_to: str = "",
+        reply_to: str | None = None,
         file: tuple[str, bytes, str] | None = None,
     ) -> dict[str, Any]:
         """Post `text` to a channel, split into several messages when it is
@@ -427,7 +427,9 @@ class Client:
         or a role), and a reply pings its author."""
         channel = snowflake(channel_id, "channel_id")
         parts = split_message(text) if text.strip() or file is None else [""]
-        if reply_to:
+        if reply_to is not None:
+            # Decided by `is not None`, never by truthiness: a reply target
+            # that is given is always checked, whatever it is.
             # A reply goes to a real message in THIS channel or not at all:
             # it must never turn into a free-standing post somewhere the
             # caller named, which is what a reply-only guardrail rules out.
@@ -438,7 +440,7 @@ class Client:
                 "content": part,
                 "allowed_mentions": {"parse": ["users"], "replied_user": True},
             }
-            if index == 0 and reply_to:
+            if index == 0 and reply_to is not None:
                 # `fail_if_not_exists` true (Discord's default): were the
                 # message deleted meanwhile, Discord refuses instead of
                 # posting a plain message.

@@ -60,15 +60,11 @@ def _limit(args: dict[str, Any], default: int = 15, most: int = 50) -> int:
 def _message(args: dict[str, Any], key: str = "message_id") -> MessageId:
     """An id argument exactly as it was given: ids are never trimmed or
     converted (`api.MessageId.parse`)."""
-    if args.get(key) in (None, ""):
-        raise SlackError(f"`{key}` is required.", reason="invalid")
-    return MessageId.parse(args[key], key)
+    return MessageId.parse(args.get(key), key)
 
 
 def _ident(args: dict[str, Any], key: str) -> Any:
-    if args.get(key) in (None, ""):
-        raise SlackError(f"`{key}` is required.", reason="invalid")
-    return args[key]
+    return args.get(key)
 
 
 async def slack_list_channels(args: dict[str, Any]) -> Any:
@@ -80,7 +76,7 @@ async def slack_read_messages(args: dict[str, Any]) -> Any:
     client = _client()
     channel = api.channel_id(_ident(args, "channel_id"))
     limit = _limit(args)
-    latest = _message(args, "before").ts if args.get("before") else ""
+    latest = _message(args, "before").ts if args.get("before") is not None else ""
     raw, more = await client.history(channel, limit=limit, latest=latest)
     out: dict[str, Any] = {
         "channel_id": channel,
@@ -157,7 +153,7 @@ async def slack_upload_file(args: dict[str, Any]) -> Any:
         _ident(args, "channel_id"),
         file,
         text=_text(args, "text"),
-        reply_to=_message(args) if args.get("message_id") else None,
+        reply_to=_message(args) if args.get("message_id") is not None else None,
     )
 
 
@@ -350,19 +346,43 @@ Handler = Callable[[dict[str, Any]], Awaitable[Any]]
 
 
 def _strict(tool: Tool, handler: Handler) -> Handler:
-    """`handler`, refusing an argument its tool does not declare. Core reads
-    which record a call is about from the arguments (`focus_spec`); an extra
-    one the tool ignored would let two calls to the same place look like
-    calls to different ones."""
-    allowed = set(tool.input_schema.get("properties") or {})
+    """`handler`, called only with arguments that are what the tool's schema
+    declares -- the one place every call is checked, before anything else:
+
+    * an argument the tool does not declare is refused. Core reads which
+      record a call is about from the arguments (`focus_spec`); an extra one
+      the tool ignored would let two calls to the same place look like calls
+      to different ones;
+    * an argument of another type than declared is refused: text is a
+      string, a number a whole number. Nothing is converted, and nothing is
+      judged by truthiness -- 0, false and [] are not "no id given";
+    * a required argument must be there and not empty.
+
+    A file argument (`x-oc8-file`) is left to `api.file_argument`: core puts
+    the file in its place."""
+    properties: dict[str, Any] = dict(tool.input_schema.get("properties") or {})
+    required = list(tool.input_schema.get("required") or [])
 
     async def run(args: dict[str, Any]) -> Any:
-        unknown = sorted(set(args) - allowed)
+        unknown = sorted(set(args) - set(properties))
         if unknown:
             raise SlackError(
                 f"`{api.one_line(unknown[0], 40)}` is not an argument of {tool.name}.",
                 reason="invalid",
             )
+        for name, value in args.items():
+            spec = properties[name]
+            if spec.get("x-oc8-file") or value is None:
+                continue
+            if spec.get("type") == "string" and not isinstance(value, str):
+                raise SlackError(f"`{name}` must be text.", reason="invalid")
+            if spec.get("type") == "integer" and (
+                not isinstance(value, int) or isinstance(value, bool)
+            ):
+                raise SlackError(f"`{name}` must be a whole number.", reason="invalid")
+        for name in required:
+            if args.get(name) is None or args.get(name) == "":
+                raise SlackError(f"`{name}` is required.", reason="invalid")
         return await handler(args)
 
     return run

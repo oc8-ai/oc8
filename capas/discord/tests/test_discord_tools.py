@@ -562,7 +562,6 @@ async def test_an_id_has_exactly_one_spelling(
         f"+{canonical}",
         f"{canonical}.0",
         "\uff11" * 18,  # digits, but not ASCII ones
-        int(canonical),  # not text at all
         "12345",  # too short for an id
     ):
         arguments = {key: good[key] for key in wanted} | {argument: spelling}
@@ -618,3 +617,56 @@ async def test_an_argument_the_tool_does_not_declare_is_refused(
         )
     assert discord.messages[SUPPORT] == [discord.messages[SUPPORT][0]]
     assert not discord.calls(r"POST .*")
+
+
+# --- arguments are what the schema says, or the call is refused -------------
+
+
+def _string_arguments() -> list[tuple[str, str]]:
+    from .conftest import _CAPA
+
+    return [
+        (tool.name, name)
+        for tool in _CAPA["tools"].TOOLS
+        for name, spec in tool.input_schema["properties"].items()
+        if spec.get("type") == "string" and not spec.get("x-oc8-file")
+    ]
+
+
+@pytest.mark.parametrize(("tool", "argument"), _string_arguments())
+@pytest.mark.parametrize("value", [0, False, [], 0.0, {}, 7, True, ["x"]])
+async def test_a_text_argument_of_another_type_is_refused_before_any_call(
+    discord: FakeDiscord,
+    discord_tools: ModuleType,
+    discord_api: ModuleType,
+    tool: str,
+    argument: str,
+    value: Any,
+) -> None:
+    # A falsy non-text id (0, false, []) once read as "no id given": a reply
+    # without its message became a plain post. Every argument is checked
+    # against its declared type in one place, before anything else.
+    with pytest.raises(discord_api.DiscordError, match=f"`{argument}` must be text"):
+        await discord_tools.CALL_HANDLERS[tool]({argument: value})
+    assert discord.requests == []
+
+
+async def test_a_reply_never_falls_through_to_a_plain_post(
+    discord: FakeDiscord, discord_call: Callable[..., Any], discord_api: ModuleType
+) -> None:
+    for value in (0, False, [], 0.0, {}, None, ""):
+        with pytest.raises(discord_api.DiscordError):
+            await discord_call("discord_reply", **REPLY_BASE, message_id=value, text="Hi all")
+    assert discord.messages[SUPPORT] == []
+
+
+async def test_a_number_argument_must_be_a_number(
+    discord: FakeDiscord, discord_call: Callable[..., Any], discord_api: ModuleType
+) -> None:
+    for value in ("5", True, 2.5, [5]):
+        with pytest.raises(discord_api.DiscordError, match="`limit` must be a whole number"):
+            await discord_call("discord_read_messages", channel_id=SUPPORT, limit=value)
+    assert discord.requests == []
+
+
+REPLY_BASE: dict[str, Any] = {"channel_id": SUPPORT}
