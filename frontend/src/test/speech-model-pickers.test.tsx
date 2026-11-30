@@ -50,6 +50,7 @@ const departmentToolsMock = vi.fn().mockReturnValue({
 
 vi.mock("@/lib/hooks", () => ({
   useMyPersonalDepartment: () => ({ data: undefined }),
+  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -103,6 +104,7 @@ describe("NewAgentDialog with a speech model", () => {
   it("preselects and lists only chat models", async () => {
     renderDialog();
     await screen.findByText("Hire a new agent");
+    fireEvent.click(screen.getByRole("button", { name: /Next/i })); // start -> name & role
     fireEvent.change(screen.getByPlaceholderText(/Nova, Atlas, Miro/i), {
       target: { value: "Nora" },
     });

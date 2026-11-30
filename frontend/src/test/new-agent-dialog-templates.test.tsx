@@ -61,6 +61,7 @@ vi.mock("@/lib/hooks", () => ({
   useMyPersonalDepartment: () => ({
     data: { enabled: true, department: m.personalDept },
   }),
+  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({
     data: [
       {
@@ -123,6 +124,7 @@ vi.mock("@/lib/agent-versions", async (importOriginal) => {
 });
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 
+import "./setup";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 
 function renderDialog(defaultDepartmentId: string) {
@@ -136,6 +138,20 @@ function renderDialog(defaultDepartmentId: string) {
 
 const next = () => fireEvent.click(screen.getByRole("button", { name: /^Next/i }));
 
+/** The start step: pick a template tile (or "From scratch"), then go on. */
+function start(tile: RegExp) {
+  fireEvent.click(screen.getByRole("button", { name: tile }));
+  next();
+}
+
+/** Picks `name` in the login dropdown (Radix opens from the keyboard in jsdom). */
+function pickLogin(name: RegExp) {
+  const trigger = screen.getByRole("combobox", { name: /Login for/i });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+
 beforeEach(() => {
   m.navigate.mockReset();
   m.hirePersonal.mockReset().mockResolvedValue({ agentId: "a-mail", departmentId: "p1" });
@@ -146,17 +162,27 @@ beforeEach(() => {
 });
 
 describe("NewAgentDialog from a template", () => {
-  it("offers the personal templates in the member's personal department and fills the wizard", () => {
-    renderDialog("p1");
-    fireEvent.change(screen.getByLabelText("Template"), { target: { value: "c-mail" } });
+  it("starts from a template tile, fills the wizard and hires into the personal department", () => {
+    renderDialog("d1");
+    // Every template, personal and department ones, whatever department the
+    // wizard was opened from.
+    expect(screen.getByRole("button", { name: /From scratch/i })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: /Psychologist/ })).toBeInTheDocument();
+    start(/Personal mail assistant/);
     expect(screen.getByDisplayValue("Mail assistant")).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Customer service/i)).toHaveValue("Personal mail assistant");
     expect(screen.getByDisplayValue("You look after your owner's mailbox.")).toBeInTheDocument();
+    // A personal template only goes into the personal department.
+    expect(screen.getByRole("option", { name: "Ada Lovelace" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Sales" })).toBeNull();
   });
 
   it("hires the personal template with the member's login and their changes", async () => {
     renderDialog("p1");
-    fireEvent.change(screen.getByLabelText("Template"), { target: { value: "c-mail" } });
+    start(/Personal mail assistant/);
     fireEvent.change(screen.getByDisplayValue("Mail assistant"), {
       target: { value: "Inbox Ida" },
     });
@@ -164,8 +190,9 @@ describe("NewAgentDialog from a template", () => {
     next(); // -> tools
     const toolsNext = screen.getByRole("button", { name: /^Next/i });
     expect(toolsNext).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/ada@gmx\.de/));
-    fireEvent.click(screen.getByLabelText(/let this assistant use my account/i));
+    // No extra consent tick: choosing the login is the consent.
+    expect(screen.queryByText(/consent/i)).toBeNull();
+    pickLogin(/ada@gmx\.de/);
     expect(toolsNext).toBeEnabled();
     next(); // -> launch
     // Only the trigger for the chosen login is created.
@@ -192,11 +219,11 @@ describe("NewAgentDialog from a template", () => {
 
   it("hires a department template elsewhere, with the changes", async () => {
     renderDialog("d1");
-    fireEvent.change(screen.getByLabelText("Template"), { target: { value: "c-psy" } });
+    start(/Psychologist/);
     fireEvent.change(screen.getByDisplayValue("Coach."), { target: { value: "Coach the team." } });
     next();
     next();
-    expect(screen.queryByLabelText(/let this assistant use my account/i)).toBeNull();
+    expect(screen.queryByRole("combobox", { name: /Login for/i })).toBeNull();
     next();
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() =>
@@ -215,7 +242,7 @@ describe("NewAgentDialog from a template", () => {
   it("hires without a template as before", async () => {
     m.createAgent.mockResolvedValue({ id: "a-new", currentVersionNo: 1 });
     renderDialog("d1");
-    expect(screen.getByLabelText("Template")).toHaveValue("");
+    start(/From scratch/);
     fireEvent.change(screen.getByPlaceholderText(/Nova, Atlas, Miro/i), {
       target: { value: "Nora" },
     });
@@ -229,5 +256,25 @@ describe("NewAgentDialog from a template", () => {
     await waitFor(() => expect(m.createAgent).toHaveBeenCalled());
     expect(m.instantiate).not.toHaveBeenCalled();
     expect(m.hirePersonal).not.toHaveBeenCalled();
+  });
+
+  it("offers a template again after it was used, and searches and pages the templates", () => {
+    renderDialog("d1");
+    start(/Personal mail assistant/);
+    fireEvent.click(screen.getByRole("button", { name: /Back/i }));
+    // Still there: a template is never used up.
+    expect(screen.getByRole("button", { name: /Personal mail assistant/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.change(screen.getByRole("searchbox", { name: /Search templates/i }), {
+      target: { value: "psych" },
+    });
+    expect(screen.getByRole("button", { name: /Psychologist/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Personal mail assistant/ })).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox", { name: /Search templates/i }), {
+      target: { value: "nothing like this" },
+    });
+    expect(screen.getByText(/No template matches/i)).toBeInTheDocument();
   });
 });

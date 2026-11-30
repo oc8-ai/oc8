@@ -47,6 +47,7 @@ const departmentToolsMock = vi.fn().mockReturnValue({
 
 vi.mock("@/lib/hooks", () => ({
   useMyPersonalDepartment: () => ({ data: undefined }),
+  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -98,7 +99,8 @@ describe("NewAgentDialog in German", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByText("Neuen Agenten einstellen")).toBeInTheDocument();
-    expect(screen.getByText(/Schritt 1 von 4/)).toBeInTheDocument();
+    expect(screen.getByText(/Schritt 1 von 5/)).toBeInTheDocument();
+    expect(screen.getByText("Von Grund auf")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Weiter/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Abbrechen/ })).toBeInTheDocument();
     for (const english of ["Hire a new agent", "Next", "Cancel"]) {
@@ -115,6 +117,7 @@ describe("NewAgentDialog in German", () => {
         <NewAgentDialog open onOpenChange={() => {}} />
       </QueryClientProvider>,
     );
+    fireEvent.click(screen.getByRole("button", { name: /Weiter/ })); // Start -> Name & Rolle
     fireEvent.change(screen.getByPlaceholderText(/Nova, Atlas, Miro/i), {
       target: { value: "Nora" },
     });

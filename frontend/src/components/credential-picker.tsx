@@ -1,5 +1,5 @@
 import { LoginFieldInput } from "@/components/connections/login-field-input";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
@@ -42,11 +42,17 @@ export function CredentialPicker({
   value,
   onChange,
   missing,
+  createOnly = false,
+  onCancelCreate,
 }: {
   credentialType: string;
   value: string;
   onChange: (credentialId: string) => void;
   missing?: readonly string[];
+  /** Open straight in the create form (the caller has its own list of
+   *  logins); Cancel then calls `onCancelCreate`. */
+  createOnly?: boolean;
+  onCancelCreate?: () => void;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -58,9 +64,18 @@ export function CredentialPicker({
     ? resolveTranslation(type.displayName, type.displayNameTranslations, lang)
     : credentialType;
   const createCredential = useCreateCredential();
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(createOnly);
   const [name, setName] = useState("");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
+  // Opened straight in the create form: its defaults once the type is known.
+  const [seeded, setSeeded] = useState(!createOnly);
+  useEffect(() => {
+    if (seeded || fields.length === 0) return;
+    setFieldValues(initialLoginValues(fields));
+    setSeeded(true);
+    // `type` is the stable reference; `fields` is derived from it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seeded, type]);
   // Fields the server refused as empty on the last save.
   const [refused, setRefused] = useState<string[]>([]);
 
@@ -87,7 +102,7 @@ export function CredentialPicker({
         fieldValues,
       });
       onChange(created.id);
-      setCreating(false);
+      setCreating(createOnly);
       setName("");
       setFieldValues({});
       setRefused([]);
@@ -175,7 +190,10 @@ export function CredentialPicker({
           )}
           <button
             type="button"
-            onClick={() => setCreating(false)}
+            onClick={() => {
+              setCreating(false);
+              onCancelCreate?.();
+            }}
             className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground"
           >
             {t("Cancel", "Abbrechen")}

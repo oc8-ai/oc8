@@ -1,6 +1,5 @@
 import { ApiError } from "@/lib/api";
 import { errorCode } from "@/lib/hire-error";
-import type { Connection } from "@/lib/connections";
 import type { useT } from "@/lib/i18n";
 
 type T = ReturnType<typeof useT>;
@@ -74,17 +73,4 @@ export function hireErrorText(err: unknown, t: T): string {
       "Dieser Assistent ist nach den Regeln deiner Organisation nicht erlaubt",
     );
   return t("Couldn't hire the assistant", "Assistent konnte nicht eingestellt werden");
-}
-
-/** The member's own logins of `integration` a hire may bind: OAuth that is
- *  active (not device-code), credentials neither failed nor incomplete. */
-export function usableLogins(mine: Connection[], integration: string): Connection[] {
-  return mine.filter(
-    (c) =>
-      c.owner === "me" &&
-      c.integration === integration &&
-      (c.kind === "oauth"
-        ? c.status === "active" && c.grantType !== "device_code"
-        : c.status !== "failed" && !(c.incomplete && c.incomplete.length > 0)),
-  );
 }

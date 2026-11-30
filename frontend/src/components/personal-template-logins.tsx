@@ -1,41 +1,34 @@
-import { Check, KeyRound, Mail, Plus, ShieldCheck } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { fill } from "@/components/connections/texts";
-import { ConnectDialog } from "@/components/connections/connect-dialog";
-import { type Connection, useMyConnections } from "@/lib/connections";
+import { Check, KeyRound, Mail } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
+import { LoginSelect } from "@/components/login-select";
 import {
   type HireConnectionBody,
   type PersonalTemplateDTO,
   type TemplateConnectionDTO,
 } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
-import { usableLogins } from "@/lib/personal-hire";
 import { cn } from "@/lib/utils";
 
-function toBody(integration: string, login: Connection): HireConnectionBody {
-  return login.kind === "oauth"
-    ? { integration, oauthConnectionId: login.id }
-    : { integration, credentialId: login.id };
+function toBody(conn: TemplateConnectionDTO, loginId: string): HireConnectionBody {
+  return conn.kind === "oauth"
+    ? { integration: conn.integration, oauthConnectionId: loginId }
+    : { integration: conn.integration, credentialId: loginId };
 }
 
-/** The member's login choices for a personal template, as the hire wizard
- *  holds them: one of the template's `connectionsAny` (a single available one
- *  needs no choice), any `connectionsOptional` they tick, a login of their own
- *  for each, and their consent to the assistant using their account. */
+/** The login choices for a personal template, as the hire wizard holds them:
+ *  one of the template's `connectionsAny` (a single usable one needs no
+ *  choice), any `connectionsOptional` ticked, and a login for each -- the
+ *  person's own or an organisation login enabled for their personal
+ *  department. Choosing the login is the consent; there is no extra tick. */
 export interface TemplateLogins {
   template: PersonalTemplateDTO;
-  mine: Connection[];
   alt: string | null;
   setPickedAlt: (integration: string) => void;
   loginFor: Record<string, string>;
   setLoginFor: (update: (prev: Record<string, string>) => Record<string, string>) => void;
   optIn: Record<string, boolean>;
   setOptIn: (update: (prev: Record<string, boolean>) => Record<string, boolean>) => void;
-  consent: boolean;
-  setConsent: (v: boolean) => void;
-  connecting: string | null;
-  setConnecting: (v: string | null) => void;
-  /** Every choice made and consent given: the hire may go. */
+  /** Every choice made: the hire may go. */
   ready: boolean;
   /** Whether a service may be chosen: available, or installed and the
    *  hirer may add it to the personal frame. */
@@ -53,14 +46,6 @@ export function useTemplateLogins(
    *  hold yet: the wizard adds it to their personal department first. */
   canWidenFrame = false,
 ): TemplateLogins {
-  // Only a template that connects to something needs the member's logins.
-  const mineQuery = useMyConnections(
-    template.connectionsAny.length > 0 || template.connectionsOptional.length > 0,
-  );
-  const mine = useMemo(
-    () => (Array.isArray(mineQuery.data) ? mineQuery.data : []),
-    [mineQuery.data],
-  );
   const usable = (c: TemplateConnectionDTO) => c.available || (canWidenFrame && !!c.installed);
   const alternatives = template.connectionsAny;
   const offered = alternatives.filter(usable);
@@ -68,58 +53,41 @@ export function useTemplateLogins(
   const alt = pickedAlt ?? (offered.length === 1 ? offered[0].integration : null);
   const [loginFor, setLoginFor] = useState<Record<string, string>>({});
   const [optIn, setOptIn] = useState<Record<string, boolean>>({});
-  const [consent, setConsent] = useState(false);
-  const [connecting, setConnecting] = useState<string | null>(null);
-  // What the member agreed to is the offer they saw: a new offer (a new
-  // token, or another template) starts the choices and the consent over.
   useEffect(() => {
     setPickedAlt(null);
     setLoginFor({});
     setOptIn({});
-    setConsent(false);
   }, [template.hireToken]);
 
-  const chosenLogin = (integration: string) =>
-    usableLogins(mine, integration).find((c) => c.id === loginFor[integration]);
+  const altConn = alternatives.find((a) => a.integration === alt && usable(a));
   const optional = template.connectionsOptional.filter((o) => usable(o) && optIn[o.integration]);
-  const altReady =
-    alternatives.length === 0 ||
-    (alt !== null &&
-      alternatives.some((a) => a.integration === alt && usable(a)) &&
-      !!chosenLogin(alt));
-  const optReady = optional.every((o) => !!chosenLogin(o.integration));
+  const altReady = alternatives.length === 0 || (!!altConn && !!loginFor[altConn.integration]);
+  const optReady = optional.every((o) => !!loginFor[o.integration]);
 
   return {
     template,
-    mine,
     alt,
     setPickedAlt,
     loginFor,
     setLoginFor,
     optIn,
     setOptIn,
-    consent,
-    setConsent,
-    connecting,
-    setConnecting,
-    ready: altReady && optReady && consent,
+    ready: altReady && optReady,
     usable,
     frameToolKeys: () =>
-      [...alternatives.filter((a) => a.integration === alt), ...optional]
+      [...(altConn ? [altConn] : []), ...optional]
         .filter((c) => !c.available && !!c.toolKey)
         .map((c) => c.toolKey as string),
     body: () => {
       const out: { connection?: HireConnectionBody; optionalConnections?: HireConnectionBody[] } =
         {};
-      if (alt !== null) {
-        const login = chosenLogin(alt);
-        if (login) out.connection = toBody(alt, login);
+      if (altConn && loginFor[altConn.integration]) {
+        out.connection = toBody(altConn, loginFor[altConn.integration]);
       }
       if (alternatives.length > 0 || optional.length > 0) {
-        out.optionalConnections = optional.flatMap((o) => {
-          const login = chosenLogin(o.integration);
-          return login ? [toBody(o.integration, login)] : [];
-        });
+        out.optionalConnections = optional.flatMap((o) =>
+          loginFor[o.integration] ? [toBody(o, loginFor[o.integration])] : [],
+        );
       }
       return out;
     },
@@ -130,67 +98,79 @@ function ServiceIcon({ kind }: { kind: string }) {
   return kind === "oauth" ? <KeyRound className="h-4 w-4" /> : <Mail className="h-4 w-4" />;
 }
 
-/** One selectable card: the wizard's own look (trigger options, profile
- *  card), with the native control kept inside for keyboard and screen readers. */
-function ChoiceCard({
+/** One service as a tile: tick it to use it; once ticked it holds the
+ *  dropdown of logins. The wizard's own look (profile card, trigger tiles). */
+function ServiceTile({
   type,
   name,
+  conn,
   checked,
   disabled,
-  onChange,
-  icon,
-  title,
-  hint,
+  onCheck,
+  children,
 }: {
   type: "radio" | "checkbox";
   name?: string;
+  conn: TemplateConnectionDTO;
   checked: boolean;
   disabled?: boolean;
-  onChange: (checked: boolean) => void;
-  icon: ReactNode;
-  title: string;
-  hint?: string;
+  onCheck: (checked: boolean) => void;
+  children?: ReactNode;
 }) {
+  const t = useT();
   return (
-    <label
+    <div
       className={cn(
-        "flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition",
+        "rounded-xl border-2 p-3 transition",
         checked
-          ? "border-primary bg-primary/10 shadow-[0_0_0_1px_var(--primary)]/10"
+          ? "border-primary bg-primary/5"
           : "border-border bg-background/30 hover:border-primary/40",
-        disabled && "cursor-not-allowed opacity-50 hover:border-border",
+        disabled && "opacity-50 hover:border-border",
       )}
     >
-      <input
-        type={type}
-        name={name}
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="sr-only"
-      />
-      <span
+      <label
         className={cn(
-          "grid h-9 w-9 shrink-0 place-items-center rounded-lg",
-          checked ? "bg-primary/20 text-primary" : "bg-background/60 text-muted-foreground",
+          "flex items-center gap-3",
+          disabled ? "cursor-not-allowed" : "cursor-pointer",
         )}
       >
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium text-foreground">{title}</span>
-        {hint && <span className="block truncate text-[11px] text-muted-foreground">{hint}</span>}
-      </span>
-      <span
-        aria-hidden
-        className={cn(
-          "grid h-5 w-5 shrink-0 place-items-center rounded-full border transition",
-          checked ? "border-primary bg-primary text-white" : "border-border",
-        )}
-      >
-        {checked && <Check className="h-3 w-3" />}
-      </span>
-    </label>
+        <input
+          type={type}
+          name={name}
+          checked={checked}
+          disabled={disabled}
+          onChange={(e) => onCheck(e.target.checked)}
+          className="sr-only"
+        />
+        <span
+          className={cn(
+            "grid h-9 w-9 shrink-0 place-items-center rounded-lg",
+            checked ? "bg-primary/15 text-primary" : "bg-background/60 text-muted-foreground",
+          )}
+        >
+          <ServiceIcon kind={conn.kind} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">{conn.label}</span>
+          {disabled && (
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {t("Not available", "Nicht verfügbar")}
+            </span>
+          )}
+        </span>
+        <span
+          aria-hidden
+          className={cn(
+            "grid h-5 w-5 shrink-0 place-items-center border transition",
+            type === "radio" ? "rounded-full" : "rounded-md",
+            checked ? "border-primary bg-primary text-white" : "border-border",
+          )}
+        >
+          {checked && <Check className="h-3 w-3" />}
+        </span>
+      </label>
+      {checked && children && <div className="mt-3">{children}</div>}
+    </div>
   );
 }
 
@@ -205,85 +185,30 @@ function SectionTitle({ children, hint }: { children: ReactNode; hint?: string }
   );
 }
 
-/** The member's own logins for one service, as cards, and a card to connect
- *  a new one. */
-function LoginCards({
-  conn,
+/** The hire wizard's login section for a personal template: a tile per
+ *  service the organisation has installed, each with its logins. */
+export function TemplateLoginFields({
   logins,
-  chosen,
-  groupName,
-  onChoose,
-  onConnect,
+  departmentId,
 }: {
-  conn: TemplateConnectionDTO;
-  logins: Connection[];
-  chosen: string | undefined;
-  groupName: string;
-  onChoose: (id: string) => void;
-  onConnect: () => void;
+  logins: TemplateLogins;
+  departmentId: string;
 }) {
   const t = useT();
-  return (
-    <fieldset className="space-y-2">
-      <legend className="sr-only">
-        {t(`Your ${conn.label} logins`, `Deine ${conn.label}-Zugänge`)}
-      </legend>
-      {logins.map((c) => (
-        <ChoiceCard
-          key={c.id}
-          type="radio"
-          name={groupName}
-          checked={chosen === c.id}
-          onChange={() => onChoose(c.id)}
-          icon={<ServiceIcon kind={conn.kind} />}
-          title={c.accountLabel || conn.label}
-          hint={fill(t("Your own {service} login", "Dein eigener {service}-Zugang"), {
-            service: conn.label,
-          })}
-        />
-      ))}
-      {logins.length === 0 && (
-        <p className="text-xs text-muted-foreground">
-          {t(
-            `You have no ${conn.label} login of your own yet.`,
-            `Du hast noch keinen eigenen ${conn.label}-Zugang.`,
-          )}
-        </p>
-      )}
-      <button
-        type="button"
-        onClick={onConnect}
-        aria-label={t(`Connect a new one: ${conn.label}`, `Neuen verbinden: ${conn.label}`)}
-        className="flex w-full items-center gap-3 rounded-xl border border-dashed border-border p-3 text-left text-sm text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
-      >
-        <span className="grid h-9 w-9 place-items-center rounded-lg bg-background/60">
-          <Plus className="h-4 w-4" />
-        </span>
-        {t("Connect a new one", "Neuen verbinden")}
-      </button>
-    </fieldset>
-  );
-}
-
-/** The hire wizard's login section for a personal template: which of the
- *  member's own logins the assistant uses, optional ones, and the consent.
- *  A service the organisation has not installed is not offered at all. */
-export function TemplateLoginFields({ logins }: { logins: TemplateLogins }) {
-  const t = useT();
-  const { template, mine, alt, loginFor, optIn, connecting } = logins;
-  const alternatives = template.connectionsAny.filter((a) => a.installed !== false || a.available);
-  const optionals = template.connectionsOptional.filter(
-    (o) => o.installed !== false || o.available,
-  );
+  const { template, alt, loginFor, optIn } = logins;
+  const installed = (c: TemplateConnectionDTO) => c.installed !== false || c.available;
+  const alternatives = template.connectionsAny.filter(installed);
+  const optionals = template.connectionsOptional.filter(installed);
   const offered = alternatives.filter(logins.usable);
-  const chosenAlt = alternatives.find((a) => a.integration === alt);
 
-  const connectAs = (name: string) => (
-    <ConnectDialog
-      integration={name}
-      open={connecting === name}
-      onOpenChange={(o) => logins.setConnecting(o ? name : null)}
-      defaultOwner="me"
+  const loginSelect = (conn: TemplateConnectionDTO) => (
+    <LoginSelect
+      service={conn}
+      departmentId={departmentId}
+      personal
+      value={loginFor[conn.integration] ?? ""}
+      onChange={(id) => logins.setLoginFor((p) => ({ ...p, [conn.integration]: id }))}
+      ariaLabel={t(`Login for ${conn.label}`, `Zugang für ${conn.label}`)}
     />
   );
 
@@ -293,8 +218,8 @@ export function TemplateLoginFields({ logins }: { logins: TemplateLogins }) {
         <section>
           <SectionTitle
             hint={t(
-              "The assistant reads and acts with this account — only for you.",
-              "Der Assistent liest und handelt mit diesem Konto — nur für dich.",
+              "The assistant reads and acts with this login.",
+              "Der Assistent liest und handelt mit diesem Zugang.",
             )}
           >
             {t("Which account should it use?", "Welches Konto soll er nutzen?")}
@@ -307,36 +232,20 @@ export function TemplateLoginFields({ logins }: { logins: TemplateLogins }) {
               )}
             </p>
           ) : (
-            <div className="space-y-3">
-              {alternatives.length > 1 && (
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {alternatives.map((a) => (
-                    <ChoiceCard
-                      key={a.integration}
-                      type="radio"
-                      name="hire-alternative"
-                      checked={alt === a.integration}
-                      disabled={!logins.usable(a)}
-                      onChange={() => logins.setPickedAlt(a.integration)}
-                      icon={<ServiceIcon kind={a.kind} />}
-                      title={a.label}
-                      hint={logins.usable(a) ? undefined : t("Not available", "Nicht verfügbar")}
-                    />
-                  ))}
-                </div>
-              )}
-              {chosenAlt && logins.usable(chosenAlt) && (
-                <LoginCards
-                  conn={chosenAlt}
-                  logins={usableLogins(mine, chosenAlt.integration)}
-                  chosen={loginFor[chosenAlt.integration]}
-                  groupName={`hire-login-${chosenAlt.integration}`}
-                  onChoose={(id) =>
-                    logins.setLoginFor((p) => ({ ...p, [chosenAlt.integration]: id }))
-                  }
-                  onConnect={() => logins.setConnecting(chosenAlt.integration)}
-                />
-              )}
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {alternatives.map((a) => (
+                <ServiceTile
+                  key={a.integration}
+                  type="radio"
+                  name="hire-alternative"
+                  conn={a}
+                  checked={alt === a.integration && logins.usable(a)}
+                  disabled={!logins.usable(a)}
+                  onCheck={() => logins.setPickedAlt(a.integration)}
+                >
+                  {loginSelect(a)}
+                </ServiceTile>
+              ))}
             </div>
           )}
         </section>
@@ -345,57 +254,21 @@ export function TemplateLoginFields({ logins }: { logins: TemplateLogins }) {
       {optionals.length > 0 && (
         <section>
           <SectionTitle>{t("Optional logins", "Optionale Zugänge")}</SectionTitle>
-          <div className="space-y-2">
+          <div className="grid gap-2.5 sm:grid-cols-2">
             {optionals.map((o) => (
-              <div key={o.integration} className="space-y-2">
-                <ChoiceCard
-                  type="checkbox"
-                  checked={!!optIn[o.integration] && logins.usable(o)}
-                  disabled={!logins.usable(o)}
-                  onChange={(on) => logins.setOptIn((p) => ({ ...p, [o.integration]: on }))}
-                  icon={<ServiceIcon kind={o.kind} />}
-                  title={o.label}
-                  hint={logins.usable(o) ? undefined : t("Not available", "Nicht verfügbar")}
-                />
-                {logins.usable(o) && optIn[o.integration] && (
-                  <div className="pl-4">
-                    <LoginCards
-                      conn={o}
-                      logins={usableLogins(mine, o.integration)}
-                      chosen={loginFor[o.integration]}
-                      groupName={`hire-login-${o.integration}`}
-                      onChoose={(id) => logins.setLoginFor((p) => ({ ...p, [o.integration]: id }))}
-                      onConnect={() => logins.setConnecting(o.integration)}
-                    />
-                  </div>
-                )}
-              </div>
+              <ServiceTile
+                key={o.integration}
+                type="checkbox"
+                conn={o}
+                checked={!!optIn[o.integration] && logins.usable(o)}
+                disabled={!logins.usable(o)}
+                onCheck={(on) => logins.setOptIn((p) => ({ ...p, [o.integration]: on }))}
+              >
+                {loginSelect(o)}
+              </ServiceTile>
             ))}
           </div>
         </section>
-      )}
-
-      <section>
-        <SectionTitle>{t("Your consent", "Deine Zustimmung")}</SectionTitle>
-        <ChoiceCard
-          type="checkbox"
-          checked={logins.consent}
-          onChange={(on) => logins.setConsent(on)}
-          icon={<ShieldCheck className="h-4 w-4" />}
-          title={t(
-            "Let this assistant use my account. It acts only for me.",
-            "Diesen Assistenten mein Konto nutzen lassen. Er handelt nur für mich.",
-          )}
-          hint={t(
-            "You can take this back any time on the assistant's page.",
-            "Du kannst das jederzeit auf der Seite des Assistenten zurücknehmen.",
-          )}
-        />
-      </section>
-
-      {alt !== null && connectAs(alt)}
-      {optionals.map((o) =>
-        o.integration !== alt ? <div key={o.integration}>{connectAs(o.integration)}</div> : null,
       )}
     </div>
   );

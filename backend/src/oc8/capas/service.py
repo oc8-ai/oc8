@@ -512,8 +512,9 @@ async def _checked_template_narrowing(
 async def _bind_hire_logins(
     db: AsyncSession, *, agent: Agent, hired_by: uuid.UUID, bindings: Sequence[HireBinding]
 ) -> None:
-    """Fix each bound integration's tools to the member's own login: their
-    own consent (plan Ruling 9), through the one writer of tool access."""
+    """Fix each bound integration's tools to the chosen login -- the member's
+    own (their consent, plan Ruling 9) or an organisation login the personal
+    department has enabled -- through the one writer of tool access."""
     from oc8.connections.access_write import write_tool_access
 
     for binding in bindings:
@@ -528,12 +529,18 @@ async def _bind_hire_logins(
             set_with_manage=False,
             actor_type="operator",
             actor_id=hired_by,
-            audit={
-                "consent": "owner",
-                "confirm_share": True,
-                "target_owner_member_id": str(hired_by),
-                "at_hire": True,
-            },
+            audit=(
+                # An organisation login the personal department has enabled:
+                # the runtime accepts it there (`department_targets`).
+                {"consent": "organisation", "at_hire": True}
+                if binding.organisation
+                else {
+                    "consent": "owner",
+                    "confirm_share": True,
+                    "target_owner_member_id": str(hired_by),
+                    "at_hire": True,
+                }
+            ),
         )
 
 
