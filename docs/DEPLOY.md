@@ -344,12 +344,27 @@ Leave the variable unset rather than empty when you do not use it.
 ## Web search
 
 The Copilot can search the web on a turn where the person switches **Web** on.
-Each organisation can pick its own provider under Settings; to give every
-organisation search without that, set a platform default in `.env`:
+Each organisation can pick its own provider under Settings. Without that, the
+platform default applies.
+
+**Docker Compose brings a default with it.** The stack runs a
+[SearXNG](https://docs.searxng.org/) container (`searxng`, configured in
+`deploy/searxng/settings.yml`) and points the platform default at it, so the
+Web switch works without an account or a key. It publishes no port: only the
+backend and the workers reach it, and it sends the search to public search
+engines from your server's address. A search is made only on a turn where the
+person switched Web on. Engines may slow down or block a server that searches
+a lot; for heavy use pick Brave or Tavily, or your own SearXNG.
+
+To run without it, set `OC8_WEB_SEARCH_PROVIDER=off` in `.env` and start the
+stack with `--scale searxng=0`. The Helm chart does not include SearXNG; there
+the default stays empty until you set `oc8.webSearch.*`.
+
+To use another default, set it in `.env`:
 
 | Variable | Meaning |
 | --- | --- |
-| `OC8_WEB_SEARCH_PROVIDER` | `searxng`, `brave` or `tavily`. Unset: no default. |
+| `OC8_WEB_SEARCH_PROVIDER` | `searxng`, `brave` or `tavily`; `off` for none. Unset: the bundled SearXNG under Docker Compose, no default elsewhere. |
 | `OC8_WEB_SEARCH_BASE_URL` | SearXNG only: its address, e.g. `http://searxng:8080`. |
 | `OC8_WEB_SEARCH_API_KEY` | Brave or Tavily only: the API key. |
 
@@ -572,6 +587,12 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.27.0:** no migrations. The Docker Compose stack now starts a
+  `searxng` container and uses it as the default web search, so the Copilot's
+  Web switch appears for every organisation that has not chosen a provider.
+  A default you already set in `.env` is kept. To stay without one, set
+  `OC8_WEB_SEARCH_PROVIDER=off` and start with `--scale searxng=0` (see
+  *Web search*). Helm installations are unchanged.
 - **Upgrading to 0.25.0:** no migrations, no ordering constraint. Three
   things behave differently:
   - **Auto picks the tier from the current turn.** An *Auto* model used to
