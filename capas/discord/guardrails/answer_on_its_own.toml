@@ -1,0 +1,29 @@
+# The bot answers on its own: it reads, replies to a message where it was
+# written and reacts, without approval. It cannot start a conversation
+# (discord_send_message, discord_send_direct_message), post files, or edit or
+# delete. A preset limits tools, not their arguments, so a reply can be to any
+# message the bot can see; core's outward rule holds it to one reply per
+# message in each task, and the daily count bounds a loop or a flood: at most
+# 200 replies per agent and UTC day. Chat is denser than mail (the mail capa's
+# cap is 50): a support channel easily sees a hundred questions a day, and a
+# long answer split into several messages still counts once.
+# Whoever can write where the bot listens gets an answer, so a stranger can
+# ask it about anything it can read; the summary says so.
+kind = "preset"
+connection = "primary"
+key = "answer_on_its_own"
+label = "Answer on its own, max 200 replies a day"
+summary = "Reads messages and answers them on its own, without approval: it can reply where a message was written and add reactions, up to 200 replies a day per agent (the count resets at 00:00 UTC; a reply counts once it was handed to the tool, even if posting then failed). It answers anyone who can write to it, and may tell them what it knows. It cannot start conversations, send direct messages or files, edit or delete. For a server with sensitive channels, choose Approval before posting."
+recommended = false
+read = true
+modify = true
+approval_actions = []
+approval_eur = ""
+only = [
+    "discord_list_channels", "discord_read_messages", "discord_read_thread",
+    "discord_get_message", "discord_lookup_user", "discord_get_attachment",
+    "discord_reply", "discord_add_reaction",
+]
+limits = [
+    { tools = ["discord_reply"], max = 200, per = "day" },
+]

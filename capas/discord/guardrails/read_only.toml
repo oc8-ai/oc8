@@ -1,0 +1,10 @@
+kind = "preset"
+connection = "primary"
+key = "read_only"
+label = "Read only"
+summary = "Can list channels, read messages and threads, look up users and fetch attachments, but posts, reacts, edits and deletes nothing."
+recommended = false
+read = true
+modify = false
+approval_actions = []
+approval_eur = ""

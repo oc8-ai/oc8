@@ -1,0 +1,11 @@
+# One Discord bot: its token. The bot's name and the servers it is on are
+# Discord's to say; nothing else is stored.
+name = "discord_bot"
+display_name = "Discord bot"
+validate_entry_point = "credential:validate_discord_bot"
+
+[[fields]]
+key = "token"
+label = "Bot token"
+kind = "password"
+help = "Discord Developer Portal -> your application -> Bot -> Reset Token. Anyone with this token can act as the bot: paste it only here."

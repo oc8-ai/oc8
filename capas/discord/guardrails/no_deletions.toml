@@ -1,0 +1,16 @@
+kind = "preset"
+connection = "primary"
+key = "no_deletions"
+label = "With approval, never deletes"
+summary = "Like \"Approval before posting\", except deleting messages is not possible at all."
+recommended = false
+read = true
+modify = true
+approval_actions = ["modify"]
+approval_eur = ""
+only = [
+    "discord_list_channels", "discord_read_messages", "discord_read_thread",
+    "discord_get_message", "discord_lookup_user", "discord_get_attachment",
+    "discord_send_message", "discord_reply", "discord_send_direct_message",
+    "discord_add_reaction", "discord_edit_message", "discord_upload_file",
+]

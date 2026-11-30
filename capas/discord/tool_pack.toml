@@ -1,0 +1,80 @@
+# The tool-pack half of the discord capa. This file's TOP LEVEL *is* the
+# `tool_pack` table -- there is no `[plugin.tool_pack]` wrapper.
+#
+# The connection's name, `discord`, is the capa's tool key: an agent is fixed
+# to one bot login under it, and the `discord.message_received` trigger
+# listens on that same login (oc8.events.sources).
+
+[[connections]]
+key = "primary"
+name = "discord"
+transport = "stdio"
+server_url = ""
+credential_type = "discord_bot"
+
+# env var name -> discord_bot field (mcp_bridge/api.py's TOKEN_ENV says the
+# same; a test holds them together). The token travels as the login's own
+# secret ref and is resolved only when the bridge starts.
+[connections.credential_env_fields]
+DISCORD_BOT_TOKEN = "token"
+
+# Reading changes nothing. Everything else posts, changes or removes something
+# other people see.
+[connections.scopes]
+read = [
+    "discord_list_channels", "discord_read_messages", "discord_read_thread",
+    "discord_get_message", "discord_lookup_user", "discord_get_attachment",
+]
+modify = [
+    "discord_send_message", "discord_reply", "discord_send_direct_message",
+    "discord_add_reaction", "discord_edit_message", "discord_delete_message",
+    "discord_upload_file",
+]
+
+# `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
+# container mount (docker-compose.yml), as for the email capa. httpx and the
+# MCP SDK only, both of which the backend already has.
+[connections.config]
+command = "python"
+args = ["-m", "mcp_bridge"]
+
+# These reach people, exactly as a sent mail does. Core allows one per record
+# per task (focus_spec below names the record): one reply per message, one new
+# message or file per channel, one direct message per user. A long answer is
+# split into several messages inside ONE call, so it still counts once.
+outward_tools = [
+    "discord_send_message", "discord_reply", "discord_send_direct_message",
+    "discord_upload_file",
+]
+irreversible_tools = [
+    "discord_send_message", "discord_reply", "discord_send_direct_message",
+    "discord_upload_file",
+]
+destructive_tools = ["discord_delete_message"]
+# Unlike mail: the message a run answers arrives in its task, so a reply needs
+# no read first. Editing and deleting are held to the bot's own messages by
+# the bridge itself.
+read_before_write = false
+
+[connections.config.env]
+PYTHONPATH = "/app/capas/discord"
+
+# Which record a call is about: the message when it names one, else the
+# channel, else the user.
+[connections.config.focus_spec]
+id_fields = ["message_id", "thread_id", "channel_id", "user_id"]
+search_tools = ["discord_list_channels"]
+
+[connections.config.focus_spec.tool_entities]
+discord_read_messages = "channel"
+discord_read_thread = "thread"
+discord_get_message = "message"
+discord_get_attachment = "message"
+discord_lookup_user = "user"
+discord_send_message = "channel"
+discord_reply = "message"
+discord_send_direct_message = "user"
+discord_add_reaction = "message"
+discord_edit_message = "message"
+discord_delete_message = "message"
+discord_upload_file = "channel"
