@@ -32,6 +32,7 @@ from oc8.authz.permissions import BUDGET, MEMBER, RUN, VIEW, perm
 from oc8.authz.scope import APPROVAL_VIEW, HumanActor
 from oc8.metering.budget import month_start
 from oc8.metering.pricing import active_price_rows, cost_micros_from_price, price_as_of
+from oc8.metering.usage import raw_tokens_in, raw_tokens_out
 from oc8.schemas.dto import (
     ActivityDTO,
     ApprovalDTO,
@@ -169,6 +170,10 @@ async def usage(
                 func.coalesce(func.sum(m.TokenUsageRecord.saved_tokens_out), 0),
                 func.coalesce(func.sum(m.TokenUsageRecord.cache_read_tokens), 0),
                 func.coalesce(func.sum(m.TokenUsageRecord.cache_write_tokens), 0),
+                # What the provider counted, for cost: a token weight changes
+                # the two sums above (what the budget counts), never the bill.
+                func.coalesce(func.sum(raw_tokens_in()), 0),
+                func.coalesce(func.sum(raw_tokens_out()), 0),
             )
             .where(*filters)
             .group_by(col, day, m.TokenUsageRecord.provider, m.TokenUsageRecord.model)
@@ -203,6 +208,8 @@ async def usage(
         saved_out,
         cache_read,
         cache_write,
+        raw_in,
+        raw_out,
     ) in rows:
         key = str(group) if group else "unassigned"
         # `bucket_day` is the midnight start of this bucket's day, but a price
@@ -217,8 +224,8 @@ async def usage(
         cost = (
             cost_micros_from_price(
                 price,
-                int(tokens_in),
-                int(tokens_out),
+                int(raw_in),
+                int(raw_out),
                 cache_read_tokens=int(cache_read),
                 cache_write_tokens=int(cache_write),
                 model=model,
@@ -486,6 +493,8 @@ _USAGE_EXPORT_COLUMNS = [
     "provider",
     "tokensIn",
     "tokensOut",
+    "rawTokensIn",
+    "rawTokensOut",
     "cacheHit",
     "savedTokensIn",
     "savedTokensOut",
@@ -554,6 +563,11 @@ async def export_usage(
 
     Agent and department names are user-supplied and are the live CSV
     injection vector here (see `_csv_safe`).
+
+    `tokensIn`/`tokensOut` are the counted tokens, the figure the budget
+    sums; `rawTokensIn`/`rawTokensOut` are what the provider counted, and
+    differ only where a token weight applied (`oc8.metering.weights`).
+    `costMicros` is priced on the raw ones.
 
     `costMicros` is computed at render time from the versioned `ModelPrice`
     table via `metering/pricing.py`'s `price_as_of` -- cost is deliberately
@@ -633,11 +647,15 @@ async def export_usage(
                 # today must not change what a historical record's export shows
                 # (same historical-accuracy contract as GET /usage).
                 price = price_as_of(price_rows, rec.provider, rec.model, rec.ts)
+                # What the provider counted; the same as the counted tokens
+                # unless a token weight changed them (`oc8.metering.weights`).
+                raw_in = rec.tokens_in if rec.raw_tokens_in is None else rec.raw_tokens_in
+                raw_out = rec.tokens_out if rec.raw_tokens_out is None else rec.raw_tokens_out
                 cost_micros = (
                     cost_micros_from_price(
                         price,
-                        rec.tokens_in,
-                        rec.tokens_out,
+                        raw_in,
+                        raw_out,
                         cache_read_tokens=rec.cache_read_tokens,
                         cache_write_tokens=rec.cache_write_tokens,
                         model=rec.model,
@@ -657,6 +675,8 @@ async def export_usage(
                     provider=rec.provider,
                     tokens_in=rec.tokens_in,
                     tokens_out=rec.tokens_out,
+                    raw_tokens_in=raw_in,
+                    raw_tokens_out=raw_out,
                     cache_hit=rec.cache_hit,
                     saved_tokens_in=rec.saved_tokens_in,
                     saved_tokens_out=rec.saved_tokens_out,
