@@ -1268,6 +1268,9 @@ msgstr ""
 msgid "Choose a department."
 msgstr ""
 
+msgid "Choose a login …"
+msgstr ""
+
 msgid "Choose a login for this assistant."
 msgstr ""
 
@@ -2390,6 +2393,9 @@ msgstr ""
 msgid "Describe step by step what the skill should do…"
 msgstr ""
 
+msgid "Describe the agent yourself: name, role, model, tools and triggers."
+msgstr ""
+
 msgid "Describe them by hand"
 msgstr ""
 
@@ -2972,6 +2978,12 @@ msgstr ""
 msgid "from extra parameters"
 msgstr ""
 
+msgid "From scratch"
+msgstr ""
+
+msgid "From scratch or from a template?"
+msgstr ""
+
 msgid "From store"
 msgstr ""
 
@@ -2982,6 +2994,9 @@ msgid "from the department"
 msgstr ""
 
 msgid "From the template"
+msgstr ""
+
+msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
 msgstr ""
 
 msgid "from their sign-in"
@@ -3063,9 +3078,6 @@ msgid "Guardrails"
 msgstr ""
 
 msgid "Guardrails (one per line)"
-msgstr ""
-
-msgid "Guardrails & Trigger"
 msgstr ""
 
 msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
@@ -3470,9 +3482,6 @@ msgstr ""
 msgid "Let the copilot read this agent's instructions and suggest guardrails"
 msgstr ""
 
-msgid "Let this assistant use my account. It acts only for me."
-msgstr ""
-
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr ""
 
@@ -3609,6 +3618,9 @@ msgid "Login"
 msgstr ""
 
 msgid "Login failed"
+msgstr ""
+
+msgid "Login for {tool}"
 msgstr ""
 
 msgid "Login not usable in any department yet"
@@ -3882,9 +3894,6 @@ msgid "Name updated"
 msgstr ""
 
 msgid "Name your workspace"
-msgstr ""
-
-msgid "Name, role and instructions are filled in from the template — change them as you like."
 msgstr ""
 
 msgid "Narrowed"
@@ -4187,6 +4196,9 @@ msgstr ""
 msgid "No login set up yet"
 msgstr ""
 
+msgid "No login yet — connect one."
+msgstr ""
+
 msgid "No longer updated"
 msgstr ""
 
@@ -4298,7 +4310,7 @@ msgstr ""
 msgid "No tasks yet — start one below."
 msgstr ""
 
-msgid "No template"
+msgid "No template matches your search."
 msgstr ""
 
 msgid "No token usage in this period."
@@ -4667,6 +4679,9 @@ msgstr ""
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr ""
 
+msgid "Or start from a template ({count})"
+msgstr ""
+
 msgid "Organisation"
 msgstr ""
 
@@ -4737,6 +4752,9 @@ msgid "Owner"
 msgstr ""
 
 msgid "Page "
+msgstr ""
+
+msgid "Page {page} of {pages}"
 msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
@@ -5447,9 +5465,6 @@ msgstr ""
 msgid "Routes each turn to a configured tier model"
 msgstr ""
 
-msgid "Rules, then go live."
-msgstr ""
-
 msgid "run"
 msgstr ""
 
@@ -5667,6 +5682,12 @@ msgid "Search sources"
 msgstr ""
 
 msgid "Search sources …"
+msgstr ""
+
+msgid "Search templates"
+msgstr ""
+
+msgid "Search templates …"
 msgstr ""
 
 msgid "Search the web for this message"
@@ -6119,10 +6140,10 @@ msgstr ""
 msgid "standing system prompt"
 msgstr ""
 
-msgid "Start from"
+msgid "Start"
 msgstr ""
 
-msgid "Start from a template"
+msgid "Start from"
 msgstr ""
 
 msgid "Started by hand"
@@ -6314,7 +6335,7 @@ msgstr ""
 msgid "Temperature must be a number"
 msgstr ""
 
-msgid "Template"
+msgid "Template pages"
 msgstr ""
 
 msgid "Temporary — not saved"
@@ -6449,7 +6470,7 @@ msgstr ""
 msgid "The arguments must be a JSON object."
 msgstr ""
 
-msgid "The assistant reads and acts with this account — only for you."
+msgid "The assistant reads and acts with this login."
 msgstr ""
 
 msgid "The assistant returned no answer. Try again or rephrase."
@@ -7214,6 +7235,9 @@ msgstr ""
 msgid "Trigger"
 msgstr ""
 
+msgid "Trigger & review"
+msgstr ""
+
 msgid "Trigger removed"
 msgstr ""
 
@@ -7691,6 +7715,9 @@ msgstr ""
 msgid "When it works"
 msgstr ""
 
+msgid "When it works, then go live."
+msgstr ""
+
 msgid "when this agent runs"
 msgstr ""
 
@@ -7829,9 +7856,6 @@ msgstr ""
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr ""
 
-msgid "You can take this back any time on the assistant's page."
-msgstr ""
-
 msgid "You can't pin that"
 msgstr ""
 
@@ -7916,9 +7940,6 @@ msgstr ""
 msgid "Your company as a living floor — each department a room."
 msgstr ""
 
-msgid "Your consent"
-msgstr ""
-
 msgid "Your dashboard could not be loaded."
 msgstr ""
 
@@ -7935,6 +7956,9 @@ msgid "Your files could not be uploaded. Try again."
 msgstr ""
 
 msgid "Your IT administrator must approve this connection first. Please send them the link below."
+msgstr ""
+
+msgid "Your logins"
 msgstr ""
 
 msgid "Your message"
@@ -7962,9 +7986,6 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
-msgstr ""
-
-msgid "Your own {service} login"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."

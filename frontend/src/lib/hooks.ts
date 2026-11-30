@@ -3562,13 +3562,14 @@ export interface CredentialDTO {
   usedBy?: { departments: string[]; agents: string[] };
 }
 
-export function useCredentials(credentialType?: string) {
+export function useCredentials(credentialType?: string, enabled = true) {
   return useQuery({
     queryKey: ["credentials", credentialType ?? "all"],
     queryFn: () =>
       api.get<CredentialDTO[]>(
         credentialType ? `/credentials?type=${encodeURIComponent(credentialType)}` : "/credentials",
       ),
+    enabled,
   });
 }
 

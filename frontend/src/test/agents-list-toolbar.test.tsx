@@ -34,6 +34,7 @@ const useAgentsMock = vi.fn();
 
 vi.mock("@/lib/hooks", () => ({
   useMyPersonalDepartment: () => ({ data: undefined }),
+  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),

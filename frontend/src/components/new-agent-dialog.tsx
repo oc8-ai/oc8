@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import {
   Check,
   ChevronLeft,
+  LayoutGrid,
   ChevronRight,
   Clock,
   Plug,
@@ -31,7 +32,10 @@ import { preferredPreset } from "@/lib/preferred-preset";
 import { ModelPicker } from "@/components/model-picker";
 import { chatModels } from "@/lib/model-capability";
 import { CronBuilder } from "@/components/cron-builder";
+import { LoginSelect } from "@/components/login-select";
 import { CredentialPicker } from "@/components/credential-picker";
+import type { LoginOwner } from "@/lib/login-options";
+import { AgentTemplateGallery } from "@/components/agent-template-gallery";
 import {
   type PersonalTemplateDTO,
   type TemplateAgentPreview,
@@ -47,6 +51,7 @@ import {
   useModelProviders,
   useModels,
   useMyPersonalDepartment,
+  useOpenMyPersonalDepartment,
   usePersonalTemplates,
 } from "@/lib/hooks";
 import { useMay } from "@/lib/governance-hooks";
@@ -103,6 +108,12 @@ function templateTriggers(template: TemplateOption, alt: string | null): string[
 function wizardSteps(t: (en: string, de?: string) => string) {
   return [
     {
+      key: "start",
+      title: t("Start", "Start"),
+      subtitle: t("From scratch or from a template?", "Von Grund auf oder aus einer Vorlage?"),
+      icon: LayoutGrid,
+    },
+    {
       key: "identity",
       title: t("Name & Role", "Name & Rolle"),
       subtitle: t("Who is this agent?", "Wer ist dieser Agent?"),
@@ -122,8 +133,8 @@ function wizardSteps(t: (en: string, de?: string) => string) {
     },
     {
       key: "launch",
-      title: t("Guardrails & Trigger", "Guardrails & Auslöser"),
-      subtitle: t("Rules, then go live.", "Regeln, dann live."),
+      title: t("Trigger & review", "Auslöser & Prüfen"),
+      subtitle: t("When it works, then go live.", "Wann er arbeitet, dann live."),
       icon: Shield,
     },
   ];
@@ -192,32 +203,42 @@ export function NewAgentDialog({
   const [templateId, setTemplateId] = useState("");
   const selectedDept = departments.find((d) => d.id === identity.departmentId);
   const isPersonalDept = selectedDept?.kind === "personal";
-  const { data: personalTemplates } = usePersonalTemplates(
-    open && isPersonalDept && !!mine?.enabled,
-  );
-  const { data: deptTemplates } = useAgentTemplates(
-    open && !!selectedDept && !isPersonalDept && may("plugin:manage"),
-  );
+  // Every template the person may start from, whatever department is
+  // picked: personal ones (hired into their personal department) and, for
+  // whoever manages capas, the department templates. A template is never
+  // used up: it stays here for the next hire.
+  const { data: personalTemplates } = usePersonalTemplates(open && !!mine?.enabled);
+  const { data: deptTemplates } = useAgentTemplates(open && may("plugin:manage"));
   const templateOptions: TemplateOption[] = useMemo(
-    () =>
-      isPersonalDept
-        ? (Array.isArray(personalTemplates) ? personalTemplates : []).map((tpl) => ({
-            capaId: tpl.capaId,
-            label: tpl.label,
-            summary: tpl.summary,
-            agent: tpl.agent,
-            personal: tpl,
-          }))
-        : (Array.isArray(deptTemplates) ? deptTemplates : []).map((tpl) => ({
-            capaId: tpl.capaId,
-            label: tpl.label,
-            summary: tpl.summary,
-            agent: tpl.agent,
-          })),
-    [isPersonalDept, personalTemplates, deptTemplates],
+    () => [
+      ...(Array.isArray(personalTemplates) ? personalTemplates : []).map((tpl) => ({
+        capaId: tpl.capaId,
+        label: tpl.label,
+        summary: tpl.summary,
+        agent: tpl.agent,
+        personal: tpl,
+      })),
+      ...(Array.isArray(deptTemplates) ? deptTemplates : []).map((tpl) => ({
+        capaId: tpl.capaId,
+        label: tpl.label,
+        summary: tpl.summary,
+        agent: tpl.agent,
+      })),
+    ],
+    [personalTemplates, deptTemplates],
   );
   const template = templateOptions.find((o) => o.capaId === templateId) ?? null;
   const personalTemplate = template?.personal ?? null;
+  // A personal template is hired into the personal department, a
+  // department template into any other one; from scratch, anywhere.
+  const departmentChoices = useMemo(
+    () =>
+      !template
+        ? departments
+        : departments.filter((d) => (d.kind === "personal") === !!template.personal),
+    [departments, template],
+  );
+  const openMine = useOpenMyPersonalDepartment();
   // An administrator may hand their own personal assistant any tool: what
   // the personal frame lacks is added to it on hire (they may change that
   // frame anyway). Everyone else picks from what the frame offers.
@@ -248,6 +269,11 @@ export function NewAgentDialog({
   const { data: deptTools } = useDepartmentTools(identity.departmentId);
   const frameTools = (deptTools?.tools ?? {}) as Record<string, Record<string, unknown>>;
   const [credentialId, setCredentialId] = useState<Record<string, string>>({});
+  // Whose login was picked per tool: the person's own is bound with their
+  // consent to share it, an organisation one through the login endpoint.
+  const [credentialOwner, setCredentialOwner] = useState<Record<string, LoginOwner>>({});
+  // The tool whose new organisation login is being created inline.
+  const [creatingLoginFor, setCreatingLoginFor] = useState<string | null>(null);
   // Picking (or creating) a login happens inline via CredentialPicker --
   // the same "select or create new" control the Capa setup form uses, not
   // a stacked modal, and no free-text scopes field (live user feedback:
@@ -266,11 +292,6 @@ export function NewAgentDialog({
         : departments[0].id;
     setIdentity((prev) => ({ ...prev, departmentId: preselected }));
   }, [departments, identity.departmentId, defaultDepartmentId]);
-
-  // Templates belong to a department kind: another department drops the pick.
-  useEffect(() => {
-    setTemplateId("");
-  }, [identity.departmentId]);
 
   // Deterministic-ish avatar color based on name
   useEffect(() => {
@@ -310,15 +331,17 @@ export function NewAgentDialog({
     setTrigger("on-demand");
     setCronExpression(DEFAULT_CRON);
     setCredentialId({});
+    setCredentialOwner({});
   }
 
-  function pickCredential(toolKey: string, picked: string) {
+  function pickCredential(toolKey: string, picked: string, owner: LoginOwner = "organisation") {
     setCredentialId((s) => {
       const next = { ...s };
       if (picked) next[toolKey] = picked;
       else delete next[toolKey];
       return next;
     });
+    setCredentialOwner((s) => ({ ...s, [toolKey]: owner }));
   }
 
   // The picked logins become the new agent's fixed access, one per tool.
@@ -328,6 +351,13 @@ export function NewAgentDialog({
       const credentialType = connections.find((c) => c.name === toolKey)?.credentialType;
       if (!credentialType) continue;
       try {
+        if (credentialOwner[toolKey] === "me") {
+          await api.put(
+            `/agents/${encodeURIComponent(agentId)}/tool-access/${encodeURIComponent(toolKey)}`,
+            { mode: "fixed", credentialId: picked, confirmShare: true },
+          );
+          continue;
+        }
         await createLogin.mutateAsync({
           name: toolKey,
           credentialType,
@@ -437,6 +467,10 @@ export function NewAgentDialog({
 
   function pickTemplate(capaId: string) {
     setTemplateId(capaId);
+    setTools([]);
+    setToolPolicies({});
+    setCredentialId({});
+    setCredentialOwner({});
     const picked = templateOptions.find((o) => o.capaId === capaId);
     if (!picked) return;
     setIdentity((prev) => ({
@@ -444,10 +478,34 @@ export function NewAgentDialog({
       name: picked.agent.name,
       role: picked.agent.roleTitle,
       description: picked.agent.mission,
+      departmentId: departmentFor(picked, prev.departmentId),
     }));
-    setTools([]);
-    setToolPolicies({});
-    setCredentialId({});
+    // Hiring from a personal template needs the personal department listed.
+    if (picked.personal && !mine?.department) openMine.mutate();
+  }
+
+  function pickStart(capaId: string) {
+    if (capaId) {
+      pickTemplate(capaId);
+      return;
+    }
+    if (templateId) {
+      setTemplateId("");
+      setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
+    }
+  }
+
+  // The department a template is hired into: the personal one for a
+  // personal template, else the current one if it fits, the one the wizard
+  // was opened from, or the first standard department.
+  function departmentFor(picked: TemplateOption, current: string): string {
+    if (picked.personal) return mine?.department?.id ?? current;
+    const standard = departments.filter((d) => d.kind !== "personal");
+    if (standard.some((d) => d.id === current)) return current;
+    if (defaultDepartmentId && standard.some((d) => d.id === defaultDepartmentId)) {
+      return defaultDepartmentId;
+    }
+    return standard[0]?.id ?? "";
   }
 
   // A hire from a template: the template's tools, skills and triggers, with
@@ -710,12 +768,13 @@ export function NewAgentDialog({
     }
   }
 
+  const stepKey = steps[step].key;
   const canProceed =
-    step === 0
+    stepKey === "identity"
       ? identity.name.trim().length > 0 &&
         identity.role.trim().length > 0 &&
-        identity.departmentId.length > 0
-      : step === 2 && personalTemplate
+        departmentChoices.some((d) => d.id === identity.departmentId)
+      : stepKey === "tools" && personalTemplate
         ? logins.ready
         : true;
 
@@ -771,7 +830,7 @@ export function NewAgentDialog({
                 }}
               />
             </div>
-            <ol className="mt-3 grid grid-cols-4 gap-2">
+            <ol className="mt-3 grid grid-cols-5 gap-2">
               {steps.map((s, i) => (
                 <li key={s.key} className="flex min-w-0 items-center gap-2">
                   <span
@@ -809,47 +868,41 @@ export function NewAgentDialog({
           key={step}
           className="max-h-[62vh] space-y-4 overflow-y-auto px-6 py-6 animate-in fade-in slide-in-from-right-2 duration-300"
         >
-          {step === 0 && (
+          {stepKey === "start" && (
+            <AgentTemplateGallery
+              templates={templateOptions.map((o) => ({
+                capaId: o.capaId,
+                label: o.label,
+                summary: o.summary,
+                personal: !!o.personal,
+              }))}
+              selected={templateId}
+              onSelect={pickStart}
+            />
+          )}
+
+          {stepKey === "identity" && (
             <>
               <AgentIdentityFields
                 value={identity}
                 onChange={setIdentity}
-                departments={departments}
+                departments={departmentChoices}
               />
-              {templateOptions.length > 0 && (
-                <Field label={t("Start from a template", "Aus einer Vorlage starten")}>
-                  <select
-                    aria-label={t("Template", "Vorlage")}
-                    value={templateId}
-                    onChange={(e) =>
-                      e.target.value ? pickTemplate(e.target.value) : setTemplateId("")
-                    }
-                    className="w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
-                  >
-                    <option value="">{t("No template", "Ohne Vorlage")}</option>
-                    {templateOptions.map((o) => (
-                      <option key={o.capaId} value={o.capaId}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                  {template?.summary && (
-                    <p className="mt-1 text-[11px] text-muted-foreground">{template.summary}</p>
+              {template && (
+                <p className="text-[11px] text-muted-foreground">
+                  {fill(
+                    t(
+                      "From the template “{template}”: name, role and instructions are filled in — change them as you like.",
+                      "Aus der Vorlage „{template}“: Name, Rolle und Anweisungen sind vorausgefüllt — ändere sie nach Belieben.",
+                    ),
+                    { template: template.label },
                   )}
-                  {template && (
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      {t(
-                        "Name, role and instructions are filled in from the template — change them as you like.",
-                        "Name, Rolle und Anweisungen sind aus der Vorlage vorausgefüllt — ändere sie nach Belieben.",
-                      )}
-                    </p>
-                  )}
-                </Field>
+                </p>
               )}
             </>
           )}
 
-          {step === 1 && (
+          {stepKey === "model" && (
             <ModelPicker
               models={models}
               providers={providers}
@@ -858,14 +911,18 @@ export function NewAgentDialog({
             />
           )}
 
-          {step === 2 && template && (
+          {stepKey === "tools" && template && (
             <TemplateToolsStep
               template={template}
-              loginsSection={personalTemplate ? <TemplateLoginFields logins={logins} /> : null}
+              loginsSection={
+                personalTemplate ? (
+                  <TemplateLoginFields logins={logins} departmentId={identity.departmentId} />
+                ) : null
+              }
             />
           )}
 
-          {step === 2 && !template && (
+          {stepKey === "tools" && !template && (
             <div className="space-y-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
@@ -908,7 +965,8 @@ export function NewAgentDialog({
                   .map((i) => {
                     const Icon = i.icon;
                     const inFrame = frameState(i.id);
-                    const credentialType = connections.find((c) => c.name === i.id)?.credentialType;
+                    const conn = connections.find((c) => c.name === i.id);
+                    const credentialType = conn?.credentialType;
                     const pickedCredentialId = credentialId[i.id] ?? "";
                     return (
                       <div
@@ -938,11 +996,37 @@ export function NewAgentDialog({
                         </div>
                         {credentialType && (
                           <div className="w-full min-w-0 border-t border-border/60 pt-2">
-                            <CredentialPicker
-                              credentialType={credentialType}
-                              value={pickedCredentialId}
-                              onChange={(picked) => pickCredential(i.id, picked)}
-                            />
+                            {creatingLoginFor === i.id ? (
+                              <CredentialPicker
+                                credentialType={credentialType}
+                                value={pickedCredentialId}
+                                createOnly
+                                onCancelCreate={() => setCreatingLoginFor(null)}
+                                onChange={(picked) => {
+                                  pickCredential(i.id, picked, "organisation");
+                                  setCreatingLoginFor(null);
+                                }}
+                              />
+                            ) : (
+                              <LoginSelect
+                                onConnectNew={
+                                  isPersonalDept ? undefined : () => setCreatingLoginFor(i.id)
+                                }
+                                service={{
+                                  integration: conn?.pluginName ?? null,
+                                  kind: "credential",
+                                  credentialType,
+                                  provider: null,
+                                }}
+                                departmentId={identity.departmentId}
+                                personal={isPersonalDept}
+                                value={pickedCredentialId}
+                                onChange={(picked, owner) => pickCredential(i.id, picked, owner)}
+                                ariaLabel={fill(t("Login for {tool}", "Zugang für {tool}"), {
+                                  tool: i.name,
+                                })}
+                              />
+                            )}
                           </div>
                         )}
                         {inFrame !== "enabled" && (
@@ -980,7 +1064,7 @@ export function NewAgentDialog({
             />
           )}
 
-          {step === 3 && (
+          {stepKey === "launch" && (
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,320px)]">
               <div className="space-y-4">
                 {template && template.agent.triggers.length > 0 && (

@@ -1,6 +1,8 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
+// Pointer-capture stubs Radix Select needs in jsdom.
+import "./setup";
 import { NewAgentDialog } from "@/components/new-agent-dialog";
 
 const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
@@ -48,6 +50,7 @@ const departmentToolsMock = vi.fn().mockReturnValue({
 
 vi.mock("@/lib/hooks", () => ({
   useMyPersonalDepartment: () => ({ data: undefined }),
+  useOpenMyPersonalDepartment: () => ({ mutate: () => {}, mutateAsync: async () => ({}) }),
   usePersonalTemplates: () => ({ data: [] }),
   useAgentTemplates: () => ({ data: [] }),
   useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -78,17 +81,44 @@ vi.mock("@/lib/agent-versions", async (importOriginal) => {
   return { ...actual, usePublishHireFollowUps: () => ({ mutateAsync: publishHireMock }) };
 });
 
+// An administrator: sees every organisation login in the login dropdown.
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
+const { myConnectionsMock, apiPutMock } = vi.hoisted(() => ({
+  myConnectionsMock: vi.fn().mockReturnValue({ data: [] }),
+  apiPutMock: vi.fn().mockResolvedValue({}),
+}));
+vi.mock("@/lib/connections", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/connections")>();
+  return { ...actual, useMyConnections: () => myConnectionsMock() };
+});
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, api: { ...actual.api, put: apiPutMock } };
+});
+
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
 function renderDialog(defaultDepartmentId?: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <NewAgentDialog open onOpenChange={() => {}} defaultDepartmentId={defaultDepartmentId} />
     </QueryClientProvider>,
   );
+  // The start step: from scratch (the default) -> name & role.
+  fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+  return view;
+}
+
+/** Picks `name` in the login dropdown of the tool tile. */
+function pickLogin(name: RegExp) {
+  // Radix opens its select from the keyboard in jsdom (no PointerEvent).
+  const trigger = screen.getByRole("combobox", { name: /Login for/i });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(screen.getByRole("option", { name }));
 }
 
 function fillIdentityAndGoToTools() {
@@ -116,6 +146,9 @@ beforeEach(() => {
   createCredentialMock.mockReset();
   setNarrowingMock.mockClear();
   publishHireMock.mockClear();
+  myConnectionsMock.mockReset();
+  myConnectionsMock.mockReturnValue({ data: [] });
+  apiPutMock.mockClear();
   departmentToolsMock.mockReset();
   departmentToolsMock.mockReturnValue({
     data: { tools: { Odoo: { enabled: true, read: true, modify: true } } },
@@ -162,8 +195,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     fillIdentityAndGoToTools();
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(screen.getByText(/select a credential/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /create new/i })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /Login for Odoo/i })).toBeInTheDocument();
+    expect(screen.getByText(/choose a login/i)).toBeInTheDocument();
     expect(screen.queryByLabelText(/approval/i)).not.toBeInTheDocument();
   });
 
@@ -173,8 +206,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     fillIdentityAndGoToTools();
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(screen.queryByText(/select a credential/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /create new/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /Login for/i })).not.toBeInTheDocument();
   });
 
   it("grants a tool the department doesn't offer to the new agent alone, after fixing its login (E2E F5)", async () => {
@@ -196,7 +228,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(screen.getByText(/only for this agent/i)).toBeInTheDocument();
     expect(screen.queryByText(/not yet enabled for this department/i)).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "cred-1" } });
+    pickLogin(/oc8-local/);
 
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
@@ -276,10 +308,8 @@ describe("NewAgentDialog: inline credential picker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "cred-1" } });
-    await waitFor(() =>
-      expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("cred-1"),
-    );
+    pickLogin(/oc8-local/);
+    expect(screen.getByRole("combobox", { name: /Login for/i })).toHaveTextContent("oc8-local");
     // Nothing is created before the agent exists.
     expect(createLoginMock).not.toHaveBeenCalled();
 
@@ -328,7 +358,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     fillIdentityAndGoToTools();
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "cred-1" } });
+    pickLogin(/oc8-local/);
     fireEvent.click(screen.getByRole("button", { name: /Next/i }));
     fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
     await waitFor(() => expect(createLoginMock).toHaveBeenCalled());
@@ -373,7 +403,7 @@ describe("NewAgentDialog: inline credential picker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add tool" }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
-    fireEvent.click(screen.getByRole("button", { name: /create new/i }));
+    pickLogin(/connect a new one/i);
     expect(screen.queryByLabelText(/tool/i)).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Password", { exact: false }), {
       target: { value: "secret1" },

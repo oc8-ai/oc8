@@ -1,0 +1,69 @@
+import { useMemo } from "react";
+import { type Connection, useMyConnections } from "@/lib/connections";
+import { useMay } from "@/lib/governance-hooks";
+import { type CredentialDTO, useCredentials } from "@/lib/hooks";
+
+export type LoginOwner = "me" | "organisation";
+
+/** What a login of one service is: a credential of a type, or a sign-in with
+ *  a provider. `integration` names the capa, for connecting a new one. */
+export interface LoginService {
+  integration: string | null;
+  kind: "credential" | "oauth" | string;
+  credentialType: string | null;
+  provider: string | null;
+}
+
+export interface LoginOption {
+  id: string;
+  label: string;
+  owner: LoginOwner;
+}
+
+function ownUsable(c: Connection, service: LoginService): boolean {
+  if (c.owner !== "me") return false;
+  if (service.kind === "oauth") {
+    return (
+      c.kind === "oauth" &&
+      c.provider === service.provider &&
+      c.status === "active" &&
+      c.grantType !== "device_code"
+    );
+  }
+  return (
+    c.kind === "credential" &&
+    c.credentialType === service.credentialType &&
+    c.status !== "failed" &&
+    !(c.incomplete && c.incomplete.length > 0)
+  );
+}
+
+/** Whether an organisation login serves `departmentId`: enabled for it or
+ *  for every department (what the runtime accepts without an administrator). */
+export function enabledFor(cred: CredentialDTO, departmentId: string): boolean {
+  return !!cred.allDepartments || (cred.departmentIds ?? []).includes(departmentId);
+}
+
+/** The logins a hire into `departmentId` may use for `service`: the person's
+ *  own first, then the organisation's. An organisation login must be enabled
+ *  for the department -- in a personal department always, elsewhere unless
+ *  an administrator (who may bind any) is hiring. */
+export function useLoginOptions(
+  service: LoginService,
+  { departmentId, personal }: { departmentId: string; personal: boolean },
+): LoginOption[] {
+  const may = useMay();
+  const isAdmin = may("integration:manage");
+  const { data: mine } = useMyConnections();
+  const orgWanted = service.kind !== "oauth" && !!service.credentialType && may("secret:view");
+  const { data: org } = useCredentials(service.credentialType ?? undefined, orgWanted);
+  return useMemo(() => {
+    const own = (Array.isArray(mine) ? mine : [])
+      .filter((c) => ownUsable(c, service))
+      .map((c) => ({ id: c.id, label: c.accountLabel, owner: "me" as const }));
+    const shared = (orgWanted && Array.isArray(org) ? org : [])
+      .filter((c) => (personal || !isAdmin ? enabledFor(c, departmentId) : true))
+      .map((c) => ({ id: c.id, label: c.name, owner: "organisation" as const }));
+    return [...own, ...shared];
+  }, [mine, org, orgWanted, service, personal, isAdmin, departmentId]);
+}

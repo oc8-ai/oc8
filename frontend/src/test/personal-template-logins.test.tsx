@@ -1,13 +1,13 @@
-// The hire wizard's login section for a personal template: one of the
-// member's own logins for the template's alternatives, optional ones, and
-// the consent -- and the hire body's login part they make.
+// The hire wizard's login section for a personal template: a tile per
+// service, each with a dropdown of logins -- the person's own first, then the
+// organisation's enabled for their personal department -- and the hire
+// body's login part it makes. Choosing the login is the consent.
+import "./setup";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getMock, connectOpen, seen } = vi.hoisted(() => ({
-  getMock: vi.fn(),
-  connectOpen: vi.fn(),
+const { seen, state } = vi.hoisted(() => ({
   seen: {
     current: null as null | {
       ready: boolean;
@@ -15,17 +15,21 @@ const { getMock, connectOpen, seen } = vi.hoisted(() => ({
       frameToolKeys: () => string[];
     },
   },
+  state: { mine: [] as unknown[], org: [] as unknown[] },
 }));
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
-  return { ...actual, api: { get: getMock, post: vi.fn() } };
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => true }));
+vi.mock("@/lib/connections", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/connections")>();
+  return { ...actual, useMyConnections: () => ({ data: state.mine }) };
+});
+vi.mock("@/lib/hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/hooks")>();
+  return { ...actual, useCredentials: () => ({ data: state.org }) };
 });
 vi.mock("@/components/connections/connect-dialog", () => ({
-  ConnectDialog: ({ integration, open }: { integration: string; open: boolean }) => {
-    if (open) connectOpen(integration);
-    return open ? <div>connect-dialog:{integration}</div> : null;
-  },
+  ConnectDialog: ({ integration, open }: { integration: string; open: boolean }) =>
+    open ? <div>connect-dialog:{integration}</div> : null,
 }));
 
 import { TemplateLoginFields, useTemplateLogins } from "@/components/personal-template-logins";
@@ -38,6 +42,8 @@ const EMAIL = {
   provider: null,
   credentialType: "mail_account",
   available: true,
+  installed: true,
+  toolKey: "email_tools",
 };
 const base: PersonalTemplateDTO = {
   capaId: "c1",
@@ -50,7 +56,7 @@ const base: PersonalTemplateDTO = {
   connectionsAny: [EMAIL],
   connectionsOptional: [],
 };
-const LOGIN = {
+const MINE = {
   id: "l1",
   kind: "credential",
   integration: "email",
@@ -60,24 +66,31 @@ const LOGIN = {
   owner: "me",
   status: "ok",
 };
-const CONSENT = /let this assistant use my account/i;
-
-let mine: unknown[];
+const ORG_ALL = {
+  id: "o1",
+  name: "info@company",
+  credentialType: "mail_account",
+  allDepartments: true,
+  departmentIds: [],
+};
+const ORG_ELSEWHERE = {
+  id: "o2",
+  name: "sales@company",
+  credentialType: "mail_account",
+  allDepartments: false,
+  departmentIds: ["d-sales"],
+};
 
 beforeEach(() => {
-  getMock.mockReset();
-  connectOpen.mockReset();
   seen.current = null;
-  mine = [LOGIN];
-  getMock.mockImplementation((path: string) =>
-    Promise.resolve(path === "/connections/mine" ? mine : []),
-  );
+  state.mine = [MINE];
+  state.org = [ORG_ALL, ORG_ELSEWHERE];
 });
 
 function Harness({ template, admin }: { template: PersonalTemplateDTO; admin?: boolean }) {
   const logins = useTemplateLogins(template, admin);
   seen.current = logins;
-  return <TemplateLoginFields logins={logins} />;
+  return <TemplateLoginFields logins={logins} departmentId="p1" />;
 }
 
 function renderFields(tpl: PersonalTemplateDTO = base, admin = false) {
@@ -91,12 +104,19 @@ function renderFields(tpl: PersonalTemplateDTO = base, admin = false) {
   return { rerender: (t: PersonalTemplateDTO) => view.rerender(ui(t)) };
 }
 
+function openLogins(service = /Login for Email/) {
+  const trigger = screen.getByRole("combobox", { name: service });
+  trigger.focus();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+}
+
 describe("TemplateLoginFields", () => {
-  it("is ready with a chosen own login and consent, and names that login", async () => {
+  it("is ready once a login is chosen, without a consent tick", () => {
     renderFields();
-    fireEvent.click(await screen.findByLabelText(/ada@x/));
     expect(seen.current?.ready).toBe(false);
-    fireEvent.click(screen.getByLabelText(CONSENT));
+    expect(screen.queryByText(/consent/i)).toBeNull();
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /ada@x/ }));
     expect(seen.current?.ready).toBe(true);
     expect(seen.current?.body()).toEqual({
       connection: { integration: "email", credentialId: "l1" },
@@ -104,110 +124,135 @@ describe("TemplateLoginFields", () => {
     });
   });
 
-  it("names an OAuth login as oauthConnectionId", async () => {
-    mine = [
+  it("lists the own login first, then organisation logins enabled for the department, tagged", () => {
+    renderFields();
+    openLogins();
+    const options = screen.getAllByRole("option").map((o) => o.textContent ?? "");
+    expect(options[0]).toMatch(/ada@x.*Mine/);
+    expect(options[1]).toMatch(/info@company.*Organisation/);
+    // Enabled for another department only: not offered here.
+    expect(options.some((o) => o.includes("sales@company"))).toBe(false);
+    expect(options[options.length - 1]).toMatch(/Connect a new one/);
+  });
+
+  it("binds an organisation login the department has enabled", () => {
+    renderFields();
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /info@company/ }));
+    expect(seen.current?.ready).toBe(true);
+    expect(seen.current?.body()).toMatchObject({
+      connection: { integration: "email", credentialId: "o1" },
+    });
+  });
+
+  it("names an OAuth login as oauthConnectionId", () => {
+    state.mine = [
       {
-        ...LOGIN,
-        id: "o1",
+        ...MINE,
+        id: "g1",
         kind: "oauth",
-        integration: "microsoft365",
-        provider: "microsoft",
-        accountLabel: "ada@ms",
+        integration: "google_workspace",
+        provider: "google",
+        credentialType: null,
+        accountLabel: "ada@gmail",
         status: "active",
       },
     ];
     renderFields({
       ...base,
       connectionsAny: [
-        { ...EMAIL, integration: "microsoft365", kind: "oauth", provider: "microsoft" },
+        {
+          ...EMAIL,
+          integration: "google_workspace",
+          label: "Google",
+          kind: "oauth",
+          provider: "google",
+          credentialType: null,
+        },
       ],
     });
-    fireEvent.click(await screen.findByLabelText(/ada@ms/));
+    openLogins(/Login for Google/);
+    fireEvent.click(screen.getByRole("option", { name: /ada@gmail/ }));
     expect(seen.current?.body()).toMatchObject({
-      connection: { integration: "microsoft365", oauthConnectionId: "o1" },
+      connection: { integration: "google_workspace", oauthConnectionId: "g1" },
     });
   });
 
-  it("is not ready until a login is chosen", async () => {
-    mine = [LOGIN, { ...LOGIN, id: "l2", accountLabel: "bob@x" }];
+  it("does not offer a failed own login", () => {
+    state.mine = [{ ...MINE, status: "failed" }];
     renderFields();
-    fireEvent.click(await screen.findByLabelText(CONSENT));
-    expect(seen.current?.ready).toBe(false);
+    openLogins();
+    expect(screen.queryByRole("option", { name: /ada@x/ })).toBeNull();
   });
 
-  it("does not offer a failed login", async () => {
-    mine = [{ ...LOGIN, status: "failed" }];
+  it("opens the connect dialog for a new login", () => {
     renderFields();
-    expect(await screen.findByRole("button", { name: /connect a new one/i })).toBeInTheDocument();
-    expect(screen.queryByLabelText(/ada@x/)).toBeNull();
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /Connect a new one/ }));
+    expect(screen.getByText("connect-dialog:email")).toBeInTheDocument();
   });
 
-  it("marks an unavailable alternative and preselects the only available one", async () => {
+  it("shows a tile per service and the dropdown only on the chosen one", () => {
     renderFields({
       ...base,
       connectionsAny: [
-        { ...EMAIL, available: false },
-        { ...EMAIL, integration: "gmail", label: "Gmail", kind: "oauth", provider: "google" },
+        EMAIL,
+        { ...EMAIL, integration: "ms", label: "Microsoft 365", toolKey: "ms_tools" },
       ],
     });
-    expect(await screen.findByLabelText(/^Email/)).toBeDisabled();
-    expect(screen.getByText(/not available/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/^Gmail/)).toBeChecked();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Microsoft 365/));
+    expect(screen.getByRole("combobox", { name: /Login for Microsoft 365/ })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /Login for Email/ })).toBeNull();
   });
 
-  it("offers connecting a new login when the member has none", async () => {
-    mine = [];
-    renderFields();
-    fireEvent.click(await screen.findByRole("button", { name: /connect a new one/i }));
-    expect(await screen.findByText("connect-dialog:email")).toBeInTheDocument();
-  });
-
-  it("adds a ticked optional login", async () => {
-    mine = [LOGIN, { ...LOGIN, id: "n1", integration: "notes", accountLabel: "notes@x" }];
+  it("adds a ticked optional login", () => {
     renderFields({
       ...base,
-      connectionsOptional: [{ ...EMAIL, integration: "notes", label: "Notes" }],
+      connectionsOptional: [
+        { ...EMAIL, integration: "notes", label: "Notes", toolKey: "notes_tools" },
+      ],
     });
-    fireEvent.click(await screen.findByLabelText(/ada@x/));
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /ada@x/ }));
     fireEvent.click(screen.getByLabelText(/^Notes/));
-    fireEvent.click(await screen.findByLabelText(/notes@x/));
-    fireEvent.click(screen.getByLabelText(CONSENT));
+    expect(seen.current?.ready).toBe(false);
+    openLogins(/Login for Notes/);
+    fireEvent.click(screen.getByRole("option", { name: /info@company/ }));
     expect(seen.current?.ready).toBe(true);
     expect(seen.current?.body()).toMatchObject({
-      optionalConnections: [{ integration: "notes", credentialId: "n1" }],
+      optionalConnections: [{ integration: "notes", credentialId: "o1" }],
     });
   });
 
-  it("is not ready once the chosen alternative became unavailable", async () => {
+  it("is not ready once the chosen service became unavailable", () => {
     const view = renderFields();
-    fireEvent.click(await screen.findByLabelText(/ada@x/));
-    fireEvent.click(screen.getByLabelText(CONSENT));
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /ada@x/ }));
     expect(seen.current?.ready).toBe(true);
     view.rerender({ ...base, connectionsAny: [{ ...EMAIL, available: false }] });
     expect(seen.current?.ready).toBe(false);
   });
 
-  it("starts consent over for a new offer", async () => {
+  it("starts over for a new offer", () => {
     const view = renderFields();
-    fireEvent.click(await screen.findByLabelText(/ada@x/));
-    fireEvent.click(screen.getByLabelText(CONSENT));
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /ada@x/ }));
     view.rerender({ ...base, hireToken: "tok2" });
-    expect(screen.getByLabelText(CONSENT)).not.toBeChecked();
+    expect(seen.current?.ready).toBe(false);
   });
 
-  it("asks only consent for a template with grants and no login", async () => {
+  it("is ready at once for a template that needs no login", () => {
     renderFields({ ...base, connectionsAny: [] });
-    fireEvent.click(await screen.findByLabelText(CONSENT));
-    expect(screen.queryByRole("button", { name: /connect a new one/i })).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     expect(seen.current?.ready).toBe(true);
-    expect(getMock).not.toHaveBeenCalledWith("/connections/mine");
   });
 
-  it("does not offer a service the organisation has not installed", async () => {
+  it("does not offer a service the organisation has not installed", () => {
     renderFields({
       ...base,
       connectionsAny: [
-        { ...EMAIL, toolKey: "email_tools", installed: true },
+        EMAIL,
         {
           ...EMAIL,
           integration: "google_workspace",
@@ -219,25 +264,21 @@ describe("TemplateLoginFields", () => {
         },
       ],
     });
-    expect(await screen.findByLabelText(/ada@x/)).toBeInTheDocument();
     expect(screen.queryByText("google_workspace")).toBeNull();
     expect(screen.queryByText(/not available/i)).toBeNull();
   });
 
-  it("lets an administrator pick an installed service the personal frame lacks", async () => {
-    const offFrame = { ...EMAIL, available: false, installed: true, toolKey: "email_tools" };
-    renderFields({ ...base, connectionsAny: [offFrame] }, true);
-    fireEvent.click(await screen.findByLabelText(/ada@x/));
-    fireEvent.click(screen.getByLabelText(CONSENT));
+  it("lets an administrator pick an installed service the personal frame lacks", () => {
+    renderFields({ ...base, connectionsAny: [{ ...EMAIL, available: false }] }, true);
+    openLogins();
+    fireEvent.click(screen.getByRole("option", { name: /ada@x/ }));
     expect(seen.current?.ready).toBe(true);
-    // The wizard adds this to the personal frame before the hire.
     expect(seen.current?.frameToolKeys()).toEqual(["email_tools"]);
   });
 
-  it("does not let a member pick a service outside the personal frame", async () => {
-    const offFrame = { ...EMAIL, available: false, installed: true, toolKey: "email_tools" };
-    renderFields({ ...base, connectionsAny: [offFrame] });
-    expect(await screen.findByText(/none of the logins/i)).toBeInTheDocument();
+  it("does not let a member pick a service outside the personal frame", () => {
+    renderFields({ ...base, connectionsAny: [{ ...EMAIL, available: false }] });
+    expect(screen.getByText(/none of the logins/i)).toBeInTheDocument();
     expect(seen.current?.ready).toBe(false);
   });
 });

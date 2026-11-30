@@ -445,7 +445,9 @@ async def test_a_colleagues_login_is_refused(app_session: AppSessionFactory) -> 
     await _nothing_left(app_session, world.tenant)
 
 
-async def test_an_organisation_login_is_refused(app_session: AppSessionFactory) -> None:
+async def test_an_organisation_login_not_enabled_for_the_department_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
     world = await _world(app_session)
     shared = await login(app_session, world.tenant, owner=None, username="team")
     cid = await _offered(app_session, world)
@@ -457,6 +459,30 @@ async def test_an_organisation_login_is_refused(app_session: AppSessionFactory) 
     assert r.status_code == 422, r.text
     assert r.json()["detail"] == {"error": "login_not_usable"}
     await _nothing_left(app_session, world.tenant)
+
+
+async def test_an_organisation_login_enabled_for_all_departments_is_bound(
+    app_session: AppSessionFactory,
+) -> None:
+    """The organisation's login enabled for every department serves the
+    personal department too, as the runtime accepts it there."""
+    world = await _world(app_session)
+    shared = await login(app_session, world.tenant, owner=None, username="team")
+    async with app_session(world.tenant) as db:
+        cred = await db.get(m.Credential, shared)
+        assert cred is not None
+        cred.all_departments = True
+    cid = await _offered(app_session, world)
+
+    r = await _hire(
+        world.tenant, {"capaId": cid, "connection": _own(world, shared), "confirmShare": True}
+    )
+
+    assert r.status_code == 201, r.text
+    async with app_session(world.tenant) as db:
+        (access,) = (await db.execute(select(m.AgentToolAccess))).scalars()
+        assert access.credential_id == shared
+        assert access.mode == "fixed"
 
 
 async def test_a_login_of_another_type_or_none_at_all_is_refused(

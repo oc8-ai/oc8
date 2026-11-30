@@ -7,8 +7,10 @@ hire the member names a login of their own for each choice.
 `resolve_hire_bindings` checks every choice before anything is written: the
 template offers it, the capa is installed and enabled and its tools are
 enabled in the personal frame, and the login is the member's own, of the
-capa's kind, usable now. Organisation logins are refused here: a hire never
-shares one. `instantiate_agent` then writes each binding through
+capa's kind, usable now -- or an organisation login enabled for the personal
+department (directly or for all departments), which the runtime accepts there
+the same way (`connections.access.department_targets`). Another member's login
+is refused: a hire never shares one. `instantiate_agent` then writes each binding through
 `connections.access_write.write_tool_access`, the one writer of tool access.
 
 The hire is the member's confirmation of what the agent may do, so it must be
@@ -32,6 +34,7 @@ from oc8 import models as m
 from oc8.agents.versioning import payload_hash
 from oc8.capas.manifest import TemplateAgent
 from oc8.connections.integrations import Integration, installed_integrations
+from oc8.credentials.enablement import enabled_credentials
 from oc8.credentials.service import require_complete
 
 
@@ -52,6 +55,9 @@ class HireBinding:
     integration: Integration
     credential_id: uuid.UUID | None
     oauth_connection_id: uuid.UUID | None
+    #: An organisation login (enabled for the personal department), not the
+    #: member's own.
+    organisation: bool = False
 
 
 class HireBindingRefused(Exception):
@@ -122,10 +128,41 @@ async def template_connections(
     return out
 
 
-async def _own_login(
-    db: AsyncSession, *, member: m.OrgMember, integ: Integration, chosen: ChosenLogin
+async def organisation_logins(
+    db: AsyncSession, *, credential_type: str, department_id: uuid.UUID | None
+) -> list[m.Credential]:
+    """The organisation logins of `credential_type` a hire into the personal
+    department may bind: enabled for it, or for all departments (all a
+    department not created yet can have)."""
+    if department_id is not None:
+        return await enabled_credentials(
+            db, credential_type=credential_type, department_id=department_id
+        )
+    return list(
+        (
+            await db.execute(
+                select(m.Credential)
+                .where(
+                    m.Credential.credential_type == credential_type,
+                    m.Credential.owner_member_id.is_(None),
+                    m.Credential.all_departments.is_(True),
+                )
+                .order_by(m.Credential.created_at)
+            )
+        ).scalars()
+    )
+
+
+async def _hire_login(
+    db: AsyncSession,
+    *,
+    member: m.OrgMember,
+    integ: Integration,
+    chosen: ChosenLogin,
+    department_id: uuid.UUID | None,
 ) -> HireBinding:
-    """The member's own, usable login of `integ`'s kind, or refused."""
+    """The member's own usable login of `integ`'s kind, or an organisation
+    login enabled for their personal department; anything else is refused."""
     if integ.kind == "credential":
         if chosen.credential_id is None or chosen.oauth_connection_id is not None:
             raise HireBindingRefused("login_not_usable")
@@ -133,13 +170,21 @@ async def _own_login(
         if (
             cred is None
             or cred.tenant_id != member.tenant_id
-            or cred.owner_member_id != member.id
             or cred.credential_type != integ.credential_type
         ):
             raise HireBindingRefused("login_not_usable")
-        # 422 `credential_incomplete`, only once the login is known to be theirs.
+        organisation = cred.owner_member_id is None
+        if organisation:
+            enabled = await organisation_logins(
+                db, credential_type=integ.credential_type or "", department_id=department_id
+            )
+            if cred.id not in {c.id for c in enabled}:
+                raise HireBindingRefused("login_not_usable")
+        elif cred.owner_member_id != member.id:
+            raise HireBindingRefused("login_not_usable")
+        # 422 `credential_incomplete`, only once the login is known to be usable.
         await require_complete(db, cred)
-        return HireBinding(integ, cred.id, None)
+        return HireBinding(integ, cred.id, None, organisation=organisation)
     if chosen.oauth_connection_id is None or chosen.credential_id is not None:
         raise HireBindingRefused("login_not_usable")
     conn = await db.get(m.OAuthConnection, chosen.oauth_connection_id)
@@ -164,6 +209,7 @@ async def resolve_hire_bindings(
     spec: TemplateAgent,
     connection: ChosenLogin | None,
     optional: Sequence[ChosenLogin],
+    department_id: uuid.UUID | None = None,
 ) -> list[HireBinding]:
     """The bindings a hire of `spec` writes for `member`, every choice
     checked; raises `HireBindingRefused` (or `IncompleteCredential`) before
@@ -190,7 +236,11 @@ async def resolve_hire_bindings(
         integ = available.get(chosen.integration)
         if integ is None:
             raise HireBindingRefused("connection_unavailable")
-        bindings.append(await _own_login(db, member=member, integ=integ, chosen=chosen))
+        bindings.append(
+            await _hire_login(
+                db, member=member, integ=integ, chosen=chosen, department_id=department_id
+            )
+        )
     return bindings
 
 

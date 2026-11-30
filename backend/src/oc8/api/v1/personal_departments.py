@@ -419,20 +419,18 @@ async def hire_personal_agent(
     # the department has (or will start with): a refused hire creates no
     # department.
     unprocessable = status.HTTP_422_UNPROCESSABLE_CONTENT
+    own_dept = await owned_personal_department(
+        db, tenant_id=principal.tenant_id, member_id=member.id
+    )
     try:
         bindings = await resolve_hire_bindings(
             db,
             member=member,
-            frame_tools=await _hire_frame_tools(
-                db,
-                tenant_id=principal.tenant_id,
-                dept=await owned_personal_department(
-                    db, tenant_id=principal.tenant_id, member_id=member.id
-                ),
-            ),
+            frame_tools=await _hire_frame_tools(db, tenant_id=principal.tenant_id, dept=own_dept),
             spec=spec,
             connection=body.connection.chosen() if body.connection is not None else None,
             optional=[c.chosen() for c in body.optional_connections],
+            department_id=own_dept.id if own_dept is not None else None,
         )
     except HireBindingRefused as exc:
         raise HTTPException(unprocessable, {"error": exc.error}) from exc
