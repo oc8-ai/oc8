@@ -379,6 +379,9 @@ msgstr "Widget toevoegen"
 msgid "Add…"
 msgstr "Toevoegen…"
 
+msgid "Additional trigger"
+msgstr ""
+
 msgid "Admin"
 msgstr "Admin"
 
@@ -871,9 +874,6 @@ msgstr "Toewijzen…"
 msgid "Assignment cleared — that person’s token decides again."
 msgstr "Toewijzing gewist — het token van de persoon bepaalt weer."
 
-msgid "Assistant hired"
-msgstr "Assistent aangenomen"
-
 msgid "Assistants"
 msgstr "Assistenten"
 
@@ -945,9 +945,6 @@ msgstr "Autonomie opgeslagen"
 
 msgid "Available"
 msgstr "Beschikbaar"
-
-msgid "Available assistants"
-msgstr "Beschikbare assistenten"
 
 msgid "Available in chat"
 msgstr "Beschikbaar in chat"
@@ -2992,6 +2989,11 @@ msgstr "Vanaf de verbindingssetup"
 msgid "from the department"
 msgstr "van de afdeling"
 
+#, fuzzy
+#| msgid "from the department"
+msgid "From the template"
+msgstr "van de afdeling"
+
 msgid "from their sign-in"
 msgstr "van hun inlog"
 
@@ -3147,9 +3149,6 @@ msgstr "Tekst verbergen"
 
 msgid "Hide work panel"
 msgstr "Werkpaneel verbergen"
-
-msgid "Hire"
-msgstr "Aannemen"
 
 msgid "Hire a new agent"
 msgstr "Een nieuwe agent aannemen"
@@ -3363,6 +3362,11 @@ msgstr "Zijn runs gebruiken dan de persoonlijke accounts van de maker. Iedereen 
 
 msgid "Its scheduled follow-ups are switched off too."
 msgstr "Ook de geplande follow-ups zijn uitgezet."
+
+#, fuzzy
+#| msgid "It reaches functions the department does not offer: {names}."
+msgid "Its skills and the tools the department offers."
+msgstr "De agent kan functies gebruiken die de afdeling niet aanbiedt: {names}."
 
 msgid "Judge against this department's model"
 msgstr "Beoordelen tegen het model van de afdeling"
@@ -3841,6 +3845,9 @@ msgstr "Meer instellingen (afdeling)"
 msgid "More than 500 entries – pick a parent folder."
 msgstr "Meer dan 500 items – kies een bovenliggende map."
 
+msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
+msgstr ""
+
 msgid "Move holders to"
 msgstr "Houders verplaatsen naar"
 
@@ -3891,6 +3898,9 @@ msgstr "Naam bijgewerkt"
 
 msgid "Name your workspace"
 msgstr "Geef je werkruimte een naam"
+
+msgid "Name, role and instructions are filled in from the template — change them as you like."
+msgstr ""
 
 msgid "Narrowed"
 msgstr "Verfijnd"
@@ -4246,9 +4256,6 @@ msgstr "Geen output."
 msgid "No person"
 msgstr "Geen persoon"
 
-msgid "No personal assistants are available yet."
-msgstr "Er zijn nog geen persoonlijke assistenten beschikbaar."
-
 msgid "No personal departments yet."
 msgstr "Nog geen persoonlijke afdelingen."
 
@@ -4305,6 +4312,9 @@ msgstr "Er is geen spraak herkend."
 
 msgid "No tasks yet — start one below."
 msgstr "Nog geen taken — start er hieronder een."
+
+msgid "No template"
+msgstr ""
 
 msgid "No token usage in this period."
 msgstr "Geen tokens gebruikt in deze periode."
@@ -4614,6 +4624,11 @@ msgstr "Vangrails openen →"
 
 msgid "Open in a larger editor"
 msgstr "Openen in een grotere editor"
+
+#, fuzzy
+#| msgid "Personal departments"
+msgid "Open my personal department"
+msgstr "Persoonlijke afdelingen"
 
 msgid "Open my work"
 msgstr "Mijn werk openen"
@@ -6123,6 +6138,11 @@ msgstr "vaste systeemprompt"
 msgid "Start from"
 msgstr "Beginnen vanuit"
 
+#, fuzzy
+#| msgid "Start from"
+msgid "Start from a template"
+msgstr "Beginnen vanuit"
+
 msgid "Started by hand"
 msgstr "Handmatig gestart"
 
@@ -6311,6 +6331,11 @@ msgstr "Temperatuur"
 
 msgid "Temperature must be a number"
 msgstr "Temperatuur moet een getal zijn"
+
+#, fuzzy
+#| msgid "Temperature"
+msgid "Template"
+msgstr "Temperatuur"
 
 msgid "Temporary — not saved"
 msgstr "Tijdelijk — niet opgeslagen"
@@ -7104,6 +7129,9 @@ msgstr "Tot (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr "Om bij te sturen, typ gewoon verder wat er anders moet."
 
+msgid "to hire an assistant, like any agent."
+msgstr ""
+
 msgid "To the running run · taken into account at the next step"
 msgstr "Naar de lopende run · wordt bij de volgende stap meegenomen"
 
@@ -7662,8 +7690,10 @@ msgstr "Wat moet deze agent doen? Dit worden de vaste instructies. Je kunt ze la
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr "Wat de agent bij elke geplande uitvoering moet doen — de vaste instructies van de agent blijven daarnaast altijd van toepassing."
 
-msgid "What this assistant gets"
-msgstr "Wat deze assistent ontvangt"
+#, fuzzy
+#| msgid "What powers this agent?"
+msgid "What the template gives this agent"
+msgstr "Wat drijft deze agent aan?"
 
 msgid "What this role is for"
 msgstr "Waar deze rol voor is"

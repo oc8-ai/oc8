@@ -419,6 +419,9 @@ msgstr "Tilføj widget"
 msgid "Add…"
 msgstr "Tilføj…"
 
+msgid "Additional trigger"
+msgstr ""
+
 msgid "Admin"
 msgstr "Admin"
 
@@ -991,9 +994,6 @@ msgstr "Tildeler…"
 msgid "Assignment cleared — that person’s token decides again."
 msgstr "Tildeling fjernet — nu afgør personens token igen."
 
-msgid "Assistant hired"
-msgstr ""
-
 #, fuzzy
 #| msgid "Assigned to agents"
 msgid "Assistants"
@@ -1075,11 +1075,6 @@ msgstr "Instruktioner gemt"
 
 msgid "Available"
 msgstr "Tilgængelig"
-
-#, fuzzy
-#| msgid "Available in:"
-msgid "Available assistants"
-msgstr "Tilgængelig i:"
 
 #, fuzzy
 #| msgid "Available in:"
@@ -3490,6 +3485,11 @@ msgstr "Endnu ingen MCP-forbindelser."
 msgid "from the department"
 msgstr "fra afdelingen"
 
+#, fuzzy
+#| msgid "from the department"
+msgid "From the template"
+msgstr "fra afdelingen"
+
 msgid "from their sign-in"
 msgstr "fra deres login"
 
@@ -3670,9 +3670,6 @@ msgid "Hide the text"
 msgstr "Skjul teksten"
 
 msgid "Hide work panel"
-msgstr ""
-
-msgid "Hire"
 msgstr ""
 
 #, fuzzy
@@ -3904,6 +3901,9 @@ msgid "Its runs then use the creator's personal accounts. Anyone who can reach t
 msgstr ""
 
 msgid "Its scheduled follow-ups are switched off too."
+msgstr ""
+
+msgid "Its skills and the tools the department offers."
 msgstr ""
 
 msgid "Judge against this department's model"
@@ -4433,6 +4433,9 @@ msgstr "brug afdelingens"
 msgid "More than 500 entries – pick a parent folder."
 msgstr ""
 
+msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
+msgstr ""
+
 msgid "Move holders to"
 msgstr "Flyt indehavere til"
 
@@ -4485,6 +4488,9 @@ msgstr "Navn opdateret"
 
 msgid "Name your workspace"
 msgstr "Navngiv dit arbejdsområde"
+
+msgid "Name, role and instructions are filled in from the template — change them as you like."
+msgstr ""
 
 msgid "Narrowed"
 msgstr "Indsnævret"
@@ -4919,11 +4925,6 @@ msgid "No person"
 msgstr ""
 
 #, fuzzy
-#| msgid "This runtime is no longer available."
-msgid "No personal assistants are available yet."
-msgstr "Denne runtime er ikke længere tilgængelig."
-
-#, fuzzy
 #| msgid "No departments yet."
 msgid "No personal departments yet."
 msgstr "Endnu ingen afdelinger."
@@ -4987,6 +4988,9 @@ msgstr "Endnu intet forbrug registreret."
 
 msgid "No tasks yet — start one below."
 msgstr "Endnu ingen opgaver — start en nedenfor."
+
+msgid "No template"
+msgstr ""
 
 #, fuzzy
 #| msgid "No data for this filter."
@@ -5350,6 +5354,11 @@ msgstr "Ny guardrail"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "all departments"
+msgid "Open my personal department"
+msgstr "alle afdelinger"
 
 msgid "Open my work"
 msgstr "Åbn mit arbejde"
@@ -7118,6 +7127,11 @@ msgid "Start from"
 msgstr "Skabelon"
 
 #, fuzzy
+#| msgid "Start from"
+msgid "Start from a template"
+msgstr "Skabelon"
+
+#, fuzzy
 #| msgid "Start chat"
 msgid "Started by hand"
 msgstr "Start chat"
@@ -7327,6 +7341,11 @@ msgstr "Temperatur"
 
 msgid "Temperature must be a number"
 msgstr "Temperatur skal være et tal"
+
+#, fuzzy
+#| msgid "Temperature"
+msgid "Template"
+msgstr "Temperatur"
 
 msgid "Temporary — not saved"
 msgstr ""
@@ -8244,6 +8263,9 @@ msgstr "Til (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr ""
 
+msgid "to hire an assistant, like any agent."
+msgstr ""
+
 msgid "To the running run · taken into account at the next step"
 msgstr ""
 
@@ -8907,9 +8929,9 @@ msgid "What the agent is told to do on every scheduled run — its standing Inst
 msgstr ""
 
 #, fuzzy
-#| msgid "What does it do?"
-msgid "What this assistant gets"
-msgstr "Hvad gør den?"
+#| msgid "What powers this agent?"
+msgid "What the template gives this agent"
+msgstr "Hvad driver denne agent?"
 
 msgid "What this role is for"
 msgstr "Hvad denne rolle er til"
