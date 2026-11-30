@@ -94,6 +94,12 @@ oc8:
   # Steps one Copilot chat turn (one leg) may take
   # (OC8_ASSISTANT_CHAT_MAX_STEPS). Unset (~) keeps the backend default, 25.
   assistantChatMaxSteps: ~
+  # Seconds a model stream may send nothing (no first chunk, or silence after
+  # one) before the call is given up and the fallbacks are tried
+  # (OC8_MODEL_STREAM_STALL_SECONDS). Unset (~) keeps the backend default, 45;
+  # 0 switches the limit off. The first chunk gets longer: four times this
+  # for a local model or one that thinks, twice for any other.
+  modelStreamStallSeconds: ~
 
   otelSdkDisabled: true
 

@@ -101,8 +101,7 @@ async def test_tool_call_fragments_survive_with_their_index() -> None:
     body = _sse(
         '{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",'
         '"function":{"name":"create_record","arguments":"{\\"mo"}}]}}]}',
-        '{"choices":[{"delta":{"tool_calls":[{"index":0,'
-        '"function":{"arguments":"del\\":1}"}}]}}]}',
+        '{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"del\\":1}"}}]}}]}',
         '{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
         "[DONE]",
     )
@@ -235,3 +234,20 @@ async def test_an_answer_cut_off_without_a_finish_is_passed_on() -> None:
             ch async for ch in stream_openai_sse("http://x/v1/chat/completions", {}, {}, client=c)
         ]
     assert "".join(ch.text for ch in chunks) == "Partial"
+
+
+async def test_lines_that_carry_nothing_are_reported_as_activity() -> None:
+    """A comment, an unparseable line and a delta with nothing in it are all
+    proof the provider is alive: each becomes a marker for the stall limit
+    (`with_stall_limit` swallows them), never a chunk with content."""
+    body = (
+        b": keepalive\n\n"
+        b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+        b"data: {not json}\n\n"
+        b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    async with _client(body) as c:
+        chunks = [ch async for ch in stream_openai_sse("http://x", {}, {}, client=c)]
+    assert [ch.heartbeat for ch in chunks] == [True, True, True, False]
+    assert [ch.text for ch in chunks] == ["", "", "", "a"]

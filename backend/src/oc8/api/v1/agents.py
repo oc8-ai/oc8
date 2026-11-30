@@ -53,6 +53,7 @@ from oc8.authz.pdp import ToolPolicy, effective_tool_policies, tool_policy_sourc
 from oc8.authz.permissions import AGENT, AGENT_VERSION, DEPARTMENT, MANAGE, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor
 from oc8.departments.repo import department_kind, personal_content_hidden
+from oc8.modelrouter.auto_router import agent_affinity
 from oc8.runtime.states import TERMINAL
 from oc8.schemas.dto import (
     AgentDetailDTO,
@@ -675,10 +676,8 @@ async def _agent_detail_dto(
 
 
 def _auto_affinity_tier(agent: m.Agent) -> str | None:
-    raw = (agent.definition or {}).get("auto_router_affinity")
-    if not isinstance(raw, dict):
-        return None
-    tier = raw.get("tier")
+    # Through the router's own reader: a value in the old format is not shown.
+    tier = agent_affinity(agent).get("tier")
     return str(tier) if isinstance(tier, str) and tier else None
 
 

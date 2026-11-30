@@ -1,9 +1,20 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
-from oc8.agent.components import COMPONENT_CATALOG, ChartProps, DataTableProps, RecordCardProps
+from oc8.agent.components import (
+    COMPONENT_CATALOG,
+    PROPS_SHAPE,
+    ChartProps,
+    ComponentPropsError,
+    DataTableProps,
+    RecordCardProps,
+    left_out_note,
+    validate_props,
+)
 
 
 def test_record_card_is_in_the_catalog() -> None:
@@ -73,12 +84,22 @@ def test_record_card_accepts_its_documented_shape() -> None:
     assert props.fields[0].label == "Abschluss erwartet"
 
 
-def test_record_card_rejects_an_unknown_field() -> None:
-    """extra='forbid': a model that starts inventing new prop keys must be
-    told, not silently ignored -- an ignored key could carry a value nobody
-    ever sees, which is worse than an outright error."""
-    with pytest.raises(ValidationError):
-        RecordCardProps.model_validate({"title": "x", "unexpected": "y"})
+def test_an_unknown_prop_is_dropped_and_named_not_refused() -> None:
+    """It used to be refused, and each refusal cost the person one more model
+    step for a display-only slip (14 of 27 calls in a three-day sample). What
+    is not a known field never reaches the page; `validate_props` names what
+    it dropped so the tool result can tell the model."""
+    props, ignored = validate_props(
+        "record_card", {"title": "x", "source": "budget_overview", "unexpected": "y"}
+    )
+    assert props.model_dump(mode="json") == {
+        "title": "x",
+        "subtitle": None,
+        "fields": [],
+        "link_label": None,
+        "link_url": None,
+    }
+    assert ignored == ["source", "unexpected"]
 
 
 def test_record_card_requires_a_title() -> None:
@@ -114,3 +135,227 @@ def test_data_table_still_rejects_nested_row_values() -> None:
         DataTableProps.model_validate(
             {"title": "x", "columns": ["a"], "rows": [{"a": {"nested": 1}}]}
         )
+
+
+# --- shapes models actually send (live eval runs), accepted where the meaning
+# --- is unambiguous instead of costing a step each
+
+
+def test_record_card_accepts_facts_for_fields() -> None:
+    props, ignored = validate_props(
+        "record_card",
+        {"title": "Budget", "facts": [{"label": "Used", "value": "12 %"}]},
+    )
+    assert props.model_dump()["fields"] == [{"label": "Used", "value": "12 %"}]
+    assert ignored == []
+
+
+def test_record_card_fields_win_over_the_alias() -> None:
+    props, ignored = validate_props(
+        "record_card",
+        {
+            "title": "x",
+            "fields": [{"label": "a", "value": "1"}],
+            "facts": [{"label": "b", "value": "2"}],
+        },
+    )
+    assert props.model_dump()["fields"] == [{"label": "a", "value": "1"}]
+    assert ignored == ["facts"]
+
+
+def test_record_card_accepts_facts_as_a_mapping_and_scalar_values() -> None:
+    props, _ = validate_props(
+        "record_card",
+        {"title": "Budget", "fields": {"Used": 12.5, "Open": True, "Note": None}},
+    )
+    assert props.model_dump()["fields"] == [
+        {"label": "Used", "value": "12.5"},
+        {"label": "Open", "value": "true"},
+        {"label": "Note", "value": ""},
+    ]
+    props, _ = validate_props(
+        "record_card", {"title": "x", "fields": [{"label": "Count", "value": 3, "icon": "x"}]}
+    )
+    assert props.model_dump()["fields"] == [{"label": "Count", "value": "3"}]
+
+
+def test_record_card_still_requires_a_title_and_text_values() -> None:
+    with pytest.raises(ComponentPropsError):
+        validate_props("record_card", {"facts": [{"label": "a", "value": "1"}]})
+    with pytest.raises(ComponentPropsError):
+        validate_props("record_card", {"title": "x", "fields": [{"label": "a", "value": {"n": 1}}]})
+    with pytest.raises(ComponentPropsError):
+        validate_props("record_card", {"title": "x" * 201})
+    with pytest.raises(ComponentPropsError):
+        validate_props("record_card", {"title": "x", "link_url": "h" * 2049})
+
+
+def test_data_table_accepts_rows_as_arrays_aligned_to_the_columns() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {
+            "title": "Deals",
+            "columns": ["Kunde", "Summe"],
+            "rows": [["Acme", 1200], ["Globex", None], ["Initech"], ["Too", "many", "cells"]],
+        },
+    )
+    assert props.model_dump()["rows"] == [
+        {"Kunde": "Acme", "Summe": "1200"},
+        {"Kunde": "Globex", "Summe": ""},
+        {"Kunde": "Initech"},
+        {"Kunde": "Too", "Summe": "many"},
+    ]
+
+
+def test_data_table_zips_array_rows_with_the_keys_of_object_columns() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {
+            "columns": [{"key": "c", "label": "Kunde"}, {"label": "Summe"}, {"key": "n"}],
+            "rows": [["Acme", "1", "2"]],
+        },
+    )
+    dumped = props.model_dump()
+    assert dumped["columns"] == [
+        {"key": "c", "label": "Kunde"},
+        {"key": "Summe", "label": "Summe"},
+        {"key": "n", "label": "n"},
+    ]
+    assert dumped["rows"] == [{"c": "Acme", "Summe": "1", "n": "2"}]
+
+
+def test_a_table_or_chart_without_a_title_gets_an_empty_one() -> None:
+    """Both renderers leave an empty title out; a card's title is the card."""
+    props, _ = validate_props("data_table", {"columns": ["a"], "rows": [{"a": "1"}]})
+    assert props.model_dump()["title"] == ""
+    for key in ("bar_chart", "line_chart"):
+        props, _ = validate_props(key, {"labels": ["a"], "series": [{"name": "s", "values": [1]}]})
+        assert props.model_dump()["title"] == ""
+
+
+def test_data_table_still_refuses_what_is_not_a_table() -> None:
+    refused: tuple[dict[str, Any], ...] = (
+        {"columns": ["a"], "rows": ["not a row"]},
+        {"columns": ["a"], "rows": [{"a": ["nested"]}]},
+        {"columns": ["a"], "rows": [[{"nested": 1}]]},
+        {"columns": [], "rows": []},
+        {"rows": [{"a": "1"}]},
+        {"columns": ["a"], "rows": [{"a": "1"}] * 501},
+    )
+    for bad in refused:
+        with pytest.raises(ComponentPropsError):
+            validate_props("data_table", bad)
+
+
+def test_the_error_is_one_short_line_that_names_the_expected_shape() -> None:
+    with pytest.raises(ComponentPropsError) as info:
+        validate_props("data_table", {"title": "x", "rows": "secret customer text"})
+    message = str(info.value)
+    assert "\n" not in message
+    assert len(message) < 400
+    assert "pydantic" not in message
+    # Says what was wrong, and the shape to send instead...
+    assert "columns" in message
+    assert PROPS_SHAPE["data_table"] in message
+    # ...without echoing what the model sent.
+    assert "secret customer text" not in message
+
+
+def test_every_component_has_a_shape_line_and_it_names_the_real_fields() -> None:
+    assert set(PROPS_SHAPE) == set(COMPONENT_CATALOG)
+    for key, model in COMPONENT_CATALOG.items():
+        for name in model.model_fields:
+            assert name in PROPS_SHAPE[key], (key, name)
+
+
+def test_an_unknown_component_is_refused() -> None:
+    with pytest.raises(ComponentPropsError, match="no such component"):
+        validate_props("nope", {})
+
+
+# --- review round: edge shapes
+
+
+def test_duplicate_column_headings_keep_both_values() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {"columns": ["Betrag", "Betrag", "Betrag"], "rows": [["1", "2", "3"], {"Betrag": "9"}]},
+    )
+    dumped = props.model_dump()
+    keys = [c["key"] for c in dumped["columns"]]
+    assert len(set(keys)) == 3
+    assert [c["label"] for c in dumped["columns"]] == ["Betrag", "Betrag", "Betrag"]
+    assert [dumped["rows"][0][k] for k in keys] == ["1", "2", "3"]
+    # A row keyed by the heading fills every column of that heading, as before.
+    assert [dumped["rows"][1][k] for k in keys] == ["9", "9", "9"]
+
+
+def test_a_null_title_is_a_missing_title() -> None:
+    props, _ = validate_props("data_table", {"title": None, "columns": ["a"]})
+    assert props.model_dump()["title"] == ""
+    props, _ = validate_props(
+        "bar_chart", {"title": None, "labels": ["a"], "series": [{"name": "s", "values": [1]}]}
+    )
+    assert props.model_dump()["title"] == ""
+    with pytest.raises(ComponentPropsError, match="title"):
+        validate_props("record_card", {"title": None})
+
+
+def test_numeric_headings_and_labels_become_text() -> None:
+    props, _ = validate_props(
+        "data_table",
+        {"columns": [2024, {"key": 2025, "label": 2025}], "rows": [[1, 2], {"2024": 3}]},
+    )
+    dumped = props.model_dump()
+    assert dumped["columns"] == [
+        {"key": "2024", "label": "2024"},
+        {"key": "2025", "label": "2025"},
+    ]
+    assert dumped["rows"] == [{"2024": "1", "2025": "2"}, {"2024": "3"}]
+    props, _ = validate_props(
+        "line_chart", {"labels": [2023, 2024.5, "Q1"], "series": [{"name": 7, "values": [1, 2, 3]}]}
+    )
+    dumped = props.model_dump()
+    assert dumped["labels"] == ["2023", "2024.5", "Q1"]
+    assert dumped["series"][0]["name"] == "7"
+    props, _ = validate_props("record_card", {"title": 2024, "fields": [{"label": 1, "value": 2}]})
+    assert props.model_dump()["title"] == "2024"
+    assert props.model_dump()["fields"] == [{"label": "1", "value": "2"}]
+
+
+def test_dropped_nested_keys_are_named_too() -> None:
+    _, ignored = validate_props(
+        "record_card",
+        {"title": "x", "facts": [{"label": "a", "value": "1", "icon": "x"}], "source": "y"},
+    )
+    assert ignored == ["fields[].icon", "source"]
+    _, ignored = validate_props(
+        "data_table", {"columns": [{"key": "a", "label": "A", "width": 3}], "rows": []}
+    )
+    assert ignored == ["columns[].width"]
+    _, ignored = validate_props(
+        "bar_chart", {"labels": ["a"], "series": [{"name": "s", "values": [1], "color": "red"}]}
+    )
+    assert ignored == ["series[].color"]
+
+
+def test_what_the_model_is_told_is_bounded_whatever_it_sent() -> None:
+    """Key names are the model's own text: they come back cut, and only a few."""
+    huge = {f"{'k' * 500}{i}": "v" for i in range(50)}
+    _, ignored = validate_props("record_card", {"title": "x", **huge})
+    note = left_out_note(ignored)
+    assert len(note) <= 300
+    assert note.count("…") == 5
+    assert "k" * 41 not in note
+    assert "45 more" in note
+    assert left_out_note([]) == ""
+
+    with pytest.raises(ComponentPropsError) as info:
+        validate_props(
+            "data_table",
+            {"columns": ["a"], "rows": [{("x" * 900): {"nested": 1}} for _ in range(10)]},
+        )
+    message = str(info.value)
+    assert len(message) <= 300
+    assert "x" * 41 not in message
+    assert message.endswith(PROPS_SHAPE["data_table"])

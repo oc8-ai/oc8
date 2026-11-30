@@ -299,3 +299,60 @@ async def test_a_quiet_followup_may_end_empty_in_isolation(
     body = await _post_step(tenant, agent_id, run_id)
     assert body["text"] == ""
     assert len(calls) == 1
+
+
+# --- a model that goes silent (the stream stall limit), as in the engine:
+# --- tests/agents/test_chat_stalled_stream.py
+
+
+def _silent(calls: list[dict[str, Any]], *actions: str) -> Any:
+    """One action per call: "stalled", "partial" (text, then silence), "empty"
+    or the answer text."""
+    from oc8.modelrouter.streaming import StreamStalled
+
+    script = list(actions)
+
+    async def fake_stream(*args: object, **kw: Any) -> Any:
+        calls.append(kw)
+        action = script.pop(0) if script else "unexpected"
+        if action == "stalled":
+            raise StreamStalled("sent nothing", after_text=False)
+        if action == "partial":
+            yield CompletionChunk(text="Im Free Plan sind drei Agenten")
+            raise StreamStalled("sent nothing", after_text=True)
+        if action != "empty":
+            yield CompletionChunk(text=action, provider="fake", model="fake")
+        yield CompletionChunk(usage=Usage(tokens_in=5, tokens_out=2), stop_reason="stop")
+
+    return fake_stream
+
+
+@pytest.mark.parametrize("actions", [("stalled",), ("empty", "stalled")])
+async def test_a_stalled_isolated_step_goes_straight_to_the_fallback_line(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, actions: tuple[str, ...]
+) -> None:
+    """Neither asked again nor wrapped up: each would be the same wait again."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _silent(calls, *actions)
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=0, transcript=_question_only())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"].startswith("Ich konnte diesmal keine Antwort formulieren")
+    assert len(calls) == len(actions)
+
+
+async def test_an_isolated_stall_after_text_keeps_the_text_and_says_it_was_cut_off(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _silent(calls, "partial")
+    )
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _chat_run(app_session, tenant, steps=0, transcript=_question_only())
+    body = await _post_step(tenant, agent_id, run_id)
+    assert body["text"].startswith("Im Free Plan sind drei Agenten\n\n")
+    assert "Die Antwort wurde hier abgebrochen" in body["text"]
+    assert len(calls) == 1

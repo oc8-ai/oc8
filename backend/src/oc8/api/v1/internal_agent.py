@@ -21,6 +21,7 @@ import copy
 import datetime as dt
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -105,7 +106,9 @@ from oc8.agent.harness.step_timing import (
     start_step,
 )
 from oc8.agent.harness.wrap_up import (
+    abandoned_usage,
     fallback_terms,
+    given_up_step,
     is_empty_step,
     no_answer,
     step_limit_wrap_up_applies,
@@ -211,6 +214,8 @@ from oc8.tenants.activity import TenantInactive, tenant_may_run
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+#: engine.py's `_clock`.
+_clock = time.monotonic
 
 RUN_SCOPE = "run:"
 
@@ -2082,6 +2087,8 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         # record the in-process engine writes after its own turn (§15.3): without it a
         # deployment on OC8_AGENT_ISOLATION=true bills nothing and its budgets never
         # fill, so the runtime's budget gate could never fire.
+        # engine.py's `model_silent`: set once the model went silent this step.
+        model_silent = False
         if cached_result is not None:
             result = cached_result
             note_model(step_rec, model_wait_ms=0, ttft_ms=None)
@@ -2105,16 +2112,42 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 member_id=await _usage_member(),
             )
         else:
+
+            async def _given_up(
+                exc: StreamEndedEarly, asked_at: float, msgs: list[NeutralMessage]
+            ) -> Any:
+                """engine.py's `_given_up`: the step an abandoned stream
+                stands for on a chat turn; any other run fails as it did on a
+                timeout, with what the call used booked first."""
+                nonlocal model_silent
+                if not wrap_up_ok:
+                    usage = abandoned_usage(exc, msgs)
+                    if usage is not None:
+                        await _record(no_answer(provider, model, usage), uuid.uuid4())
+                    raise exc
+                given, model_silent, _live_note = given_up_step(
+                    exc,
+                    provider=provider,
+                    model=model,
+                    messages=msgs,
+                    turn_text=fallback_terms(ctx)[0],
+                    waited_s=_clock() - asked_at,
+                    stall_seconds=get_settings().model_stream_stall_seconds,
+                )
+                if given.usage.tokens_in or given.usage.tokens_out:
+                    await _record(given, uuid.uuid4())
+                return given
+
+            asked_at = _clock()
             try:
                 result, request_id = await _complete_with_overflow_retry(
                     resolved_params,
                     request_id,
                 )
-            except StreamEndedEarly:
-                # See engine.py: for a chat turn an empty step, asked again below.
-                if not wrap_up_ok:
-                    raise
-                result = no_answer(provider, model)
+            except StreamEndedEarly as exc:
+                # See engine.py: for a chat turn an empty step, asked again
+                # below unless the model is plainly not answering.
+                result = await _given_up(exc, asked_at, resolved_messages)
             else:
                 await _record(result, request_id)
                 note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
@@ -2137,7 +2170,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 )
                 await _record(result, retry_request_id)
                 note_usage(step_rec, result.usage, max_tokens=retry_params.max_tokens)
-            if wrap_up_ok and not harness.state.empty_step_retried and is_empty_step(result):
+            if (
+                wrap_up_ok
+                and not model_silent
+                and not harness.state.empty_step_retried
+                and is_empty_step(result)
+            ):
                 # engine.py's empty-answer retry: once, tools still offered,
                 # after a Stop check; empty again, the wrap-up answers.
                 harness.state.empty_step_retried = True
@@ -2147,17 +2185,20 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                     stopped_text = late_stop.reason
                 else:
                     empty_request_id = uuid.uuid4()
+                    asked_at = _clock()
                     try:
                         result, empty_request_id = await _complete_with_overflow_retry(
                             resolved_params,
                             empty_request_id,
                         )
-                    except StreamEndedEarly:
-                        result = no_answer(provider, model)
+                    except StreamEndedEarly as exc:
+                        result = await _given_up(exc, asked_at, resolved_messages)
                     else:
                         await _record(result, empty_request_id)
                         note_usage(step_rec, result.usage, max_tokens=resolved_params.max_tokens)
-            await cache_flow.store_if_matching(key, result, provider=provider, model=model)
+            if not model_silent:
+                # Never an abandoned call's stand-in or half answer.
+                await cache_flow.store_if_matching(key, result, provider=provider, model=model)
             note_reasoning(step_rec, result.reasoning, dropped=result.reasoning_dropped)
             note_model(
                 step_rec,
@@ -2237,8 +2278,16 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                     ctx.update(late_stop.context_patch)
                     stopped_text = late_stop.reason
                 else:
-                    # Its tokens are this step's.
-                    wrapped_text = await _wrap_up_answer(step_rec)
+                    if model_silent:
+                        # The model is not answering: a wrap-up call would
+                        # only wait on it once more (engine.py).
+                        said, plain = fallback_terms(ctx)
+                        wrapped_text = wrap_up_reply(
+                            None, turn_text=said, run_id=run.id, plain=plain
+                        )
+                    else:
+                        # Its tokens are this step's.
+                        wrapped_text = await _wrap_up_answer(step_rec)
             finished_step_timings.append(finish_step(step_rec))
         else:
             answered = await _answer_withheld_local_calls(

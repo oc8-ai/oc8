@@ -255,6 +255,13 @@ async def available_provider_entries(
     return out
 
 
+#: The smallest context window a model may be recorded with. A chat
+#: checkpoints at 40 % / 70 % of the window and replays the turns that fit;
+#: below this the system prefix and one turn no longer fit, and every turn of
+#: every chat on the model would checkpoint. 0 or None stays "not recorded".
+MIN_CONTEXT_WINDOW = 4096
+
+
 async def resolve_provider(
     db: AsyncSession, *, tenant_id: uuid.UUID, name: str
 ) -> ProviderEntry | None:

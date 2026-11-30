@@ -83,7 +83,7 @@ async def test_an_auto_router_run_keeps_each_tiers_own_level_through_an_escalati
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The control is hidden on Auto, so the chat's stored pick does not
-    apply: a failed first call escalates to the strong tier, and both calls
+    apply: a failed first call escalates one tier up, and both calls
     carry what the PINNED definition configures (effort high -> thorough,
     temperature 0.2), never the live draft's values nor the chat's fast."""
     tenant = uuid.uuid4()
@@ -154,7 +154,8 @@ async def test_an_auto_router_run_keeps_each_tiers_own_level_through_an_escalati
             db, agent=agent, task_text="go", tenant_id=tenant, run_id=run.id, mcp_conn=conn
         )
     assert len(recorder.params) >= 2, "the first call failed and the escalated one ran"
-    assert models[-1] == "strong-model", models
+    # "go" is a plain task: it starts on fast and the failure bumps it once.
+    assert models == ["fast-model", "balanced-model"], models
     for params in (recorder.params[0], recorder.params[-1]):
         assert (params.reasoning, params.effort) == ("thorough", "high")
         assert params.temperature == 0.2

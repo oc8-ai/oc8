@@ -57,6 +57,14 @@ def wrap_up_instruction() -> str:
     )
 
 
+def answer_cut_off_line(language: str) -> str:
+    """Appended to an answer the model stopped writing in the middle of (the
+    stream stall limit), in the person's language."""
+    if language == "de":
+        return "_Die Antwort wurde hier abgebrochen, weil das Modell nicht mehr geantwortet hat._"
+    return "_The answer was cut off here because the model stopped responding._"
+
+
 def wrap_up_fallback(language: str, run_id: Any) -> str:
     """The reply when the wrap-up completion fails or comes back empty: the
     person's language, and the run as an object link the web chat opens

@@ -146,6 +146,12 @@ class CompletionChunk:
     model: str | None = None
     #: Set on one chunk ahead of a retry without the reasoning level.
     reasoning_dropped: bool = False
+    #: A marker, not content: the provider sent something that is not
+    #: forwarded (a keepalive, a ping, an event with nothing in it). An
+    #: adapter yields one so the stall limit knows the provider is alive;
+    #: `streaming.with_stall_limit` swallows it, so nothing past the router
+    #: ever sees one (`streaming.heartbeat`).
+    heartbeat: bool = False
 
 
 @dataclass
@@ -194,6 +200,11 @@ class CompletionRequest:
     contains_restricted: bool = False
     base_url: str | None = None
     api_key: str | None = None
+    #: The model config's locality is "local": a server on the operator's own
+    #: hardware, whatever provider speaks to it. Only read for the stream
+    #: stall limit (a local runtime may load the model before its first
+    #: token); dispatch and the restricted-content guard go by the provider.
+    local_model: bool = False
 
 
 class ModelAdapter(Protocol):

@@ -242,3 +242,63 @@ async def test_new_tenant_has_oc8_ai_installed(
         ).scalar_one_or_none()
     get_settings.cache_clear()
     assert capa is not None
+
+
+async def test_a_new_tenant_gets_the_deployments_default_auto_model(
+    owner_session: OwnerSessionFactory,
+) -> None:
+    """Open source registers no provider and a tenant starts without models; a
+    deployment that registers one (`set_default_auto_tiers`) gets its Auto
+    model created with the tenant."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from oc8.modelrouter.auto_defaults import (
+        AutoTierDefaults,
+        DefaultTierModel,
+        set_default_auto_tiers,
+    )
+    from oc8.modelrouter.auto_router import is_auto_config, tier_map
+
+    async def _model_rows(db: AsyncSession, tenant_id: uuid.UUID) -> list[m.ModelConfig]:
+        rows = await db.execute(select(m.ModelConfig).where(m.ModelConfig.tenant_id == tenant_id))
+        return list(rows.scalars().all())
+
+    async with owner_session() as db:
+        plain = await create_tenant(db, slug=_slug(), name="Plain")
+        assert await _model_rows(db, plain.tenant_id) == []
+
+    asked: list[uuid.UUID] = []
+
+    async def provider(tenant_id: uuid.UUID) -> AutoTierDefaults | None:
+        asked.append(tenant_id)
+        return AutoTierDefaults(
+            tiers={
+                "fast": DefaultTierModel(provider="openai", model="small"),
+                "strong": DefaultTierModel(provider="openai", model="large"),
+            }
+        )
+
+    set_default_auto_tiers(provider)
+    try:
+        async with owner_session() as db:
+            hosted = await create_tenant(db, slug=_slug(), name="Hosted")
+            rows = await _model_rows(db, hosted.tenant_id)
+            autos = [cfg for cfg in rows if is_auto_config(cfg)]
+            assert len(rows) == 3 and len(autos) == 1
+            assert set(tier_map(autos[0])) == {"fast", "strong"}
+            # No key for the provider in this test: the models exist, but an
+            # Auto model nobody can call is not made the Copilot's.
+            assert autos[0].used_by_copilot is False
+        assert asked == [hosted.tenant_id]
+
+        async def broken(tenant_id: uuid.UUID) -> AutoTierDefaults | None:
+            raise RuntimeError("down")
+
+        # A provider that fails never costs the tenant its creation.
+        set_default_auto_tiers(broken)
+        async with owner_session() as db:
+            created = await create_tenant(db, slug=_slug(), name="Still created")
+            assert await db.get(m.Organization, created.tenant_id) is not None
+            assert await _model_rows(db, created.tenant_id) == []
+    finally:
+        set_default_auto_tiers(None)

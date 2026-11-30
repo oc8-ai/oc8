@@ -1,0 +1,324 @@
+"""The Auto model a deployment gives a new organisation.
+
+An Auto model needs tiers, and tiers need models. Community cannot know which
+models an installation has, so a new organisation starts without any and an
+admin sets Auto up on the Models page. A deployment that hosts the models (a
+hosted offering) does know: it registers a provider at startup, in every
+process that creates organisations, and `ensure_default_auto` creates the tier
+models and one Auto model from what it returns. `create_tenant` calls it for
+every new organisation; a deployment may also call it itself for one that
+existed before. With no provider registered nothing happens.
+
+The provider only says WHICH models; core creates the rows, by the rules the
+models API applies (a provider the organisation may use, cloud|local, the
+smallest context window, what a tier may point at). Defaults that break one
+create nothing at all.
+
+What an admin set up is never touched: an organisation that has an Auto model
+-- any, also one it changed or made itself -- is skipped before the provider
+is even asked, a chat model it already has for a tier's provider and model is
+used as it is, and the Copilot's model is only set when none was chosen.
+
+The provider has a 3 s budget (`DEFAULT_AUTO_TIMEOUT_S`). A slower call, one
+that raises, or defaults that are refused are logged with the organisation's
+id and given up on: creating an organisation never fails for it.
+
+The provider is awaited INSIDE the transaction that creates the organisation,
+before it is committed. It must answer from what it is given (the id) and its
+own data: looking the organisation up through a session of its own finds
+nothing yet, and waits on nothing only because it finds nothing.
+
+Calls for one organisation are serialised by an advisory transaction lock, so
+its creation and a backfill running at the same moment create one Auto model,
+not two. The Auto model becomes the Copilot's only if at least one of its
+tiers can be called right now (a key is there); otherwise the models are
+created unflagged and the log says so.
+
+Not done here, because the models API does neither: no audit event is written
+for the created rows, and model and display names have no length limit.
+
+Modelled on `oc8.licensing.plan.set_plan_info_provider`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.modelrouter.auto_router import (
+    AUTO_MODEL,
+    AUTO_PROVIDER,
+    TIER_ORDER,
+    AutoRouterError,
+    _tier_connected,
+    check_auto_tier_targets,
+)
+from oc8.modelrouter.registry import (
+    MIN_CONTEXT_WINDOW,
+    default_supports_reasoning,
+    resolve_provider,
+)
+from oc8.modelrouter.speech import chat_capable
+
+logger = logging.getLogger(__name__)
+
+#: Seconds `ensure_default_auto` waits for the provider before it gives up.
+DEFAULT_AUTO_TIMEOUT_S = 3.0
+
+
+@dataclass(frozen=True)
+class DefaultTierModel:
+    """One model a tier points at, as an admin would add it on the Models
+    page. `provider` is a provider the organisation may use (built in, or
+    from a plugin enabled for it), by canonical name or alias; the key it
+    needs is resolved as for any model (the organisation's, else the
+    platform's). `supports_reasoning` None takes the provider's own
+    declaration for the model; `context_window` None leaves it unrecorded
+    (the default window applies)."""
+
+    provider: str
+    model: str
+    display_name: str | None = None
+    locality: str = "cloud"
+    supports_vision: bool = False
+    supports_reasoning: bool | None = None
+    context_window: int | None = None
+
+
+@dataclass(frozen=True)
+class AutoTierDefaults:
+    """An organisation's default Auto model: `tiers` maps `fast`, `balanced`
+    and/or `strong` (at least one) to a model. `use_for_copilot` makes the
+    Auto model the Copilot's -- unless the organisation already chose one."""
+
+    tiers: Mapping[str, DefaultTierModel] = field(default_factory=dict)
+    use_for_copilot: bool = True
+    display_name: str = "Auto"
+
+
+type DefaultAutoTiersProvider = Callable[[uuid.UUID], Awaitable[AutoTierDefaults | None]]
+
+_provider: DefaultAutoTiersProvider | None = None
+
+
+def set_default_auto_tiers(provider: DefaultAutoTiersProvider | None) -> None:
+    """Register (or, with None, clear) the provider `ensure_default_auto`
+    asks for an organisation's default Auto tiers. It is called with the
+    organisation's id and returns None when it has none for it."""
+    global _provider
+    _provider = provider
+
+
+def get_default_auto_tiers() -> DefaultAutoTiersProvider | None:
+    return _provider
+
+
+class _Refused(Exception):
+    """The defaults break a rule of the models API."""
+
+
+async def _has_auto(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    row = await db.execute(
+        select(m.ModelConfig.id)
+        .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.provider == AUTO_PROVIDER)
+        .limit(1)
+    )
+    return row.first() is not None
+
+
+async def _checked(
+    db: AsyncSession, tenant_id: uuid.UUID, defaults: AutoTierDefaults
+) -> dict[str, tuple[str, DefaultTierModel]]:
+    """tier -> (canonical provider, model), or `_Refused`. Everything is
+    checked before the first row is written."""
+    out: dict[str, tuple[str, DefaultTierModel]] = {}
+    for raw_name, tier in defaults.tiers.items():
+        name = str(raw_name).strip().lower()
+        if name not in TIER_ORDER:
+            raise _Refused(f"unknown auto tier {raw_name!r}; expected one of {TIER_ORDER}")
+        if tier.provider.strip().lower() == AUTO_PROVIDER:
+            raise _Refused(f"auto tier {name!r} must not point at another auto model")
+        entry = await resolve_provider(db, tenant_id=tenant_id, name=tier.provider.strip())
+        if entry is None:
+            raise _Refused(f"auto tier {name!r}: unknown provider: {tier.provider}")
+        if not tier.model.strip():
+            raise _Refused(f"auto tier {name!r} names no model")
+        if tier.locality not in ("cloud", "local"):
+            raise _Refused(f"auto tier {name!r}: locality must be cloud|local")
+        if tier.context_window and tier.context_window < MIN_CONTEXT_WINDOW:
+            raise _Refused(
+                f"auto tier {name!r}: context window must be at least {MIN_CONTEXT_WINDOW} tokens"
+            )
+        out[name] = (entry.canonical, tier)
+    if not out:
+        raise _Refused("auto tiers must map at least one of fast|balanced|strong")
+    return out
+
+
+async def _tier_model(
+    db: AsyncSession, tenant_id: uuid.UUID, canonical: str, tier: DefaultTierModel
+) -> m.ModelConfig:
+    """The organisation's chat model for this provider and model: the one it
+    has, untouched, else a new one."""
+    model = tier.model.strip()
+    existing = (
+        await db.execute(
+            select(m.ModelConfig)
+            .where(
+                m.ModelConfig.tenant_id == tenant_id,
+                m.ModelConfig.provider == canonical,
+                m.ModelConfig.model == model,
+                chat_capable(),
+            )
+            .order_by(m.ModelConfig.created_at, m.ModelConfig.id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    params: dict[str, object] = {}
+    if tier.supports_vision:
+        params["supports_vision"] = True
+    if tier.context_window:
+        params["context_window"] = int(tier.context_window)
+    supports = (
+        tier.supports_reasoning
+        if tier.supports_reasoning is not None
+        else await default_supports_reasoning(
+            db, tenant_id=tenant_id, provider=canonical, model=model
+        )
+    )
+    cfg = m.ModelConfig(
+        tenant_id=tenant_id,
+        provider=canonical,
+        model=model,
+        locality=tier.locality,
+        display_name=tier.display_name,
+        params=params,
+        supports_reasoning=supports,
+    )
+    db.add(cfg)
+    await db.flush()
+    return cfg
+
+
+async def _create(
+    db: AsyncSession, tenant_id: uuid.UUID, defaults: AutoTierDefaults
+) -> m.ModelConfig:
+    checked = await _checked(db, tenant_id, defaults)
+    tiers: dict[str, str] = {}
+    for name in TIER_ORDER:
+        if name in checked:
+            canonical, tier = checked[name]
+            tiers[name] = str((await _tier_model(db, tenant_id, canonical, tier)).id)
+    try:
+        await check_auto_tier_targets(db, tenant_id, tiers)
+    except AutoRouterError as exc:
+        raise _Refused(str(exc)) from exc
+    auto = m.ModelConfig(
+        tenant_id=tenant_id,
+        provider=AUTO_PROVIDER,
+        model=AUTO_MODEL,
+        locality="cloud",
+        display_name=defaults.display_name.strip() or "Auto",
+        credential_id=None,
+        params={"tiers": tiers},
+    )
+    db.add(auto)
+    await db.flush()
+    if defaults.use_for_copilot:
+        chosen = await db.execute(
+            select(m.ModelConfig.id)
+            .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.used_by_copilot.is_(True))
+            .limit(1)
+        )
+        if chosen.first() is not None:
+            return auto
+        # The check the router makes before it picks a tier. An Auto model
+        # none of whose tiers can be called (no key yet) would leave the
+        # Copilot without an answer; the models are there for when it can.
+        connected = False
+        for cfg_id in tiers.values():
+            cfg = await db.get(m.ModelConfig, uuid.UUID(cfg_id))
+            if cfg is not None and await _tier_connected(db, cfg, tenant_id=tenant_id):
+                connected = True
+                break
+        if not connected:
+            logger.info(
+                "default auto model for tenant %s is not the Copilot's: "
+                "none of its tiers is connected yet",
+                tenant_id,
+            )
+            return auto
+        # Single-select, as the models API keeps it.
+        await db.execute(
+            update(m.ModelConfig)
+            .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.id != auto.id)
+            .values(used_by_copilot=False)
+        )
+        auto.used_by_copilot = True
+        await db.flush()
+    return auto
+
+
+async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.ModelConfig | None:
+    """Give `tenant_id` the deployment's default Auto model, once.
+
+    Returns the Auto model it created, or None when it created nothing: no
+    provider is registered, the organisation already has an Auto model, the
+    provider has no defaults for it, failed or took too long, or its defaults
+    were refused. Never raises for any of these. add/flush only, inside a
+    savepoint -- the caller owns the transaction, and a refusal leaves no
+    half-built rows in it.
+    """
+    provider = _provider
+    if provider is None:
+        return None
+    try:
+        async with db.begin_nested():
+            # One at a time per organisation: its creation and a backfill
+            # must not both find "no Auto model yet". Held to the end of the
+            # caller's transaction.
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"default-auto:{tenant_id}"},
+            )
+            if await _has_auto(db, tenant_id):
+                return None
+            try:
+                defaults = await asyncio.wait_for(
+                    provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S
+                )
+            except TimeoutError:
+                logger.warning("default auto tiers provider timed out for tenant %s", tenant_id)
+                return None
+            except Exception as exc:
+                # The type only: the provider's message may carry its payload.
+                logger.warning(
+                    "default auto tiers provider failed for tenant %s: %s",
+                    tenant_id,
+                    type(exc).__name__,
+                )
+                return None
+            if defaults is None:
+                return None
+            try:
+                async with db.begin_nested():
+                    auto = await _create(db, tenant_id, defaults)
+            except _Refused as exc:
+                logger.warning("default auto tiers refused for tenant %s: %s", tenant_id, exc)
+                return None
+        logger.info("created the default auto model for tenant %s", tenant_id)
+        return auto
+    except Exception as exc:
+        logger.warning(
+            "default auto model not created for tenant %s: %s", tenant_id, type(exc).__name__
+        )
+        return None
