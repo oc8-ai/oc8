@@ -129,7 +129,9 @@ needs it. With none registered the feature is simply absent.
 | `oc8.licensing.set_plan_info_provider` | `async (tenant_id) -> PlanInfo \| None` | the Copilot's `platform_info` tool answers a plan question |
 | `oc8.modelrouter.auto_defaults.set_default_auto_tiers` | `async (tenant_id) -> AutoTierDefaults \| None` | an organisation is created (`create_tenant`) |
 
-Both follow the same rules: the provider gets 3 seconds; a slower call or one
+| `oc8.metering.set_model_token_weights` | `{model id: weight}` (a mapping, not a callable) | a model call is booked (`record_usage`) |
+
+The two providers follow the same rules: the provider gets 3 seconds; a slower call or one
 that raises is logged with the organisation's id and treated as "nothing
 known" -- it never fails the turn or the creation.
 
@@ -198,6 +200,65 @@ a session that may write that organisation's rows -- it adds and flushes, and
 leaves the commit to you. It creates an Auto model for any organisation that
 has none, so run such a backfill once, not on a schedule: an admin who
 deleted the Auto model on purpose would get it back.
+
+### Re-applying the default Auto tiers
+
+```python
+from oc8.modelrouter.auto_defaults import refresh_default_auto
+
+result = await refresh_default_auto(db, tenant_id)
+# "created" | "updated" | "unchanged" | "skipped"
+```
+
+It asks the registered provider and, like `ensure_default_auto`, adds and
+flushes inside a savepoint under the same advisory lock, never raises, and
+leaves the commit to you. `POST /admin/tenants/{tenant_id}/default-auto`
+(service bearer, see [Deploying](../DEPLOY.md#giving-agents-a-model)) runs it
+in a session bound to the organisation and commits.
+
+- No Auto model yet: the default one is created, as by `ensure_default_auto`
+  -> `"created"`.
+- An Auto model core created and nobody edited since: its tiers are set to
+  the provider's -> `"updated"`, or `"unchanged"` when they already were.
+  Tier models the organisation lacks are created; none is deleted; the
+  Copilot flag and the Auto model's other settings are not touched.
+- Anything else -> `"skipped"`, and nothing is written: no provider, no
+  answer from it (none, an error, more than 3 seconds), refused defaults, or
+  an Auto model that is an admin's.
+
+Core knows its own Auto model by a marker in the model's params:
+`"defaults": {"created_by_defaults": true, "hash": "<sha256>"}`, the hash
+over the tiers it applied (per tier: the tier model's id, provider and model
+id). The models API removes the marker on any edit of the Auto model, and a
+tier model pointed at another provider or model no longer matches the hash.
+A default Auto model created before 0.29.0 has no marker and is treated as
+an admin's: whether it was changed since cannot be known.
+
+### Token weights
+
+```python
+from oc8.metering import get_model_token_weight, set_model_token_weights
+
+set_model_token_weights({"large": 3.0, "medium": 1.5})
+get_model_token_weight("large")  # 3.0
+get_model_token_weight("small")  # 1.0 -- not registered
+set_model_token_weights(None)    # clear
+```
+
+`record_usage` books `ceil(tokens * weight)` in `tokens_in` / `tokens_out`
+(each rounded up on its own) and, when the weight is not 1, the provider's
+counts in `raw_tokens_in` / `raw_tokens_out`; at weight 1 those stay NULL and
+the row is what it always was. Limits sum the counted columns; cost is priced
+on `coalesce(raw_tokens_in, tokens_in)`. Cached and saved token columns and
+`platform_units` are never weighted.
+
+The key is `ModelConfig.model` of the model that answered, matched exactly.
+A weight must be a finite number of at least 1 (`ValueError` otherwise, and
+the previous registration stays). The mapping is copied and replaces the
+whole registry. It is process-wide: register it in every process that books
+usage -- API, worker and LLM gateway. A usage record that names the Auto
+model itself (which no runtime writes) counts at the highest registered
+weight and is logged.
 
 ## Next
 

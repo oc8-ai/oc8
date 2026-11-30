@@ -325,8 +325,7 @@ async def test_after_a_fallback_the_answering_models_weight_applies(
 
 
 async def _auto_with_one_tier(db: AsyncSession, tenant: uuid.UUID) -> m.ModelConfig:
-    # A local runtime: a tier counts as connected without a key.
-    tier = m.ModelConfig(tenant_id=tenant, provider="ollama", model="model-b", locality="local")
+    tier = m.ModelConfig(tenant_id=tenant, provider="provider-b", model="model-b", locality="local")
     db.add(tier)
     await db.flush()
     auto = m.ModelConfig(
@@ -344,8 +343,13 @@ async def _auto_with_one_tier(db: AsyncSession, tenant: uuid.UUID) -> m.ModelCon
 
 @pytest.mark.asyncio
 async def test_an_auto_routed_call_is_booked_with_the_routed_models_weight(
-    app_session: AppSessionFactory,
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def connected(*_args: object, **_kwargs: object) -> bool:
+        return True
+
+    # Whether a tier's provider has a key is not what this test is about.
+    monkeypatch.setattr("oc8.modelrouter.auto_router._tier_connected", connected)
     set_model_token_weights({"model-b": 3})
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -385,7 +389,7 @@ async def test_an_auto_routed_call_is_booked_with_the_routed_models_weight(
             tokens_out=result.usage.tokens_out,
         )
         row = await _row(db, request_id)
-        assert (row.provider, row.model) == ("ollama", "model-b")
+        assert (row.provider, row.model) == ("provider-b", "model-b")
         assert (row.tokens_in, row.tokens_out) == (300, 150)
 
 
