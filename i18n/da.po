@@ -5600,6 +5600,9 @@ msgstr "Tilladelse"
 msgid "Person"
 msgstr ""
 
+msgid "Personal"
+msgstr ""
+
 msgid "Personal · manual only"
 msgstr "Personlig · kun manuel"
 
