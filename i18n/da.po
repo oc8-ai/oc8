@@ -234,11 +234,6 @@ msgid "A seat is granted per department by an administrator and takes effect on 
 msgstr "En plads tildeles pr. afdeling af en administrator og gælder fra Deres næste forespørgsel — uden nyt login."
 
 #, fuzzy
-#| msgid "No data for this filter."
-msgid "A short note for the profile card"
-msgstr "Ingen data for dette filter."
-
-#, fuzzy
 #| msgid "This runtime is no longer available."
 msgid "A skill is no longer available."
 msgstr "Denne runtime er ikke længere tilgængelig."
@@ -807,11 +802,6 @@ msgid "approval for"
 msgstr "godkendelse af"
 
 msgid "Approval for:"
-msgstr "Godkendelse af:"
-
-#, fuzzy
-#| msgid "Approval for:"
-msgid "Approval from €5,000"
 msgstr "Godkendelse af:"
 
 #, fuzzy
@@ -3579,11 +3569,6 @@ msgstr "giver intet"
 msgid "Group by"
 msgstr "Gruppér efter"
 
-#, fuzzy
-#| msgid "Guardrails saved"
-msgid "Guardrail label"
-msgstr "Guardrails gemt"
-
 msgid "Guardrails"
 msgstr "Guardrails"
 
@@ -3919,9 +3904,6 @@ msgstr "Vurdér mod denne afdelings model"
 
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Vurderer kun mod dit tal i denne visning — intet gemmes."
-
-msgid "Just a label for this card — it doesn't change what the agent can actually do."
-msgstr ""
 
 #, fuzzy
 #| msgid "Run now"
@@ -7509,6 +7491,9 @@ msgstr ""
 msgid "The arguments must be a JSON object."
 msgstr ""
 
+msgid "The assistant reads and acts with this account — only for you."
+msgstr ""
+
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr ""
 
@@ -8983,7 +8968,7 @@ msgstr "Hvor pengene går hen"
 msgid "Where this person stands, and at which level."
 msgstr "Hvor denne person står, og på hvilket niveau."
 
-msgid "Which login should it use?"
+msgid "Which account should it use?"
 msgstr ""
 
 msgid "Which model should think?"
@@ -9122,6 +9107,9 @@ msgstr "Du kan læse dette spørgsmål, men ikke besvare det — din plads i den
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Du kan bagefter flytte, ændre størrelsen på eller fjerne enhver flise."
 
+msgid "You can take this back any time on the assistant's page."
+msgstr ""
+
 msgid "You can't pin that"
 msgstr ""
 
@@ -9216,6 +9204,11 @@ msgstr "Din virksomhed"
 msgid "Your company as a living floor — each department a room."
 msgstr "Deres virksomhed som en levende etage — hver afdeling et rum."
 
+#, fuzzy
+#| msgid "Your seats"
+msgid "Your consent"
+msgstr "Deres pladser"
+
 msgid "Your dashboard could not be loaded."
 msgstr "Dit dashboard kunne ikke indlæses."
 
@@ -9267,6 +9260,9 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
+msgstr ""
+
+msgid "Your own {service} login"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."

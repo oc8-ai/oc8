@@ -254,10 +254,6 @@ msgid "A seat is granted per department by an administrator and takes effect on 
 msgstr "Un administrador concede un puesto por departamento y se aplica en tu siguiente solicitud, sin volver a iniciar sesión."
 
 #, fuzzy
-msgid "A short note for the profile card"
-msgstr "No hay datos para este filtro."
-
-#, fuzzy
 msgid "A skill is no longer available."
 msgstr "Una habilidad ya no está disponible."
 
@@ -897,10 +893,6 @@ msgstr "aprobación para"
 
 #, fuzzy
 msgid "Approval for:"
-msgstr "Aprobación para:"
-
-#, fuzzy
-msgid "Approval from €5,000"
 msgstr "Aprobación para:"
 
 #, fuzzy
@@ -4005,10 +3997,6 @@ msgid "Group by"
 msgstr "Agrupar por"
 
 #, fuzzy
-msgid "Guardrail label"
-msgstr "Barreras de protección guardadas"
-
-#, fuzzy
 msgid "Guardrails"
 msgstr "Barreras de protección"
 
@@ -4391,9 +4379,6 @@ msgstr "Evaluar con el modelo de este departamento"
 #, fuzzy
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Se evalúa con tu número solo para esta vista: no se guarda nada."
-
-msgid "Just a label for this card — it doesn't change what the agent can actually do."
-msgstr ""
 
 #, fuzzy
 msgid "just now"
@@ -8403,6 +8388,9 @@ msgstr "La API rechazó el acceso. Revisa el acceso."
 msgid "The arguments must be a JSON object."
 msgstr "Los argumentos deben ser un objeto JSON."
 
+msgid "The assistant reads and acts with this account — only for you."
+msgstr ""
+
 #, fuzzy
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr "El asistente no devolvió ninguna respuesta. Inténtalo de nuevo o reformula."
@@ -10018,7 +10006,7 @@ msgstr "Adónde va el dinero"
 msgid "Where this person stands, and at which level."
 msgstr "Dónde está esta persona y en qué nivel."
 
-msgid "Which login should it use?"
+msgid "Which account should it use?"
 msgstr ""
 
 msgid "Which model should think?"
@@ -10173,6 +10161,9 @@ msgstr "Puedes leer esta pregunta, pero no responderla: tu puesto en este depart
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Después puedes reorganizar, redimensionar o quitar cualquier tarjeta."
 
+msgid "You can take this back any time on the assistant's page."
+msgstr ""
+
 #, fuzzy
 msgid "You can't pin that"
 msgstr "No puedes fijar eso"
@@ -10283,6 +10274,10 @@ msgid "Your company as a living floor — each department a room."
 msgstr "Tu empresa como una planta viva: cada departamento, una sala."
 
 #, fuzzy
+msgid "Your consent"
+msgstr "Tus puestos"
+
+#, fuzzy
 msgid "Your dashboard could not be loaded."
 msgstr "No se pudo cargar tu panel."
 
@@ -10337,6 +10332,9 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
+msgstr ""
+
+msgid "Your own {service} login"
 msgstr ""
 
 #, fuzzy
