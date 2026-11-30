@@ -55,8 +55,9 @@ async def poll(
 ) -> PollResult:
     """Async HTTP throughout, each call with a timeout well below core's
     poll timeout: nothing here blocks the event loop."""
-    client = api.Client.from_fields(login_fields)
-    next_cursor, events, skipped = await api.poll(client, event_config, cursor)
+    # One connection pool for the whole poll, closed when it is done.
+    async with api.Client.from_fields(login_fields) as client:
+        next_cursor, events, skipped = await api.poll(client, event_config, cursor)
     if cursor is None:
         return PollResult(next_cursor=next_cursor)
     return PollResult(
@@ -66,7 +67,8 @@ async def poll(
 
 async def channel_options(login_fields: dict[str, str]) -> list[dict[str, str]]:
     """The channels the bot can see, for the trigger's `channels` setting."""
-    options: list[dict[str, str]] = await api.channel_options(api.Client.from_fields(login_fields))
+    async with api.Client.from_fields(login_fields) as client:
+        options: list[dict[str, str]] = await api.channel_options(client)
     return options
 
 

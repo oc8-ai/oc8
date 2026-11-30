@@ -404,3 +404,71 @@ async def test_a_setting_entry_that_is_no_id_is_named_and_ignored(
     assert any("' C0SUPPORT'" in reason and "is ignored" in reason for reason in result.skipped)
     assert any("'general'" in reason for reason in result.skipped)
     assert any("ignore_from holds 'bob'" in reason for reason in result.skipped)
+
+
+# --- what becomes watched later ----------------------------------------------------
+
+
+async def test_switching_direct_messages_on_later_replays_nothing(
+    slack_source: ModuleType, slack: FakeSlack
+) -> None:
+    cursor = await baseline(slack_source, EVERYTHING)  # direct messages off
+    slack.post(DM_ANN, ANN, "Written while direct messages were not watched")
+    slack.post(SUPPORT, ANN, "In the channel")
+    middle = await slack_source.poll(LOGIN, EVERYTHING, cursor)
+    assert [e.payload["text"] for e in middle.events] == ["In the channel"]
+    with_dms = {**EVERYTHING, "direct_messages": True}
+
+    switched = await slack_source.poll(LOGIN, with_dms, middle.next_cursor)
+
+    # Watched from now: what was written before is not news.
+    assert switched.events == []
+    said = slack.post(DM_ANN, ANN, "Written after")
+    later = await slack_source.poll(LOGIN, with_dms, switched.next_cursor)
+    assert [e.payload["message_id"] for e in later.events] == [f"{DM_ANN}:{said}"]
+
+    # Switched off and on again starts over once more.
+    off = await slack_source.poll(LOGIN, EVERYTHING, later.next_cursor)
+    assert "dm_since" not in off.next_cursor
+    slack.post(DM_ANN, ANN, "While off again")
+    again = await slack_source.poll(LOGIN, with_dms, off.next_cursor)
+    assert again.events == []
+
+
+async def test_a_channel_the_bot_joins_later_starts_from_then(
+    slack_source: ModuleType, slack: FakeSlack
+) -> None:
+    config = {**EVERYTHING, "channels": [SUPPORT, OUTSIDE]}
+    cursor = await baseline(slack_source, config)
+    slack.post(OUTSIDE, ANN, "Before the bot was invited")
+    before = await slack_source.poll(LOGIN, config, cursor)
+    assert before.events == []
+    slack.conversations[OUTSIDE] = {"id": OUTSIDE, "name": "outside", "is_private": False}
+
+    joined = await slack_source.poll(LOGIN, config, before.next_cursor)
+
+    assert joined.events == []
+    said = slack.post(OUTSIDE, ANN, "After")
+    later = await slack_source.poll(LOGIN, config, joined.next_cursor)
+    assert [e.payload["message_id"] for e in later.events] == [f"{OUTSIDE}:{said}"]
+
+
+async def test_a_conversation_that_cannot_be_read_is_named_dropped_and_the_rest_polled(
+    slack_source: ModuleType, slack: FakeSlack
+) -> None:
+    import httpx
+
+    config = {**EVERYTHING, "channels": [SALES, SUPPORT]}
+    cursor = await baseline(slack_source, config)
+    slack.post(SUPPORT, ANN, "Still heard")
+    # Slack still lists the channel, but reading it is refused.
+    slack.script(
+        "conversations.history",
+        httpx.Response(200, json={"ok": False, "error": "not_in_channel"}),
+    )
+
+    result = await slack_source.poll(LOGIN, config, cursor)
+
+    assert [e.payload["text"] for e in result.events] == ["Still heard"]
+    assert any(f"conversation {SALES} cannot be read" in r for r in result.skipped)
+    assert SALES not in result.next_cursor["channels"]

@@ -637,3 +637,76 @@ async def test_a_number_argument_must_be_a_number(
 
 
 REPLY_BASE: dict[str, Any] = {}
+
+
+async def test_a_file_is_read_in_pieces_and_cut_at_the_cap_while_reading(
+    slack: FakeSlack,
+    slack_call: Callable[..., Any],
+    slack_api: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack.files["F0HUGE001"] = {
+        "id": "F0HUGE001",
+        "name": "huge.bin",
+        "size": 1,  # a size that lies
+        "url_private": "https://files.slack.com/huge.bin",
+    }
+    served: list[int] = []
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self) -> Any:
+            for _ in range(1000):
+                served.append(1)
+                yield b"x" * 1024
+
+    real = slack.__call__
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/huge.bin":
+            return httpx.Response(200, stream=Endless())
+        return real(request)
+
+    monkeypatch.setattr(slack_api, "transport", httpx.MockTransport(answer))
+    monkeypatch.setattr(slack_api, "MAX_FILE_BYTES", 4096)
+
+    with pytest.raises(slack_api.SlackError, match="larger than 4 KB"):
+        await slack_call("slack_get_attachment", file_id="F0HUGE001")
+    # It stopped reading at the cap instead of taking the megabyte.
+    assert len(served) <= 6
+
+
+async def test_a_file_redirect_is_followed_only_to_slack_and_never_with_the_token_elsewhere(
+    slack: FakeSlack,
+    slack_call: Callable[..., Any],
+    slack_api: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for file_id in ("F0MOVED01", "F0AWAY001"):
+        slack.files[file_id] = {
+            "id": file_id,
+            "name": "f.bin",
+            "size": 3,
+            "url_private": f"https://files.slack.com/{file_id}",
+        }
+    seen: list[httpx.Request] = []
+    real = slack.__call__
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/F0MOVED01":
+            return httpx.Response(
+                302, headers={"Location": "https://files-edge.slack.com/moved.bin"}
+            )
+        if request.url.path == "/F0AWAY001":
+            return httpx.Response(302, headers={"Location": "https://evil.example/away.bin"})
+        if request.url.host == "files-edge.slack.com":
+            return httpx.Response(200, content=b"abc")
+        return real(request)
+
+    monkeypatch.setattr(slack_api, "transport", httpx.MockTransport(answer))
+
+    found = await slack_call("slack_get_attachment", file_id="F0MOVED01")
+    assert found.data == b"abc"
+    with pytest.raises(slack_api.SlackError, match="not stored on Slack"):
+        await slack_call("slack_get_attachment", file_id="F0AWAY001")
+    assert all(r.url.host.endswith("slack.com") for r in seen)

@@ -264,6 +264,32 @@ class Client:
                 reason="auth",
             )
         self._bot: Bot | None = None
+        self._http: httpx.AsyncClient | None = None
+        #: The transport the connection pool was opened on (the tests swap it).
+        self.opened_on: Any = None
+
+    def _client(self) -> httpx.AsyncClient:
+        """One connection pool for all of this client's calls: a poll, or a
+        bridge process, reuses its connections. Redirects are never followed
+        by it (`_download` follows a file's by hand). Closed by `aclose`
+        (or `async with`)."""
+        if self._http is None or self.opened_on is not transport:
+            self._http = httpx.AsyncClient(
+                timeout=TIMEOUT, transport=transport, follow_redirects=False
+            )
+            self.opened_on = transport
+        return self._http
+
+    async def aclose(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+    async def __aenter__(self) -> Client:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.aclose()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Client:
@@ -283,8 +309,7 @@ class Client:
         waited = 0.0
         while True:
             try:
-                async with httpx.AsyncClient(timeout=TIMEOUT, transport=transport) as http:
-                    response = await http.request(method, url, **kwargs)
+                response = await self._client().request(method, url, **kwargs)
             except httpx.TimeoutException:
                 raise SlackError(
                     "Slack did not answer in time. Try again.", reason="unreachable"
@@ -526,26 +551,61 @@ class Client:
                 "fetched.",
                 reason="invalid",
             )
-        url = httpx.URL(str(raw.get("url_private_download") or raw.get("url_private") or ""))
-        # The token goes to a Slack file host only: a file hosted elsewhere
-        # (`is_external`) has a URL of its owner's choosing.
-        if raw.get("is_external") or url.scheme != "https" or not _slack_host(url.host):
+        if raw.get("is_external"):
+            # A file hosted elsewhere has a URL of its owner's choosing.
             raise SlackError(
                 "That file is not stored on Slack, so it is not fetched.", reason="invalid"
             )
-        response = await self._send(
-            "GET", str(url), headers={"Authorization": f"Bearer {self._token}"}
-        )
-        if response.status_code != 200 or "text/html" in response.headers.get("content-type", ""):
-            # Slack answers a login page when the token may not read it.
-            raise SlackError(
-                "The file could not be fetched. The app needs the files:read scope and the "
-                "bot must be in a conversation the file was shared in.",
-                reason="invalid",
-            )
-        if len(response.content) > MAX_FILE_BYTES:
-            raise SlackError(f"The file is larger than {_size(MAX_FILE_BYTES)}.", reason="invalid")
-        return details, response.content
+        url = httpx.URL(str(raw.get("url_private_download") or raw.get("url_private") or ""))
+        return details, await self._download(url)
+
+    async def _download(self, url: httpx.URL) -> bytes:
+        """A file's bytes, read in pieces and cut off at `MAX_FILE_BYTES`
+        while reading -- whatever size Slack declared.
+
+        The token goes to a Slack host only (`*.slack.com`, https). Slack's
+        documentation says to send it "only to a Slack file host" and does
+        not say whether `url_private` redirects, so a redirect is followed
+        by hand, at most three times, and only to another Slack host: one
+        that points anywhere else ends the download, and the token is never
+        sent there."""
+        for _hop in range(4):
+            if url.scheme != "https" or not _slack_host(url.host):
+                raise SlackError(
+                    "That file is not stored on Slack, so it is not fetched.", reason="invalid"
+                )
+            data = bytearray()
+            try:
+                async with self._client().stream(
+                    "GET", url, headers={"Authorization": f"Bearer {self._token}"}
+                ) as response:
+                    if response.status_code in (301, 302, 303, 307, 308):
+                        url = url.join(response.headers.get("location", ""))
+                        continue
+                    if response.status_code != 200 or "text/html" in response.headers.get(
+                        "content-type", ""
+                    ):
+                        # Slack answers a login page when the token may not read it.
+                        raise SlackError(
+                            "The file could not be fetched. The app needs the files:read "
+                            "scope and the bot must be in a conversation the file was "
+                            "shared in.",
+                            reason="invalid",
+                        )
+                    async for chunk in response.aiter_bytes():
+                        data.extend(chunk)
+                        if len(data) > MAX_FILE_BYTES:
+                            raise SlackError(
+                                f"The file is larger than {_size(MAX_FILE_BYTES)}.",
+                                reason="invalid",
+                            )
+            except httpx.HTTPError as exc:
+                raise SlackError(
+                    f"The file could not be fetched ({type(exc).__name__}).",
+                    reason="unreachable",
+                ) from None
+            return bytes(data)
+        raise SlackError("The file could not be fetched (too many redirects).", reason="invalid")
 
     # --- writing ----------------------------------------------------------
 
@@ -891,10 +951,13 @@ async def poll(
 
     The cursor keeps a position (`ts`) per conversation and per followed
     thread, who the bot is, and names it looked up. A conversation without
-    a position starts from now: on the first poll and when a channel is
-    newly watched nothing that is already there fires; a direct-message
-    conversation that appears later starts from when the trigger began, so
-    the first message somebody writes to the bot is not lost. Never an
+    a position starts from the moment it became watched, never earlier: a
+    channel from now (the first poll, a channel added to a trigger, one the
+    bot was invited to later), direct messages from when they were switched
+    on (`dm_since`); a direct-message conversation that appears while they
+    are watched is read from then, so the first message somebody writes to
+    the bot is not lost. A conversation that cannot be read is named in
+    `skipped` and forgotten, and the rest is still polled. Never an
     event for the bot's own messages, another bot's or an app's, a system
     message, or an edit (an edited message keeps its `ts`).
 
@@ -920,6 +983,7 @@ async def poll(
     }
     users: dict[str, str] = {str(k): str(v) for k, v in dict(previous.get("users") or {}).items()}
     started = str(previous.get("started") or "") or _now()
+    lost: set[str] = set()
     rules = [r for r in config.get("rules") or [config] if isinstance(r, Mapping)]
     skipped: list[str] = list(dict.fromkeys(n for rule in rules for n in _misspelt(rule)))
     known = previous.get("bot")
@@ -968,12 +1032,24 @@ async def poll(
         skipped.append(note)
     next_offset = (offset + len(turn)) % max(len(ims), 1) if len(ims) > room else 0
 
+    # Whatever becomes watched later starts from the moment it became
+    # watched, never from an older baseline: a channel newly watched (or
+    # newly joined) from now, and direct messages from when they were
+    # switched on (`dm_since`) -- a trigger that turns them on in a poll that
+    # has run for weeks must not be handed weeks of old messages.
+    dm_since = str(previous.get("dm_since") or "") if wants_dms else ""
+    newly_on = wants_dms and not dm_since
+    if newly_on:
+        dm_since = _now()
     for channel in watched:
         positions.setdefault(channel, _now())
     for channel in ims:
-        # One that appears after the trigger began is somebody writing to
-        # the bot for the first time: from the beginning of the trigger.
-        positions.setdefault(channel, _now() if cursor is None else started)
+        if newly_on:
+            positions[channel] = dm_since  # an older position is from another time
+        # A conversation that appears while direct messages are watched is
+        # somebody writing to the bot for the first time: read from when
+        # they became watched, so that first message is not lost.
+        positions.setdefault(channel, dm_since)
 
     events: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -1051,6 +1127,8 @@ async def poll(
             if exc.reason != "invalid":
                 raise
             skipped.append(f"conversation {channel} cannot be read: {exc}")
+            # Forgotten: when it can be read again it starts from then.
+            lost.add(key)
             return
         for raw in sorted(found, key=_ts):
             ts = str(raw.get("ts") or "")
@@ -1110,11 +1188,19 @@ async def poll(
         "v": 1,
         "started": started,
         "bot": {"user_id": bot.user_id, "bot_id": bot.bot_id, "name": bot.name, "team": bot.team},
-        "channels": {k: v for k, v in positions.items() if k in set(watched) | set(ims)},
-        "threads": {k: v for k, v in threads.items() if k.split(":")[0] in listed},
+        "channels": {
+            k: v
+            for k, v in positions.items()
+            if k in (set(watched) | (set(ims) if wants_dms else set())) - lost
+        },
+        "threads": {
+            k: v for k, v in threads.items() if k.split(":")[0] in listed and k not in lost
+        },
         "users": users,
         "im_offset": next_offset,
     }
+    if dm_since:
+        next_cursor["dm_since"] = dm_since
     return next_cursor, ([] if cursor is None else events), skipped
 
 

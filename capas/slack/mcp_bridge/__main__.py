@@ -18,7 +18,7 @@ import mcp.types as types
 from mcp.server import Server, ServerRequestContext
 
 from .api import SlackError
-from .tools import CALL_HANDLERS, TOOLS, FileContent
+from .tools import CALL_HANDLERS, TOOLS, FileContent, close
 
 
 async def _on_list_tools(
@@ -87,8 +87,11 @@ server = Server("slack", on_list_tools=_on_list_tools, on_call_tool=_on_call_too
 
 
 async def _run() -> None:
-    async with mcp.server.stdio.stdio_server() as (read, write):
-        await server.run(read, write, server.create_initialization_options())
+    try:
+        async with mcp.server.stdio.stdio_server() as (read, write):
+            await server.run(read, write, server.create_initialization_options())
+    finally:
+        await close()
 
 
 def main() -> None:
