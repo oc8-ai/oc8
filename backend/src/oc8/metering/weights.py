@@ -18,6 +18,12 @@ model that did answer, never `auto`. It is matched exactly: no provider
 prefix, no case folding, no trimming. A model that is not registered, and
 every model while nothing is registered, has weight 1.0.
 
+Every runtime resolves an Auto model to one of its tiers before it calls a
+provider, so a usage record never names Auto itself. Should one ever do so
+(provider `auto`), which model answered is unknown: `record_usage` then
+counts the call at the highest registered weight and logs a warning, instead
+of letting it through at 1.
+
 A weight is at least 1: the hook makes a model count for more, never for
 less than the provider billed.
 
@@ -60,6 +66,12 @@ def set_model_token_weights(weights: Mapping[str, float] | None) -> None:
 def get_model_token_weight(model: str) -> float:
     """The weight of `model` (exact match), 1.0 when none is registered."""
     return _weights.get(model, 1.0)
+
+
+def highest_model_token_weight() -> float:
+    """The largest registered weight, 1.0 when none is registered: what a
+    call counts at when the model that answered it is not known."""
+    return max(_weights.values(), default=1.0)
 
 
 def weighted_tokens(tokens: int, weight: float) -> int:

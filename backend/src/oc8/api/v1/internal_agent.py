@@ -106,6 +106,7 @@ from oc8.agent.harness.step_timing import (
     start_step,
 )
 from oc8.agent.harness.wrap_up import (
+    abandoned_model,
     abandoned_usage,
     fallback_terms,
     given_up_step,
@@ -2123,7 +2124,10 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 if not wrap_up_ok:
                     usage = abandoned_usage(exc, msgs)
                     if usage is not None:
-                        await _record(no_answer(provider, model, usage), uuid.uuid4())
+                        await _record(
+                            no_answer(*abandoned_model(exc, provider, model), usage),
+                            uuid.uuid4(),
+                        )
                     raise exc
                 given, model_silent, _live_note = given_up_step(
                     exc,

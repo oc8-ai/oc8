@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ from oc8.metering import (
     set_budget,
     set_model_token_weights,
 )
+from oc8.modelrouter.auto_router import AUTO_MODEL, AUTO_PROVIDER, resolve_auto_config
 from oc8.modelrouter.fallback import complete_with_fallback
 from oc8.modelrouter.types import CompletionResult, ModelParams, NeutralMessage, Usage
 from tests.conftest import AppSessionFactory
@@ -320,3 +322,113 @@ async def test_after_a_fallback_the_answering_models_weight_applies(
         assert row.model == "model-b"
         assert (row.tokens_in, row.tokens_out) == (300, 150)
         assert (row.raw_tokens_in, row.raw_tokens_out) == (100, 50)
+
+
+async def _auto_with_one_tier(db: AsyncSession, tenant: uuid.UUID) -> m.ModelConfig:
+    # A local runtime: a tier counts as connected without a key.
+    tier = m.ModelConfig(tenant_id=tenant, provider="ollama", model="model-b", locality="local")
+    db.add(tier)
+    await db.flush()
+    auto = m.ModelConfig(
+        tenant_id=tenant,
+        provider=AUTO_PROVIDER,
+        model=AUTO_MODEL,
+        locality="cloud",
+        display_name="Auto",
+        params={"tiers": {"fast": str(tier.id)}},
+    )
+    db.add(auto)
+    await db.flush()
+    return auto
+
+
+@pytest.mark.asyncio
+async def test_an_auto_routed_call_is_booked_with_the_routed_models_weight(
+    app_session: AppSessionFactory,
+) -> None:
+    set_model_token_weights({"model-b": 3})
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        auto = await _auto_with_one_tier(db, tenant)
+        # What every runtime does with an Auto model: resolve it to a tier's
+        # model first, complete with that, book by the result.
+        routed, _decision = await resolve_auto_config(
+            db,
+            auto,
+            tenant_id=tenant,
+            agent_id=None,
+            messages=[NeutralMessage(role="user", content="hi")],
+            tools=[],
+        )
+        request_id = uuid.uuid4()
+        result = await complete_with_fallback(
+            db,
+            _EchoRouter(failing=""),  # type: ignore[arg-type]
+            tenant_id=tenant,
+            agent_id=None,
+            primary=routed,
+            no_config_provider="",
+            no_config_model="",
+            messages=[NeutralMessage(role="user", content="hi")],
+            tools=[],
+            params=ModelParams(),
+            request_id=request_id,
+            contains_restricted=False,
+        )
+        await record_usage(
+            db,
+            tenant_id=tenant,
+            request_id=request_id,
+            model=result.model,
+            provider=result.provider,
+            tokens_in=result.usage.tokens_in,
+            tokens_out=result.usage.tokens_out,
+        )
+        row = await _row(db, request_id)
+        assert (row.provider, row.model) == ("ollama", "model-b")
+        assert (row.tokens_in, row.tokens_out) == (300, 150)
+
+
+@pytest.mark.asyncio
+async def test_a_call_booked_on_the_auto_model_itself_counts_at_the_highest_weight(
+    app_session: AppSessionFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Auto is resolved before a call is made, so no record should name it.
+    If one does, which model answered is unknown -- and counting it once
+    would let a heavy model through at the weight of a light one."""
+    set_model_token_weights({"model-a": 2, "model-b": 3})
+    tenant = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    async with app_session(tenant) as db:
+        with caplog.at_level(logging.WARNING, logger="oc8.metering.usage"):
+            request_id = await _use(
+                db,
+                tenant,
+                model=AUTO_MODEL,
+                provider=AUTO_PROVIDER,
+                tokens_in=100,
+                tokens_out=50,
+                agent_id=agent_id,
+            )
+        row = await _row(db, request_id)
+        assert (row.tokens_in, row.tokens_out) == (300, 150)
+        assert (row.raw_tokens_in, row.raw_tokens_out) == (100, 50)
+    (warning,) = [r for r in caplog.records if r.name == "oc8.metering.usage"]
+    message = warning.getMessage()
+    assert str(tenant) in message and str(agent_id) in message and str(request_id) in message
+
+
+@pytest.mark.asyncio
+async def test_without_weights_a_call_booked_on_the_auto_model_is_left_alone(
+    app_session: AppSessionFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        with caplog.at_level(logging.WARNING, logger="oc8.metering.usage"):
+            request_id = await _use(
+                db, tenant, model=AUTO_MODEL, provider=AUTO_PROVIDER, tokens_in=100, tokens_out=50
+            )
+        row = await _row(db, request_id)
+        assert (row.tokens_in, row.tokens_out) == (100, 50)
+        assert (row.raw_tokens_in, row.raw_tokens_out) == (None, None)
+    assert [r for r in caplog.records if r.name == "oc8.metering.usage"] == []

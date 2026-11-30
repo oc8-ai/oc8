@@ -27,11 +27,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.connections.acting import resolve_acting_person
-from oc8.metering.weights import get_model_token_weight, weighted_tokens
+from oc8.metering.weights import (
+    get_model_token_weight,
+    highest_model_token_weight,
+    weighted_tokens,
+)
 from oc8.models.ops import TokenUsageRecord
 from oc8.observability import record_token_usage
 
 logger = logging.getLogger(__name__)
+
+#: `oc8.modelrouter.auto_router.AUTO_PROVIDER`, as a literal: the model router
+#: imports this package, so importing it back here would be a cycle.
+_AUTO_PROVIDER = "auto"
 
 
 def raw_tokens_in() -> ColumnElement[int]:
@@ -71,6 +79,20 @@ async def record_usage(
     # `tokens_in`/`tokens_out` are what the limits count; the provider's own
     # counts are kept beside them only when a weight made the two differ.
     weight = get_model_token_weight(model)
+    if provider == _AUTO_PROVIDER:
+        # Auto is resolved to a tier's model before any call, so this is a
+        # caller's mistake -- and which model answered is unknown. Counting it
+        # once would let a heavy model through at the weight of a light one.
+        weight = max(weight, highest_model_token_weight())
+        if weight != 1.0:
+            logger.warning(
+                "usage booked on the Auto model itself, counted at the highest token "
+                "weight %s: tenant %s agent %s request %s",
+                weight,
+                tenant_id,
+                agent_id,
+                request_id,
+            )
     weighted = weight != 1.0
     stmt = (
         pg_insert(TokenUsageRecord)

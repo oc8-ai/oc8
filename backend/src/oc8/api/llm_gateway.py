@@ -47,7 +47,7 @@ from oc8.modelrouter.http_errors import describe_upstream_error, explain_upstrea
 from oc8.modelrouter.router import ClassificationViolation, TenantKeyRequired
 from oc8.modelrouter.sampling import resolve_params
 from oc8.modelrouter.speech import NotAChatModel, is_speech_model
-from oc8.modelrouter.types import CompletionResult, Usage
+from oc8.modelrouter.types import CompletionChunk, CompletionResult, Usage
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +283,16 @@ async def _bill(
         raise
 
 
+def _answering_model(chunk: CompletionChunk, so_far: tuple[str, str]) -> tuple[str, str]:
+    """The (provider, model) a streamed call is booked on: the one stamped on
+    its chunks (`ModelRouter.stream`), which after a fallback is not the
+    agent's first model. Booking the first one put the wrong model on the
+    usage record and counted the call at the wrong token weight."""
+    if chunk.provider and chunk.model:
+        return chunk.provider, chunk.model
+    return so_far
+
+
 # -------------------------------------------------------------------- routes
 
 
@@ -467,10 +477,12 @@ async def _sse(
         return f"data: {json.dumps(payload)}\n\n"
 
     reported: Usage | None = None
+    answered_by = (provider, model)
     text_len = 0
     yield frame({"role": "assistant", "content": ""})
     try:
         async for chunk in stream_completion_with_fallback(db, get_model_router(), **common):
+            answered_by = _answering_model(chunk, answered_by)
             if chunk.usage is not None:
                 reported = chunk.usage
             if chunk.text:
@@ -502,7 +514,14 @@ async def _sse(
         yield "data: [DONE]\n\n"
     finally:
         usage = reported or Usage(tokens_in=0, tokens_out=estimate_tokens("x" * text_len))
-        await _bill(db, caller, request_id=request_id, provider=provider, model=model, usage=usage)
+        await _bill(
+            db,
+            caller,
+            request_id=request_id,
+            provider=answered_by[0],
+            model=answered_by[1],
+            usage=usage,
+        )
 
 
 # ------------------------------------------------- Anthropic Messages surface
@@ -702,6 +721,7 @@ async def _messages_sse(
         return f"event: {name}\ndata: {json.dumps({'type': name, **payload})}\n\n"
 
     reported: Usage | None = None
+    answered_by = (provider, model)
     text_len = 0
     # Index of the currently open content block, and what kind it is. Text and
     # tool_use cannot share a block, so a switch closes the previous one.
@@ -726,6 +746,7 @@ async def _messages_sse(
     )
     try:
         async for chunk in stream_completion_with_fallback(db, get_model_router(), **common):
+            answered_by = _answering_model(chunk, answered_by)
             if chunk.usage is not None:
                 reported = chunk.usage
             if chunk.text:
@@ -795,7 +816,14 @@ async def _messages_sse(
         # yield raises "async generator ignored GeneratorExit" and takes the
         # billing with it, which is precisely the case this exists to cover.
         usage = reported or Usage(tokens_in=0, tokens_out=estimate_tokens("x" * text_len))
-        await _bill(db, caller, request_id=request_id, provider=provider, model=model, usage=usage)
+        await _bill(
+            db,
+            caller,
+            request_id=request_id,
+            provider=answered_by[0],
+            model=answered_by[1],
+            usage=usage,
+        )
 
 
 async def _close_message(
@@ -1071,6 +1099,7 @@ async def _responses_sse(
         return f"event: {name}\ndata: {json.dumps(data)}\n\n"
 
     reported: Usage | None = None
+    answered_by = (provider, model)
     text_len = 0
     # Mirrors _messages_sse's open_kind/open_index: at most one output item
     # is "open" (added but not yet done) at a time. -1 index means "the next
@@ -1161,6 +1190,7 @@ async def _responses_sse(
     )
     try:
         async for chunk in stream_completion_with_fallback(db, get_model_router(), **common):
+            answered_by = _answering_model(chunk, answered_by)
             if chunk.usage is not None:
                 reported = chunk.usage
             if chunk.text:
@@ -1275,7 +1305,14 @@ async def _responses_sse(
         yield event("response.completed", {"response": failed})
     finally:
         usage = reported or Usage(tokens_in=0, tokens_out=estimate_tokens("x" * text_len))
-        await _bill(db, caller, request_id=request_id, provider=provider, model=model, usage=usage)
+        await _bill(
+            db,
+            caller,
+            request_id=request_id,
+            provider=answered_by[0],
+            model=answered_by[1],
+            usage=usage,
+        )
 
 
 _SPEECH_PINNED = "this agent's version runs on a speech model, which cannot answer a chat"
