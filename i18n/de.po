@@ -5240,6 +5240,11 @@ msgstr "Berechtigung"
 msgid "Person"
 msgstr "Person"
 
+#, fuzzy
+#| msgid "Person"
+msgid "Personal"
+msgstr "Person"
+
 msgid "Personal · manual only"
 msgstr "Persönlich · nur manuell"
 
