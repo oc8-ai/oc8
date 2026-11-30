@@ -146,6 +146,14 @@ The app runs without a model, but an actual agent run needs one. Either:
   `deploy.resources.reservations.devices` block to the `ollama` service per the
   Ollama docs.
 
+A deployment that hosts the models itself can give every new organisation an
+*Auto* model with its tiers already set, so nobody has to add models first: it
+registers a provider with `oc8.modelrouter.auto_defaults.set_default_auto_tiers`
+(given 3 s per call) in the processes that create organisations. A plain
+installation registers none and starts without models, as before. What an
+admin set up is never overwritten. See
+[Seams for a deployment that embeds oc8](developer/architecture-overview.md#seams-for-a-deployment-that-embeds-oc8).
+
 ## Prebuilt agent runtime images
 
 The sandbox images for oc8's agent runtimes are published to GitHub Container
@@ -336,12 +344,27 @@ Leave the variable unset rather than empty when you do not use it.
 ## Web search
 
 The Copilot can search the web on a turn where the person switches **Web** on.
-Each organisation can pick its own provider under Settings; to give every
-organisation search without that, set a platform default in `.env`:
+Each organisation can pick its own provider under Settings. Without that, the
+platform default applies.
+
+**Docker Compose brings a default with it.** The stack runs a
+[SearXNG](https://docs.searxng.org/) container (`searxng`, configured in
+`deploy/searxng/settings.yml`) and points the platform default at it, so the
+Web switch works without an account or a key. It publishes no port: only the
+backend and the workers reach it, and it sends the search to public search
+engines from your server's address. A search is made only on a turn where the
+person switched Web on. Engines may slow down or block a server that searches
+a lot; for heavy use pick Brave or Tavily, or your own SearXNG.
+
+To run without it, set `OC8_WEB_SEARCH_PROVIDER=off` in `.env` and start the
+stack with `--scale searxng=0`. The Helm chart does not include SearXNG; there
+the default stays empty until you set `oc8.webSearch.*`.
+
+To use another default, set it in `.env`:
 
 | Variable | Meaning |
 | --- | --- |
-| `OC8_WEB_SEARCH_PROVIDER` | `searxng`, `brave` or `tavily`. Unset: no default. |
+| `OC8_WEB_SEARCH_PROVIDER` | `searxng`, `brave` or `tavily`; `off` for none. Unset: the bundled SearXNG under Docker Compose, no default elsewhere. |
 | `OC8_WEB_SEARCH_BASE_URL` | SearXNG only: its address, e.g. `http://searxng:8080`. |
 | `OC8_WEB_SEARCH_API_KEY` | Brave or Tavily only: the API key. |
 
@@ -396,9 +419,67 @@ then names for plan questions.
 | --- | --- |
 | `OC8_ASSISTANT_CHAT_MAX_STEPS` | Steps one Copilot chat turn may take. Default `25`. A `max_steps` set on the Copilot itself wins. |
 | `OC8_DOCS_URL` | The documentation link the Copilot gives for questions about oc8. Default: the public docs on GitHub; point it at an internal mirror on an air-gapped install, or set it empty to leave the link out. |
+| `OC8_MODEL_STREAM_STALL_SECONDS` | How long a model may send nothing -- no first piece of an answer, or silence in the middle of one -- before the call is given up. Default `45`; `0` switches it off. |
 
-Helm: `oc8.assistantChatMaxSteps` and `oc8.docsUrl` (unset keeps the
-defaults; `docsUrl: ""` leaves the link out).
+Helm: `oc8.assistantChatMaxSteps`, `oc8.docsUrl` and
+`oc8.modelStreamStallSeconds` (unset keeps the defaults; `docsUrl: ""`
+leaves the link out, `modelStreamStallSeconds: 0` switches the limit off).
+
+**A model that goes silent.** A provider that accepts a request and then
+sends nothing used to be waited on for three minutes. Now such a call is
+given up after `OC8_MODEL_STREAM_STALL_SECONDS` and treated like a dropped
+connection: the model's fallbacks are tried. If none answers, a chat turn
+is not asked a second time -- that would be the same wait again -- and ends
+with a line saying no answer could be put together; an agent run fails, as
+it did on a timeout. A model that stops in the middle of an answer keeps
+what it wrote, with a line saying the answer was cut off. This applies to every
+streamed model call (agents, the Copilot, the LLM gateway), not only the
+Copilot's. A model that keeps sending -- its thinking counts -- is never cut,
+however long the whole answer takes. The first piece of an answer gets
+longer than a pause in the middle of one:
+
+- a local model (Ollama, or any model whose locality is set to *local*) gets
+  four times the limit (180 s at the default), because it may first load the
+  model into memory;
+- a call that asks the model to think -- every model marked *Can think*,
+  unless its effort is switched off -- gets four times the limit too, because
+  some models think without sending anything until they are done;
+- any other call gets twice the limit (90 s), because a request may wait in
+  the provider's queue.
+
+The longer wait lasts until the model writes its first text, thinking or tool
+call; after that the plain limit applies to all three. Anything the provider
+sends counts as a sign of life -- content, a usage report, a keepalive
+comment or a ping -- so a model that is working behind keepalives is never
+cut. Only a connection on which nothing at all arrives is given up.
+
+A call that was given up is booked with the token figures the provider had
+reported by then, or with an estimate when it had written text but reported
+nothing. A call that sent nothing at all is booked with nothing, because oc8
+cannot know whether the provider counted it; if your provider bills such
+calls, its invoice will be slightly above oc8's usage figures.
+
+**Which model answers a chat turn on Auto.** An *Auto* model picks its fast,
+balanced or strong tier from what the person wrote in this turn: a short
+question goes to the fast tier; a request to analyse, compare, justify or
+plan (English or German), an attached image or a longer input to the
+balanced one; a long document (over 12 000 characters), pasted or attached
+as a file, to the strong one. Only the size of an attached file counts, not
+its wording. The system prompt, the earlier conversation and the tools on
+offer do not count. A tool error, an empty tool result or -- with *Cascade verify* on
+-- an answer that fails its check still moves the run up one tier for the
+rest of it. Each decision is in the audit log (`model_router` /
+`auto_route`) with what it was based on.
+
+Every chat turn is judged on its own, also a short follow-up to a hard
+question ("and for last year?"): it goes to the fast tier. Where that is not
+wanted, turn on *Cascade verify* for the Auto model, or pick a fixed model
+for the chat. The tier an agent settled on in earlier runs (shown on the
+agent as its learned tier) is applied only to runs nobody is chatting in --
+scheduled, triggered and delegated work -- and is neither applied to nor
+changed by a chat turn. Learned tiers from before 0.25.0 are ignored: they
+were all "strong", for the reason above, and each agent learns its tier
+again from its next runs.
 
 ## Running Python in the chat
 
@@ -506,6 +587,40 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.27.0:** no migrations. The Docker Compose stack now starts a
+  `searxng` container and uses it as the default web search, so the Copilot's
+  Web switch appears for every organisation that has not chosen a provider.
+  A default you already set in `.env` is kept. To stay without one, set
+  `OC8_WEB_SEARCH_PROVIDER=off` and start with `--scale searxng=0` (see
+  *Web search*). Helm installations are unchanged.
+- **Upgrading to 0.25.0:** no migrations, no ordering constraint. Three
+  things behave differently:
+  - **Auto picks the tier from the current turn.** An *Auto* model used to
+    send every Copilot chat turn to its strong tier (the system prompt and
+    the tools on offer counted). It now judges what the person wrote this
+    turn, so short questions go to the fast tier and cost less, and only
+    requests to analyse or compare, images and long pasted input go higher;
+    see *The Copilot's chat turns* above. Expect the split of usage between
+    your tier models to shift towards the fast one. Agents on Auto are judged
+    by their task text in the same way, and the tier each agent had learned
+    is forgotten once (it was "strong" for all of them); chat turns no longer
+    use or change a learned tier at all. If answers get worse for a kind of
+    question, turn on *Cascade verify* for the Auto model (it moves a weak
+    answer up one tier) or point the fast tier at a stronger model.
+  - **A model that goes silent is given up** and the model's fallbacks are
+    tried: after 45 s of silence in the middle of an answer, after 90 s
+    without a first piece, and after 180 s without one for a local model or a
+    model that thinks (`OC8_MODEL_STREAM_STALL_SECONDS`, default `45`; it was
+    three minutes throughout). Raise the value, or set `0`, if a model of
+    yours needs longer.
+  - **Cards are for things worth looking at.** Agents used to be told to
+    show every figure as a card; a single figure or a one-line fact is now
+    answered in text, and a table with several rows, a chart or a record
+    still gets its card. Answers to short questions arrive a step sooner.
+  - **Helm chart 0.13.0** adds `oc8.modelStreamStallSeconds`.
+
+  For deployments that embed oc8: new organisations can get a default Auto
+  model through `set_default_auto_tiers` (see *Giving agents a model*).
 - **Upgrading to 0.24.0:** deploy or restart the `ingestion-worker` before the
   API (`backend`). From 0.24.0 a chat's large files are indexed as jobs on the
   shared ingestion stream, and an older ingestion worker cannot run them.

@@ -18,7 +18,11 @@ vi.mock("@/lib/hooks", () => ({
   useAgents: () => ({ data: { items: [], totalCount: 0 } }),
   useCreateDepartment: () => ({ mutate: vi.fn(), isPending: false }),
   useRestoreDepartment: () => ({ mutate: vi.fn(), isPending: false }),
+  useMyPersonalDepartment: () => ({ data: undefined }),
+  useOpenMyPersonalDepartment: () => ({ mutate: vi.fn(), isPending: false }),
 }));
+
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => false }));
 
 import { DepartmentsPage } from "@/routes/departments.index";
 

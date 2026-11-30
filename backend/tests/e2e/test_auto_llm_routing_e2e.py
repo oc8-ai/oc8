@@ -186,7 +186,7 @@ async def test_auto_router_catalog_agent_run_cascade_and_audit(
             assert bound.status_code == 200, bound.text
             assert bound.json()["modelConfigId"] == auto_id
 
-    # 6. Real run_agent path: short prompt → fast; uncertain → cascade to balanced.
+    # 6. Real run_agent path: short task → fast; uncertain → cascade to balanced.
     router = _CascadeCapturingRouter()
     monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
 
@@ -197,11 +197,11 @@ async def test_auto_router_catalog_agent_run_cascade_and_audit(
 
         result = await run_agent(db, agent=agent, task_text="hi", tenant_id=tenant)
         assert result.status == "done", result.output
-        # Preamble + tools push the heuristic above FAST even for a short task
-        # text, so the first pick is balanced; cascade_verify then escalates.
+        # The task text alone is judged (not the preamble or the offered
+        # tools), so the first pick is fast; cascade_verify then escalates.
         assert router.calls == [
+            ("ollama", "tinyllama"),
             ("openai", "gpt-4o-mini"),
-            ("anthropic", "claude-sonnet"),
         ]
 
         events = (
@@ -221,7 +221,7 @@ async def test_auto_router_catalog_agent_run_cascade_and_audit(
         assert len(events) >= 2
         tiers = [e.resource.get("tier") for e in events]
         reasons = [e.resource.get("reason") for e in events]
+        assert "fast" in tiers
         assert "balanced" in tiers
-        assert "strong" in tiers
         assert any(str(r).startswith("cascade_verify") for r in reasons)
         assert all(e.category == "model_router" for e in events)

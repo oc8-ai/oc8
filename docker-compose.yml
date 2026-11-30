@@ -1,6 +1,7 @@
 # Full-stack oc8 for a test server. See docs/DEPLOY.md.
 # Core: postgres, redis, migrate (one-shot), backend, worker, ingestion-worker,
-# scheduler, frontend, caddy. Optional: ollama (profile: ollama).
+# scheduler, frontend, caddy, searxng (web search). Optional: ollama (profile:
+# ollama).
 #
 # Every long-running service carries `restart: unless-stopped`; only `migrate`
 # does not, because a one-shot job that has already run must not run again.
@@ -41,9 +42,11 @@ x-backend-env: &backend-env
   OC8_OUTBOUND_ALLOWED_PRIVATE: ${OC8_OUTBOUND_ALLOWED_PRIVATE:-}
   # The same for the Email capa's tools (they see only OC8_MCP_* variables).
   OC8_MCP_EMAIL_ALLOWED_PRIVATE: ${OC8_MCP_EMAIL_ALLOWED_PRIVATE:-}
-  # Platform default web search for every organisation (see .env.example).
-  OC8_WEB_SEARCH_PROVIDER: ${OC8_WEB_SEARCH_PROVIDER:-}
-  OC8_WEB_SEARCH_BASE_URL: ${OC8_WEB_SEARCH_BASE_URL:-}
+  # Platform default web search for every organisation (see .env.example):
+  # the bundled `searxng` service below, unless .env names another provider
+  # or switches it off (OC8_WEB_SEARCH_PROVIDER=off).
+  OC8_WEB_SEARCH_PROVIDER: ${OC8_WEB_SEARCH_PROVIDER:-searxng}
+  OC8_WEB_SEARCH_BASE_URL: ${OC8_WEB_SEARCH_BASE_URL:-http://searxng:8080}
   OC8_WEB_SEARCH_API_KEY: ${OC8_WEB_SEARCH_API_KEY:-}
   # Seconds between checks of polled event triggers ("On new email").
   OC8_EVENT_POLL_SECONDS: ${OC8_EVENT_POLL_SECONDS:-60}
@@ -466,6 +469,27 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - oc8-caddy-data:/data
       - oc8-caddy-config:/config
+
+  # Web search for the Copilot's Web switch, bundled so it works without an
+  # account or a key anywhere. No port is published: only the backend and the
+  # workers reach it, and it reaches the search engines. A search is sent only
+  # on a turn where the person switched Web on. To run without it, set
+  # OC8_WEB_SEARCH_PROVIDER=off (or another provider) in .env and start with
+  # `--scale searxng=0`.
+  searxng:
+    restart: unless-stopped
+    image: docker.io/searxng/searxng:latest
+    # SearXNG refuses to run on its built-in secret. Nothing here outlives a
+    # restart (no accounts, no saved preferences), so a fresh one per start
+    # is enough and no secret has to be set or stored.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        SEARXNG_SECRET="$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        exec /usr/local/searxng/entrypoint.sh
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
 
   ollama:
     restart: unless-stopped

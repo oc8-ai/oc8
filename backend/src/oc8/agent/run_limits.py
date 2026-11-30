@@ -34,8 +34,7 @@ from oc8.agent.harness.calls import call_sig
 from oc8.agent.harness.stages.c_reminders import REPEAT_CALL_THRESHOLDS
 from oc8.config import get_settings
 from oc8.modelrouter import ToolCall
-from oc8.runtime.ended import NO_PROGRESS_OUTPUT as NO_PROGRESS_OUTPUT
-from oc8.runtime.ended import TOKEN_LIMIT_OUTPUT as TOKEN_LIMIT_OUTPUT
+from oc8.runtime.ended import NO_PROGRESS_OUTPUT, TOKEN_LIMIT_OUTPUT
 
 #: Identical calls in a row that count as going round in circles: two more
 #: than the last repeat reminder, so every reminder had its chance first.

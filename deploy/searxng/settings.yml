@@ -1,0 +1,13 @@
+# SearXNG as oc8's bundled web search (docker-compose.yml, service `searxng`).
+# Everything not set here comes from SearXNG's own defaults.
+use_default_settings: true
+
+search:
+  # oc8 reads JSON; without it every search is answered 403.
+  formats: [html, json]
+
+server:
+  # The limiter is meant for browsers on a public instance. oc8 is the one
+  # client here, on the compose network, and no port is published.
+  limiter: false
+  # The secret is generated at every start (see the compose service).

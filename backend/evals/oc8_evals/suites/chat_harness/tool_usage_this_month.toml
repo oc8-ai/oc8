@@ -13,7 +13,8 @@ How many tokens have we used so far this month?
 
 [params]
 agent = "copilot"
-tools = ["budget_overview"]
+# platform_info reports the same budget and month-to-date figures to a budget viewer.
+tools = ["budget_overview", "platform_info"]
 
 [budget]
 max_steps = 12

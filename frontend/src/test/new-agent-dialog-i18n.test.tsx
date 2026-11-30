@@ -46,6 +46,11 @@ const departmentToolsMock = vi.fn().mockReturnValue({
 });
 
 vi.mock("@/lib/hooks", () => ({
+  useMyPersonalDepartment: () => ({ data: undefined }),
+  usePersonalTemplates: () => ({ data: [] }),
+  useAgentTemplates: () => ({ data: [] }),
+  useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => connectionsMock(),

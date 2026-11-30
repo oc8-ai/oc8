@@ -49,6 +49,11 @@ const departmentToolsMock = vi.fn().mockReturnValue({
 });
 
 vi.mock("@/lib/hooks", () => ({
+  useMyPersonalDepartment: () => ({ data: undefined }),
+  usePersonalTemplates: () => ({ data: [] }),
+  useAgentTemplates: () => ({ data: [] }),
+  useHirePersonalTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useInstantiateAgentTemplate: () => ({ mutateAsync: vi.fn(), isPending: false }),
   // The speech model comes first: it must be neither listed nor preselected.
   useModels: () => ({
     data: [

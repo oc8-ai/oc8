@@ -47,7 +47,7 @@ from oc8.chat.context.manifest import (
 )
 from oc8.chat.context.registry import RESOLVERS
 from oc8.chat.digest import build_work_digest
-from oc8.chat.files_kb import attachment_turn_text, drop_chat_kb
+from oc8.chat.files_kb import attachment_chars, attachment_turn_text, drop_chat_kb
 from oc8.chat.modes import (
     ACT,
     ASSISTANT_ONLY_REFUSAL,
@@ -487,6 +487,7 @@ def _build_turn_context(
     manifest: Manifest | None = None,
     followup: Mapping[str, str] | None = None,
     notice: Mapping[str, object] | None = None,
+    attached_chars: int = 0,
 ) -> dict[str, object]:
     """The `AgentRun.context` for the run answering one chat turn.
 
@@ -504,6 +505,10 @@ def _build_turn_context(
     entries are what `read_context` may page through, its released knowledge
     bases what `search_knowledge` may search in addition, and its text is
     appended to the task.
+
+    `attached_chars` is `files_kb.attachment_chars` of the files sent with this
+    turn: `turn_message` leaves their text out, so the Auto router is told
+    their size separately (`context["attached_chars"]`, only when not 0).
     """
     if manifest is not None:
         extra_text = manifest_text(manifest, tools=mode is None or mode.allows_tools)
@@ -521,6 +526,8 @@ def _build_turn_context(
         "chat_session_id": str(session.id),
         "reply_to_message_id": str(reply_to_message_id),
     }
+    if attached_chars:
+        context["attached_chars"] = attached_chars
     if image_attachments:
         # Raw bytes are fetched at run-preamble time (Task 7), not here -- to
         # avoid holding large binary blobs in the run's persisted `context`
@@ -1044,6 +1051,7 @@ async def send_message(
         transcript_until=history[-1].id if history else None,
         reply_to_message_id=user_message.id,
         image_attachments=[att for att in attachments if att.is_image],
+        attached_chars=attachment_chars(attachments),
         originating_operator=originating_operator,
         operator_role=operator_role,
         chat_channel=chat_channel,
@@ -1352,6 +1360,7 @@ async def regenerate_reply(
         transcript_until=before[-1].id if before else None,
         reply_to_message_id=user_message.id,
         image_attachments=[att for att in attachments if att.is_image],
+        attached_chars=attachment_chars(attachments),
         originating_operator=originating_operator,
         operator_role=operator_role,
         chat_channel=None,

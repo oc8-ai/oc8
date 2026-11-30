@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -632,6 +633,63 @@ def template_scope(manifest: dict[str, Any]) -> str:
     return str((manifest.get("agent_template") or {}).get("scope") or "department")
 
 
+@dataclass(frozen=True)
+class TemplateTriggerPreview:
+    kind: str
+    task_text: str
+    cron_expression: str | None = None
+    source: str | None = None
+    event_type: str | None = None
+
+
+@dataclass(frozen=True)
+class TemplateAgentPreview:
+    """What hiring an agent template fills the hire wizard with: the texts the
+    agent would get (setup values substituted, as at hire) and its triggers."""
+
+    name: str
+    role_title: str
+    mission: str
+    triggers: list[TemplateTriggerPreview]
+
+
+async def template_agent_preview(db: AsyncSession, version: CapaVersion) -> TemplateAgentPreview:
+    mf = version.manifest or {}
+    spec = dict(mf.get("agent_template") or {})
+    config = await _load_installation_config(db, capa_id=version.capa_id)
+    raw = list(spec.get("triggers") or [])
+    if spec.get("trigger"):
+        raw.append(dict(spec["trigger"]))
+    triggers = [
+        TemplateTriggerPreview(
+            kind=str(t.get("kind", "cron")),
+            task_text=_substitute_template_values(str(t.get("task_text", "")), config),
+            cron_expression=str(t["cron_expression"]) if t.get("cron_expression") else None,
+            source=str(t["source"]) if t.get("source") else None,
+            event_type=str(t["event_type"]) if t.get("event_type") else None,
+        )
+        for t in raw
+        if isinstance(t, dict)
+    ]
+    return TemplateAgentPreview(
+        name=str(spec.get("name") or mf.get("name", "Agent")),
+        role_title=_substitute_template_values(str(spec.get("role_title") or ""), config),
+        mission=_substitute_template_values(str(spec.get("mission") or ""), config),
+        triggers=triggers,
+    )
+
+
+@dataclass(frozen=True)
+class HireOverrides:
+    """What the hire wizard changed on top of an agent template (see
+    `instantiate_agent`). None keeps the template's value."""
+
+    role_title: str | None = None
+    mission: str | None = None
+    model_config_id: uuid.UUID | None = None
+    avatar_color: str | None = None
+
+
 async def instantiate_agent(
     db: AsyncSession,
     *,
@@ -642,9 +700,15 @@ async def instantiate_agent(
     owner_hire: bool = False,
     hired_by: uuid.UUID | None = None,
     bindings: Sequence[HireBinding] = (),
+    overrides: HireOverrides | None = None,
 ) -> Agent:
     """Hire one agent from an agent_template version into a live
     department. add/flush only -- the endpoint owns the commit.
+
+    `overrides` are what the hiring person changed in the hire wizard after
+    the template filled it in: name, role, mission, model and avatar colour.
+    None of them grants anything -- tools, skills and triggers stay the
+    template's (and, for a personal hire, what the member confirmed).
 
     `owner_hire=True` is passed by one caller only, the member's own hire
     (`POST /personal-department/agents`): it alone may target a personal
@@ -709,19 +773,32 @@ async def instantiate_agent(
         narrowing=narrowing,
         agent_name=str(spec.get("name") or mf.get("name", "Agent")),
     )
+    ov = overrides or HireOverrides()
+    presentation: dict[str, object] = {"prompt_starters": list(spec.get("prompt_starters") or [])}
+    if ov.avatar_color:
+        presentation["avatar_color"] = ov.avatar_color
     agent = Agent(
         tenant_id=tenant_id,
         department_id=department_id,
         name=name or str(spec.get("name") or mf.get("name", "Agent")),
-        role_title=_substitute_template_values(str(spec.get("role_title") or ""), config),
-        mission=_substitute_template_values(str(spec.get("mission") or ""), config),
+        role_title=(
+            ov.role_title
+            if ov.role_title is not None
+            else _substitute_template_values(str(spec.get("role_title") or ""), config)
+        ),
+        mission=(
+            ov.mission
+            if ov.mission is not None
+            else _substitute_template_values(str(spec.get("mission") or ""), config)
+        ),
+        model_config_id=ov.model_config_id,
         status=initial_status(gated=gated),
         narrowing=narrowing,
         definition=definition,
         # `presentation` is the DISPLAY side of an agent (agent_to_dto reads it);
         # `definition` is the behavioural side. A prompt starter is a UI
         # affordance, so it belongs here.
-        presentation={"prompt_starters": list(spec.get("prompt_starters") or [])},
+        presentation=presentation,
     )
     db.add(agent)
     await db.flush()

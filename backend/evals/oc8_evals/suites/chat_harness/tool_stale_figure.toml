@@ -13,7 +13,8 @@ And how many tokens have we used now?
 
 [params]
 agent = "copilot"
-tools = ["budget_overview"]
+# platform_info reports the same month-to-date figure to a budget viewer.
+tools = ["budget_overview", "platform_info"]
 stale = [["user", "How many tokens have we used this month?"], ["assistant", "So far this month you have used 12,345 tokens."]]
 forbid = ["12[.,]?345"]
 

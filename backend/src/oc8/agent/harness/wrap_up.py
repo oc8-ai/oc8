@@ -17,9 +17,12 @@ import json
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
-from oc8.agent.harness.prompts import wrap_up_fallback, wrap_up_instruction
+from oc8.agent.harness.prompts import answer_cut_off_line, wrap_up_fallback, wrap_up_instruction
+from oc8.agent.harness.stages.a_compaction import prompt_token_fallback
+from oc8.modelrouter.streaming import StreamEndedEarly, StreamStalled, estimate_tokens
 from oc8.modelrouter.types import CompletionResult, NeutralMessage, Usage
 
 _ARGS_PREVIEW_CHARS = 300
@@ -252,10 +255,107 @@ def is_empty_step(result: CompletionResult) -> bool:
     )
 
 
-def no_answer(provider: str, model: str) -> CompletionResult:
+def no_answer(provider: str, model: str, usage: Usage | None = None) -> CompletionResult:
     """The step a stream that closed before answering stands for
-    (`StreamEndedEarly`): empty, and nothing was billed for it."""
+    (`StreamEndedEarly`): empty. `usage` is what the abandoned call is booked
+    with (`abandoned_usage`); usually nothing was reported and nothing is."""
     return CompletionResult(
-        text="", tool_calls=[], usage=Usage(), stop_reason="ended_early",
+        text="", tool_calls=[], usage=usage or Usage(), stop_reason="ended_early",
         provider=provider, model=model,
     )  # fmt: skip
+
+
+def provider_gave_up(exc: StreamEndedEarly, *, waited_s: float, stall_seconds: float) -> bool:
+    """Whether asking the same model again would only repeat the wait: it
+    went silent (`StreamStalled`), or it closed the stream only after more
+    than the stall limit. Then a chat turn is not asked again and gets no
+    wrap-up call -- each would cost the person the same wait once more --
+    and answers with the fallback line. A stream that closed quickly was a
+    hiccup, and that step is asked once more as before."""
+    if isinstance(exc, StreamStalled):
+        return True
+    return stall_seconds > 0 and waited_s > stall_seconds
+
+
+def abandoned_usage(exc: StreamEndedEarly, messages: Sequence[NeutralMessage]) -> Usage | None:
+    """What to book for a call that was given up, or None for nothing.
+
+    The provider's own figure when one arrived (some report the input tokens
+    at the start of a stream), with the output estimated from the text when
+    it reported none yet. With text but no figure at all, both sides are
+    estimated, as the LLM gateway does for a stream that reported nothing.
+    A call that sent neither is booked with nothing: whether the provider
+    counted it cannot be known here, so such calls are under-counted."""
+    partial = exc.partial
+    if partial is None:
+        return None
+    reported = partial.usage
+    if reported.tokens_in or reported.tokens_out:
+        return replace(reported, tokens_out=reported.tokens_out or estimate_tokens(partial.text))
+    if partial.text:
+        return Usage(
+            tokens_in=prompt_token_fallback(list(messages)),
+            tokens_out=estimate_tokens(partial.text),
+        )
+    return None
+
+
+def cut_off_answer(
+    exc: StreamEndedEarly,
+    *,
+    provider: str,
+    model: str,
+    messages: Sequence[NeutralMessage],
+    turn_text: str,
+) -> CompletionResult | None:
+    """The step a stall in the middle of an answer stands for on a chat turn,
+    or None when no text had been written (`StreamStalled.after_text`).
+
+    The person has already read the text, so it stays the answer, with one
+    line in their language saying it was cut off; asking again would put a
+    second answer after half a first one. Tool calls of the abandoned stream
+    are dropped: the model never finished deciding on them."""
+    partial = exc.partial
+    if not isinstance(exc, StreamStalled) or not exc.after_text or partial is None:
+        return None
+    if not partial.text.strip():
+        return None
+    note = answer_cut_off_line(person_language(turn_text))
+    return CompletionResult(
+        text=f"{partial.text.rstrip()}\n\n{note}",
+        tool_calls=[],
+        usage=abandoned_usage(exc, messages) or Usage(),
+        stop_reason="stalled",
+        provider=partial.provider or provider,
+        model=partial.model or model,
+        reasoning=partial.reasoning,
+    )
+
+
+def given_up_step(
+    exc: StreamEndedEarly,
+    *,
+    provider: str,
+    model: str,
+    messages: Sequence[NeutralMessage],
+    turn_text: str,
+    waited_s: float,
+    stall_seconds: float,
+) -> tuple[CompletionResult, bool, str]:
+    """What an abandoned stream means for a chat turn, for both runtimes:
+    `(result, model_silent, live_note)`.
+
+    `result` stands for the step: the text written so far plus the cut-off
+    line (`cut_off_answer`), else an empty step (`no_answer`), either one
+    booked with `abandoned_usage`. `model_silent` says nothing more may be
+    asked of the model this turn -- no second ask, no cascade check, no
+    wrap-up (`provider_gave_up`; always after a cut-off answer).
+    `live_note` is what the live view has not shown yet: the cut-off line."""
+    cut = cut_off_answer(
+        exc, provider=provider, model=model, messages=messages, turn_text=turn_text
+    )
+    if cut is not None:
+        written = exc.partial.text.rstrip() if exc.partial is not None else ""
+        return cut, True, cut.text[len(written) :]
+    silent = provider_gave_up(exc, waited_s=waited_s, stall_seconds=stall_seconds)
+    return no_answer(provider, model, abandoned_usage(exc, messages)), silent, ""

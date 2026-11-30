@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.types import CompletionChunk, CompletionResult, ToolCall, Usage
 
 OnText = Callable[[str], Awaitable[None]]
@@ -136,6 +137,12 @@ async def accumulate_stream(
             if chunk.reasoning and on_reasoning is not None:
                 await on_reasoning(chunk.reasoning)
         return acc.result()
+    except StreamEndedEarly as exc:
+        # The call is abandoned, but what it sent is not nothing: tokens the
+        # provider counted, and for a stall in mid-answer the text the person
+        # has already read. A half-written tool call is dropped by result().
+        exc.partial = acc.result()
+        raise
     finally:
         if timing is not None:
             timing.model_wait_ms = int((time.monotonic() - started) * 1000)

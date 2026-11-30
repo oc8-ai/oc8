@@ -19,6 +19,7 @@ from oc8.modelrouter.reasoning_support import (
     anthropic_takes_temperature,
     anthropic_thinking_style,
 )
+from oc8.modelrouter.streaming import heartbeat
 from oc8.modelrouter.types import (
     CompletionChunk,
     CompletionRequest,
@@ -458,18 +459,24 @@ class AnthropicAdapter:
                     if line.startswith("event:"):
                         event_type = line[len("event:") :].strip()
                         continue
+                    # Whatever is skipped below (a comment, a `ping`, an event
+                    # with nothing to forward) still shows the provider is
+                    # alive: a heartbeat for the stall limit.
                     if not line.startswith("data:"):
+                        yield heartbeat()
                         continue
                     try:
                         data = json.loads(line[len("data:") :].strip())
                     except (ValueError, TypeError):
                         logger.debug("skipping unparseable anthropic stream line: %r", line[:120])
+                        yield heartbeat()
                         continue
                     block_done = _track_thinking_block(event_type, data, thinking)
                     if block_done is not None:
                         yield CompletionChunk(replay_blocks=[block_done])
                     chunk = _chunk_from_event(event_type, data)
                     if chunk is None:
+                        yield heartbeat()
                         continue
                     if chunk.usage is not None:
                         if chunk.usage.tokens_in:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -30,14 +31,25 @@ AUTO_PROVIDER = "auto"
 AUTO_MODEL = "router"
 TIER_ORDER: tuple[str, ...] = ("fast", "balanced", "strong")
 
+# Words that ask for reasoning rather than a lookup. English and German; the
+# German ones are stems (`analysier\w*` covers analysiere/analysieren/...)
+# because the verb endings vary, and each umlaut also matches its ae/oe/ue
+# spelling. `\b` and `\w` are Unicode-aware on str patterns; the text is
+# NFC-normalised before matching (`_normalise`) so a decomposed umlaut hits too.
 _COMPLEX_KEYWORDS = re.compile(
     r"\b("
-    r"analys[ee]r?|analysis|architect|debug|refactor|migrate|prove|reason|"
+    r"analy[sz]e[sd]?|analysis|architect|debug|refactor|migrate|prove|reason|"
     r"step[- ]by[- ]step|complex|multi[- ]?step|compare|evaluate|design|"
-    r"implement|algorithm|security|compliance|legal|audit"
+    r"implement|algorithm|security|compliance|legal|audit|"
+    r"analysier\w*|vergleich\w*|bewert\w*|begr(?:ü|ue)nd\w*|"
+    r"schritt f(?:ü|ue)r schritt|architektur\w*|sicherheit\w*|rechtlich\w*|"
+    r"vertr(?:a|ä|ae)g\w*|migrier\w*|refaktorier\w*|konzept\w*|strategi\w*|"
+    r"entw(?:i|e)rf\w*|implementier\w*"
     r")\b",
     re.IGNORECASE,
 )
+# A turn this long is a pasted document: strong on its own.
+_PASTED_CHARS = 12_000
 _UNCERTAIN = re.compile(
     r"\b(i'?m not sure|cannot determine|need more (info|context)|"
     r"unsure|unclear|as an ai)\b",
@@ -104,10 +116,30 @@ def tier_map(cfg: m.ModelConfig) -> dict[str, uuid.UUID]:
         except ValueError as exc:
             raise AutoRouterError(f"tier {key!r} is not a valid model config id") from exc
     if not out:
-        raise AutoRouterError(
-            "auto ModelConfig needs at least one of tiers.fast|balanced|strong"
-        )
+        raise AutoRouterError("auto ModelConfig needs at least one of tiers.fast|balanced|strong")
     return out
+
+
+async def check_auto_tier_targets(
+    db: AsyncSession, tenant_id: uuid.UUID, tiers: dict[str, Any]
+) -> None:
+    """The rules for what an Auto config's tiers may point at: each target
+    exists, belongs to this tenant, is not itself an Auto config and is not a
+    speech model. Raises `AutoRouterError` naming the tier. One set of rules
+    for the models API and for defaults a deployment provides
+    (`oc8.modelrouter.auto_defaults`)."""
+    for name, raw_id in tiers.items():
+        try:
+            cfg_id = uuid.UUID(str(raw_id))
+        except ValueError as exc:
+            raise AutoRouterError(f"auto tier {name!r} is not a valid model config id") from exc
+        target = await db.get(m.ModelConfig, cfg_id)
+        if target is None or target.tenant_id != tenant_id:
+            raise AutoRouterError(f"auto tier {name!r} points at an unknown model config")
+        if is_auto_config(target):
+            raise AutoRouterError(f"auto tier {name!r} must not point at another auto model")
+        if is_speech_model(target):
+            raise AutoRouterError(f"auto tier {name!r} must not point at a speech model")
 
 
 def _run_state(run: m.AgentRun | None) -> dict[str, Any]:
@@ -127,14 +159,24 @@ def _store_run_state(run: m.AgentRun | None, state: dict[str, Any]) -> None:
 
 
 _AFFINITY_KEY = "auto_router_affinity"
+#: The format of a stored affinity. Values without it were learned while the
+#: estimate put every run that was offered tools on the strong tier, so they
+#: say nothing about the agent's work and are read as "none stored".
+_AFFINITY_VERSION = 2
+
+
+def _stored_affinity(agent: m.Agent | None) -> dict[str, Any]:
+    raw = (agent.definition or {}).get(_AFFINITY_KEY) if agent is not None else None
+    return dict(raw) if isinstance(raw, dict) else {}
 
 
 def agent_affinity(agent: m.Agent | None) -> dict[str, Any]:
-    """Cross-run preferred tier for an agent (same work → same model)."""
-    if agent is None:
-        return {}
-    raw = (agent.definition or {}).get(_AFFINITY_KEY)
-    return dict(raw) if isinstance(raw, dict) else {}
+    """Cross-run preferred tier for an agent (same work → same model). Only
+    for runs nobody is chatting in: a chat turn is judged on its own text
+    (`resolve_auto_config(use_affinity=False)`), or one hard turn would keep
+    every later one on the strong tier, since an affinity only ever rises."""
+    stored = _stored_affinity(agent)
+    return stored if stored.get("v") == _AFFINITY_VERSION else {}
 
 
 def store_agent_affinity(
@@ -153,7 +195,11 @@ def store_agent_affinity(
     if previous.get("tier") in TIER_ORDER:
         if TIER_ORDER.index(tier) < TIER_ORDER.index(str(previous["tier"])):
             return
-    definition[_AFFINITY_KEY] = {"tier": tier, "config_id": str(config_id)}
+    definition[_AFFINITY_KEY] = {
+        "tier": tier,
+        "config_id": str(config_id),
+        "v": _AFFINITY_VERSION,
+    }
     agent.definition = definition
 
 
@@ -163,9 +209,11 @@ def remember_agent_route(
     *,
     run: m.AgentRun | None,
     concrete: m.ModelConfig | None,
+    use_affinity: bool = True,
 ) -> None:
-    """Persist affinity from run latch or the concrete model just used."""
-    if agent is None or not is_auto_config(auto_cfg):
+    """Persist affinity from run latch or the concrete model just used.
+    Nothing for a chat turn (`use_affinity=False`)."""
+    if not use_affinity or agent is None or not is_auto_config(auto_cfg):
         return
     state = _run_state(run)
     tier = str(state.get("tier") or "")
@@ -187,43 +235,54 @@ def remember_agent_route(
         store_agent_affinity(agent, tier=name, config_id=concrete.id)
 
 
+def _normalise(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "")
+
+
+def turn_signals(
+    turn_text: str, *, needs_vision: bool = False, attached_chars: int = 0
+) -> dict[str, Any]:
+    """What `estimate_complexity` looks at, as it goes into the decision log.
+    Counts and flags only -- never the text itself."""
+    text = _normalise(turn_text)
+    return {
+        "turn_chars": len(text),
+        "attached_chars": max(0, attached_chars),
+        "has_code": "```" in text,
+        "keyword_hit": bool(_COMPLEX_KEYWORDS.search(text)),
+        "needs_vision": needs_vision,
+    }
+
+
 def estimate_complexity(
-    *,
-    messages: list[Any] | None = None,
-    tools: list[Any] | None = None,
-    needs_vision: bool = False,
+    *, turn_text: str, needs_vision: bool = False, attached_chars: int = 0
 ) -> ComplexityTier:
-    """Heuristic complexity class — no ML, sub-millisecond."""
-    text_parts: list[str] = []
-    for msg in messages or []:
-        content = getattr(msg, "content", None)
-        if isinstance(content, str):
-            text_parts.append(content)
-        elif isinstance(content, list):
-            for part in content:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    text_parts.append(part["text"])
-                elif isinstance(part, str):
-                    text_parts.append(part)
-    blob = "\n".join(text_parts)
-    chars = len(blob)
-    n_msgs = len(messages or [])
-    n_tools = len(tools or [])
+    """Heuristic complexity class — no ML, sub-millisecond.
+
+    Judges the turn being answered: what the person wrote (or the task text of
+    a run nobody typed) and whether it carries an image. The system prompt, the
+    history and the offered tools are deliberately not inputs: they are the
+    same for every turn of an agent, so they would put every turn on one tier.
+
+    `attached_chars` is the text held by files sent with the turn. It counts
+    towards the length like pasted text; keywords and code are looked for in
+    what the person wrote only, since a document's wording is not a request.
+    """
+    signals = turn_signals(turn_text, needs_vision=needs_vision, attached_chars=attached_chars)
+    chars = signals["turn_chars"] + signals["attached_chars"]
 
     score = 0
-    if n_tools:
-        score += 2
     if needs_vision:
         score += 2
-    if chars > 12_000 or n_msgs > 24:
-        score += 3
-    elif chars > 4_000 or n_msgs > 10:
+    if chars > _PASTED_CHARS:
+        score += 5
+    elif chars > 4_000:
         score += 2
     elif chars > 800:
         score += 1
-    if _COMPLEX_KEYWORDS.search(blob):
+    if signals["keyword_hit"]:
         score += 2
-    if "```" in blob:
+    if signals["has_code"]:
         score += 1
 
     if score >= 5:
@@ -282,8 +341,11 @@ def preference_score(
     *,
     messages: list[Any] | None,
     examples: list[dict[str, Any]] | None,
+    text: str | None = None,
 ) -> float | None:
     """Lightweight preference signal in [0, 1] — higher means prefer strong.
+
+    Scores `text` when given (the judged turn), else every message's text.
 
     Overlap against labeled examples
     ``{"text": "...", "needs_strong": true}``. Learned cascade/task labels use
@@ -291,12 +353,13 @@ def preference_score(
     """
     if not examples:
         return None
-    blob = " ".join(
-        getattr(msg, "content", "")
-        if isinstance(getattr(msg, "content", None), str)
-        else ""
-        for msg in (messages or [])
-    ).lower()
+    if text is not None:
+        blob = text.lower()
+    else:
+        blob = " ".join(
+            getattr(msg, "content", "") if isinstance(getattr(msg, "content", None), str) else ""
+            for msg in (messages or [])
+        ).lower()
     if not blob.strip():
         return 0.0
     tokens = set(re.findall(r"[a-z0-9]{3,}", blob))
@@ -359,19 +422,22 @@ def record_preference_label(
     messages: list[Any] | None,
     needs_strong: bool,
     source: str,
+    turn_text: str | None = None,
 ) -> bool:
     """Append a labeled preference example onto the Auto ModelConfig.
 
-    Ring-buffer capped at ``_MAX_LEARNED_EXAMPLES``. No-op when preference
-    router is disabled or the prompt excerpt is too short. Returns True when
-    a label was stored.
+    The example is `turn_text` when given, else the last user message (which
+    in an agent run may be a harness reminder -- pass the turn). Ring-buffer
+    capped at ``_MAX_LEARNED_EXAMPLES``. No-op when preference router is
+    disabled or the prompt excerpt is too short. Returns True when a label
+    was stored.
     """
     if not is_auto_config(auto_cfg):
         return False
     params = auto_params(auto_cfg)
     if not bool(params.get("preference_router")):
         return False
-    text = _prompt_excerpt_for_label(messages)
+    text = turn_text.strip()[:800] if turn_text is not None else _prompt_excerpt_for_label(messages)
     if len(text) < _MIN_LABEL_CHARS:
         return False
     learned = [ex for ex in (params.get("preference_learned") or []) if isinstance(ex, dict)]
@@ -499,15 +565,26 @@ async def resolve_auto_config(
     agent: m.Agent | None = None,
     messages: list[Any] | None = None,
     tools: list[Any] | None = None,
+    turn_text: str | None = None,
+    attached_chars: int = 0,
     needs_vision: bool = False,
     contains_restricted: bool = False,
     force_escalate: bool = False,
     escalate_reason: str | None = None,
+    use_affinity: bool = True,
 ) -> tuple[m.ModelConfig, RoutingDecision]:
     """Resolve an Auto ModelConfig to a concrete one.
 
+    `turn_text` is what the complexity estimate judges: the person's message
+    of this turn, or the task text of a run nobody typed. A caller that has it
+    passes it; without it the last user message of `messages` is judged, which
+    in an agent run can be a harness reminder or a mid-run note. `messages`
+    as a whole only sizes the request against each tier's context window.
+
     Honours run latch (session affinity) and cross-run agent affinity floor.
-    Escalation is one-way.
+    Escalation is one-way. `use_affinity=False` is for a chat turn: the
+    agent's stored tier is neither applied nor (by the callers) written, and
+    the decision log says it was skipped.
     """
     if not is_auto_config(auto_cfg):
         raise AutoRouterError("resolve_auto_config called with a non-auto ModelConfig")
@@ -523,8 +600,16 @@ async def resolve_auto_config(
     state = _run_state(run)
     latched_tier = str(state.get("tier") or "")
     already_escalated = bool(state.get("escalated"))
-    affinity = agent_affinity(agent)
-    affinity_tier = str(affinity.get("tier") or "")
+    stored_tier = str(_stored_affinity(agent).get("tier") or "")
+    affinity_tier = str(agent_affinity(agent).get("tier") or "")
+    # What became of a stored affinity, for the decision log.
+    affinity_note: str | None = None
+    if stored_tier and not affinity_tier:
+        affinity_note = "ignored_old_format"
+    elif affinity_tier and not use_affinity:
+        affinity_note = "skipped_chat_turn"
+    if affinity_note is not None:
+        affinity_tier = ""
 
     require_local = contains_restricted
     capable = await _load_capable(
@@ -550,10 +635,15 @@ async def resolve_auto_config(
             "(configure credentials or fix unhealthy tier targets)"
         )
 
+    judged = turn_text if turn_text is not None else _last_user_text(messages)
     desired = estimate_complexity(
-        messages=messages, tools=tools, needs_vision=needs_vision
+        turn_text=judged, needs_vision=needs_vision, attached_chars=attached_chars
     )
-    pref = preference_score(messages=messages, examples=examples) if use_preference else None
+    pref = (
+        preference_score(messages=messages, examples=examples, text=judged)
+        if use_preference
+        else None
+    )
     if pref is not None and pref >= 0.55:
         desired = ComplexityTier.STRONG
     elif pref is not None and pref >= 0.35 and desired == ComplexityTier.FAST:
@@ -572,6 +662,7 @@ async def resolve_auto_config(
     ):
         chosen_tier = affinity_tier
         reason = "agent_affinity"
+        affinity_note = "applied"
 
     if latched_tier in capable:
         if TIER_ORDER.index(latched_tier) >= TIER_ORDER.index(chosen_tier):
@@ -604,6 +695,10 @@ async def resolve_auto_config(
             reason = "restricted_requires_local"
             escalated = True
 
+    if affinity_note == "skipped_chat_turn":
+        reason += f" (agent affinity {stored_tier} not applied: chat turn)"
+    elif affinity_note == "ignored_old_format":
+        reason += f" (agent affinity {stored_tier} ignored: old format)"
     concrete = capable[chosen_tier]
     decision = RoutingDecision(
         tier=chosen_tier,
@@ -611,12 +706,15 @@ async def resolve_auto_config(
         reason=reason,
         signals={
             "desired": desired.value,
+            "judged": "turn" if turn_text is not None else "last_user_message",
+            **turn_signals(judged, needs_vision=needs_vision, attached_chars=attached_chars),
+            # Not inputs to the estimate; logged to size the request.
             "n_messages": len(messages or []),
             "n_tools": len(tools or []),
-            "needs_vision": needs_vision,
             "contains_restricted": contains_restricted,
             "shadow_only": shadow_only,
-            "agent_affinity": affinity_tier or None,
+            "agent_affinity": stored_tier or None,
+            "affinity": affinity_note,
         },
         shadow_would_tier=natural_tier if shadow_only else None,
         escalated=escalated or already_escalated,
@@ -673,8 +771,11 @@ async def escalate_auto_router(
     agent: m.Agent | None = None,
     messages: list[Any] | None = None,
     tools: list[Any] | None = None,
+    turn_text: str | None = None,
+    attached_chars: int = 0,
     needs_vision: bool = False,
     contains_restricted: bool = False,
+    use_affinity: bool = True,
 ) -> tuple[m.ModelConfig, RoutingDecision] | None:
     """Bump one tier and latch. Returns None if already at the top capable tier."""
     if not is_auto_config(auto_cfg):
@@ -689,14 +790,18 @@ async def escalate_auto_router(
         agent=agent,
         messages=messages,
         tools=tools,
+        turn_text=turn_text,
+        attached_chars=attached_chars,
         needs_vision=needs_vision,
         contains_restricted=contains_restricted,
         force_escalate=True,
         escalate_reason=reason,
+        use_affinity=use_affinity,
     )
     if decision.tier == before:
         return None
-    store_agent_affinity(agent, tier=decision.tier, config_id=decision.config_id)
+    if use_affinity:
+        store_agent_affinity(agent, tier=decision.tier, config_id=decision.config_id)
     return concrete, decision
 
 

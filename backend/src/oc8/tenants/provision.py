@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit import append_event
 from oc8.authz.permissions import role_kind
+from oc8.modelrouter.auto_defaults import ensure_default_auto
 from oc8.seed import BUILTIN_ROLES, det
 from oc8.seed.department_templates import seed_department_templates
 from oc8.seed.model_providers import seed_builtin_model_providers
@@ -62,6 +63,7 @@ async def get_singleton_organization(db: AsyncSession) -> m.Organization:
         )
 
     return orgs[0]
+
 
 # The built-in template ships `memory: {}`, which DENIES department-tier memory
 # writes (memory/policy.py). A tenant created with that frame would get agents
@@ -99,9 +101,7 @@ def _slugify(value: str) -> str:
 
 
 async def slug_is_free(db: AsyncSession, *, slug: str) -> bool:
-    row = (
-        await db.execute(select(m.Organization.id).where(m.Organization.slug == slug))
-    ).first()
+    row = (await db.execute(select(m.Organization.id).where(m.Organization.slug == slug))).first()
     return row is None
 
 
@@ -121,9 +121,7 @@ async def create_tenant(
         raise TenantExists(f"slug already taken: {slug}")
 
     tid = tenant_id or uuid.uuid4()
-    db.add(
-        m.Organization(id=tid, slug=slug, name=name, tier=tier, region=region, settings={})
-    )
+    db.add(m.Organization(id=tid, slug=slug, name=name, tier=tier, region=region, settings={}))
 
     # Deterministic ids, so running this twice is a primary-key conflict rather
     # than a second set of roles. Since 0047 `role` also carries UNIQUE
@@ -164,6 +162,11 @@ async def create_tenant(
     await seed_builtin_model_providers(db, tenant_id=tid)
 
     await db.flush()
+    # Model configs are still not part of the baseline: this creates some only
+    # for a deployment that registered its default Auto tiers
+    # (`oc8.modelrouter.auto_defaults`), after the providers above so a tier
+    # may name one of them. It never fails the creation.
+    await ensure_default_auto(db, tid)
     await append_event(
         db,
         tenant_id=tid,
@@ -177,14 +180,8 @@ async def create_tenant(
 
 
 async def list_tenants(db: AsyncSession) -> list[TenantSummary]:
-    rows = (
-        (await db.execute(select(m.Organization).order_by(m.Organization.slug)))
-        .scalars()
-        .all()
-    )
+    rows = (await db.execute(select(m.Organization).order_by(m.Organization.slug))).scalars().all()
     return [
-        TenantSummary(
-            tenant_id=o.id, slug=o.slug, name=o.name, tier=o.tier, region=o.region
-        )
+        TenantSummary(tenant_id=o.id, slug=o.slug, name=o.name, tier=o.tier, region=o.region)
         for o in rows
     ]

@@ -1078,6 +1078,57 @@ export interface TemplateConnectionDTO {
   available: boolean;
 }
 
+/** One trigger an agent template ships. */
+export interface TemplateTriggerPreview {
+  kind: string;
+  taskText: string;
+  cronExpression?: string | null;
+  source?: string | null;
+  eventType?: string | null;
+}
+/** What an agent template fills the hire wizard with. */
+export interface TemplateAgentPreview {
+  name: string;
+  roleTitle: string;
+  mission: string;
+  triggers: TemplateTriggerPreview[];
+}
+/** An enabled department agent template (`GET /capas/agent-templates`). */
+export interface AgentTemplateDTO {
+  capaId: string;
+  name: string;
+  label: string;
+  summary: string;
+  agent: TemplateAgentPreview;
+}
+export function useAgentTemplates(enabled = true) {
+  return useQuery({
+    queryKey: ["capas", "agent-templates"],
+    queryFn: () => api.get<AgentTemplateDTO[]>("/capas/agent-templates"),
+    enabled,
+  });
+}
+/** Hire an agent from a department template, with the wizard's changes. */
+export function useInstantiateAgentTemplate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ capaId, ...body }: InstantiateTemplateBody) =>
+      api.post<{ agentId: string }>(`/capas/${capaId}/instantiate`, body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: keys.agents }),
+  });
+}
+/** What the hire wizard changed on top of a template. */
+export interface HireOverridesBody {
+  name?: string;
+  roleTitle?: string;
+  mission?: string;
+  modelConfigId?: string | null;
+  avatarColor?: string;
+}
+export interface InstantiateTemplateBody extends HireOverridesBody {
+  capaId: string;
+  departmentId: string;
+}
 /** What a hire grants the agent: tool keys and skill names. */
 export interface HireGrantsDTO {
   tools: string[];
@@ -1092,6 +1143,8 @@ export interface PersonalTemplateDTO {
   /** Pins this offer; the hire answers 409 `hire_changed` once it changed. */
   hireToken: string;
   grants: HireGrantsDTO;
+  /** What the template fills the hire wizard with. */
+  agent: TemplateAgentPreview;
   /** The member chooses a login for one of these at hire. */
   connectionsAny: TemplateConnectionDTO[];
   /** The member may add a login for each of these. */
@@ -1105,7 +1158,7 @@ export interface HireConnectionBody {
   oauthConnectionId?: string;
 }
 
-export interface HirePersonalBody {
+export interface HirePersonalBody extends HireOverridesBody {
   capaId: string;
   hireToken: string;
   name?: string;
@@ -1119,6 +1172,18 @@ export function useMyPersonalDepartment(enabled = true) {
     queryKey: ["personal-department"],
     queryFn: () => api.get<PersonalDepartmentMineDTO>("/personal-department"),
     enabled,
+  });
+}
+
+/** Open (create on first use) the caller's personal department, so it is
+ *  listed among their departments before the first hire. Idempotent. */
+export function useOpenMyPersonalDepartment() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<PersonalDepartmentMineDTO>("/personal-department", {}),
+    onSuccess: (data) => {
+      qc.setQueryData(["personal-department"], data);
+    },
   });
 }
 

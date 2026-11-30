@@ -10,13 +10,15 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agents.hire import unusable_model_reason
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, require_scope, unguarded
 from oc8.api.v1._serializers import department_to_dto
+from oc8.api.v1._template_preview import TemplateAgentPreviewDTO, template_preview_dto
 from oc8.auth import Principal
 from oc8.authz.permissions import MANAGE, PLUGIN, VIEW, perm
 from oc8.capas.discovery import discover_plugins, find_plugin
@@ -46,6 +48,7 @@ from oc8.capas.manifest import (
     parse_manifest,
 )
 from oc8.capas.service import (
+    HireOverrides,
     MissingDependencyError,
     PluginError,
     SetupValidationError,
@@ -53,6 +56,7 @@ from oc8.capas.service import (
     install_with_dependencies,
     instantiate_agent,
     instantiate_department,
+    template_scope,
     validate_setup_values,
 )
 from oc8.connections.credential_env import credential_env_targets
@@ -92,6 +96,24 @@ class InstallRequest(CamelModel):
 class InstantiateRequest(CamelModel):
     department_id: uuid.UUID
     name: str | None = None
+    #: What the hire wizard changed on top of the template; None keeps the
+    #: template's. None of them grants anything.
+    role_title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)] | None = (
+        None
+    )
+    mission: Annotated[str, StringConstraints(max_length=20000)] | None = None
+    model_config_id: uuid.UUID | None = None
+    avatar_color: Annotated[str, StringConstraints(max_length=64)] | None = None
+
+
+class AgentTemplateDTO(CamelModel):
+    """An enabled department agent template, as the hire wizard offers it."""
+
+    capa_id: str
+    name: str
+    label: str
+    summary: str
+    agent: TemplateAgentPreviewDTO
 
 
 class InstantiateDepartmentRequest(CamelModel):
@@ -361,6 +383,52 @@ async def list_plugins(db: DbSession, principal: CurrentPrincipal) -> list[Plugi
 
 # NOTE: the two /capas/available and /capas/install-from-disk routes must be
 # declared BEFORE /capas/{capa_id}, or the path-parameter route matches first.
+@router.get(
+    "/capas/agent-templates",
+    response_model=list[AgentTemplateDTO],
+    dependencies=[Depends(require_permission(perm(PLUGIN, MANAGE)))],
+)
+async def list_agent_templates(
+    db: DbSession, principal: CurrentPrincipal
+) -> list[AgentTemplateDTO]:
+    """The department agent templates enabled in this tenant, each with what
+    it fills the hire wizard with -- the enabled version, like the hire
+    (`POST /capas/{id}/instantiate`) uses. Personal templates are the
+    member's own list (`GET /personal-department/templates`)."""
+    rows = (
+        await db.execute(
+            select(m.Capa, m.CapaVersion)
+            .join(
+                m.CapaInstallation,
+                (m.CapaInstallation.capa_id == m.Capa.id)
+                & (m.CapaInstallation.tenant_id == m.Capa.tenant_id),
+            )
+            .join(m.CapaVersion, m.CapaVersion.id == m.Capa.current_version_id)
+            .where(
+                m.Capa.tenant_id == principal.tenant_id,
+                m.CapaInstallation.status == "enabled",
+            )
+            .order_by(m.Capa.name)
+        )
+    ).all()
+    out: list[AgentTemplateDTO] = []
+    for capa, version in rows:
+        mf = version.manifest or {}
+        if mf.get("type") != "agent_template" or template_scope(mf) != "department":
+            continue
+        spec = mf.get("agent_template") or {}
+        out.append(
+            AgentTemplateDTO(
+                capa_id=str(capa.id),
+                name=capa.name,
+                label=str(mf.get("label") or spec.get("name") or capa.name),
+                summary=str(mf.get("summary", "")),
+                agent=await template_preview_dto(db, version),
+            )
+        )
+    return out
+
+
 @router.get(
     "/capas/available",
     response_model=Page[DiscoveredPluginDTO],
@@ -1502,6 +1570,10 @@ async def instantiate(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "plugin or version not found")
     version = await db.get(m.CapaVersion, plugin.current_version_id)
     assert version is not None
+    if body.model_config_id is not None:
+        reason = await unusable_model_reason(db, body.model_config_id)
+        if reason is not None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason)
     try:
         agent = await instantiate_agent(
             db,
@@ -1509,6 +1581,12 @@ async def instantiate(
             version=version,
             department_id=body.department_id,
             name=body.name,
+            overrides=HireOverrides(
+                role_title=body.role_title,
+                mission=body.mission,
+                model_config_id=body.model_config_id,
+                avatar_color=body.avatar_color,
+            ),
         )
     except PersonalDepartmentRefused as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc

@@ -196,6 +196,11 @@ app.kubernetes.io/component: {{ .component }}
 - name: OC8_ASSISTANT_CHAT_MAX_STEPS
   value: {{ .Values.oc8.assistantChatMaxSteps | quote }}
 {{- end }}
+{{- /* 0 is a value here (it switches the limit off), so only unset is skipped. */}}
+{{- if not (kindIs "invalid" .Values.oc8.modelStreamStallSeconds) }}
+- name: OC8_MODEL_STREAM_STALL_SECONDS
+  value: {{ .Values.oc8.modelStreamStallSeconds | quote }}
+{{- end }}
 {{- end }}
 
 {{- define "oc8.waitForPostgresInit" -}}

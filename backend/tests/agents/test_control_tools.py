@@ -8,6 +8,7 @@ engine.py's run loop, so the isolated runtime offered none of them.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.components import COMPONENT_CATALOG
+from oc8.agent.components import COMPONENT_CATALOG, PROPS_SHAPE
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     RENDER_COMPONENT,
@@ -1356,9 +1357,7 @@ async def test_no_recorded_role_anywhere_fails_closed(app_session: Any) -> None:
     async with app_session(tenant) as db:
         lead, task, stranger = await _lead_and_stranger(db, tenant, is_tenant_assistant=True)
         member = await _human_behind(db, tenant, task, seat_in=stranger.department_id)
-        admins = await _persons_web_turn(
-            db, tenant, lead, task, member, ORG_ADMIN, subject="admin"
-        )
+        admins = await _persons_web_turn(db, tenant, lead, task, member, ORG_ADMIN, subject="admin")
         wake = await _wake_up_after(db, tenant, lead, task, member, admins)
         outcome = await _try_delegate(db, tenant, lead, task, stranger, run_id=wake.id)
         assert outcome.pending_run is None
@@ -1709,6 +1708,43 @@ def test_render_component_names_every_catalogue_component_to_the_model() -> None
         assert key in RENDER_COMPONENT.description
 
 
+def test_render_component_declares_the_props_it_takes() -> None:
+    """The schema said only "an object", so models guessed the field names and
+    half the calls were refused. Every real field is declared, and no schema
+    feature an adapter or a small model handles badly is used to do it."""
+    props = RENDER_COMPONENT.parameters["properties"]["props"]
+    declared = set(props["properties"])
+    real = {name for model in COMPONENT_CATALOG.values() for name in model.model_fields}
+    assert declared == real
+    assert props["properties"]["fields"]["items"]["required"] == ["label", "value"]
+    assert props["properties"]["series"]["items"]["required"] == ["name", "values"]
+    dumped = json.dumps(RENDER_COMPONENT.parameters)
+    for unsupported in ("oneOf", "anyOf", "allOf", "$ref", "$defs"):
+        assert unsupported not in dumped
+    # The description says which fields belong to which layout.
+    for key, shape in PROPS_SHAPE.items():
+        assert f"{key}: {shape}" in RENDER_COMPONENT.description
+
+
+def test_render_component_is_not_asked_for_a_single_figure() -> None:
+    """It used to read "REQUIRED whenever you present ... a single record ...
+    never ... prose", which made a one-figure answer ("how much budget is
+    left?") take an extra model step for a card. A card is for something worth
+    looking at; a figure is answered in text."""
+    text = RENDER_COMPONENT.description
+    assert "REQUIRED" not in text
+    assert "single figure" in text and "plain text" in text
+    # What must not get lost: only real data from a tool call of this turn.
+    assert "never invent" in text
+    assert "real tool call" in text
+
+
+def test_render_component_stays_small() -> None:
+    """Sent with every request of every agent."""
+    size = len(RENDER_COMPONENT.description) + len(json.dumps(RENDER_COMPONENT.parameters))
+    assert size < 2000, size
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("component_key", sorted(_MINIMAL_PROPS))
 async def test_render_component_needs_no_grant(app_session: Any, component_key: str) -> None:
@@ -1789,6 +1825,64 @@ async def test_render_component_rejects_invalid_props(app_session: Any) -> None:
         )
         assert outcome is not None
     assert outcome.output.startswith("ERROR: invalid props for 'record_card'")
+    assert "title" in outcome.output
+    assert "\n" not in outcome.output and "pydantic" not in outcome.output
+    assert outcome.rendered_component is None
+
+
+@pytest.mark.asyncio
+async def test_render_component_takes_the_shapes_models_send(app_session: Any) -> None:
+    """`facts` for a card's fields, array rows and a table without a title:
+    each was a refused call and one more model step."""
+    tenant = uuid.uuid4()
+    calls = [
+        {
+            "component_key": "record_card",
+            "props": {
+                "title": "Budget",
+                "facts": [{"label": "Left", "value": "88 %"}],
+                "source": "budget_overview",
+            },
+        },
+        {
+            "component_key": "data_table",
+            "props": {"columns": ["Agent", "Runs"], "rows": [["Sales", 3], ["Ops", 5]]},
+        },
+    ]
+    async with app_session(tenant) as db:
+        agent, task = await _dept_agent_task(db, tenant)
+        await db.flush()
+        outcomes = [
+            await execute_control_tool(
+                db,
+                tenant_id=tenant,
+                agent=agent,
+                task=task,
+                tc=ToolCall(id=f"c{i}", name="render_component", arguments=arguments),
+                decision=Decision(Effect.ALLOW),
+                assigned_skills=[],
+                active_skills=[],
+                mcp_conn=None,
+                originating_operator=None,
+            )
+            for i, arguments in enumerate(calls)
+        ]
+    card, table = outcomes
+    assert card is not None and table is not None
+    assert card.rendered_component is not None
+    assert card.rendered_component["props"]["fields"] == [{"label": "Left", "value": "88 %"}]
+    assert "source" not in card.rendered_component["props"]
+    # The model is told what was left out, in the same step.
+    assert card.output.startswith("Rendered the 'record_card' card")
+    assert "source" in card.output
+    assert table.rendered_component is not None
+    assert table.rendered_component["props"] == {
+        "title": "",
+        "columns": [{"key": "Agent", "label": "Agent"}, {"key": "Runs", "label": "Runs"}],
+        "rows": [{"Agent": "Sales", "Runs": "3"}, {"Agent": "Ops", "Runs": "5"}],
+        "caption": None,
+    }
+    assert table.output == "Rendered the 'data_table' card for the human."
 
 
 @pytest.mark.asyncio
@@ -2520,9 +2614,7 @@ async def test_status_tools_need_assistant_and_the_permission() -> None:
     lead.is_tenant_assistant = True
     names = [
         t.name
-        for t in offered_tools(
-            lead, assigned_skills=[], active_skills=[], mcp_tools=MCP_TOOLS
-        )
+        for t in offered_tools(lead, assigned_skills=[], active_skills=[], mcp_tools=MCP_TOOLS)
     ]
     assert "list_pending_approvals" not in names, (
         "no copilot_permissions given, so nothing is offered"

@@ -1,5 +1,5 @@
 import { fill } from "@/components/connections/texts";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   Check,
@@ -30,15 +30,25 @@ import { chatModels } from "@/lib/model-capability";
 import { CronBuilder } from "@/components/cron-builder";
 import { CredentialPicker } from "@/components/credential-picker";
 import {
+  type PersonalTemplateDTO,
+  type TemplateAgentPreview,
+  useAgentTemplates,
   useCreateAgent,
   useCreateAgentTrigger,
   useCreateMcpLogin,
   useDepartments,
   useDepartmentTools,
+  useHirePersonalTemplate,
+  useInstantiateAgentTemplate,
   useMcpConnections,
   useModelProviders,
   useModels,
+  useMyPersonalDepartment,
+  usePersonalTemplates,
 } from "@/lib/hooks";
+import { useMay } from "@/lib/governance-hooks";
+import { TemplateLoginFields, useTemplateLogins } from "@/components/personal-template-logins";
+import { hireErrorText } from "@/lib/personal-hire";
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
 import { useT } from "@/lib/i18n";
@@ -51,6 +61,41 @@ import { cn } from "@/lib/utils";
 // A tool's real guardrail is its per-tool approval threshold in `narrowing`,
 // not a free-text field -- see new-agent-dialog's "Guardrail" label below.
 const DEFAULT_CRON = "0 9 * * 1-5";
+
+/** A template the wizard offers for the chosen department. */
+interface TemplateOption {
+  capaId: string;
+  label: string;
+  summary: string;
+  agent: TemplateAgentPreview;
+  /** Set for a personal template: its hire token and the logins it needs. */
+  personal?: PersonalTemplateDTO;
+}
+
+/** No template picked: `useTemplateLogins` needs one to hold state for. */
+const NO_TEMPLATE: PersonalTemplateDTO = {
+  capaId: "",
+  name: "",
+  label: "",
+  summary: "",
+  hireToken: "",
+  grants: { tools: [], skills: [] },
+  agent: { name: "", roleTitle: "", mission: "", triggers: [] },
+  connectionsAny: [],
+  connectionsOptional: [],
+};
+
+/** The template's triggers in words. A personal template's event trigger
+ *  is created only for the login the member chose (`alt`). */
+function templateTriggers(template: TemplateOption, alt: string | null): string[] {
+  return template.agent.triggers
+    .filter((tr) => tr.kind !== "event" || !template.personal || tr.source === alt)
+    .map((tr) =>
+      tr.kind === "event"
+        ? `${tr.taskText} (${tr.source ?? ""}: ${tr.eventType ?? ""})`
+        : `${tr.taskText} (${tr.cronExpression ?? ""})`,
+    );
+}
 
 function wizardSteps(t: (en: string, de?: string) => string) {
   return [
@@ -113,7 +158,15 @@ export function NewAgentDialog({
   );
   // Department picker for the new agent, not a paginated list view.
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
-  const departments = departmentsPage?.items ?? [];
+  const may = useMay();
+  // The member's own personal department is hired into like any other; the
+  // department list never returns it, so it is added here.
+  const { data: mine } = useMyPersonalDepartment(may("department:own"));
+  const departments = useMemo(() => {
+    const listed = departmentsPage?.items ?? [];
+    const own = mine?.department;
+    return own && !own.deletedAt ? [own, ...listed.filter((d) => d.id !== own.id)] : listed;
+  }, [departmentsPage, mine]);
   const createAgent = useCreateAgent();
   const createTrigger = useCreateAgentTrigger();
   const setNarrowing = useSetAgentNarrowing();
@@ -130,6 +183,41 @@ export function NewAgentDialog({
     departmentId: "",
     avatarIdx: 0,
   });
+  // The template the wizard was filled from ("" = none): a personal
+  // template in the member's personal department, a department template
+  // elsewhere. Changing anything after picking it is the person's choice.
+  const [templateId, setTemplateId] = useState("");
+  const selectedDept = departments.find((d) => d.id === identity.departmentId);
+  const isPersonalDept = selectedDept?.kind === "personal";
+  const { data: personalTemplates } = usePersonalTemplates(
+    open && isPersonalDept && !!mine?.enabled,
+  );
+  const { data: deptTemplates } = useAgentTemplates(
+    open && !!selectedDept && !isPersonalDept && may("plugin:manage"),
+  );
+  const templateOptions: TemplateOption[] = useMemo(
+    () =>
+      isPersonalDept
+        ? (Array.isArray(personalTemplates) ? personalTemplates : []).map((tpl) => ({
+            capaId: tpl.capaId,
+            label: tpl.label,
+            summary: tpl.summary,
+            agent: tpl.agent,
+            personal: tpl,
+          }))
+        : (Array.isArray(deptTemplates) ? deptTemplates : []).map((tpl) => ({
+            capaId: tpl.capaId,
+            label: tpl.label,
+            summary: tpl.summary,
+            agent: tpl.agent,
+          })),
+    [isPersonalDept, personalTemplates, deptTemplates],
+  );
+  const template = templateOptions.find((o) => o.capaId === templateId) ?? null;
+  const personalTemplate = template?.personal ?? null;
+  const logins = useTemplateLogins(personalTemplate ?? NO_TEMPLATE);
+  const hirePersonal = useHirePersonalTemplate();
+  const instantiate = useInstantiateAgentTemplate();
   const [llm, setLlm] = useState<string>("");
   const [tools, setTools] = useState<string[]>([]);
   // The guardrails "Add tool" picked for a tool (the capa's recommendation,
@@ -175,6 +263,11 @@ export function NewAgentDialog({
     setIdentity((prev) => ({ ...prev, departmentId: preselected }));
   }, [departments, identity.departmentId, defaultDepartmentId]);
 
+  // Templates belong to a department kind: another department drops the pick.
+  useEffect(() => {
+    setTemplateId("");
+  }, [identity.departmentId]);
+
   // Deterministic-ish avatar color based on name
   useEffect(() => {
     if (!identity.name) return;
@@ -205,6 +298,7 @@ export function NewAgentDialog({
 
   function reset() {
     setStep(0);
+    setTemplateId("");
     setIdentity((prev) => ({ ...prev, name: "", role: "", description: "" }));
     setTools([]);
     setToolPolicies({});
@@ -302,7 +396,88 @@ export function NewAgentDialog({
     return toolsPayload;
   }
 
+  function pickTemplate(capaId: string) {
+    setTemplateId(capaId);
+    const picked = templateOptions.find((o) => o.capaId === capaId);
+    if (!picked) return;
+    setIdentity((prev) => ({
+      ...prev,
+      name: picked.agent.name,
+      role: picked.agent.roleTitle,
+      description: picked.agent.mission,
+    }));
+    setTools([]);
+    setToolPolicies({});
+    setCredentialId({});
+  }
+
+  // A hire from a template: the template's tools, skills and triggers, with
+  // what the person changed in the wizard on top. A personal template binds
+  // the member's own login they chose in the tools step.
+  async function finishFromTemplate(picked: TemplateOption) {
+    const overrides = {
+      name: identity.name.trim(),
+      roleTitle: identity.role,
+      mission: identity.description,
+      modelConfigId: llm || null,
+      avatarColor: AVATAR_COLORS[identity.avatarIdx],
+    };
+    let agentId: string;
+    try {
+      if (picked.personal) {
+        const hired = await hirePersonal.mutateAsync({
+          capaId: picked.capaId,
+          hireToken: picked.personal.hireToken,
+          ...overrides,
+          ...logins.body(),
+          confirmShare: true,
+        });
+        agentId = hired.agentId;
+      } else {
+        const hired = await instantiate.mutateAsync({
+          capaId: picked.capaId,
+          departmentId: identity.departmentId,
+          ...overrides,
+        });
+        agentId = hired.agentId;
+      }
+    } catch (err) {
+      toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
+        description: picked.personal ? hireErrorText(err, t) : String(err),
+      });
+      return;
+    }
+    if (trigger === "schedule" && cronExpression.trim()) {
+      try {
+        await createTrigger.mutateAsync({
+          agentId,
+          cronExpression,
+          timezone,
+          taskText: fill(t("Scheduled run for {name}", "Geplanter Lauf für {name}"), {
+            name: identity.name,
+          }),
+        });
+      } catch (err) {
+        toast.error(
+          t(
+            "Agent hired, but the schedule could not be saved",
+            "Agent eingestellt, aber der Zeitplan konnte nicht gespeichert werden",
+          ),
+          { description: String(err) },
+        );
+      }
+    }
+    toast.success(t("Agent hired", "Agent eingestellt"), { description: identity.name });
+    reset();
+    onOpenChange(false);
+    navigate({ to: "/agents/$id", params: { id: agentId } });
+  }
+
   async function finish() {
+    if (template) {
+      await finishFromTemplate(template);
+      return;
+    }
     const model = models.find((m) => m.id === llm);
     const selectedTools = mcpTools.filter((i) => tools.includes(i.id));
 
@@ -476,7 +651,9 @@ export function NewAgentDialog({
       ? identity.name.trim().length > 0 &&
         identity.role.trim().length > 0 &&
         identity.departmentId.length > 0
-      : true;
+      : step === 2 && personalTemplate
+        ? logins.ready
+        : true;
 
   const progress = ((step + 1) / steps.length) * 100;
 
@@ -569,11 +746,43 @@ export function NewAgentDialog({
           className="max-h-[62vh] space-y-4 overflow-y-auto px-6 py-6 animate-in fade-in slide-in-from-right-2 duration-300"
         >
           {step === 0 && (
-            <AgentIdentityFields
-              value={identity}
-              onChange={setIdentity}
-              departments={departments}
-            />
+            <>
+              <AgentIdentityFields
+                value={identity}
+                onChange={setIdentity}
+                departments={departments}
+              />
+              {templateOptions.length > 0 && (
+                <Field label={t("Start from a template", "Aus einer Vorlage starten")}>
+                  <select
+                    aria-label={t("Template", "Vorlage")}
+                    value={templateId}
+                    onChange={(e) =>
+                      e.target.value ? pickTemplate(e.target.value) : setTemplateId("")
+                    }
+                    className="w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
+                  >
+                    <option value="">{t("No template", "Ohne Vorlage")}</option>
+                    {templateOptions.map((o) => (
+                      <option key={o.capaId} value={o.capaId}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  {template?.summary && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">{template.summary}</p>
+                  )}
+                  {template && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {t(
+                        "Name, role and instructions are filled in from the template — change them as you like.",
+                        "Name, Rolle und Anweisungen sind aus der Vorlage vorausgefüllt — ändere sie nach Belieben.",
+                      )}
+                    </p>
+                  )}
+                </Field>
+              )}
+            </>
           )}
 
           {step === 1 && (
@@ -585,7 +794,14 @@ export function NewAgentDialog({
             />
           )}
 
-          {step === 2 && (
+          {step === 2 && template && (
+            <TemplateToolsStep
+              template={template}
+              loginsSection={personalTemplate ? <TemplateLoginFields logins={logins} /> : null}
+            />
+          )}
+
+          {step === 2 && !template && (
             <div className="space-y-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
@@ -718,7 +934,24 @@ export function NewAgentDialog({
                     )}
                   </p>
                 </Field>
-                <Field label={t("Trigger", "Auslöser")}>
+                {template && template.agent.triggers.length > 0 && (
+                  <Field label={t("From the template", "Aus der Vorlage")}>
+                    <ul className="space-y-1 text-sm">
+                      {templateTriggers(template, logins.alt).map((label) => (
+                        <li key={label} className="flex items-center gap-1.5">
+                          <Zap className="h-3.5 w-3.5 text-primary" /> {label}
+                        </li>
+                      ))}
+                    </ul>
+                  </Field>
+                )}
+                <Field
+                  label={
+                    template
+                      ? t("Additional trigger", "Zusätzlicher Auslöser")
+                      : t("Trigger", "Auslöser")
+                  }
+                >
                   <div className="grid gap-2 sm:grid-cols-3">
                     {[
                       {
@@ -737,7 +970,7 @@ export function NewAgentDialog({
                         id: "webhook",
                         label: t("Webhook", "Webhook"),
                         icon: Webhook,
-                        disabled: false,
+                        disabled: !!template,
                       },
                     ].map((option) => {
                       const Icon = option.icon;
@@ -978,6 +1211,67 @@ function Row({
       </span>
       <span className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</span>
       <span className="truncate">{children}</span>
+    </div>
+  );
+}
+
+/** The tools step for a hire from a template: what the template gives the
+ *  agent and, for a personal template, which of the member's own logins it
+ *  uses. Further tools are added on the agent's page once it is hired. */
+function TemplateToolsStep({
+  template,
+  loginsSection,
+}: {
+  template: TemplateOption;
+  loginsSection: ReactNode;
+}) {
+  const t = useT();
+  const grants = template.personal?.grants;
+  return (
+    <div className="space-y-4">
+      <section className="rounded-md border border-border bg-background/30 p-3 text-sm">
+        <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          {t("What the template gives this agent", "Was die Vorlage diesem Agenten gibt")}
+        </h3>
+        {grants ? (
+          <>
+            <p className="mt-2 text-xs text-muted-foreground">{t("Tools", "Tools")}</p>
+            {grants.tools.length === 0 ? (
+              <p className="text-xs">{t("None", "Keine")}</p>
+            ) : (
+              <ul className="list-disc pl-5">
+                {grants.tools.map((k) => (
+                  <li key={k}>{k}</li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-2 text-xs text-muted-foreground">{t("Skills", "Skills")}</p>
+            {grants.skills.length === 0 ? (
+              <p className="text-xs">{t("None", "Keine")}</p>
+            ) : (
+              <ul className="list-disc pl-5">
+                {grants.skills.map((k) => (
+                  <li key={k}>{k}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t(
+              "Its skills and the tools the department offers.",
+              "Seine Skills und die Tools, die die Abteilung anbietet.",
+            )}
+          </p>
+        )}
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          {t(
+            'More tools can be added on the agent\'s page under "Tools & Access" once it is hired.',
+            'Weitere Tools kannst du nach dem Einstellen auf der Seite des Agenten unter "Tools & Zugriff" hinzufügen.',
+          )}
+        </p>
+      </section>
+      {loginsSection}
     </div>
   );
 }

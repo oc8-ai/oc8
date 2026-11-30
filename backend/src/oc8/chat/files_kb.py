@@ -39,7 +39,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import func, or_, select, text, update
@@ -216,6 +216,13 @@ async def drop_chat_kb(db: AsyncSession, *, session: m.ChatSession) -> None:
     if source is not None:
         await tombstone_source(db, tenant_id=session.tenant_id, data_source=source, now=now)
     await tombstone_base(db, tenant_id=session.tenant_id, kb=kb, now=now)
+
+
+def attachment_chars(attachments: Sequence[m.FileAttachment]) -> int:
+    """How much text the (non-image) files of one turn hold, whole -- also of
+    a large file the turn only previews. The size of what the person handed
+    over, for the Auto router's estimate (`context["attached_chars"]`)."""
+    return sum(len(att.extracted_text or "") for att in attachments if not att.is_image)
 
 
 def attachment_turn_text(att: m.FileAttachment) -> str:

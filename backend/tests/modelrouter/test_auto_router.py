@@ -28,6 +28,7 @@ from oc8.modelrouter.auto_router import (
     remember_agent_route,
     resolve_auto_config,
     store_agent_affinity,
+    turn_signals,
 )
 from oc8.modelrouter.types import NeutralMessage, NeutralTool
 from tests.audit.helpers import flush_audit
@@ -50,19 +51,74 @@ def platform_llm_keys(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_estimate_complexity_fast_for_short_prompt() -> None:
-    msgs = [NeutralMessage(role="user", content="Hi")]
-    assert estimate_complexity(messages=msgs) == ComplexityTier.FAST
+    assert estimate_complexity(turn_text="Hi") == ComplexityTier.FAST
 
 
-def test_estimate_complexity_strong_for_tools_and_keywords() -> None:
-    msgs = [
-        NeutralMessage(
-            role="user",
-            content="Please analyse and refactor this algorithm step by step " + ("x" * 5000),
-        )
-    ]
-    tools = [NeutralTool(name="run", description="d", parameters={"type": "object"})]
-    assert estimate_complexity(messages=msgs, tools=tools) == ComplexityTier.STRONG
+@pytest.mark.parametrize(
+    "question",
+    ["Wie viel Budget ist noch übrig?", "What time is it?", "Zeig mir meine offenen Aufgaben"],
+)
+def test_a_short_plain_question_is_fast(question: str) -> None:
+    assert estimate_complexity(turn_text=question) == ComplexityTier.FAST
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Analysiere die Umsätze im Q3 und vergleiche sie mit dem Vorjahr",
+        "Please compare the two offers and evaluate the risks",
+        "Bewerte den Vertrag rechtlich",
+        "Erkläre das Schritt für Schritt",
+        "BEGRÜNDE deine Entscheidung",
+        # Typed without umlauts, and with a decomposed umlaut (u + U+0308) as
+        # a paste from macOS can carry it.
+        "Begruende deine Entscheidung",
+        "Begru\u0308nde deine Entscheidung",
+        "Entwirf ein Sicherheitskonzept für die Migration",
+        "Analyze the churn numbers",
+    ],
+)
+def test_a_reasoning_keyword_raises_to_at_least_balanced(request_text: str) -> None:
+    assert estimate_complexity(turn_text=request_text) in (
+        ComplexityTier.BALANCED,
+        ComplexityTier.STRONG,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A keyword is a whole word, not a fragment of another one.
+        "Is the room designated for us?",
+        "Wer ist heute im Büro?",
+        "Wann kommt die Lieferung an?",
+    ],
+)
+def test_keywords_match_on_word_boundaries(text: str) -> None:
+    assert estimate_complexity(turn_text=text) == ComplexityTier.FAST
+
+
+def test_a_long_pasted_input_is_strong_on_its_own() -> None:
+    pasted = "Fasse zusammen:\n" + ("Lorem ipsum dolor sit amet. " * 600)
+    assert len(pasted) > 15_000
+    assert estimate_complexity(turn_text=pasted) == ComplexityTier.STRONG
+
+
+def test_keywords_length_and_code_add_up_to_strong() -> None:
+    text = (
+        "Please analyse and refactor this algorithm step by step\n```python\n"
+        + ("x = 1\n" * 900)
+        + "```"
+    )
+    assert estimate_complexity(turn_text=text) == ComplexityTier.STRONG
+
+
+def test_code_and_vision_each_count() -> None:
+    assert estimate_complexity(turn_text="was ist das?", needs_vision=True) == (
+        ComplexityTier.BALANCED
+    )
+    with_code = "Warum schlägt das fehl?\n```\nprint(1)\n```\n" + ("y" * 900)
+    assert estimate_complexity(turn_text=with_code) == ComplexityTier.BALANCED
 
 
 def test_answer_looks_uncertain() -> None:
@@ -247,7 +303,7 @@ async def test_shadow_only_logs_would_tier(
             messages=[
                 NeutralMessage(
                     role="user",
-                    content="Please analyse and refactor this algorithm " + ("x" * 5000),
+                    content="Please analyse and refactor this algorithm " + ("x" * 15_000),
                 )
             ],
             tools=[NeutralTool(name="t", description="d", parameters={"type": "object"})],
@@ -401,9 +457,7 @@ async def test_cascade_self_check_escalates_when_inadequate(
                 model=req.model,
             )
 
-    monkeypatch.setattr(
-        "oc8.modelrouter.get_model_router", lambda: _InadequateRouter()
-    )
+    monkeypatch.setattr("oc8.modelrouter.get_model_router", lambda: _InadequateRouter())
 
     async with app_session(tenant) as db:
         _auto, _fast, balanced, _strong = await _seed_tiers(db, tenant)
@@ -585,3 +639,327 @@ async def test_agent_affinity_skips_rediscovery_on_next_resolve(
         assert agent_affinity(agent)["tier"] == "strong"
 
 
+def _copilot_request(turn: str) -> tuple[list[NeutralMessage], list[NeutralTool]]:
+    """A chat request as the Copilot sends it: a ~40 000-char system prompt, a
+    long history, the turn, a harness reminder after it (role=user as well)
+    and 42 offered tools."""
+    messages = [NeutralMessage(role="system", content="You are the Copilot. " + "s" * 40_000)]
+    for i in range(15):
+        messages.append(NeutralMessage(role="user", content=f"Analyse and compare item {i}"))
+        messages.append(NeutralMessage(role="assistant", content="Done. " + "a" * 500))
+    messages.append(NeutralMessage(role="user", content=turn))
+    messages.append(
+        NeutralMessage(
+            role="user",
+            content="<system-reminder>Evaluate the ledger step by step.</system-reminder>",
+        )
+    )
+    tools = [
+        NeutralTool(name=f"tool_{i}", description="d" * 800, parameters={"type": "object"})
+        for i in range(42)
+    ]
+    return messages, tools
+
+
+@pytest.mark.asyncio
+async def test_a_short_chat_turn_is_fast_whatever_the_request_around_it(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """The system prompt, the history, a harness reminder and the offered
+    tools are the same for every turn: they say nothing about this one."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    turn = "Wie viel Budget ist noch übrig?"
+    messages, tools = _copilot_request(turn)
+    async with app_session(tenant) as db:
+        auto, fast, _balanced, _strong = await _seed_tiers(db, tenant)
+        concrete, decision = await resolve_auto_config(
+            db,
+            auto,
+            tenant_id=tenant,
+            agent_id=None,
+            run=None,
+            messages=messages,
+            tools=tools,
+            turn_text=turn,
+        )
+        assert concrete.id == fast.id
+        assert decision.reason == "complexity=fast"
+        assert decision.signals["judged"] == "turn"
+        assert decision.signals["turn_chars"] == len(turn)
+        assert decision.signals["has_code"] is False
+        assert decision.signals["keyword_hit"] is False
+        assert decision.signals["needs_vision"] is False
+        assert decision.signals["n_tools"] == 42
+
+
+@pytest.mark.asyncio
+async def test_the_turn_decides_the_tier_and_the_signals_say_why(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, _fast, balanced, strong = await _seed_tiers(db, tenant)
+
+        turn = "Analysiere die Umsätze und vergleiche sie mit dem Vorjahr"
+        messages, tools = _copilot_request(turn)
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, messages=messages, tools=tools,
+            turn_text=turn,
+        )  # fmt: skip
+        assert concrete.id == balanced.id
+        assert decision.signals["keyword_hit"] is True
+
+        pasted = "Was steht hier drin?\n" + ("Zeile eines Dokuments. " * 700)
+        messages, tools = _copilot_request(pasted)
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, messages=messages, tools=tools,
+            turn_text=pasted,
+        )  # fmt: skip
+        assert concrete.id == strong.id
+        assert decision.signals["turn_chars"] == len(pasted)
+
+        # An image needs a tier that can see; only strong can here.
+        messages, tools = _copilot_request("Was ist das?")
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, messages=messages, tools=tools,
+            turn_text="Was ist das?", needs_vision=True,
+        )  # fmt: skip
+        assert concrete.id == strong.id
+        assert decision.signals["desired"] == "balanced"
+        assert decision.signals["needs_vision"] is True
+
+
+@pytest.mark.asyncio
+async def test_without_a_turn_text_the_last_user_message_is_judged(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """A caller with no turn of its own (a one-off completion) still routes."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, _fast, balanced, _strong = await _seed_tiers(db, tenant)
+        concrete, decision = await resolve_auto_config(
+            db,
+            auto,
+            tenant_id=tenant,
+            agent_id=None,
+            messages=[
+                NeutralMessage(role="system", content="s" * 40_000),
+                NeutralMessage(role="user", content="Compare the two plans"),
+            ],
+        )
+        assert concrete.id == balanced.id
+        assert decision.signals["judged"] == "last_user_message"
+
+
+@pytest.mark.asyncio
+async def test_the_context_window_check_still_measures_the_whole_request(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """A short turn does not make a 10 000-token request fit a small model."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    turn = "What time is it?"
+    messages, tools = _copilot_request(turn)
+    async with app_session(tenant) as db:
+        auto, fast, balanced, _strong = await _seed_tiers(db, tenant)
+        fast.params = {"context_window": 4_000}
+        await db.flush()
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, messages=messages, tools=tools,
+            turn_text=turn,
+        )  # fmt: skip
+        assert concrete.id == balanced.id
+        assert decision.signals["desired"] == "fast"
+
+
+@pytest.mark.asyncio
+async def test_an_escalation_still_bumps_a_turn_judged_fast(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    turn = "What time is it?"
+    messages, tools = _copilot_request(turn)
+    async with app_session(tenant) as db:
+        auto, fast, balanced, _strong = await _seed_tiers(db, tenant)
+        run = _FakeRun()
+        concrete, _decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, run=run,  # type: ignore[arg-type]
+            messages=messages, tools=tools, turn_text=turn,
+        )  # fmt: skip
+        assert concrete.id == fast.id
+        bumped = await escalate_auto_router(
+            db, auto, tenant_id=tenant, agent_id=None, run=run,  # type: ignore[arg-type]
+            reason="empty_tool_result", messages=messages, tools=tools, turn_text=turn,
+        )  # fmt: skip
+        assert bumped is not None and bumped[0].id == balanced.id
+        # The latch holds on the next step of the same run.
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, run=run,  # type: ignore[arg-type]
+            messages=messages, tools=tools, turn_text=turn,
+        )  # fmt: skip
+        assert concrete.id == balanced.id
+        assert decision.reason == "escalation_latch"
+
+
+def test_preference_score_judges_the_given_text_not_the_request() -> None:
+    examples = [
+        {"text": "security compliance legal audit", "needs_strong": True},
+        {"text": "hello world greeting", "needs_strong": False},
+    ]
+    request = [
+        NeutralMessage(role="system", content="security compliance legal audit rules"),
+        NeutralMessage(role="user", content="hello world greeting"),
+    ]
+    score = preference_score(messages=request, examples=examples, text="hello world greeting")
+    assert score == 0.0
+
+
+def test_a_preference_label_is_taken_from_the_turn_when_given() -> None:
+    auto = m.ModelConfig(
+        tenant_id=uuid.uuid4(),
+        provider=AUTO_PROVIDER,
+        model=AUTO_MODEL,
+        locality="cloud",
+        params={"preference_router": True, "tiers": {"fast": str(uuid.uuid4())}},
+    )
+    turn = "Please migrate the billing schema carefully and verify constraints"
+    messages = [
+        NeutralMessage(role="user", content=turn),
+        NeutralMessage(
+            role="user", content="<system-reminder>You repeated a call.</system-reminder>"
+        ),
+    ]
+    assert record_preference_label(
+        auto, messages=messages, needs_strong=True, source="cascade:self_check", turn_text=turn
+    )
+    assert auto.params["preference_learned"][0]["text"] == turn
+
+
+async def _agent_row(db: Any, tenant: uuid.UUID, definition: dict[str, Any]) -> m.Agent:
+    dept = m.Department(tenant_id=tenant, name="Ops", frame={})
+    db.add(dept)
+    await db.flush()
+    agent = m.Agent(
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Sticky",
+        definition=definition,
+        presentation={},
+    )
+    db.add(agent)
+    await db.flush()
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_is_judged_on_its_own_whatever_the_agent_remembers(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """Affinity only ever rises, so one hard turn would put every later chat
+    turn of the agent on the strong tier for good."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, fast, balanced, strong = await _seed_tiers(db, tenant)
+        agent = await _agent_row(db, tenant, {})
+        store_agent_affinity(agent, tier="strong", config_id=strong.id)
+        run = _FakeRun()
+
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent, run=run,  # type: ignore[arg-type]
+            messages=[], turn_text="Wie viel Budget ist noch übrig?", use_affinity=False,
+        )  # fmt: skip
+        assert concrete.id == fast.id
+        assert decision.signals["agent_affinity"] == "strong"
+        assert decision.signals["affinity"] == "skipped_chat_turn"
+        assert "affinity" in decision.reason and "chat" in decision.reason
+
+        # Escalation within the run still works, and teaches the agent nothing.
+        bumped = await escalate_auto_router(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent, run=run,  # type: ignore[arg-type]
+            reason="tool_error", messages=[], turn_text="x", use_affinity=False,
+        )  # fmt: skip
+        assert bumped is not None and bumped[0].id == balanced.id
+
+        fresh = await _agent_row(db, tenant, {})
+        bumped = await escalate_auto_router(
+            db, auto, tenant_id=tenant, agent_id=fresh.id, agent=fresh, run=_FakeRun(),  # type: ignore[arg-type]
+            reason="tool_error", messages=[], turn_text="x", use_affinity=False,
+        )  # fmt: skip
+        assert bumped is not None
+        assert agent_affinity(fresh) == {}
+        remember_agent_route(fresh, auto, run=None, concrete=strong, use_affinity=False)
+        assert agent_affinity(fresh) == {}
+
+
+@pytest.mark.asyncio
+async def test_an_affinity_learned_under_the_old_estimate_is_ignored(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    """The old estimate put every run with tools on strong, so every agent on
+    Auto has `strong` stored. Only an affinity written since counts."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, fast, _balanced, strong = await _seed_tiers(db, tenant)
+        old = {"tier": "strong", "config_id": str(strong.id)}
+        agent = await _agent_row(db, tenant, {"auto_router_affinity": old})
+        assert agent_affinity(agent) == {}
+
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent,
+            messages=[], turn_text="go",
+        )  # fmt: skip
+        assert concrete.id == fast.id
+        assert decision.signals["affinity"] == "ignored_old_format"
+        assert "affinity" in decision.reason
+
+        # A weaker tier may replace the old value: it was never a real finding.
+        store_agent_affinity(agent, tier="fast", config_id=fast.id)
+        assert agent_affinity(agent) == {"tier": "fast", "config_id": str(fast.id), "v": 2}
+
+
+@pytest.mark.asyncio
+async def test_an_agent_run_still_starts_on_the_tier_it_learned(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, _fast, _balanced, strong = await _seed_tiers(db, tenant)
+        agent = await _agent_row(db, tenant, {})
+        store_agent_affinity(agent, tier="strong", config_id=strong.id)
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=agent,
+            messages=[], turn_text="go",
+        )  # fmt: skip
+        assert concrete.id == strong.id
+        assert decision.reason == "agent_affinity"
+        assert decision.signals["affinity"] == "applied"
+
+
+def test_files_attached_to_the_turn_count_towards_its_length() -> None:
+    """A long document is a long input, pasted or attached. Only its size is
+    judged: what it says is not the person's request."""
+    assert estimate_complexity(turn_text="", attached_chars=15_000) == ComplexityTier.STRONG
+    assert estimate_complexity(turn_text="Fasse zusammen", attached_chars=5_000) == (
+        ComplexityTier.BALANCED
+    )
+    assert estimate_complexity(turn_text="Was steht da?", attached_chars=300) == (
+        ComplexityTier.FAST
+    )
+    signals = turn_signals("Was steht da?", attached_chars=5_000)
+    assert signals["turn_chars"] == len("Was steht da?")
+    assert signals["attached_chars"] == 5_000
+
+
+@pytest.mark.asyncio
+async def test_the_decision_log_says_how_much_was_attached(
+    app_session: AppSessionFactory, platform_llm_keys: None
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        auto, _fast, _balanced, strong = await _seed_tiers(db, tenant)
+        concrete, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, messages=[],
+            turn_text="", attached_chars=20_000,
+        )  # fmt: skip
+        assert concrete.id == strong.id
+        assert decision.signals["attached_chars"] == 20_000
+        assert decision.signals["turn_chars"] == 0

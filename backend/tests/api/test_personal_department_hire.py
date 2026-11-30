@@ -375,6 +375,13 @@ async def test_templates_lists_only_personal_enabled_agent_templates(
         "label": "Mail Helper",
         "summary": "mail_helper summary",
         "grants": {"tools": [], "skills": []},
+        # What the template fills the hire wizard with.
+        "agent": {
+            "name": "Mia",
+            "roleTitle": "",
+            "mission": "Keep the owner's day in order.",
+            "triggers": [],
+        },
     }
 
 

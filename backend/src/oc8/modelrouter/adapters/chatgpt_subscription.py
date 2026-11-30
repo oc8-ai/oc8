@@ -129,6 +129,7 @@ import httpx
 from oc8.modelrouter.http_errors import araise_for_status_with_body, raise_for_status_with_body
 from oc8.modelrouter.levels import EFFORT_FOR_LEVEL
 from oc8.modelrouter.reasoning import cached_tokens_from, reasoning_tokens_from
+from oc8.modelrouter.streaming import heartbeat
 from oc8.modelrouter.types import (
     CompletionChunk,
     CompletionRequest,
@@ -401,21 +402,30 @@ async def stream_responses_sse(
             await araise_for_status_with_body(resp)
             async for line in resp.aiter_lines():
                 line = line.strip()
-                # `event:` lines repeat the type that is already in the payload;
-                # comments (": keepalive") and blank separators carry nothing.
+                # `event:` lines repeat the type that is already in the payload
+                # and blank lines separate events. A comment (": keepalive"),
+                # like every line skipped below, carries nothing to forward
+                # but shows the provider is alive: a heartbeat for the stall
+                # limit.
+                if not line or line.startswith("event:"):
+                    continue
                 if not line.startswith("data:"):
+                    yield heartbeat()
                     continue
                 try:
                     event = json.loads(line[len("data:") :].strip())
                 except (ValueError, TypeError):
                     logger.debug("skipping unparseable stream line: %r", line[:120])
+                    yield heartbeat()
                     continue
                 if not isinstance(event, dict):
+                    yield heartbeat()
                     continue
                 if event.get("type") == "response.failed":
                     raise RuntimeError(_failure_message(event))
                 chunk = _chunk_from_event(event, saw_tool_call=saw_tool_call)
                 if chunk is None:
+                    yield heartbeat()
                     continue
                 if chunk.tool_calls:
                     saw_tool_call = True
