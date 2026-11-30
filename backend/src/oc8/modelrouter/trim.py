@@ -26,9 +26,9 @@ from oc8.modelrouter.types import NeutralMessage, TextPart
 #: model can tell the difference between "this never happened" and "I no longer
 #: have it".
 NOTICE = (
-    "[Hinweis: Der Verlauf wurde gekürzt, weil er nicht mehr in das Kontextfenster "
-    "passt. Ältere Schritte fehlen. Verlasse dich auf die letzten Nachrichten und "
-    "auf das, was du im System nachlesen kannst — rate nicht.]"
+    "[Note: the history was shortened because it no longer fits the context "
+    "window. Older steps are missing. Rely on the latest messages and on what "
+    "you can look up in the system — do not guess.]"
 )
 
 

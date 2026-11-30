@@ -1367,7 +1367,7 @@ async def test_a_silent_finish_after_real_work_is_done_not_failed(
     assert result.status == "done", "the work happened; only the sentence is missing"
     assert "Bearbeitet Ticket #61" in result.output, "the report must name what was done"
     assert "1" in result.output, "and how much of it"
-    assert "von oc8 zusammengefasst" in result.output, (
+    assert "summarised by oc8" in result.output, (
         "and must not pass itself off as the agent's own words"
     )
 

@@ -507,25 +507,23 @@ async def bind_from_free_text(
 
 
 #: Sent when a message went to the sender's running answer (Ruling 52's
-#: "Geht an die laufende Antwort", on a messenger).
-_STEERED = "Hab ich – geht an die laufende Antwort."  # noqa: RUF001 -- German typography
+#: "Goes to the running answer", on a messenger).
+_STEERED = "Got it, this goes to the running answer."
 #: Sent when a stop word stopped the sender's running answer.
-_STOPPED = "Gestoppt."
+_STOPPED = "Stopped."
 #: Sent when the running answer's runtime takes no messages: it can only be
 #: stopped, and a second run beside it would answer the same chat twice.
-_NOT_STEERABLE = (
-    "Die laufende Antwort nimmt keine Nachrichten an. Schreib „stop“, wenn du sie abbrechen willst."
-)
+_NOT_STEERABLE = 'The running answer takes no messages. Write "stop" if you want to cancel it.'
 
 #: Sent when the running answer already holds the most messages it may.
 _TOO_MANY_WAITING = (
-    "Es warten schon zu viele Nachrichten auf die laufende Antwort. Warte kurz oder schreib „stop“."
+    'Too many messages are already waiting for the running answer. Wait a moment or write "stop".'
 )
 
 #: Sent when the text is longer than a running answer takes.
-_TOO_LONG = "Deine Nachricht ist zu lang für die laufende Antwort (höchstens 4.000 Zeichen)."
+_TOO_LONG = "Your message is too long for the running answer (at most 4,000 characters)."
 #: Any other refusal of a message to the running answer.
-_NOT_TAKEN = "Das konnte ich nicht an die laufende Antwort geben. Versuch es noch einmal."
+_NOT_TAKEN = "I could not pass that to the running answer. Please try again."
 
 
 def _input_refusal(exc: Any) -> str:

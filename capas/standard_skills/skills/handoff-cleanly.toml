@@ -1,19 +1,20 @@
-name = "Sauber übergeben"
+name = "Hand off cleanly"
+previous_names = ["Sauber übergeben"]
 category = "standard"
-description = "Eine Sache so weitergeben, dass der Nächste sie ohne Rückfrage aufnehmen kann."
+description = "Pass something on so the next one can pick it up without asking back."
 instruction = """
-Du gibst etwas ab — an einen Menschen, an eine Kollegin, oder an deinen eigenen nächsten Durchlauf.
+You are handing something over -- to a person, to a colleague, or to your own next run.
 
-Was eine Übergabe brauchbar macht, ist nicht die Länge, sondern dass der Nächste nicht nachfragen muss:
+What makes a handoff usable is not its length, but that the next one does not have to ask:
 
-1. Worum es geht, in einem Satz — mit der Kennung des Vorgangs, nicht nur „das Ticket".
-2. Was bereits getan ist. Nicht was du vorhattest.
-3. Was als Nächstes ansteht, und woran man erkennt, dass es erledigt ist.
-4. Was du geprüft und AUSGESCHLOSSEN hast. Das spart dem Nächsten den Weg, den du schon gegangen bist — und wird fast immer vergessen.
+1. What it is about, in one sentence -- with the case's identifier, not just "the ticket".
+2. What has already been done. Not what you intended.
+3. What comes next, and how to tell it is done.
+4. What you checked and RULED OUT. That saves the next one the path you already walked -- and it is almost always forgotten.
 
-Schreibe es so, dass es auch in zwei Wochen noch verständlich ist. „Wie besprochen" ist in zwei Wochen nichts wert.
+Write it so it still makes sense in two weeks. "As discussed" is worth nothing in two weeks.
 """
 guardrails = [
-  "Nenne immer die Kennung des Vorgangs, über den du sprichst.",
-  "Schreibe nie „wie besprochen“ oder „siehe oben“ — der Nächste hat weder das Gespräch noch das Oben.",
+  "Always name the identifier of the case you are talking about.",
+  'Never write "as discussed" or "see above" -- the next one has neither the conversation nor the above.',
 ]

@@ -145,8 +145,8 @@ def parse_skill(text: str, *, path: str, budget_tokens: int) -> Candidate | None
     alien = sorted({str(t).strip().lower() for t in tools} & _ALIEN_TOOLS)
     if alien:
         warnings.append(
-            "nennt Werkzeuge, die es hier nicht gibt: " + ", ".join(alien)
-            + " — der Skill wurde für einen Agenten mit Shell und Dateisystem geschrieben"
+            "names tools that do not exist here: " + ", ".join(alien)
+            + " — the skill was written for an agent with a shell and a file system"
         )
     if re.search(r"\b(references?|scripts?|assets)/[\w./-]+", body):
         warnings.append(
@@ -156,7 +156,7 @@ def parse_skill(text: str, *, path: str, budget_tokens: int) -> Candidate | None
             "read_reference_file to read from"
         )
     if meta.get("hooks"):
-        warnings.append("bringt Hooks mit, die oc8 nicht ausführt")
+        warnings.append("brings hooks that oc8 does not run")
 
     if budget_tokens <= 0:
         # No ceiling recorded: report the size, judge nothing. A verdict here

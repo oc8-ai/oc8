@@ -151,7 +151,7 @@ async def test_a_rejection_also_comes_back(
         runs = await _runs(db, agent_id)
         assert len(runs) == 1
         text = runs[0].context["task"]
-        assert "abgelehnt" in text.lower()
+        assert "rejected" in text.lower()
         assert "Kulanz erschöpft." in text
 
 

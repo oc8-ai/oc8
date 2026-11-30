@@ -59,8 +59,8 @@ def render(notice: ApprovalNotice) -> str:
     if notice.content_withheld:
         lines += [
             "",
-            "Der Inhalt dieser Anfrage darf nicht über WhatsApp gehen.",
-            "Bitte in oc8 öffnen und dort entscheiden.",
+            "The content of this request may not go through WhatsApp.",
+            "Please open it in oc8 and decide there.",
         ]
         return "\n".join(lines)[:_MAX_BODY]
     if notice.amount_text:
@@ -85,7 +85,7 @@ def buttons(notice: ApprovalNotice) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for option in notice.options:
         if len(out) >= _MAX_BUTTONS - 1:
-            # Room is kept for "Ablehnen": saying no must never require leaving
+            # Room is kept for "Reject": saying no must never require leaving
             # the chat, whatever else had to be dropped.
             logger.info("option %r does not fit WhatsApp's three buttons", option.key)
             continue
@@ -102,11 +102,11 @@ def buttons(notice: ApprovalNotice) -> list[dict[str, Any]]:
         out.append(
             {
                 "type": "reply",
-                "reply": {"id": f"{notice.approval_id}:approve", "title": "Freigeben"},
+                "reply": {"id": f"{notice.approval_id}:approve", "title": "Approve"},
             }
         )
     out.append(
-        {"type": "reply", "reply": {"id": f"{notice.approval_id}:reject", "title": "Ablehnen"}}
+        {"type": "reply", "reply": {"id": f"{notice.approval_id}:reject", "title": "Reject"}}
     )
     return out
 
@@ -294,14 +294,14 @@ class WhatsAppChannel:
         """
         if handle is None:
             return
-        said = {"approved": "freigegeben", "rejected": "abgelehnt"}.get(outcome, outcome)
+        said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         try:
             await self._post(
                 {
                     "messaging_product": "whatsapp",
                     "to": external_id,
                     "type": "text",
-                    "text": {"body": f"{notice.title}\n\nEntschieden: {said}."},
+                    "text": {"body": f"{notice.title}\n\nDecided: {said}."},
                 }
             )
         except Exception:

@@ -175,8 +175,8 @@ def render_body(notice: ApprovalNotice) -> list[dict[str, Any]]:
             {
                 "type": "TextBlock",
                 "text": (
-                    "Der Inhalt dieser Anfrage darf nicht über Teams gehen. "
-                    "Bitte in oc8 öffnen und dort entscheiden."
+                    "The content of this request may not go through Teams. "
+                    "Please open it in oc8 and decide there."
                 ),
                 "wrap": True,
             }
@@ -192,7 +192,7 @@ def render_body(notice: ApprovalNotice) -> list[dict[str, Any]]:
         blocks.append(
             {
                 "type": "TextBlock",
-                "text": f"Läuft ab: {notice.expires_at:%d.%m.%Y %H:%M}",
+                "text": f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}",
                 "wrap": True,
                 "isSubtle": True,
             }
@@ -224,14 +224,14 @@ def render_actions(notice: ApprovalNotice) -> list[dict[str, Any]]:
         actions.append(
             {
                 "type": "Action.Submit",
-                "title": "✅ Freigeben",
+                "title": "✅ Approve",
                 "data": {"payload": f"{notice.approval_id}:approve"},
             }
         )
     actions.append(
         {
             "type": "Action.Submit",
-            "title": "✖️ Ablehnen",
+            "title": "✖️ Reject",
             "data": {"payload": f"{notice.approval_id}:reject"},
         }
     )
@@ -252,11 +252,9 @@ def render_card(notice: ApprovalNotice) -> dict[str, Any]:
 
 
 def render_outcome_card(notice: ApprovalNotice, *, outcome: str) -> dict[str, Any]:
-    said = {"approved": "freigegeben", "rejected": "abgelehnt"}.get(outcome, outcome)
+    said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
     body = render_body(notice)
-    body.append(
-        {"type": "TextBlock", "text": f"Entschieden: {said}", "wrap": True, "isSubtle": True}
-    )
+    body.append({"type": "TextBlock", "text": f"Decided: {said}", "wrap": True, "isSubtle": True})
     return {
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -491,9 +489,9 @@ class TeamsChannel:
                 logger.warning(
                     "could not edit a Teams card in place, falling back to text", exc_info=True
                 )
-        said = {"approved": "freigegeben", "rejected": "abgelehnt"}.get(outcome, outcome)
+        said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         activity = _activity_base(conv_ref)
-        activity["text"] = f"{notice.title}\n\nEntschieden: {said}."
+        activity["text"] = f"{notice.title}\n\nDecided: {said}."
         try:
             await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
         except Exception:

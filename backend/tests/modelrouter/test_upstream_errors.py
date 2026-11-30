@@ -174,7 +174,7 @@ def test_a_context_window_overflow_says_so() -> None:
     )
     explained = explain_upstream_error(raw)
     assert explained is not None
-    assert "Kontextfenster" in explained or "context window" in explained.lower()
+    assert "context window" in explained.lower()
     assert "7075" in explained, "the deficit is the actionable part"
     assert "try again" not in explained.lower()
 

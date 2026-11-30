@@ -103,8 +103,8 @@ def explain_upstream_error(detail: str) -> str | None:
         return None
     over = match.group(1)
     return (
-        "Das Gespräch passt nicht mehr in das Kontextfenster des Modells: es ist "
-        f"rund {over} Token zu lang, sodass für eine Antwort kein Platz bleibt. "
-        "Ein erneuter Versuch ändert daran nichts — der Lauf braucht ein kürzeres "
-        "Transkript oder ein Modell mit größerem Fenster."
+        "The conversation no longer fits the model's context window: it is "
+        f"about {over} tokens too long, which leaves no room for an answer. "
+        "Trying again changes nothing — the run needs a shorter transcript or "
+        "a model with a larger window."
     )

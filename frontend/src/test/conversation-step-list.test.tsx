@@ -125,7 +125,7 @@ describe("StepList", () => {
             tool: "search_knowledge",
             step,
             arguments: { query: "q" },
-            result: `${line}\nDazu steht nichts in der Wissensdatenbank.`,
+            result: `${line}\nThere is nothing about this in the knowledge base.`,
             state: "done",
           })),
         }}

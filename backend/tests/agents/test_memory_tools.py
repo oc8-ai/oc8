@@ -163,7 +163,7 @@ async def test_recalling_nothing_is_said_plainly(
             db, tenant, agent, task, SEARCH_MEMORY.name, {"query": "x"}, Decision(Effect.ALLOW)
         )
         assert outcome is not None
-        assert "nichts" in outcome.output.lower()
+        assert "nothing" in outcome.output.lower()
 
 
 async def _empty() -> str:
