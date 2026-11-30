@@ -47,7 +47,11 @@ Auto model is the admin's and is skipped unasked -- also a default Auto model
 created before the marker existed: whether it was changed since cannot be
 known, and nothing is guessed. An update sets the tiers and nothing else: the
 Copilot flag stays where it is, the Auto model's other settings stay, and a
-model no tier points at any more is kept (an agent may use it).
+model no tier points at any more is kept (an agent may use it). The Auto
+model is read again and locked after the provider answered, so an edit saved
+in the meantime is kept. An organisation without an Auto model gets one, also
+when an admin deleted it on purpose: nothing records that. A skip carries a
+reason (`SkipReason`), which `refresh_default_auto_outcome` returns.
 
 Not done here, because the models API does neither: no audit event is written
 for the created rows, and model and display names have no length limit.
@@ -241,7 +245,9 @@ async def _tiers_hash(db: AsyncSession, tenant_id: uuid.UUID, tiers: Mapping[str
     for name in sorted(str(n) for n in tiers):
         cfg: m.ModelConfig | None = None
         try:
-            cfg = await db.get(m.ModelConfig, uuid.UUID(str(tiers[name])))
+            # Read anew, not from the session: the hash is checked again
+            # after the provider was awaited, to see what was saved meanwhile.
+            cfg = await db.get(m.ModelConfig, uuid.UUID(str(tiers[name])), populate_existing=True)
         except ValueError:
             pass
         if cfg is not None and cfg.tenant_id != tenant_id:
@@ -352,20 +358,23 @@ async def _lock(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     )
 
 
-async def _ask(provider: DefaultAutoTiersProvider, tenant_id: uuid.UUID) -> AutoTierDefaults | None:
-    """The provider's defaults for the organisation, or None: it has none,
-    failed or took longer than `DEFAULT_AUTO_TIMEOUT_S`."""
+async def _ask(
+    provider: DefaultAutoTiersProvider, tenant_id: uuid.UUID
+) -> tuple[AutoTierDefaults | None, SkipReason | None]:
+    """The provider's defaults for the organisation, or None and why: it has
+    none, failed or took longer than `DEFAULT_AUTO_TIMEOUT_S`."""
     try:
-        return await asyncio.wait_for(provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S)
+        defaults = await asyncio.wait_for(provider(tenant_id), timeout=DEFAULT_AUTO_TIMEOUT_S)
     except TimeoutError:
         logger.warning("default auto tiers provider timed out for tenant %s", tenant_id)
-        return None
+        return None, "provider_timeout"
     except Exception as exc:
         # The type only: the provider's message may carry its payload.
         logger.warning(
             "default auto tiers provider failed for tenant %s: %s", tenant_id, type(exc).__name__
         )
-        return None
+        return None, "provider_error"
+    return defaults, None if defaults is not None else "provider_none"
 
 
 async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.ModelConfig | None:
@@ -386,7 +395,7 @@ async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.Model
             await _lock(db, tenant_id)
             if await _has_auto(db, tenant_id):
                 return None
-            defaults = await _ask(provider, tenant_id)
+            defaults, _why = await _ask(provider, tenant_id)
             if defaults is None:
                 return None
             try:
@@ -406,13 +415,76 @@ async def ensure_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> m.Model
 
 type RefreshResult = Literal["created", "updated", "unchanged", "skipped"]
 
+#: Why a refresh was skipped. `provider_error`, `provider_timeout` and
+#: `db_error` may pass, so a caller can try again; the others stay as they
+#: are until something is changed: a provider is registered or has defaults
+#: for the organisation (`provider_missing`, `provider_none`), its defaults
+#: are corrected (`refused`), or -- `admin_owned`, `several_autos` -- never,
+#: unless an admin removes their Auto model.
+type SkipReason = Literal[
+    "provider_missing",
+    "provider_none",
+    "provider_error",
+    "provider_timeout",
+    "admin_owned",
+    "several_autos",
+    "refused",
+    "db_error",
+]
+
+
+@dataclass(frozen=True)
+class RefreshOutcome:
+    """What `refresh_default_auto_outcome` did: `result`, with `reason` set
+    exactly when it is `"skipped"`, and the Auto model it created or
+    updated (None when nothing was written)."""
+
+    result: RefreshResult
+    reason: SkipReason | None = None
+    auto_id: uuid.UUID | None = None
+
+
+def _skipped(tenant_id: uuid.UUID, reason: SkipReason) -> RefreshOutcome:
+    # The organisation's own Auto model is the expected case, not a fault.
+    level = logging.INFO if reason in ("admin_owned", "several_autos") else logging.WARNING
+    logger.log(level, "default auto model not refreshed for tenant %s: %s", tenant_id, reason)
+    return RefreshOutcome("skipped", reason)
+
+
+async def _autos(db: AsyncSession, tenant_id: uuid.UUID, *, lock: bool) -> list[m.ModelConfig]:
+    """The organisation's Auto models (two at most: more than one is all a
+    caller needs to know). `lock` reads them anew and holds them FOR UPDATE
+    to the end of the transaction, so the models API cannot save one between
+    the check and the write."""
+    stmt = (
+        select(m.ModelConfig)
+        .where(m.ModelConfig.tenant_id == tenant_id, m.ModelConfig.provider == AUTO_PROVIDER)
+        .order_by(m.ModelConfig.created_at, m.ModelConfig.id)
+        .limit(2)
+    )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def _ownership(db: AsyncSession, autos: list[m.ModelConfig]) -> SkipReason | None:
+    """Why these Auto models must not be touched, or None: there is none, or
+    the one there is core's own and untouched."""
+    if len(autos) > 1:
+        return "several_autos"
+    if autos and not await _is_untouched_default(db, autos[0]):
+        return "admin_owned"
+    return None
+
 
 async def refresh_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> RefreshResult:
     """Re-apply the deployment's default Auto tiers to `tenant_id`.
 
     - `"created"`: the organisation had no Auto model and got the default
       one, exactly as `ensure_default_auto` creates it (unflagged when an
-      admin already chose the Copilot's model).
+      admin already chose the Copilot's model). This includes an
+      organisation whose admin DELETED the Auto model: nothing records that
+      it was removed on purpose, so a refresh gives it back.
     - `"updated"`: its Auto model is core's own and untouched, and its tiers
       were set to the provider's. Tier models it lacked were created; none
       was deleted; the Copilot flag was not moved.
@@ -421,56 +493,61 @@ async def refresh_default_auto(db: AsyncSession, tenant_id: uuid.UUID) -> Refres
       model is an admin's (made or edited by one, or created before core
       marked its own); the organisation has several Auto models; or the
       provider has no defaults for it, failed, took too long, or its
-      defaults were refused.
+      defaults were refused. `refresh_default_auto_outcome` says which.
+
+    An edit an admin saves while the provider is being asked wins: the Auto
+    model is read again, and locked, after the provider answered.
 
     Never raises for any of these. add/flush only, inside a savepoint, under
     the same advisory lock as `ensure_default_auto` -- the caller owns the
     transaction and commits it.
     """
+    return (await refresh_default_auto_outcome(db, tenant_id)).result
+
+
+async def refresh_default_auto_outcome(db: AsyncSession, tenant_id: uuid.UUID) -> RefreshOutcome:
+    """`refresh_default_auto`, with the reason of a skip (`SkipReason`,
+    logged too) and the id of the Auto model that was written."""
     provider = _provider
     if provider is None:
-        return "skipped"
+        return _skipped(tenant_id, "provider_missing")
     try:
         async with db.begin_nested():
             await _lock(db, tenant_id)
-            autos = list(
-                (
-                    await db.execute(
-                        select(m.ModelConfig)
-                        .where(
-                            m.ModelConfig.tenant_id == tenant_id,
-                            m.ModelConfig.provider == AUTO_PROVIDER,
-                        )
-                        .limit(2)
-                    )
-                )
-                .scalars()
-                .all()
-            )
             # An admin's Auto model is skipped before the provider is asked.
-            if len(autos) > 1 or (autos and not await _is_untouched_default(db, autos[0])):
-                return "skipped"
-            defaults = await _ask(provider, tenant_id)
+            owned = await _ownership(db, await _autos(db, tenant_id, lock=False))
+            if owned is not None:
+                return _skipped(tenant_id, owned)
+            defaults, why = await _ask(provider, tenant_id)
             if defaults is None:
-                return "skipped"
+                return _skipped(tenant_id, why or "provider_none")
+            # The provider may have taken seconds, and the advisory lock does
+            # not hold the models API back: read again, now locked, and only
+            # write to what still is core's own.
+            autos = await _autos(db, tenant_id, lock=True)
+            owned = await _ownership(db, autos)
+            if owned is not None:
+                return _skipped(tenant_id, owned)
             try:
                 async with db.begin_nested():
                     if not autos:
-                        await _create(db, tenant_id, defaults)
+                        auto = await _create(db, tenant_id, defaults)
                         result: RefreshResult = "created"
                     else:
-                        result = await _apply(db, autos[0], defaults)
+                        auto = autos[0]
+                        result = await _apply(db, auto, defaults)
             except _Refused as exc:
                 logger.warning("default auto tiers refused for tenant %s: %s", tenant_id, exc)
-                return "skipped"
-        if result != "unchanged":
-            logger.info("%s the default auto model for tenant %s", result, tenant_id)
-        return result
+                return _skipped(tenant_id, "refused")
+        if result == "unchanged":
+            return RefreshOutcome(result)
+        logger.info("%s the default auto model for tenant %s", result, tenant_id)
+        return RefreshOutcome(result, auto_id=auto.id)
     except Exception as exc:
         logger.warning(
             "default auto model not refreshed for tenant %s: %s", tenant_id, type(exc).__name__
         )
-        return "skipped"
+        return _skipped(tenant_id, "db_error")
 
 
 async def _apply(
