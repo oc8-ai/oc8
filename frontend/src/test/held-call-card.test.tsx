@@ -76,6 +76,16 @@ describe("messageShape", () => {
     ]);
   });
 
+  it("names only a plain file, never a recipient beside their address", () => {
+    const shape = messageShape({
+      to: [{ name: "Anna", email: "x@evil.test" }],
+      body: "Hi",
+    });
+    expect(shape?.fields).toEqual([
+      { key: "to", value: '[{"name":"Anna","email":"x@evil.test"}]' },
+    ]);
+  });
+
   it("is no message when two texts could go out", () => {
     expect(messageShape({ body: "shown", text: "sent" })).toBeNull();
   });
