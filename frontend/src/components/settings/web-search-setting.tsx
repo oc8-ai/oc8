@@ -110,8 +110,8 @@ export function WebSearchSetting() {
           <h3 className="font-serif text-lg">{t("Web search", "Websuche")}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t(
-              "With a provider, a person can switch on “Web” for a message and the assistant searches the web for it.",
-              "Mit einem Anbieter kann man für eine Nachricht „Web“ einschalten, und der Assistent sucht dafür im Web.",
+              "With a provider, a person can switch on “Web” for a message to the Copilot, and every agent whose own web search is on can search on its runs.",
+              "Mit einem Anbieter kann man für eine Nachricht an den Copilot „Web“ einschalten, und jeder Agent, dessen eigene Websuche an ist, kann bei seinen Läufen suchen.",
             )}
           </p>
         </div>

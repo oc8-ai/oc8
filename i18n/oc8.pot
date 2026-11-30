@@ -7739,7 +7739,7 @@ msgstr ""
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr ""
 
-msgid "With a provider, a person can switch on “Web” for a message and the assistant searches the web for it."
+msgid "With a provider, a person can switch on “Web” for a message to the Copilot, and every agent whose own web search is on can search on its runs."
 msgstr ""
 
 msgid "With limits"
