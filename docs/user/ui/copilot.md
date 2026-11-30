@@ -258,8 +258,8 @@ so does a follow-up Copilot runs on its own for something it keeps track of.
 
 ## Web search
 
-When your organisation has a search provider, the composer shows a **Web**
-switch. Switched on, Copilot may search the web for that message, read the
+When your organisation has a search provider, the composer of Copilot's chat
+shows a **Web** switch. Switched on, Copilot may search the web for that message, read the
 best hits and answer with numbered sources; each page the answer cites is
 listed under it as a source. The browser remembers your last choice. Off, no
 search happens.
@@ -277,6 +277,10 @@ search happens.
   picks up an agent's result, Web stays as you set it for that message. It
   never opens a search engine's result page, nor a link that redirects to
   one: that is what the Web switch is for.
+- The switch is Copilot's alone. Another agent searches by its own **Web
+  search** setting (see [Agents — Web search](agents.md#web-search)): its chat
+  has no Web switch, and a task Copilot hands to it follows that agent's
+  setting, whether or not Web was on for your message.
 
 Admins set the provider under Settings → **Web search** (see
 [Settings](settings-general.md)).

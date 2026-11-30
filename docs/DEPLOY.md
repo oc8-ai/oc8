@@ -343,18 +343,36 @@ Leave the variable unset rather than empty when you do not use it.
 
 ## Web search
 
-The Copilot can search the web on a turn where the person switches **Web** on.
+Agents can search the web when their organisation has a search provider.
 Each organisation can pick its own provider under Settings. Without that, the
 platform default applies.
+
+Who searches:
+
+- **The Copilot** searches on a turn where the person switches **Web** on,
+  and only then.
+- **Every other agent** has web search on each of its runs — a chat with it,
+  a schedule, a trigger, a webhook, a task delegated to it — unless its own
+  **Web search** switch is off (agent page → Configuration; on by default,
+  also for agents that existed before the switch did). Whoever may edit the
+  agent's configuration sets it, and like every such change it takes effect
+  when the agent's version is published. A message's Web switch does not
+  override it. A task the Copilot hands to an agent follows that agent's
+  switch, whether or not the person had Web on for the message.
+
+The limits are the same for all of them: at most six searches per run, never
+on a run that holds restricted content (a search query leaves the
+organisation), and every search is in the audit trail without its results.
 
 **Docker Compose brings a default with it.** The stack runs a
 [SearXNG](https://docs.searxng.org/) container (`searxng`, configured in
 `deploy/searxng/settings.yml`) and points the platform default at it, so the
-Web switch works without an account or a key. It publishes no port: only the
-backend and the workers reach it, and it sends the search to public search
-engines from your server's address. A search is made only on a turn where the
-person switched Web on. Engines may slow down or block a server that searches
-a lot; for heavy use pick Brave or Tavily, or your own SearXNG.
+Web switch and the agents' web search work without an account or a key. It
+publishes no port: only the backend and the workers reach it, and it sends the
+search to public search engines from your server's address. A search is made
+only when an agent calls `web_search` on a run that is offered it (see *Who
+searches* above). Engines may slow down or block a server that searches a lot;
+for heavy use pick Brave or Tavily, or your own SearXNG.
 
 To run without it, set `OC8_WEB_SEARCH_PROVIDER=off` in `.env` and start the
 stack with `--scale searxng=0`. The Helm chart does not include SearXNG; there
@@ -376,7 +394,9 @@ an agent on an external runtime that reaches oc8 through the MCP gateway (the
 Claude Code, Codex and OpenCode images) is not offered `web_search`.
 
 An organisation's own setting wins over the default, and an organisation can
-switch web search off for itself. The default's address and key are never
+switch web search off for itself (Settings → Web search → **Off**): then
+neither the Copilot nor any agent searches, whatever an agent's own switch
+says. The default's address and key are never
 shown to an organisation. The default SearXNG host may be an internal address
 (a container or cluster service); every other address follows the rules in
 *Reaching systems on your own network*: an organisation's own SearXNG on an
@@ -587,6 +607,18 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.28.0:** no migrations. Every agent other than the Copilot
+  now has web search on all of its runs — scheduled and triggered ones
+  included — when the organisation has a search provider. With Docker Compose
+  that is the bundled SearXNG since 0.27.0, so after this update existing
+  agents can search without anyone having switched anything on. To change
+  that: switch **Web search** off on an agent's Configuration tab and publish
+  the agent (per agent), choose **Off** under Settings → Web search (the whole
+  organisation), or set `OC8_WEB_SEARCH_PROVIDER=off` (the platform default).
+  The Copilot is unchanged: it searches only on a message with **Web** on.
+  Agents on the Claude Code, Codex and OpenCode runtimes still have no
+  `web_search`. The composer's Web switch now shows in the Copilot's chat
+  only; in another agent's chat that agent's own setting decides.
 - **Upgrading to 0.27.0:** no migrations. The Docker Compose stack now starts a
   `searxng` container and uses it as the default web search, so the Copilot's
   Web switch appears for every organisation that has not chosen a provider.

@@ -29,11 +29,34 @@ Department exists + model + capas → ★ Agent configured → Run / schedule / 
 | **Live Log** | Streaming transcript of the active run |
 | **Chat** | Talk to the agent / send a task |
 | **Files** | Workspace files for this agent |
-| **Configuration** | Mission, model, triggers, autonomy |
+| **Configuration** | Mission, model, triggers, autonomy, web search |
 | **Access & Permissions** | Tool narrowing vs department defaults |
 | **Skills** | Which procedures this agent may load |
 | **Memory** | What it is allowed to remember |
 | **History** | Past runs |
+
+## Web search
+
+Under **Configuration**, **Web search** decides whether the agent may search
+the web. It is on by default. On, the agent can search on every run — when you
+chat with it, on a schedule or trigger, and on a task Copilot or a team lead
+hands to it — without anyone switching anything on for that run. Its chat has
+no **Web** switch: a message cannot turn the search on or off, the agent's
+setting decides.
+
+- Like the other settings on this tab it takes effect when you publish the
+  agent's version. Whoever may edit the agent's configuration can change it.
+- Searches go to your organisation's search provider (Settings → **Web
+  search**, see [Settings](settings-general.md)). Without one, or with web
+  search switched off there, no agent searches and the switch is greyed out.
+- The agent is told to search with public terms only. A run that holds
+  restricted content never searches — a search query leaves your
+  organisation. At most six searches per run, and each one is in the
+  [audit trail](audit.md).
+- Agents on the Claude Code, Codex and OpenCode runtimes have no web search.
+
+Copilot is different: it searches only for a message you sent with **Web** on
+(see [Copilot — Web search](copilot.md#web-search)).
 
 ## What you do here
 
