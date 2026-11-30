@@ -599,11 +599,19 @@ msgstr "Tilladt"
 msgid "Allow scripts in previews"
 msgstr ""
 
+#, fuzzy
+#| msgid "Only these surfaces (optional)"
+msgid "Allow this action?"
+msgstr "Kun disse områder (valgfrit)"
+
 msgid "allowed"
 msgstr "tilladt"
 
 msgid "Allowed"
 msgstr "Tilladt"
+
+msgid "Allowed — the agent carries on."
+msgstr ""
 
 #, fuzzy
 #| msgid "Allowed"
@@ -863,6 +871,9 @@ msgstr "Godkend dette?"
 
 msgid "Approved"
 msgstr "Godkendt"
+
+msgid "Approved — the agent sends it now."
+msgstr ""
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
@@ -2887,6 +2898,9 @@ msgstr ""
 
 msgid "Discard"
 msgstr "Kassér"
+
+msgid "Discarded — nothing was sent."
+msgstr ""
 
 #, fuzzy
 #| msgid "Connect"
@@ -6145,6 +6159,11 @@ msgstr "Afvis"
 msgid "Rejected"
 msgstr "Afvist"
 
+#, fuzzy
+#| msgid "Rejected"
+msgid "Rejected."
+msgstr "Afvist"
+
 msgid "Remove"
 msgstr "Fjern"
 
@@ -6787,6 +6806,11 @@ msgstr ""
 msgid "Send the key in"
 msgstr "Send nulstillingslink"
 
+#, fuzzy
+#| msgid "Your access"
+msgid "Send this message?"
+msgstr "Deres adgang"
+
 msgid "Sending…"
 msgstr "Sender…"
 
@@ -7120,6 +7144,9 @@ msgstr ""
 msgid "Somebody holds this role. Choose where they go first."
 msgstr "Denne rolle har indehavere. Vælg først, hvor de skal flyttes hen."
 
+msgid "Someone else has decided already."
+msgstr ""
+
 #, fuzzy
 #| msgid "grants nothing"
 msgid "something"
@@ -7269,6 +7296,11 @@ msgid "Store a provider credential"
 msgstr "Gem udbyder-adgangsoplysninger"
 
 msgid "subject"
+msgstr "subjekt"
+
+#, fuzzy
+#| msgid "subject"
+msgid "Subject"
 msgstr "subjekt"
 
 msgid "success"
@@ -8809,6 +8841,11 @@ msgstr "venter"
 
 msgid "Waiting"
 msgstr "Venter"
+
+#, fuzzy
+#| msgid "Awaiting Approval"
+msgid "Waiting for an approver."
+msgstr "Afventer godkendelse"
 
 #, fuzzy
 #| msgid "Waiting on your answer"

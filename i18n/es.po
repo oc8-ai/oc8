@@ -670,12 +670,19 @@ msgid "Allow scripts in previews"
 msgstr ""
 
 #, fuzzy
+msgid "Allow this action?"
+msgstr "Solo estas superficies (opcional)"
+
+#, fuzzy
 msgid "allowed"
 msgstr "permitido"
 
 #, fuzzy
 msgid "Allowed"
 msgstr "Permitido"
+
+msgid "Allowed — the agent carries on."
+msgstr ""
 
 #, fuzzy
 msgid "Allowed methods"
@@ -963,6 +970,9 @@ msgstr "¿Aprobar esto?"
 #, fuzzy
 msgid "Approved"
 msgstr "Aprobado"
+
+msgid "Approved — the agent sends it now."
+msgstr ""
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
@@ -3195,6 +3205,9 @@ msgstr ""
 #, fuzzy
 msgid "Discard"
 msgstr "Descartar"
+
+msgid "Discarded — nothing was sent."
+msgstr ""
 
 #, fuzzy
 msgid "Disconnect"
@@ -6867,6 +6880,10 @@ msgid "Rejected"
 msgstr "Rechazado"
 
 #, fuzzy
+msgid "Rejected."
+msgstr "Rechazado"
+
+#, fuzzy
 msgid "Remove"
 msgstr "Quitar"
 
@@ -7581,6 +7598,10 @@ msgid "Send the key in"
 msgstr "Enviar la clave en"
 
 #, fuzzy
+msgid "Send this message?"
+msgstr "Tu mensaje"
+
+#, fuzzy
 msgid "Sending…"
 msgstr "Enviando…"
 
@@ -7954,6 +7975,10 @@ msgid "Somebody holds this role. Choose where they go first."
 msgstr "Alguien tiene este rol. Elige primero adónde van."
 
 #, fuzzy
+msgid "Someone else has decided already."
+msgstr "Alguien ya decidió esto."
+
+#, fuzzy
 msgid "something"
 msgstr "algo"
 
@@ -8109,6 +8134,10 @@ msgstr "Guardar una credencial de proveedor"
 
 #, fuzzy
 msgid "subject"
+msgstr "sujeto"
+
+#, fuzzy
+msgid "Subject"
 msgstr "sujeto"
 
 #, fuzzy
@@ -9826,6 +9855,10 @@ msgstr "en espera"
 #, fuzzy
 msgid "Waiting"
 msgstr "En espera"
+
+#, fuzzy
+msgid "Waiting for an approver."
+msgstr "Esperando aprobación"
 
 #, fuzzy
 msgid "Waiting for answers…"
