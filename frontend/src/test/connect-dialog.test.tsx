@@ -158,6 +158,19 @@ describe("ConnectDialog", () => {
       }),
     );
   });
+
+  it("names a new login as the person asks", async () => {
+    create.mockResolvedValue({});
+    renderDialog("odoo_mcp");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "  Odoo – sales " } });
+    fireEvent.change(screen.getByLabelText("Odoo URL"), {
+      target: { value: "https://odoo.acme.de" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: "Odoo – sales" })),
+    );
+  });
 });
 
 describe("credential assistant required fields", () => {

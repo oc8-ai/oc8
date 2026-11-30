@@ -155,6 +155,9 @@ msgstr ""
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr ""
 
+msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
+msgstr ""
+
 msgid "A dashboard can only go to an agent of its own department."
 msgstr ""
 
@@ -308,9 +311,6 @@ msgstr ""
 msgid "Add a passkey"
 msgstr ""
 
-msgid "Add access"
-msgstr ""
-
 msgid "Add another provider"
 msgstr ""
 
@@ -327,9 +327,6 @@ msgid "Add context"
 msgstr ""
 
 msgid "Add custom MCP server"
-msgstr ""
-
-msgid "Add custom server or API"
 msgstr ""
 
 msgid "Add each endpoint yourself: method, path and parameters."
@@ -756,6 +753,9 @@ msgid "Approved"
 msgstr ""
 
 msgid "Approved by a person, but not carried out in this run."
+msgstr ""
+
+msgid "Apps and credentials"
 msgstr ""
 
 msgid "Archive"
@@ -3188,6 +3188,9 @@ msgstr ""
 msgid "How should this base get content?"
 msgstr ""
 
+msgid "How this connection is listed. Empty: the app's name."
+msgstr ""
+
 msgid "Human oversight"
 msgstr ""
 
@@ -3291,9 +3294,6 @@ msgid "Installation failed."
 msgstr ""
 
 msgid "Installed"
-msgstr ""
-
-msgid "Installed, not available yet"
 msgstr ""
 
 msgid "Installing…"
@@ -3962,6 +3962,9 @@ msgstr ""
 msgid "New chat"
 msgstr ""
 
+msgid "New connection"
+msgstr ""
+
 msgid "New cost limit"
 msgstr ""
 
@@ -4106,7 +4109,13 @@ msgstr ""
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr ""
 
+msgid "No connection matches your search."
+msgstr ""
+
 msgid "No connection matches."
+msgstr ""
+
+msgid "No connection of your own yet. Add one with “New connection”."
 msgstr ""
 
 msgid "No connection was created to test."
@@ -4247,7 +4256,7 @@ msgstr ""
 msgid "No notifications"
 msgstr ""
 
-msgid "No organisation access yet."
+msgid "No organisation connection yet. Add one with “New connection”."
 msgstr ""
 
 msgid "No output."
@@ -4487,6 +4496,9 @@ msgstr ""
 msgid "Nothing matches that."
 msgstr ""
 
+msgid "Nothing matches your search."
+msgstr ""
+
 msgid "Nothing new on disk. Drop a folder containing a plugin.toml into the plugins directory, then reload."
 msgstr ""
 
@@ -4685,12 +4697,6 @@ msgstr ""
 msgid "Organisation"
 msgstr ""
 
-msgid "Organisation access active"
-msgstr ""
-
-msgid "Organisation accesses"
-msgstr ""
-
 msgid "organisation account"
 msgstr ""
 
@@ -4755,6 +4761,9 @@ msgid "Page "
 msgstr ""
 
 msgid "Page {page} of {pages}"
+msgstr ""
+
+msgid "Pages"
 msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
@@ -4872,6 +4881,12 @@ msgid "Pick at least one model"
 msgstr ""
 
 msgid "Pick at least one tier model (fast, balanced, or strong)"
+msgstr ""
+
+msgid "Pick what to connect for the organisation."
+msgstr ""
+
+msgid "Pick what to connect for yourself."
 msgstr ""
 
 msgid "Pie"
@@ -5642,6 +5657,12 @@ msgstr ""
 msgid "Search Capas…"
 msgstr ""
 
+msgid "Search connections"
+msgstr ""
+
+msgid "Search connections …"
+msgstr ""
+
 msgid "Search data sources…"
 msgstr ""
 
@@ -5685,9 +5706,6 @@ msgid "Search sources …"
 msgstr ""
 
 msgid "Search templates"
-msgstr ""
-
-msgid "Search templates …"
 msgstr ""
 
 msgid "Search the web for this message"
@@ -6333,9 +6351,6 @@ msgid "Temperature"
 msgstr ""
 
 msgid "Temperature must be a number"
-msgstr ""
-
-msgid "Template pages"
 msgstr ""
 
 msgid "Temporary — not saved"

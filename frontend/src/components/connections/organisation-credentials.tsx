@@ -1,5 +1,5 @@
 import { LoginFieldInput } from "@/components/connections/login-field-input";
-import { Plus } from "lucide-react";
+import { KeyRound, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -24,13 +24,14 @@ import {
   isCredentialInUse,
   useSetCredentialDepartments,
 } from "@/lib/connections";
-import { ConnectionRow, RowList, RowMenu } from "./connection-row";
+import { ConnectionRow, RowList, RowMenu, UsageBadge } from "./connection-row";
 import {
   checkErrorText,
   dataSourceBlockText,
   fill,
   inUseDescription,
   saveErrorText,
+  usedByAgentsText,
   usedByText,
 } from "./texts";
 
@@ -142,8 +143,15 @@ function DepartmentsForm({
  *  the former Credentials page, now a section of the Connections page. */
 export function OrganisationCredentials({
   excludeTypes = [],
+  query = "",
+  embedded = false,
 }: {
   excludeTypes?: readonly string[];
+  /** Only the credentials whose name or type matches. */
+  query?: string;
+  /** Rows only, in the Connections list: no heading and no "New" button
+   *  (new ones come from the page's "New connection" picker). */
+  embedded?: boolean;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -159,7 +167,12 @@ export function OrganisationCredentials({
   const { data: allCredentials = [] } = useCredentials();
   // Integration logins are listed under "Organisation" already; this table
   // keeps everything else (S3, SMTP, model API keys), never a row twice.
-  const credentials = allCredentials.filter((c) => !excludeTypes.includes(c.credentialType));
+  const q = query.trim().toLowerCase();
+  const credentials = allCredentials.filter(
+    (c) =>
+      !excludeTypes.includes(c.credentialType) &&
+      (!q || c.name.toLowerCase().includes(q) || c.credentialType.toLowerCase().includes(q)),
+  );
   const { data: types = [] } = useCredentialTypes();
   const deleteCredential = useDeleteCredential();
   const testCredential = useTestCredential();
@@ -225,6 +238,85 @@ export function OrganisationCredentials({
       }
     }
   };
+
+  const dialogs = (
+    <>
+      <EditCredentialDialog
+        credential={editingCredential}
+        onOpenChange={(open) => {
+          if (!open) setEditingCredential(null);
+        }}
+        types={types}
+      />
+      {ConfirmDialog}
+    </>
+  );
+
+  if (embedded) {
+    if (credentials.length === 0) return dialogs;
+    return (
+      <>
+        <RowList label={t("Further credentials", "Weitere Zugangsdaten")}>
+          {credentials.map((cred) => {
+            const failed = cred.lastTestedAt != null && !cred.lastTestOk;
+            const agents = cred.usedBy?.agents.length ?? 0;
+            return (
+              <ConnectionRow
+                key={cred.id}
+                icon={<KeyRound className="size-5 text-muted-foreground" aria-hidden />}
+                title={cred.name}
+                warn={failed}
+                detail={[
+                  typeLabel(cred.credentialType),
+                  failed ? t("Test failed", "Test fehlgeschlagen") : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                badge={
+                  <UsageBadge
+                    count={agents}
+                    label={usedByAgentsText(t, agents) || usedByText(t, cred.usedBy)}
+                  />
+                }
+              >
+                {mayManage && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={testCredential.isPending}
+                      aria-label={t(`Test ${cred.name}`, `${cred.name} testen`)}
+                      onClick={() => runTest(cred)}
+                    >
+                      {t("Test", "Testen")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      aria-label={t(`Edit ${cred.name}`, `${cred.name} bearbeiten`)}
+                      onClick={() => setEditingCredential(cred)}
+                    >
+                      {t("Edit", "Bearbeiten")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={deleteCredential.isPending}
+                      aria-label={t(`Delete ${cred.name}`, `${cred.name} löschen`)}
+                      onClick={() => void remove(cred)}
+                    >
+                      {t("Delete", "Löschen")}
+                    </Button>
+                  </>
+                )}
+              </ConnectionRow>
+            );
+          })}
+        </RowList>
+        {dialogs}
+      </>
+    );
+  }
 
   return (
     <section aria-labelledby="further-credentials" className="mt-6">
@@ -314,13 +406,16 @@ export function OrganisationCredentials({
   );
 }
 
-function CreateCredentialDialog({
+export function CreateCredentialDialog({
   open,
   onOpenChange,
   types,
+  initialType,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The type picked in the new-connection picker. */
+  initialType?: string;
   types: {
     name: string;
     displayName: string;
@@ -332,7 +427,10 @@ function CreateCredentialDialog({
   const { lang } = useLang();
   const createCredential = useCreateCredential();
   const [name, setName] = useState("");
-  const [credentialType, setCredentialType] = useState(types[0]?.name ?? "");
+  const [credentialType, setCredentialType] = useState(initialType ?? types[0]?.name ?? "");
+  useEffect(() => {
+    if (open && initialType) setCredentialType(initialType);
+  }, [open, initialType]);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const selectedType = types.find((ty) => ty.name === credentialType);
 
