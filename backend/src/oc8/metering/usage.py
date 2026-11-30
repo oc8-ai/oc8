@@ -9,6 +9,11 @@ spec, Part A): this function runs on the completion hot path, and pricing now
 lives in a DB-backed, versioned table that a hot-path write must never query.
 Cost is computed lazily, only when a report is rendered (metering/pricing.py's
 price_as_of, called from api/v1/feed.py).
+
+A deployment may weight a model's tokens (`oc8.metering.weights`): the
+record's `tokens_in`/`tokens_out` are then what the limits count, and the
+provider's own counts are kept in `raw_tokens_in`/`raw_tokens_out` for cost.
+The weight is one dictionary lookup -- nothing is queried here for it either.
 """
 
 from __future__ import annotations
@@ -16,15 +21,29 @@ from __future__ import annotations
 import logging
 import uuid
 
+from sqlalchemy import ColumnElement, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.connections.acting import resolve_acting_person
+from oc8.metering.weights import get_model_token_weight, weighted_tokens
 from oc8.models.ops import TokenUsageRecord
 from oc8.observability import record_token_usage
 
 logger = logging.getLogger(__name__)
+
+
+def raw_tokens_in() -> ColumnElement[int]:
+    """The provider's own prompt count of a usage record, for cost: the
+    counted `tokens_in` unless a token weight changed it."""
+    return func.coalesce(TokenUsageRecord.raw_tokens_in, TokenUsageRecord.tokens_in)
+
+
+def raw_tokens_out() -> ColumnElement[int]:
+    """The provider's own completion count of a usage record; see
+    `raw_tokens_in`."""
+    return func.coalesce(TokenUsageRecord.raw_tokens_out, TokenUsageRecord.tokens_out)
 
 
 async def record_usage(
@@ -49,6 +68,10 @@ async def record_usage(
     cache_write_tokens: int = 0,
     member_id: uuid.UUID | None = None,
 ) -> None:
+    # `tokens_in`/`tokens_out` are what the limits count; the provider's own
+    # counts are kept beside them only when a weight made the two differ.
+    weight = get_model_token_weight(model)
+    weighted = weight != 1.0
     stmt = (
         pg_insert(TokenUsageRecord)
         .values(
@@ -57,8 +80,10 @@ async def record_usage(
             request_id=request_id,
             model=model,
             provider=provider,
-            tokens_in=tokens_in,
-            tokens_out=tokens_out,
+            tokens_in=weighted_tokens(tokens_in, weight),
+            tokens_out=weighted_tokens(tokens_out, weight),
+            raw_tokens_in=tokens_in if weighted else None,
+            raw_tokens_out=tokens_out if weighted else None,
             agent_id=agent_id,
             department_id=department_id,
             platform_units=platform_units,
