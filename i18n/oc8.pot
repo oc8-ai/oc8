@@ -545,10 +545,16 @@ msgstr ""
 msgid "Allow scripts in previews"
 msgstr ""
 
+msgid "Allow this action?"
+msgstr ""
+
 msgid "allowed"
 msgstr ""
 
 msgid "Allowed"
+msgstr ""
+
+msgid "Allowed — the agent carries on."
 msgstr ""
 
 msgid "Allowed methods"
@@ -774,6 +780,9 @@ msgid "Approve this?"
 msgstr ""
 
 msgid "Approved"
+msgstr ""
+
+msgid "Approved — the agent sends it now."
 msgstr ""
 
 msgid "Approved by a person, but not carried out in this run."
@@ -2484,6 +2493,9 @@ msgid "Disabled — read-only"
 msgstr ""
 
 msgid "Discard"
+msgstr ""
+
+msgid "Discarded — nothing was sent."
 msgstr ""
 
 msgid "Disconnect"
@@ -5327,6 +5339,9 @@ msgstr ""
 msgid "Rejected"
 msgstr ""
 
+msgid "Rejected."
+msgstr ""
+
 msgid "Remove"
 msgstr ""
 
@@ -5879,6 +5894,9 @@ msgstr ""
 msgid "Send the key in"
 msgstr ""
 
+msgid "Send this message?"
+msgstr ""
+
 msgid "Sending…"
 msgstr ""
 
@@ -6164,6 +6182,9 @@ msgstr ""
 msgid "Somebody holds this role. Choose where they go first."
 msgstr ""
 
+msgid "Someone else has decided already."
+msgstr ""
+
 msgid "something"
 msgstr ""
 
@@ -6285,6 +6306,9 @@ msgid "Store a provider credential"
 msgstr ""
 
 msgid "subject"
+msgstr ""
+
+msgid "Subject"
 msgstr ""
 
 msgid "success"
@@ -7638,6 +7662,9 @@ msgid "waiting"
 msgstr ""
 
 msgid "Waiting"
+msgstr ""
+
+msgid "Waiting for an approver."
 msgstr ""
 
 msgid "Waiting for answers…"
