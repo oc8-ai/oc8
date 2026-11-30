@@ -37,6 +37,26 @@ export interface MessageShape {
   fields: { key: string; value: string }[];
 }
 
+/** "offer.pdf (application/pdf, 12 kB)" for an object that is clearly a
+ *  file; null for anything else, which is then shown whole. */
+function fileLabel(v: unknown): string | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (!Object.keys(o).every((k) => FILE_KEYS.has(k))) return null;
+  const type = o.mimetype ?? o.mime_type ?? o.content_type;
+  if (o.filename === undefined && type === undefined) return null;
+  if (o.filename !== undefined && o.name !== undefined && o.filename !== o.name) return null;
+  const name = o.filename ?? o.name;
+  if (typeof name !== "string" || !name) return null;
+  const payload = o.data ?? o.datas ?? o.content;
+  const bytes =
+    typeof o.size === "number" ? o.size : typeof payload === "string" ? payload.length : null;
+  const size =
+    bytes === null ? null : bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} kB`;
+  const extra = [typeof type === "string" ? type : null, size].filter(Boolean).join(", ");
+  return extra ? `${name} (${extra})` : name;
+}
+
 /** An argument as the person reads it. Every argument is shown -- what is
  *  approved is the whole call, so nothing in it may be left out: an empty
  *  value says so, an attachment by its name, anything else as JSON. */
@@ -47,17 +67,11 @@ export function argText(value: unknown): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return "—";
     if (value.every((v) => typeof v === "string" || typeof v === "number")) return value.join(", ");
-    // By name only for a plain file: an object holding anything more (a
-    // recipient's address beside their name) is shown whole.
-    const names = value.map((v) =>
-      v &&
-      typeof v === "object" &&
-      !Array.isArray(v) &&
-      Object.keys(v).every((k) => FILE_KEYS.has(k))
-        ? ((v as Record<string, unknown>).filename ?? (v as Record<string, unknown>).name)
-        : undefined,
-    );
-    if (names.every((n) => typeof n === "string" && n)) return names.join(", ");
+    // A file by its name, type and size: only an object that is clearly
+    // one (a filename or a type, nothing but file fields, no second name).
+    // Anything else -- a recipient's address beside their name -- is whole.
+    const files = value.map(fileLabel);
+    if (files.every((f): f is string => f !== null)) return files.join(", ");
   }
   return JSON.stringify(value);
 }
