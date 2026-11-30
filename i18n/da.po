@@ -3490,6 +3490,11 @@ msgstr "Fra store"
 msgid "From scratch or from a template?"
 msgstr "Skabelon"
 
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or one of {count} templates"
+msgstr "Skabelon"
+
 msgid "From store"
 msgstr "Fra store"
 
@@ -5444,11 +5449,6 @@ msgstr "Eller indtast manuelt:"
 
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr ""
-
-#, fuzzy
-#| msgid "Start from"
-msgid "Or start from a template ({count})"
-msgstr "Skabelon"
 
 #, fuzzy
 #| msgid "Organization"
