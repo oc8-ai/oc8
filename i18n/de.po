@@ -237,11 +237,6 @@ msgstr "Ein Lauf steht und niemand wurde gefragt"
 msgid "A seat is granted per department by an administrator and takes effect on your next request — no new sign-in."
 msgstr "Ein Platz wird je Abteilung von einer Administratorin vergeben und gilt ab deiner nächsten Anfrage — ohne neue Anmeldung."
 
-#, fuzzy
-#| msgid "No data for this filter."
-msgid "A short note for the profile card"
-msgstr "Keine Daten für diesen Filter."
-
 msgid "A skill is no longer available."
 msgstr "Ein Skill ist nicht mehr verfügbar."
 
@@ -771,11 +766,6 @@ msgid "approval for"
 msgstr "Freigabe für"
 
 msgid "Approval for:"
-msgstr "Freigabe für:"
-
-#, fuzzy
-#| msgid "Approval for:"
-msgid "Approval from €5,000"
 msgstr "Freigabe für:"
 
 msgid "Approval granted"
@@ -3331,11 +3321,6 @@ msgstr "gewährt nichts"
 msgid "Group by"
 msgstr "Gruppieren nach"
 
-#, fuzzy
-#| msgid "Guardrails saved"
-msgid "Guardrail label"
-msgstr "Guardrails gespeichert"
-
 msgid "Guardrails"
 msgstr "Guardrails"
 
@@ -3651,9 +3636,6 @@ msgstr "Gegen das Modell dieser Abteilung prüfen"
 
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Es wird nur für diese Ansicht gegen deine Zahl geprüft — nichts wird gespeichert."
-
-msgid "Just a label for this card — it doesn't change what the agent can actually do."
-msgstr ""
 
 #, fuzzy
 #| msgid "Test now"
@@ -7027,6 +7009,9 @@ msgstr "Die API hat die Anmeldung abgelehnt. Prüfe die Anmeldung."
 msgid "The arguments must be a JSON object."
 msgstr "Die Argumente müssen ein JSON-Objekt sein."
 
+msgid "The assistant reads and acts with this account — only for you."
+msgstr ""
+
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr "Der Assistent hat keine Antwort geliefert. Versuch es nochmal oder formuliere anders."
 
@@ -8421,7 +8406,7 @@ msgstr "Wohin das Geld fließt"
 msgid "Where this person stands, and at which level."
 msgstr "Wo diese Person steht, und auf welcher Ebene."
 
-msgid "Which login should it use?"
+msgid "Which account should it use?"
 msgstr ""
 
 msgid "Which model should think?"
@@ -8550,6 +8535,9 @@ msgstr "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in di
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Du kannst danach jede Kachel verschieben, verändern oder entfernen."
 
+msgid "You can take this back any time on the assistant's page."
+msgstr ""
+
 msgid "You can't pin that"
 msgstr "Das kannst du nicht anheften"
 
@@ -8640,6 +8628,11 @@ msgstr "Dein Unternehmen"
 msgid "Your company as a living floor — each department a room."
 msgstr "Dein Unternehmen als lebendiges Stockwerk — jede Abteilung ein Raum."
 
+#, fuzzy
+#| msgid "Your seats"
+msgid "Your consent"
+msgstr "Deine Plätze"
+
 msgid "Your dashboard could not be loaded."
 msgstr "Dein Dashboard konnte nicht geladen werden."
 
@@ -8685,6 +8678,9 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
+msgstr ""
+
+msgid "Your own {service} login"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."
