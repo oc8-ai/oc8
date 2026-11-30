@@ -535,11 +535,19 @@ msgstr "Toestaan"
 msgid "Allow scripts in previews"
 msgstr "Scripts toestaan in voorvertoningen"
 
+#, fuzzy
+#| msgid "Only these actions"
+msgid "Allow this action?"
+msgstr "Alleen deze acties"
+
 msgid "allowed"
 msgstr "toegestaan"
 
 msgid "Allowed"
 msgstr "Toegestaan"
+
+msgid "Allowed — the agent carries on."
+msgstr ""
 
 msgid "Allowed methods"
 msgstr "Toegestane methoden"
@@ -759,6 +767,9 @@ msgstr "Dit goedkeuren?"
 
 msgid "Approved"
 msgstr "Goedgekeurd"
+
+msgid "Approved — the agent sends it now."
+msgstr ""
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr "Goedgekeurd door een persoon, maar niet uitgevoerd in deze run."
@@ -2463,6 +2474,9 @@ msgstr "Uitgeschakeld — alleen-lezen"
 
 msgid "Discard"
 msgstr "Verwerpen"
+
+msgid "Discarded — nothing was sent."
+msgstr ""
 
 msgid "Disconnect"
 msgstr "Ontkoppelen"
@@ -5325,6 +5339,11 @@ msgstr "Afwijzen"
 msgid "Rejected"
 msgstr "Afgewezen"
 
+#, fuzzy
+#| msgid "Rejected"
+msgid "Rejected."
+msgstr "Afgewezen"
+
 msgid "Remove"
 msgstr "Verwijderen"
 
@@ -5877,6 +5896,11 @@ msgstr "Stuur het resultaat naar de chat"
 msgid "Send the key in"
 msgstr "Sleutel versturen in"
 
+#, fuzzy
+#| msgid "Edit message"
+msgid "Send this message?"
+msgstr "Bericht bewerken"
+
 msgid "Sending…"
 msgstr "Versturen…"
 
@@ -6162,6 +6186,11 @@ msgstr "Iemand heeft dit al beslist."
 msgid "Somebody holds this role. Choose where they go first."
 msgstr "Iemand heeft deze rol. Kies eerst waar die persoon naartoe gaat."
 
+#, fuzzy
+#| msgid "Somebody already decided this."
+msgid "Someone else has decided already."
+msgstr "Iemand heeft dit al beslist."
+
 msgid "something"
 msgstr "iets"
 
@@ -6285,6 +6314,11 @@ msgid "Store a provider credential"
 msgstr "Inloggegevens van een provider opslaan"
 
 msgid "subject"
+msgstr "subject"
+
+#, fuzzy
+#| msgid "subject"
+msgid "Subject"
 msgstr "subject"
 
 msgid "success"
@@ -7625,6 +7659,11 @@ msgstr "wachtend"
 
 msgid "Waiting"
 msgstr "Wachtend"
+
+#, fuzzy
+#| msgid "Waiting for approval"
+msgid "Waiting for an approver."
+msgstr "Wacht op goedkeuring"
 
 msgid "Waiting for answers…"
 msgstr "Wachten op antwoorden…"
