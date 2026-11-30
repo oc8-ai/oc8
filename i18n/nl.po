@@ -1276,6 +1276,11 @@ msgstr "Kies een afdeling"
 msgid "Choose a department."
 msgstr "Kies een afdeling."
 
+#, fuzzy
+#| msgid "Choose an agent…"
+msgid "Choose a login …"
+msgstr "Kies een agent…"
+
 msgid "Choose a login for this assistant."
 msgstr "Kies aanmeldgegevens voor deze assistent."
 
@@ -2400,6 +2405,9 @@ msgstr "Beschrijf ruwweg wat deze agent moet doen"
 msgid "Describe step by step what the skill should do…"
 msgstr "Beschrijf stap voor stap wat de skill moet doen…"
 
+msgid "Describe the agent yourself: name, role, model, tools and triggers."
+msgstr ""
+
 msgid "Describe them by hand"
 msgstr "Beschrijf ze handmatig"
 
@@ -2982,6 +2990,16 @@ msgstr "Uit een chat"
 msgid "from extra parameters"
 msgstr "uit extra parameters"
 
+#, fuzzy
+#| msgid "From a chat"
+msgid "From scratch"
+msgstr "Uit een chat"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "From scratch or from a template?"
+msgstr "Beginnen vanuit"
+
 msgid "From store"
 msgstr "Uit de store"
 
@@ -2995,6 +3013,9 @@ msgstr "van de afdeling"
 #| msgid "from the department"
 msgid "From the template"
 msgstr "van de afdeling"
+
+msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
+msgstr ""
 
 msgid "from their sign-in"
 msgstr "van hun inlog"
@@ -3076,9 +3097,6 @@ msgstr "Vangrails"
 
 msgid "Guardrails (one per line)"
 msgstr "Vangrails (één per regel)"
-
-msgid "Guardrails & Trigger"
-msgstr "Vangrails en trigger"
 
 msgid "Guardrails decide what {name} may do. This decides whether it does it without asking a person first."
 msgstr "Vangrails bepalen wat {name} mag doen. Hier stel je in of vooraf menselijke goedkeuring nodig is."
@@ -3484,9 +3502,6 @@ msgstr "Laat Copilot een ruwe beschrijving opstellen"
 msgid "Let the copilot read this agent's instructions and suggest guardrails"
 msgstr "Laat Copilot de instructies van de agent lezen en vangrails voorstellen"
 
-msgid "Let this assistant use my account. It acts only for me."
-msgstr "Laat deze assistent mijn account gebruiken. De assistent handelt alleen namens mij."
-
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
 msgstr "Laat een externe tool de Copilot van oc8 via MCP aanroepen als jij, met je eigen rechten."
 
@@ -3624,6 +3639,11 @@ msgstr "Inloggen"
 
 msgid "Login failed"
 msgstr "Inloggen mislukt"
+
+#, fuzzy
+#| msgid "Looking for a tool"
+msgid "Login for {tool}"
+msgstr "Zoekt naar een tool"
 
 msgid "Login not usable in any department yet"
 msgstr "Aanmeldgegevens zijn nog voor geen enkele afdeling beschikbaar"
@@ -3897,9 +3917,6 @@ msgstr "Naam bijgewerkt"
 
 msgid "Name your workspace"
 msgstr "Geef je werkruimte een naam"
-
-msgid "Name, role and instructions are filled in from the template — change them as you like."
-msgstr ""
 
 msgid "Narrowed"
 msgstr "Verfijnd"
@@ -4201,6 +4218,11 @@ msgstr "Geen login"
 msgid "No login set up yet"
 msgstr "Nog geen inloggegevens ingesteld"
 
+#, fuzzy
+#| msgid "No login set up yet"
+msgid "No login yet — connect one."
+msgstr "Nog geen inloggegevens ingesteld"
+
 msgid "No longer updated"
 msgstr "Wordt niet meer bijgewerkt"
 
@@ -4312,8 +4334,10 @@ msgstr "Er is geen spraak herkend."
 msgid "No tasks yet — start one below."
 msgstr "Nog geen taken — start er hieronder een."
 
-msgid "No template"
-msgstr ""
+#, fuzzy
+#| msgid "No tools match your search."
+msgid "No template matches your search."
+msgstr "Geen tools komen overeen met je zoekopdracht."
 
 msgid "No token usage in this period."
 msgstr "Geen tokens gebruikt in deze periode."
@@ -4683,6 +4707,11 @@ msgstr "Of voer handmatig in:"
 msgid "Or send them a link to set their own password. The mail is tried first; if no mail server is configured, you get a copyable link instead."
 msgstr "Of stuur ze een link om zelf een wachtwoord in te stellen. Eerst wordt de mail geprobeerd; als er geen mailserver is geconfigureerd, krijg je in plaats daarvan een link om te kopiëren."
 
+#, fuzzy
+#| msgid "Start from"
+msgid "Or start from a template ({count})"
+msgstr "Beginnen vanuit"
+
 msgid "Organisation"
 msgstr "Organisatie"
 
@@ -4754,6 +4783,9 @@ msgstr "Eigenaar"
 
 msgid "Page "
 msgstr "Pagina "
+
+msgid "Page {page} of {pages}"
+msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
@@ -5465,9 +5497,6 @@ msgstr "ruimtes"
 msgid "Routes each turn to a configured tier model"
 msgstr "Stuurt elke beurt naar een geconfigureerd niveaumodel"
 
-msgid "Rules, then go live."
-msgstr "Stel de regels in en ga live."
-
 msgid "run"
 msgstr "run"
 
@@ -5686,6 +5715,16 @@ msgstr "Zoek bronnen"
 
 msgid "Search sources …"
 msgstr "Zoek bronnen …"
+
+#, fuzzy
+#| msgid "Search people"
+msgid "Search templates"
+msgstr "Zoek mensen"
+
+#, fuzzy
+#| msgid "Search departments…"
+msgid "Search templates …"
+msgstr "Zoek afdelingen…"
 
 msgid "Search the web for this message"
 msgstr "Zoek op het web naar dit bericht"
@@ -6137,12 +6176,12 @@ msgstr "Standaard"
 msgid "standing system prompt"
 msgstr "vaste systeemprompt"
 
-msgid "Start from"
-msgstr "Beginnen vanuit"
-
 #, fuzzy
 #| msgid "Start from"
-msgid "Start from a template"
+msgid "Start"
+msgstr "Beginnen vanuit"
+
+msgid "Start from"
 msgstr "Beginnen vanuit"
 
 msgid "Started by hand"
@@ -6336,7 +6375,7 @@ msgstr "Temperatuur moet een getal zijn"
 
 #, fuzzy
 #| msgid "Temperature"
-msgid "Template"
+msgid "Template pages"
 msgstr "Temperatuur"
 
 msgid "Temporary — not saved"
@@ -6471,8 +6510,10 @@ msgstr "De API weigerde de login. Controleer de login."
 msgid "The arguments must be a JSON object."
 msgstr "De argumenten moeten een JSON-object zijn."
 
-msgid "The assistant reads and acts with this account — only for you."
-msgstr ""
+#, fuzzy
+#| msgid "This assistant does not use that login."
+msgid "The assistant reads and acts with this login."
+msgstr "Deze assistent gebruikt die aanmeldgegevens niet."
 
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr "De assistent gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
@@ -7236,6 +7277,11 @@ msgstr "Transport"
 msgid "Trigger"
 msgstr "Trigger"
 
+#, fuzzy
+#| msgid "Trigger removed"
+msgid "Trigger & review"
+msgstr "Trigger verwijderd"
+
 msgid "Trigger removed"
 msgstr "Trigger verwijderd"
 
@@ -7719,6 +7765,11 @@ msgstr "Waar deze rol voor is"
 msgid "When it works"
 msgstr "Wanneer het werkt"
 
+#, fuzzy
+#| msgid "Rules, then go live."
+msgid "When it works, then go live."
+msgstr "Stel de regels in en ga live."
+
 msgid "when this agent runs"
 msgstr "wanneer deze agent draait"
 
@@ -7861,9 +7912,6 @@ msgstr "Je kunt deze vraag lezen, maar niet beantwoorden — je seat in deze afd
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr "Je kunt elke tegel daarna verplaatsen, vergroten, verkleinen of verwijderen."
 
-msgid "You can take this back any time on the assistant's page."
-msgstr ""
-
 msgid "You can't pin that"
 msgstr "Dat kun je niet vastzetten"
 
@@ -7948,11 +7996,6 @@ msgstr "Jouw bedrijf"
 msgid "Your company as a living floor — each department a room."
 msgstr "Je bedrijf als levende verdieping — elke afdeling een eigen ruimte."
 
-#, fuzzy
-#| msgid "Your seats"
-msgid "Your consent"
-msgstr "Jouw seats"
-
 msgid "Your dashboard could not be loaded."
 msgstr "Je dashboard kon niet worden geladen."
 
@@ -7970,6 +8013,11 @@ msgstr "Je bestanden konden niet worden geüpload. Probeer het opnieuw."
 
 msgid "Your IT administrator must approve this connection first. Please send them the link below."
 msgstr "Je IT-beheerder moet de koppeling eerst goedkeuren. Stuur diegene de link hieronder."
+
+#, fuzzy
+#| msgid "No login"
+msgid "Your logins"
+msgstr "Geen login"
 
 msgid "Your message"
 msgstr "Jouw bericht"
@@ -7997,9 +8045,6 @@ msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr "Je organisatie vereist een tweede factor. Voeg eerst een andere methode toe."
-
-msgid "Your own {service} login"
-msgstr ""
 
 msgid "Your own answer replaces the ticked options."
 msgstr "Je eigen antwoord vervangt de aangevinkte opties."
