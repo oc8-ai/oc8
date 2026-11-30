@@ -4208,6 +4208,11 @@ msgstr "Geen feedback voor dit filter."
 msgid "No files attached yet."
 msgstr "Nog geen bestanden bijgevoegd."
 
+#, fuzzy
+#| msgid "No login"
+msgid "No fixed login"
+msgstr "Geen login"
+
 msgid "No follow-ups are scheduled."
 msgstr "Geen follow-ups gepland."
 
