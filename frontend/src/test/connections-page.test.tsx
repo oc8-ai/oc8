@@ -43,6 +43,13 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
     ...actual,
     useCapaIcon: (id: string) => capaIcon(id),
     useEnablePlugin: () => ({ mutateAsync: enable, isPending: false }),
+    useCredentialTypes: () => ({
+      data: [
+        { name: "odoo_login", displayName: "Odoo login", displayNameTranslations: {}, fields: [] },
+        { name: "s3", displayName: "S3 storage", displayNameTranslations: {}, fields: [] },
+      ],
+    }),
+    useCredentials: () => ({ data: [] }),
   };
 });
 vi.mock("@/lib/governance-hooks", async (importOriginal) => {
@@ -69,7 +76,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
   };
 });
 vi.mock("@/components/connections/organisation-credentials", () => ({
-  OrganisationCredentials: () => <div>further-credentials</div>,
+  OrganisationCredentials: ({ query }: { query?: string }) => (
+    <div>further-credentials:{query}</div>
+  ),
+  CreateCredentialDialog: ({ open, initialType }: { open: boolean; initialType?: string }) =>
+    open ? <div role="dialog">create-credential:{initialType}</div> : null,
   LoginDepartmentsDialog: ({ login }: { login: { name: string } | null }) =>
     login ? <div role="dialog">departments of {login.name}</div> : null,
 }));
@@ -162,6 +173,12 @@ function openMenu(name: string | RegExp) {
   fireEvent.pointerDown(screen.getByRole("button", { name }), { button: 0 });
 }
 
+/** Opens "New connection" and returns its dialog. */
+async function openPicker() {
+  fireEvent.click(screen.getByRole("button", { name: "Neue Verbindung" }));
+  return screen.findByRole("dialog", { name: "Neue Verbindung" });
+}
+
 const ADMIN = (p: string) => p === "integration:manage";
 
 describe("ConnectionsPage", () => {
@@ -201,34 +218,55 @@ describe("ConnectionsPage", () => {
     enable.mockResolvedValue({});
   });
 
-  it("offers the custom server tile to plugin managers and opens the wizard", () => {
+  it("offers the custom server tile to plugin managers and opens the wizard", async () => {
     may.mockReturnValue(true);
     renderPage();
-    expect(screen.getByText("Eigener Server oder eigene API")).toBeTruthy();
-    expect(screen.getByText("Verbinde deinen eigenen MCP-Server oder eine REST-API.")).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Eigenen Server oder eigene API hinzufügen" }),
-    );
+    const picker = await openPicker();
+    expect(
+      within(picker).getByText("Verbinde deinen eigenen MCP-Server oder eine REST-API."),
+    ).toBeTruthy();
+    fireEvent.click(within(picker).getByRole("button", { name: /Eigener Server oder eigene API/ }));
     expect(screen.getByText("custom-wizard")).toBeTruthy();
   });
 
-  it("hides the custom server tile from people who may not manage plugins", () => {
+  it("hides the custom server tile from people who may not manage plugins", async () => {
     may.mockReturnValue(false);
     renderPage();
-    expect(screen.queryByText("Eigener Server oder eigene API")).toBeNull();
+    const picker = await openPicker();
+    expect(within(picker).queryByText("Eigener Server oder eigene API")).toBeNull();
   });
 
-  it("lets an admin make a legacy installed integration available", async () => {
+  it("offers every installed app as a tile and opens its own connect steps", async () => {
+    renderPage();
+    const picker = await openPicker();
+    expect(within(picker).getByRole("button", { name: /Microsoft 365/ })).toBeInTheDocument();
+    fireEvent.click(within(picker).getByRole("button", { name: /^Odoo/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("dialog:odoo_mcp");
+  });
+
+  it("finds a tile by its name", async () => {
+    renderPage();
+    const picker = await openPicker();
+    fireEvent.change(within(picker).getByRole("searchbox", { name: "Verbindungen durchsuchen" }), {
+      target: { value: "odo" },
+    });
+    expect(within(picker).queryByRole("button", { name: /Microsoft 365/ })).toBeNull();
+    expect(within(picker).getByRole("button", { name: /^Odoo/ })).toBeInTheDocument();
+  });
+
+  it("lets an admin make a legacy installed integration available, then connect it", async () => {
     may.mockReturnValue(true);
     integrations.mockReturnValue({
       data: [{ ...ODOO, available: false, permissions: ["mcp:connect"] }],
       isLoading: false,
     });
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Odoo bereitstellen" }));
+    const picker = await openPicker();
+    fireEvent.click(within(picker).getByRole("button", { name: /Bereitstellen.*Odoo/ }));
     await waitFor(() =>
       expect(enable).toHaveBeenCalledWith({ pluginId: "c2", grantedPermissions: ["mcp:connect"] }),
     );
+    expect(await screen.findByRole("dialog")).toHaveTextContent("dialog:odoo_mcp");
   });
 
   it("offers making it available only to whoever may enable plugins", async () => {
@@ -239,22 +277,70 @@ describe("ConnectionsPage", () => {
       isLoading: false,
     });
     renderPage();
-    await screen.findByRole("tab", { name: "Organisation" });
-    expect(screen.queryByRole("button", { name: "Odoo bereitstellen" })).not.toBeInTheDocument();
+    const picker = await openPicker();
+    expect(within(picker).queryByRole("button", { name: /Odoo/ })).not.toBeInTheDocument();
   });
 
-  it("shows a member only their own connections, without tabs", async () => {
+  it("offers the plain credential types on the organisation tab to whoever manages secrets", async () => {
+    may.mockImplementation((p: string) => p === "integration:manage" || p === "secret:manage");
+    renderPage({ tab: "organisation" });
+    const picker = await openPicker();
+    // Odoo's own type is an app tile, never a second plain one.
+    expect(within(picker).queryByRole("button", { name: /Odoo login/ })).toBeNull();
+    fireEvent.click(within(picker).getByRole("button", { name: /S3 storage/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("create-credential:s3");
+  });
+
+  it("keeps the plain credential types out of a member's own picker", async () => {
+    may.mockReturnValue(true);
+    renderPage();
+    const picker = await openPicker();
+    expect(within(picker).queryByRole("button", { name: /S3 storage/ })).toBeNull();
+  });
+
+  it("shows a member only their stored connections, without tabs", async () => {
     renderPage({ tab: "members" });
     const mineSection = await screen.findByRole("region", { name: "Meine Verbindungen" });
-    expect(within(mineSection).getByText("anna@acme.de · seit 8. Nov.")).toBeInTheDocument();
-    expect(within(mineSection).getByText("Nicht verbunden")).toBeInTheDocument();
-    expect(within(mineSection).getByRole("button", { name: "Odoo verbinden" })).toBeInTheDocument();
+    expect(within(mineSection).getByText("anna@acme.de")).toBeInTheDocument();
+    expect(within(mineSection).getByText("Microsoft 365 · seit 8. Nov.")).toBeInTheDocument();
+    // An app without a connection is no row: it is a tile in "New connection".
+    expect(within(mineSection).queryByText("Odoo")).not.toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByText("Ben")).not.toBeInTheDocument();
     // The admin-only lists are never even fetched for a member.
     expect(orgEnabled).toHaveBeenCalledWith(false);
     expect(orgEnabled).not.toHaveBeenCalledWith(true);
     expect(membersEnabled).not.toHaveBeenCalledWith(true);
+  });
+
+  it("says how to add the first connection", () => {
+    mine.mockReturnValue({ data: [], isLoading: false });
+    renderPage();
+    expect(
+      screen.getByText("Noch keine eigene Verbindung. Lege eine mit „Neue Verbindung“ an."),
+    ).toBeInTheDocument();
+  });
+
+  it("filters the list by name or app", () => {
+    mine.mockReturnValue({
+      data: [row({}), row({ id: "r2", accountLabel: "Mein Odoo", integration: "odoo_mcp" })],
+      isLoading: false,
+    });
+    renderPage();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Verbindungen durchsuchen" }), {
+      target: { value: "microsoft" },
+    });
+    expect(screen.getByText("anna@acme.de")).toBeInTheDocument();
+    expect(screen.queryByText("Mein Odoo")).not.toBeInTheDocument();
+  });
+
+  it("shows how many agents use a connection", () => {
+    mine.mockReturnValue({
+      data: [row({ usedBy: { departments: [], agents: ["a1", "a2", "a3"] } })],
+      isLoading: false,
+    });
+    renderPage();
+    expect(screen.getByLabelText("von 3 Agenten genutzt")).toHaveTextContent("3");
   });
 
   it("gives admins three tabs, the member count on the last", async () => {
@@ -272,8 +358,8 @@ describe("ConnectionsPage", () => {
     may.mockImplementation(ADMIN);
     const { onTabChange } = renderPage({ tab: "organisation" });
     const orgPanel = screen.getByRole("tabpanel", { name: "Organisation" });
-    expect(within(orgPanel).getByText(/^Odoo system ·/)).toBeInTheDocument();
-    expect(screen.getByText("further-credentials")).toBeInTheDocument();
+    expect(within(orgPanel).getByText("Odoo system")).toBeInTheDocument();
+    expect(screen.getByText("further-credentials:")).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Mitglieder (1)" }));
     expect(onTabChange).toHaveBeenCalledWith("members");
     expect(
@@ -281,17 +367,19 @@ describe("ConnectionsPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("marks a personal login an organisation access already covers", () => {
+  it("adds an organisation connection for the chosen app", async () => {
     may.mockImplementation(ADMIN);
-    renderPage();
-    const panel = screen.getByRole("tabpanel", { name: "Meine" });
-    expect(within(panel).getByText("Organisationszugang aktiv")).toBeInTheDocument();
+    renderPage({ tab: "organisation" });
+    const picker = await openPicker();
+    expect(picker).toHaveTextContent("für die Organisation");
+    fireEvent.click(within(picker).getByRole("button", { name: /^Odoo/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("dialog:odoo_mcp");
   });
 
   it("asks to reconnect a broken connection and opens its assistant", () => {
     mine.mockReturnValue({ data: [row({ status: "needs_reauth" })], isLoading: false });
     renderPage();
-    expect(screen.getByText("anna@acme.de · Erneut verbinden nötig")).toBeInTheDocument();
+    expect(screen.getByText("Microsoft 365 · Erneut verbinden nötig")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Erneut verbinden" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("dialog:microsoft365");
   });
@@ -305,44 +393,6 @@ describe("ConnectionsPage", () => {
     await waitFor(() =>
       expect(disconnect).toHaveBeenCalledWith(expect.objectContaining({ id: "r1" })),
     );
-  });
-
-  it("adds an organisation access for the chosen app", async () => {
-    may.mockImplementation(ADMIN);
-    renderPage({ tab: "organisation" });
-    openMenu("Zugang hinzufügen");
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Odoo" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent("dialog:odoo_mcp");
-  });
-
-  it("offers a custom server or API as an organisation access to plugin managers", async () => {
-    may.mockReturnValue(true);
-    renderPage({ tab: "organisation" });
-    openMenu("Zugang hinzufügen");
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Eigener Server oder eigene API" }),
-    );
-    expect(screen.getByText("custom-wizard")).toBeTruthy();
-  });
-
-  it("offers the custom server even when no app is installed", async () => {
-    may.mockReturnValue(true);
-    integrations.mockReturnValue({ data: [], isLoading: false });
-    renderPage({ tab: "organisation" });
-    openMenu("Zugang hinzufügen");
-    expect(
-      await screen.findByRole("menuitem", { name: "Eigener Server oder eigene API" }),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps the custom server out of the organisation menu without plugin:manage", async () => {
-    may.mockImplementation(ADMIN);
-    renderPage({ tab: "organisation" });
-    openMenu("Zugang hinzufügen");
-    await screen.findByRole("menuitem", { name: "Odoo" });
-    expect(
-      screen.queryByRole("menuitem", { name: "Eigener Server oder eigene API" }),
-    ).not.toBeInTheDocument();
   });
 
   it("asks before revoking a member's connection", async () => {
@@ -360,14 +410,13 @@ describe("ConnectionsPage", () => {
     );
   });
 
-  it("shows the logo in a row when the integration has one, the name alone otherwise", () => {
+  it("shows the app's logo in each row", () => {
     capaIcon.mockImplementation((id: string) => ({ data: id === "c1" ? "blob:ms-logo" : null }));
     renderPage();
     const mineSection = screen.getByRole("region", { name: "Meine Verbindungen" });
     const logos = within(mineSection).getAllByRole("presentation", { hidden: true });
     expect(logos).toHaveLength(1);
     expect(logos[0]).toHaveAttribute("src", "blob:ms-logo");
-    expect(within(mineSection).getByText("Odoo")).toBeInTheDocument();
   });
 
   it("completes the sign-in once, even under StrictMode, and keeps the result", async () => {
@@ -441,53 +490,37 @@ describe("ConnectionsPage", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("dialog:odoo_mcp");
   });
 
-  it("tells a member when nothing is installed", async () => {
+  it("tells a member in the picker whom to ask for another app", async () => {
     integrations.mockReturnValue({ data: [], isLoading: false });
     renderPage();
-    expect(
-      await screen.findByText(
-        "Deine App ist nicht dabei? Bitte deinen Admin, sie unter Capas zu installieren.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Capas/ })).toBeNull();
+    const picker = await openPicker();
+    expect(picker).toHaveTextContent(
+      "Deine App ist nicht dabei? Bitte deinen Admin, sie unter Capas zu installieren.",
+    );
+    expect(within(picker).queryByRole("link", { name: /Capas/ })).toBeNull();
   });
 
-  it("points whoever may install plugins to Capas, also when nothing is installed", async () => {
+  it("points whoever may install plugins to Capas inside the app", async () => {
     may.mockImplementation((p: string) => p === "plugin:manage");
     integrations.mockReturnValue({ data: [], isLoading: false });
     renderPage();
-    const link = await screen.findByRole("link", {
+    const picker = await openPicker();
+    const link = within(picker).getByRole("link", {
       name: "Weitere Integrationen findest du unter Capas →",
     });
     expect(link).toHaveAttribute("href", "/capas");
-    expect(screen.getByText(/Deine App ist nicht dabei\?/)).toBeInTheDocument();
+    expect(link).toHaveAttribute("data-router-link");
   });
 
-  it("adds a quiet line below the list for a member", () => {
-    renderPage();
-    expect(
-      screen.getByText(
-        "Deine App ist nicht dabei? Bitte deinen Admin, sie unter Capas zu installieren.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Microsoft 365")).toBeInTheDocument();
-  });
-
-  it("says it in English too", () => {
+  it("says it in English too", async () => {
     window.localStorage.setItem("oc8-lang", "en");
     may.mockImplementation((p: string) => p === "plugin:manage");
     renderPage();
-    expect(screen.getByText(/Don't see your app\?/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "New connection" }));
+    const picker = await screen.findByRole("dialog", { name: "New connection" });
+    expect(within(picker).getByText(/Don't see your app\?/)).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Find more integrations under Capas →" }),
-    ).toHaveAttribute("href", "/capas");
-  });
-
-  it("shows the line on the organisation tab as well", () => {
-    may.mockImplementation((p: string) => p === "integration:manage" || p === "plugin:manage");
-    renderPage({ tab: "organisation" });
-    expect(
-      screen.getByRole("link", { name: "Weitere Integrationen findest du unter Capas →" }),
+      within(picker).getByRole("link", { name: "Find more integrations under Capas →" }),
     ).toHaveAttribute("href", "/capas");
   });
 
@@ -518,18 +551,6 @@ describe("ConnectionsPage", () => {
     expect(onConsume).toHaveBeenCalledTimes(2);
   });
 
-  it("links whoever may install plugins, with nothing installed, to Capas inside the app", () => {
-    // Installing a plugin needs plugin:manage, not integration:manage.
-    may.mockImplementation((p: string) => p === "integration:manage" || p === "plugin:manage");
-    integrations.mockReturnValue({ data: [], isLoading: false });
-    renderPage();
-    const link = screen.getByRole("link", {
-      name: "Weitere Integrationen findest du unter Capas →",
-    });
-    expect(link).toHaveAttribute("href", "/capas");
-    expect(link).toHaveAttribute("data-router-link");
-  });
-
   it("offers no edit for an organisation access without an integration", async () => {
     may.mockImplementation(ADMIN);
     org.mockReturnValue({
@@ -549,15 +570,17 @@ describe("ConnectionsPage", () => {
     });
     renderPage({ tab: "organisation" });
     const orgPanel = screen.getByRole("tabpanel", { name: "Organisation" });
-    // Account, who added it and when, on one line.
+    expect(within(orgPanel).getByText("Loose login")).toBeInTheDocument();
     expect(
-      within(orgPanel).getByText("Loose login · noch keine Abteilung · Admin Anna · 8. Nov."),
+      within(orgPanel).getByText("Microsoft · seit 8. Nov. · noch keine Abteilung"),
     ).toBeInTheDocument();
-    expect(within(orgPanel).getByText("Aktiv")).toBeInTheDocument();
-    openMenu(/Aktionen für .*Loose login/);
-    expect(await screen.findByRole("menuitem", { name: "Testen" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "Bearbeiten" })).not.toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Entfernen" })).toBeInTheDocument();
+    expect(
+      within(orgPanel).getByRole("button", { name: "Loose login testen" }),
+    ).toBeInTheDocument();
+    expect(within(orgPanel).queryByRole("button", { name: /bearbeiten/ })).not.toBeInTheDocument();
+    expect(
+      within(orgPanel).getByRole("button", { name: "Loose login trennen" }),
+    ).toBeInTheDocument();
   });
 
   describe("a personal login", () => {
@@ -619,13 +642,11 @@ describe("ConnectionsPage", () => {
       org.mockReturnValue({ data: [login()], isLoading: false });
       renderPage({ tab: "organisation" });
       const orgPanel = screen.getByRole("tabpanel", { name: "Organisation" });
-      expect(
-        within(orgPanel).getByText(
-          "Firmenzugang · 2 Abteilungen · von 1 Agenten genutzt · in 2 Abteilungen genutzt · 8. Nov.",
-        ),
-      ).toBeInTheDocument();
-      openMenu(/Aktionen für .*Firmenzugang/);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Abteilungen" }));
+      expect(within(orgPanel).getByText("Odoo · seit 8. Nov. · 2 Abteilungen")).toBeInTheDocument();
+      expect(within(orgPanel).getByLabelText(/von 1 Agenten genutzt/)).toHaveTextContent("1");
+      fireEvent.click(
+        within(orgPanel).getByRole("button", { name: "Abteilungen von Firmenzugang" }),
+      );
       expect(await screen.findByRole("dialog")).toHaveTextContent("departments of Firmenzugang");
     });
 
@@ -646,8 +667,7 @@ describe("ConnectionsPage", () => {
         .mockRejectedValueOnce(new ApiError("credential is in use by: …", 409))
         .mockResolvedValueOnce(undefined);
       renderPage({ tab: "organisation" });
-      openMenu(/Aktionen für .*Firmenzugang/);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "Entfernen" }));
+      fireEvent.click(screen.getByRole("button", { name: "Firmenzugang trennen" }));
       fireEvent.click(
         within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Trennen" }),
       );

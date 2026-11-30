@@ -363,6 +363,8 @@ export function useCreateCredentialConnection() {
       integration: string;
       owner: Owner;
       fieldValues: Record<string, string>;
+      /** How the login is listed; the backend takes the app's name when absent. */
+      name?: string;
     }) => api.post<Connection>("/connections/credentials", body),
     onSuccess: invalidate,
   });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Plus, PlugZap } from "lucide-react";
+import { Plug, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { CustomMcpWizard } from "@/components/custom-mcp-wizard";
@@ -31,13 +31,18 @@ import {
   useTestConnection,
 } from "@/lib/connections";
 import { useMay } from "@/lib/governance-hooks";
-import { useEnablePlugin } from "@/lib/hooks";
+import { useCredentialTypes, useCredentials, useEnablePlugin } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { ConnectDialog } from "./connect-dialog";
-import { ConnectionRow, RowList, RowMenu } from "./connection-row";
+import { ConnectionRow, RowList, UsageBadge } from "./connection-row";
+import { NewConnectionDialog } from "./new-connection-dialog";
 import { IntegrationIcon } from "./integration-icon";
 import { MemberConnections } from "./member-connections";
-import { LoginDepartmentsDialog, OrganisationCredentials } from "./organisation-credentials";
+import {
+  CreateCredentialDialog,
+  LoginDepartmentsDialog,
+  OrganisationCredentials,
+} from "./organisation-credentials";
 import { ReturnError } from "./return-error";
 import {
   checkErrorText,
@@ -113,6 +118,10 @@ export function ConnectionsPage({
   const mayEnable = may("plugin:manage");
   const { confirm, ConfirmDialog } = useConfirm();
   const [customOpen, setCustomOpen] = useState(false);
+  // The "New connection" picker, and a plain credential type picked in it.
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [plainType, setPlainType] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const [departmentsOf, setDepartmentsOf] = useState<Connection | null>(null);
   useNoReferrer();
   // Captured once: the URL is cleaned right away, and a refetch must not
@@ -177,6 +186,9 @@ export function ConnectionsPage({
   const disconnect = useDisconnect();
   const test = useTestConnection();
   const enable = useEnablePlugin();
+  const credentialTypes = useCredentialTypes();
+  // Only to know whether the organisation list has plain credentials too.
+  const credentialsAll = useCredentials(undefined, isAdmin && may("secret:view"));
 
   const available = (integrations.data ?? []).filter((i) => i.available);
   const notYetAvailable = (integrations.data ?? []).filter((i) => !i.available);
@@ -263,10 +275,11 @@ export function ConnectionsPage({
     }
   };
 
-  const makeAvailable = async (i: Integration) => {
+  const makeAvailable = async (i: Integration, then?: () => void) => {
     try {
       await enable.mutateAsync({ pluginId: i.capaId, grantedPermissions: i.permissions ?? [] });
       toast.success(t(`${i.label} is available.`, `${i.label} ist verfügbar.`));
+      then?.();
     } catch (err: unknown) {
       toast.error(
         err instanceof Error
@@ -282,23 +295,58 @@ export function ConnectionsPage({
   const open = (integration: string, owner: Owner, editCredentialId?: string) =>
     setDialog({ integration, owner, editCredentialId });
 
+  const owner: Owner = tab === "organisation" ? "organisation" : "me";
+  const matches = (c: Connection) => {
+    const q = query.trim().toLowerCase();
+    return !q || `${c.accountLabel} ${labelOf(c)}`.toLowerCase().includes(q);
+  };
+  const plainTypes = (credentialTypes.data ?? []).filter(
+    (ty) => !integrationTypes.includes(ty.name),
+  );
+
   const mineList = (
-    <MineList
-      available={available}
-      notYetAvailable={isAdmin && mayEnable ? notYetAvailable : []}
-      mine={mine.data ?? []}
-      organisation={orgRows}
-      loading={integrations.isLoading}
-      mayInstall={mayEnable}
-      enabling={enable.isPending}
+    <ConnectionList
+      rows={(mine.data ?? []).filter(matches)}
+      loading={mine.isLoading}
+      byName={byName}
+      labelOf={labelOf}
       lang={lang}
-      onConnect={(name) => open(name, "me")}
+      empty={
+        query
+          ? t("No connection matches your search.", "Keine Verbindung passt zu deiner Suche.")
+          : t(
+              "No connection of your own yet. Add one with “New connection”.",
+              "Noch keine eigene Verbindung. Lege eine mit „Neue Verbindung“ an.",
+            )
+      }
       onEdit={(c) => open(c.integration as string, "me", c.id)}
+      onReconnect={(c) => open(c.integration as string, "me")}
       onTest={runTest}
-      onDisconnect={(c) => revoke(c, null)}
-      onMakeAvailable={makeAvailable}
-      onAddCustom={() => setCustomOpen(true)}
+      onRemove={(c) => revoke(c, null)}
     />
+  );
+
+  const plainCount = (credentialsAll.data ?? []).filter(
+    (c) => !integrationTypes.includes(c.credentialType),
+  ).length;
+  const toolbar = (
+    <div className="flex w-full items-center gap-2 sm:w-auto">
+      <label className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("Search connections …", "Verbindungen durchsuchen …")}
+          aria-label={t("Search connections", "Verbindungen durchsuchen")}
+          className="h-9 w-full rounded-md border border-border bg-background/40 pl-8 pr-3 text-sm outline-none focus:border-primary/50"
+        />
+      </label>
+      <Button size="sm" onClick={() => setPickerOpen(true)}>
+        <Plus />
+        {t("New connection", "Neue Verbindung")}
+      </Button>
+    </div>
   );
 
   return (
@@ -327,34 +375,46 @@ export function ConnectionsPage({
 
       {isAdmin ? (
         <Tabs value={tab} onValueChange={(next) => onTabChange(next as ConnectionsTab)}>
-          <TabsList aria-label={t("Connections", "Verbindungen")}>
-            <TabsTrigger value="mine">{t("Mine", "Meine")}</TabsTrigger>
-            <TabsTrigger value="organisation">{t("Organisation", "Organisation")}</TabsTrigger>
-            <TabsTrigger value="members">
-              {t(`Members (${memberRows.length})`, `Mitglieder (${memberRows.length})`)}
-            </TabsTrigger>
-          </TabsList>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <TabsList aria-label={t("Connections", "Verbindungen")}>
+              <TabsTrigger value="mine">{t("Mine", "Meine")}</TabsTrigger>
+              <TabsTrigger value="organisation">{t("Organisation", "Organisation")}</TabsTrigger>
+              <TabsTrigger value="members">
+                {t(`Members (${memberRows.length})`, `Mitglieder (${memberRows.length})`)}
+              </TabsTrigger>
+            </TabsList>
+            {tab !== "members" && toolbar}
+          </div>
           <TabsContent value="mine" className="mt-3">
             <Panel className="px-4 py-1">{mineList}</Panel>
           </TabsContent>
           <TabsContent value="organisation" className="mt-3">
-            <Panel className="px-4 py-3">
-              <OrganisationAccesses
-                rows={orgRows}
-                available={available}
+            <Panel className="px-4 py-1">
+              <ConnectionList
+                rows={orgRows.filter(matches)}
+                loading={org.isLoading}
                 byName={byName}
                 labelOf={labelOf}
                 lang={lang}
-                onAdd={(name) => open(name, "organisation")}
+                empty={
+                  query
+                    ? t(
+                        "No connection matches your search.",
+                        "Keine Verbindung passt zu deiner Suche.",
+                      )
+                    : t(
+                        "No organisation connection yet. Add one with “New connection”.",
+                        "Noch keine Verbindung der Organisation. Lege eine mit „Neue Verbindung“ an.",
+                      )
+                }
                 onEdit={(c) => open(c.integration as string, "organisation", c.id)}
                 onReconnect={(c) => open(c.integration as string, "organisation")}
                 onTest={runTest}
                 onDepartments={setDepartmentsOf}
                 onRemove={(c) => revoke(c, null)}
-                onAddCustom={mayEnable ? () => setCustomOpen(true) : undefined}
+                hideEmpty={plainCount > 0}
               />
-              <OrganisationCredentials excludeTypes={integrationTypes} />
-              <MoreIntegrationsHint mayInstall={mayEnable} />
+              <OrganisationCredentials excludeTypes={integrationTypes} query={query} embedded />
             </Panel>
           </TabsContent>
           <TabsContent value="members" className="mt-3">
@@ -369,10 +429,49 @@ export function ConnectionsPage({
           </TabsContent>
         </Tabs>
       ) : (
-        <section aria-label={t("My connections", "Meine Verbindungen")}>
+        <section aria-label={t("My connections", "Meine Verbindungen")} className="space-y-3">
+          <div className="flex justify-end">{toolbar}</div>
           <Panel className="px-4 py-1">{mineList}</Panel>
         </section>
       )}
+
+      <NewConnectionDialog
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        owner={owner}
+        available={available}
+        notYetAvailable={isAdmin && mayEnable ? notYetAvailable : []}
+        plainTypes={owner === "organisation" && may("secret:manage") ? plainTypes : []}
+        mayInstall={mayEnable}
+        onPickIntegration={(i) => {
+          setPickerOpen(false);
+          open(i.name, owner);
+        }}
+        onMakeAvailable={(i) =>
+          void makeAvailable(i, () => {
+            setPickerOpen(false);
+            open(i.name, owner);
+          })
+        }
+        onCustom={
+          mayEnable
+            ? () => {
+                setPickerOpen(false);
+                setCustomOpen(true);
+              }
+            : undefined
+        }
+        onPickPlainType={(type) => {
+          setPickerOpen(false);
+          setPlainType(type);
+        }}
+      />
+      <CreateCredentialDialog
+        open={plainType !== null}
+        onOpenChange={(next) => !next && setPlainType(null)}
+        types={credentialTypes.data ?? []}
+        initialType={plainType ?? undefined}
+      />
 
       {dialog && (
         <ConnectDialog
@@ -394,222 +493,6 @@ export function ConnectionsPage({
 }
 
 const WARN = "text-amber-600 dark:text-amber-400";
-
-/** Covered for everyone: a working organisation access to a login-based app. */
-function coveredByOrganisation(integration: Integration, organisation: readonly Connection[]) {
-  return (
-    integration.kind === "credential" &&
-    organisation.some((c) => c.integration === integration.name && !isBroken(c))
-  );
-}
-
-function MineList({
-  available,
-  notYetAvailable,
-  mine,
-  organisation,
-  loading,
-  mayInstall,
-  enabling,
-  lang,
-  onConnect,
-  onEdit,
-  onTest,
-  onDisconnect,
-  onMakeAvailable,
-  onAddCustom,
-}: {
-  available: Integration[];
-  notYetAvailable: Integration[];
-  mine: Connection[];
-  organisation: Connection[];
-  loading: boolean;
-  /** plugin:manage: may install another integration under Capas. */
-  mayInstall: boolean;
-  enabling: boolean;
-  lang: string;
-  onConnect: (integration: string) => void;
-  onEdit: (c: Connection) => void;
-  onTest: (c: Connection) => void;
-  onDisconnect: (c: Connection) => void;
-  onMakeAvailable: (i: Integration) => void;
-  onAddCustom: () => void;
-}) {
-  const t = useT();
-  const nothing = !loading && available.length === 0;
-  return (
-    <>
-      {nothing && <MoreIntegrationsHint mayInstall={mayInstall} />}
-      {(available.length > 0 || notYetAvailable.length > 0 || mayInstall) && (
-        <RowList>
-          {available.flatMap((integration) => {
-            const icon = <IntegrationIcon integration={integration} size={20} />;
-            const { connections } = connectionStateOf(integration, mine);
-            if (connections.length === 0) {
-              const covered = coveredByOrganisation(integration, organisation);
-              return [
-                <ConnectionRow
-                  key={integration.name}
-                  icon={icon}
-                  title={integration.label}
-                  detail={
-                    covered
-                      ? t("Organisation access active", "Organisationszugang aktiv")
-                      : t("Not connected", "Nicht verbunden")
-                  }
-                >
-                  <Button
-                    size="sm"
-                    variant={covered ? "outline" : "default"}
-                    aria-label={t(`Connect ${integration.label}`, `${integration.label} verbinden`)}
-                    onClick={() => onConnect(integration.name)}
-                  >
-                    {t("Connect", "Verbinden")}
-                  </Button>
-                </ConnectionRow>,
-              ];
-            }
-            return connections.map((c) => {
-              const broken = isBroken(c);
-              const editable = c.kind === "credential" && !!c.integration;
-              const incomplete = c.incomplete ?? [];
-              return (
-                <ConnectionRow
-                  key={c.id}
-                  icon={icon}
-                  title={integration.label}
-                  warn={broken}
-                  aside={
-                    incomplete.length > 0 ? (
-                      <span className={WARN}>
-                        {incompleteText(
-                          t,
-                          c.accountLabel,
-                          incomplete.map((key) => fieldLabel(integration, key, lang)),
-                        )}
-                      </span>
-                    ) : undefined
-                  }
-                  detail={
-                    broken
-                      ? `${c.accountLabel} · ${t("Needs reconnecting", "Erneut verbinden nötig")}`
-                      : t(
-                          `${c.accountLabel} · since ${shortDate(c.createdAt, lang)}`,
-                          `${c.accountLabel} · seit ${shortDate(c.createdAt, lang)}`,
-                        )
-                  }
-                >
-                  {c.kind === "credential" && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-label={t(`Test ${c.accountLabel}`, `${c.accountLabel} testen`)}
-                      onClick={() => onTest(c)}
-                    >
-                      {t("Test", "Testen")}
-                    </Button>
-                  )}
-                  {editable && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      aria-label={t(`Edit ${c.accountLabel}`, `${c.accountLabel} bearbeiten`)}
-                      onClick={() => onEdit(c)}
-                    >
-                      {t("Edit", "Bearbeiten")}
-                    </Button>
-                  )}
-                  {broken && (
-                    <Button size="sm" onClick={() => onConnect(integration.name)}>
-                      {t("Reconnect", "Erneut verbinden")}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant={broken ? "ghost" : "outline"}
-                    aria-label={t(`Disconnect ${c.accountLabel}`, `${c.accountLabel} trennen`)}
-                    onClick={() => onDisconnect(c)}
-                  >
-                    {t("Disconnect", "Trennen")}
-                  </Button>
-                </ConnectionRow>
-              );
-            });
-          })}
-          {notYetAvailable.map((integration) => (
-            <ConnectionRow
-              key={integration.name}
-              icon={<IntegrationIcon integration={integration} size={20} />}
-              title={integration.label}
-              detail={t("Installed, not available yet", "Installiert, noch nicht verfügbar")}
-            >
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={enabling}
-                aria-label={t(
-                  `Make ${integration.label} available`,
-                  `${integration.label} bereitstellen`,
-                )}
-                onClick={() => onMakeAvailable(integration)}
-              >
-                {t("Make available", "Bereitstellen")}
-              </Button>
-            </ConnectionRow>
-          ))}
-          {mayInstall && (
-            <ConnectionRow
-              icon={<PlugZap className="size-5 text-muted-foreground" aria-hidden />}
-              title={t("Custom server or API", "Eigener Server oder eigene API")}
-              detail={t(
-                "Connect your own MCP server or a REST API.",
-                "Verbinde deinen eigenen MCP-Server oder eine REST-API.",
-              )}
-            >
-              <Button
-                size="sm"
-                variant="outline"
-                aria-label={t(
-                  "Add custom server or API",
-                  "Eigenen Server oder eigene API hinzufügen",
-                )}
-                onClick={onAddCustom}
-              >
-                {t("Add", "Hinzufügen")}
-              </Button>
-            </ConnectionRow>
-          )}
-        </RowList>
-      )}
-      {!loading && !nothing && <MoreIntegrationsHint mayInstall={mayInstall} />}
-    </>
-  );
-}
-
-/** One quiet line below a list of integrations (and the empty state when
- *  none is installed): where another app comes from. A link to Capas for
- *  whoever may install plugins; for everyone else, whom to ask. */
-function MoreIntegrationsHint({ mayInstall }: { mayInstall: boolean }) {
-  const t = useT();
-  return (
-    <p className="py-3 text-xs text-muted-foreground">
-      {t("Don't see your app?", "Deine App ist nicht dabei?")}{" "}
-      {mayInstall ? (
-        <Link to="/capas" className="underline underline-offset-2 hover:text-foreground">
-          {t(
-            "Find more integrations under Capas →",
-            "Weitere Integrationen findest du unter Capas →",
-          )}
-        </Link>
-      ) : (
-        t(
-          "Ask your admin to install it under Capas.",
-          "Bitte deinen Admin, sie unter Capas zu installieren.",
-        )
-      )}
-    </p>
-  );
-}
 
 function statusText(c: Connection, t: (en: string, de: string) => string): string {
   if (c.status === "failed") return t("Test failed", "Test fehlgeschlagen");
@@ -635,131 +518,139 @@ function fieldLabel(integration: Integration | undefined, key: string, lang: str
   return field ? resolveTranslation(field.label, field.label_translations, lang) : key;
 }
 
-function OrganisationAccesses({
+/** The stored connections of one tab, one row each: the app's icon, the
+ *  login's name, the app and its state, how many agents use it, and its
+ *  actions. New ones come from "New connection". */
+function ConnectionList({
   rows,
-  available,
+  loading,
   byName,
   labelOf,
   lang,
-  onAdd,
+  empty,
+  hideEmpty = false,
   onEdit,
   onReconnect,
   onTest,
   onDepartments,
   onRemove,
-  onAddCustom,
 }: {
   rows: Connection[];
-  available: Integration[];
+  loading: boolean;
   byName: Map<string, Integration>;
   labelOf: (c: Connection) => string;
   lang: string;
-  onAdd: (integration: string) => void;
+  empty: string;
+  /** Something else follows in the same list: no empty note. */
+  hideEmpty?: boolean;
   onEdit: (c: Connection) => void;
   onReconnect: (c: Connection) => void;
   onTest: (c: Connection) => void;
   /** An organisation login: choose the departments it is enabled for. */
-  onDepartments: (c: Connection) => void;
+  onDepartments?: (c: Connection) => void;
   onRemove: (c: Connection) => void;
-  /** Set for plugin:manage: adds a custom MCP server or REST API. */
-  onAddCustom?: () => void;
 }) {
   const t = useT();
+  if (rows.length === 0) {
+    if (loading || hideEmpty) return null;
+    return <p className="py-4 text-sm text-muted-foreground">{empty}</p>;
+  }
   return (
-    <section aria-labelledby="connections-org-accesses">
-      <div className="flex items-center justify-between gap-3">
-        <h3 id="connections-org-accesses" className="text-sm font-medium">
-          {t("Organisation accesses", "Zugänge der Organisation")}
-        </h3>
-        {(available.length > 0 || onAddCustom) && (
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button size="sm">
-                <Plus />
-                {t("Add access", "Zugang hinzufügen")}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {available.map((i) => (
-                <DropdownMenuItem key={i.name} onSelect={() => onAdd(i.name)}>
-                  {i.label}
-                </DropdownMenuItem>
-              ))}
-              {onAddCustom && available.length > 0 && <DropdownMenuSeparator />}
-              {onAddCustom && (
-                <DropdownMenuItem onSelect={onAddCustom}>
-                  <PlugZap aria-hidden />
-                  {t("Custom server or API", "Eigener Server oder eigene API")}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-      {rows.length === 0 ? (
-        <p className="py-3 text-sm text-muted-foreground">
-          {t("No organisation access yet.", "Noch kein Zugang der Organisation.")}
-        </p>
-      ) : (
-        <RowList>
-          {rows.map((c) => {
-            const label = labelOf(c);
-            const integration = c.integration ? byName.get(c.integration) : undefined;
-            const items = [
-              ...(c.kind === "credential"
-                ? [{ label: t("Test", "Testen"), onSelect: () => onTest(c) }]
-                : []),
-              ...(c.kind === "credential" && c.integration
-                ? [{ label: t("Edit", "Bearbeiten"), onSelect: () => onEdit(c) }]
-                : []),
-              ...(c.kind === "credential" && c.owner === "organisation"
-                ? [{ label: t("Departments", "Abteilungen"), onSelect: () => onDepartments(c) }]
-                : []),
-              ...(c.kind === "oauth" && c.status === "needs_reauth" && c.integration
-                ? [{ label: t("Reconnect", "Erneut verbinden"), onSelect: () => onReconnect(c) }]
-                : []),
-              { label: t("Remove", "Entfernen"), destructive: true, onSelect: () => onRemove(c) },
-            ];
-            return (
-              <ConnectionRow
-                key={c.id}
-                icon={integration ? <IntegrationIcon integration={integration} size={20} /> : null}
-                title={label}
-                detail={[
-                  c.accountLabel,
-                  enabledText(c, t),
-                  usedByText(t, c.usedBy),
-                  c.createdByName,
-                  shortDate(c.createdAt, lang),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-                aside={
-                  (c.incomplete ?? []).length > 0 ? (
-                    <span className={WARN}>
-                      {incompleteText(
-                        t,
-                        c.accountLabel,
-                        (c.incomplete ?? []).map((key) => fieldLabel(integration, key, lang)),
-                      )}
-                    </span>
-                  ) : (
-                    <span className={isBroken(c) ? WARN : undefined}>{statusText(c, t)}</span>
-                  )
-                }
-              >
-                <RowMenu
-                  label={t(
-                    `Actions for ${label} (${c.accountLabel})`,
-                    `Aktionen für ${label} (${c.accountLabel})`,
+    <RowList>
+      {rows.map((c) => {
+        const integration = c.integration ? byName.get(c.integration) : undefined;
+        const broken = isBroken(c);
+        const incomplete = c.incomplete ?? [];
+        const agents = c.usedBy?.agents.length ?? 0;
+        const organisation = c.owner === "organisation";
+        return (
+          <ConnectionRow
+            key={c.id}
+            icon={
+              integration ? (
+                <IntegrationIcon integration={integration} size={22} />
+              ) : (
+                <Plug className="size-5 text-muted-foreground" aria-hidden />
+              )
+            }
+            title={c.accountLabel}
+            warn={broken || c.status === "failed"}
+            detail={[
+              labelOf(c),
+              broken
+                ? t("Needs reconnecting", "Erneut verbinden nötig")
+                : c.status === "failed"
+                  ? t("Test failed", "Test fehlgeschlagen")
+                  : t(
+                      `since ${shortDate(c.createdAt, lang)}`,
+                      `seit ${shortDate(c.createdAt, lang)}`,
+                    ),
+              organisation ? enabledText(c, t) : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+            aside={
+              incomplete.length > 0 ? (
+                <span className={WARN}>
+                  {incompleteText(
+                    t,
+                    c.accountLabel,
+                    incomplete.map((key) => fieldLabel(integration, key, lang)),
                   )}
-                  items={items}
-                />
-              </ConnectionRow>
-            );
-          })}
-        </RowList>
-      )}
-    </section>
+                </span>
+              ) : undefined
+            }
+            badge={<UsageBadge count={agents} label={usedByText(t, c.usedBy)} />}
+          >
+            {c.kind === "credential" && (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t(`Test ${c.accountLabel}`, `${c.accountLabel} testen`)}
+                onClick={() => onTest(c)}
+              >
+                {t("Test", "Testen")}
+              </Button>
+            )}
+            {c.kind === "credential" && c.integration && (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t(`Edit ${c.accountLabel}`, `${c.accountLabel} bearbeiten`)}
+                onClick={() => onEdit(c)}
+              >
+                {t("Edit", "Bearbeiten")}
+              </Button>
+            )}
+            {onDepartments && c.kind === "credential" && organisation && (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t(
+                  `Departments of ${c.accountLabel}`,
+                  `Abteilungen von ${c.accountLabel}`,
+                )}
+                onClick={() => onDepartments(c)}
+              >
+                {t("Departments", "Abteilungen")}
+              </Button>
+            )}
+            {broken && c.integration && (
+              <Button size="sm" onClick={() => onReconnect(c)}>
+                {t("Reconnect", "Erneut verbinden")}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant={broken ? "ghost" : "outline"}
+              aria-label={t(`Disconnect ${c.accountLabel}`, `${c.accountLabel} trennen`)}
+              onClick={() => onRemove(c)}
+            >
+              {t("Disconnect", "Trennen")}
+            </Button>
+          </ConnectionRow>
+        );
+      })}
+    </RowList>
   );
 }

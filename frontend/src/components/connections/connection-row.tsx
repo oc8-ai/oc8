@@ -1,4 +1,4 @@
-import { MoreHorizontal } from "lucide-react";
+import { MoreHorizontal, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +18,7 @@ export function ConnectionRow({
   detail,
   warn = false,
   aside,
+  badge,
   children,
 }: {
   icon?: ReactNode;
@@ -27,6 +28,8 @@ export function ConnectionRow({
   warn?: boolean;
   /** A short muted note before the actions (e.g. the last test result). */
   aside?: ReactNode;
+  /** A small badge before the actions, e.g. how often it is used. */
+  badge?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -46,6 +49,7 @@ export function ConnectionRow({
         )}
       </div>
       {aside && <span className="shrink-0 text-xs text-muted-foreground">{aside}</span>}
+      {badge}
       {children && <div className="flex shrink-0 items-center gap-1">{children}</div>}
     </li>
   );
@@ -90,5 +94,21 @@ export function RowMenu({ label, items }: { label: string; items: RowMenuItem[] 
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** How many agents use a login, n8n-style: a small framed count with a
+ *  workflow icon; nothing while none does. */
+export function UsageBadge({ count, label }: { count: number; label: string }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
+    >
+      <Workflow className="size-3.5" aria-hidden />
+      {count}
+    </span>
   );
 }

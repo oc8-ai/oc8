@@ -82,6 +82,8 @@ function CredentialForm({
     ),
   );
   const [result, setResult] = useState<CredentialCheck | null>(null);
+  // What the new login is called in lists; empty takes the app's name.
+  const [name, setName] = useState("");
   // Fields the server refused as empty on the last save (422).
   const [refused, setRefused] = useState<string[]>([]);
   const fields = integration.credentialFields;
@@ -118,7 +120,13 @@ function CredentialForm({
     setRefused([]);
     try {
       if (editCredentialId) await update.mutateAsync({ id: editCredentialId, fieldValues: values });
-      else await create.mutateAsync({ integration: integration.name, owner, fieldValues: values });
+      else
+        await create.mutateAsync({
+          integration: integration.name,
+          owner,
+          fieldValues: values,
+          ...(name.trim() ? { name: name.trim() } : {}),
+        });
       toast.success(t(`${integration.label} saved.`, `${integration.label} gespeichert.`));
       onDone();
     } catch (err) {
@@ -139,6 +147,29 @@ function CredentialForm({
         void save();
       }}
     >
+      {!editCredentialId && (
+        <div className="space-y-1">
+          <label htmlFor={`connect-${integration.name}-name`} className="block text-sm font-medium">
+            {t("Name", "Name")}
+          </label>
+          <input
+            id={`connect-${integration.name}-name`}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t(
+              `e.g. ${integration.label} – sales`,
+              `z. B. ${integration.label} – Vertrieb`,
+            )}
+            className={`${INPUT} placeholder:italic placeholder:text-muted-foreground/60 border-border`}
+          />
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "How this connection is listed. Empty: the app's name.",
+              "So wird die Verbindung aufgeführt. Leer: der Name der App.",
+            )}
+          </p>
+        </div>
+      )}
       {fields.map((field) => {
         const id = `connect-${integration.name}-${field.key}`;
         const hint = whereToFind(integration.credentialType, field.key);
