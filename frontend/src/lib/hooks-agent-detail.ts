@@ -81,6 +81,10 @@ export interface AgentDetail {
   // so fixtures that predate them read as the default.
   autonomy?: AgentAutonomy;
   autonomyGrants?: string[];
+  // The agent's own "Web search" switch (definition.web_search): whether its
+  // runs may search the web when the organisation has a provider. Absent
+  // reads as on, like on the server.
+  webSearch?: boolean;
   /** Last successful Auto-router tier for this agent (fast|balanced|strong). */
   autoRouterAffinityTier?: string | null;
   // The version that actually runs. Mirrors lib/skills.ts's thin shape -- an id
@@ -205,6 +209,20 @@ export function useUpdateAgentRuntime(agentId: string) {
   return useMutation({
     mutationFn: (body: { runtimePluginId: string | null }) =>
       api.put<AgentDetail>(`/agents/${agentId}/runtime`, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["agents", agentId] });
+      qc.invalidateQueries({ queryKey: ["agents"] });
+    },
+  });
+}
+
+// PUT /agents/{id}/web-search expects { enabled } (AgentWebSearchRequest in
+// backend/src/oc8/schemas/requests.py).
+export function useSetAgentWebSearch(agentId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { enabled: boolean }) =>
+      api.put<AgentDetail>(`/agents/${encodeURIComponent(agentId)}/web-search`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["agents", agentId] });
       qc.invalidateQueries({ queryKey: ["agents"] });
