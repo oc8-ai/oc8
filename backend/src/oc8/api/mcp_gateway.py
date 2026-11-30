@@ -1273,7 +1273,7 @@ async def _call_tool(
                 tenant_id=run.tenant_id,
                 agent_id=agent.id,
                 status="info",
-                message=f"Überlässt {label} an {holder.agent_name}",
+                message=f"Leaves {label} to {holder.agent_name}",
             )
             await db.commit()
             await _rebind_tenant(db, run.tenant_id)

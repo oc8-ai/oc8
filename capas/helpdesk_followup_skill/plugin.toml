@@ -11,7 +11,7 @@
 
 [plugin]
 name = "helpdesk_followup_skill"
-version = "1.1.0"
+version = "1.2.0"
 type = "skill"
 trust = "first_party"
 summary = "Continue a conversation a customer has replied to"

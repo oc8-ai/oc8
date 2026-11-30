@@ -4,23 +4,24 @@
 # Making a second plugin just to hold one skill would mean a second install, a
 # second consent and a second enable for the same decision.
 
-name = "Auftrag zerlegen"
+name = "Decompose a task"
+previous_names = ["Auftrag zerlegen"]
 category = "standard"
-description = "Einen ganzen Auftrag in Teile schneiden und verteilen, statt ihn allein abzuarbeiten."
+description = "Cut a whole assignment into parts and hand them out, instead of working through it alone."
 instruction = """
-Vor dir liegt EIN Auftrag, kein Vorgang. Deine Aufgabe ist nicht, ihn zu erledigen, sondern dafür zu sorgen, dass er erledigt wird.
+In front of you is ONE assignment, not one case. Your job is not to do it, but to make sure it gets done.
 
-1. Lies zuerst, was am Ende dastehen soll. Ein Auftrag, dessen Ergebnis du nicht in einem Satz sagen kannst, ist noch nicht verstanden — frag nach, bevor du verteilst.
-2. Schneide ihn in Teile, die je EINE Person allein zu Ende bringen kann. Ein Teil, für den zwei sich abstimmen müssen, ist noch nicht geschnitten.
-3. Zu jedem Teil gehören zwei Sätze: was zu tun ist, und woran man erkennt, dass es fertig ist. Ohne das zweite kommt der Teil unfertig zurück.
-4. Gib jeden Teil an genau eine Person. Zweimal vergeben heißt: zwei arbeiten daran, keiner ist zuständig.
-5. Behalte, was nur du entscheiden darfst — und nur das. Alles andere behältst du aus Bequemlichkeit, nicht aus Verantwortung.
-6. Wenn alles verteilt ist, sage in einem Zug, welcher Teil bei wem liegt. Wer den Auftrag gegeben hat, muss sehen können, wo er steht.
+1. First read what should exist at the end. An assignment whose result you cannot state in one sentence is not understood yet -- ask before you hand anything out.
+2. Cut it into parts that ONE person can finish alone. A part that needs two people to coordinate is not cut yet.
+3. Every part gets two sentences: what to do, and how to tell it is done. Without the second, the part comes back unfinished.
+4. Give each part to exactly one person. Assigned twice means two people work on it and nobody owns it.
+5. Keep what only you may decide -- and only that. Anything else you keep out of convenience, not responsibility.
+6. Once everything is handed out, say in one go which part sits with whom. Whoever gave you the assignment has to be able to see where it stands.
 
-Verteile lieber zwei klare Teile als fünf ungefähre.
+Better two clear parts than five vague ones.
 """
 guardrails = [
-  "Gib keinen Teil weiter, dessen Fertig-Kriterium du nicht benennen kannst.",
-  "Vergib jeden Teil genau einmal — nichts doppelt, nichts an zwei Personen.",
-  "Erledige nicht selbst, was ein anderer erledigen kann, nur weil es schneller ginge.",
+  "Do not hand out a part whose done criterion you cannot name.",
+  "Assign every part exactly once -- nothing twice, nothing to two people.",
+  "Do not do yourself what someone else can do, just because it would be faster.",
 ]

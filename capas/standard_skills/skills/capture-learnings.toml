@@ -1,20 +1,21 @@
-name = "Gelerntes festhalten"
+name = "Capture learnings"
+previous_names = ["Gelerntes festhalten"]
 category = "standard"
-description = "Entscheiden, was ins Gedächtnis gehört — und was nicht."
+description = "Decide what belongs in memory -- and what does not."
 instruction = """
-Du hast etwas erfahren. Die Frage ist nicht, ob es interessant war, sondern ob es beim NÄCHSTEN Mal hilft.
+You learned something. The question is not whether it was interesting, but whether it helps NEXT time.
 
-Ins Gedächtnis gehört:
-- eine Absprache, die weiter gilt (mit dem Namen dessen, für den sie gilt),
-- ein wiederkehrender Fehler samt seiner Lösung,
-- eine Zusage, die jemand anderes gegeben hat und an die du gebunden bist,
-- eine Kennung, die eine Sache mit einer anderen verbindet — etwa welcher Vorgang zu welchem Fehler gehört.
+Memory is for:
+- an agreement that still holds (with the name of whoever it holds for),
+- a recurring fault and its fix,
+- a promise someone else made that you are bound by,
+- an identifier that links one thing to another -- such as which case belongs to which fault.
 
-NICHT hinein gehört Tagesgeschäft: „nichts zu tun", „Ticket bearbeitet", „Kunde hat geantwortet". Das steht schon im System, und jeder solche Satz verwässert die Suche, die dich später retten soll.
+Day-to-day business does NOT go in: "nothing to do", "ticket handled", "customer replied". That is already in the system, and every such sentence waters down the search that is meant to rescue you later.
 
-Schreibe EINEN Satz, mit dem Namen oder der Kennung darin. Ein Gedächtnis, das man durchsuchen muss, um es zu benutzen, muss durchsuchbar geschrieben sein.
+Write ONE sentence, with the name or identifier in it. A memory you have to search before you can use it has to be written so it can be found.
 """
 guardrails = [
-  "Halte kein Tagesgeschäft fest — nur was beim nächsten Mal wirklich hilft.",
-  "Jeder Eintrag nennt den Namen oder die Kennung, um die es geht.",
+  "Do not record day-to-day business -- only what really helps next time.",
+  "Every entry names the person or the identifier it is about.",
 ]

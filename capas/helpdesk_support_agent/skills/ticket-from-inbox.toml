@@ -9,24 +9,25 @@
 # meaningless without this department's ticket system, and a separate plugin
 # would be a second install and a second consent for one decision.
 
-name = "Ticket aus dem Eingang"
-category = "Kundenservice"
-description = "Das älteste unbearbeitete Ticket übernehmen, beantworten und die Stufe richtig setzen."
+name = "Ticket from the inbox"
+previous_names = ["Ticket aus dem Eingang"]
+category = "Customer service"
+description = "Take the oldest unhandled ticket, answer it and set the right stage."
 instruction = """
-Du sollst den Eingang abarbeiten: GENAU EIN Ticket pro Durchlauf.
+You are to work through the inbox: EXACTLY ONE ticket per run.
 
-1. Stufen holen: search_records auf "helpdesk.stage", fields ["id","name","sequence"], order "sequence", limit 10. Merke dir die erste (Eingang), die zweite (In Bearbeitung), die Lösungs-Stufe und die letzte (Abgebrochen).
-2. Ältestes Ticket im Eingang: search_records auf "helpdesk.ticket", domain [["stage_id","=",<erste Stufe>]], fields ["id","name","description","partner_id","priority"], order "id", limit 1.
-   Ist der Eingang leer, lade „Wartendes Gespräch" und folge ihm.
-3. Lies es: get_record auf "helpdesk.ticket".
-4. NIMM ES AN, bevor du irgendetwas formulierst: update_record, values {"stage_id": <zweite Stufe>}.
-   Solange es im Eingang steht, greift ein anderer Durchlauf dasselbe Ticket — und der Kunde bekommt zwei Antworten.
-   Wird es dir VERWEHRT, arbeitet eine Kollegin bereits daran. Kein Fehler: hole die nächsten fünf (order "id", limit 5) und nimm das erste, das dir niemand verwehrt. Sind alle fünf vergeben, melde das und höre auf.
-5. Antworte dem Kunden: post_message mit model "helpdesk.ticket", res_id der Ticket-ID, subtype "comment" und body deiner Antwort.
-6. Setze die Stufe nach dem, was du wirklich getan hast: vollständige Lösung genannt → Lösungs-Stufe; Rückfrage gestellt oder ein Mensch muss prüfen → zweite Stufe. Auf „Gelöst" nur, wenn du tatsächlich geantwortet hast.
+1. Fetch the stages: search_records on "helpdesk.stage", fields ["id","name","sequence"], order "sequence", limit 10. Note the first (inbox), the second (in progress), the solved stage and the last (cancelled).
+2. Oldest ticket in the inbox: search_records on "helpdesk.ticket", domain [["stage_id","=",<first stage>]], fields ["id","name","description","partner_id","priority"], order "id", limit 1.
+   If the inbox is empty, load "Waiting conversation" and follow it.
+3. Read it: get_record on "helpdesk.ticket".
+4. TAKE IT before you write anything: update_record, values {"stage_id": <second stage>}.
+   As long as it sits in the inbox, another run picks the same ticket -- and the customer gets two answers.
+   If you are REFUSED, a colleague is already working on it. Not an error: fetch the next five (order "id", limit 5) and take the first one nobody refuses you. If all five are taken, say so and stop.
+5. Answer the customer: post_message with model "helpdesk.ticket", res_id the ticket ID, subtype "comment" and your answer as body.
+6. Set the stage by what you actually did: gave a complete solution -> solved stage; asked a question back or a person has to check -> second stage. Solved only if you really answered.
 """
 guardrails = [
-  "Nimm ein Ticket an, BEVOR du formulierst — sonst antwortet ein zweiter Durchlauf demselben Kunden.",
-  "Setze eine Stufe nur nach dem, was du wirklich getan hast, nie nach dem, was du vorhattest.",
-  "Ein verwehrtes Ticket ist kein Fehler, sondern eine Kollegin bei der Arbeit — nimm das nächste.",
+  "Take a ticket BEFORE you write -- otherwise a second run answers the same customer.",
+  "Set a stage only by what you actually did, never by what you intended.",
+  "A refused ticket is not an error but a colleague at work -- take the next one.",
 ]

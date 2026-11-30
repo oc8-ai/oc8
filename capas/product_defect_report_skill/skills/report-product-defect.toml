@@ -1,0 +1,25 @@
+name = "Report a product defect"
+previous_names = ["Produktfehler melden"]
+category = "support"
+description = "Reports a provable product defect in the engineering project and gives the customer the number."
+requires_tools = ["gitea", "odoo"]
+
+instruction = """
+You have a real product defect in front of you. This is how you pass it on -- BEFORE you write to the customer, because the number belongs in your answer, and you only get one per ticket.
+
+First the distinction, it is the most important part: a product defect is when something provably does NOT work -- it crashes, aborts, returns something wrong, does not respond. A question, a wish, a usage mistake, a delivery or invoice matter is NOT one. When in doubt, it is not one: a needless engineering ticket costs a colleague real time.
+
+1. Look in your memory FIRST (the "Memory" section in your context, otherwise search_memory with the defect as search term). If an engineering ticket for exactly this defect is already there, take its number and create NONE. Two customers report the same defect -- two tickets for it are not diligence but a mistake.
+2. Otherwise list_issues with owner "oc8bot", repo "produkt", state "all" -- is it already in there? Then take the existing number.
+3. Otherwise create_issue with owner "oc8bot", repo "produkt":
+   - title: the defect in one short sentence.
+   - body: what the customer describes, plus "Support ticket #<number>" and how to reproduce the defect.
+4. Record a NEW number right away with memory_write, tier "department", in one sentence -- for example "Product defect CSV export aborts above 5000 rows: engineering ticket #7." That is why the next customer with the same defect gets the same number.
+5. Give the customer the number in your answer. It is the proof that the report arrived, and the only thing they can refer to later.
+"""
+
+guardrails = [
+  "Only say you passed something on to engineering when you really have an engineering ticket -- and name its number. Without a number the statement is invented.",
+  "Do not create a second engineering ticket for a defect that is already reported.",
+  "A product defect is not a decision for a person. Do not confuse it with money, contract or legal questions.",
+]

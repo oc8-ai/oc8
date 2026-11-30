@@ -1,27 +1,28 @@
-name = "Wartendes Gespräch"
+name = "Waiting conversation"
+previous_names = ["Wartendes Gespräch"]
 category = "support"
-description = "Findet das Ticket, auf das ein Kunde am längsten auf eine Fortsetzung wartet, und beantwortet dessen Rückfrage."
+description = "Finds the ticket whose customer has waited longest for a reply, and answers their follow-up question."
 requires_tools = ["odoo"]
 
 instruction = """
-Der Eingang ist leer — also arbeitest du ein Gespräch weiter, in dem ein Kunde auf dich wartet.
+The inbox is empty -- so you continue a conversation in which a customer is waiting for you.
 
-1. Finde es: search_records auf "helpdesk.ticket" mit domain [["oldest_unanswered_customer_message_date","!=",false],["stage_id","!=",<ID der letzten Stufe>]], fields ["id","name","description","partner_id","stage_id"], order "oldest_unanswered_customer_message_date", limit 1.
-   Dieses Feld setzt das Ticketsystem selbst, sobald ein Kunde schreibt, und leert es von allein, sobald ihr geantwortet habt. Steht dort ein Datum, wartet dort ein Mensch.
-   Die letzte Stufe nimmst du aus: ein abgebrochenes Ticket käme sonst bei jedem Durchlauf zurück, obwohl dort niemand mehr wartet.
-   Kommt nichts zurück, ist wirklich nichts zu tun — melde das kurz und beende den Durchlauf.
+1. Find it: search_records on "helpdesk.ticket" with domain [["oldest_unanswered_customer_message_date","!=",false],["stage_id","!=",<ID of the last stage>]], fields ["id","name","description","partner_id","stage_id"], order "oldest_unanswered_customer_message_date", limit 1.
+   The ticket system sets this field itself as soon as a customer writes, and clears it on its own as soon as you have answered. If it holds a date, a person is waiting.
+   Leave out the last stage: a cancelled ticket would otherwise come back on every run, although nobody is waiting there any more.
+   If nothing comes back, there really is nothing to do -- say so briefly and end the run.
 
-2. Lies das Ticket: get_record auf "helpdesk.ticket".
+2. Read the ticket: get_record on "helpdesk.ticket".
 
-3. Lies das GESPRÄCH, sonst antwortest du an der Rückfrage vorbei: search_records auf "mail.message" mit domain [["model","=","helpdesk.ticket"],["res_id","=",<Ticket-ID>],["message_type","=","comment"]], fields ["id","body","author_id","date"], order "id desc", limit 4.
-   Die oberste Zeile ist die jüngste Nachricht — das ist die Frage, die du beantwortest. Die Zeilen darunter sind, was ihr schon geschrieben habt.
+3. Read the CONVERSATION, otherwise you answer past the question: search_records on "mail.message" with domain [["model","=","helpdesk.ticket"],["res_id","=",<ticket ID>],["message_type","=","comment"]], fields ["id","body","author_id","date"], order "id desc", limit 4.
+   The top line is the newest message -- that is the question you answer. The lines below are what you have already written.
 
-4. Antworte auf GENAU DIESE Frage. Wiederhole nicht, was weiter unten schon steht: der Kunde hat es gelesen und fragt trotzdem nach. Genau das ist der Grund, warum er noch einmal geschrieben hat.
+4. Answer EXACTLY THIS question. Do not repeat what is already further down: the customer has read it and asks anyway. That is exactly why they wrote again.
 
-Du nimmst das Ticket hier NICHT an — es hat den Eingang längst verlassen, und deine Antwort räumt es selbst aus der Warteschlange.
+You do NOT take the ticket here -- it left the inbox long ago, and your answer itself clears it from the queue.
 """
 
 guardrails = [
-  "Antworte auf die letzte Nachricht des Kunden, nicht noch einmal auf sein erstes Anliegen.",
-  "Hast du die Rückfrage nicht beantworten können, lass das Ticket in der Bearbeitungs-Stufe stehen — dort findet es ein Mensch wieder.",
+  "Answer the customer's last message, not their first request again.",
+  "If you could not answer the follow-up question, leave the ticket in the in-progress stage -- a person will find it there.",
 ]

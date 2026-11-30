@@ -10,7 +10,7 @@
 
 [plugin]
 name = "product_defect_report_skill"
-version = "1.0.1"
+version = "1.1.0"
 type = "skill"
 trust = "first_party"
 summary = "Report a genuine product defect to engineering and carry the ticket number back"

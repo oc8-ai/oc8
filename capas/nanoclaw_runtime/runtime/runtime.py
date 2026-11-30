@@ -208,9 +208,8 @@ _DELIVERY_BLOCK = (
 #: prepended) so it is the LAST word the model reads, same reasoning as
 #: `_DELIVERY_BLOCK`'s own placement.
 _DELIVERY_REMINDER = (
-    f'\n\nDenk daran: Nur Text in einem `<message to="{ROUTE_NAME}">...</message>`-Block '
-    "erreicht den Operator. Sende deine Zusammenfassung in genau so einem Block, nicht als "
-    "einfachen Text."
+    f'\n\nRemember: only text inside a `<message to="{ROUTE_NAME}">...</message>` block '
+    "reaches the operator. Send your summary in exactly such a block, not as plain text."
 )
 #: How nanoclaw's own host starts the runner (verified in Task 0's spike): the
 #: image's entrypoint.sh reads a stdin JSON blob that this flow never sends, so
@@ -308,13 +307,13 @@ async def _work_already_done(db: AsyncSession, task_id: uuid.UUID | None) -> str
     except Exception:
         logger.warning("could not summarise what the run had already done", exc_info=True)
         return None
-    tail = f", zuletzt: {last}" if last else ""
+    tail = f", last: {last}" if last else ""
     # Marked as oc8's own words: an operator must be able to tell a report the
     # agent wrote from one this system reconstructed after it fell silent.
     return (
-        f"[von oc8 zusammengefasst] Der Agent hat {count} Aktion(en) ausgeführt{tail}, "
-        "dann aber nichts mehr gesagt. Die Arbeit ist erfolgt; es fehlt nur seine "
-        "eigene Meldung darüber."
+        f"[summarised by oc8] The agent carried out {count} action(s){tail}, "
+        "but then said nothing more. The work was done; only its own report "
+        "about it is missing."
     )
 
 
@@ -796,7 +795,9 @@ class NanoclawRuntime:
                     # way, just not this one line about it.
                     await self._record(
                         db, tenant_id=tenant_id, agent=agent,
-                        message=AgentMessage(text=f"Wartet auf Freigabe: {held}", status="warning"),
+                        message=AgentMessage(
+                            text=f"Waiting for approval: {held}", status="warning"
+                        ),
                     )
                     return "waiting_for_approval", held
 

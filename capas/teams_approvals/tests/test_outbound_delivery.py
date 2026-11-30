@@ -245,7 +245,7 @@ async def test_withdraw_falls_back_to_plain_text_when_the_edit_fails(
     ]
     assert len(post_calls) == 1
     payload = json.loads(post_calls[0].content)
-    assert "abgelehnt" in payload["text"]
+    assert "rejected" in payload["text"]
 
 
 @pytest.mark.asyncio

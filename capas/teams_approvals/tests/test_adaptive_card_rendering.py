@@ -115,5 +115,5 @@ def test_render_outcome_card_states_the_decision_and_has_no_actions() -> None:
 
     card = render_outcome_card(_notice(), outcome="approved")
     texts = [b["text"] for b in card["body"] if b["type"] == "TextBlock"]
-    assert any("freigegeben" in t for t in texts)
+    assert any("approved" in t for t in texts)
     assert "actions" not in card

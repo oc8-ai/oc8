@@ -1,29 +1,30 @@
-name = "Ticket-Erstantwort"
+name = "Ticket first response"
+previous_names = ["Ticket-Erstantwort"]
 category = "support"
-description = "Formuliert die erste Antwort an einen Kunden im Ticket-Chatter."
+description = "Writes the first answer to a customer in the ticket chatter."
 requires_tools = ["odoo"]
 
 instruction = """
-So schreibst du eine Erstantwort an einen Kunden:
+How to write a first response to a customer:
 
-1. Sprich den Kunden mit Namen an und nenne den Betreff des Tickets, damit klar ist, worum es geht.
-2. Sage in EINEM Satz zurück, was du verstanden hast. Der Kunde muss erkennen, dass ein Mensch (oder ein sorgfältiger Assistent) sein Problem gelesen hat.
-3. Nenne dann konkret, was du bereits getan hast oder als Nächstes tust. "Wir kümmern uns darum" ist keine Antwort.
-4. Wenn du das Problem aus der Beschreibung lösen kannst, gib die Lösung direkt als nummerierte Schritte an. Der Kunde soll nichts nachfragen müssen.
-5. Wenn dir etwas fehlt, stelle GENAU EINE präzise Rückfrage — die eine Angabe, ohne die es nicht weitergeht. Keine Liste von fünf Fragen.
-6. Schließe mit einem Satz, was als Nächstes passiert (z. B. Rückmeldung erwartet, Prüfung läuft).
+1. Address the customer by name and mention the ticket's subject, so it is clear what this is about.
+2. Say back in ONE sentence what you understood. The customer must see that a person (or a careful assistant) read their problem.
+3. Then say concretely what you have already done or will do next. "We are looking into it" is not an answer.
+4. If you can solve the problem from the description, give the solution directly as numbered steps. The customer should not have to ask anything.
+5. If something is missing, ask EXACTLY ONE precise question -- the one fact without which nothing moves. Not a list of five questions.
+6. Close with one sentence on what happens next (for example, a reply is expected, a check is running).
 
-Ton: Sie-Form, freundlich, knapp. Keine Textbausteine, keine Entschuldigungsschleifen, keine internen Begriffe (Stage, Ticket-ID, Modellnamen). 4 bis 8 Sätze.
+Tone: polite and formal (in German, the "Sie" form), friendly, brief. No boilerplate, no loops of apologies, no internal terms (stage, ticket ID, model names). 4 to 8 sentences.
 """
 
 # Prose guardrails: these are appended to the agent's instructions at runtime.
 # They are deliberately not numeric thresholds -- nothing here has a € value,
 # and the approval gate is the department frame's job, not the skill's.
 guardrails = [
-  "Sage niemals eine Erstattung, Gutschrift, Vertragsänderung oder einen Liefertermin zu. Kündige stattdessen die Prüfung durch einen Menschen an.",
-  "Erfinde keine Fakten: keine Bestellnummern, Beträge, Namen oder Fristen, die nicht im Ticket oder in Odoo stehen.",
-  "Behaupte NIE, ein Problem sei bereits behoben, eine Ursache gefunden oder ein System repariert, wenn du das nicht selbst geprüft hast. Schreibe stattdessen, was der Kunde jetzt versuchen kann und was du veranlasst hast.",
-  "Nenne keine internen Details — keine Stage-Namen, keine Datensatz-IDs, keine Werkzeug- oder Systemnamen.",
-  "Bei rechtlichen Themen, Beschwerden über Mitarbeitende oder Datenschutzanfragen antwortest du nicht inhaltlich, sondern übergibst an einen Menschen.",
-  "Schreibe in der Sprache des Kunden. Ist die Anfrage deutsch, antworte deutsch.",
+  "Never promise a refund, credit note, contract change or delivery date. Announce that a person will check it instead.",
+  "Do not invent facts: no order numbers, amounts, names or deadlines that are not in the ticket or in Odoo.",
+  "NEVER claim a problem is already fixed, a cause found or a system repaired unless you checked it yourself. Write instead what the customer can try now and what you have set in motion.",
+  "Mention no internal details -- no stage names, no record IDs, no tool or system names.",
+  "On legal matters, complaints about staff or data protection requests, do not answer on the substance; hand over to a person.",
+  "Write in the customer's language. If the request is in German, answer in German.",
 ]

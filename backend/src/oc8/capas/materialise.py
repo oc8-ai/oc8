@@ -37,7 +37,7 @@ from oc8 import models as m
 from oc8.capas.manifest import Manifest, SkillTemplateSpec, ToolPackConnection
 from oc8.connections.tool_connection import without_reserved
 from oc8.skills.schema import SkillDefinitionError, parse_definition
-from oc8.skills.shipped import artifact_hash, record_shipped, sync_shipped_skill
+from oc8.skills.shipped import artifact_hash, is_customized, record_shipped, sync_shipped_skill
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,38 @@ async def _materialise_skill(db: AsyncSession, *, tenant_id: uuid.UUID, manifest
         specs.append(manifest.skill_template)
     for spec in specs:
         await _materialise_one_skill(db, tenant_id=tenant_id, manifest=manifest, spec=spec)
+
+
+async def _renamed_from(
+    db: AsyncSession, *, tenant_id: uuid.UUID, manifest: Manifest, spec: SkillTemplateSpec
+) -> m.Skill | None:
+    """This plugin's own skill under one of `spec.previous_names`, renamed to
+    the current name -- unless an admin customised it, in which case it keeps
+    the name they knew it by along with the rest of their edit.
+
+    Only a row this plugin shipped qualifies: one an admin wrote under the old
+    name was never this skill.
+    """
+    if not spec.previous_names:
+        return None
+    for old_name in spec.previous_names:
+        skill = (
+            await db.execute(
+                select(m.Skill).where(
+                    m.Skill.tenant_id == tenant_id,
+                    m.Skill.name == old_name,
+                    m.Skill.origin == "store",
+                    m.Skill.author == manifest.name,
+                )
+            )
+        ).scalar_one_or_none()
+        if skill is None:
+            continue
+        if not is_customized(skill):
+            skill.name = spec.name
+            await db.flush()
+        return skill
+    return None
 
 
 async def _materialise_one_skill(
@@ -104,6 +136,8 @@ async def _materialise_one_skill(
             select(m.Skill).where(m.Skill.tenant_id == tenant_id, m.Skill.name == spec.name)
         )
     ).scalar_one_or_none()
+    if existing is None:
+        existing = await _renamed_from(db, tenant_id=tenant_id, manifest=manifest, spec=spec)
     if existing is not None:
         # Only this plugin's own skill follows its updates -- one an admin
         # authored under the same name was never shipped. A customised one

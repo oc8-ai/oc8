@@ -259,7 +259,7 @@ async def _current_chat_sender(db: AsyncSession, run: m.AgentRun) -> tuple[str, 
 
 #: Told once to a messenger sender whose failed run never read what they
 #: wrote to it (Ruling 59): it is not carried over, so they must know.
-_UNREAD_AFTER_FAILURE = "Deine letzte Nachricht kam nicht mehr an – schick sie bitte nochmal."  # noqa: RUF001
+_UNREAD_AFTER_FAILURE = "Your last message did not get through. Please send it again."
 
 
 async def _run_still_open(db: AsyncSession, run: m.AgentRun) -> bool:
