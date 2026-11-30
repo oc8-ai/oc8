@@ -51,7 +51,7 @@
 [plugin]
 name = "email"
 label = "Email"
-version = "1.1.0"
+version = "1.2.0"
 type = "tool_pack"
 trust = "first_party"
 summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP: read, search, send, reply and react to new mail"
@@ -71,9 +71,30 @@ polled = true
 # The trigger editor's tab.
 editor_label = "On new email"
 
-# The trigger's one setting: the folder new mail is watched in (IMAP; POP3
-# only has the inbox and ignores it).
+# What a new trigger's task starts with in the editor.
+task_default = "Read the new email and take care of it."
+
+# The folder new mail is watched in (IMAP; POP3 only has the inbox and ignores
+# it). The editor lists the mailbox's folders (events/source.py, `folders`)
+# and still takes a typed name. An agent may have several triggers, one per
+# folder or filter; a mail starts one run.
 [[plugin.triggers.config]]
 key = "folder"
 label = "Folder"
+kind = "select"
+options_from = "folders"
 default = "INBOX"
+help = "The folder new mail is watched in. POP3 only has the inbox."
+
+# Two optional filters, applied before a run starts: a mail that does not
+# match starts nothing and is not looked at again. Compared without regard to
+# case; several comma separated values match when any of them does.
+[[plugin.triggers.config]]
+key = "from_contains"
+label = "Only from"
+help = "Only mail whose sender contains this text, e.g. @example.com. Several values, separated by commas, match when one does. Leave empty for mail from anyone."
+
+[[plugin.triggers.config]]
+key = "subject_contains"
+label = "Only with subject"
+help = "Only mail whose subject contains this text. Several values, separated by commas, match when one does. Leave empty for any subject."

@@ -14,7 +14,7 @@ import polib
 from oc8.capas.contributions import pollers_for
 from oc8.capas.discovery import find_plugin
 from oc8.capas.loader import load_plugin
-from oc8.capas.manifest import Manifest, TriggerConfigField, TriggerDecl, parse_manifest
+from oc8.capas.manifest import Manifest, TriggerDecl, parse_manifest
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CAPAS_ROOT = PLUGIN_ROOT.parent
@@ -35,25 +35,38 @@ def _toml(relative: str) -> dict[str, Any]:
 def test_the_capa_is_a_tool_pack_at_version_one() -> None:
     manifest = _manifest()
     assert manifest.name == "email"
-    assert manifest.version == "1.1.0"
+    assert manifest.version == "1.2.0"
     assert manifest.type == "tool_pack"
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
 
 def test_it_declares_mail_received_as_a_polled_event() -> None:
     manifest = _manifest()
-    assert manifest.triggers == [
-        TriggerDecl(
-            type="mail.received",
-            label="New email",
-            description=manifest.triggers[0].description,  # type: ignore[union-attr]
-            polled=True,
-            config=[TriggerConfigField(key="folder", label="Folder", default="INBOX")],
-            editor_label="On new email",
-        )
-    ]
-    decl = manifest.triggers[0]
+    (decl,) = manifest.triggers
     assert isinstance(decl, TriggerDecl) and decl.description
+    assert (decl.type, decl.label, decl.polled) == ("mail.received", "New email", True)
+    assert decl.editor_label == "On new email"
+    assert decl.task_default == "Read the new email and take care of it."
+    folder, sender, subject = decl.config
+    # The folder is offered from the mailbox and still takes a typed name.
+    assert (folder.key, folder.kind, folder.options_from, folder.default) == (
+        "folder",
+        "select",
+        "folders",
+        "INBOX",
+    )
+    assert (sender.key, sender.kind, sender.required) == ("from_contains", "text", False)
+    assert (subject.key, subject.kind, subject.required) == ("subject_contains", "text", False)
+    assert all(field.help for field in decl.config)
+
+
+def test_loading_the_capa_registers_the_folder_choices() -> None:
+    from oc8.capas.contributions import trigger_options_for
+
+    discovered = find_plugin("email", [str(CAPAS_ROOT)])
+    assert discovered is not None
+    assert load_plugin(discovered)
+    assert callable(trigger_options_for("email")["folders"])
 
 
 def test_loading_the_capa_registers_the_poller_for_mail_accounts() -> None:
@@ -246,7 +259,9 @@ def test_every_shown_string_has_a_german_translation() -> None:
     for trigger in plugin["triggers"]:
         shown += [trigger["label"], trigger["description"]]
         shown += [trigger["editor_label"]] if trigger.get("editor_label") else []
-        shown += [setting["label"] for setting in trigger.get("config", [])]
+        shown += [trigger["task_default"]] if trigger.get("task_default") else []
+        for setting in trigger.get("config", []):
+            shown += [setting["label"], *([setting["help"]] if setting.get("help") else [])]
     cred = _toml("credential_types/mail_account.toml")
     shown.append(cred["display_name"])
     for field in cred["fields"]:

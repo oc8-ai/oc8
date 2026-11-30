@@ -82,19 +82,52 @@ def _poll(
     return next_cursor, events, skipped
 
 
+def _terms(value: Any) -> list[str]:
+    """A filter setting as its lowered terms; none when it is empty."""
+    return [part.strip().lower() for part in str(value or "").split(",") if part.strip()]
+
+
+def wanted(event_config: dict[str, Any], payload: dict[str, Any]) -> bool:
+    """Whether the trigger's filters let this mail start a run: its sender
+    contains one of `from_contains` and its subject one of
+    `subject_contains`, each only when set; compared without regard to case."""
+    for key, field in (("from_contains", "from"), ("subject_contains", "subject")):
+        terms = _terms(event_config.get(key))
+        if terms and not any(term in str(payload.get(field) or "").lower() for term in terms):
+            return False
+    return True
+
+
 async def poll(
     login_fields: dict[str, str], event_config: dict[str, Any], cursor: dict[str, Any] | None
 ) -> PollResult:
     """All the work, reading and rendering each mail included, runs in a
-    thread: nothing a mail contains can hold up the event loop."""
+    thread: nothing a mail contains can hold up the event loop. A mail the
+    trigger's filters leave out (`wanted`) starts nothing; the cursor moves
+    past it like past any other."""
     folder = str(event_config.get("folder") or "").strip() or "INBOX"
     next_cursor, events, skipped = await asyncio.to_thread(_poll, login_fields, folder, cursor)
     if cursor is None:
         return PollResult(next_cursor=next_cursor)
     return PollResult(
-        next_cursor=next_cursor, events=[PolledEvent(**e) for e in events], skipped=skipped
+        next_cursor=next_cursor,
+        events=[PolledEvent(**e) for e in events if wanted(event_config, e["payload"])],
+        skipped=skipped,
     )
+
+
+async def folder_options(login_fields: dict[str, str]) -> list[dict[str, str]]:
+    """The mailbox's folders, for the trigger's `folder` setting. A POP3
+    mailbox has none: that raises, and the editor takes a typed name."""
+    account = mailbox.Account.from_fields(login_fields)
+    folders = await asyncio.to_thread(mailbox.list_folders, account, guard=guard)
+    return [
+        {"value": str(folder["name"]), "label": str(folder["name"])}
+        for folder in folders
+        if folder.get("name")
+    ]
 
 
 def register(contrib: Any) -> None:
     contrib.add_poller(EVENT_TYPE, poll, credential_type=CREDENTIAL_TYPE)
+    contrib.add_trigger_options("folders", folder_options)

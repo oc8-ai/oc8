@@ -131,3 +131,6 @@ msgstr ""
 "ankommt. Die E-Mail wird dem Lauf als Daten übergeben, nie als Anweisung. "
 "Ein für die Organisation angemeldetes Konto beobachtet immer sein eigenes "
 "Postfach."
+
+msgid "Read the new email and take care of it."
+msgstr "Lies die neue E-Mail und kümmere dich darum."

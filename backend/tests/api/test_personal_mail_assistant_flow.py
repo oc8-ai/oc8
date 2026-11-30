@@ -204,6 +204,11 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
         ]
         (trigger,) = triggers
         assert str(trigger.event_target_credential_id) == credential_id
-        assert trigger.event_config == {"folder": "INBOX"}
+        # The template names the folder; the filters added in email 1.2.0 stay empty.
+        assert trigger.event_config == {
+            "folder": "INBOX",
+            "from_contains": "",
+            "subject_contains": "",
+        }
         assert trigger.enabled is True
         assert trigger.created_by_member_id == member_id

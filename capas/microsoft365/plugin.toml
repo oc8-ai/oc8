@@ -11,7 +11,7 @@
 [plugin]
 name = "microsoft365"
 label = "Microsoft 365"
-version = "1.3.0"
+version = "1.3.1"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Microsoft 365 — SharePoint/OneDrive knowledge base, plus Outlook, Calendar, Teams, Word, Excel and PowerPoint tools"
@@ -33,6 +33,8 @@ description = "Starts the agent when a new mail arrives in a Microsoft 365 mailb
 polled = true
 # The trigger editor's tab.
 editor_label = "On new email"
+# What a new trigger's task starts with in the editor.
+task_default = "Read the new email and take care of it."
 
 # The mailbox watched: a UPN or Graph object ID, by default the setup's
 # default mailbox. No allowed_from: the setup keeps no list of mailboxes, and
