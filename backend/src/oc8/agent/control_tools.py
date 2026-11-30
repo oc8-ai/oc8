@@ -2977,8 +2977,17 @@ async def _create_delegation(
             ):
                 if executing_run.context.get(carried) is not None:
                     context[carried] = executing_run.context[carried]
+            # The brief may quote what the delegating run read: a restricted
+            # run's sub-run is restricted from its first call -- one-way, as
+            # on every leg (`executor._delegating_run_restricted` does the
+            # same for the wake-up) -- so its model stays local and it is
+            # neither offered nor allowed a web search.
+            if executing_run.context.get("contains_restricted"):
+                context["contains_restricted"] = True
             # Web and the fetch count of the chat turn, for its wake-up only
-            # (`oc8.runtime.chat_turn`): the sub-run itself never gains Web.
+            # (`oc8.runtime.chat_turn`). The sub-run does not take the turn's
+            # Web switch: its agent's own switch decides
+            # (`oc8.websearch.service.wanted`).
             from oc8.runtime.chat_turn import CHAT_TURN_KEY, turn_snapshot
 
             if chat_session_id and (snap := turn_snapshot(executing_run.context)):
