@@ -10,14 +10,22 @@ import {
   TrendingUp,
   UserRound,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { Panel } from "@/components/app-shell";
 import { ListToolbar, type ListQueryState } from "@/components/list-toolbar";
-import { useAgents, useCreateDepartment, useDepartments, useRestoreDepartment } from "@/lib/hooks";
+import { useMay } from "@/lib/governance-hooks";
+import {
+  useAgents,
+  useCreateDepartment,
+  useDepartments,
+  useMyPersonalDepartment,
+  useOpenMyPersonalDepartment,
+  useRestoreDepartment,
+} from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
-import type { Department } from "@/lib/mock-data";
+import type { Agent, Department } from "@/lib/mock-data";
 
 const iconMap = {
   sales: TrendingUp,
@@ -59,6 +67,26 @@ export function DepartmentsPage() {
   const agents = agentsPage?.items ?? [];
   const membersOf = (id: string) => agents.filter((a) => a.departmentId === id);
   const leadOf = (id: string) => agents.find((a) => a.departmentId === id && a.isLead);
+  // The member's own personal department sits among the others, visible to
+  // them alone (the list endpoint never returns it). Opened -- created from
+  // the organisation's defaults -- the first time they come here.
+  const may = useMay();
+  const ownsOne = may("department:own");
+  const mine = useMyPersonalDepartment(ownsOne);
+  const openPersonal = useOpenMyPersonalDepartment();
+  const openedOnce = useRef(false);
+  useEffect(() => {
+    if (openedOnce.current || !mine.data?.enabled || mine.data.department) return;
+    openedOnce.current = true;
+    openPersonal.mutate();
+  }, [mine.data, openPersonal]);
+  const search = queryState.search.trim().toLowerCase();
+  const personal =
+    mine.data?.department &&
+    !mine.data.department.deletedAt &&
+    (!search || mine.data.department.name.toLowerCase().includes(search))
+      ? mine.data.department
+      : null;
   const [dialog, setDialog] = useState(false);
   const createDepartment = useCreateDepartment();
 
@@ -110,106 +138,32 @@ export function DepartmentsPage() {
       </Panel>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {personal && (
+          <Link to="/departments/$id" params={{ id: personal.id }} className="group block">
+            <DepartmentCard
+              department={personal}
+              members={membersOf(personal.id)}
+              leadId={leadOf(personal.id)?.id}
+              archived={false}
+              restoring={false}
+              onRestore={() => undefined}
+            />
+          </Link>
+        )}
         {departments.map((d) => {
-          // Backend presentation.icon is a free-form string (e.g. a freshly
-          // provisioned tenant's default department uses "building"), so it can
-          // fall outside the fixed icon set below — fall back rather than render
-          // undefined.
-          const Icon = iconMap[d.icon as keyof typeof iconMap] ?? Building2;
           const members = membersOf(d.id);
           const lead = leadOf(d.id);
-          const waiting = members.filter((m) => m.status === "warning").length;
           const archived = queryState.includeArchived && Boolean(d.deletedAt);
 
           const cardContent = (
-            <Panel
-              className={`relative overflow-hidden p-5 transition ${archived ? "opacity-60" : "hover:border-primary/50 hover:room-glow"}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div
-                    className="grid h-11 w-11 place-items-center rounded-lg"
-                    style={{
-                      background: `color-mix(in oklab, ${d.accent} 22%, transparent)`,
-                      color: d.accent,
-                    }}
-                  >
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-serif text-xl leading-tight">{d.name}</span>
-                      {archived && (
-                        <span className="rounded-full border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-[color:var(--status-warning)]">
-                          {t("Archived", "Archiviert")}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-muted-foreground">{d.goal}</div>
-                  </div>
-                </div>
-                {waiting > 0 && (
-                  <span className="rounded-full bg-[color:var(--status-warning)]/15 px-2 py-0.5 text-[10px] font-medium text-[color:var(--status-warning)]">
-                    {waiting}{" "}
-                    {waiting > 1 ? t("approvals", "Freigaben") : t("approval", "Freigabe")}
-                  </span>
-                )}
-              </div>
-
-              <div className="mt-4 text-xs text-muted-foreground">{t("Goal", "Ziel")}</div>
-              <p className="mt-1 text-sm">{d.okr}</p>
-
-              <div className="mt-4 flex items-center gap-2">
-                {members.map((m) => (
-                  <div key={m.id} className="relative">
-                    <AgentAvatar
-                      seed={m.id}
-                      size={28}
-                      className="ring-2 ring-panel"
-                      title={m.name}
-                    />
-                    {lead?.id === m.id && (
-                      <Crown className="absolute -top-1.5 -right-1 h-3 w-3 text-[color:var(--status-warning)]" fill="currentColor" />
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <div className="mt-4 flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">{t("Load", "Auslastung")}</span>
-                <span className="font-mono">{d.activity}%</span>
-              </div>
-              <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-background/60">
-                <div
-                  className="h-full"
-                  style={{
-                    width: `${d.activity}%`,
-                    background: `linear-gradient(90deg, ${d.accent}, var(--primary))`,
-                  }}
-                />
-              </div>
-              <div className="mt-3 flex items-center justify-between text-[11px]">
-                <span className="rounded-md border border-border bg-background/40 px-2 py-0.5 font-mono text-muted-foreground">
-                  {d.kpiValue} · {d.kpiLabel}
-                </span>
-                {archived ? (
-                  <button
-                    type="button"
-                    onClick={() => handleRestore(d)}
-                    disabled={restoreDepartment.isPending}
-                    className="rounded-md border border-border px-2.5 py-1 text-xs transition hover:border-primary/50 hover:text-foreground disabled:opacity-50"
-                  >
-                    {restoreDepartment.isPending
-                      ? t("Restoring…", "Wird wiederhergestellt…")
-                      : t("Restore", "Wiederherstellen")}
-                  </button>
-                ) : (
-                  <span className="text-primary opacity-0 transition-opacity group-hover:opacity-100">
-                    {t("Open", "Öffnen")} →
-                  </span>
-                )}
-              </div>
-            </Panel>
+            <DepartmentCard
+              department={d}
+              members={members}
+              leadId={lead?.id}
+              archived={archived}
+              restoring={restoreDepartment.isPending}
+              onRestore={() => handleRestore(d)}
+            />
           );
 
           return archived ? (
@@ -217,18 +171,13 @@ export function DepartmentsPage() {
               {cardContent}
             </div>
           ) : (
-            <Link
-              key={d.id}
-              to="/departments/$id"
-              params={{ id: d.id }}
-              className="group block"
-            >
+            <Link key={d.id} to="/departments/$id" params={{ id: d.id }} className="group block">
               {cardContent}
             </Link>
           );
         })}
       </div>
-      {departments.length === 0 && (
+      {departments.length === 0 && !personal && (
         <Panel className="p-10 text-center text-sm text-muted-foreground">
           {t("No departments match your filters.", "Keine Abteilungen entsprechen den Filtern.")}
         </Panel>
@@ -251,9 +200,12 @@ export function DepartmentsPage() {
                   setDialog(false);
                 },
                 onError: (err) =>
-                  toast.error(t("Could not create department", "Abteilung konnte nicht angelegt werden"), {
-                    description: err instanceof Error ? err.message : String(err),
-                  }),
+                  toast.error(
+                    t("Could not create department", "Abteilung konnte nicht angelegt werden"),
+                    {
+                      description: err instanceof Error ? err.message : String(err),
+                    },
+                  ),
               },
             );
           }}
@@ -306,7 +258,10 @@ function NewDepartmentDialog({
               <input
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
-                placeholder={t("e.g. Review contracts on time", "z. B. Verträge fristgerecht prüfen")}
+                placeholder={t(
+                  "e.g. Review contracts on time",
+                  "z. B. Verträge fristgerecht prüfen",
+                )}
                 className="mt-1 w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
               />
             </label>
@@ -329,5 +284,123 @@ function NewDepartmentDialog({
         </div>
       </Panel>
     </div>
+  );
+}
+
+/** One department's card on the list. The caller wraps it in the link to
+ *  the department (or not, while it is archived). */
+function DepartmentCard({
+  department,
+  members,
+  leadId,
+  archived,
+  restoring,
+  onRestore,
+}: {
+  department: Department;
+  members: Agent[];
+  leadId?: string;
+  archived: boolean;
+  restoring: boolean;
+  onRestore: () => void;
+}) {
+  const t = useT();
+  // Backend presentation.icon is a free-form string (e.g. a freshly
+  // provisioned tenant's default department uses "building"), so it can
+  // fall outside the fixed icon set below — fall back rather than render
+  // undefined.
+  const Icon = iconMap[department.icon as keyof typeof iconMap] ?? Building2;
+  const waiting = members.filter((m) => m.status === "warning").length;
+  return (
+    <Panel
+      className={`relative overflow-hidden p-5 transition ${archived ? "opacity-60" : "hover:border-primary/50 hover:room-glow"}`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div
+            className="grid h-11 w-11 place-items-center rounded-lg"
+            style={{
+              background: `color-mix(in oklab, ${department.accent} 22%, transparent)`,
+              color: department.accent,
+            }}
+          >
+            <Icon className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-serif text-xl leading-tight">{department.name}</span>
+              {department.kind === "personal" && (
+                <span className="rounded-full border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-primary">
+                  {t("Personal", "Persönlich")}
+                </span>
+              )}
+              {archived && (
+                <span className="rounded-full border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-[color:var(--status-warning)]">
+                  {t("Archived", "Archiviert")}
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-muted-foreground">{department.goal}</div>
+          </div>
+        </div>
+        {waiting > 0 && (
+          <span className="rounded-full bg-[color:var(--status-warning)]/15 px-2 py-0.5 text-[10px] font-medium text-[color:var(--status-warning)]">
+            {waiting} {waiting > 1 ? t("approvals", "Freigaben") : t("approval", "Freigabe")}
+          </span>
+        )}
+      </div>
+
+      <div className="mt-4 text-xs text-muted-foreground">{t("Goal", "Ziel")}</div>
+      <p className="mt-1 text-sm">{department.okr}</p>
+
+      <div className="mt-4 flex items-center gap-2">
+        {members.map((m) => (
+          <div key={m.id} className="relative">
+            <AgentAvatar seed={m.id} size={28} className="ring-2 ring-panel" title={m.name} />
+            {leadId === m.id && (
+              <Crown
+                className="absolute -top-1.5 -right-1 h-3 w-3 text-[color:var(--status-warning)]"
+                fill="currentColor"
+              />
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-4 flex items-center justify-between text-xs">
+        <span className="text-muted-foreground">{t("Load", "Auslastung")}</span>
+        <span className="font-mono">{department.activity}%</span>
+      </div>
+      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-background/60">
+        <div
+          className="h-full"
+          style={{
+            width: `${department.activity}%`,
+            background: `linear-gradient(90deg, ${department.accent}, var(--primary))`,
+          }}
+        />
+      </div>
+      <div className="mt-3 flex items-center justify-between text-[11px]">
+        <span className="rounded-md border border-border bg-background/40 px-2 py-0.5 font-mono text-muted-foreground">
+          {department.kpiValue} · {department.kpiLabel}
+        </span>
+        {archived ? (
+          <button
+            type="button"
+            onClick={() => onRestore()}
+            disabled={restoring}
+            className="rounded-md border border-border px-2.5 py-1 text-xs transition hover:border-primary/50 hover:text-foreground disabled:opacity-50"
+          >
+            {restoring
+              ? t("Restoring…", "Wird wiederhergestellt…")
+              : t("Restore", "Wiederherstellen")}
+          </button>
+        ) : (
+          <span className="text-primary opacity-0 transition-opacity group-hover:opacity-100">
+            {t("Open", "Öffnen")} →
+          </span>
+        )}
+      </div>
+    </Panel>
   );
 }
