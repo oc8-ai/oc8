@@ -866,7 +866,9 @@ export function AppShell() {
     <div className="flex min-h-dvh w-full bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-foreground">
       <aside
         className={cn(
-          "hidden md:flex shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200",
+          // Pinned to the viewport: a long menu scrolls inside the nav, and
+          // the status line with the version stays in view below it.
+          "hidden md:sticky md:top-0 md:flex md:h-dvh shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200",
           collapsed ? "md:w-[4.25rem]" : "md:w-64",
         )}
       >
@@ -916,7 +918,7 @@ export function AppShell() {
         </div>
         <EditionSidebarHeader collapsed={collapsed} />
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-2">
+        <nav className="flex-1 min-h-0 space-y-1 overflow-y-auto px-3 py-2">
           {nav.map((entry) => {
             if (!isSection(entry)) {
               return visible(entry) ? (
