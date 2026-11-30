@@ -465,3 +465,44 @@ def test_a_trigger_that_watches_nothing_is_refused_on_save(discord_core_api: Mod
     assert "never fire" in check({"channels": ["support"], "dm_users": []})
     assert check({"channels": [SUPPORT]}) is None
     assert check({"channels": [], "dm_users": [ANN]}) is None
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+async def test_a_poll_that_hits_an_outage_fails_and_keeps_the_cursor(
+    discord_source: ModuleType, discord: FakeDiscord, discord_core_api: ModuleType, status: int
+) -> None:
+    import copy
+
+    import httpx
+
+    cursor = await baseline(discord_source, EVERYTHING)
+    before = copy.deepcopy(cursor)
+    asked = discord.post(SUPPORT, ANN, "Written just before the outage")
+    discord.script(rf"GET /channels/{SUPPORT}/messages", httpx.Response(status, json={}))
+
+    # The poll fails as a whole: core keeps the cursor it had and backs off.
+    with pytest.raises(discord_core_api.DiscordError):
+        await discord_source.poll(LOGIN, EVERYTHING, cursor)
+    assert cursor == before
+
+    result = await discord_source.poll(LOGIN, EVERYTHING, cursor)
+    assert [e.payload["message_id"] for e in result.events] == [asked]
+
+
+async def test_a_rate_limited_poll_fails_and_keeps_the_cursor(
+    discord_source: ModuleType, discord: FakeDiscord, discord_core_api: ModuleType
+) -> None:
+    import copy
+
+    import httpx
+
+    cursor = await baseline(discord_source, EVERYTHING)
+    before = copy.deepcopy(cursor)
+    discord.post(SUPPORT, ANN, "Hello")
+    discord.script(
+        rf"GET /channels/{SUPPORT}/messages", httpx.Response(429, json={"retry_after": 120})
+    )
+
+    with pytest.raises(discord_core_api.DiscordError, match="rate limiting"):
+        await discord_source.poll(LOGIN, EVERYTHING, cursor)
+    assert cursor == before

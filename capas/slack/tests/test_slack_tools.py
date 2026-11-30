@@ -710,3 +710,19 @@ async def test_a_file_redirect_is_followed_only_to_slack_and_never_with_the_toke
     with pytest.raises(slack_api.SlackError, match="not stored on Slack"):
         await slack_call("slack_get_attachment", file_id="F0AWAY001")
     assert all(r.url.host.endswith("slack.com") for r in seen)
+
+
+async def test_a_file_is_fetched_only_from_the_default_https_port(
+    slack: FakeSlack, slack_call: Callable[..., Any], slack_api: ModuleType
+) -> None:
+    slack.files["F0PORT001"] = {
+        "id": "F0PORT001",
+        "name": "f.bin",
+        "size": 3,
+        "url_private": "https://files.slack.com:8443/f.bin",
+    }
+
+    with pytest.raises(slack_api.SlackError, match="not stored on Slack"):
+        await slack_call("slack_get_attachment", file_id="F0PORT001")
+    assert all(r.url.port in (None, 443) for r in slack.requests)
+    assert not any(r.url.host == "files.slack.com" for r in slack.requests)

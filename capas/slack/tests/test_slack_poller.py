@@ -481,3 +481,82 @@ def test_a_trigger_that_watches_nothing_is_refused_on_save(slack_core_api: Modul
     assert "never fire" in check({"channels": ["general"], "direct_messages": "false"})
     assert check({"channels": [SUPPORT], "direct_messages": False}) is None
     assert check({"channels": [], "direct_messages": True}) is None
+
+
+# --- an outage is not a lost conversation -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "internal_error",
+        "fatal_error",
+        "service_unavailable",
+        "request_timeout",
+        "ratelimited",
+        "some_new_code",
+    ],
+)
+async def test_a_transient_error_fails_the_poll_and_keeps_every_position(
+    slack_source: ModuleType, slack: FakeSlack, slack_core_api: ModuleType, error: str
+) -> None:
+    import copy
+
+    import httpx
+
+    cursor = await baseline(slack_source, MENTIONS)
+    before = copy.deepcopy(cursor)
+    asked = slack.post(SUPPORT, ANN, f"{AT_BOT} written just before the outage")
+    said = slack.post(DM_ANN, ANN, "And a direct message")
+    slack.script("conversations.history", httpx.Response(200, json={"ok": False, "error": error}))
+
+    # The poll fails as a whole: core keeps the cursor it had and backs off.
+    with pytest.raises(slack_core_api.SlackError):
+        await slack_source.poll(LOGIN, MENTIONS, cursor)
+    assert cursor == before
+
+    # The next poll, from that same cursor, delivers what was written before.
+    result = await slack_source.poll(LOGIN, MENTIONS, cursor)
+    assert sorted(e.payload["message_id"] for e in result.events) == sorted(
+        [f"{SUPPORT}:{asked}", f"{DM_ANN}:{said}"]
+    )
+
+
+@pytest.mark.parametrize("error", ["channel_not_found", "not_in_channel", "is_archived"])
+async def test_a_conversation_that_is_gone_is_forgotten_alone(
+    slack_source: ModuleType, slack: FakeSlack, error: str
+) -> None:
+    import httpx
+
+    config = {**MENTIONS, "channels": [SALES, SUPPORT]}
+    cursor = await baseline(slack_source, config)
+    slack.post(SUPPORT, ANN, f"{AT_BOT} still heard")
+    slack.script("conversations.history", httpx.Response(200, json={"ok": False, "error": error}))
+
+    result = await slack_source.poll(LOGIN, config, cursor)
+
+    assert len(result.events) == 1
+    assert SALES not in result.next_cursor["channels"]
+    # Every other position is where it should be.
+    assert set(result.next_cursor["channels"]) == {SUPPORT, DM_ANN}
+    assert result.next_cursor["dm_since"] == cursor["dm_since"]
+
+
+@pytest.mark.parametrize(
+    "error", ["invalid_auth", "account_inactive", "token_revoked", "missing_scope"]
+)
+async def test_a_login_problem_fails_the_poll_and_touches_no_position(
+    slack_source: ModuleType, slack: FakeSlack, slack_core_api: ModuleType, error: str
+) -> None:
+    import copy
+
+    import httpx
+
+    cursor = await baseline(slack_source, MENTIONS)
+    before = copy.deepcopy(cursor)
+    slack.post(SUPPORT, ANN, f"{AT_BOT} hello")
+    slack.script("conversations.history", httpx.Response(200, json={"ok": False, "error": error}))
+
+    with pytest.raises(slack_core_api.SlackError):
+        await slack_source.poll(LOGIN, MENTIONS, cursor)
+    assert cursor == before

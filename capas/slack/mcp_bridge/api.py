@@ -98,6 +98,21 @@ _FILE = re.compile(r"F[A-Z0-9]{2,20}")
 _TS = re.compile(r"[1-9][0-9]{9}\.[0-9]{6}")
 _EMOJI = re.compile(r"[a-z0-9_+'\-]{1,80}(::skin-tone-[2-6])?")
 _CONTROL = re.compile("[\\x00-\\x1f\\x7f\\u2028\\u2029]")
+#: The errors that mean one conversation (or thread) is gone for this bot for
+#: good: only these make the poller forget its position. Everything else --
+#: `internal_error`, `fatal_error`, `service_unavailable`, `request_timeout`,
+#: `ratelimited`, a code nobody has seen yet -- is an outage: the poll fails,
+#: every position stays, and core tries again after its back-off. Token
+#: errors (`invalid_auth`, `missing_scope`, ...) fail the poll the same way.
+_GONE = frozenset(
+    {
+        "channel_not_found",
+        "not_in_channel",
+        "is_archived",
+        "thread_not_found",
+        "method_not_supported_for_channel_type",
+    }
+)
 _AUTH_ERRORS = frozenset(
     {"invalid_auth", "not_authed", "account_inactive", "token_revoked", "token_expired"}
 )
@@ -115,9 +130,11 @@ class SlackError(RuntimeError):
     """A failure worded for the agent and the operator: our own text, never
     the token. `reason` is "auth", "unreachable" or "invalid" when known."""
 
-    def __init__(self, message: str, *, reason: str | None = None) -> None:
+    def __init__(self, message: str, *, reason: str | None = None, code: str = "") -> None:
         super().__init__(message)
         self.reason = reason
+        #: Slack's own error code (`channel_not_found`), when Slack gave one.
+        self.code = code
 
 
 def _id(pattern: re.Pattern[str], value: Any, what: str, example: str) -> str:
@@ -352,7 +369,9 @@ class Client:
             raise SlackError(f"Slack did not answer as expected (HTTP {response.status_code}).")
         if body.get("ok"):
             return body
-        raise self._refusal(method, body)
+        refusal = self._refusal(method, body)
+        refusal.code = one_line(body.get("error"), 80)
+        raise refusal
 
     def _refusal(self, method: str, body: Mapping[str, Any]) -> SlackError:
         error = one_line(body.get("error") or "unknown_error", 80)
@@ -398,7 +417,9 @@ class Client:
             return SlackError("The bot already reacted with that emoji.", reason="invalid")
         if error == "invalid_name":
             return SlackError("`emoji` must be an emoji's name, like thumbsup.", reason="invalid")
-        return SlackError(f"Slack rejected {method}: {self.scrub(error)}", reason="invalid")
+        # An unknown code is not known to be the caller's mistake: no reason,
+        # so nobody treats an outage as "this does not exist".
+        return SlackError(f"Slack rejected {method}: {self.scrub(error)}")
 
     # --- who and where ----------------------------------------------------
 
@@ -570,7 +591,7 @@ class Client:
         that points anywhere else ends the download, and the token is never
         sent there."""
         for _hop in range(4):
-            if url.scheme != "https" or not _slack_host(url.host):
+            if not _slack_url(url):
                 raise SlackError(
                     "That file is not stored on Slack, so it is not fetched.", reason="invalid"
                 )
@@ -713,7 +734,7 @@ class Client:
         thread = await self._thread_for(channel, reply_to)
         ticket = await self.call("files.getUploadURLExternal", filename=name, length=len(data))
         url = httpx.URL(str(ticket.get("upload_url") or ""))
-        if url.scheme != "https" or not _slack_host(url.host):
+        if not _slack_url(url):
             raise SlackError("Slack named an upload address that is not Slack's.")
         stored = await self._send("POST", str(url), content=data)
         if stored.status_code != 200:
@@ -731,6 +752,12 @@ class Client:
 
 def _slack_host(host: str) -> bool:
     return host == "slack.com" or host.endswith(".slack.com")
+
+
+def _slack_url(url: httpx.URL) -> bool:
+    """A URL the token (or a file) may go to: https, a Slack host, and the
+    default port only."""
+    return url.scheme == "https" and _slack_host(url.host) and url.port in (None, 443)
 
 
 def _ts(raw: Mapping[str, Any]) -> tuple[int, int]:
@@ -1135,7 +1162,11 @@ async def poll(
         try:
             found = await fetch(last)
         except SlackError as exc:
-            if exc.reason != "invalid":
+            # Forgotten only when Slack says this conversation is gone for
+            # the bot. An outage, a rate limit, a token problem or a code
+            # we do not know fails the whole poll instead: core keeps the
+            # cursor as it was and nothing written meanwhile is lost.
+            if exc.code not in _GONE:
                 raise
             skipped.append(f"conversation {channel} cannot be read: {exc}")
             # Forgotten: when it can be read again it starts from then.
