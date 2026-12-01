@@ -143,13 +143,18 @@ async def usage(
     group_by: str = "department",
     period: Literal["month", "all"] = "month",
 ) -> list[PrincipalUsageDTO]:
-    """Token and cost totals per department or agent. `month` is the current
-    calendar month on the organisation's clock, `all` everything recorded."""
-    col = (
-        m.TokenUsageRecord.department_id
-        if group_by == "department"
-        else m.TokenUsageRecord.agent_id
-    )
+    """Token and cost totals per department, agent or provider. `month` is the
+    current calendar month on the organisation's clock, `all` everything
+    recorded. `provider` groups by the provider that billed each call, which
+    is not the agent's own provider when it runs on Auto or the call was the
+    Copilot's."""
+    col: Any
+    if group_by == "department":
+        col = m.TokenUsageRecord.department_id
+    elif group_by == "provider":
+        col = m.TokenUsageRecord.provider
+    else:
+        col = m.TokenUsageRecord.agent_id
     day = func.date_trunc("day", m.TokenUsageRecord.ts)
     # Explicit, not left to RLS alone: a session that is not tenant-bound (the
     # schema owner, a misconfigured role) would otherwise sum every tenant.
@@ -246,7 +251,11 @@ async def usage(
         totals[key]["cache_read"] += int(cache_read)
         totals[key]["cache_write"] += int(cache_write)
 
-    names = await _usage_group_names(db, group_by=group_by, groups=totals.keys())
+    names = (
+        {g: {"name": g} for g in totals}
+        if group_by == "provider"
+        else await _usage_group_names(db, group_by=group_by, groups=totals.keys())
+    )
     return [
         PrincipalUsageDTO(
             group=group,

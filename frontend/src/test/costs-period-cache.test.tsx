@@ -14,7 +14,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
 }));
 
 import { useUsage } from "@/lib/hooks";
-import { InputTokensMetric, PeriodSwitch, UnpricedNotice } from "@/routes/costs";
+import { InputTokensMetric, PeriodSwitch, UnpricedNotice, spendByProvider } from "@/routes/costs";
 
 function wrapper({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
@@ -79,5 +79,23 @@ describe("UnpricedNotice", () => {
       <UnpricedNotice rows={[{ unpricedTokens: 0, unpricedModels: [] }]} />,
     );
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("spendByProvider", () => {
+  it("lists the providers that billed, largest first, in dollars", () => {
+    expect(
+      spendByProvider([
+        { group: "opaas_ai", providerCostMicros: 1_500_000 },
+        { group: "anthropic", providerCostMicros: 4_000_000 },
+      ]),
+    ).toEqual([
+      ["anthropic", 4],
+      ["opaas_ai", 1.5],
+    ]);
+  });
+
+  it("is empty before the usage has loaded", () => {
+    expect(spendByProvider(undefined)).toEqual([]);
   });
 });

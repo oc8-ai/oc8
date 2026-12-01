@@ -2724,7 +2724,7 @@ export interface UsageDTO {
 export type UsagePeriod = "month" | "all";
 
 export function useUsage(
-  groupBy: "department" | "agent" = "department",
+  groupBy: "department" | "agent" | "provider" = "department",
   period: UsagePeriod = "month",
 ) {
   return useQuery({
