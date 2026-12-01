@@ -3339,6 +3339,11 @@ msgstr "Importeren uit bron"
 msgid "Importing…"
 msgstr "Importeren…"
 
+#, fuzzy
+#| msgid "The agent was changed. Please review and confirm the changes in your profile, under your personal assistants."
+msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
+msgstr "De agent is gewijzigd. Controleer en bevestig de wijzigingen in je profiel onder ‘Mijn persoonlijke assistenten’."
+
 msgid "In archive"
 msgstr "In archief"
 

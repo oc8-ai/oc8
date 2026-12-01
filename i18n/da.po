@@ -3851,6 +3851,9 @@ msgstr "Importér fra kilde"
 msgid "Importing…"
 msgstr "Importerer…"
 
+msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
+msgstr ""
+
 msgid "In archive"
 msgstr "I arkivet"
 

@@ -3593,6 +3593,9 @@ msgstr "Aus Quelle importieren"
 msgid "Importing…"
 msgstr "Importiere…"
 
+msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
+msgstr ""
+
 msgid "In archive"
 msgstr "Im Archiv"
 
