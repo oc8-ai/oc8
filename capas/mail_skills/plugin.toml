@@ -1,0 +1,18 @@
+# Mail skills: how to handle the usual kinds of mail well, for any agent that
+# looks after a mailbox (the personal mail assistant hires with them).
+#
+# Data only -- no Python. Each skill is one kind of mail, loaded only when that
+# kind arrives, so the mission stays short and the model holds one procedure at
+# a time. No `requires_tools`: the same skill fits an IMAP mailbox, Gmail and
+# Microsoft 365, which are different connections; a skill that uses another
+# system (a CRM, a calendar) says "when you have one".
+#
+# Deliberately SHORT (see standard_skills): an instruction stays in the
+# transcript for the rest of the run.
+
+[plugin]
+name = "mail_skills"
+version = "1.0.0"
+type = "skill"
+trust = "first_party"
+summary = "Skills for a mailbox: sort mail, answer a request with the facts, put a decision to the owner, spot phishing"
