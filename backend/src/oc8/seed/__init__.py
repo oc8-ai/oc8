@@ -1280,20 +1280,24 @@ async def _seed_demo_admin(session: AsyncSession) -> None:
     # Same canonical spelling as PasswordSetupRequest (`_normalized_address`).
     email = (settings.demo_email or "").strip().lower()
     password = settings.demo_password or ""
-    if not email or not password:
+    if not email or (not password and not settings.is_dev):
         print(
             "demo seed: OC8_DEMO_EMAIL/OC8_DEMO_PASSWORD not both set — "
             "skipping demo admin (password login will have nobody to authenticate)"
         )
         return
-    if len(password) < 8:
+    if password and len(password) < 8:
         raise ValueError("OC8_DEMO_PASSWORD must be at least 8 characters")
 
     tid = ACME_TENANT_ID
-    try:
-        password_hash = hash_password(password)
-    except PasswordHashingError as err:
-        raise ValueError(f"OC8_DEMO_PASSWORD could not be hashed: {err}") from err
+    # Development without a password: the admin is still seeded, without a
+    # password, so dev-login can pick them and their Copilot chats show.
+    password_hash: str | None = None
+    if password:
+        try:
+            password_hash = hash_password(password)
+        except PasswordHashingError as err:
+            raise ValueError(f"OC8_DEMO_PASSWORD could not be hashed: {err}") from err
 
     admin_role_id = det(tid, "role", "org_admin")
     session.add(
@@ -1311,9 +1315,13 @@ async def _seed_demo_admin(session: AsyncSession) -> None:
             role_id=admin_role_id,
             # No totp_grace_started_at: demo walkthroughs must not force 2FA
             # enrollment before anyone can open the Office.
+            onboarding_status="completed",
         )
     )
-    print(f"demo seed: password login ready for {email}")
+    if password_hash:
+        print(f"demo seed: password login ready for {email}")
+    else:
+        print(f"demo seed: {email} seeded without a password (development)")
 
 
 async def _seed_globex(session: AsyncSession) -> None:
@@ -1455,6 +1463,10 @@ async def run_seed(reset: bool = False) -> None:
                 # tests under the unauthenticated seed path.
                 if settings.is_demo:
                     await _seed_demo_admin(session2)
+                    # After the admin: the example chats are theirs.
+                    from oc8.seed.demo_current import seed_demo_copilot
+
+                    await seed_demo_copilot(session2, tenant_id=ACME_TENANT_ID)
                 else:
                     await _seed_globex(session2)
                 await session2.commit()

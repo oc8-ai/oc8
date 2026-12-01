@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     # could ship onto a reachable host by accident.
     demo_email: str = "demo@oc8.ai"
     demo_password: str = ""
+    # Optional live answers in the demo (only used when demo=True): an oc8 AI
+    # key the seed stores as the tenant's credential, so the Auto model, the
+    # Copilot and every agent on Auto really answer. Empty: the demo shows its
+    # seeded conversations and the models read "key missing".
+    demo_opaas_api_key: str = ""
+    demo_opaas_base_url: str = ""
 
     # Runtime DB connection (RLS-bound app role, async driver).
     database_url: str = "postgresql+asyncpg://oc8_app:oc8@localhost:5433/oc8"

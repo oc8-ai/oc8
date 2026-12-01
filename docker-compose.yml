@@ -273,6 +273,10 @@ services:
       <<: *backend-env
       OC8_SEED_ON_START: ${OC8_SEED_ON_START:-true}
       OC8_DEMO: ${OC8_DEMO:-false}
+      # Demo only: an oc8 AI key the seed stores as the tenant's credential,
+      # so the demo's Auto model and Copilot answer live. Only the seed reads it.
+      OC8_DEMO_OPAAS_API_KEY: ${OC8_DEMO_OPAAS_API_KEY:-}
+      OC8_DEMO_OPAAS_BASE_URL: ${OC8_DEMO_OPAAS_BASE_URL:-}
     volumes:
       # Seed installs/enables showcase capas when OC8_DEMO=true; discovery reads
       # this mount the same way backend/worker do.

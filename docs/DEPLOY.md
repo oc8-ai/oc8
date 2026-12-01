@@ -710,6 +710,23 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.37.0:** no migration. The demo seed (`OC8_DEMO=true`)
+  shows the current product: current models with an "Auto" model the Copilot
+  runs on, oc8 AI Echo and Sierra as its tiers, a team of six people, 30 days
+  of usage per person (some of it after hours), the chat and mail capas, and
+  example Copilot chats for the demo admin. With `OC8_DEMO_OPAAS_API_KEY` set
+  (read by the `migrate` service only), the seed stores the key as the demo
+  company's credential and Auto, the Copilot and every agent on Auto answer
+  live; every visitor of a hosted demo then spends tokens on that key. Under
+  `OC8_ENV=dev` the demo admin is now seeded without a password when
+  `OC8_DEMO_PASSWORD` is empty, so dev-login can pick them. The seed only runs
+  on an empty database: to bring an existing demo up to date, run
+  `docker compose exec backend oc8 seed --reset` (this deletes every row of
+  the demo instance). Outside the demo, `GET /handoffs` now also answers
+  `createdByName` (the agent's or person's name, "Flow" for a flow step),
+  `GET /usage` takes `group_by=provider` (spend per provider that billed it,
+  which the Costs overview now shows instead of each agent's own provider),
+  and the Models page names the agents behind each model and price row.
 - **Upgrading to 0.36.0:** no migration. A new capa, `community_bot`, is
   available under Capas: an agent template for a bot on Discord, Slack or
   both (see [Community bot](user/integrations/community-bot.md)); nothing
