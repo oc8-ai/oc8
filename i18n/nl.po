@@ -774,6 +774,9 @@ msgstr ""
 msgid "Approved by a person, but not carried out in this run."
 msgstr "Goedgekeurd door een persoon, maar niet uitgevoerd in deze run."
 
+msgid "Approved with your changes — the agent sends this version now."
+msgstr ""
+
 #, fuzzy
 #| msgid "Edit credential"
 msgid "Apps and credentials"
@@ -4664,6 +4667,9 @@ msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle 
 
 msgid "Only the beginning of the answer is shown."
 msgstr "Alleen het begin van het antwoord wordt getoond."
+
+msgid "Only the text and the subject can be changed."
+msgstr ""
 
 msgid "Only these actions"
 msgstr "Alleen deze acties"

@@ -840,6 +840,9 @@ msgstr ""
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
 
+msgid "Approved with your changes — the agent sends this version now."
+msgstr ""
+
 #, fuzzy
 #| msgid "Edit credential"
 msgid "Apps and credentials"
@@ -5044,6 +5047,9 @@ msgstr "Es werden nur On-Prem-Modelle angeboten: dieses Deployment leitet jedes 
 
 msgid "Only the beginning of the answer is shown."
 msgstr "Es wird nur der Anfang der Antwort gezeigt."
+
+msgid "Only the text and the subject can be changed."
+msgstr ""
 
 #, fuzzy
 #| msgid "Only these surfaces (optional)"
