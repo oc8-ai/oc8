@@ -107,3 +107,30 @@ async def test_the_owners_own_publish_keeps_their_confirmation(
         assert r.status_code in (200, 201), r.text
 
     assert await _reason(app_session, w, "a") is None
+
+
+async def test_a_change_beside_the_owners_is_not_confirmed_with_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """Something outside what the owner's change may move (here the
+    department's goal, part of `core`, beside a frame tools change) moved
+    meanwhile: it is somebody else's, so the confirmation stays waiting."""
+    from oc8.departments.owner_confirmation import (
+        TOOLS,
+        owners_change_begins,
+        owners_change_done,
+    )
+
+    w = await owned_world(app_session, tools={"a": _R}, tool_key="a")
+    async with app_session(w.tenant) as db:
+        change = await owners_change_begins(
+            db, w.department_id, w.member_id, touches=frozenset({TOOLS})
+        )
+        assert change is not None and not change.waiting
+        dept = await db.get(m.Department, w.department_id)
+        assert dept is not None
+        dept.goal = "Something an administrator wrote meanwhile"
+        await owners_change_done(db, change)
+        await db.commit()
+
+    assert await _reason(app_session, w, "a") == "agent_changed"

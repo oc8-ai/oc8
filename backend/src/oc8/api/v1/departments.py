@@ -60,7 +60,7 @@ from oc8.departments.frames import (
     deviation_counts,
     validate_frame_tools,
 )
-from oc8.departments.owner_confirmation import owners_change_begins, owners_change_done
+from oc8.departments.owner_confirmation import TOOLS, owners_change_begins, owners_change_done
 from oc8.departments.personal import (
     PersonalOwnerLeft,
     apply_held_tools,
@@ -584,7 +584,9 @@ async def set_department_tools(
 ) -> DepartmentToolsDTO:
     dept = await _get_department(db, dept_id)
     await lock_owned_frame(db, dept)
-    change = await owners_change_begins(db, dept.id, await _caller_member_id(db, _p))
+    change = await owners_change_begins(
+        db, dept.id, await _caller_member_id(db, _p), touches=frozenset({TOOLS})
+    )
     frame = dict(dept.frame or {})
     old_tools = dict(frame.get("tools", {}))
     try:

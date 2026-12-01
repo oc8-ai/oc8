@@ -68,7 +68,13 @@ from oc8.copilot.guardrail_interpret import (
     interpret_guardrails_from_instruction,
 )
 from oc8.departments.frames import clip_narrowing_to_frame
-from oc8.departments.owner_confirmation import owners_change_begins, owners_change_done
+from oc8.departments.owner_confirmation import (
+    CORE,
+    SKILLS,
+    TOOLS,
+    owners_change_begins,
+    owners_change_done,
+)
 from oc8.departments.personal import (
     PersonalDepartmentRefused,
     PersonalFrameViolation,
@@ -1326,7 +1332,9 @@ async def assign_skill(
         not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
     )
     principal = actor.principal
-    change = await owners_change_begins(db, agent.department_id, actor.member.id)
+    change = await owners_change_begins(
+        db, agent.department_id, actor.member.id, touches=frozenset({SKILLS})
+    )
     version = await db.get(m.SkillVersion, body.skill_version_id)
     if version is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "unknown skill version")
@@ -1432,7 +1440,9 @@ async def _publish_or_refuse(
     """
     # The owner's own publish in their personal department keeps their
     # confirmation (`owners_change_done`); anybody else's leaves it waiting.
-    change = await owners_change_begins(db, agent.department_id, published_by)
+    change = await owners_change_begins(
+        db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS})
+    )
     try:
         version = await publish_version(db, agent, note=note, published_by=published_by, meta=meta)
     except AwaitingHireApproval as exc:
