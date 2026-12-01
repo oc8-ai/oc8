@@ -518,6 +518,14 @@ async def save_may_stamp(db: AsyncSession, agent: m.Agent, *, held: bool | None)
     return await _owner_confirmations_hold(db, agent, owner)
 
 
+async def only_the_card_confirms(db: AsyncSession, row: m.AgentToolAccess, agent: m.Agent) -> bool:
+    """Whether saving `row` again would leave it unconfirmed (Ruling FR-C1):
+    in a department with an owner, a binding whose confirmation broke is
+    confirmed on the owner's card, not by saving it. The access card points
+    there instead of offering a save that changes nothing."""
+    return not await save_may_stamp(db, agent, held=await binding_held(db, row, agent))
+
+
 async def binding_held(
     db: AsyncSession, row: m.AgentToolAccess | None, agent: m.Agent
 ) -> bool | None:

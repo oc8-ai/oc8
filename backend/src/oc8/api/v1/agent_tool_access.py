@@ -27,6 +27,7 @@ from oc8.connections.access import (
     unconfirmed_reason,
 )
 from oc8.connections.access_write import write_tool_access
+from oc8.connections.confirmation import only_the_card_confirms
 from oc8.connections.credential_env import copied_missing
 from oc8.connections.integrations import Integration, installed_integrations
 from oc8.connections.login import holds_copied_login
@@ -129,6 +130,7 @@ async def _dto(
             "target_owner_name": names.get(owner) if owner else None,
             "needs_confirmation": reason is not None,
             "confirmation_reason": reason,
+            "owner_confirms": reason is not None and await only_the_card_confirms(db, row, agent),
         }
     )
 

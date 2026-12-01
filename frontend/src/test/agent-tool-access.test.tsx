@@ -24,6 +24,10 @@ vi.mock("@/lib/connections", async (importOriginal) => {
   };
 });
 
+vi.mock("@/components/personal-confirmation-notice", () => ({
+  PersonalConfirmationNotice: () => <section aria-label="owner card" />,
+}));
+
 import { AgentToolAccessPanel } from "@/components/connections/agent-tool-access";
 
 function renderPanel(mayManage = true, toolKeys = ["microsoft365"]) {
@@ -222,6 +226,24 @@ describe("AgentToolAccessPanel", () => {
         body: { mode: "fixed", oauthConnectionId: "m1", confirmShare: true },
       }),
     );
+  });
+
+  it("points to the owner's card where a save would not confirm", async () => {
+    access.mockReturnValue(
+      rows({
+        mode: "fixed",
+        oauthConnectionId: "m1",
+        targetLabel: "me@acme.de",
+        targetOwnerName: "Ich",
+        needsConfirmation: true,
+        confirmationReason: "agent_changed",
+        ownerConfirms: true,
+      }),
+    );
+    renderPanel();
+    expect(await screen.findByLabelText("owner card")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Bestätigen" })).not.toBeInTheDocument();
+    expect(setAccess).not.toHaveBeenCalled();
   });
 
   it("sends nothing when the owner cancels the re-confirmation", async () => {

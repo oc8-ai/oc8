@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { PersonalConfirmationNotice } from "@/components/personal-confirmation-notice";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
   type AccessOption,
@@ -219,7 +220,17 @@ function AccessRow({
                   "Dieser Zugang ist noch nicht bestätigt. Läufe, die ihn brauchen, schlagen fehl, bis er bestätigt ist.",
                 )}
           </p>
-          {boundOption && !disabled ? (
+          {row.ownerConfirms ? (
+            <>
+              <p className="mt-1 text-muted-foreground">
+                {t(
+                  "In a personal department the owner confirms changes on their card: in the profile, under personal assistants.",
+                  "In einem persönlichen Bereich bestätigt der Besitzer Änderungen auf seiner Karte: im Profil, bei den persönlichen Assistenten.",
+                )}
+              </p>
+              <PersonalConfirmationNotice />
+            </>
+          ) : boundOption && !disabled ? (
             <button
               type="button"
               disabled={busy}

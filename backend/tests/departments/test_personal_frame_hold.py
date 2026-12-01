@@ -21,6 +21,7 @@ from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.authz.pdp import ToolPolicy
 from oc8.connections.access import unconfirmed_reason
+from oc8.connections.confirmation import only_the_card_confirms
 from oc8.departments.personal import _apply_frame, apply_held_tools
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
@@ -211,6 +212,38 @@ async def test_a_change_the_policy_does_not_read_applies_and_breaks_the_confirma
     assert dept.frame["tools"]["a"]["default_connection_id"] == login
     assert dept.pending_frame_tools is None
     assert await _reason(app_session, w, "a") == "agent_changed"
+
+
+async def test_a_broken_confirmation_is_confirmed_on_the_owners_card(
+    app_session: AppSessionFactory,
+) -> None:
+    """Saving the binding again stamps nothing in a department with an owner,
+    so the access card must point to the owner's card, not offer a save."""
+    w = await owned_world(app_session, tools={"a": _R}, tool_key="a")
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        row = await db.scalar(
+            select(m.AgentToolAccess).where(
+                m.AgentToolAccess.agent_id == w.agent_id, m.AgentToolAccess.tool_key == "a"
+            )
+        )
+        assert agent is not None and row is not None
+        assert not await only_the_card_confirms(db, row, agent)
+
+    await _put_tools(
+        w.tenant, w.department_id, {"a": {**_R, "defaultConnectionId": str(uuid.uuid4())}}
+    )
+
+    assert await _reason(app_session, w, "a") == "agent_changed"
+    async with app_session(w.tenant) as db:
+        agent = await db.get(m.Agent, w.agent_id)
+        row = await db.scalar(
+            select(m.AgentToolAccess).where(
+                m.AgentToolAccess.agent_id == w.agent_id, m.AgentToolAccess.tool_key == "a"
+            )
+        )
+        assert agent is not None and row is not None
+        assert await only_the_card_confirms(db, row, agent)
 
 
 async def test_a_department_without_agents_takes_the_change_directly(
