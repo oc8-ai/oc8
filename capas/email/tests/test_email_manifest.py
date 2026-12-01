@@ -35,7 +35,7 @@ def _toml(relative: str) -> dict[str, Any]:
 def test_the_capa_is_a_tool_pack_at_version_one() -> None:
     manifest = _manifest()
     assert manifest.name == "email"
-    assert manifest.version == "1.1.1"
+    assert manifest.version == "1.2.0"
     assert manifest.type == "tool_pack"
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
@@ -90,6 +90,7 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
     assert scopes["modify"] == [
         "mail_send",
         "mail_reply",
+        "mail_draft",
         "mail_forward",
         "mail_move",
         "mail_mark_read",
@@ -178,6 +179,7 @@ def test_presets_default_to_approval_before_sending() -> None:
         "answer_on_its_own",
         "autonomous_with_limit",
         "no_deletions",
+        "drafts_only",
     }
     assert [k for k, p in presets.items() if p.recommended] == ["send_with_approval"]
     assert presets["read_only"].modify is False
@@ -200,6 +202,36 @@ def test_presets_default_to_approval_before_sending() -> None:
     assert "no daily" in answer.summary
     assert "anyone who writes" in answer.summary
     assert "Approval before sending" in answer.summary
+
+
+def test_drafts_only_never_sends() -> None:
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    presets = {p.key: p for p in manifest.tool_pack.connections[0].guardrail_presets}
+    drafts = presets["drafts_only"]
+    assert drafts.label == "Drafts only"
+    assert not drafts.recommended
+    assert (drafts.read, drafts.modify, drafts.approval_actions) == (True, True, [])
+    assert sorted(drafts.only) == sorted(
+        [
+            "mail_list_folders",
+            "mail_search",
+            "mail_get",
+            "mail_get_attachment",
+            "mail_draft",
+            "mail_mark_read",
+        ]
+    )
+    outward = manifest.tool_pack.connections[0].config["outward_tools"]
+    assert not set(outward) & set(drafts.only), "nothing in it reaches a person"
+    assert "never sends" in drafts.summary
+    # The same as a use-case library entry, as the other mail capas offer it.
+    discovered = find_plugin("email", [str(CAPAS_ROOT)])
+    assert discovered is not None and discovered.guardrail_library is not None
+    [library] = [
+        g for g in discovered.guardrail_library.guardrail if g.key == "mail_assistant_drafts_only"
+    ]
+    assert sorted(library.only) == sorted(drafts.only) and not library.approval_actions
 
 
 def test_autonomous_with_limit_sends_at_most_fifty_mails_a_day() -> None:

@@ -10,5 +10,5 @@ approval_actions = ["modify"]
 approval_eur = ""
 only = [
     "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
-    "mail_send", "mail_reply", "mail_forward", "mail_move", "mail_mark_read",
+    "mail_send", "mail_reply", "mail_draft", "mail_forward", "mail_move", "mail_mark_read",
 ]

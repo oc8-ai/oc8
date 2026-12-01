@@ -36,7 +36,10 @@ MAIL_CA_CERTIFICATE = "ca_certificate"
 # Everything else changes the mailbox or reaches a person.
 [connections.scopes]
 read = ["mail_list_folders", "mail_search", "mail_get", "mail_get_attachment"]
-modify = ["mail_send", "mail_reply", "mail_forward", "mail_move", "mail_mark_read", "mail_delete"]
+modify = [
+    "mail_send", "mail_reply", "mail_draft", "mail_forward", "mail_move", "mail_mark_read",
+    "mail_delete",
+]
 
 # `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
 # container mount (docker-compose.yml), as for microsoft365. Standard library
