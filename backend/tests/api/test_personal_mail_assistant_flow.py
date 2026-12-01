@@ -136,6 +136,17 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
     async with _http() as c:
         await _install(c, admin, "email", ["mcp:connect", "secrets:use"])
         template_id = await _install(c, admin, "personal_mail_assistant", [])
+        # Installed with the template (`plugin_depends`); enabled like any capa.
+        r = await c.get("/api/v1/capas", headers=admin)
+        assert r.status_code == 200, r.text
+        listed_capas = r.json()["items"] if isinstance(r.json(), dict) else r.json()
+        (skills_capa,) = [x for x in listed_capas if x["name"] == "mail_skills"]
+        r = await c.post(
+            f"/api/v1/capas/{skills_capa['id']}/enable",
+            json={"grantedPermissions": []},
+            headers=admin,
+        )
+        assert r.status_code == 200, r.text
         tool_key = await _mail_tool_key(app_session, tenant)
         async with app_session(tenant) as db:
             org = await db.get(m.Organization, tenant)
@@ -154,6 +165,7 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
         assert offer["agent"]["roleTitle"] == "Personal mail assistant"
         assert "mailbox" in offer["agent"]["mission"]
         assert {(t["kind"], t["source"]) for t in offer["agent"]["triggers"]} == {
+            ("cron", None),
             ("event", "email"),
             ("event", "google_workspace"),
             ("event", "microsoft365"),
@@ -199,10 +211,14 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
         triggers: list[Any] = list(
             (await db.execute(select(m.Trigger).where(m.Trigger.agent_id == agent_id))).scalars()
         )
-        assert [(t.kind, t.event_source, t.event_type) for t in triggers] == [
-            ("event", "email", "mail.received")
-        ]
-        (trigger,) = triggers
+        # The two scheduled runs (summary, follow-up) and the mail trigger of
+        # the capa the member chose.
+        crons = sorted(t.cron_expression for t in triggers if t.kind == "cron")
+        assert crons == ["0 6 * * 1-5", "30 6 * * 1-5"]
+        assert all(t.created_by_member_id == member_id for t in triggers)
+        events = [t for t in triggers if t.kind == "event"]
+        assert [(t.event_source, t.event_type) for t in events] == [("email", "mail.received")]
+        (trigger,) = events
         assert str(trigger.event_target_credential_id) == credential_id
         # The template names the folder; the filters added in email 1.2.0 stay empty.
         assert trigger.event_config == {
@@ -212,3 +228,25 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
         }
         assert trigger.enabled is True
         assert trigger.created_by_member_id == member_id
+
+        assigned = set(
+            (
+                await db.execute(
+                    select(m.Skill.name)
+                    .join(m.SkillVersion, m.SkillVersion.skill_id == m.Skill.id)
+                    .join(
+                        m.SkillAssignment, m.SkillAssignment.skill_version_id == m.SkillVersion.id
+                    )
+                    .where(m.SkillAssignment.agent_id == agent_id)
+                )
+            ).scalars()
+        )
+        assert assigned == {
+            "Sort a mail",
+            "Answer a request",
+            "Put a decision to the owner",
+            "Spot phishing",
+            "Arrange a meeting",
+            "Follow up",
+            "Daily summary",
+        }
