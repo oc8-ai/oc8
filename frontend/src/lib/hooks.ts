@@ -1092,6 +1092,23 @@ export interface TemplateTriggerPreview {
   cronExpression?: string | null;
   source?: string | null;
   eventType?: string | null;
+  /** An event trigger's settings as the template writes them (each a
+   *  string): what the wizard's form for it starts with. */
+  config?: Record<string, string> | null;
+}
+/** The settings the person hiring filled in for one template trigger, named
+ *  by its position in the template's `agent.triggers`. */
+export interface HireTriggerSettingsBody {
+  trigger: number;
+  settings: Record<string, string | boolean | string[]>;
+}
+/** A template trigger the hire created switched off: its settings are not
+ *  enough to listen with yet. */
+export interface TriggerOffDTO {
+  trigger: number;
+  source: string;
+  eventType: string;
+  reason: string;
 }
 /** What an agent template fills the hire wizard with. */
 export interface TemplateAgentPreview {
@@ -1107,6 +1124,13 @@ export interface AgentTemplateDTO {
   label: string;
   summary: string;
   agent: TemplateAgentPreview;
+  /** The capas it connects to: an organisation login enabled for the
+   *  department is chosen for one of these at hire ... */
+  connectionsAny?: TemplateConnectionDTO[];
+  /** ... or for several of them. */
+  connectionsSeveral?: boolean;
+  /** A login may be added for each of these. */
+  connectionsOptional?: TemplateConnectionDTO[];
 }
 export function useAgentTemplates(enabled = true) {
   return useQuery({
@@ -1120,7 +1144,10 @@ export function useInstantiateAgentTemplate() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ capaId, ...body }: InstantiateTemplateBody) =>
-      api.post<{ agentId: string }>(`/capas/${capaId}/instantiate`, body),
+      api.post<{ agentId: string; triggersOff?: TriggerOffDTO[] }>(
+        `/capas/${capaId}/instantiate`,
+        body,
+      ),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.agents }),
   });
 }
@@ -1135,6 +1162,10 @@ export interface HireOverridesBody {
 export interface InstantiateTemplateBody extends HireOverridesBody {
   capaId: string;
   departmentId: string;
+  /** For a template that connects to capas: the organisation logins chosen. */
+  connection?: HireConnectionBody;
+  optionalConnections?: HireConnectionBody[];
+  triggerSettings?: HireTriggerSettingsBody[];
 }
 /** What a hire grants the agent: tool keys and skill names. */
 export interface HireGrantsDTO {
@@ -1154,6 +1185,8 @@ export interface PersonalTemplateDTO {
   agent: TemplateAgentPreview;
   /** The member chooses a login for one of these at hire. */
   connectionsAny: TemplateConnectionDTO[];
+  /** They may choose more than one of them. */
+  connectionsSeveral?: boolean;
   /** The member may add a login for each of these. */
   connectionsOptional: TemplateConnectionDTO[];
 }
@@ -1172,6 +1205,7 @@ export interface HirePersonalBody extends HireOverridesBody {
   connection?: HireConnectionBody;
   optionalConnections?: HireConnectionBody[];
   confirmShare?: boolean;
+  triggerSettings?: HireTriggerSettingsBody[];
 }
 
 export function useMyPersonalDepartment(enabled = true) {
@@ -1270,7 +1304,10 @@ export function useHirePersonalTemplate() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: HirePersonalBody) =>
-      api.post<{ agentId: string; departmentId: string }>("/personal-department/agents", body),
+      api.post<{ agentId: string; departmentId: string; triggersOff?: TriggerOffDTO[] }>(
+        "/personal-department/agents",
+        body,
+      ),
     // The offer changed under the member: refetch it so the next hire sends
     // the fresh `hireToken` (the one-click button and the dialog share this).
     onError: (err) => {
@@ -2983,6 +3020,9 @@ export interface TriggerPollStatus {
 
 /** The skip reason of a polled trigger the agent's login changed under. */
 export const EVENT_TARGET_CHANGED = "event_target_changed";
+/** `lastSkipReason` of a polled trigger a hire created switched off because
+ *  its settings were not enough to listen with yet. */
+export const SETTINGS_INCOMPLETE = "settings_incomplete";
 /** A polled trigger held until the department's owner confirms the change. */
 export const NEEDS_CONFIRMATION = "needs_confirmation";
 

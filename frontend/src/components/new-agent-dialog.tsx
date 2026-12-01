@@ -44,8 +44,15 @@ import {
 import { eventSourceName } from "@/components/polled-event-trigger";
 import { type TriggerSettings, settingProblems } from "@/components/trigger-settings";
 import {
+  TemplateTriggerList,
+  templateTriggerBody,
+  templateTriggerProblems,
+  templateTriggerRows,
+} from "@/components/template-trigger-settings";
+import {
   type PersonalTemplateDTO,
   type TemplateAgentPreview,
+  type TriggerOffDTO,
   useAgentTemplates,
   useCreateAgent,
   useCreateAgentTrigger,
@@ -63,7 +70,11 @@ import {
   usePersonalTemplates,
 } from "@/lib/hooks";
 import { useMay } from "@/lib/governance-hooks";
-import { TemplateLoginFields, useTemplateLogins } from "@/components/personal-template-logins";
+import {
+  TemplateLoginFields,
+  type TemplateLoginSource,
+  useTemplateLogins,
+} from "@/components/personal-template-logins";
 import { hireErrorText } from "@/lib/personal-hire";
 import { useSetAgentNarrowing } from "@/lib/hooks-agent-detail";
 import { usePublishHireFollowUps } from "@/lib/agent-versions";
@@ -86,6 +97,9 @@ interface TemplateOption {
   agent: TemplateAgentPreview;
   /** Set for a personal template: its hire token and the logins it needs. */
   personal?: PersonalTemplateDTO;
+  /** Set for a department template that connects to capas: the organisation
+   *  logins it needs. */
+  connections?: TemplateLoginSource;
 }
 
 /** No template picked: `useTemplateLogins` needs one to hold state for. */
@@ -100,18 +114,6 @@ const NO_TEMPLATE: PersonalTemplateDTO = {
   connectionsAny: [],
   connectionsOptional: [],
 };
-
-/** The template's triggers in words. A personal template's event trigger
- *  is created only for the login the member chose (`alt`). */
-function templateTriggers(template: TemplateOption, alt: string | null): string[] {
-  return template.agent.triggers
-    .filter((tr) => tr.kind !== "event" || !template.personal || tr.source === alt)
-    .map((tr) =>
-      tr.kind === "event"
-        ? `${tr.taskText} (${tr.source ?? ""}: ${tr.eventType ?? ""})`
-        : `${tr.taskText} (${tr.cronExpression ?? ""})`,
-    );
-}
 
 function wizardSteps(t: (en: string, de?: string) => string) {
   return [
@@ -231,6 +233,16 @@ export function NewAgentDialog({
         label: tpl.label,
         summary: tpl.summary,
         agent: tpl.agent,
+        ...((tpl.connectionsAny?.length ?? 0) + (tpl.connectionsOptional?.length ?? 0) > 0
+          ? {
+              connections: {
+                capaId: tpl.capaId,
+                connectionsAny: tpl.connectionsAny ?? [],
+                connectionsOptional: tpl.connectionsOptional ?? [],
+                connectionsSeveral: tpl.connectionsSeveral,
+              },
+            }
+          : {}),
       })),
     ],
     [personalTemplates, deptTemplates],
@@ -251,7 +263,10 @@ export function NewAgentDialog({
   // the personal frame lacks is added to it on hire (they may change that
   // frame anyway). Everyone else picks from what the frame offers.
   const isAdmin = may("department:manage");
-  const logins = useTemplateLogins(personalTemplate ?? NO_TEMPLATE, isAdmin);
+  // The logins a template is bound to at hire: a member's own for a personal
+  // one, the organisation's for a department one.
+  const loginSource = personalTemplate ?? template?.connections ?? null;
+  const logins = useTemplateLogins(loginSource ?? NO_TEMPLATE, isAdmin && !!personalTemplate);
   const qc = useQueryClient();
   const hirePersonal = useHirePersonalTemplate();
   const instantiate = useInstantiateAgentTemplate();
@@ -268,6 +283,17 @@ export function NewAgentDialog({
   const [eventSettings, setEventSettings] = useState<TriggerSettings>({});
   const [eventTask, setEventTask] = useState("");
   const [showEventProblems, setShowEventProblems] = useState(false);
+  // What the person changed in the settings of the template's triggers, by
+  // the trigger's position in the template.
+  const [templateSettings, setTemplateSettings] = useState<Record<number, TriggerSettings>>({});
+  const [showTemplateProblems, setShowTemplateProblems] = useState(false);
+  const templateRows = useMemo(
+    () =>
+      template ? templateTriggerRows(template.agent.triggers, logins.chosen, triggerEvents) : [],
+    // `logins.chosen` is a new array each render: compare what it holds.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [template, logins.chosen.join(","), triggerEvents],
+  );
   const [cronExpression, setCronExpression] = useState(DEFAULT_CRON);
   // The zone the schedule is read in: the organisation's unless picked.
   const orgTimezone = useOrgTimezone();
@@ -346,6 +372,8 @@ export function NewAgentDialog({
     setEventSettings({});
     setEventTask("");
     setShowEventProblems(false);
+    setTemplateSettings({});
+    setShowTemplateProblems(false);
     setCronExpression(DEFAULT_CRON);
     setCredentialId({});
     setCredentialOwner({});
@@ -484,6 +512,8 @@ export function NewAgentDialog({
 
   function pickTemplate(capaId: string) {
     setTemplateId(capaId);
+    setTemplateSettings({});
+    setShowTemplateProblems(false);
     setTools([]);
     setToolPolicies({});
     setCredentialId({});
@@ -529,6 +559,12 @@ export function NewAgentDialog({
   // what the person changed in the wizard on top. A personal template binds
   // the member's own login they chose in the tools step.
   async function finishFromTemplate(picked: TemplateOption) {
+    if (Object.keys(templateTriggerProblems(templateRows, templateSettings, t)).length > 0) {
+      setShowTemplateProblems(true);
+      return;
+    }
+    const triggerSettings = templateTriggerBody(templateRows, templateSettings);
+    const changed = triggerSettings.length > 0 ? { triggerSettings } : {};
     const overrides = {
       name: identity.name.trim(),
       roleTitle: identity.role,
@@ -537,6 +573,7 @@ export function NewAgentDialog({
       avatarColor: AVATAR_COLORS[identity.avatarIdx],
     };
     let agentId: string;
+    let triggersOff: TriggerOffDTO[] = [];
     try {
       if (picked.personal) {
         let hireToken = picked.personal.hireToken;
@@ -553,15 +590,20 @@ export function NewAgentDialog({
           ...overrides,
           ...logins.body(),
           confirmShare: true,
+          ...changed,
         });
         agentId = hired.agentId;
+        triggersOff = hired.triggersOff ?? [];
       } else {
         const hired = await instantiate.mutateAsync({
           capaId: picked.capaId,
           departmentId: identity.departmentId,
           ...overrides,
+          ...(picked.connections ? logins.body() : {}),
+          ...changed,
         });
         agentId = hired.agentId;
+        triggersOff = hired.triggersOff ?? [];
       }
     } catch (err) {
       toast.error(t("Could not hire agent", "Agent konnte nicht eingestellt werden"), {
@@ -590,6 +632,29 @@ export function NewAgentDialog({
       }
     }
     toast.success(t("Agent hired", "Agent eingestellt"), { description: identity.name });
+    if (triggersOff.length > 0) {
+      toast.warning(
+        triggersOff.length === 1
+          ? t(
+              "A trigger is switched off until its settings are complete",
+              "Ein Auslöser ist ausgeschaltet, bis seine Einstellungen vollständig sind",
+            )
+          : t(
+              "Some triggers are switched off until their settings are complete",
+              "Einige Auslöser sind ausgeschaltet, bis ihre Einstellungen vollständig sind",
+            ),
+        {
+          description: [
+            ...triggersOff.map((off) => `${off.source}: ${off.reason}`),
+            t(
+              "Complete them on the agent's page under Trigger, then switch them on.",
+              "Vervollständige sie auf der Seite des Agenten unter Auslöser und schalte sie dann ein.",
+            ),
+          ].join(" "),
+          duration: 15000,
+        },
+      );
+    }
     reset();
     onOpenChange(false);
     navigate({ to: "/agents/$id", params: { id: agentId } });
@@ -828,7 +893,7 @@ export function NewAgentDialog({
       ? identity.name.trim().length > 0 &&
         identity.role.trim().length > 0 &&
         departmentChoices.some((d) => d.id === identity.departmentId)
-      : stepKey === "tools" && personalTemplate
+      : stepKey === "tools" && loginSource
         ? logins.ready
         : true;
 
@@ -969,8 +1034,12 @@ export function NewAgentDialog({
             <TemplateToolsStep
               template={template}
               loginsSection={
-                personalTemplate ? (
-                  <TemplateLoginFields logins={logins} departmentId={identity.departmentId} />
+                loginSource ? (
+                  <TemplateLoginFields
+                    logins={logins}
+                    departmentId={identity.departmentId}
+                    organisationOnly={!personalTemplate}
+                  />
                 ) : null
               }
             />
@@ -1121,15 +1190,20 @@ export function NewAgentDialog({
           {stepKey === "launch" && (
             <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,320px)]">
               <div className="space-y-4">
-                {template && template.agent.triggers.length > 0 && (
+                {template && templateRows.length > 0 && (
                   <Field label={t("From the template", "Aus der Vorlage")}>
-                    <ul className="space-y-1 text-sm">
-                      {templateTriggers(template, logins.alt).map((label) => (
-                        <li key={label} className="flex items-center gap-1.5">
-                          <Zap className="h-3.5 w-3.5 text-primary" /> {label}
-                        </li>
-                      ))}
-                    </ul>
+                    <TemplateTriggerList
+                      rows={templateRows}
+                      edited={templateSettings}
+                      onEdit={(index, next) =>
+                        setTemplateSettings((prev) => ({ ...prev, [index]: next }))
+                      }
+                      problems={
+                        showTemplateProblems
+                          ? templateTriggerProblems(templateRows, templateSettings, t)
+                          : {}
+                      }
+                    />
                   </Field>
                 )}
                 <Field

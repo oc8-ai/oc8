@@ -367,6 +367,11 @@ describe("polled event trigger", () => {
     expect(screen.getByText(/waiting for the owner's confirmation/i)).toBeInTheDocument();
   });
 
+  it("says that a trigger created switched off needs its settings completed", () => {
+    panel({ ...TRIGGER, enabled: false, lastSkipReason: "settings_incomplete" });
+    expect(screen.getByText(/Settings incomplete: created switched off/)).toBeInTheDocument();
+  });
+
   it("says when it was switched off because the mailbox changed", () => {
     panel({ ...TRIGGER, enabled: false, lastSkipReason: "event_target_changed" });
 
