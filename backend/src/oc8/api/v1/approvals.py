@@ -12,6 +12,7 @@ from oc8.api.v1._serializers import approval_to_dto
 from oc8.approvals import (
     AlreadyDecided,
     EffectRefused,
+    InvalidEdit,
     NotYourDepartment,
     NotYourSayAtAll,
     UnknownDecision,
@@ -49,6 +50,9 @@ async def decide(
     if ar is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
     allow = body.always_allow and body.decision == "approve"
+    if allow and body.arguments is not None:
+        # A rule is made from the call as held; an edited call is a one-off.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)
     if allow and not rule_eligible(ar):
         # Before deciding: a refused rule must not leave a decision behind.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)
@@ -61,6 +65,7 @@ async def decide(
             actor=actor,
             reason=body.reason,
             option=body.option,
+            arguments=body.arguments,
         )
     except NotYourDepartment as exc:
         # The funnel's defence in depth, and unreachable while `load_for_actor`
@@ -81,6 +86,8 @@ async def decide(
     except AlreadyDecided as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     except UnknownOption as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except InvalidEdit as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except EffectRefused as exc:
         # The decision could not take effect (the agent builder's name taken,

@@ -158,6 +158,9 @@ export interface Approval {
   // What is actually being held. The whole reason the detail pane exists.
   toolName?: string | null;
   toolArguments?: Record<string, unknown>;
+  // What the approver changed before approving (only a message's text); empty
+  // or absent when the call ran as held.
+  editedArguments?: Record<string, unknown>;
   titleTranslations?: Record<string, string>;
   detailTranslations?: Record<string, string>;
   // Structured "why" behind a PDP-raised approval -- `ApprovalDTO.reasonContext`
@@ -2407,6 +2410,7 @@ export function useDecideApproval() {
       decision,
       reason,
       option,
+      arguments: args,
     }: {
       approvalId: string;
       decision: string;
@@ -2414,7 +2418,16 @@ export function useDecideApproval() {
       // Which of the agent's proposed options was picked. Free text travels
       // either way, so an operator can choose one, write an instruction, or both.
       option?: string | null;
-    }) => api.post<Approval>(`/approvals/${approvalId}/decision`, { decision, reason, option }),
+      // A held call's arguments as the person edited them ("edit, then
+      // send"): only its message's text may differ, the server refuses more.
+      arguments?: Record<string, unknown>;
+    }) =>
+      api.post<Approval>(`/approvals/${approvalId}/decision`, {
+        decision,
+        reason,
+        option,
+        ...(args ? { arguments: args } : {}),
+      }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["approvals"] }),
   });
 }
