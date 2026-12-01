@@ -13,6 +13,7 @@ import {
   type TriggerEventConfigField,
   type TriggerEventDTO,
   type TriggerSettingValue,
+  type TriggerSettingsLogin,
   useTriggerSettingOptions,
 } from "@/lib/hooks";
 import { type Lang, resolveTranslation, useLang, useT } from "@/lib/i18n";
@@ -329,6 +330,7 @@ function ListInput({
 
 function SettingField({
   agentId,
+  login,
   event,
   field,
   value,
@@ -336,6 +338,7 @@ function SettingField({
   problem,
 }: {
   agentId?: string;
+  login?: TriggerSettingsLogin;
   event: TriggerEventDTO;
   field: TriggerEventConfigField;
   value: TriggerSettingValue;
@@ -352,18 +355,20 @@ function SettingField({
     event,
     field.key,
     fromConnection,
+    login,
   );
   const choices = fromConnection
     ? (fetched?.options ?? [])
     : (field.options ?? []).map((o) => ({ value: o.value, label: optionLabel(o, lang) }));
-  // The connection could not be asked (or there is no agent yet): type it.
-  const typed = fromConnection && !isLoading && (!agentId || !fetched?.available);
+  // The connection could not be asked (or there is neither an agent nor a
+  // login yet): type it.
+  const typed = fromConnection && !isLoading && ((!agentId && !login) || !fetched?.available);
   const listId = `trigger-setting-${event.source}-${field.key}`;
 
   const note = (
     <>
       {help && <span className="mt-1 block text-[11px] text-muted-foreground">{help}</span>}
-      {fromConnection && typed && agentId && (
+      {fromConnection && typed && (agentId || login) && (
         <span className="mt-1 block text-[11px] text-muted-foreground">
           {t(
             "The choices could not be read from the connection. Type the value.",
@@ -472,15 +477,18 @@ function SettingField({
 }
 
 /** Every setting of the event, in the capa's order. `agentId` lets the
- *  choices come from the agent's connection; without it they are typed. */
+ *  choices come from the agent's connection, `login` from a login chosen
+ *  before the agent exists; without either they are typed. */
 export function TriggerSettingsForm({
   agentId,
+  login,
   event,
   settings,
   onChange,
   problems = {},
 }: {
   agentId?: string;
+  login?: TriggerSettingsLogin;
   event: TriggerEventDTO;
   settings: TriggerSettings;
   onChange: (next: TriggerSettings) => void;
@@ -492,6 +500,7 @@ export function TriggerSettingsForm({
         <SettingField
           key={field.key}
           agentId={agentId}
+          login={login}
           event={event}
           field={field}
           value={settings[field.key] ?? defaultSetting(field)}

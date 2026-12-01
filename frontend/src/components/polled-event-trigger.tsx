@@ -27,6 +27,7 @@ import { type AgentToolAccess, useAgentToolAccess } from "@/lib/connections";
 import {
   EVENT_TARGET_CHANGED,
   NEEDS_CONFIRMATION,
+  SETTINGS_INCOMPLETE,
   type TriggerDTO,
   type TriggerEventDTO,
   useCreateAgentTrigger,
@@ -414,6 +415,7 @@ function PollStatusLine({ trigger }: { trigger: TriggerDTO }) {
   const status = trigger.pollStatus;
   const changed = !trigger.enabled && trigger.lastSkipReason === EVENT_TARGET_CHANGED;
   const waiting = trigger.lastSkipReason === NEEDS_CONFIRMATION;
+  const incomplete = !trigger.enabled && trigger.lastSkipReason === SETTINGS_INCOMPLETE;
   const failing =
     !!status?.lastError &&
     !!status.lastErrorAt &&
@@ -433,6 +435,14 @@ function PollStatusLine({ trigger }: { trigger: TriggerDTO }) {
               )
             : t("Not checked yet", "Noch nicht geprüft")}
       </p>
+      {incomplete && (
+        <p role="status">
+          {t(
+            "Settings incomplete: created switched off. Edit it, fill in what it should listen to, then switch it on.",
+            "Einstellungen unvollständig: ausgeschaltet angelegt. Bearbeite ihn, trage ein, worauf er hören soll, und schalte ihn dann ein.",
+          )}
+        </p>
+      )}
       {waiting && (
         <p role="status">
           {t(

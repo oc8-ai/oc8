@@ -35,6 +35,11 @@ class SettingRefused(ValueError):
     """A value its setting does not take. The text is ours and safe to show."""
 
 
+class SettingMissing(SettingRefused):
+    """A required setting without a value: nothing is wrong with what was
+    given, something is still to be filled in."""
+
+
 def default_value(field: TriggerConfigField) -> SettingValue:
     if field.kind == "boolean":
         return field.default == "true"
@@ -126,7 +131,7 @@ def clean_value(field: TriggerConfigField, given: Any) -> SettingValue:
         assert isinstance(value, str)
         _one_of(field, [value])
     if field.required and not value:
-        raise SettingRefused(f"the setting {field.key!r} is required")
+        raise SettingMissing(f"the setting {field.key!r} is required")
     return value
 
 

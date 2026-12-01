@@ -1,4 +1,4 @@
-"""A personal template's `connections_any`, `connections_optional` and `triggers`."""
+"""An agent template's `connections_any`, `connections_optional` and `triggers`."""
 
 from __future__ import annotations
 
@@ -47,6 +47,20 @@ def test_a_personal_template_declares_alternatives_and_triggers() -> None:
     assert tpl.triggers[1].config == {}
 
 
+def test_a_department_agent_template_declares_them_too() -> None:
+    mf = _agent(connections_any=["a", "b"], connections_several=True, triggers=[CRON, EVENT])
+    tpl = mf.agent_template
+    assert tpl is not None
+    assert tpl.scope == "department"
+    assert tpl.connections_several is True
+    assert isinstance(tpl.triggers[1], TemplateAgentEventTrigger)
+
+
+def test_choosing_several_needs_alternatives() -> None:
+    with pytest.raises(ValidationError, match="connections_several"):
+        _agent(connections_optional=["a"], connections_several=True)
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -55,9 +69,19 @@ def test_a_personal_template_declares_alternatives_and_triggers() -> None:
         {"triggers": [CRON]},
     ],
 )
-def test_a_department_template_cannot_declare_connections(extra: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="personal"):
-        _agent(**extra)
+def test_an_agent_of_a_department_template_cannot_declare_connections(
+    extra: dict[str, Any],
+) -> None:
+    """Instantiating a department binds no login and creates no event trigger."""
+    with pytest.raises(ValidationError, match="only an agent template may"):
+        Manifest.model_validate(
+            {
+                "name": "team",
+                "version": "1.0.0",
+                "type": "department_template",
+                "department_template": {"agents": [{"name": "Mia", **extra}]},
+            }
+        )
 
 
 def test_an_event_trigger_must_name_a_declared_connection() -> None:

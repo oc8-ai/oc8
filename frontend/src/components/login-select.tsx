@@ -40,6 +40,7 @@ export function LoginSelect({
   service,
   departmentId,
   personal,
+  organisationOnly = false,
   value,
   onChange,
   ariaLabel,
@@ -50,6 +51,8 @@ export function LoginSelect({
   service: LoginService;
   departmentId: string;
   personal: boolean;
+  /** Offer the organisation's logins alone, and connect a new one as one. */
+  organisationOnly?: boolean;
   value: string;
   onChange: (id: string, owner: LoginOwner) => void;
   ariaLabel: string;
@@ -62,7 +65,7 @@ export function LoginSelect({
   onClear?: () => void;
 }) {
   const t = useT();
-  const options = useLoginOptions(service, { departmentId, personal });
+  const options = useLoginOptions(service, { departmentId, personal, organisationOnly });
   const [connecting, setConnecting] = useState(false);
   const own = options.filter((o) => o.owner === "me");
   const shared = options.filter((o) => o.owner === "organisation");
@@ -169,7 +172,7 @@ export function LoginSelect({
           integration={service.integration}
           open={connecting}
           onOpenChange={setConnecting}
-          defaultOwner="me"
+          defaultOwner={organisationOnly ? "organisation" : "me"}
         />
       )}
     </>

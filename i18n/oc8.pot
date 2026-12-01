@@ -239,6 +239,9 @@ msgstr ""
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr ""
 
+msgid "A trigger is switched off until its settings are complete"
+msgstr ""
+
 msgid "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works."
 msgstr ""
 
@@ -1340,6 +1343,9 @@ msgstr ""
 msgid "Choose LLM"
 msgstr ""
 
+msgid "Choose one or more. The agent reads and acts with these logins."
+msgstr ""
+
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
 msgstr ""
 
@@ -1425,6 +1431,9 @@ msgid "Compare"
 msgstr ""
 
 msgid "Complete it under Settings → Connections."
+msgstr ""
+
+msgid "Complete them on the agent's page under Trigger, then switch them on."
 msgstr ""
 
 msgid "Complete these live checks before inviting pilot users."
@@ -5669,6 +5678,9 @@ msgstr ""
 msgid "Saved once you hire the agent."
 msgstr ""
 
+msgid "Saved once you hire the agent. A trigger whose settings are not enough to listen yet is created switched off: complete it on the agent's page and switch it on there."
+msgstr ""
+
 msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
 msgstr ""
 
@@ -5963,6 +5975,9 @@ msgstr ""
 msgid "Settings"
 msgstr ""
 
+msgid "Settings incomplete: created switched off. Edit it, fill in what it should listen to, then switch it on."
+msgstr ""
+
 msgid "Setup failed"
 msgstr ""
 
@@ -6183,6 +6198,9 @@ msgid "Soft-delete this person. They leave the users list and cannot sign in."
 msgstr ""
 
 msgid "Some tools are turned off for this department"
+msgstr ""
+
+msgid "Some triggers are switched off until their settings are complete"
 msgstr ""
 
 msgid "Somebody already decided this."
@@ -7863,6 +7881,9 @@ msgid "Where this person stands, and at which level."
 msgstr ""
 
 msgid "Which account should it use?"
+msgstr ""
+
+msgid "Which accounts should it use?"
 msgstr ""
 
 msgid "Which model should think?"

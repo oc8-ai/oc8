@@ -50,7 +50,17 @@ export function enabledFor(cred: CredentialDTO, departmentId: string): boolean {
  *  an administrator (who may bind any) is hiring. */
 export function useLoginOptions(
   service: LoginService,
-  { departmentId, personal }: { departmentId: string; personal: boolean },
+  {
+    departmentId,
+    personal,
+    organisationOnly = false,
+  }: {
+    departmentId: string;
+    personal: boolean;
+    /** Leave the person's own logins out: a hire that binds only what the
+     *  organisation set up for the department. */
+    organisationOnly?: boolean;
+  },
 ): LoginOption[] {
   const may = useMay();
   const isAdmin = may("integration:manage");
@@ -58,12 +68,12 @@ export function useLoginOptions(
   const orgWanted = service.kind !== "oauth" && !!service.credentialType && may("secret:view");
   const { data: org } = useCredentials(service.credentialType ?? undefined, orgWanted);
   return useMemo(() => {
-    const own = (Array.isArray(mine) ? mine : [])
+    const own = (!organisationOnly && Array.isArray(mine) ? mine : [])
       .filter((c) => ownUsable(c, service))
       .map((c) => ({ id: c.id, label: c.accountLabel, owner: "me" as const }));
     const shared = (orgWanted && Array.isArray(org) ? org : [])
       .filter((c) => (personal || !isAdmin ? enabledFor(c, departmentId) : true))
       .map((c) => ({ id: c.id, label: c.name, owner: "organisation" as const }));
     return [...own, ...shared];
-  }, [mine, org, orgWanted, service, personal, isAdmin, departmentId]);
+  }, [mine, org, orgWanted, service, personal, organisationOnly, isAdmin, departmentId]);
 }

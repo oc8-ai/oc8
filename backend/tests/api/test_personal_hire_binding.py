@@ -655,6 +655,255 @@ async def test_a_failing_trigger_leaves_nothing_and_does_not_use_up_the_cap(
     assert hired.status_code == 201, hired.text
 
 
+# --- several alternatives, and the settings of the template's triggers ------------------
+
+
+async def _second_capa(
+    app_session: AppSessionFactory,
+    world: World,
+    *,
+    config: list[dict[str, Any]] | None = None,
+    check: Any = None,
+) -> str:
+    """Another polled capa, in the personal frame, taking logins of the same
+    type as the world's."""
+    other = f"ev_{uuid.uuid4().hex[:10]}"
+    await install_capa(app_session, world.tenant, other, f"{other}_tools", config=config)
+    async with app_session(world.tenant) as db:
+        org = await db.get(m.Organization, world.tenant)
+        assert org is not None
+        org.settings = {
+            **org.settings,
+            FRAME_KEY: {**org.settings[FRAME_KEY], f"{other}_tools": dict(_TOOLS)},
+        }
+    register_poller(
+        other,
+        EVENT_TYPE,
+        FakePoller(baseline_then(lambda _c: [])),
+        credential_type=CREDENTIAL_TYPE,
+        check=check,
+    )
+    return other
+
+
+async def test_several_alternatives_are_bound_only_when_the_template_says_so(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    other = await _second_capa(app_session, world)
+    both = {
+        "connection": _own(world),
+        "optionalConnections": [{"integration": other, "credentialId": str(world.credential_id)}],
+        "confirmShare": True,
+    }
+    connections = {
+        "connections_any": [world.source, other],
+        "triggers": [_event(world.source), _event(other)],
+    }
+    one = await _capa(app_session, world.tenant, _template("one", **connections))
+    several = await _capa(
+        app_session, world.tenant, _template("several", connections_several=True, **connections)
+    )
+
+    refused = await _hire(world.tenant, {"capaId": one, **both})
+    hired = await _hire(world.tenant, {"capaId": several, **both})
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == {"error": "connection_not_offered"}
+    assert hired.status_code == 201, hired.text
+    agent_id = uuid.UUID(hired.json()["agentId"])
+    triggers = await _triggers(app_session, world.tenant, agent_id)
+    assert sorted(str(t.event_source) for t in triggers) == sorted([world.source, other])
+    assert all(t.enabled for t in triggers)
+    async with app_session(world.tenant) as db:
+        rows = (
+            await db.execute(
+                select(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == agent_id)
+            )
+        ).scalars()
+        assert {row.tool_key for row in rows} == {world.tool_key, f"{other}_tools"}
+    async with _http() as http:
+        listed = await http.get(
+            "/api/v1/personal-department/templates", headers=_headers(world.tenant)
+        )
+    by_id = {t["capaId"]: t for t in listed.json()}
+    assert by_id[several]["connectionsSeveral"] is True
+    assert "connectionsSeveral" not in by_id[one]
+
+
+async def test_the_hire_names_the_settings_of_a_template_trigger(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    cid = await _offered(
+        app_session, world, triggers=[_cron(), _event(world.source, config={"folder": "in"})]
+    )
+    async with _http() as http:
+        listed = await http.get(
+            "/api/v1/personal-department/templates", headers=_headers(world.tenant)
+        )
+    (offer,) = listed.json()
+    # What the wizard's form for the trigger starts with.
+    assert [t.get("config") for t in offer["agent"]["triggers"]] == [None, {"folder": "in"}]
+
+    r = await _hire(
+        world.tenant,
+        {
+            "capaId": cid,
+            "connection": _own(world),
+            "confirmShare": True,
+            "triggerSettings": [{"trigger": 1, "settings": {"folder": "Archive"}}],
+        },
+    )
+
+    assert r.status_code == 201, r.text
+    assert r.json()["triggersOff"] == []
+    triggers = await _triggers(app_session, world.tenant, uuid.UUID(r.json()["agentId"]))
+    (event,) = [t for t in triggers if t.kind == "event"]
+    assert event.event_config == {"folder": "Archive"}
+    assert event.enabled is True
+
+
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [
+        ([{"key": "watch", "label": "Watch", "kind": "list"}], "Choose what to watch."),
+        (
+            [{"key": "watch", "label": "Watch", "kind": "list", "required": True}],
+            "the setting 'watch' is required",
+        ),
+    ],
+)
+async def test_a_trigger_whose_settings_are_not_enough_yet_is_created_switched_off(
+    app_session: AppSessionFactory, config: list[dict[str, Any]], reason: str
+) -> None:
+    """Not a failed hire: the trigger is there, off, and the answer says why.
+    With the settings filled in at hire it listens from the start."""
+    world = await _world(app_session)
+    other = await _second_capa(
+        app_session,
+        world,
+        config=config,
+        check=lambda c: None if c.get("watch") else "Choose what to watch.",
+    )
+    cid = await _capa(
+        app_session,
+        world.tenant,
+        _template("watcher", connections_any=[other], triggers=[_event(other)]),
+    )
+    body = {
+        "capaId": cid,
+        "connection": {"integration": other, "credentialId": str(world.credential_id)},
+        "confirmShare": True,
+    }
+
+    off = await _hire(world.tenant, body)
+    on = await _hire(
+        world.tenant, {**body, "triggerSettings": [{"trigger": 0, "settings": {"watch": "a, b"}}]}
+    )
+
+    assert off.status_code == 201, off.text
+    assert off.json()["triggersOff"] == [
+        {"trigger": 0, "source": other, "eventType": EVENT_TYPE, "reason": reason}
+    ]
+    (trigger,) = await _triggers(app_session, world.tenant, uuid.UUID(off.json()["agentId"]))
+    assert trigger.enabled is False
+    assert trigger.last_skip_reason == "settings_incomplete"
+    assert trigger.event_config == {"watch": []}
+    assert on.status_code == 201, on.text
+    assert on.json()["triggersOff"] == []
+    (trigger,) = await _triggers(app_session, world.tenant, uuid.UUID(on.json()["agentId"]))
+    assert trigger.enabled is True and trigger.last_skip_reason is None
+    assert trigger.event_config == {"watch": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    ("settings", "says"),
+    [
+        ({"trigger": 1, "settings": {"box": "x"}}, "takes no setting 'box'"),
+        ({"trigger": 1, "settings": {"folder": 7}}, "must be text"),
+        # A schedule takes no settings, nor does a trigger the template lacks.
+        ({"trigger": 0, "settings": {"folder": "x"}}, "trigger 0 of the template"),
+        ({"trigger": 5, "settings": {}}, "trigger 5 of the template"),
+    ],
+)
+async def test_settings_a_template_trigger_does_not_take_refuse_the_hire(
+    app_session: AppSessionFactory, settings: dict[str, Any], says: str
+) -> None:
+    world = await _world(app_session)
+    cid = await _offered(app_session, world, triggers=[_cron(), _event(world.source)])
+
+    r = await _hire(
+        world.tenant,
+        {
+            "capaId": cid,
+            "connection": _own(world),
+            "confirmShare": True,
+            "triggerSettings": [settings],
+        },
+    )
+
+    assert r.status_code == 422, r.text
+    assert says in str(r.json()["detail"])
+    await _nothing_left(app_session, world.tenant)
+
+
+async def test_a_refusal_that_is_not_about_the_settings_is_not_blamed_on_them(
+    app_session: AppSessionFactory,
+) -> None:
+    """The capa has no poller: the template's trigger cannot be created at
+    all. That is the template's failure (400), whatever settings were named."""
+    world = await _world(app_session)
+    other = f"ev_{uuid.uuid4().hex[:10]}"
+    await install_capa(app_session, world.tenant, other, f"{other}_tools")
+    async with app_session(world.tenant) as db:
+        org = await db.get(m.Organization, world.tenant)
+        assert org is not None
+        org.settings = {
+            **org.settings,
+            FRAME_KEY: {**org.settings[FRAME_KEY], f"{other}_tools": dict(_TOOLS)},
+        }
+    cid = await _capa(
+        app_session,
+        world.tenant,
+        _template("deaf", connections_any=[other], triggers=[_event(other)]),
+    )
+
+    r = await _hire(
+        world.tenant,
+        {
+            "capaId": cid,
+            "connection": {"integration": other, "credentialId": str(world.credential_id)},
+            "confirmShare": True,
+            "triggerSettings": [{"trigger": 0, "settings": {"folder": "x"}}],
+        },
+    )
+
+    assert r.status_code == 400, r.text
+    assert "invalid trigger in template" in r.json()["detail"]
+    await _nothing_left(app_session, world.tenant)
+
+
+async def test_settings_for_an_event_that_takes_none_refuse_the_hire(
+    app_session: AppSessionFactory,
+) -> None:
+    """A pushed event has no settings: naming some is refused, not dropped."""
+    world = await _world(app_session)
+    pushed = {**_event(world.source), "event_type": "pushed.thing"}
+    cid = await _offered(app_session, world, triggers=[pushed])
+    body = {"capaId": cid, "connection": _own(world), "confirmShare": True}
+
+    refused = await _hire(
+        world.tenant, {**body, "triggerSettings": [{"trigger": 0, "settings": {"folder": "x"}}]}
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert "trigger 0 of the template takes no settings" in str(refused.json()["detail"])
+    await _nothing_left(app_session, world.tenant)
+    hired = await _hire(world.tenant, body)
+    assert hired.status_code == 201, hired.text
+
+
 # --- the templates list ----------------------------------------------------------------
 
 

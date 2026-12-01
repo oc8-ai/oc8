@@ -30,7 +30,17 @@ from oc8 import models as m
 from oc8.agents.hire import unusable_model_reason
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1._serializers import department_to_dto
-from oc8.api.v1._template_preview import TemplateAgentPreviewDTO, template_preview_dto
+from oc8.api.v1._template_preview import (
+    HireConnection,
+    HireTriggerSettingsList,
+    TemplateAgentPreviewDTO,
+    TemplateConnectionDTO,
+    TriggerOffDTO,
+    connection_dtos,
+    template_preview_dto,
+    trigger_settings_by_position,
+    triggers_off_dtos,
+)
 from oc8.api.v1.departments import (
     DepartmentToolsDTO,
     DepartmentToolsWriteRequest,
@@ -51,6 +61,8 @@ from oc8.authz.scope import scope_for_principal
 from oc8.capas.manifest import TemplateAgent
 from oc8.capas.service import (
     HireOverrides,
+    HireReport,
+    HireSettingsRefused,
     PluginError,
     instantiate_agent,
     template_scope,
@@ -83,9 +95,7 @@ from oc8.departments.personal import (
     update_personal_settings,
 )
 from oc8.departments.personal_hire import (
-    ChosenLogin,
     HireBindingRefused,
-    TemplateConnection,
     hire_offer,
     resolve_hire_bindings,
     template_connections,
@@ -110,24 +120,6 @@ class PersonalDepartmentMineDTO(CamelModel):
     department: DepartmentDTO | None
 
 
-class TemplateConnectionDTO(CamelModel):
-    """A capa a personal template connects to, and whether a hire may bind it
-    now (plan Ruling 10)."""
-
-    integration: str
-    label: str
-    #: "credential" or "oauth"; "" for a capa this organisation has not installed.
-    kind: str
-    provider: str | None
-    credential_type: str | None
-    available: bool
-    #: The key its tools have in a frame ("" when not installed).
-    tool_key: str = ""
-    #: Installed and enabled in the organisation; `available` also needs it
-    #: in the personal frame.
-    installed: bool = False
-
-
 class HireGrantsDTO(CamelModel):
     """What a hire grants the agent, shown before the member confirms it."""
 
@@ -150,21 +142,10 @@ class PersonalTemplateDTO(CamelModel):
     #: Left out for a template that connects to nothing.
     #: The member chooses a login for one of these at hire.
     connections_any: list[TemplateConnectionDTO] = []
+    #: They may choose more than one of them.
+    connections_several: bool = False
     #: The member may add a login for each of these.
     connections_optional: list[TemplateConnectionDTO] = []
-
-
-class HireConnection(CamelModel):
-    """The member's own login for one capa the template names."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    integration: Annotated[str, StringConstraints(min_length=1, max_length=200)]
-    credential_id: uuid.UUID | None = None
-    oauth_connection_id: uuid.UUID | None = None
-
-    def chosen(self) -> ChosenLogin:
-        return ChosenLogin(self.integration, self.credential_id, self.oauth_connection_id)
 
 
 class HirePersonalRequest(CamelModel):
@@ -195,11 +176,16 @@ class HirePersonalRequest(CamelModel):
     #: Binding a login of one's own shares it with the agent: required with
     #: any login, as for `PUT /agents/{id}/tool-access/{key}`.
     confirm_share: bool = False
+    #: What the member filled in for the template's event triggers; a trigger
+    #: not named keeps the template's settings.
+    trigger_settings: HireTriggerSettingsList = Field(default_factory=list)
 
 
 class HirePersonalResponse(CamelModel):
     agent_id: str
     department_id: str
+    #: The template triggers created switched off for their settings.
+    triggers_off: list[TriggerOffDTO] = []
 
 
 async def _caller_member(db: AsyncSession, principal: Principal) -> m.OrgMember:
@@ -233,22 +219,6 @@ async def _hire_frame_tools(
         tools = (dept.frame or {}).get("tools")
         return dict(tools) if isinstance(tools, dict) else {}
     return (await personal_defaults(db, tenant_id=tenant_id)).frame_tools
-
-
-def _connection_dtos(rows: list[TemplateConnection]) -> list[TemplateConnectionDTO]:
-    return [
-        TemplateConnectionDTO(
-            integration=row.integration,
-            label=row.label,
-            kind=row.kind,
-            provider=row.provider,
-            credential_type=row.credential_type,
-            available=row.available,
-            tool_key=row.tool_key,
-            installed=row.installed,
-        )
-        for row in rows
-    ]
 
 
 def _template_label(manifest: dict[str, Any]) -> str:
@@ -345,12 +315,14 @@ async def list_personal_templates(
             frame_tools=frame_tools,
             department_id=dept.id if dept is not None else None,
         )
-        connections: dict[str, list[TemplateConnectionDTO]] = {}
+        connections: dict[str, Any] = {}
         if spec.connections_any or spec.connections_optional:
-            connections["connections_any"] = _connection_dtos(
+            connections["connections_any"] = connection_dtos(
                 await template_connections(db, frame_tools=frame_tools, names=spec.connections_any)
             )
-            connections["connections_optional"] = _connection_dtos(
+            if spec.connections_several:
+                connections["connections_several"] = True
+            connections["connections_optional"] = connection_dtos(
                 await template_connections(
                     db, frame_tools=frame_tools, names=spec.connections_optional
                 )
@@ -440,6 +412,7 @@ async def hire_personal_agent(
         reason = await unusable_model_reason(db, body.model_config_id)
         if reason is not None:
             raise HTTPException(unprocessable, reason)
+    trigger_settings = trigger_settings_by_position(body.trigger_settings)
     try:
         dept = await get_or_create_personal_department(db, member=member)
     except PersonalDepartmentsDisabled as exc:  # pragma: no cover - checked above
@@ -461,6 +434,7 @@ async def hire_personal_agent(
             raise HTTPException(status.HTTP_409_CONFLICT, {"error": "hire_changed"})
 
     await check_offer()
+    report = HireReport()
     try:
         # Plan ruling 4: a personal hire is exempt from the tenant's
         # `require_hire_approval`. The administrator who enabled this
@@ -482,9 +456,14 @@ async def hire_personal_agent(
                 model_config_id=body.model_config_id,
                 avatar_color=body.avatar_color,
             ),
+            trigger_settings=trigger_settings,
+            report=report,
+            principal=principal,
         )
     except PersonalDepartmentRefused as exc:  # the cap, or the owner left (`instantiate_agent`)
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc
+    except HireSettingsRefused as exc:
+        raise HTTPException(unprocessable, str(exc)) from exc
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     # Ruling T8-R1: and once more after the stamps. Skills and setup values
@@ -504,7 +483,11 @@ async def hire_personal_agent(
         resource={"agent_id": str(agent.id), "department_id": str(dept.id), "personal": True},
         principal=principal,
     )
-    return HirePersonalResponse(agent_id=str(agent.id), department_id=str(dept.id))
+    return HirePersonalResponse(
+        agent_id=str(agent.id),
+        department_id=str(dept.id),
+        triggers_off=triggers_off_dtos(report),
+    )
 
 
 class ConfirmationToolDTO(CamelModel):

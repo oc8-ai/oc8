@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,9 +18,21 @@ from oc8 import models as m
 from oc8.agents.hire import unusable_model_reason
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, require_scope, unguarded
 from oc8.api.v1._serializers import department_to_dto
-from oc8.api.v1._template_preview import TemplateAgentPreviewDTO, template_preview_dto
+from oc8.api.v1._template_preview import (
+    HireConnection,
+    HireTriggerSettingsList,
+    TemplateAgentPreviewDTO,
+    TemplateConnectionDTO,
+    TriggerOffDTO,
+    connection_dtos,
+    template_preview_dto,
+    trigger_settings_by_position,
+    triggers_off_dtos,
+)
+from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.permissions import MANAGE, PLUGIN, VIEW, perm
+from oc8.authz.scope import scope_for_principal
 from oc8.capas.discovery import discover_plugins, find_plugin
 from oc8.capas.i18n import translations_for
 from oc8.capas.lifecycle import (
@@ -43,12 +55,15 @@ from oc8.capas.manifest import (
     PluginSetupSpec,
     SetupFieldSpec,
     SetupOAuthProvision,
+    TemplateAgent,
     ToolPackConnection,
     http_api_login_in_base_url,
     parse_manifest,
 )
 from oc8.capas.service import (
     HireOverrides,
+    HireReport,
+    HireSettingsRefused,
     MissingDependencyError,
     PluginError,
     SetupValidationError,
@@ -73,8 +88,16 @@ from oc8.credentials.service import (
     resolve_credential_field,
 )
 from oc8.departments.personal import PersonalDepartmentRefused
+from oc8.departments.personal_hire import (
+    HireBinding,
+    HireBindingRefused,
+    resolve_department_bindings,
+    template_connections,
+)
+from oc8.departments.repo import live_department
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.sources import SourceRejected, validate_source_config
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.oauth.errors import OAuthError
 from oc8.oauth.provisioning import provision_oauth_connection, provisioned_fields
 from oc8.schemas.base import CamelModel
@@ -104,6 +127,14 @@ class InstantiateRequest(CamelModel):
     mission: Annotated[str, StringConstraints(max_length=20000)] | None = None
     model_config_id: uuid.UUID | None = None
     avatar_color: Annotated[str, StringConstraints(max_length=64)] | None = None
+    #: For a template that connects to capas: the organisation login (one
+    #: enabled for the department) for one of its `connections_any`, and for
+    #: any further capa it offers. The agent's tools are fixed to them.
+    connection: HireConnection | None = None
+    optional_connections: list[HireConnection] = Field(default_factory=list, max_length=20)
+    #: What the person hiring filled in for the template's event triggers; a
+    #: trigger not named keeps the template's settings.
+    trigger_settings: HireTriggerSettingsList = Field(default_factory=list)
 
 
 class AgentTemplateDTO(CamelModel):
@@ -114,6 +145,19 @@ class AgentTemplateDTO(CamelModel):
     label: str
     summary: str
     agent: TemplateAgentPreviewDTO
+    #: The capas it connects to: the person hiring chooses a login for one of
+    #: `connections_any` (for several with `connections_several`) and may add
+    #: one for each of `connections_optional`. Empty for a template that
+    #: connects to nothing.
+    connections_any: list[TemplateConnectionDTO] = []
+    connections_several: bool = False
+    connections_optional: list[TemplateConnectionDTO] = []
+
+
+class InstantiateResponse(CamelModel):
+    agent_id: str
+    #: The template triggers created switched off for their settings.
+    triggers_off: list[TriggerOffDTO] = []
 
 
 class InstantiateDepartmentRequest(CamelModel):
@@ -424,6 +468,18 @@ async def list_agent_templates(
                 label=str(mf.get("label") or spec.get("name") or capa.name),
                 summary=str(mf.get("summary", "")),
                 agent=await template_preview_dto(db, version),
+                # No frame to hold them to yet: the department is chosen at hire.
+                connections_any=connection_dtos(
+                    await template_connections(
+                        db, frame_tools=None, names=list(spec.get("connections_any") or [])
+                    )
+                ),
+                connections_several=bool(spec.get("connections_several")),
+                connections_optional=connection_dtos(
+                    await template_connections(
+                        db, frame_tools=None, names=list(spec.get("connections_optional") or [])
+                    )
+                ),
             )
         )
     return out
@@ -1556,6 +1612,7 @@ async def plugin_icon(capa_id: uuid.UUID, db: DbSession) -> Response:
 
 @router.post(
     "/capas/{capa_id}/instantiate",
+    response_model=InstantiateResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_permission(perm(PLUGIN, MANAGE)))],
 )
@@ -1564,7 +1621,7 @@ async def instantiate(
     body: InstantiateRequest,
     db: DbSession,
     principal: CurrentPrincipal,
-) -> dict[str, str]:
+) -> InstantiateResponse:
     plugin = await db.get(m.Capa, capa_id)
     if plugin is None or plugin.current_version_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "plugin or version not found")
@@ -1574,6 +1631,14 @@ async def instantiate(
         reason = await unusable_model_reason(db, body.model_config_id)
         if reason is not None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason)
+    trigger_settings = trigger_settings_by_position(body.trigger_settings)
+    bindings = await _department_hire_bindings(db, principal, version, body)
+    report = HireReport()
+    # Who hires: named on the login bindings and their audit events.
+    try:
+        member, _scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        member = None
     try:
         agent = await instantiate_agent(
             db,
@@ -1581,18 +1646,72 @@ async def instantiate(
             version=version,
             department_id=body.department_id,
             name=body.name,
+            bindings=bindings,
             overrides=HireOverrides(
                 role_title=body.role_title,
                 mission=body.mission,
                 model_config_id=body.model_config_id,
                 avatar_color=body.avatar_color,
             ),
+            trigger_settings=trigger_settings,
+            report=report,
+            actor_id=member.id if member is not None else None,
+            principal=principal,
         )
     except PersonalDepartmentRefused as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc
+    except HireSettingsRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return {"agentId": str(agent.id)}
+    # As every other hire is recorded (`POST /agents`, the personal hire).
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="agent.hire_requested" if agent.status == "pending_approval" else "agent.created",
+        resource={
+            "agent_id": str(agent.id),
+            "department_id": str(agent.department_id),
+            "template": plugin.name,
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
+    return InstantiateResponse(agent_id=str(agent.id), triggers_off=triggers_off_dtos(report))
+
+
+async def _department_hire_bindings(
+    db: AsyncSession, principal: Principal, version: m.CapaVersion, body: InstantiateRequest
+) -> list[HireBinding]:
+    """The logins the hire names, each checked before anything is written
+    (`resolve_department_bindings`). A template that connects to nothing
+    takes none, as before templates could; a template or a department the
+    hire itself refuses is left to it."""
+    try:
+        spec = TemplateAgent.model_validate((version.manifest or {}).get("agent_template") or {})
+    except ValidationError:
+        return []
+    named = body.connection is not None or bool(body.optional_connections)
+    if not named and not spec.connections_any:
+        return []
+    dept = await live_department(
+        db, tenant_id=principal.tenant_id, department_id=body.department_id
+    )
+    if dept is None or dept.kind == DEPARTMENT_KIND_PERSONAL:
+        return []
+    try:
+        return await resolve_department_bindings(
+            db,
+            department=dept,
+            spec=spec,
+            connection=body.connection.chosen() if body.connection is not None else None,
+            optional=[c.chosen() for c in body.optional_connections],
+        )
+    except HireBindingRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"error": exc.error}) from exc
 
 
 @router.post(

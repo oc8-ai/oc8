@@ -210,8 +210,12 @@ most 100 choices, cuts labels to one line, reuses the answer for a minute per
 login, and gives the call 15 seconds. When the source fails or is slow the
 editor shows a typed field instead — so a value is always validated against
 the declaration, never against this list. In the hire wizard the agent does
-not exist yet; choices are typed there and can be picked on the agent's page
-afterwards.
+not exist yet: for a template's trigger the choices are read through the
+login chosen for the capa
+(`GET /trigger-events/{source}/{type}/options/{key}?credentialId=…&departmentId=…`,
+for the caller's own login or an organisation login enabled for that
+department); a trigger added from scratch there takes typed values, which
+can be picked on the agent's page afterwards.
 
 ## Several triggers on one agent
 
@@ -272,8 +276,75 @@ poller skip what no trigger wants without spending its event budget.
   chosen in the Tools step.
 - **Agent templates**: `[[plugin.agent_template.triggers]]` with
   `kind = "event"`, `source`, `event_type` and `config` creates the trigger
-  at hire (see `capas/personal_mail_assistant`).
+  at hire (see below).
 - **The Copilot** can create one with `trigger.create` and `eventConfig`.
+
+## A trigger in an agent template
+
+An agent template names the capas it connects to and ships the triggers on
+them (`capas/personal_mail_assistant`, `capas/community_bot`):
+
+```toml
+[plugin.agent_template]
+scope = "department"                # or "personal"
+connections_any = ["discord", "slack"]   # the person hiring picks a login for one ...
+connections_several = true               # ... or for several of them
+connections_optional = []                # each of these may be added
+
+[[plugin.agent_template.triggers]]
+kind = "event"
+source = "discord"                  # one of the connections above
+event_type = "discord.message_received"
+task_text = "Read the new Discord message and answer it with discord_reply."
+config = { only_mentions = "true" } # what the trigger starts with, each value a string
+```
+
+At hire the agent's tools are fixed to the chosen logins and a trigger is
+created for each event trigger **whose `source` was chosen**; the others are
+left out. A personal template (`scope = "personal"`) binds the member's own
+login or an organisation login enabled for their personal department; a
+department template an organisation login enabled for the department. An
+agent inside a `department_template` cannot declare any of this:
+instantiating a department binds no login.
+
+**The settings at hire.** Both hire endpoints take, next to the logins, what
+the person filled in for the template's triggers:
+
+```json
+POST /capas/{id}/instantiate            (a department template)
+POST /personal-department/agents        (a personal template)
+{
+  "connection": {"integration": "discord", "credentialId": "…"},
+  "optionalConnections": [{"integration": "slack", "credentialId": "…"}],
+  "triggerSettings": [
+    {"trigger": 0, "settings": {"channels": ["7000…"], "only_mentions": true}}
+  ]
+}
+```
+
+`trigger` is the trigger's position in the template's `agent.triggers` as
+`GET /capas/agent-templates` and `GET /personal-department/templates` list
+them (each with its `config`). Named settings **replace** the template's
+`config` for that trigger; a trigger not named keeps the template's. Either
+way they go through the same check as any trigger's (`oc8.triggers.settings`,
+then your `check=`):
+
+| The settings are … | The hire … |
+|--------------------|------------|
+| not ones the event takes (an unknown key, a wrong type), or named for a trigger that is not created | is refused, 422, and nothing is written |
+| well-formed but not enough yet (a required one empty, or `check=` says they watch nothing) | goes through; the trigger is created **switched off**, with `lastSkipReason = "settings_incomplete"`, and the answer names it under `triggersOff` with the reason |
+| complete | goes through, the trigger listens |
+
+A trigger created switched off cannot be switched on until a save makes its
+settings complete. So ship a `config` that is safe on its own, and leave
+what only the person hiring knows (the channels) to the hire: the wizard
+shows your declared settings as a form, filled from `config`.
+
+**The grant.** A template may grant the tools itself with
+`[plugin.agent_template.narrowing.tools.<tool key>]`; the entry of a
+connection that was not chosen is dropped at hire. In a department that does
+not name the tool this is the agent's own grant; a department that names it
+is the ceiling (a hire into one that switched the tool off is refused).
 
 ## Translations and tests
 

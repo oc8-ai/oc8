@@ -1,11 +1,7 @@
 import { Check, KeyRound, Mail } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { LoginSelect } from "@/components/login-select";
-import {
-  type HireConnectionBody,
-  type PersonalTemplateDTO,
-  type TemplateConnectionDTO,
-} from "@/lib/hooks";
+import { type HireConnectionBody, type TemplateConnectionDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -15,15 +11,32 @@ function toBody(conn: TemplateConnectionDTO, loginId: string): HireConnectionBod
     : { integration: conn.integration, credentialId: loginId };
 }
 
-/** The login choices for a personal template, as the hire wizard holds them:
- *  one of the template's `connectionsAny` (a single usable one needs no
- *  choice), any `connectionsOptional` ticked, and a login for each -- the
- *  person's own or an organisation login enabled for their personal
- *  department. Choosing the login is the consent; there is no extra tick. */
+/** What the login choices are made for: a personal template (its hire token
+ *  pins the offer) or a department template that connects to capas. */
+export interface TemplateLoginSource {
+  capaId: string;
+  hireToken?: string;
+  connectionsAny: TemplateConnectionDTO[];
+  connectionsOptional: TemplateConnectionDTO[];
+  /** More than one of `connectionsAny` may be chosen. */
+  connectionsSeveral?: boolean;
+}
+
+/** The login choices for a template, as the hire wizard holds them: one of
+ *  the template's `connectionsAny` (a single usable one needs no choice) --
+ *  or several of them when the template allows it --, any
+ *  `connectionsOptional` ticked, and a login for each: the person's own or
+ *  an organisation login enabled for the department. Choosing the login is
+ *  the consent; there is no extra tick. */
 export interface TemplateLogins {
-  template: PersonalTemplateDTO;
+  template: TemplateLoginSource;
+  /** The chosen one of `connectionsAny`; with several, the first of them. */
   alt: string | null;
   setPickedAlt: (integration: string) => void;
+  /** With `connectionsSeveral`: tick or untick one of `connectionsAny`. */
+  setAltOn: (integration: string, on: boolean) => void;
+  /** Every service the agent is bound to with these choices. */
+  chosen: string[];
   loginFor: Record<string, string>;
   setLoginFor: (update: (prev: Record<string, string>) => Record<string, string>) => void;
   optIn: Record<string, boolean>;
@@ -41,51 +54,57 @@ export interface TemplateLogins {
 }
 
 export function useTemplateLogins(
-  template: PersonalTemplateDTO,
+  template: TemplateLoginSource,
   /** An administrator may hire with a service the personal frame does not
    *  hold yet: the wizard adds it to their personal department first. */
   canWidenFrame = false,
 ): TemplateLogins {
   const usable = (c: TemplateConnectionDTO) => c.available || (canWidenFrame && !!c.installed);
   const alternatives = template.connectionsAny;
+  const several = !!template.connectionsSeveral;
   const offered = alternatives.filter(usable);
   const [pickedAlt, setPickedAlt] = useState<string | null>(null);
-  const alt = pickedAlt ?? (offered.length === 1 ? offered[0].integration : null);
+  const [altOn, setAltOn] = useState<Record<string, boolean>>({});
   const [loginFor, setLoginFor] = useState<Record<string, string>>({});
   const [optIn, setOptIn] = useState<Record<string, boolean>>({});
   useEffect(() => {
     setPickedAlt(null);
+    setAltOn({});
     setLoginFor({});
     setOptIn({});
-  }, [template.hireToken]);
+  }, [template.capaId, template.hireToken]);
 
-  const altConn = alternatives.find((a) => a.integration === alt && usable(a));
+  // A single usable alternative needs no choice, with or without `several`.
+  const alts = several
+    ? offered.filter((a) => offered.length === 1 || altOn[a.integration])
+    : offered.filter(
+        (a) => a.integration === (pickedAlt ?? (offered.length === 1 ? a.integration : null)),
+      );
   const optional = template.connectionsOptional.filter((o) => usable(o) && optIn[o.integration]);
-  const altReady = alternatives.length === 0 || (!!altConn && !!loginFor[altConn.integration]);
-  const optReady = optional.every((o) => !!loginFor[o.integration]);
+  const bound = [...alts, ...optional];
+  const altReady = alternatives.length === 0 || alts.length > 0;
 
   return {
     template,
-    alt,
+    alt: alts[0]?.integration ?? null,
     setPickedAlt,
+    setAltOn: (integration, on) => setAltOn((prev) => ({ ...prev, [integration]: on })),
+    chosen: bound.map((c) => c.integration),
     loginFor,
     setLoginFor,
     optIn,
     setOptIn,
-    ready: altReady && optReady,
+    ready: altReady && bound.every((c) => !!loginFor[c.integration]),
     usable,
-    frameToolKeys: () =>
-      [...(altConn ? [altConn] : []), ...optional]
-        .filter((c) => !c.available && !!c.toolKey)
-        .map((c) => c.toolKey as string),
+    frameToolKeys: () => bound.filter((c) => !c.available && !!c.toolKey).map((c) => c.toolKey!),
     body: () => {
       const out: { connection?: HireConnectionBody; optionalConnections?: HireConnectionBody[] } =
         {};
-      if (altConn && loginFor[altConn.integration]) {
-        out.connection = toBody(altConn, loginFor[altConn.integration]);
-      }
+      const [first, ...further] = alts.filter((a) => !!loginFor[a.integration]);
+      if (first) out.connection = toBody(first, loginFor[first.integration]);
       if (alternatives.length > 0 || optional.length > 0) {
-        out.optionalConnections = optional.flatMap((o) =>
+        // Further alternatives travel with the optional ones.
+        out.optionalConnections = [...further, ...optional].flatMap((o) =>
           loginFor[o.integration] ? [toBody(o, loginFor[o.integration])] : [],
         );
       }
@@ -185,17 +204,21 @@ function SectionTitle({ children, hint }: { children: ReactNode; hint?: string }
   );
 }
 
-/** The hire wizard's login section for a personal template: a tile per
- *  service the organisation has installed, each with its logins. */
+/** The hire wizard's login section for a template: a tile per service the
+ *  organisation has installed, each with its logins. `organisationOnly`: a
+ *  department template, which is bound to organisation logins alone. */
 export function TemplateLoginFields({
   logins,
   departmentId,
+  organisationOnly = false,
 }: {
   logins: TemplateLogins;
   departmentId: string;
+  organisationOnly?: boolean;
 }) {
   const t = useT();
-  const { template, alt, loginFor, optIn } = logins;
+  const { template, loginFor, optIn } = logins;
+  const several = !!template.connectionsSeveral;
   const installed = (c: TemplateConnectionDTO) => c.installed !== false || c.available;
   const alternatives = template.connectionsAny.filter(installed);
   const optionals = template.connectionsOptional.filter(installed);
@@ -206,6 +229,7 @@ export function TemplateLoginFields({
       service={conn}
       departmentId={departmentId}
       personal
+      organisationOnly={organisationOnly}
       value={loginFor[conn.integration] ?? ""}
       onChange={(id) => logins.setLoginFor((p) => ({ ...p, [conn.integration]: id }))}
       ariaLabel={t(`Login for ${conn.label}`, `Zugang für ${conn.label}`)}
@@ -217,12 +241,21 @@ export function TemplateLoginFields({
       {template.connectionsAny.length > 0 && (
         <section>
           <SectionTitle
-            hint={t(
-              "The assistant reads and acts with this login.",
-              "Der Assistent liest und handelt mit diesem Zugang.",
-            )}
+            hint={
+              several
+                ? t(
+                    "Choose one or more. The agent reads and acts with these logins.",
+                    "Wähle einen oder mehrere. Der Agent liest und handelt mit diesen Zugängen.",
+                  )
+                : t(
+                    "The assistant reads and acts with this login.",
+                    "Der Assistent liest und handelt mit diesem Zugang.",
+                  )
+            }
           >
-            {t("Which account should it use?", "Welches Konto soll er nutzen?")}
+            {several
+              ? t("Which accounts should it use?", "Welche Konten soll er nutzen?")
+              : t("Which account should it use?", "Welches Konto soll er nutzen?")}
           </SectionTitle>
           {offered.length === 0 ? (
             <p className="rounded-xl border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
@@ -236,12 +269,16 @@ export function TemplateLoginFields({
               {alternatives.map((a) => (
                 <ServiceTile
                   key={a.integration}
-                  type="radio"
-                  name="hire-alternative"
+                  type={several ? "checkbox" : "radio"}
+                  name={several ? undefined : "hire-alternative"}
                   conn={a}
-                  checked={alt === a.integration && logins.usable(a)}
+                  checked={logins.chosen.includes(a.integration) && logins.usable(a)}
                   disabled={!logins.usable(a)}
-                  onCheck={() => logins.setPickedAlt(a.integration)}
+                  onCheck={(on) =>
+                    several
+                      ? logins.setAltOn(a.integration, on)
+                      : logins.setPickedAlt(a.integration)
+                  }
                 >
                   {loginSelect(a)}
                 </ServiceTile>

@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 
 from oc8 import models as m
@@ -18,7 +19,7 @@ from oc8.api.deps import (
     refuse_personal_agent_write,
     require_departmental,
 )
-from oc8.authz.permissions import MANAGE, TRIGGER, VIEW, perm
+from oc8.authz.permissions import DEPARTMENT_OWN, MANAGE, TRIGGER, VIEW, perm
 from oc8.authz.scope import scope_for_principal
 from oc8.automation.catalogue import list_installed_automation_events
 from oc8.capas.i18n import translations_for
@@ -376,6 +377,88 @@ async def list_trigger_setting_options(
         # Everything the database knows is read: end the transaction, so no
         # connection is held while the far system is asked. Nothing below
         # touches the session again.
+        await db.commit()
+        found = await ask(found)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "this setting has no options to list")
+    return TriggerSettingOptionsDTO(
+        options=[TriggerSettingOptionDTO(value=v, label=label or v) for v, label in found.options],
+        available=found.available,
+        truncated=found.truncated,
+    )
+
+
+@router.get(
+    "/trigger-events/{event_source}/{event_type}/options/{key}",
+    response_model=TriggerSettingOptionsDTO,
+    # `department:own` too: a member before their first hire holds no seat
+    # anywhere yet, and may still ask their own login (checked below).
+    dependencies=[
+        Depends(require_departmental(perm(TRIGGER, MANAGE), or_tenant_wide=DEPARTMENT_OWN))
+    ],
+)
+async def list_trigger_setting_options_for_login(
+    event_source: str,
+    event_type: str,
+    key: str,
+    credential_id: Annotated[uuid.UUID, Query(alias="credentialId")],
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    department_id: Annotated[uuid.UUID | None, Query(alias="departmentId")] = None,
+) -> TriggerSettingOptionsDTO:
+    """The same choices before the agent exists: read through a login the
+    hire wizard has chosen for the event capa's tools. The login is the
+    caller's own (owning it is the right to ask it, department or not), or an
+    organisation login enabled for `departmentId`, where the caller may change
+    triggers and the capa's tools are not switched off -- what a hire into
+    that department may bind. Anything else answers as if the login did not
+    exist."""
+    from oc8.credentials.enablement import enabled_credentials
+    from oc8.departments.repo import live_department
+    from oc8.events.sources import LoginTarget, polled_event_spec
+    from oc8.triggers.options import Question, ask, prepare_for_login
+
+    not_found = HTTPException(status.HTTP_404_NOT_FOUND, "login not found")
+    spec = await polled_event_spec(db, event_source, event_type)
+    wanted = spec.registered.credential_type if spec and spec.registered else None
+    credential = await db.get(m.Credential, credential_id)
+    if (
+        wanted is None
+        or credential is None
+        or credential.tenant_id != principal.tenant_id
+        or credential.credential_type != wanted
+    ):
+        raise not_found
+    caller = await _caller_member_id(db, principal)
+    if credential.owner_member_id is None:
+        if department_id is None:
+            raise not_found
+        await _authorize_trigger_write(request, db, principal, department_id, not_found)
+        department = await live_department(
+            db, tenant_id=principal.tenant_id, department_id=department_id
+        )
+        frame_tools = (department.frame or {}).get("tools") if department is not None else None
+        policy = frame_tools.get(spec.tool_key) if isinstance(frame_tools, dict) and spec else None
+        if department is None or (isinstance(policy, dict) and policy.get("enabled") is not True):
+            # A hire into it could not bind the login either.
+            raise not_found
+        enabled = await enabled_credentials(db, credential_type=wanted, department_id=department_id)
+        if credential.id not in {c.id for c in enabled}:
+            raise not_found
+    elif caller is None or credential.owner_member_id != caller:
+        raise not_found
+    found = await prepare_for_login(
+        db,
+        tenant_id=principal.tenant_id,
+        target=LoginTarget("credential", credential.id),
+        event_source=event_source,
+        event_type=event_type,
+        key=key,
+        owner=caller,
+    )
+    if isinstance(found, Question):
+        # As above: no connection is held while the far system is asked.
         await db.commit()
         found = await ask(found)
     if found is None:

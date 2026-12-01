@@ -276,6 +276,44 @@ describe("TemplateLoginFields", () => {
     expect(seen.current?.frameToolKeys()).toEqual(["email_tools"]);
   });
 
+  it("lets several alternatives be ticked when the template allows it", () => {
+    state.mine = [MINE, { ...MINE, id: "l2", credentialType: "chat_bot", accountLabel: "bot@x" }];
+    const CHAT = {
+      ...EMAIL,
+      integration: "chat",
+      label: "Chat",
+      credentialType: "chat_bot",
+      toolKey: "chat_tools",
+    };
+    renderFields({ ...base, connectionsAny: [EMAIL, CHAT], connectionsSeveral: true });
+    // Tiles to tick, not a choice of one; nothing is chosen for the person.
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(seen.current?.ready).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Chat/ }));
+    openLogins(/Login for Chat/);
+    fireEvent.click(screen.getByRole("option", { name: /bot@x/ }));
+    expect(seen.current?.ready).toBe(true);
+    expect(seen.current?.body()).toEqual({
+      connection: { integration: "chat", credentialId: "l2" },
+      optionalConnections: [],
+    });
+    // A second one is bound too, and the hire waits for its login.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Email/ }));
+    expect(seen.current?.ready).toBe(false);
+    openLogins(/Login for Email/);
+    fireEvent.click(screen.getByRole("option", { name: /ada@x/ }));
+    expect(seen.current?.body()).toEqual({
+      connection: { integration: "email", credentialId: "l1" },
+      optionalConnections: [{ integration: "chat", credentialId: "l2" }],
+    });
+    // Unticked again, it is no longer part of the hire.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Chat/ }));
+    expect(seen.current?.body()).toEqual({
+      connection: { integration: "email", credentialId: "l1" },
+      optionalConnections: [],
+    });
+  });
+
   it("does not let a member pick a service outside the personal frame", () => {
     renderFields({ ...base, connectionsAny: [{ ...EMAIL, available: false }] });
     expect(screen.getByText(/none of the logins/i)).toBeInTheDocument();

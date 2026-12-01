@@ -6,8 +6,9 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, cast
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -53,10 +54,16 @@ from oc8.models import (
     Trigger,
 )
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
-from oc8.triggers.service import InvalidTriggerConfig
+from oc8.triggers.service import (
+    SETTINGS_INCOMPLETE,
+    InvalidTriggerConfig,
+    TriggerSettingsRefused,
+    settings_refusal,
+)
 from oc8.triggers.service import create_trigger as create_trigger_row
 
 if TYPE_CHECKING:
+    from oc8.auth import Principal
     from oc8.departments.personal_hire import HireBinding
 
 __all__ = [
@@ -93,6 +100,11 @@ class CoreCompatError(PluginError):
 
 class MissingDependencyError(PluginError):
     """A `plugin_depends` entry named a plugin that isn't on disk."""
+
+
+class HireSettingsRefused(PluginError):
+    """The settings a hire names for a template's trigger are not ones the
+    trigger takes. Routes answer 422: the request is wrong, not the template."""
 
 
 class SetupValidationError(PluginError):
@@ -510,13 +522,24 @@ async def _checked_template_narrowing(
 
 
 async def _bind_hire_logins(
-    db: AsyncSession, *, agent: Agent, hired_by: uuid.UUID, bindings: Sequence[HireBinding]
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    hired_by: uuid.UUID | None,
+    bindings: Sequence[HireBinding],
+    actor_id: uuid.UUID | None = None,
+    principal: Principal | None = None,
 ) -> None:
-    """Fix each bound integration's tools to the chosen login -- the member's
-    own (their consent, plan Ruling 9) or an organisation login the personal
-    department has enabled -- through the one writer of tool access."""
+    """Fix each bound integration's tools to the chosen login through the one
+    writer of tool access. In a personal department (`hired_by`, the owner):
+    the member's own (their consent, plan Ruling 9) or an organisation login
+    the personal department has enabled. In a standard department (`hired_by`
+    None): an organisation login enabled for it, which the binding rests on.
+    `actor_id` and `principal` are who hired, for the binding and its audit
+    event; the owner themselves when not named."""
     from oc8.connections.access_write import write_tool_access
 
+    actor_id = actor_id if actor_id is not None else hired_by
     for binding in bindings:
         await write_tool_access(
             db,
@@ -525,13 +548,14 @@ async def _bind_hire_logins(
             mode="fixed",
             oauth_connection_id=binding.oauth_connection_id,
             credential_id=binding.credential_id,
-            set_by_member_id=hired_by,
+            set_by_member_id=actor_id,
             set_with_manage=False,
             actor_type="operator",
-            actor_id=hired_by,
+            actor_id=actor_id,
+            principal=principal,
             audit=(
-                # An organisation login the personal department has enabled:
-                # the runtime accepts it there (`department_targets`).
+                # An organisation login the department has enabled: the
+                # runtime accepts it there (`department_targets`).
                 {"consent": "organisation", "at_hire": True}
                 if binding.organisation
                 else {
@@ -544,28 +568,85 @@ async def _bind_hire_logins(
         )
 
 
+@dataclass(frozen=True)
+class TriggerOff:
+    """A template trigger a hire created switched off: its settings are not
+    enough to listen with yet (`triggers.service.SETTINGS_INCOMPLETE`)."""
+
+    #: Its position among the template's triggers (`template_triggers`).
+    trigger: int
+    source: str
+    event_type: str
+    #: What is missing, in the words of the declaration or the capa's check.
+    reason: str
+
+
+@dataclass
+class HireReport:
+    """What a hire did that the person hiring should be told."""
+
+    triggers_off: list[TriggerOff] = dataclass_field(default_factory=list)
+
+
+def template_triggers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """An agent template's triggers in the one order every reader uses -- the
+    preview, the hire and the settings a hire names by position: `triggers`,
+    then the single `trigger`."""
+    triggers = [dict(t) for t in spec.get("triggers") or [] if isinstance(t, Mapping)]
+    if spec.get("trigger"):
+        triggers.append(dict(spec["trigger"]))
+    return triggers
+
+
+def _checked_trigger_settings(
+    triggers: Sequence[Mapping[str, Any]],
+    settings: Mapping[int, Mapping[str, Any]],
+    bound: set[str],
+) -> None:
+    """Settings may be named only for a trigger the hire creates and that
+    takes any: an event trigger whose capa a login was chosen for."""
+    for index in sorted(settings):
+        trig = triggers[index] if 0 <= index < len(triggers) else None
+        if trig is None or trig.get("kind", "cron") != "event":
+            raise HireSettingsRefused(f"trigger {index} of the template takes no settings")
+        if str(trig.get("source", "")) not in bound:
+            raise HireSettingsRefused(
+                f"trigger {index} of the template is not created: "
+                f"no login was chosen for {trig.get('source')!r}"
+            )
+
+
 async def _create_template_triggers(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
-    triggers: Sequence[dict[str, Any]],
+    triggers: Sequence[Mapping[str, Any]],
     config: dict[str, str],
-    hired_by: uuid.UUID,
+    hired_by: uuid.UUID | None,
     bound: set[str],
+    settings: Mapping[int, Mapping[str, Any]],
+    report: HireReport,
 ) -> list[Trigger]:
-    """A personal template's triggers, created by the member acting for
-    themselves (plan Ruling 11): every cron trigger, and an event trigger
-    only when its `source` is a capa the hire bound (Ruling 6). An event
-    trigger listens on the login the agent is now fixed to for that capa's
-    tools -- the member's own (`polled_event_target`). Each goes through
-    `create_trigger`, as `_create_trigger_if_present` does; `{{key}}` tokens
-    of the template's setup fill the task text and the cron expression."""
+    """An agent template's `triggers`: every cron trigger, and an event
+    trigger only when its `source` is a capa the hire bound (Ruling 6). An
+    event trigger listens on the login the agent is now fixed to for that
+    capa's tools (`polled_event_target`). In a personal department they are
+    created by the member acting for themselves (`hired_by`, plan Ruling 11).
+    Each goes through `create_trigger`, as `_create_trigger_if_present` does;
+    `{{key}}` tokens of the template's setup fill the task text and the cron
+    expression.
+
+    `settings` (by position in `triggers`) replace the template's own
+    `config` for that trigger: what the person hiring filled in. Either way
+    they are checked like any trigger's. Ones that are well-formed but not
+    enough yet -- a trigger that would watch nothing -- do not fail the hire:
+    the trigger is created switched off and named in `report`."""
     from oc8.triggers.service import polled_event_target
 
     created: list[Trigger] = []
-    try:
-        for trig in triggers:
+    for index, trig in enumerate(triggers):
+        try:
             task_text = _substitute_template_values(str(trig.get("task_text", "")), config)
             if trig.get("kind", "cron") == "cron":
                 created.append(
@@ -579,7 +660,7 @@ async def _create_template_triggers(
                             str(trig.get("cron_expression", "")), config
                         ),
                         created_by_member_id=hired_by,
-                        acts_for_creator=True,
+                        acts_for_creator=hired_by is not None,
                     )
                 )
                 continue
@@ -594,23 +675,36 @@ async def _create_template_triggers(
                 event_type=event_type,
                 creator=hired_by,
             )
-            created.append(
-                await create_trigger_row(
-                    db,
-                    tenant_id=tenant_id,
-                    agent_id=agent_id,
-                    kind="event",
-                    task_text=task_text,
-                    event_source=source,
-                    event_type=event_type,
-                    event_target=target,
-                    event_config=dict(trig.get("config") or {}) if target is not None else None,
-                    created_by_member_id=hired_by,
-                    acts_for_creator=True,
-                )
+            if target is None and index in settings:
+                # An event nobody polls for has no settings to take.
+                raise HireSettingsRefused(f"trigger {index} of the template takes no settings")
+            given = settings[index] if index in settings else trig.get("config")
+            trigger = await create_trigger_row(
+                db,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                kind="event",
+                task_text=task_text,
+                event_source=source,
+                event_type=event_type,
+                event_target=target,
+                event_config=dict(given or {}) if target is not None else None,
+                created_by_member_id=hired_by,
+                acts_for_creator=hired_by is not None,
+                incomplete_off=True,
             )
-    except InvalidTriggerConfig as exc:
-        raise PluginError(f"invalid trigger in template: {exc}") from exc
+            created.append(trigger)
+            if trigger.last_skip_reason == SETTINGS_INCOMPLETE:
+                reason = await settings_refusal(db, trigger)
+                report.triggers_off.append(TriggerOff(index, source, event_type, reason or ""))
+        except TriggerSettingsRefused as exc:
+            if index in settings:
+                raise HireSettingsRefused(f"trigger {index} of the template: {exc}") from exc
+            raise PluginError(f"invalid trigger in template: {exc}") from exc
+        except InvalidTriggerConfig as exc:
+            # Not about the settings (no poller, no login, too many triggers):
+            # the template's failure, whatever the hire named.
+            raise PluginError(f"invalid trigger in template: {exc}") from exc
     return created
 
 
@@ -635,6 +729,35 @@ async def _stamp_owner_hire(
     await db.flush()
 
 
+async def _narrowing_for_chosen(
+    db: AsyncSession, spec: Mapping[str, Any], bindings: Sequence[HireBinding]
+) -> dict[str, Any]:
+    """The template's narrowing without the tools of a connection it names
+    that the hire did not choose: a template that works with either of two
+    capas grants the agent only the one it was given a login for."""
+    narrowing = dict(spec.get("narrowing") or {})
+    tools = narrowing.get("tools")
+    declared = {
+        str(name)
+        for key in ("connections_any", "connections_optional")
+        for name in spec.get(key) or []
+    }
+    if not isinstance(tools, Mapping) or not declared:
+        return narrowing
+    from oc8.connections.integrations import installed_integrations
+
+    chosen = {binding.integration.name for binding in bindings}
+    # A capa's tools are keyed by its connection's name, which need not be the
+    # capa's own; one that is not installed can only be told by its name.
+    tool_keys = {
+        item.integration.name: item.integration.tool_key
+        for item in await installed_integrations(db)
+    }
+    dropped = {tool_keys.get(name, name) for name in declared - chosen}
+    narrowing["tools"] = {key: value for key, value in tools.items() if key not in dropped}
+    return narrowing
+
+
 def template_scope(manifest: dict[str, Any]) -> str:
     """Where an agent_template may be hired: "department" (default) or "personal"."""
     return str((manifest.get("agent_template") or {}).get("scope") or "department")
@@ -647,6 +770,9 @@ class TemplateTriggerPreview:
     cron_expression: str | None = None
     source: str | None = None
     event_type: str | None = None
+    #: An event trigger's settings as the template writes them: what the hire
+    #: wizard's form starts with.
+    config: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -664,9 +790,6 @@ async def template_agent_preview(db: AsyncSession, version: CapaVersion) -> Temp
     mf = version.manifest or {}
     spec = dict(mf.get("agent_template") or {})
     config = await _load_installation_config(db, capa_id=version.capa_id)
-    raw = list(spec.get("triggers") or [])
-    if spec.get("trigger"):
-        raw.append(dict(spec["trigger"]))
     triggers = [
         TemplateTriggerPreview(
             kind=str(t.get("kind", "cron")),
@@ -674,9 +797,13 @@ async def template_agent_preview(db: AsyncSession, version: CapaVersion) -> Temp
             cron_expression=str(t["cron_expression"]) if t.get("cron_expression") else None,
             source=str(t["source"]) if t.get("source") else None,
             event_type=str(t["event_type"]) if t.get("event_type") else None,
+            config=(
+                {str(k): str(v) for k, v in (t.get("config") or {}).items()}
+                if t.get("kind") == "event"
+                else None
+            ),
         )
-        for t in raw
-        if isinstance(t, dict)
+        for t in template_triggers(spec)
     ]
     return TemplateAgentPreview(
         name=str(spec.get("name") or mf.get("name", "Agent")),
@@ -708,6 +835,10 @@ async def instantiate_agent(
     hired_by: uuid.UUID | None = None,
     bindings: Sequence[HireBinding] = (),
     overrides: HireOverrides | None = None,
+    trigger_settings: Mapping[int, Mapping[str, Any]] | None = None,
+    report: HireReport | None = None,
+    actor_id: uuid.UUID | None = None,
+    principal: Principal | None = None,
 ) -> Agent:
     """Hire one agent from an agent_template version into a live
     department. add/flush only -- the endpoint owns the commit.
@@ -733,6 +864,18 @@ async def instantiate_agent(
     `departments.personal_hire.resolve_hire_bindings`): a personal hire runs
     plan Ruling 11's order -- the agent, v1, the member's bindings, the
     template's triggers created as the member, then every stamp against v1.
+    A hire into a standard department binds organisation logins the
+    department may use (`resolve_department_bindings`) and creates the
+    template's `triggers` on them, after v1 as well.
+
+    `trigger_settings`: the settings the person hiring filled in for a
+    template trigger, by its position in `template_triggers`; they replace
+    the template's own for it (`_create_template_triggers`). A template's
+    narrowing for a connection it names (`connections_any`,
+    `connections_optional`) applies only when that connection was chosen.
+    `report` collects what the hire did that the person should be told.
+    `actor_id` (the member hiring) and `principal` are recorded on the login
+    bindings and their audit events; they grant nothing.
     """
     mf = version.manifest
     if mf.get("type", "agent_template") != "agent_template":
@@ -751,7 +894,12 @@ async def instantiate_agent(
     # Same shape as one entry under department_template.agents — when present,
     # mission/persona land on the Agent row. Absent = legacy thin instantiate.
     spec = dict(mf.get("agent_template") or {})
-    narrowing = dict(spec.get("narrowing") or {})
+    triggers = template_triggers(spec)
+    bound = {binding.integration.name for binding in bindings}
+    settings = dict(trigger_settings or {})
+    _checked_trigger_settings(triggers, settings, bound)
+    report = report if report is not None else HireReport()
+    narrowing = await _narrowing_for_chosen(db, spec, bindings)
     try:
         enforce_personal_narrowing(dept, narrowing)
     except PersonalFrameViolation as exc:
@@ -837,10 +985,9 @@ async def instantiate_agent(
         # Ruling FR-I2: the skills the member hired, before any stamp, so a
         # skill added later waits even when nothing is stamped.
         await record_created_skills(db, agent)
-        await _bind_hire_logins(db, agent=agent, hired_by=hired_by, bindings=bindings)
-        triggers = list(spec.get("triggers") or [])
-        if spec.get("trigger"):
-            triggers.append(dict(spec["trigger"]))
+        await _bind_hire_logins(
+            db, agent=agent, hired_by=hired_by, bindings=bindings, principal=principal
+        )
         created = await _create_template_triggers(
             db,
             tenant_id=tenant_id,
@@ -848,9 +995,32 @@ async def instantiate_agent(
             triggers=triggers,
             config=config,
             hired_by=hired_by,
-            bound={binding.integration.name for binding in bindings},
+            bound=bound,
+            settings=settings,
+            report=report,
         )
         await _stamp_owner_hire(db, agent=agent, hired_by=hired_by, triggers=created)
+    else:
+        await _bind_hire_logins(
+            db,
+            agent=agent,
+            hired_by=None,
+            bindings=bindings,
+            actor_id=actor_id,
+            principal=principal,
+        )
+        await _create_template_triggers(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent.id,
+            # The single `trigger` was created above, as it always was.
+            triggers=[dict(t) for t in spec.get("triggers") or []],
+            config=config,
+            hired_by=None,
+            bound=bound,
+            settings=settings,
+            report=report,
+        )
     return agent
 
 
