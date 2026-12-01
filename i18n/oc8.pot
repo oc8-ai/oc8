@@ -788,6 +788,9 @@ msgstr ""
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
 
+msgid "Approved with your changes — the agent sends this version now."
+msgstr ""
+
 msgid "Apps and credentials"
 msgstr ""
 
@@ -4671,6 +4674,9 @@ msgid "Only the beginning of the answer is shown."
 msgstr ""
 
 msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
+msgid "Only the text and the subject can be changed."
 msgstr ""
 
 msgid "Only these actions"

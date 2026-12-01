@@ -254,6 +254,9 @@ class ApprovalDTO(CamelModel):
     #: messenger accounts were told, and that is nobody's business on a screen.
     tool_name: str | None = None
     tool_arguments: dict[str, Any] = {}
+    #: The held call's arguments as the approver edited them before
+    #: approving it; empty when it ran as held.
+    edited_arguments: dict[str, Any] = {}
     title_translations: dict[str, str] = {}
     detail_translations: dict[str, str] = {}
     #: `ApprovalRequest.reason_context` verbatim: `{"code": ..., ...}` when

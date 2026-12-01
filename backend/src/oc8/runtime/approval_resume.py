@@ -30,6 +30,44 @@ NO_DECIDER: Final = "a reviewer"
 #: What the model is told about a rejected call that carries no reason.
 REJECTED: Final = "operator rejected this action"
 
+#: The arguments a person may rewrite on a held call before approving it:
+#: the text of a message, never who it goes to or which record it touches --
+#: so the guards that held the call (one message per record, the recipient
+#: keys, the record a policy names) still hold the edited one. Core-neutral:
+#: the same names the chat's card reads a message from.
+EDITABLE_KEYS: Final = frozenset(
+    {"body", "text", "message", "content", "body_text", "body_html", "comment", "subject", "title"}
+)
+#: How long an edited text may be.
+EDIT_LIMIT: Final = 100_000
+
+
+class InvalidEdit(ValueError):
+    """An edit that changes more than a message's text."""
+
+
+def checked_edit(
+    original: Mapping[str, Any], edited: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """The edited arguments, or None when nothing was changed. Refuses
+    (`InvalidEdit`) an edit that adds or drops an argument, or changes one
+    that is not the text of a message (`EDITABLE_KEYS`)."""
+    if edited is None:
+        return None
+    if set(edited) != set(original):
+        raise InvalidEdit("an edit may not add or remove arguments")
+    for key, value in edited.items():
+        if value == original[key]:
+            continue
+        if key not in EDITABLE_KEYS:
+            raise InvalidEdit(f"{key!r} may not be edited")
+        if not isinstance(value, str) or not isinstance(original[key], str):
+            raise InvalidEdit(f"{key!r} must stay a text")
+        if len(value) > EDIT_LIMIT:
+            raise InvalidEdit(f"{key!r} is too long")
+    changed = dict(edited)
+    return None if changed == dict(original) else changed
+
 
 def call_signature(tool: str, arguments: dict[str, Any]) -> str:
     """Same signature the engine computes, so a decision made here matches the
@@ -101,12 +139,23 @@ async def run_of_approval(db: AsyncSession, approval: ApprovalRequest) -> AgentR
 
 
 async def resolve_tool_approval(
-    db: AsyncSession, *, approval: ApprovalRequest, decision: str
+    db: AsyncSession,
+    *,
+    approval: ApprovalRequest,
+    decision: str,
+    edited_arguments: dict[str, Any] | None = None,
 ) -> AgentRun | None:
     """Record a tool_send approval decision on its run and re-queue the run.
 
     Returns the run to publish, or None if no run can be resumed (e.g. the run
     already moved on). `decision` is "approve" or "reject".
+
+    `edited_arguments` (approve only, `checked_edit`): the person rewrote the
+    message before approving it. The call as held is recorded REJECTED,
+    pointing at the edit, and the edited call APPROVED -- so the agent runs
+    the edited call through every path's own guards and claim, and nothing
+    in any path has to swap arguments. A model that does not reproduce the
+    edit exactly makes a new call, which is asked again: never sent unseen.
     """
     if approval.task_id is None:
         return None
@@ -121,6 +170,22 @@ async def resolve_tool_approval(
 
     tool = str(approval.payload.get("tool", ""))
     arguments = approval.payload.get("arguments") or {}
+    decider = await _decider_name(db, approval)
+    if decision == "approve" and edited_arguments is not None:
+        await append_resolved_approval(
+            db,
+            run,
+            {
+                "sig": call_signature(tool, arguments),
+                "tool": tool,
+                "arguments": arguments,
+                "decision": "reject",
+                "reason": "",
+                "decided_by_name": decider,
+                "edited_to": edited_arguments,
+            },
+        )
+        arguments = edited_arguments
     # Recorded FIRST and unconditionally. A long-lived runtime driving tools
     # through the MCP gateway is still RUNNING -- nothing exits, so nothing moves
     # the run to waiting_for_approval -- and it will retry the held call itself.
@@ -141,7 +206,7 @@ async def resolve_tool_approval(
             "decision": decision,
             # What the model is told about a rejection (`rejection_text`).
             "reason": one_line(approval.reason or "", REASON_LIMIT),
-            "decided_by_name": await _decider_name(db, approval),
+            "decided_by_name": decider,
             # Names the approval, so the call that uses it up can say which
             # one it used (`claim_approval`).
             "approval_id": str(approval.id),
@@ -181,7 +246,17 @@ async def resolve_tool_approval(
 
 def rejection_text(entry: Mapping[str, Any]) -> str:
     """What the model is told about a call a person rejected: who and why,
-    when they gave a reason, so it changes course instead of retrying."""
+    when they gave a reason, so it changes course instead of retrying.
+    A call a person edited before approving it is "rejected" as it was:
+    the model is told the edited call, which is the one approved."""
+    edited = entry.get("edited_to")
+    if isinstance(edited, dict):
+        name = one_line(str(entry.get("decided_by_name") or ""), 120) or NO_DECIDER
+        return (
+            f"{name} edited this before approving it -- do NOT run this version. "
+            "Run exactly this call instead, it is approved: "
+            f"{entry.get('tool')} with {json.dumps(edited, ensure_ascii=False)}"
+        )
     reason = one_line(str(entry.get("reason") or ""), REASON_LIMIT)
     if not reason:
         return REJECTED
@@ -208,6 +283,13 @@ def resume_instruction(entries: list[dict[str, Any]]) -> str:
             f"{e['tool']} with {json.dumps(e['arguments'], ensure_ascii=False)}"
         )
     for e in rejected:
+        if isinstance(e.get("edited_to"), dict):
+            lines.append(
+                "REPLACED — the person edited this action before approving it; do NOT "
+                f"carry out this version: {e['tool']} with "
+                f"{json.dumps(e['arguments'], ensure_ascii=False)}"
+            )
+            continue
         line = (
             "REJECTED — do NOT carry out this action: "
             f"{e['tool']} with {json.dumps(e['arguments'], ensure_ascii=False)}"

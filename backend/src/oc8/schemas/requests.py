@@ -443,6 +443,10 @@ class ApprovalDecisionRequest(CamelModel):
     #: write-tier card, also let this tool run for them without asking again
     #: (`approvals.allow_rules`). Refused (400) on any other card.
     always_allow: bool = False
+    #: A held call's arguments as the person edited them before approving it
+    #: ("edit, then send"): only the text of a message may differ
+    #: (`checked_edit`). Only `decision="approve"` reads it.
+    arguments: dict[str, Any] | None = None
 
 
 class CreateMcpLoginRequest(CamelModel):
