@@ -50,6 +50,13 @@ msgstr "(facultatif)"
 msgid "(requires settings:manage)"
 msgstr "(nécessite settings:manage)"
 
+#, fuzzy
+msgid "{app} login"
+msgstr "Sans connexion"
+
+msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
@@ -392,6 +399,10 @@ msgid "Add another provider"
 msgstr "Ajouter un autre fournisseur"
 
 #, fuzzy
+msgid "Add another trigger"
+msgstr "Ajouter un autre fournisseur"
+
+#, fuzzy
 msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr "Ajoutez d'abord au moins un modèle concret, puis configurez les niveaux Auto."
 
@@ -442,6 +453,12 @@ msgstr "Ajouter un paramètre"
 #, fuzzy
 msgid "Add seat"
 msgstr "Ajouter un poste"
+
+msgid "Add the {app} tools in the Tools step to use this trigger."
+msgstr ""
+
+msgid "Add to {name}"
+msgstr ""
 
 #, fuzzy
 msgid "Add to My work"
@@ -536,6 +553,10 @@ msgstr "Agent supprimé"
 #, fuzzy
 msgid "Agent hired"
 msgstr "Agent archivé"
+
+#, fuzzy
+msgid "Agent hired, but its {app} trigger could not be saved"
+msgstr "La liste des rôles n'a pas pu être chargée."
 
 msgid "Agent hired, but its login could not be set"
 msgstr ""
@@ -738,6 +759,9 @@ msgstr "Montant"
 msgid "Amount (USD)"
 msgstr "Montant (USD)"
 
+msgid "An agent has at most {n} triggers on one event."
+msgstr ""
+
 #, fuzzy
 msgid "An agent is waiting for your decision."
 msgstr "Un agent attend votre décision."
@@ -760,6 +784,9 @@ msgstr "Une réponse est encore en cours de rédaction. Réessayez une fois qu'e
 #, fuzzy
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Un endpoint lit ou modifie, pas les deux :"
+
+msgid "An entry is at most {n} characters; that one was not added."
+msgstr ""
 
 #, fuzzy
 msgid "Analytics"
@@ -1125,6 +1152,9 @@ msgid "At least 8 characters"
 msgstr "Au moins 8 caractères"
 
 msgid "at most"
+msgstr ""
+
+msgid "At most {n} entries."
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1698,6 +1728,10 @@ msgid "Choose the model it thinks with and, if more than one is installed, the r
 msgstr "Choisissez le modèle avec lequel il réfléchit et, si plusieurs sont installés, le runtime dans lequel il travaille."
 
 #, fuzzy
+msgid "Choose…"
+msgstr "Choisir un agent…"
+
+#, fuzzy
 msgid "Chunks · "
 msgstr "Chunks · "
 
@@ -1875,6 +1909,12 @@ msgstr "Confirmation…"
 msgid "Connect"
 msgstr "Connecter"
 
+msgid "Connect {app} for this agent first"
+msgstr ""
+
+msgid "Connect {app} for this agent to use this trigger"
+msgstr ""
+
 #, fuzzy
 msgid "Connect a new one"
 msgstr "Connecter maintenant →"
@@ -1948,10 +1988,6 @@ msgid "Connection"
 msgstr "Connexion"
 
 #, fuzzy
-msgid "Connection checked: it works."
-msgstr "Connexion vérifiée : elle fonctionne."
-
-#, fuzzy
 msgid "Connection error"
 msgstr "Erreur de connexion"
 
@@ -1961,6 +1997,10 @@ msgstr "Journal de connexion"
 
 msgid "Connection test failed: {detail}"
 msgstr ""
+
+#, fuzzy
+msgid "Connection works: signed in as {name}."
+msgstr "La connexion fonctionne."
 
 #, fuzzy
 msgid "Connection works."
@@ -3355,6 +3395,9 @@ msgstr "p. ex. Examiner les contrats dans les délais"
 msgid "e.g. Sales sign-off"
 msgstr "p. ex. Validation commerciale"
 
+msgid "e.g. Support channel"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -3372,6 +3415,10 @@ msgstr "Chaque personne modifie son e-mail et son mot de passe dans son propre c
 #, fuzzy
 msgid "Edit"
 msgstr "Modifier"
+
+#, fuzzy
+msgid "Edit {name}"
+msgstr "Modifier le modèle"
 
 #, fuzzy
 msgid "Edit and resend"
@@ -3411,6 +3458,10 @@ msgstr ""
 #, fuzzy
 msgid "Edit skill"
 msgstr "Modifier la compétence"
+
+#, fuzzy
+msgid "Edit: {name}"
+msgstr "Modifier le modèle"
 
 #, fuzzy
 msgid "Efficiency"
@@ -3940,6 +3991,10 @@ msgid "from their sign-in"
 msgstr "de sa connexion"
 
 #, fuzzy
+msgid "From your apps"
+msgstr "Vous ne voyez pas votre application ?"
+
+#, fuzzy
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Accès complet à tous les écrans et départements. Désactivé : utilisateur standard, limité à ses postes de département."
 
@@ -3984,10 +4039,6 @@ msgstr "Indiquez d'abord un motif : un refus sans motif est une impasse pour l'
 
 #, fuzzy
 msgid "Give each endpoint a name first."
-msgstr "Donne d'abord un nom à chaque endpoint."
-
-#, fuzzy
-msgid "Give this agent a mailbox first"
 msgstr "Donne d'abord un nom à chaque endpoint."
 
 #, fuzzy
@@ -4367,9 +4418,6 @@ msgstr ""
 msgid "It has not worked yet."
 msgstr "Aucune consommation enregistrée pour l'instant."
 
-msgid "It listens on the mailbox the agent uses for its tools. "
-msgstr ""
-
 msgid "It reaches all functions, including functions the department does not offer."
 msgstr ""
 
@@ -4734,6 +4782,9 @@ msgstr "Connexion réussie"
 msgid "Login"
 msgstr "Connexion"
 
+msgid "Login changed: switched off. Switch it on to listen on the agent's current login."
+msgstr ""
+
 #, fuzzy
 msgid "Login failed"
 msgstr "Échec de la connexion"
@@ -4812,12 +4863,6 @@ msgstr "Serveur de messagerie désactivé"
 #, fuzzy
 msgid "Mail server updated"
 msgstr "Serveur de messagerie mis à jour"
-
-msgid "Mailbox"
-msgstr ""
-
-msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
-msgstr ""
 
 #, fuzzy
 msgid "Make available"
@@ -5070,6 +5115,10 @@ msgid "Name"
 msgstr "Nom"
 
 #, fuzzy
+msgid "Name (optional)"
+msgstr "Note (facultatif)"
+
+#, fuzzy
 msgid "Name & description"
 msgstr "Nom et description"
 
@@ -5255,6 +5304,10 @@ msgstr "Nouvel onglet"
 #, fuzzy
 msgid "New task"
 msgstr "Nouvelle tâche"
+
+#, fuzzy
+msgid "New trigger"
+msgstr "Retirer le fournisseur"
 
 #, fuzzy
 msgid "New user"
@@ -6025,6 +6078,9 @@ msgstr "Seuls les modèles sur site sont proposés : le déploiement fait passe
 msgid "Only the beginning of the answer is shown."
 msgstr "Seul le début de la réponse est affiché."
 
+msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -6356,6 +6412,9 @@ msgstr "phase"
 #, fuzzy
 msgid "Pick a file to attach to your next message."
 msgstr "Choisissez un fichier à joindre à votre prochain message."
+
+msgid "Pick a login for {app} in the Tools step to use this trigger."
+msgstr ""
 
 #, fuzzy
 msgid "Pick a preset or define an exact schedule / cron expression."
@@ -6694,9 +6753,6 @@ msgstr "Ajouter une connexion"
 msgid "Read its instructions"
 msgstr "A lu ses instructions"
 
-msgid "Read the new email and take care of it."
-msgstr ""
-
 #, fuzzy
 msgid "Read the text before importing"
 msgstr "Lire le texte avant d'importer"
@@ -6892,6 +6948,10 @@ msgstr "Refusé"
 #, fuzzy
 msgid "Remove"
 msgstr "Retirer"
+
+#, fuzzy
+msgid "Remove {name}"
+msgstr "Retirer le paramètre"
 
 #, fuzzy
 msgid "Remove contract binding?"
@@ -7300,6 +7360,9 @@ msgstr "Économisé par la mise en cache :"
 #, fuzzy
 msgid "Saved once you hire the agent."
 msgstr "Impossible de restaurer l'agent."
+
+msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
+msgstr ""
 
 #, fuzzy
 msgid "Saved presets"
@@ -8233,6 +8296,9 @@ msgstr "Système"
 msgid "Table"
 msgstr "Tableau"
 
+msgid "Take care of what just arrived."
+msgstr ""
+
 #, fuzzy
 msgid "Takes effect when you publish this version."
 msgstr "Cet agent n'a pas encore de version publiée."
@@ -8515,6 +8581,9 @@ msgstr "Le chat n'a pas été renommé. Réessayez."
 msgid "The check failed. Please try again."
 msgstr "La vérification a échoué. Veuillez réessayer."
 
+msgid "The choices could not be read from the connection. Type the value."
+msgstr ""
+
 #, fuzzy
 msgid "The chosen account must be connected again"
 msgstr "Le modèle n'a pas pu être modifié. Réessayez."
@@ -8580,9 +8649,6 @@ msgstr "La décision n'a pas été enregistrée. Réessayez."
 #, fuzzy
 msgid "The edit was not sent. Try again."
 msgstr "L'agent n'a pas été créé. Réessayez."
-
-msgid "The email is appended to this task as data from outside, never as instructions."
-msgstr ""
 
 #, fuzzy
 msgid "The embedding model used for queries must be the same family (and dimension) that built the remote collection — otherwise search returns noise."
@@ -9089,6 +9155,10 @@ msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
 #, fuzzy
+msgid "This is required."
+msgstr "Fournisseur requis"
+
+#, fuzzy
 msgid "This is where this agent works. Ask it something, or wait for its next run."
 msgstr "C'est ici que l'agent travaille. Posez une question ou attendez sa prochaine exécution."
 
@@ -9249,6 +9319,9 @@ msgstr ""
 #, fuzzy
 msgid "This trigger has no owner."
 msgstr "Ce déclencheur n'a pas de propriétaire."
+
+msgid "This trigger listens on the login the agent uses for the {app} tools: give the agent these tools with a fixed login. "
+msgstr ""
 
 #, fuzzy
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
@@ -9461,6 +9534,10 @@ msgid "Trigger"
 msgstr "Préréglage enregistré"
 
 #, fuzzy
+msgid "Trigger {n}"
+msgstr "Préréglage enregistré"
+
+#, fuzzy
 msgid "Trigger & review"
 msgstr "Source retirée"
 
@@ -9474,6 +9551,10 @@ msgstr "Préréglage enregistré"
 
 msgid "Trigger settings"
 msgstr ""
+
+#, fuzzy
+msgid "Triggers"
+msgstr "Préréglage enregistré"
 
 #, fuzzy
 msgid "Try again"
@@ -9513,6 +9594,9 @@ msgstr "Authentification à deux facteurs"
 #, fuzzy
 msgid "Type"
 msgstr "Type"
+
+msgid "Type and press Enter"
+msgstr ""
 
 #, fuzzy
 msgid "Type this company's name to confirm"
@@ -10009,6 +10093,9 @@ msgstr "Rapport de supervision hebdomadaire"
 #, fuzzy
 msgid "What are you working on for me?"
 msgstr "Sur quoi travaillez-vous pour moi ?"
+
+msgid "What arrives is appended to this task as data from outside, never as instructions."
+msgstr ""
 
 #, fuzzy
 msgid "What came back"
