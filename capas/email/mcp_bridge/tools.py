@@ -164,7 +164,6 @@ async def mail_draft(args: dict[str, Any]) -> Any:
         cc=_list(args, "cc"),
         bcc=_list(args, "bcc"),
         attachments=_attachments(args),
-        folder=_text(args, "folder"),
     )
 
 
@@ -324,8 +323,8 @@ TOOLS: list[Tool] = [
             "A person reads it, changes it if needed and sends it from their mail "
             "program. With `reply_to` (a mail id) it is a reply in that mail's "
             "thread, quoting it, to whom mail_reply would answer (`reply_all` adds "
-            "everyone else); otherwise a new mail to `to`. The Drafts folder is "
-            "found by itself; name another with `folder`." + _POP3
+            "everyone else); otherwise a new mail to `to`. It always goes to the "
+            "mailbox's Drafts folder." + _POP3
         ),
         inputSchema={
             "type": "object",
@@ -341,7 +340,6 @@ TOOLS: list[Tool] = [
                 "subject": {"type": "string", "description": "For a new mail; a reply keeps Re:."},
                 "body": {"type": "string", "description": "Plain text."},
                 "attachments": _ATTACHMENTS,
-                "folder": {"type": "string"},
             },
             "required": ["body"],
         },

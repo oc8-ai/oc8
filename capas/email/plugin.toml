@@ -51,7 +51,7 @@
 [plugin]
 name = "email"
 label = "Email"
-version = "1.2.0"
+version = "1.2.1"
 type = "tool_pack"
 trust = "first_party"
 summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP: read, search, send, reply and react to new mail"
