@@ -42,6 +42,14 @@ msgstr "(valgfri)"
 msgid "(requires settings:manage)"
 msgstr "(kræver settings:manage)"
 
+#, fuzzy
+#| msgid "Login"
+msgid "{app} login"
+msgstr "Login"
+
+msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
@@ -350,6 +358,11 @@ msgstr "Adgang"
 msgid "Add another provider"
 msgstr "Tilføj endnu en udbyder"
 
+#, fuzzy
+#| msgid "Add another provider"
+msgid "Add another trigger"
+msgstr "Tilføj endnu en udbyder"
+
 msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr ""
 
@@ -392,6 +405,12 @@ msgstr "Tilføj parameter"
 
 msgid "Add seat"
 msgstr "Tilføj plads"
+
+msgid "Add the {app} tools in the Tools step to use this trigger."
+msgstr ""
+
+msgid "Add to {name}"
+msgstr ""
 
 #, fuzzy
 #| msgid "Go to my work"
@@ -474,6 +493,11 @@ msgstr "Agent slettet"
 #| msgid "Agent archived"
 msgid "Agent hired"
 msgstr "Agent arkiveret"
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "Agent hired, but its {app} trigger could not be saved"
+msgstr "Rollelisten kunne ikke indlæses."
 
 msgid "Agent hired, but its login could not be set"
 msgstr ""
@@ -665,6 +689,9 @@ msgstr "Beløb"
 msgid "Amount (USD)"
 msgstr "Beløb (USD)"
 
+msgid "An agent has at most {n} triggers on one event."
+msgstr ""
+
 #, fuzzy
 #| msgid "The agent is waiting for your input."
 msgid "An agent is waiting for your decision."
@@ -683,6 +710,9 @@ msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
 msgid "An endpoint either reads or modifies, not both:"
+msgstr ""
+
+msgid "An entry is at most {n} characters; that one was not added."
 msgstr ""
 
 msgid "Analytics"
@@ -1005,6 +1035,9 @@ msgid "At least 8 characters"
 msgstr "Mindst 8 tegn"
 
 msgid "at most"
+msgstr ""
+
+msgid "At most {n} entries."
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1520,6 +1553,11 @@ msgstr ""
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
 msgstr "Vælg modellen, den tænker med, og — hvis der er installeret mere end én — den runtime, den arbejder i."
 
+#, fuzzy
+#| msgid "Choose an agent…"
+msgid "Choose…"
+msgstr "Vælg en agent…"
+
 msgid "Chunks · "
 msgstr "Chunks · "
 
@@ -1683,6 +1721,12 @@ msgstr "Bekræfter…"
 msgid "Connect"
 msgstr "Forbind"
 
+msgid "Connect {app} for this agent first"
+msgstr ""
+
+msgid "Connect {app} for this agent to use this trigger"
+msgstr ""
+
 #, fuzzy
 #| msgid "Connect model"
 msgid "Connect a new one"
@@ -1749,11 +1793,6 @@ msgstr "Forbinder…"
 msgid "Connection"
 msgstr "Forbindelse"
 
-#, fuzzy
-#| msgid "Connection error"
-msgid "Connection checked: it works."
-msgstr "Forbindelsesfejl"
-
 msgid "Connection error"
 msgstr "Forbindelsesfejl"
 
@@ -1764,6 +1803,11 @@ msgstr "Forbindelse"
 
 msgid "Connection test failed: {detail}"
 msgstr ""
+
+#, fuzzy
+#| msgid "Connection error"
+msgid "Connection works: signed in as {name}."
+msgstr "Forbindelsesfejl"
 
 #, fuzzy
 #| msgid "Connection error"
@@ -3023,6 +3067,9 @@ msgstr "f.eks. Gennemgå kontrakter til tiden"
 msgid "e.g. Sales sign-off"
 msgstr "f.eks. Salgsgodkendelse"
 
+msgid "e.g. Support channel"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -3037,6 +3084,11 @@ msgstr ""
 
 msgid "Edit"
 msgstr "Redigér"
+
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit {name}"
+msgstr "Redigér model"
 
 #, fuzzy
 #| msgid "Edit credential"
@@ -3077,6 +3129,11 @@ msgstr ""
 
 msgid "Edit skill"
 msgstr "Redigér skill"
+
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit: {name}"
+msgstr "Redigér model"
 
 msgid "Efficiency"
 msgstr "Effektivitet"
@@ -3532,6 +3589,9 @@ msgstr ""
 msgid "from their sign-in"
 msgstr "fra deres login"
 
+msgid "From your apps"
+msgstr ""
+
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Fuld adgang til alle skærme og afdelinger. Fra betyder en standardbruger, begrænset til deres afdelingspladser."
 
@@ -3568,9 +3628,6 @@ msgid "Give a reason first — a rejection with none is a dead end for the agent
 msgstr "Giv først en begrundelse — en afvisning uden begrundelse er en blindgyde for agenten, der skal handle på den"
 
 msgid "Give each endpoint a name first."
-msgstr ""
-
-msgid "Give this agent a mailbox first"
 msgstr ""
 
 #, fuzzy
@@ -3898,9 +3955,6 @@ msgstr ""
 msgid "It has not worked yet."
 msgstr "Endnu intet forbrug registreret."
 
-msgid "It listens on the mailbox the agent uses for its tools. "
-msgstr ""
-
 msgid "It reaches all functions, including functions the department does not offer."
 msgstr ""
 
@@ -4209,6 +4263,9 @@ msgstr "Logget ind"
 msgid "Login"
 msgstr "Login"
 
+msgid "Login changed: switched off. Switch it on to listen on the agent's current login."
+msgstr ""
+
 msgid "Login failed"
 msgstr "Login mislykkedes"
 
@@ -4278,12 +4335,6 @@ msgstr "Mailserver deaktiveret"
 
 msgid "Mail server updated"
 msgstr "Mailserver opdateret"
-
-msgid "Mailbox"
-msgstr ""
-
-msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
-msgstr ""
 
 #, fuzzy
 #| msgid "Available"
@@ -4498,6 +4549,11 @@ msgstr "Mit arbejde"
 msgid "Name"
 msgstr "Navn"
 
+#, fuzzy
+#| msgid "Effort (optional)"
+msgid "Name (optional)"
+msgstr "Effort (valgfrit)"
+
 msgid "Name & description"
 msgstr "Navn & beskrivelse"
 
@@ -4665,6 +4721,11 @@ msgstr "Ny fane"
 
 msgid "New task"
 msgstr "Ny opgave"
+
+#, fuzzy
+#| msgid "Remove provider"
+msgid "New trigger"
+msgstr "Fjern udbyder"
 
 msgid "New user"
 msgstr "Ny bruger"
@@ -5376,6 +5437,9 @@ msgstr "Kun on-prem-modeller tilbydes: denne installation leder hvert embedding 
 msgid "Only the beginning of the answer is shown."
 msgstr ""
 
+msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -5687,6 +5751,9 @@ msgstr "fase"
 msgid "Pick a file to attach to your next message."
 msgstr ""
 
+msgid "Pick a login for {app} in the Tools step to use this trigger."
+msgstr ""
+
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Vælg et preset eller definér en præcis tidsplan / cron-udtryk."
 
@@ -5988,9 +6055,6 @@ msgstr "Tilføj forbindelse"
 msgid "Read its instructions"
 msgstr "Kunne ikke gemme instruktioner"
 
-msgid "Read the new email and take care of it."
-msgstr ""
-
 msgid "Read the text before importing"
 msgstr "Læs teksten før import"
 
@@ -6172,6 +6236,11 @@ msgstr "Afvist"
 
 msgid "Remove"
 msgstr "Fjern"
+
+#, fuzzy
+#| msgid "Remove parameter"
+msgid "Remove {name}"
+msgstr "Fjern parameter"
 
 #, fuzzy
 #| msgid "Remove pricing?"
@@ -6528,6 +6597,9 @@ msgstr "Sparet ved caching:"
 #| msgid "Could not restore the agent."
 msgid "Saved once you hire the agent."
 msgstr "Kunne ikke gendanne agenten."
+
+msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
+msgstr ""
 
 msgid "Saved presets"
 msgstr "Gemte presets"
@@ -7377,6 +7449,9 @@ msgstr "System"
 msgid "Table"
 msgstr "Tabel"
 
+msgid "Take care of what just arrived."
+msgstr ""
+
 #, fuzzy
 #| msgid "This agent has not produced any files yet."
 msgid "Takes effect when you publish this version."
@@ -7627,6 +7702,9 @@ msgstr "Kunne ikke oprette bruger. Prøv igen."
 msgid "The check failed. Please try again."
 msgstr "2FA aktiveret. Log venligst ind igen."
 
+msgid "The choices could not be read from the connection. Type the value."
+msgstr ""
+
 msgid "The chosen account must be connected again"
 msgstr ""
 
@@ -7683,9 +7761,6 @@ msgstr ""
 #| msgid "Could not create user. Try again."
 msgid "The edit was not sent. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
-
-msgid "The email is appended to this task as data from outside, never as instructions."
-msgstr ""
 
 msgid "The embedding model used for queries must be the same family (and dimension) that built the remote collection — otherwise search returns noise."
 msgstr ""
@@ -8143,6 +8218,11 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+#, fuzzy
+#| msgid "Provider is required"
+msgid "This is required."
+msgstr "Udbyder er påkrævet"
+
 msgid "This is where this agent works. Ask it something, or wait for its next run."
 msgstr ""
 
@@ -8290,6 +8370,9 @@ msgstr ""
 #| msgid "This runtime is no longer available."
 msgid "This trigger has no owner."
 msgstr "Denne runtime er ikke længere tilgængelig."
+
+msgid "This trigger listens on the login the agent uses for the {app} tools: give the agent these tools with a fixed login. "
+msgstr ""
 
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
 msgstr ""
@@ -8472,6 +8555,11 @@ msgid "Trigger"
 msgstr "Preset gemt"
 
 #, fuzzy
+#| msgid "Preset saved"
+msgid "Trigger {n}"
+msgstr "Preset gemt"
+
+#, fuzzy
 #| msgid "Source removed"
 msgid "Trigger & review"
 msgstr "Kilde fjernet"
@@ -8488,6 +8576,11 @@ msgstr "Preset gemt"
 
 msgid "Trigger settings"
 msgstr ""
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Triggers"
+msgstr "Preset gemt"
 
 msgid "Try again"
 msgstr "Prøv igen"
@@ -8522,6 +8615,9 @@ msgstr "Tofaktorgodkendelse"
 
 msgid "Type"
 msgstr "Type"
+
+msgid "Type and press Enter"
+msgstr ""
 
 msgid "Type this company's name to confirm"
 msgstr "Skriv denne virksomheds navn for at bekræfte"
@@ -8994,6 +9090,9 @@ msgid "Weekly oversight report"
 msgstr "Ugentlig overvågningsrapport"
 
 msgid "What are you working on for me?"
+msgstr ""
+
+msgid "What arrives is appended to this task as data from outside, never as instructions."
 msgstr ""
 
 msgid "What came back"

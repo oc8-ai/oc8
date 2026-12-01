@@ -46,6 +46,14 @@ msgstr "(optioneel)"
 msgid "(requires settings:manage)"
 msgstr "(vereist settings:manage)"
 
+#, fuzzy
+#| msgid "No login"
+msgid "{app} login"
+msgstr "Geen login"
+
+msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr "{connection} geeft geen bedrag door; een drempelwaarde in euro's boven de €0 is daarom nooit van toepassing"
 
@@ -322,6 +330,11 @@ msgstr "Passkey toevoegen"
 msgid "Add another provider"
 msgstr "Nog een provider toevoegen"
 
+#, fuzzy
+#| msgid "Add another provider"
+msgid "Add another trigger"
+msgstr "Nog een provider toevoegen"
+
 msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr "Voeg eerst minstens één concreet model toe en configureer daarna de Auto-niveaus."
 
@@ -360,6 +373,12 @@ msgstr "Parameter toevoegen"
 
 msgid "Add seat"
 msgstr "Seat toevoegen"
+
+msgid "Add the {app} tools in the Tools step to use this trigger."
+msgstr ""
+
+msgid "Add to {name}"
+msgstr ""
 
 msgid "Add to My work"
 msgstr "Aan mijn werk toevoegen"
@@ -432,6 +451,11 @@ msgstr "Agent verwijderd"
 
 msgid "Agent hired"
 msgstr "Agent aangenomen"
+
+#, fuzzy
+#| msgid "Agent hired, but its login could not be set"
+msgid "Agent hired, but its {app} trigger could not be saved"
+msgstr "Agent aangenomen, maar de aanmeldgegevens konden niet worden ingesteld"
 
 msgid "Agent hired, but its login could not be set"
 msgstr "Agent aangenomen, maar de aanmeldgegevens konden niet worden ingesteld"
@@ -591,6 +615,9 @@ msgstr "Bedrag"
 msgid "Amount (USD)"
 msgstr "Bedrag (USD)"
 
+msgid "An agent has at most {n} triggers on one event."
+msgstr ""
+
 msgid "An agent is waiting for your decision."
 msgstr "Een agent wacht op je beslissing."
 
@@ -608,6 +635,9 @@ msgstr "Er wordt nog een antwoord gegenereerd — wacht tot het klaar is."
 
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Een endpoint leest of wijzigt, niet beide:"
+
+msgid "An entry is at most {n} characters; that one was not added."
+msgstr ""
 
 msgid "Analytics"
 msgstr "Analyse"
@@ -892,6 +922,9 @@ msgstr "Minstens 8 tekens"
 
 msgid "at most"
 msgstr "maximaal"
+
+msgid "At most {n} entries."
+msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
 msgstr "Het maximale aantal aanroepen van de genoemde functies samen, per UTC-dag of -uur. Een aanroep telt zodra die de tool bereikt, ook als de tool een fout meldt. Na het bereiken van de limiet worden nieuwe aanroepen geweigerd totdat de teller wordt teruggezet."
@@ -1330,6 +1363,11 @@ msgstr "Taalmodel kiezen"
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
 msgstr "Kies het model waarmee de agent denkt en, als er meer dan één is geïnstalleerd, de runtime waarin hij werkt."
 
+#, fuzzy
+#| msgid "Choose an agent…"
+msgid "Choose…"
+msgstr "Kies een agent…"
+
 msgid "Chunks · "
 msgstr "Chunks · "
 
@@ -1465,6 +1503,12 @@ msgstr "Bevestigen…"
 msgid "Connect"
 msgstr "Koppelen"
 
+msgid "Connect {app} for this agent first"
+msgstr ""
+
+msgid "Connect {app} for this agent to use this trigger"
+msgstr ""
+
 msgid "Connect a new one"
 msgstr "Nieuwe koppelen"
 
@@ -1519,9 +1563,6 @@ msgstr "Koppelen…"
 msgid "Connection"
 msgstr "Koppeling"
 
-msgid "Connection checked: it works."
-msgstr "Koppeling gecontroleerd: werkt."
-
 msgid "Connection error"
 msgstr "Koppelingsfout"
 
@@ -1530,6 +1571,11 @@ msgstr "Koppelingslog"
 
 msgid "Connection test failed: {detail}"
 msgstr "Verbindingstest mislukt: {detail}"
+
+#, fuzzy
+#| msgid "Connection works."
+msgid "Connection works: signed in as {name}."
+msgstr "Koppeling werkt."
 
 msgid "Connection works."
 msgstr "Koppeling werkt."
@@ -2589,6 +2635,9 @@ msgstr "bijv. contracten op tijd beoordelen"
 msgid "e.g. Sales sign-off"
 msgstr "bijv. akkoord van sales"
 
+msgid "e.g. Support channel"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr "bijv. werklaptop"
 
@@ -2603,6 +2652,11 @@ msgstr "Iedereen wijzigt zijn e-mailadres en wachtwoord in het eigen account."
 
 msgid "Edit"
 msgstr "Bewerken"
+
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit {name}"
+msgstr "Model bewerken"
 
 msgid "Edit and resend"
 msgstr "Bewerken en opnieuw versturen"
@@ -2633,6 +2687,11 @@ msgstr "Bewerk het bericht in de wachtrij"
 
 msgid "Edit skill"
 msgstr "Skill bewerken"
+
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit: {name}"
+msgstr "Model bewerken"
 
 msgid "Efficiency"
 msgstr "Efficiëntie"
@@ -3044,6 +3103,11 @@ msgstr ""
 msgid "from their sign-in"
 msgstr "van hun inlog"
 
+#, fuzzy
+#| msgid "Don't see your app?"
+msgid "From your apps"
+msgstr "Zie je je app niet?"
+
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Volledige toegang tot elk scherm en elke afdeling. Uit betekent een standaardgebruiker, beperkt tot de seats in zijn afdeling."
 
@@ -3079,9 +3143,6 @@ msgstr "Geef eerst een reden — een afwijzing zonder reden is een doodlopende w
 
 msgid "Give each endpoint a name first."
 msgstr "Geef eerst elk endpoint een naam."
-
-msgid "Give this agent a mailbox first"
-msgstr "Geef deze agent eerst een mailbox"
 
 msgid "Give this tool a name."
 msgstr "Geef deze tool een naam."
@@ -3374,9 +3435,6 @@ msgstr "De agent brengt wijzigingen aan, terwijl de afdeling dat niet toestaat."
 msgid "It has not worked yet."
 msgstr "Het heeft nog niet gewerkt."
 
-msgid "It listens on the mailbox the agent uses for its tools. "
-msgstr "Het luistert naar de mailbox die de agent voor zijn tools gebruikt. "
-
 msgid "It reaches all functions, including functions the department does not offer."
 msgstr "De agent kan alle functies gebruiken, ook functies die de afdeling niet aanbiedt."
 
@@ -3661,6 +3719,11 @@ msgstr "Succesvol ingelogd"
 msgid "Login"
 msgstr "Inloggen"
 
+#, fuzzy
+#| msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
+msgid "Login changed: switched off. Switch it on to listen on the agent's current login."
+msgstr "Voicemail gewijzigd: uitgeschakeld. Schakel deze in om de huidige voicemail van de medewerker te beluisteren."
+
 msgid "Login failed"
 msgstr "Inloggen mislukt"
 
@@ -3722,12 +3785,6 @@ msgstr "Mailserver uitgeschakeld"
 
 msgid "Mail server updated"
 msgstr "Mailserver bijgewerkt"
-
-msgid "Mailbox"
-msgstr "Mailbox"
-
-msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
-msgstr "Voicemail gewijzigd: uitgeschakeld. Schakel deze in om de huidige voicemail van de medewerker te beluisteren."
 
 msgid "Make available"
 msgstr "Beschikbaar maken"
@@ -3924,6 +3981,11 @@ msgstr "Mijn werk"
 msgid "Name"
 msgstr "Naam"
 
+#, fuzzy
+#| msgid "Note (optional)"
+msgid "Name (optional)"
+msgstr "Notitie (optioneel)"
+
 msgid "Name & description"
 msgstr "Naam en beschrijving"
 
@@ -4069,6 +4131,11 @@ msgstr "Nieuw tabblad"
 
 msgid "New task"
 msgstr "Nieuwe taak"
+
+#, fuzzy
+#| msgid "Remove trigger"
+msgid "New trigger"
+msgstr "Trigger verwijderen"
 
 msgid "New user"
 msgstr "Nieuwe gebruiker"
@@ -4668,6 +4735,9 @@ msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle 
 msgid "Only the beginning of the answer is shown."
 msgstr "Alleen het begin van het antwoord wordt getoond."
 
+msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -4935,6 +5005,9 @@ msgstr "fase"
 msgid "Pick a file to attach to your next message."
 msgstr "Kies een bestand om bij je volgende bericht te voegen."
 
+msgid "Pick a login for {app} in the Tools step to use this trigger."
+msgstr ""
+
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Kies een preset of definieer een exact schema / cron-expressie."
 
@@ -5198,9 +5271,6 @@ msgstr "Lezen uit {connection}"
 msgid "Read its instructions"
 msgstr "Instructies gelezen"
 
-msgid "Read the new email and take care of it."
-msgstr "Lees de nieuwe e-mail en handel deze af."
-
 msgid "Read the text before importing"
 msgstr "Lees de tekst voordat je importeert"
 
@@ -5352,6 +5422,11 @@ msgstr "Afgewezen"
 
 msgid "Remove"
 msgstr "Verwijderen"
+
+#, fuzzy
+#| msgid "Remove parameter"
+msgid "Remove {name}"
+msgstr "Parameter verwijderen"
 
 msgid "Remove contract binding?"
 msgstr "Contractkoppeling verwijderen?"
@@ -5664,6 +5739,9 @@ msgstr "Bespaard door caching:"
 
 msgid "Saved once you hire the agent."
 msgstr "Wordt opgeslagen zodra je de agent aanneemt."
+
+msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
+msgstr ""
 
 msgid "Saved presets"
 msgstr "Opgeslagen presets"
@@ -6393,6 +6471,9 @@ msgstr "Systeem"
 msgid "Table"
 msgstr "Tabel"
 
+msgid "Take care of what just arrived."
+msgstr ""
+
 msgid "Takes effect when you publish this version."
 msgstr "Gaat in zodra je deze versie publiceert."
 
@@ -6617,6 +6698,9 @@ msgstr "De chat is niet hernoemd. Probeer het opnieuw."
 msgid "The check failed. Please try again."
 msgstr "De controle is mislukt. Probeer het opnieuw."
 
+msgid "The choices could not be read from the connection. Type the value."
+msgstr ""
+
 msgid "The chosen account must be connected again"
 msgstr "Het gekozen account moet opnieuw worden gekoppeld"
 
@@ -6667,9 +6751,6 @@ msgstr "De beslissing is niet opgeslagen. Probeer het opnieuw."
 
 msgid "The edit was not sent. Try again."
 msgstr "De wijziging is niet verzonden. Probeer het opnieuw."
-
-msgid "The email is appended to this task as data from outside, never as instructions."
-msgstr "De e-mail wordt als externe gegevens aan deze taak toegevoegd. De inhoud geldt nooit als instructie."
 
 msgid "The embedding model used for queries must be the same family (and dimension) that built the remote collection — otherwise search returns noise."
 msgstr "Het embeddingmodel voor zoekopdrachten moet dezelfde familie (en dimensie) hebben als waarmee de externe collectie is gebouwd — anders levert zoeken ruis op."
@@ -7061,6 +7142,11 @@ msgstr "Dit is de persoonlijke afdeling van een lid. Alleen dat lid kan de taken
 msgid "This is no longer a personal department, or its owner has left."
 msgstr "Dit is geen persoonlijke afdeling meer, of de eigenaar is vertrokken."
 
+#, fuzzy
+#| msgid "{field} is required."
+msgid "This is required."
+msgstr "{field} is verplicht."
+
 msgid "This is where this agent works. Ask it something, or wait for its next run."
 msgstr "Hier werkt deze agent. Stel een vraag of wacht op de volgende run."
 
@@ -7186,6 +7272,9 @@ msgstr "De instellingen van deze tool kunnen niet worden gelezen. De tool blijft
 
 msgid "This trigger has no owner."
 msgstr "Deze trigger heeft geen eigenaar."
+
+msgid "This trigger listens on the login the agent uses for the {app} tools: give the agent these tools with a fixed login. "
+msgstr ""
 
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
 msgstr "Deze trigger mag het account van de maker alleen gebruiken als de maker dat toestaat in de instellingen van de trigger."
@@ -7350,6 +7439,11 @@ msgid "Trigger"
 msgstr "Trigger"
 
 #, fuzzy
+#| msgid "Trigger"
+msgid "Trigger {n}"
+msgstr "Trigger"
+
+#, fuzzy
 #| msgid "Trigger removed"
 msgid "Trigger & review"
 msgstr "Trigger verwijderd"
@@ -7362,6 +7456,11 @@ msgstr "Trigger opgeslagen"
 
 msgid "Trigger settings"
 msgstr "Triggerinstellingen"
+
+#, fuzzy
+#| msgid "Trigger"
+msgid "Triggers"
+msgstr "Trigger"
 
 msgid "Try again"
 msgstr "Opnieuw proberen"
@@ -7392,6 +7491,9 @@ msgstr "Beleid voor tweestapsverificatie bijgewerkt"
 
 msgid "Type"
 msgstr "Type"
+
+msgid "Type and press Enter"
+msgstr ""
 
 msgid "Type this company's name to confirm"
 msgstr "Typ de naam van dit bedrijf om te bevestigen"
@@ -7785,6 +7887,11 @@ msgstr "Wekelijks toezichtsrapport"
 
 msgid "What are you working on for me?"
 msgstr "Waar werk je voor me aan?"
+
+#, fuzzy
+#| msgid "The email is appended to this task as data from outside, never as instructions."
+msgid "What arrives is appended to this task as data from outside, never as instructions."
+msgstr "De e-mail wordt als externe gegevens aan deze taak toegevoegd. De inhoud geldt nooit als instructie."
 
 msgid "What came back"
 msgstr "Wat er terugkwam"

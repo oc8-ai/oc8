@@ -44,6 +44,14 @@ msgstr "(optional)"
 msgid "(requires settings:manage)"
 msgstr "(benötigt settings:manage)"
 
+#, fuzzy
+#| msgid "No login"
+msgid "{app} login"
+msgstr "Keine Anmeldung"
+
+msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
@@ -348,6 +356,11 @@ msgstr "Zugang hinzufügen"
 msgid "Add another provider"
 msgstr "Weiteren Anbieter hinzufügen"
 
+#, fuzzy
+#| msgid "Add another provider"
+msgid "Add another trigger"
+msgstr "Weiteren Anbieter hinzufügen"
+
 msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr "Lege zuerst mindestens ein konkretes Modell an, dann Auto-Tiers konfigurieren."
 
@@ -386,6 +399,12 @@ msgstr "Parameter hinzufügen"
 
 msgid "Add seat"
 msgstr "Sitz hinzufügen"
+
+msgid "Add the {app} tools in the Tools step to use this trigger."
+msgstr ""
+
+msgid "Add to {name}"
+msgstr ""
 
 #, fuzzy
 #| msgid "Go to my work"
@@ -466,6 +485,11 @@ msgstr "Agent gelöscht"
 #| msgid "Agent archived"
 msgid "Agent hired"
 msgstr "Agent archiviert"
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "Agent hired, but its {app} trigger could not be saved"
+msgstr "Die Rollenliste konnte nicht geladen werden."
 
 msgid "Agent hired, but its login could not be set"
 msgstr ""
@@ -639,6 +663,9 @@ msgstr "Betrag"
 msgid "Amount (USD)"
 msgstr "Betrag (USD)"
 
+msgid "An agent has at most {n} triggers on one event."
+msgstr ""
+
 msgid "An agent is waiting for your decision."
 msgstr "Ein Agent wartet auf deine Entscheidung."
 
@@ -658,6 +685,9 @@ msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie 
 
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Ein Endpunkt liest oder ändert, nicht beides:"
+
+msgid "An entry is at most {n} characters; that one was not added."
+msgstr ""
 
 msgid "Analytics"
 msgstr "Analyse"
@@ -961,6 +991,9 @@ msgid "At least 8 characters"
 msgstr "Mindestens 8 Zeichen"
 
 msgid "at most"
+msgstr ""
+
+msgid "At most {n} entries."
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1432,6 +1465,11 @@ msgstr ""
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
 msgstr "Wähle das Modell, mit dem er denkt, und, falls mehr als eine installiert ist, die Runtime, in der er arbeitet."
 
+#, fuzzy
+#| msgid "Choose an agent…"
+msgid "Choose…"
+msgstr "Agent wählen…"
+
 msgid "Chunks · "
 msgstr "Chunks · "
 
@@ -1577,6 +1615,12 @@ msgstr "Wird bestätigt…"
 msgid "Connect"
 msgstr "Verbinden"
 
+msgid "Connect {app} for this agent first"
+msgstr ""
+
+msgid "Connect {app} for this agent to use this trigger"
+msgstr ""
+
 #, fuzzy
 #| msgid "Connect now →"
 msgid "Connect a new one"
@@ -1633,9 +1677,6 @@ msgstr "Wird verbunden …"
 msgid "Connection"
 msgstr "Verbindung"
 
-msgid "Connection checked: it works."
-msgstr "Verbindung geprüft: Sie funktioniert."
-
 msgid "Connection error"
 msgstr "Verbindungsfehler"
 
@@ -1644,6 +1685,11 @@ msgstr "Verbindungs-Log"
 
 msgid "Connection test failed: {detail}"
 msgstr ""
+
+#, fuzzy
+#| msgid "Connection works."
+msgid "Connection works: signed in as {name}."
+msgstr "Verbindung funktioniert."
 
 msgid "Connection works."
 msgstr "Verbindung funktioniert."
@@ -2805,6 +2851,9 @@ msgstr "z. B. Verträge fristgerecht prüfen"
 msgid "e.g. Sales sign-off"
 msgstr "z. B. Freigabe Vertrieb"
 
+msgid "e.g. Support channel"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -2819,6 +2868,11 @@ msgstr "Jede Person ändert ihre E-Mail-Adresse und ihr Passwort selbst in ihrem
 
 msgid "Edit"
 msgstr "Bearbeiten"
+
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit {name}"
+msgstr "Modell bearbeiten"
 
 msgid "Edit and resend"
 msgstr "Bearbeiten und erneut senden"
@@ -2851,6 +2905,11 @@ msgstr ""
 
 msgid "Edit skill"
 msgstr "Skill bearbeiten"
+
+#, fuzzy
+#| msgid "Edit model"
+msgid "Edit: {name}"
+msgstr "Modell bearbeiten"
 
 msgid "Efficiency"
 msgstr "Effizienz"
@@ -3290,6 +3349,11 @@ msgstr ""
 msgid "from their sign-in"
 msgstr "aus ihrer Anmeldung"
 
+#, fuzzy
+#| msgid "Don't see your app?"
+msgid "From your apps"
+msgstr "Deine App ist nicht dabei?"
+
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Voller Zugriff auf alle Bereiche und Departments. Aus bedeutet Standard-User, beschränkt auf seine Department-Sitze."
 
@@ -3324,11 +3388,6 @@ msgid "Give a reason first — a rejection with none is a dead end for the agent
 msgstr "Bitte zuerst begründen — eine Ablehnung ohne Begründung ist eine Sackgasse für den Agenten, der damit weiterarbeiten muss"
 
 msgid "Give each endpoint a name first."
-msgstr "Gib zuerst jedem Endpunkt einen Namen."
-
-#, fuzzy
-#| msgid "Give each endpoint a name first."
-msgid "Give this agent a mailbox first"
 msgstr "Gib zuerst jedem Endpunkt einen Namen."
 
 msgid "Give this tool a name."
@@ -3638,9 +3697,6 @@ msgstr ""
 msgid "It has not worked yet."
 msgstr "Noch kein Verbrauch erfasst."
 
-msgid "It listens on the mailbox the agent uses for its tools. "
-msgstr ""
-
 msgid "It reaches all functions, including functions the department does not offer."
 msgstr ""
 
@@ -3935,6 +3991,9 @@ msgstr "Erfolgreich angemeldet"
 msgid "Login"
 msgstr "Login"
 
+msgid "Login changed: switched off. Switch it on to listen on the agent's current login."
+msgstr ""
+
 msgid "Login failed"
 msgstr "Anmeldung fehlgeschlagen"
 
@@ -4004,12 +4063,6 @@ msgstr "Mailserver deaktiviert"
 
 msgid "Mail server updated"
 msgstr "Mailserver aktualisiert"
-
-msgid "Mailbox"
-msgstr ""
-
-msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
-msgstr ""
 
 msgid "Make available"
 msgstr "Bereitstellen"
@@ -4214,6 +4267,11 @@ msgstr "Meine Arbeit"
 msgid "Name"
 msgstr "Name"
 
+#, fuzzy
+#| msgid "Note (optional)"
+msgid "Name (optional)"
+msgstr "Notiz (optional)"
+
 msgid "Name & description"
 msgstr "Name & Beschreibung"
 
@@ -4371,6 +4429,11 @@ msgstr "Neuer Tab"
 
 msgid "New task"
 msgstr "Neue Aufgabe"
+
+#, fuzzy
+#| msgid "Remove provider"
+msgid "New trigger"
+msgstr "Anbieter entfernen"
 
 msgid "New user"
 msgstr "Neuer Benutzer"
@@ -5048,6 +5111,9 @@ msgstr "Es werden nur On-Prem-Modelle angeboten: dieses Deployment leitet jedes 
 msgid "Only the beginning of the answer is shown."
 msgstr "Es wird nur der Anfang der Antwort gezeigt."
 
+msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -5343,6 +5409,9 @@ msgstr "Phase"
 msgid "Pick a file to attach to your next message."
 msgstr "Wähl eine Datei für deine nächste Nachricht."
 
+msgid "Pick a login for {app} in the Tools step to use this trigger."
+msgstr ""
+
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Wähle einen Preset oder definiere einen exakten Zeitplan / Cron-Ausdruck."
 
@@ -5626,9 +5695,6 @@ msgstr "Verbindung anlegen"
 msgid "Read its instructions"
 msgstr "Anweisungen gelesen"
 
-msgid "Read the new email and take care of it."
-msgstr ""
-
 msgid "Read the text before importing"
 msgstr "Text vor dem Import lesen"
 
@@ -5790,6 +5856,11 @@ msgstr "Abgelehnt"
 
 msgid "Remove"
 msgstr "Entfernen"
+
+#, fuzzy
+#| msgid "Remove parameter"
+msgid "Remove {name}"
+msgstr "Parameter entfernen"
 
 msgid "Remove contract binding?"
 msgstr "Vertragsbindung entfernen?"
@@ -6124,6 +6195,9 @@ msgstr "Durch Caching gespart:"
 #| msgid "Could not restore the agent."
 msgid "Saved once you hire the agent."
 msgstr "Agent konnte nicht wiederhergestellt werden."
+
+msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
+msgstr ""
 
 msgid "Saved presets"
 msgstr "Gespeicherte Presets"
@@ -6917,6 +6991,9 @@ msgstr "System"
 msgid "Table"
 msgstr "Tabelle"
 
+msgid "Take care of what just arrived."
+msgstr ""
+
 #, fuzzy
 #| msgid "This agent has no published versions yet."
 msgid "Takes effect when you publish this version."
@@ -7155,6 +7232,9 @@ msgstr "Der Chat wurde nicht umbenannt. Versuch es noch einmal."
 msgid "The check failed. Please try again."
 msgstr "Die Prüfung ist fehlgeschlagen. Bitte versuch es erneut."
 
+msgid "The choices could not be read from the connection. Type the value."
+msgstr ""
+
 #, fuzzy
 #| msgid "The model couldn't be changed. Try again."
 msgid "The chosen account must be connected again"
@@ -7219,9 +7299,6 @@ msgstr "Die Entscheidung wurde nicht gespeichert. Versuch es noch einmal."
 #| msgid "The agent was not created. Try again."
 msgid "The edit was not sent. Try again."
 msgstr "Der Agent wurde nicht angelegt. Versuch es noch einmal."
-
-msgid "The email is appended to this task as data from outside, never as instructions."
-msgstr ""
 
 msgid "The embedding model used for queries must be the same family (and dimension) that built the remote collection — otherwise search returns noise."
 msgstr "Das Embedding-Modell für Abfragen muss dieselbe Familie (und Dimension) haben wie die Remote-Collection — sonst liefert die Suche Müll."
@@ -7647,6 +7724,11 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+#, fuzzy
+#| msgid "Provider is required"
+msgid "This is required."
+msgstr "Anbieter ist erforderlich"
+
 msgid "This is where this agent works. Ask it something, or wait for its next run."
 msgstr "Hier arbeitet dieser Agent. Frag ihn etwas oder warte auf seinen nächsten Lauf."
 
@@ -7784,6 +7866,9 @@ msgstr ""
 
 msgid "This trigger has no owner."
 msgstr "Dieser Auslöser hat keinen Besitzer."
+
+msgid "This trigger listens on the login the agent uses for the {app} tools: give the agent these tools with a fixed login. "
+msgstr ""
 
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
 msgstr "Dieser Auslöser darf das Konto der Person, die ihn angelegt hat, nur nutzen, wenn diese Person es in den Einstellungen des Auslösers erlaubt."
@@ -7958,6 +8043,11 @@ msgid "Trigger"
 msgstr "Preset gespeichert"
 
 #, fuzzy
+#| msgid "Preset saved"
+msgid "Trigger {n}"
+msgstr "Preset gespeichert"
+
+#, fuzzy
 #| msgid "Source removed"
 msgid "Trigger & review"
 msgstr "Quelle entfernt"
@@ -7974,6 +8064,11 @@ msgstr "Preset gespeichert"
 
 msgid "Trigger settings"
 msgstr ""
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Triggers"
+msgstr "Preset gespeichert"
 
 msgid "Try again"
 msgstr "Erneut versuchen"
@@ -8010,6 +8105,9 @@ msgstr "Zwei-Faktor-Authentifizierung"
 
 msgid "Type"
 msgstr "Typ"
+
+msgid "Type and press Enter"
+msgstr ""
 
 msgid "Type this company's name to confirm"
 msgstr "Gib den Namen dieses Unternehmens zur Bestätigung ein"
@@ -8455,6 +8553,9 @@ msgstr "Wöchentlicher Aufsichtsbericht"
 
 msgid "What are you working on for me?"
 msgstr "Woran arbeitest du gerade für mich?"
+
+msgid "What arrives is appended to this task as data from outside, never as instructions."
+msgstr ""
 
 msgid "What came back"
 msgstr "Was zurückkam"
