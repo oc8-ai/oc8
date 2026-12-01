@@ -18,6 +18,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.auth import get_identity_provider
+from oc8.authz.scope import subject_uuid_for
 from oc8.events import sources
 from oc8.main import create_app
 from oc8.triggers import options
@@ -523,3 +525,139 @@ async def test_the_wizard_reads_the_channels_through_the_chosen_login(
         headers=flow.headers(world.tenant),
     )
     assert r.status_code == 404
+
+
+async def test_the_hire_and_its_login_binding_are_audited_with_who_did_them(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    world = await _world(app_session, client)
+
+    r = await _hire(client, world, connection=_connection(world, "slack"))
+
+    assert r.status_code == 201, r.text
+    agent_id = r.json()["agentId"]
+    async with app_session(world.tenant) as db:
+        operator = await db.scalar(select(m.OrgMember).where(m.OrgMember.subject == "op"))
+        assert operator is not None
+        events = {
+            e.action: e
+            for e in (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.action.in_(["agent.created", "agent.tool_access.updated"])
+                    )
+                )
+            ).scalars()
+            if e.resource.get("agent_id") == agent_id
+        }
+        bound = events["agent.tool_access.updated"]
+        assert (bound.actor_type, bound.actor_id) == ("operator", operator.id)
+        assert bound.resource["tool"] == "slack"
+        assert bound.resource["consent"] == "organisation" and bound.resource["at_hire"] is True
+        created = events["agent.created"]
+        assert created.resource["department_id"] == str(world.department)
+        assert created.resource["template"] == "community_bot"
+        # Both name the person who answers for them.
+        assert bound.responsible_id is not None
+        assert (bound.responsible_type, bound.responsible_id) == (
+            created.responsible_type,
+            created.responsible_id,
+        )
+        access = await db.scalar(
+            select(m.AgentToolAccess).where(m.AgentToolAccess.agent_id == uuid.UUID(agent_id))
+        )
+        assert access is not None and access.set_by_member_id == operator.id
+
+
+async def test_a_trigger_waiting_for_its_settings_can_be_renamed_and_retargeted(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    """Only switching it on needs complete settings."""
+    world = await _world(app_session, client)
+    r = await _hire(client, world, connection=_connection(world, "discord"))
+    assert r.status_code == 201, r.text
+    (trigger,) = await _triggers(app_session, world, uuid.UUID(r.json()["agentId"]))
+    path = f"/api/v1/triggers/{trigger.id}"
+
+    renamed = await client.patch(path, json={"name": "Support"}, headers=flow.headers(world.tenant))
+    retargeted = await client.patch(
+        path,
+        json={"eventTargetCredentialId": str(world.logins["discord"])},
+        headers=flow.headers(world.tenant),
+    )
+
+    assert renamed.status_code == 200, renamed.text
+    assert retargeted.status_code == 200, retargeted.text
+    assert retargeted.json()["name"] == "Support"
+    assert retargeted.json()["enabled"] is False
+    assert retargeted.json()["lastSkipReason"] == "settings_incomplete"
+
+
+async def test_channels_are_not_read_for_a_department_that_switched_the_tool_off(
+    app_session: AppSessionFactory, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow.fake_api(monkeypatch, "discord", Discord())
+    world = await _world(app_session, client, frame={"tools": {"discord": {"enabled": False}}})
+
+    r = await client.get(
+        "/api/v1/trigger-events/discord/discord.message_received/options/channels",
+        params={
+            "credentialId": str(world.logins["discord"]),
+            "departmentId": str(world.department),
+        },
+        headers=flow.headers(world.tenant),
+    )
+
+    assert r.status_code == 404, r.text
+
+
+async def test_a_member_reads_the_channels_of_their_own_login_before_their_first_hire(
+    app_session: AppSessionFactory, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No personal department yet, so no seat anywhere: their own login is
+    theirs to ask all the same. An organisation login stays closed to them."""
+    flow.fake_api(monkeypatch, "discord", Discord())
+    world = await _world(app_session, client)
+    async with app_session(world.tenant) as db:
+        member = m.OrgMember(
+            tenant_id=world.tenant,
+            subject="ada",
+            subject_uuid=subject_uuid_for("ada"),
+            display_name="Ada",
+        )
+        db.add(member)
+        await db.flush()
+        member_id = member.id
+    async with app_session(world.tenant) as db:
+        own = await flow_credential(db, world.tenant, member_id)
+    token = get_identity_provider().mint(tenant_id=world.tenant, subject="ada", role="member")
+    ada = {"Authorization": f"Bearer {token}"}
+    path = "/api/v1/trigger-events/discord/discord.message_received/options/channels"
+
+    mine = await client.get(path, params={"credentialId": str(own)}, headers=ada)
+    theirs = await client.get(
+        path,
+        params={
+            "credentialId": str(world.logins["discord"]),
+            "departmentId": str(world.department),
+        },
+        headers=ada,
+    )
+
+    assert mine.status_code == 200, mine.text
+    assert [o["value"] for o in mine.json()["options"]] == [SUPPORT, SALES]
+    assert theirs.status_code in (403, 404), theirs.text
+
+
+async def flow_credential(db: Any, tenant: uuid.UUID, owner: uuid.UUID) -> uuid.UUID:
+    from oc8.credentials.service import create_credential
+
+    cred = await create_credential(
+        db,
+        tenant_id=tenant,
+        name="Ada's bot",
+        credential_type="discord_bot",
+        field_values={"token": TOKEN},
+        owner_member_id=owner,
+    )
+    return cred.id

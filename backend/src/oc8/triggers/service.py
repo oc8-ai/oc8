@@ -60,7 +60,12 @@ class InvalidTriggerConfig(ValueError):
     caller never sees a raw IntegrityError from ck_trigger_kind_fields."""
 
 
-class IncompleteTriggerSettings(InvalidTriggerConfig):
+class TriggerSettingsRefused(InvalidTriggerConfig):
+    """What is wrong is the trigger's settings (`event_config`), not its
+    event, its login or how many triggers the agent has."""
+
+
+class IncompleteTriggerSettings(TriggerSettingsRefused):
     """A polled trigger's settings are well-formed but not enough to listen
     with yet: a required one is empty, or the capa says that together they
     watch nothing. `config` is what they come to as far as they go."""
@@ -228,7 +233,7 @@ async def _event_config(
     declared = {field.key: field for field in spec.config}
     unknown = sorted(set(given) - set(declared))
     if unknown:
-        raise InvalidTriggerConfig(f"the event takes no setting {unknown[0]!r}")
+        raise TriggerSettingsRefused(f"the event takes no setting {unknown[0]!r}")
     out: dict[str, Any] = {}
     missing: str | None = None
     for key, field in declared.items():
@@ -249,12 +254,12 @@ async def _event_config(
             out[key] = [] if field.kind == "list" else ""
             missing = missing or str(exc)
         except SettingRefused as exc:
-            raise InvalidTriggerConfig(str(exc)) from exc
+            raise TriggerSettingsRefused(str(exc)) from exc
     _allowed, refused = await setting_refusal(
         db, spec, agent_id=agent_id, target=target, config=out
     )
     if refused is not None:
-        raise InvalidTriggerConfig(refused)
+        raise TriggerSettingsRefused(refused)
     if missing is not None:
         raise IncompleteTriggerSettings(missing, out)
     # What only the capa can judge: the settings as a whole (a trigger that
@@ -273,7 +278,7 @@ async def _event_config(
                 spec.event_type,
                 type(exc).__name__,
             )
-            raise InvalidTriggerConfig(
+            raise TriggerSettingsRefused(
                 "the settings could not be checked: try again, or change them"
             ) from None
         if reason:
@@ -684,13 +689,21 @@ async def polled_settings(
         existing=True,
     )
     assert spec is not None  # a saved target on an event no capa polls raised
-    config = await _event_config(
-        db,
-        spec,
-        agent_id=trigger.agent_id,
-        target=new_target,
-        given=event_config if event_config is not None else trigger.event_config,
-    )
+    try:
+        config = await _event_config(
+            db,
+            spec,
+            agent_id=trigger.agent_id,
+            target=new_target,
+            given=event_config if event_config is not None else trigger.event_config,
+        )
+    except IncompleteTriggerSettings as exc:
+        # A trigger still waiting for its settings may get another login
+        # without them: only new settings, or switching it on, need them
+        # complete (`update_trigger`).
+        if event_config is not None or trigger.last_skip_reason != SETTINGS_INCOMPLETE:
+            raise
+        config = exc.config
     return new_target, config
 
 

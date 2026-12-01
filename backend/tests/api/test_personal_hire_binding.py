@@ -848,6 +848,62 @@ async def test_settings_a_template_trigger_does_not_take_refuse_the_hire(
     await _nothing_left(app_session, world.tenant)
 
 
+async def test_a_refusal_that_is_not_about_the_settings_is_not_blamed_on_them(
+    app_session: AppSessionFactory,
+) -> None:
+    """The capa has no poller: the template's trigger cannot be created at
+    all. That is the template's failure (400), whatever settings were named."""
+    world = await _world(app_session)
+    other = f"ev_{uuid.uuid4().hex[:10]}"
+    await install_capa(app_session, world.tenant, other, f"{other}_tools")
+    async with app_session(world.tenant) as db:
+        org = await db.get(m.Organization, world.tenant)
+        assert org is not None
+        org.settings = {
+            **org.settings,
+            FRAME_KEY: {**org.settings[FRAME_KEY], f"{other}_tools": dict(_TOOLS)},
+        }
+    cid = await _capa(
+        app_session,
+        world.tenant,
+        _template("deaf", connections_any=[other], triggers=[_event(other)]),
+    )
+
+    r = await _hire(
+        world.tenant,
+        {
+            "capaId": cid,
+            "connection": {"integration": other, "credentialId": str(world.credential_id)},
+            "confirmShare": True,
+            "triggerSettings": [{"trigger": 0, "settings": {"folder": "x"}}],
+        },
+    )
+
+    assert r.status_code == 400, r.text
+    assert "invalid trigger in template" in r.json()["detail"]
+    await _nothing_left(app_session, world.tenant)
+
+
+async def test_settings_for_an_event_that_takes_none_refuse_the_hire(
+    app_session: AppSessionFactory,
+) -> None:
+    """A pushed event has no settings: naming some is refused, not dropped."""
+    world = await _world(app_session)
+    pushed = {**_event(world.source), "event_type": "pushed.thing"}
+    cid = await _offered(app_session, world, triggers=[pushed])
+    body = {"capaId": cid, "connection": _own(world), "confirmShare": True}
+
+    refused = await _hire(
+        world.tenant, {**body, "triggerSettings": [{"trigger": 0, "settings": {"folder": "x"}}]}
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert "trigger 0 of the template takes no settings" in str(refused.json()["detail"])
+    await _nothing_left(app_session, world.tenant)
+    hired = await _hire(world.tenant, body)
+    assert hired.status_code == 201, hired.text
+
+
 # --- the templates list ----------------------------------------------------------------
 
 

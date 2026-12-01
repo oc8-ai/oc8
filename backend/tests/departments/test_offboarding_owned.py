@@ -19,6 +19,7 @@ from oc8.departments.personal import (
     stop_departments_owned_by,
 )
 from oc8.runtime.cancellation import AGENT_ARCHIVED, run_stop
+from oc8.triggers.service import SETTINGS_INCOMPLETE
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -106,6 +107,29 @@ async def test_offboarding_stops_agents_disables_triggers_and_revokes_bindings(
             .all()
         )
         assert [e.resource for e in events] == [{"member_id": str(ids[0]), "agents_stopped": 1}]
+
+
+async def test_offboarding_keeps_a_trigger_marked_as_needing_its_settings(
+    app_session: AppSessionFactory,
+) -> None:
+    """A trigger a hire created switched off for its settings stays marked:
+    restored with its agent, it still cannot listen before they are complete."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        owner = await _tenant_with_member(db, tenant)
+        dept = await get_or_create_personal_department(db, member=owner)
+        _agent, trigger, _binding = await _agent_with_gear(db, tenant, dept.id, "Bot")
+        trigger.enabled = False
+        trigger.last_skip_reason = SETTINGS_INCOMPLETE
+        ids = (owner.id, trigger.id)
+
+    async with app_session(tenant) as db:
+        await offboard_member(db, tenant_id=tenant, member_id=ids[0])
+
+    async with app_session(tenant) as db:
+        t = await db.get(m.Trigger, ids[1])
+        assert t is not None and t.enabled is False
+        assert t.last_skip_reason == SETTINGS_INCOMPLETE
 
 
 async def test_offboarding_cancels_open_runs_and_expires_open_approvals(

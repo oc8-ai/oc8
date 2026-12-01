@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -811,6 +811,7 @@ async def stop_departments_owned_by(
     from oc8.agents.retire import retire_agent
     from oc8.audit.chain import append_event
     from oc8.runtime.cancellation import AGENT_ARCHIVED
+    from oc8.triggers.service import SETTINGS_INCOMPLETE
 
     # Lock the departments before reading their agents: a concurrent hire
     # (`ensure_personal_capacity`, same lock) either commits first, and its
@@ -841,10 +842,18 @@ async def stop_departments_owned_by(
     # starting a run between here and the commit. Every trigger of these
     # agents, the member's chat-session follow-ups included on purpose
     # (`retire_agent` skips those: they belong to the member, who is leaving).
+    # A trigger still waiting for its settings keeps saying so: restored with
+    # its agent, it must not look like one that was merely switched off.
     await db.execute(
         update(m.Trigger)
         .where(m.Trigger.tenant_id == tenant_id, m.Trigger.agent_id.in_(all_agents))
-        .values(enabled=False, last_skip_reason=AGENT_ARCHIVED)
+        .values(
+            enabled=False,
+            last_skip_reason=case(
+                (m.Trigger.last_skip_reason == SETTINGS_INCOMPLETE, SETTINGS_INCOMPLETE),
+                else_=AGENT_ARCHIVED,
+            ),
+        )
     )
     await db.execute(
         delete(m.AgentToolAccess).where(

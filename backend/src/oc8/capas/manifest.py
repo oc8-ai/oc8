@@ -218,6 +218,14 @@ class TemplateAgent(BaseModel):
             if value
         ]
 
+    # No trust gate on connections or event triggers, for either scope. What
+    # `trust` gates is code: only a first_party/verified capa's entry points
+    # are imported (`capas.loader`). A template carries none -- a community
+    # one could always ship a mission, skills, a narrowing and a schedule, and
+    # a personal one connections and event triggers. Like those, these do
+    # nothing until an administrator installs and enables the capa and
+    # someone who may hire names a login the department may use; the frame
+    # stays the ceiling of what the agent is granted.
     @model_validator(mode="after")
     def _connections_and_triggers(self) -> TemplateAgent:
         if self.trigger is not None and self.triggers:

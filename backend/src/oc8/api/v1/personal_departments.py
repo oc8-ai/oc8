@@ -458,6 +458,7 @@ async def hire_personal_agent(
             ),
             trigger_settings=trigger_settings,
             report=report,
+            principal=principal,
         )
     except PersonalDepartmentRefused as exc:  # the cap, or the owner left (`instantiate_agent`)
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc

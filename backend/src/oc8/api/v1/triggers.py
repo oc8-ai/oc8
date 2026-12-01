@@ -19,7 +19,7 @@ from oc8.api.deps import (
     refuse_personal_agent_write,
     require_departmental,
 )
-from oc8.authz.permissions import MANAGE, TRIGGER, VIEW, perm
+from oc8.authz.permissions import DEPARTMENT_OWN, MANAGE, TRIGGER, VIEW, perm
 from oc8.authz.scope import scope_for_principal
 from oc8.automation.catalogue import list_installed_automation_events
 from oc8.capas.i18n import translations_for
@@ -391,7 +391,11 @@ async def list_trigger_setting_options(
 @router.get(
     "/trigger-events/{event_source}/{event_type}/options/{key}",
     response_model=TriggerSettingOptionsDTO,
-    dependencies=[Depends(require_departmental(perm(TRIGGER, MANAGE)))],
+    # `department:own` too: a member before their first hire holds no seat
+    # anywhere yet, and may still ask their own login (checked below).
+    dependencies=[
+        Depends(require_departmental(perm(TRIGGER, MANAGE), or_tenant_wide=DEPARTMENT_OWN))
+    ],
 )
 async def list_trigger_setting_options_for_login(
     event_source: str,
@@ -405,10 +409,13 @@ async def list_trigger_setting_options_for_login(
 ) -> TriggerSettingOptionsDTO:
     """The same choices before the agent exists: read through a login the
     hire wizard has chosen for the event capa's tools. The login is the
-    caller's own, or an organisation login enabled for `departmentId`, where
-    the caller may change triggers -- what a hire into that department may
-    bind. Anything else answers as if the login did not exist."""
+    caller's own (owning it is the right to ask it, department or not), or an
+    organisation login enabled for `departmentId`, where the caller may change
+    triggers and the capa's tools are not switched off -- what a hire into
+    that department may bind. Anything else answers as if the login did not
+    exist."""
     from oc8.credentials.enablement import enabled_credentials
+    from oc8.departments.repo import live_department
     from oc8.events.sources import LoginTarget, polled_event_spec
     from oc8.triggers.options import Question, ask, prepare_for_login
 
@@ -428,6 +435,14 @@ async def list_trigger_setting_options_for_login(
         if department_id is None:
             raise not_found
         await _authorize_trigger_write(request, db, principal, department_id, not_found)
+        department = await live_department(
+            db, tenant_id=principal.tenant_id, department_id=department_id
+        )
+        frame_tools = (department.frame or {}).get("tools") if department is not None else None
+        policy = frame_tools.get(spec.tool_key) if isinstance(frame_tools, dict) and spec else None
+        if department is None or (isinstance(policy, dict) and policy.get("enabled") is not True):
+            # A hire into it could not bind the login either.
+            raise not_found
         enabled = await enabled_credentials(db, credential_type=wanted, department_id=department_id)
         if credential.id not in {c.id for c in enabled}:
             raise not_found

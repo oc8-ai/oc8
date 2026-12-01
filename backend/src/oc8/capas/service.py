@@ -54,10 +54,16 @@ from oc8.models import (
     Trigger,
 )
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
-from oc8.triggers.service import SETTINGS_INCOMPLETE, InvalidTriggerConfig, settings_refusal
+from oc8.triggers.service import (
+    SETTINGS_INCOMPLETE,
+    InvalidTriggerConfig,
+    TriggerSettingsRefused,
+    settings_refusal,
+)
 from oc8.triggers.service import create_trigger as create_trigger_row
 
 if TYPE_CHECKING:
+    from oc8.auth import Principal
     from oc8.departments.personal_hire import HireBinding
 
 __all__ = [
@@ -521,14 +527,19 @@ async def _bind_hire_logins(
     agent: Agent,
     hired_by: uuid.UUID | None,
     bindings: Sequence[HireBinding],
+    actor_id: uuid.UUID | None = None,
+    principal: Principal | None = None,
 ) -> None:
     """Fix each bound integration's tools to the chosen login through the one
     writer of tool access. In a personal department (`hired_by`, the owner):
     the member's own (their consent, plan Ruling 9) or an organisation login
     the personal department has enabled. In a standard department (`hired_by`
-    None): an organisation login enabled for it, which the binding rests on."""
+    None): an organisation login enabled for it, which the binding rests on.
+    `actor_id` and `principal` are who hired, for the binding and its audit
+    event; the owner themselves when not named."""
     from oc8.connections.access_write import write_tool_access
 
+    actor_id = actor_id if actor_id is not None else hired_by
     for binding in bindings:
         await write_tool_access(
             db,
@@ -537,10 +548,11 @@ async def _bind_hire_logins(
             mode="fixed",
             oauth_connection_id=binding.oauth_connection_id,
             credential_id=binding.credential_id,
-            set_by_member_id=hired_by,
+            set_by_member_id=actor_id,
             set_with_manage=False,
             actor_type="operator",
-            actor_id=hired_by,
+            actor_id=actor_id,
+            principal=principal,
             audit=(
                 # An organisation login the department has enabled: the
                 # runtime accepts it there (`department_targets`).
@@ -663,6 +675,9 @@ async def _create_template_triggers(
                 event_type=event_type,
                 creator=hired_by,
             )
+            if target is None and index in settings:
+                # An event nobody polls for has no settings to take.
+                raise HireSettingsRefused(f"trigger {index} of the template takes no settings")
             given = settings[index] if index in settings else trig.get("config")
             trigger = await create_trigger_row(
                 db,
@@ -682,9 +697,13 @@ async def _create_template_triggers(
             if trigger.last_skip_reason == SETTINGS_INCOMPLETE:
                 reason = await settings_refusal(db, trigger)
                 report.triggers_off.append(TriggerOff(index, source, event_type, reason or ""))
-        except InvalidTriggerConfig as exc:
+        except TriggerSettingsRefused as exc:
             if index in settings:
                 raise HireSettingsRefused(f"trigger {index} of the template: {exc}") from exc
+            raise PluginError(f"invalid trigger in template: {exc}") from exc
+        except InvalidTriggerConfig as exc:
+            # Not about the settings (no poller, no login, too many triggers):
+            # the template's failure, whatever the hire named.
             raise PluginError(f"invalid trigger in template: {exc}") from exc
     return created
 
@@ -818,6 +837,8 @@ async def instantiate_agent(
     overrides: HireOverrides | None = None,
     trigger_settings: Mapping[int, Mapping[str, Any]] | None = None,
     report: HireReport | None = None,
+    actor_id: uuid.UUID | None = None,
+    principal: Principal | None = None,
 ) -> Agent:
     """Hire one agent from an agent_template version into a live
     department. add/flush only -- the endpoint owns the commit.
@@ -853,6 +874,8 @@ async def instantiate_agent(
     narrowing for a connection it names (`connections_any`,
     `connections_optional`) applies only when that connection was chosen.
     `report` collects what the hire did that the person should be told.
+    `actor_id` (the member hiring) and `principal` are recorded on the login
+    bindings and their audit events; they grant nothing.
     """
     mf = version.manifest
     if mf.get("type", "agent_template") != "agent_template":
@@ -962,7 +985,9 @@ async def instantiate_agent(
         # Ruling FR-I2: the skills the member hired, before any stamp, so a
         # skill added later waits even when nothing is stamped.
         await record_created_skills(db, agent)
-        await _bind_hire_logins(db, agent=agent, hired_by=hired_by, bindings=bindings)
+        await _bind_hire_logins(
+            db, agent=agent, hired_by=hired_by, bindings=bindings, principal=principal
+        )
         created = await _create_template_triggers(
             db,
             tenant_id=tenant_id,
@@ -976,7 +1001,14 @@ async def instantiate_agent(
         )
         await _stamp_owner_hire(db, agent=agent, hired_by=hired_by, triggers=created)
     else:
-        await _bind_hire_logins(db, agent=agent, hired_by=None, bindings=bindings)
+        await _bind_hire_logins(
+            db,
+            agent=agent,
+            hired_by=None,
+            bindings=bindings,
+            actor_id=actor_id,
+            principal=principal,
+        )
         await _create_template_triggers(
             db,
             tenant_id=tenant_id,

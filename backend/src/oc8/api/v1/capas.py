@@ -29,8 +29,10 @@ from oc8.api.v1._template_preview import (
     trigger_settings_by_position,
     triggers_off_dtos,
 )
+from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.permissions import MANAGE, PLUGIN, VIEW, perm
+from oc8.authz.scope import scope_for_principal
 from oc8.capas.discovery import discover_plugins, find_plugin
 from oc8.capas.i18n import translations_for
 from oc8.capas.lifecycle import (
@@ -1632,6 +1634,11 @@ async def instantiate(
     trigger_settings = trigger_settings_by_position(body.trigger_settings)
     bindings = await _department_hire_bindings(db, principal, version, body)
     report = HireReport()
+    # Who hires: named on the login bindings and their audit events.
+    try:
+        member, _scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        member = None
     try:
         agent = await instantiate_agent(
             db,
@@ -1648,6 +1655,8 @@ async def instantiate(
             ),
             trigger_settings=trigger_settings,
             report=report,
+            actor_id=member.id if member is not None else None,
+            principal=principal,
         )
     except PersonalDepartmentRefused as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, {"error": exc.error}) from exc
@@ -1655,6 +1664,22 @@ async def instantiate(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    # As every other hire is recorded (`POST /agents`, the personal hire).
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="agent.hire_requested" if agent.status == "pending_approval" else "agent.created",
+        resource={
+            "agent_id": str(agent.id),
+            "department_id": str(agent.department_id),
+            "template": plugin.name,
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
     return InstantiateResponse(agent_id=str(agent.id), triggers_off=triggers_off_dtos(report))
 
 
