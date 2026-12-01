@@ -615,3 +615,51 @@ async def confirm_pending(
         },
     )
     return await pending_confirmation(db, dept)
+
+
+@dataclass(frozen=True)
+class OwnersChange:
+    """An owner's own change under way (`owners_change_begins`)."""
+
+    department: m.Department
+    member_id: uuid.UUID
+    #: Something waited for the owner's confirmation before the change.
+    waiting: bool
+
+
+async def owners_change_begins(
+    db: AsyncSession, department_id: uuid.UUID | None, member_id: uuid.UUID | None
+) -> OwnersChange | None:
+    """Call before a change `member_id` makes in a department; pass the
+    result to `owners_change_done` after it. None (nothing to keep) unless
+    they own the department. Locks the department row until the
+    transaction ends, as `confirm_pending` does, so no other change lands
+    between this check and the stamps."""
+    dept = await db.get(m.Department, department_id) if department_id is not None else None
+    if dept is None or member_id is None or dept.owner_member_id != member_id:
+        return None
+    await lock_owned_frame(db, dept)
+    waiting = (await pending_confirmation(db, dept)).needed
+    return OwnersChange(department=dept, member_id=member_id, waiting=waiting)
+
+
+async def owners_change_done(db: AsyncSession, change: OwnersChange | None) -> None:
+    """The owner is not asked to confirm what they just did: when nothing
+    waited for their confirmation before their change, every confirmation of
+    theirs on the department's live agents is stamped again, over the state
+    the change left. Something that already waited -- another person's
+    change -- keeps waiting: only the owner's card confirms that, and a
+    change by anyone else never reaches here (`owners_change_begins` gives
+    None)."""
+    if change is None or change.waiting:
+        return
+    dept, member_id = change.department, change.member_id
+    await db.flush()
+    for agent in await _live_agents(db, tenant_id=dept.tenant_id, department_ids=[dept.id]):
+        await db.refresh(agent)
+        bindings, triggers = await owner_confirmations(db, agent, member_id)
+        for row in bindings:
+            await stamp_binding(db, row, agent, confirmed_by=member_id, held_back=False)
+        for trigger in triggers:
+            await stamp_trigger(db, trigger, confirmed_by=member_id, held_back=False)
+    await db.flush()

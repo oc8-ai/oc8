@@ -60,6 +60,7 @@ from oc8.departments.frames import (
     deviation_counts,
     validate_frame_tools,
 )
+from oc8.departments.owner_confirmation import owners_change_begins, owners_change_done
 from oc8.departments.personal import (
     PersonalOwnerLeft,
     apply_held_tools,
@@ -550,6 +551,15 @@ async def get_department_tools(
     )
 
 
+async def _caller_member_id(db: AsyncSession, principal: Principal) -> uuid.UUID | None:
+    """The caller's member id, None for a caller who is no member."""
+    try:
+        member, _scope = await scope_for_principal(db, principal)
+    except PermissionError:
+        return None
+    return member.id if member is not None else None
+
+
 async def _caller_owns(db: AsyncSession, principal: Principal, dept: m.Department) -> bool:
     """Whether the caller is the owner of this (personal) department."""
     if dept.owner_member_id is None:
@@ -574,6 +584,7 @@ async def set_department_tools(
 ) -> DepartmentToolsDTO:
     dept = await _get_department(db, dept_id)
     await lock_owned_frame(db, dept)
+    change = await owners_change_begins(db, dept.id, await _caller_member_id(db, _p))
     frame = dict(dept.frame or {})
     old_tools = dict(frame.get("tools", {}))
     try:
@@ -653,6 +664,7 @@ async def set_department_tools(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.detail) from exc
 
     await db.flush()
+    await owners_change_done(db, change)
     return DepartmentToolsDTO(
         tools=frame["tools"],
         deviation_counts=deviation_counts(frame["tools"], agents),
