@@ -728,9 +728,15 @@ connections themselves.
   setting's choices through a login before the agent exists. Existing
   templates are hired exactly as before: a request without the new fields
   does what it did, and `personal_mail_assistant`, `helpdesk_support_agent`
-  and `crm_vertrieb_agent` are unchanged. One difference for template
-  authors: a template trigger whose own settings are incomplete used to fail
-  the hire and is now created switched off.
+  and `crm_vertrieb_agent` are unchanged. Two differences for template
+  authors, for personal templates as well: a template trigger whose settings
+  are well-formed but refused as a whole -- a required value missing, or
+  **any** refusal by the capa's own settings check (`check=`) -- used to
+  fail the hire and is now created switched off; and a template's
+  `narrowing` entry for a connection it names (`connections_any`,
+  `connections_optional`) is now left out when that connection was not
+  chosen at hire. A department hire is recorded in the audit log as
+  `agent.created` (or `agent.hire_requested`), like every other hire.
 - **Upgrading to 0.35.0:** migration 0150 adds the nullable column
   `trigger.name` and replaces the unique index `uq_trigger_polled_event` by
   the plain index `ix_trigger_polled_event`: an agent may now have several
