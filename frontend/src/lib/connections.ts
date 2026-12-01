@@ -145,6 +145,8 @@ export interface AgentToolAccess {
    *  owner or an administrator saves it again. */
   needsConfirmation: boolean;
   confirmationReason: "not_confirmed" | "agent_changed" | null;
+  /** Saving it again would not confirm it: the department's owner confirms on their card. */
+  ownerConfirms?: boolean;
 }
 
 export interface AccessOption {

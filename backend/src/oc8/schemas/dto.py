@@ -2206,6 +2206,9 @@ class AgentToolAccessDTO(CamelModel):
     needs_confirmation: bool = False
     #: "not_confirmed" | "agent_changed" when `needs_confirmation`.
     confirmation_reason: str | None = None
+    #: Saving it again would not confirm it: the department's owner confirms
+    #: on their card (`connections.confirmation.only_the_card_confirms`).
+    owner_confirms: bool = False
 
 
 class EffectiveLoginDTO(CamelModel):
