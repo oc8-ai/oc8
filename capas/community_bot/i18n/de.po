@@ -1,0 +1,15 @@
+#
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Community bot"
+msgstr "Community-Bot"
+
+msgid ""
+"A bot for your Discord server or Slack workspace: answers questions in the "
+"channels it watches and in direct messages, and hands over to a person when "
+"it does not know"
+msgstr ""
+"Ein Bot für deinen Discord-Server oder Slack-Workspace: beantwortet Fragen "
+"in den Kanälen, die er beobachtet, und in Direktnachrichten, und übergibt an "
+"einen Menschen, wenn er etwas nicht weiß"
