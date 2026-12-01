@@ -827,7 +827,7 @@ async def test_the_bridge_reports_a_tool_error_as_an_error_result(
     assert "wrong-password-xyz" not in text
 
     listed = await bridge._on_list_tools(None, None)
-    assert len(listed.tools) == 10
+    assert len(listed.tools) == 11
 
 
 async def test_the_bridge_returns_an_attachment_as_binary_content(
@@ -991,3 +991,89 @@ async def test_a_reply_to_on_the_senders_domain_is_followed(
     assert greenmail.messages(user={"login": "alice", "password": "alice-pw-123"}) == []
     [raw] = greenmail.messages(user={"login": "bob", "password": "bob-pw-123"})
     assert parsed(raw)["To"] == "Bob <bob@example.com>"
+
+
+# --- drafts -----------------------------------------------------------------
+
+
+async def test_a_draft_reply_is_kept_in_drafts_and_sends_nothing(
+    tools: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    make_mail: Any,
+    folders: Callable[[str], None],
+) -> None:
+    folders("Entw&APw-rfe")  # "Entwürfe" in IMAP's modified UTF-7
+    greenmail.append(
+        make_mail(
+            subject="Question",
+            message_id="<d1@example.com>",
+            headers={"References": "<d0@example.com>"},
+        )
+    )
+    [hit] = await call(tools, "mail_search")
+    result = await call(tools, "mail_draft", reply_to=hit["id"], body="Draft answer.")
+    assert result["status"] == "draft_saved" and result["folder"] == "Entwürfe"
+    assert result["to"] == ["Alice <alice@example.com>"]
+    assert result["subject"] == "Re: Question"
+
+    # Nothing was sent, and the original is untouched: still open.
+    assert greenmail.messages(user={"login": "alice", "password": "alice-pw-123"}) == []
+    [after] = await call(tools, "mail_search")
+    assert after["unread"] is True and after["answered"] is False
+
+    [raw] = greenmail.messages(folder='"Entw&APw-rfe"')
+    msg = parsed(raw)
+    assert msg["In-Reply-To"] == "<d1@example.com>"
+    assert msg["References"] == "<d0@example.com> <d1@example.com>"
+    # The person who sends it is its author: not marked automatic.
+    assert msg["Auto-Submitted"] is None
+    body = msg.get_body(preferencelist=("plain",))
+    assert body is not None and body.get_content().startswith("Draft answer.")
+    [flags] = _flags(greenmail, "Entw&APw-rfe")
+    assert b"\\Draft" in flags
+
+
+async def test_a_new_draft_keeps_its_bcc_and_needs_a_drafts_folder(
+    tools: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    folders: Callable[[str], None],
+) -> None:
+    with pytest.raises(Exception, match="No Drafts folder"):
+        await call(tools, "mail_draft", to=["bob@example.com"], subject="Hi", body="x")
+
+    folders("Drafts")
+    result = await call(
+        tools,
+        "mail_draft",
+        to=["bob@example.com"],
+        bcc=["carol@example.com"],
+        subject="Offer",
+        body="See attached.",
+        attachments=[{"name": "offer.txt", "text": "42"}],
+    )
+    assert result["status"] == "draft_saved" and result["folder"] == "Drafts"
+    assert greenmail.messages(user={"login": "bob", "password": "bob-pw-123"}) == []
+    [raw] = greenmail.messages(folder="Drafts")
+    msg = parsed(raw)
+    assert msg["Subject"] == "Offer" and msg["Bcc"] == "carol@example.com"
+    assert [p.get_filename() for p in msg.iter_attachments()] == ["offer.txt"]
+
+
+async def test_a_draft_needs_imap(
+    tools: ModuleType, greenmail: Any, mail_env: Callable[..., dict[str, str]]
+) -> None:
+    mail_env(protocol="pop3")
+    with pytest.raises(Exception, match="POP3"):
+        await call(tools, "mail_draft", to=["bob@example.com"], body="x")
+
+
+def test_drafts_folder_is_found_by_role_then_by_name(mailbox: ModuleType) -> None:
+    find = mailbox.drafts_folder_of
+    assert find([{"name": "Work"}, {"name": "Entwürfe"}]) == "Entwürfe"
+    assert find([{"name": "INBOX.Drafts"}]) == "INBOX.Drafts"
+    assert find([{"name": "Brouillons", "special_use": ["\\Drafts"]}, {"name": "Drafts"}]) == (
+        "Brouillons"
+    )
+    assert find([{"name": "Sent"}]) is None

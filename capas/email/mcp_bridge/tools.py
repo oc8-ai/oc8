@@ -152,6 +152,22 @@ async def mail_reply(args: dict[str, Any]) -> Any:
     )
 
 
+async def mail_draft(args: dict[str, Any]) -> Any:
+    reply_to = _text(args, "reply_to")
+    return await _run(
+        mailbox.draft,
+        body=_text(args, "body", required=True),
+        reply_to=reply_to,
+        reply_all=_bool(args, "reply_all", False),
+        to=_list(args, "to", required=not reply_to),
+        subject=_text(args, "subject"),
+        cc=_list(args, "cc"),
+        bcc=_list(args, "bcc"),
+        attachments=_attachments(args),
+        folder=_text(args, "folder"),
+    )
+
+
 async def mail_forward(args: dict[str, Any]) -> Any:
     return await _run(
         mailbox.forward,
@@ -302,6 +318,35 @@ TOOLS: list[Tool] = [
         },
     ),
     Tool(
+        name="mail_draft",
+        description=(
+            "Save a mail as a draft in the mailbox's Drafts folder -- nothing is sent. "
+            "A person reads it, changes it if needed and sends it from their mail "
+            "program. With `reply_to` (a mail id) it is a reply in that mail's "
+            "thread, quoting it, to whom mail_reply would answer (`reply_all` adds "
+            "everyone else); otherwise a new mail to `to`. The Drafts folder is "
+            "found by itself; name another with `folder`." + _POP3
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "reply_to": {
+                    "type": "string",
+                    "description": "The id of the mail this answers (mail_search, mail_get).",
+                },
+                "reply_all": {"type": "boolean"},
+                "to": _ADDRESSES,
+                "cc": _ADDRESSES,
+                "bcc": _ADDRESSES,
+                "subject": {"type": "string", "description": "For a new mail; a reply keeps Re:."},
+                "body": {"type": "string", "description": "Plain text."},
+                "attachments": _ATTACHMENTS,
+                "folder": {"type": "string"},
+            },
+            "required": ["body"],
+        },
+    ),
+    Tool(
         name="mail_forward",
         description=(
             "Forward a mail, attached whole, with an optional note above it and any "
@@ -351,6 +396,7 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "mail_get_attachment": mail_get_attachment,
     "mail_send": mail_send,
     "mail_reply": mail_reply,
+    "mail_draft": mail_draft,
     "mail_forward": mail_forward,
     "mail_move": mail_move,
     "mail_mark_read": mail_mark_read,
