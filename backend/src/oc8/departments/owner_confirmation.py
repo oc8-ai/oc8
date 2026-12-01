@@ -615,3 +615,109 @@ async def confirm_pending(
         },
     )
     return await pending_confirmation(db, dept)
+
+
+#: The parts of the split fingerprint (`connections.confirmation.split_
+#: fingerprint`) an owner's own change may move: `core` (an agent version),
+#: `tools` (the frame tools) and `skills` (an assigned skill).
+CORE, TOOLS, SKILLS = "core", "tools", "skills"
+
+
+def _parts(split: SplitFingerprint) -> dict[str, Any]:
+    return {CORE: split.core, **{k: v for k, v in split.grant.items()}}
+
+
+@dataclass(frozen=True)
+class OwnersChange:
+    """An owner's own change under way (`owners_change_begins`)."""
+
+    department: m.Department
+    member_id: uuid.UUID
+    #: Something waited for the owner's confirmation before the change.
+    waiting: bool
+    #: What the change may move; everything else must stay as it was.
+    touches: frozenset[str]
+    #: Each confirmation's fingerprint before the change, keyed by
+    #: (agent, tool key; None for a trigger's).
+    before: dict[tuple[uuid.UUID, str | None], dict[str, Any]]
+
+
+async def _owner_splits(
+    db: AsyncSession, dept: m.Department, member_id: uuid.UUID
+) -> dict[tuple[uuid.UUID, str | None], dict[str, Any]]:
+    out: dict[tuple[uuid.UUID, str | None], dict[str, Any]] = {}
+    for agent in await _live_agents(db, tenant_id=dept.tenant_id, department_ids=[dept.id]):
+        bindings, triggers = await owner_confirmations(db, agent, member_id)
+        keys: list[str | None] = [row.tool_key for row in bindings]
+        if triggers:
+            keys.append(None)
+        for key in keys:
+            split = await split_fingerprint(
+                db, agent, key, version_id=agent.current_version_id, held_back=False
+            )
+            out[(agent.id, key)] = _parts(split)
+    return out
+
+
+async def owners_change_begins(
+    db: AsyncSession,
+    department_id: uuid.UUID | None,
+    member_id: uuid.UUID | None,
+    *,
+    touches: frozenset[str],
+) -> OwnersChange | None:
+    """Call before a change `member_id` makes in a department, naming what
+    it may move (`CORE`, `TOOLS`, `SKILLS`); pass the result to
+    `owners_change_done` after it. None (nothing to keep) unless they own
+    the department. Locks the department row until the transaction ends, as
+    `confirm_pending` does."""
+    dept = await db.get(m.Department, department_id) if department_id is not None else None
+    if dept is None or member_id is None or dept.owner_member_id != member_id:
+        return None
+    await lock_owned_frame(db, dept)
+    waiting = (await pending_confirmation(db, dept)).needed
+    before = {} if waiting else await _owner_splits(db, dept, member_id)
+    return OwnersChange(
+        department=dept, member_id=member_id, waiting=waiting, touches=touches, before=before
+    )
+
+
+def _only_touched(
+    before: dict[str, Any] | None, after: dict[str, Any], touches: frozenset[str]
+) -> bool:
+    if before is None:
+        return False
+    keys = (set(before) | set(after)) - touches
+    return all(before.get(k) == after.get(k) for k in keys)
+
+
+async def owners_change_done(db: AsyncSession, change: OwnersChange | None) -> None:
+    """The owner is not asked to confirm what they just did: when nothing
+    waited for their confirmation before their change, each confirmation of
+    theirs is stamped again -- but only when what moved since
+    `owners_change_begins` is what their change may move (`touches`). Not
+    everything is under the department lock (a tenant-wide skill, a
+    skill's text, a setup): anything else that moved meanwhile is somebody
+    else's, and that confirmation stays waiting for the owner's card, as it
+    does when something already waited."""
+    if change is None or change.waiting:
+        return
+    dept, member_id = change.department, change.member_id
+    await db.flush()
+    for agent in await _live_agents(db, tenant_id=dept.tenant_id, department_ids=[dept.id]):
+        await db.refresh(agent)
+        bindings, triggers = await owner_confirmations(db, agent, member_id)
+
+        async def ours(key: str | None, agent: m.Agent = agent) -> bool:
+            split = await split_fingerprint(
+                db, agent, key, version_id=agent.current_version_id, held_back=False
+            )
+            return _only_touched(change.before.get((agent.id, key)), _parts(split), change.touches)
+
+        for row in bindings:
+            if await ours(row.tool_key):
+                await stamp_binding(db, row, agent, confirmed_by=member_id, held_back=False)
+        if triggers and await ours(None):
+            for trigger in triggers:
+                await stamp_trigger(db, trigger, confirmed_by=member_id, held_back=False)
+    await db.flush()
