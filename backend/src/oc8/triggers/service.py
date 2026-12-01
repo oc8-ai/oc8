@@ -7,7 +7,7 @@ import random
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from croniter import CroniterBadCronError
 from sqlalchemy import func, select
@@ -58,6 +58,22 @@ class InvalidTriggerConfig(ValueError):
     required fields (cron_expression, or event_source+event_type) are
     missing -- always raised before any row reaches the database, so the
     caller never sees a raw IntegrityError from ck_trigger_kind_fields."""
+
+
+class IncompleteTriggerSettings(InvalidTriggerConfig):
+    """A polled trigger's settings are well-formed but not enough to listen
+    with yet: a required one is empty, or the capa says that together they
+    watch nothing. `config` is what they come to as far as they go."""
+
+    def __init__(self, reason: str, config: dict[str, Any]) -> None:
+        super().__init__(reason)
+        self.config = config
+
+
+#: `Trigger.last_skip_reason` of a polled trigger created switched off because
+#: its settings were incomplete (`create_trigger(incomplete_off=True)`). It is
+#: switched on only once they are complete (`update_trigger`).
+SETTINGS_INCOMPLETE: Final = "settings_incomplete"
 
 
 class PolledTargetMissing(InvalidTriggerConfig):
@@ -200,9 +216,13 @@ async def _event_config(
     `default_from`, from that key of the login's connection setup
     (`connection_setup_value`; a person's own login reads only its own setup,
     never the organisation's). A setting with `allowed_from` only takes a
-    value of that setup list (`setting_refusal`)."""
+    value of that setup list (`setting_refusal`).
+
+    Settings that are well-formed but not enough yet -- a required one left
+    empty, or a whole the capa's `check` refuses -- raise
+    `IncompleteTriggerSettings`; everything else `InvalidTriggerConfig`."""
     from oc8.events.sources import connection_setup_value, setting_refusal
-    from oc8.triggers.settings import SettingRefused, clean_value
+    from oc8.triggers.settings import SettingMissing, SettingRefused, clean_value
 
     given = dict(given or {})
     declared = {field.key: field for field in spec.config}
@@ -210,6 +230,7 @@ async def _event_config(
     if unknown:
         raise InvalidTriggerConfig(f"the event takes no setting {unknown[0]!r}")
     out: dict[str, Any] = {}
+    missing: str | None = None
     for key, field in declared.items():
         value = given.get(key)
         try:
@@ -224,6 +245,9 @@ async def _event_config(
                         or None
                     )
             out[key] = clean_value(field, value)
+        except SettingMissing as exc:
+            out[key] = [] if field.kind == "list" else ""
+            missing = missing or str(exc)
         except SettingRefused as exc:
             raise InvalidTriggerConfig(str(exc)) from exc
     _allowed, refused = await setting_refusal(
@@ -231,6 +255,8 @@ async def _event_config(
     )
     if refused is not None:
         raise InvalidTriggerConfig(refused)
+    if missing is not None:
+        raise IncompleteTriggerSettings(missing, out)
     # What only the capa can judge: the settings as a whole (a trigger that
     # watches nothing, two settings that exclude each other).
     check = spec.registered.check if spec.registered is not None else None
@@ -251,7 +277,7 @@ async def _event_config(
                 "the settings could not be checked: try again, or change them"
             ) from None
         if reason:
-            raise InvalidTriggerConfig(" ".join(str(reason).split())[:300])
+            raise IncompleteTriggerSettings(" ".join(str(reason).split())[:300], out)
     return out
 
 
@@ -272,6 +298,27 @@ async def saved_settings(db: AsyncSession, trigger: Trigger) -> dict[str, Any]:
         return stored
     config, refused = stored_config(spec.config, stored)
     return stored if refused is not None else config
+
+
+async def settings_refusal(db: AsyncSession, trigger: Trigger) -> str | None:
+    """Why the polled trigger's stored settings are not enough to listen
+    with, as its event's declaration and its capa's `check` judge them now;
+    None when they stand (or it is no polled trigger with a login)."""
+    from oc8.events.sources import LoginTarget, polled_event_spec
+
+    target = LoginTarget.of_trigger(trigger)
+    if trigger.event_source is None or trigger.event_type is None or target is None:
+        return None
+    spec = await polled_event_spec(db, trigger.event_source, trigger.event_type)
+    if spec is None:
+        return None
+    try:
+        await _event_config(
+            db, spec, agent_id=trigger.agent_id, target=target, given=trigger.event_config
+        )
+    except InvalidTriggerConfig as exc:
+        return str(exc)
+    return None
 
 
 def _name(name: str | None) -> str | None:
@@ -331,6 +378,7 @@ async def create_trigger(
     event_target: LoginTarget | None = None,
     event_config: dict[str, Any] | None = None,
     name: str | None = None,
+    incomplete_off: bool = False,
 ) -> Trigger:
     """The event target and `event_config` are for a polled event only: the
     login the agent is fixed to for the event capa's tools -- the
@@ -339,10 +387,17 @@ async def create_trigger(
     (`event_target_credential_id` or `event_target_oauth_connection_id`) or
     as `event_target`; and the poller's settings. An agent may have up to
     `MAX_TRIGGERS_PER_POLLED_EVENT` triggers on one polled event, told apart
-    by `name`; one incoming event still starts one run (`events.sources`)."""
+    by `name`; one incoming event still starts one run (`events.sources`).
+
+    `incomplete_off`: settings that are incomplete (`IncompleteTriggerSettings`)
+    do not refuse the trigger; it is created switched off, marked
+    `SETTINGS_INCOMPLETE`, for a person to complete (a hire from a template,
+    whose settings nobody may have filled in yet). `settings_refusal` says
+    what is missing."""
     target = event_target or _target(event_target_credential_id, event_target_oauth_connection_id)
     next_run_at = None
     polled = False
+    incomplete = False
     config: dict[str, Any] = {}
     zone: str | None = None
     if kind == "cron":
@@ -374,9 +429,14 @@ async def create_trigger(
         polled = spec is not None
         if spec is not None:
             assert target is not None  # _check_polled_target
-            config = await _event_config(
-                db, spec, agent_id=agent_id, target=target, given=event_config
-            )
+            try:
+                config = await _event_config(
+                    db, spec, agent_id=agent_id, target=target, given=event_config
+                )
+            except IncompleteTriggerSettings as exc:
+                if not incomplete_off:
+                    raise
+                config, incomplete = exc.config, True
         if polled:
             # Serialised on the agent's row, so two creates at once cannot
             # both slip under the cap.
@@ -426,11 +486,15 @@ async def create_trigger(
         webhook_token=webhook_token,
         event_config=config,
     )
+    if incomplete:
+        trigger.enabled = False
+        trigger.last_skip_reason = SETTINGS_INCOMPLETE
     if polled and target is not None:
         target.put_on(trigger)
     db.add(trigger)
     await db.flush()
-    if polled:
+    # A trigger created switched off takes its baseline when it is switched on.
+    if polled and not incomplete:
         from oc8.events.sources import reset_cursor
 
         # The first poll only records where the source is now.
@@ -523,6 +587,16 @@ async def update_trigger(
     target = _target(event_target_credential_id, event_target_oauth_connection_id)
     if event_config is not None or target is not None:
         await _update_polled_settings(db, trigger, event_config=event_config, target=target)
+    if trigger.last_skip_reason == SETTINGS_INCOMPLETE and (
+        enabled is True or event_config is not None
+    ):
+        # Created switched off for its settings: it is switched on only once
+        # they are complete.
+        reason = await settings_refusal(db, trigger)
+        if reason is None:
+            trigger.last_skip_reason = None
+        elif enabled is True:
+            raise InvalidTriggerConfig(reason)
     if (
         enabled is True
         and not trigger.enabled

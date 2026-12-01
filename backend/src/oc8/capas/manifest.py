@@ -119,11 +119,11 @@ def check_policy_limits(policies: dict[str, Any]) -> dict[str, Any]:
 
 
 class TemplateAgentTrigger(BaseModel):
-    """A cron schedule an agent template ships. The ONLY trigger kind a
-    department template may declare -- a webhook trigger's token is a secret
-    and an event trigger names a source that may not exist in the target
-    tenant, so neither survives an export/install round trip (design's
-    Non-Goals). A personal template lifts the event half of that
+    """A cron schedule an agent template ships. The ONLY trigger kind an
+    agent inside a department template may declare -- a webhook trigger's
+    token is a secret and an event trigger names a source that may not exist
+    in the target tenant, so neither survives an export/install round trip
+    (design's Non-Goals). An agent template lifts the event half of that
     (`TemplateAgentEventTrigger`, `TemplateAgent.triggers`): its source is a
     connection the template itself declares."""
 
@@ -134,9 +134,11 @@ class TemplateAgentTrigger(BaseModel):
 
 
 class TemplateAgentEventTrigger(BaseModel):
-    """An event trigger a personal template ships. `source` names one of the
+    """An event trigger an agent template ships. `source` names one of the
     template's own `connections_any` / `connections_optional` entries, so it
-    always resolves in the member's tenant (A6)."""
+    always resolves in the hiring tenant (A6). `config` are the settings the
+    trigger starts with, each written as a string ("true", "a, b"); the
+    person hiring may change them (`capas.service.instantiate_agent`)."""
 
     model_config = ConfigDict(extra="forbid")
     kind: Literal["event"]
@@ -189,17 +191,24 @@ class TemplateAgent(BaseModel):
     #: Where this template may be hired: a standard department, or a member's
     #: personal one. A6 adds more.
     scope: Literal["department", "personal"] = "department"
-    #: Personal templates only (A6, Ruling 6): connections of which the member
-    #: needs at least one, and connections the agent can use but does not need.
+    #: Agent templates only (A6, Ruling 6): connections of which the person
+    #: hiring needs at least one, and connections the agent can use but does
+    #: not need. A personal template binds the member's own login for each, a
+    #: department one an organisation login enabled for the department.
     connections_any: list[str] = []
     connections_optional: list[str] = []
-    #: Personal templates only: cron and event triggers, in place of the single
+    #: The person hiring may choose more than one of `connections_any` (a bot
+    #: on two chat platforms); without it they choose exactly one.
+    connections_several: bool = False
+    #: Agent templates only: cron and event triggers, in place of the single
     #: `trigger`. A plain union; `extra="forbid"` and `kind` tell the two apart.
     triggers: list[TemplateAgentTrigger | TemplateAgentEventTrigger] = []
 
-    @model_validator(mode="after")
-    def _personal_connections_and_triggers(self) -> TemplateAgent:
-        declared = [
+    def hire_declarations(self) -> list[str]:
+        """The fields set that only a hire of an agent template can honour:
+        it binds logins and creates the triggers on them, which instantiating
+        a whole department does not."""
+        return [
             name
             for name, value in (
                 ("connections_any", self.connections_any),
@@ -208,13 +217,15 @@ class TemplateAgent(BaseModel):
             )
             if value
         ]
-        if declared and self.scope != "personal":
-            raise ValueError(
-                f"agent {self.name!r} sets {', '.join(declared)}; "
-                "only a template with scope 'personal' may"
-            )
+
+    @model_validator(mode="after")
+    def _connections_and_triggers(self) -> TemplateAgent:
         if self.trigger is not None and self.triggers:
             raise ValueError(f"agent {self.name!r} sets `trigger` or `triggers`, not both")
+        if self.connections_several and not self.connections_any:
+            raise ValueError(
+                f"agent {self.name!r} sets connections_several without connections_any"
+            )
         names = [*self.connections_any, *self.connections_optional]
         if any(not n.strip() for n in names):
             raise ValueError(f"agent {self.name!r} lists an empty connection name")
@@ -254,8 +265,15 @@ class DepartmentTemplateSpec(BaseModel):
 
     @model_validator(mode="after")
     def _agents_are_department_scoped(self) -> DepartmentTemplateSpec:
-        # A department template creates a standard department.
+        # A department template creates a standard department, and binds no
+        # login: its agents get their tools from the frame.
         for agent in self.agents:
+            declared = agent.hire_declarations()
+            if declared:
+                raise ValueError(
+                    f"agent {agent.name!r} sets {', '.join(declared)}; "
+                    "only an agent template may, not an agent of a department template"
+                )
             if agent.scope == "personal":
                 raise ValueError(
                     f"agent {agent.name!r} has scope 'personal'; "
@@ -1142,6 +1160,10 @@ class TriggerConfigField(BaseModel):
         return self
 
 
+#: The most settings one trigger declares.
+MAX_TRIGGER_CONFIG_FIELDS = 16
+
+
 class TriggerDecl(BaseModel):
     """An event a capa declares as a table: how it is shown in the trigger
     editor and whether core polls for it. `polled` events need a poller the
@@ -1155,7 +1177,9 @@ class TriggerDecl(BaseModel):
     label: str = ""
     description: str = ""
     polled: bool = False
-    config: list[TriggerConfigField] = Field(default_factory=list, max_length=16)
+    config: list[TriggerConfigField] = Field(
+        default_factory=list, max_length=MAX_TRIGGER_CONFIG_FIELDS
+    )
     #: How the trigger editor names its tab (e.g. "On a new item"); `label`
     #: when empty. Translated through the capa's own catalogs like `label`.
     editor_label: str = Field(default="", max_length=200)
