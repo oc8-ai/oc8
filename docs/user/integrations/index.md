@@ -95,6 +95,7 @@ build):
 | Multi-provider tool router | `treg_mcp` — one token, thousands of catalogued tools across dozens of providers via [Treg](https://github.com/superdesigndev/treg), without a dedicated capa per provider |
 | Knowledge | `gdrive_source`, `s3_source` |
 | Ready-made teams | `helpdesk_support_agent`, `crm_vertrieb_agent`, `vertrieb_bundle`, `engineering_dev_agent` |
+| Ready-made agents | `community_bot` (a bot for Discord and Slack), `personal_mail_assistant` |
 | Skills | `helpdesk_first_response_skill`, `standard_skills`, `human_decision_skill` |
 | Runtimes | `nanoclaw_runtime`, `claude_code_runtime`, `opencode_runtime`, `codex_runtime` |
 | Approvals | `telegram_approvals`, `whatsapp_approvals` |
@@ -137,6 +138,7 @@ These guides walk through OAuth, scopes, and first tasks for common stacks:
 | Google Workspace | [GOOGLE_WORKSPACE](../../GOOGLE_WORKSPACE) | `google_workspace` |
 | Discord bot | [Discord](discord.md) | `discord` |
 | Slack bot | [Slack](slack.md) | `slack` |
+| Community bot (Discord, Slack) | [Community bot](community-bot.md) | `community_bot` |
 | Example helpdesk team | [HELPDESK_AGENT](../../HELPDESK_AGENT) | `helpdesk_support_agent` |
 
 More vendors follow the same pattern: install the capa, complete setup, allow

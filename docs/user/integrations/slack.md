@@ -153,6 +153,13 @@ not even with `@channel`.
 - **The token is the bot.** It is stored encrypted and never shown again;
   replace it in the login if it leaks (reinstall the app to get a new one).
 
+## Start from the template
+
+The **[Community bot](community-bot.md)** template sets up everything below
+in one hire: a mission written for a public bot, approval before every
+reply, and this trigger with the settings asked for in the hire wizard. Use
+it unless you want to build the agent yourself.
+
 ## Example: a support bot
 
 1. Create the app in your workspace with the scopes above, install it and

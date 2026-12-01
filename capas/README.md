@@ -371,7 +371,7 @@ Be aware before you build one:
 | `type` | Status | Needs code? |
 |---|---|---|
 | `department_template` | **Works.** Install, then instantiate into a real department with its team of agents. | no |
-| `agent_template` | **Works thinly.** Instantiates a single agent. | no |
+| `agent_template` | **Works.** Instantiates a single agent; may name the capas it connects to and ship triggers on them, whose settings the person hiring fills in (see `community_bot`, `personal_mail_assistant`, and [Triggers a capa brings](../docs/developer/capa-triggers.md)). | no |
 | `skill` | **Works.** On enable, the shipped skill becomes a real Skill in your library. | no |
 | `flow_template` | **Works.** On enable, becomes a Flow + version. | no |
 | `tool_pack` | **Works.** On enable, becomes MCP connections — created *disconnected*, so an operator still has to test them. | no |

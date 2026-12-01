@@ -710,6 +710,25 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.36.0:** no migration. A new capa, `community_bot`, is
+  available under Capas: an agent template for a bot on Discord, Slack or
+  both (see [Community bot](user/integrations/community-bot.md)); nothing
+  changes until an organisation installs it. Hiring from a template can now
+  set the settings of the template's triggers: `POST /capas/{id}/instantiate`
+  and `POST /personal-department/agents` take an optional `triggerSettings`
+  list and answer with `triggersOff` (the triggers created switched off
+  because their settings are not enough to listen with yet; such a trigger
+  carries `lastSkipReason = "settings_incomplete"` and cannot be switched on
+  before its settings are complete). `POST /capas/{id}/instantiate` also takes
+  `connection` and `optionalConnections` for a department template that
+  connects to capas, and now answers `{"agentId", "triggersOff"}`. The
+  template lists gain `config` on each trigger and, for department templates,
+  `connectionsAny`, `connectionsSeveral` and `connectionsOptional`. Existing
+  templates are hired exactly as before: a request without the new fields
+  does what it did, and `personal_mail_assistant`, `helpdesk_support_agent`
+  and `crm_vertrieb_agent` are unchanged. One difference for template
+  authors: a template trigger whose own settings are incomplete used to fail
+  the hire and is now created switched off.
 - **Upgrading to 0.35.0:** migration 0150 adds the nullable column
   `trigger.name` and replaces the unique index `uq_trigger_polled_event` by
   the plain index `ix_trigger_polled_event`: an agent may now have several
