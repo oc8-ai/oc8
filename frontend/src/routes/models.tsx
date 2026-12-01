@@ -28,7 +28,6 @@ import {
   RawParamsEditor,
   type RawParamPair,
 } from "@/components/raw-params-editor";
-import { agents } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { chatModels, isSpeechModel } from "@/lib/model-capability";
@@ -44,6 +43,7 @@ import {
   useModelProviders,
   useModels,
   useReasoningSupport,
+  useAgents,
   useTestModel,
   useUpdateModel,
   type ModelCapability,
@@ -243,6 +243,12 @@ export function ModelsPage() {
   const mayManage = may("model:manage");
   const { data: models = [] } = useModels();
   const { data: providers = [] } = useModelProviders();
+  // Names for the "Assigned to" chips: `assignedTo` holds agent ids.
+  const { data: agentsPage } = useAgents({ pageSize: 200 });
+  const agentById = useMemo(
+    () => new Map((agentsPage?.items ?? []).map((a) => [a.id, a])),
+    [agentsPage],
+  );
   const [wizardOpen, setWizardOpen] = useState(false);
   const [modelForm, setModelForm] = useState<ModelDTO | "new" | null>(null);
   const deleteModel = useDeleteModel();
@@ -550,7 +556,7 @@ export function ModelsPage() {
                     <td className="px-5 py-4">
                       <div className="flex flex-wrap gap-1">
                         {m.assignedTo.map((id) => {
-                          const a = agents.find((x) => x.id === id);
+                          const a = agentById.get(id);
                           if (!a) return null;
                           return (
                             <span
@@ -2097,6 +2103,35 @@ const EMPTY_NEW_PRICE: NewPriceDraft = {
   priceOut: "",
 };
 
+/** The model name or price pattern as the backend compares them
+ *  (`oc8.metering.pricing.normalize_model`): lowercase letters and digits. */
+function normalizeModel(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** Which agents each price row is billed for: every agent of a model config
+ *  whose price is that row, by the backend's rule (same provider, the
+ *  pattern inside the model name, the longest such pattern wins). */
+export function agentIdsByPrice(
+  prices: Pick<ModelPrice, "id" | "provider" | "modelPattern">[],
+  models: Pick<ModelDTO, "provider" | "model" | "assignedTo">[],
+): Map<string, string[]> {
+  const byPrice = new Map<string, string[]>();
+  for (const cfg of models) {
+    const name = normalizeModel(cfg.model);
+    let best: { id: string; length: number } | null = null;
+    for (const p of prices) {
+      const pattern = normalizeModel(p.modelPattern);
+      if (p.provider !== cfg.provider || !pattern || !name.includes(pattern)) continue;
+      if (!best || pattern.length > best.length) best = { id: p.id, length: pattern.length };
+    }
+    if (best && cfg.assignedTo.length > 0) {
+      byPrice.set(best.id, [...(byPrice.get(best.id) ?? []), ...cfg.assignedTo]);
+    }
+  }
+  return byPrice;
+}
+
 export function ModelPricingPanel() {
   const t = useT();
   const may = useMay();
@@ -2109,6 +2144,8 @@ export function ModelPricingPanel() {
   // (used elsewhere on the page) so it fetches for itself rather than
   // threading the list through as a prop.
   const { data: models = [] } = useModels();
+  const { data: agentsPage } = useAgents({ pageSize: 200 });
+  const usedBy = useMemo(() => agentIdsByPrice(prices, models), [prices, models]);
   const createPrice = useCreateModelPrice();
   const deactivatePrice = useDeactivateModelPrice();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -2387,7 +2424,9 @@ export function ModelPricingPanel() {
               </tr>
             )}
             {prices.map((p) => {
-              const usingAgents = agents.filter((a) => a.llm === p.modelPattern);
+              const usingAgents = (agentsPage?.items ?? []).filter((a) =>
+                usedBy.get(p.id)?.includes(a.id),
+              );
               const per1kUSD = (1500 * p.priceInUsdPer1M + 500 * p.priceOutUsdPer1M) / 1000;
               const isEditing = editingId === p.id;
               return (
