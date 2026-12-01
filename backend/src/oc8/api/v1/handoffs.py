@@ -6,12 +6,12 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import HANDOFF, MANAGE, VIEW, perm
-from oc8.collab.flow_engine import on_handoff_completed
+from oc8.collab.flow_engine import FLOW_ACTOR, on_handoff_completed
 from oc8.collab.handoff import (
     HandoffError,
     HandoffStateError,
@@ -65,8 +65,26 @@ class HandoffDTO(CamelModel):
     gate: str
     payload: dict[str, Any] = {}
     created_by: str = ""
+    #: Who raised it, readable: the agent's or person's name, "Flow" for a
+    #: flow step; empty when the creator is unknown (or since deleted).
+    created_by_name: str = ""
     created_at: str = ""
     target_task_id: str | None = None
+
+
+async def _creator_name(db: DbSession, created_by: uuid.UUID) -> str:
+    if created_by == FLOW_ACTOR:
+        return "Flow"
+    agent = await db.get(m.Agent, created_by)
+    if agent is not None:
+        return agent.name
+    stmt = select(m.OrgMember).where(
+        or_(m.OrgMember.id == created_by, m.OrgMember.subject_uuid == created_by)
+    )
+    member = (await db.execute(stmt)).scalars().first()
+    if member is not None:
+        return member.display_name or member.email or ""
+    return ""
 
 
 async def _to_dto(db: DbSession, h: m.Handoff) -> HandoffDTO:
@@ -85,6 +103,7 @@ async def _to_dto(db: DbSession, h: m.Handoff) -> HandoffDTO:
         gate=h.gate,
         payload=h.payload or {},
         created_by=str(h.created_by),
+        created_by_name=await _creator_name(db, h.created_by),
         created_at=h.created_at.isoformat() if h.created_at else "",
         target_task_id=str(h.target_task_id) if h.target_task_id else None,
     )

@@ -67,3 +67,34 @@ async def test_handoff_flow_over_http() -> None:
 
             lst = await client.get("/api/v1/handoffs", headers=headers)
             assert lst.status_code == 200 and any(h["id"] == hid for h in lst.json())
+
+
+async def test_a_handoff_names_who_raised_it(app_session) -> None:
+    """The list shows a name, not the creator's id: an agent, a person (by
+    member id or by the subject uuid a token carries), or the flow engine."""
+    from oc8 import models as m
+    from oc8.api.v1.handoffs import _creator_name
+    from oc8.collab.flow_engine import FLOW_ACTOR
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as session:
+        session.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T"))
+        dept = m.Department(tenant_id=tenant, name="Sales")
+        session.add(dept)
+        await session.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Vera")
+        subject_uuid = uuid.uuid4()
+        member = m.OrgMember(
+            tenant_id=tenant,
+            subject="lena@example.com",
+            subject_uuid=subject_uuid,
+            display_name="Lena",
+        )
+        session.add_all([agent, member])
+        await session.flush()
+
+        assert await _creator_name(session, agent.id) == "Vera"
+        assert await _creator_name(session, member.id) == "Lena"
+        assert await _creator_name(session, subject_uuid) == "Lena"
+        assert await _creator_name(session, FLOW_ACTOR) == "Flow"
+        assert await _creator_name(session, uuid.uuid4()) == ""

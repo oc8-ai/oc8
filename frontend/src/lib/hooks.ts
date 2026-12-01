@@ -2529,6 +2529,7 @@ export interface HandoffDTO {
   gate: string;
   payload: Record<string, unknown>;
   createdBy: string;
+  createdByName?: string;
   createdAt: string;
   targetTaskId?: string | null;
 }
