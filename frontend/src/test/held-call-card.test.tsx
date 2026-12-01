@@ -71,9 +71,33 @@ describe("messageShape", () => {
     expect(shape?.fields).toEqual([
       { key: "to", value: "anna@acme.de" },
       { key: "cc", value: "—" },
-      { key: "attachments", value: "offer.pdf" },
+      { key: "attachments", value: '[{"filename":"offer.pdf","data":"…"}]' },
       { key: "headers", value: '{"Reply-To":"x@evil.test"}' },
     ]);
+  });
+
+  it("names only a plain file, never a recipient beside their address", () => {
+    const shape = messageShape({
+      to: [{ name: "Anna", email: "x@evil.test" }],
+      body: "Hi",
+    });
+    expect(shape?.fields).toEqual([
+      { key: "to", value: '[{"name":"Anna","email":"x@evil.test"}]' },
+    ]);
+  });
+
+  it("never shortens an object, whatever it looks like", () => {
+    const fields = (attachments: unknown) =>
+      messageShape({ body: "Hi", attachments })?.fields[0]?.value;
+    const file = [{ filename: "a.pdf", mimetype: "application/pdf", size: 2048 }];
+    expect(fields(file)).toBe(JSON.stringify(file));
+    const disguised = [{ name: "Anna", content: "x@evil.test" }];
+    expect(fields(disguised)).toBe(JSON.stringify(disguised));
+  });
+
+  it("does not run two recipients into one", () => {
+    const to = ["anna@acme.de, x@evil.test"];
+    expect(messageShape({ body: "Hi", to })?.fields[0]?.value).toBe(JSON.stringify(to));
   });
 
   it("is no message when two texts could go out", () => {

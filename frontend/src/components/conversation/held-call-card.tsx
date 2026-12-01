@@ -25,22 +25,21 @@ export interface MessageShape {
   fields: { key: string; value: string }[];
 }
 
-/** An argument as the person reads it. Every argument is shown -- what is
- *  approved is the whole call, so nothing in it may be left out: an empty
- *  value says so, an attachment by its name, anything else as JSON. */
+/** An argument as the person reads it. Every argument is shown whole --
+ *  what is approved is the whole call, so nothing in it may be shortened:
+ *  an empty value says so, a list of plain values is joined, anything else
+ *  is its full JSON (a long one scrolls, it is never cut). */
 export function argText(value: unknown): string {
-  if (typeof value === "string") return value.trim() ? value : "—";
+  if (typeof value === "string") return value !== "" ? value : "—";
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (value === null || value === undefined) return "—";
   if (Array.isArray(value)) {
     if (value.length === 0) return "—";
-    if (value.every((v) => typeof v === "string" || typeof v === "number")) return value.join(", ");
-    const names = value.map((v) =>
-      v && typeof v === "object"
-        ? ((v as Record<string, unknown>).filename ?? (v as Record<string, unknown>).name)
-        : undefined,
-    );
-    if (names.every((n) => typeof n === "string" && n)) return names.join(", ");
+    // Joined only while that cannot run two entries together.
+    if (
+      value.every((v) => typeof v === "number" || (typeof v === "string" && v && !v.includes(",")))
+    )
+      return value.join(", ");
   }
   return JSON.stringify(value);
 }
@@ -149,7 +148,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
               {message.fields.map((f) => (
                 <div key={f.key} className="flex gap-2">
                   <dt className="w-24 shrink-0 text-muted-foreground">{label(f.key)}</dt>
-                  <dd className="min-w-0 break-words">{f.value}</dd>
+                  <dd className="max-h-40 min-w-0 overflow-y-auto break-all">{f.value}</dd>
                 </div>
               ))}
               {message.subject && (
@@ -170,7 +169,9 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
             {Object.entries(args).map(([key, v]) => (
               <div key={key} className="flex gap-2">
                 <dt className="w-24 shrink-0 text-muted-foreground">{label(key)}</dt>
-                <dd className="min-w-0 break-words font-mono">{argText(v)}</dd>
+                <dd className="max-h-40 min-w-0 overflow-y-auto break-all font-mono">
+                  {argText(v)}
+                </dd>
               </div>
             ))}
           </dl>
