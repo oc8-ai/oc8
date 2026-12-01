@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
 import { GlobalSearch } from "@/components/global-search";
+import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
 import { CopilotAvatar } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
@@ -853,6 +854,7 @@ export function AppShell() {
   const showsDock = pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const [workOpen, setWorkOpen] = useState(false);
   useEffect(() => {
     const n = () => setNotifOpen(true);
     window.addEventListener(OPEN_NOTIFICATIONS_EVENT, n);
@@ -998,10 +1000,11 @@ export function AppShell() {
           >
             {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
-          {/* Both of these used to open a sheet that had no URL. They navigate
-              now, so what a person is looking at is something they can send. */}
-          <Link
-            to="/workspace"
+          {/* A panel on the right, so the person keeps their page; the panel
+              links to the full page, and the sidebar's "My work" opens it. */}
+          <button
+            type="button"
+            onClick={() => setWorkOpen(true)}
             aria-label={t("Open my work", "Meine Arbeit öffnen")}
             className="relative hidden h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground sm:inline-flex"
           >
@@ -1012,9 +1015,10 @@ export function AppShell() {
                 {workCount}
               </span>
             )}
-          </Link>
-          <Link
-            to="/workspace"
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkOpen(true)}
             aria-label={t("Open my work", "Meine Arbeit öffnen")}
             className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground sm:hidden"
           >
@@ -1024,7 +1028,7 @@ export function AppShell() {
                 {workCount}
               </span>
             )}
-          </Link>
+          </button>
           <button
             type="button"
             onClick={() => setNotifOpen(true)}
@@ -1144,6 +1148,7 @@ export function AppShell() {
           </EditionCapabilityGate>
         </main>
       </div>
+      <MyWorkSheet open={workOpen} onOpenChange={setWorkOpen} />
       <NotificationsSheet
         open={notifOpen}
         onOpenChange={setNotifOpen}

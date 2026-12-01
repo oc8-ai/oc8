@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronLeft,
   ChevronRight,
   ExternalLink,
   HelpCircle,
@@ -135,12 +136,17 @@ export function ApprovalsWidget(props: ComponentProps<typeof ApprovalsWidgetBody
   );
 }
 
-function ApprovalsWidgetBody({
+export function ApprovalsWidgetBody({
   initialSelectedId,
+  inline = false,
 }: {
   config: Record<string, unknown>;
   onConfigChange: (config: Record<string, unknown>) => void;
   initialSelectedId?: string;
+  /** Show an opened item in place of the list, with a way back, instead of
+   *  in a dialog: for a side panel (`MyWorkSheet`), where a dialog over it
+   *  would cover what the person is working on. */
+  inline?: boolean;
 }) {
   const t = useT();
   const standing = useStanding();
@@ -317,6 +323,52 @@ function ApprovalsWidgetBody({
     );
   }
 
+  const pane = currentApproval ? (
+    <ApprovalPane
+      key={currentApproval.id}
+      approval={currentApproval}
+      mayAct={mayActOn(
+        standing.seats,
+        standing.decidesEverywhere,
+        currentApproval.departmentId ?? null,
+      )}
+      viewOnlyBecause={viewOnlyBecause}
+      busy={decide.isPending}
+      onDecide={onDecide}
+    />
+  ) : currentClarification ? (
+    <ClarificationPane
+      key={currentClarification.id}
+      clarification={currentClarification}
+      mayAct={mayActOn(
+        standing.seats,
+        standing.decidesEverywhere,
+        currentClarification.departmentId,
+      )}
+      viewOnlyBecause={viewOnlyBecause}
+      busy={answer.isPending}
+      onAnswer={onAnswer}
+    />
+  ) : null;
+
+  if (inline && pane) {
+    return (
+      <div className="flex h-full flex-col overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setSelectedId(null)}
+          className="inline-flex min-h-11 items-center gap-1 self-start px-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronLeft className="h-4 w-4" />
+          {t("Back to the list", "Zurück zur Liste")}
+        </button>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+          {pane}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {loadError && (
@@ -420,44 +472,20 @@ function ApprovalsWidgetBody({
         )}
       </div>
 
-      <Dialog open={current !== null} onOpenChange={(open) => !open && setSelectedId(null)}>
-        {/* The dialog bounds its own height and lays its pane out as a column:
+      {!inline && (
+        <Dialog open={current !== null} onOpenChange={(open) => !open && setSelectedId(null)}>
+          {/* The dialog bounds its own height and lays its pane out as a column:
             the pane's body scrolls, its decision bar stays below it. */}
-        <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
-          <DialogHeader className="sr-only">
-            <DialogTitle>
-              {currentApproval?.title ?? currentClarification?.question ?? ""}
-            </DialogTitle>
-          </DialogHeader>
-          {currentApproval ? (
-            <ApprovalPane
-              key={currentApproval.id}
-              approval={currentApproval}
-              mayAct={mayActOn(
-                standing.seats,
-                standing.decidesEverywhere,
-                currentApproval.departmentId ?? null,
-              )}
-              viewOnlyBecause={viewOnlyBecause}
-              busy={decide.isPending}
-              onDecide={onDecide}
-            />
-          ) : currentClarification ? (
-            <ClarificationPane
-              key={currentClarification.id}
-              clarification={currentClarification}
-              mayAct={mayActOn(
-                standing.seats,
-                standing.decidesEverywhere,
-                currentClarification.departmentId,
-              )}
-              viewOnlyBecause={viewOnlyBecause}
-              busy={answer.isPending}
-              onAnswer={onAnswer}
-            />
-          ) : null}
-        </DialogContent>
-      </Dialog>
+          <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col gap-0 overflow-hidden p-0">
+            <DialogHeader className="sr-only">
+              <DialogTitle>
+                {currentApproval?.title ?? currentClarification?.question ?? ""}
+              </DialogTitle>
+            </DialogHeader>
+            {pane}
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

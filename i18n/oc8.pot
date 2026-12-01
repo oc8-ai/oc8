@@ -776,6 +776,9 @@ msgstr ""
 msgid "Approvals and questions"
 msgstr ""
 
+msgid "Approvals and questions waiting for you."
+msgstr ""
+
 msgid "Approve"
 msgstr ""
 
@@ -1008,6 +1011,9 @@ msgid "Back to Live"
 msgstr ""
 
 msgid "Back to office"
+msgstr ""
+
+msgid "Back to the list"
 msgstr ""
 
 msgid "Back to users"
@@ -4740,6 +4746,9 @@ msgid "Open the agent"
 msgstr ""
 
 msgid "Open the autonomy setting"
+msgstr ""
+
+msgid "Open the full page"
 msgstr ""
 
 msgid "Open the record"
