@@ -16,7 +16,6 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
-  TrendingUp,
   X,
   Zap,
 } from "lucide-react";
@@ -148,9 +147,6 @@ export function KnowledgePage() {
 
   return (
     <div className="space-y-6">
-      {/* Token usage tile — mock daily/monthly consumption */}
-      <TokenUsageTile />
-
       {/* Tab bar */}
       <div className="flex items-center justify-between gap-4">
         <div className="flex gap-1 border-b border-border">
@@ -2645,111 +2641,6 @@ function Pipeline({ updating }: { updating: boolean }) {
       ))}
     </div>
   );
-}
-
-// ============================= Token usage tile =============================
-
-function TokenUsageTile() {
-  // Mock counters that tick up slightly to feel live.
-  const [today, setToday] = useState(1_842_500);
-  const [month] = useState(38_290_000);
-  const budget = 60_000_000;
-  const costPerM = 3.2; // €/M tokens blended
-
-  useEffect(() => {
-    const iv = setInterval(() => {
-      setToday((v) => v + Math.floor(500 + Math.random() * 3500));
-    }, 2500);
-    return () => clearInterval(iv);
-  }, []);
-
-  const monthLive = month + (today - 1_842_500);
-  const monthCost = (monthLive / 1_000_000) * costPerM;
-  const todayCost = (today / 1_000_000) * costPerM;
-  const pct = Math.min(100, (monthLive / budget) * 100);
-
-  return (
-    <Panel className="flex flex-wrap items-center gap-6 p-4">
-      <div className="flex items-center gap-3">
-        <div className="grid h-10 w-10 place-items-center rounded-md bg-primary/15 text-primary">
-          <TrendingUp className="h-5 w-5" />
-        </div>
-        <div>
-          <div className="text-[10px] uppercase tracking-widest text-muted-foreground">
-            Token consumption
-          </div>
-          <div className="mt-0.5 text-sm font-medium">oc8 AI Gateway · billed monthly</div>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-6 text-xs">
-        <UsageStat
-          label="Today"
-          primary={<span className="tabular-nums text-foreground">{formatBigTokens(today)}</span>}
-          secondary={`€${todayCost.toFixed(2)}`}
-          live
-        />
-        <UsageStat
-          label="This month"
-          primary={
-            <span className="tabular-nums text-foreground">{formatBigTokens(monthLive)}</span>
-          }
-          secondary={`€${monthCost.toFixed(0)}`}
-        />
-      </div>
-
-      <div className="ml-auto min-w-[220px] flex-1 max-w-sm">
-        <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-widest text-muted-foreground">
-          <span>Monthly budget</span>
-          <span className="font-mono normal-case tracking-normal text-foreground/80">
-            {pct.toFixed(0)}% · {formatBigTokens(budget)}
-          </span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-background/60">
-          <div
-            className="h-full rounded-full bg-primary transition-all duration-700"
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-      </div>
-    </Panel>
-  );
-}
-
-function UsageStat({
-  label,
-  primary,
-  secondary,
-  live,
-}: {
-  label: string;
-  primary: React.ReactNode;
-  secondary: string;
-  live?: boolean;
-}) {
-  return (
-    <div>
-      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
-        {label}
-        {live && (
-          <span className="relative inline-flex h-1.5 w-1.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[color:var(--status-running)] opacity-70" />
-            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[color:var(--status-running)]" />
-          </span>
-        )}
-      </div>
-      <div className="mt-0.5 font-serif text-base leading-tight">{primary}</div>
-      <div className="text-[11px] text-muted-foreground">
-        est. <span className="text-foreground/80">{secondary}</span>
-      </div>
-    </div>
-  );
-}
-
-function formatBigTokens(n: number) {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M";
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + "k";
-  return String(n);
 }
 
 // ============================= Sync progress =============================
