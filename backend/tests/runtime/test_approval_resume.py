@@ -492,3 +492,31 @@ async def test_a_non_chat_resume_keeps_todays_shape(
     assert runtime.seen["task_text"] == resume_instruction(entries)
     assert runtime.seen["task_text"].startswith("Resuming after a decision.")
     assert "resume" not in runtime.seen
+
+
+def test_checked_edit_allows_only_a_messages_text() -> None:
+    from oc8.runtime.approval_resume import InvalidEdit, checked_edit
+
+    held = {"to": ["a@b.de"], "subject": "Hi", "body": "Hallo"}
+    assert checked_edit(held, None) is None
+    assert checked_edit(held, dict(held)) is None, "unchanged is no edit"
+    assert checked_edit(held, {**held, "body": "Servus"}) == {**held, "body": "Servus"}
+    for bad in ({**held, "to": ["x@y.de"]}, {"body": "x"}, {**held, "cc": []}):
+        with pytest.raises(InvalidEdit):
+            checked_edit(held, bad)
+
+
+def test_resume_instruction_names_the_edited_call_not_the_held_one() -> None:
+    held = {"to": ["a@b.de"], "body": "Hallo"}
+    edited = {"to": ["a@b.de"], "body": "Servus"}
+    text = resume_instruction(
+        [
+            {"tool": "mail_reply", "arguments": held, "decision": "reject", "edited_to": edited},
+            {"tool": "mail_reply", "arguments": edited, "decision": "approve"},
+        ]
+    )
+    assert "REPLACED" in text and '"Hallo"' in text
+    assert (
+        "APPROVED — carry out exactly this action now: "
+        'mail_reply with {"to": ["a@b.de"], "body": "Servus"}'
+    ) in text

@@ -447,6 +447,9 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         decided_by_name=resolved.members.get(a.decided_by, "") if a.decided_by else "",
         tool_name=str(tool_name) if isinstance(tool_name, str) else None,
         tool_arguments=raw_arguments if isinstance(raw_arguments, dict) else {},
+        edited_arguments=(
+            payload["edited_arguments"] if isinstance(payload.get("edited_arguments"), dict) else {}
+        ),
         title_translations=_i18n_str(payload.get("i18n"), "title"),
         detail_translations=_i18n_str(payload.get("i18n"), "detail"),
         reason_context=a.reason_context,

@@ -53,6 +53,8 @@ function renderCard(approval: Approval = base) {
 describe("messageShape", () => {
   it("reads a call with a text as a message, whatever system it goes to", () => {
     expect(messageShape({ channel: "#sales", text: "Done." })).toEqual({
+      bodyKey: "text",
+      subjectKey: null,
       subject: null,
       body: "Done.",
       fields: [{ key: "channel", value: "#sales" }],
@@ -139,6 +141,61 @@ describe("HeldCallCard", () => {
       expect.anything(),
     );
     expect(screen.getByRole("status")).toHaveTextContent("nichts wurde gesendet");
+  });
+
+  it("sends the message as the person edited it", async () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Nachricht" }), {
+      target: { value: "Hallo Anna,\ngern machen wir das." },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Betreff" }), {
+      target: { value: "Re: Anfrage oc8 – Angebot" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(state.mutate).toHaveBeenCalledWith(
+      {
+        approvalId: "ap-1",
+        decision: "approve",
+        arguments: {
+          ...base.toolArguments,
+          subject: "Re: Anfrage oc8 – Angebot",
+          body: "Hallo Anna,\ngern machen wir das.",
+        },
+      },
+      expect.anything(),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Mit deinen Änderungen freigegeben"),
+    );
+    // The card now shows the version that goes out.
+    expect(screen.getByText(/gern machen wir das/)).toBeInTheDocument();
+    expect(screen.queryByText(/danke für die Anfrage/)).toBeNull();
+  });
+
+  it("is a plain approval when the edit changes nothing", () => {
+    state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(state.mutate).toHaveBeenCalledWith(
+      { approvalId: "ap-1", decision: "approve" },
+      expect.anything(),
+    );
+  });
+
+  it("cancelling an edit goes back to the message as held", () => {
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Bearbeiten" }));
+    fireEvent.click(screen.getByRole("button", { name: "Abbrechen" }));
+    expect(screen.queryByRole("textbox", { name: "Nachricht" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Verwerfen" })).toBeInTheDocument();
+  });
+
+  it("offers no edit for a call that is no message", () => {
+    renderCard({ ...base, toolName: "odoo_write", toolArguments: { model: "sale.order", id: 7 } });
+    expect(screen.queryByRole("button", { name: "Bearbeiten" })).toBeNull();
   });
 
   it("offers no buttons to someone who may not decide", () => {

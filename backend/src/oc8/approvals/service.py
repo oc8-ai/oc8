@@ -101,6 +101,11 @@ class UnknownOption(ApprovalError):
     pass
 
 
+class InvalidEdit(ApprovalError):
+    """An edit of a held call that changes more than its message's text, or
+    an edit where none may be made."""
+
+
 class EffectRefused(ApprovalError):
     """Approving would apply an effect that can no longer be applied -- the agent
     builder's name taken meanwhile, its department archived, a model switched
@@ -810,8 +815,13 @@ async def decide_approval(
     reason: str | None = None,
     option: str | None = None,
     agent_id: uuid.UUID | None = None,
+    arguments: dict[str, Any] | None = None,
 ) -> DecisionResult:
     """Record a human's answer and set whatever it unblocks in motion.
+
+    `arguments`: a held call's arguments as the person edited them before
+    approving it -- only the text of a message (`checked_edit`), only on a
+    held call that resumes its run directly.
 
     `actor` is a required keyword with NO default, and that is the whole of why
     the department term holds. Until this slice the nearest parameter was
@@ -897,6 +907,26 @@ async def decide_approval(
     # Choosing an agent is an answer to a direct-access offer only.
     if agent_id is not None and approval.action_type != "direct_access":
         raise UnknownOption("only a direct-access offer starts a chosen agent")
+    edited: dict[str, Any] | None = None
+    if arguments is not None:
+        from oc8.runtime.approval_resume import InvalidEdit as BadEdit
+        from oc8.runtime.approval_resume import checked_edit
+
+        # Only a plain held call: a direct-access write is decided in its own
+        # door, and a person's approval a department still has to confirm
+        # must reach that department as it was held.
+        if (
+            decision != "approve"
+            or approval.action_type != "tool_send"
+            or isinstance((approval.payload or {}).get("direct_access"), dict)
+            or department_after_person(approval) is not None
+        ):
+            raise InvalidEdit("only a held call that is approved here can be edited")
+        held = (approval.payload or {}).get("arguments")
+        try:
+            edited = checked_edit(held if isinstance(held, dict) else {}, arguments)
+        except BadEdit as exc:
+            raise InvalidEdit(str(exc)) from exc
 
     approval.status = _STATUS[decision]
     approval.decided_at = dt.datetime.now(tz=dt.UTC)
@@ -906,6 +936,10 @@ async def decide_approval(
     # "who signed this off" -- the entire value of an approval gate -- was
     # answerable only as "an operator".
     approval.decided_by = actor.member.id
+    if edited is not None:
+        # Kept on the card: what was actually approved, for the trail and
+        # for everybody who reads the card afterwards.
+        approval.payload = {**(approval.payload or {}), "edited_arguments": edited}
     await db.flush()
     # The person behind the run is told, in this transaction: a decision whose
     # effect raises below rolls back and tells nobody anything.
@@ -961,7 +995,9 @@ async def decide_approval(
         # reject it moves past it. The run is re-queued and published by the caller.
         from oc8.runtime.approval_resume import resolve_tool_approval
 
-        resumed_run = await resolve_tool_approval(db, approval=approval, decision=decision)
+        resumed_run = await resolve_tool_approval(
+            db, approval=approval, decision=decision, edited_arguments=edited
+        )
         if resumed_run is None:
             # Nothing to resume -- the run is gone, already moved on, or was never
             # linked (runs suspended before the task-row fix look like this). The
