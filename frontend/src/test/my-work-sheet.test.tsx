@@ -4,7 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "@/lib/i18n";
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
+  Link: ({ children, to, ...rest }: { children: ReactNode; to: string }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock("@/components/dashboard/widgets/approvals-widget", () => ({
   ApprovalsWidgetBody: ({ inline }: { inline?: boolean }) => (

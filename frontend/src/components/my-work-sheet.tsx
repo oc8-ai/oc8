@@ -3,7 +3,8 @@
 // leaving the page they are on. The sidebar's "My work" still opens the
 // full page (`/workspace`), which the panel links to.
 import { Link } from "@tanstack/react-router";
-import { ExternalLink } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { ApprovalsWidgetBody } from "@/components/dashboard/widgets/approvals-widget";
 import {
   Sheet,
@@ -36,14 +37,12 @@ export function MyWorkSheet({
               "Freigaben und Rückfragen, die auf dich warten.",
             )}
           </SheetDescription>
-          <Link
-            to="/workspace"
-            onClick={() => onOpenChange(false)}
-            className="inline-flex min-h-11 items-center gap-1 self-start text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t("Open the full page", "Ganze Seite öffnen")}
-            <ExternalLink className="h-3.5 w-3.5" />
-          </Link>
+          <Button asChild variant="outline" className="mt-2 min-h-11 self-start">
+            <Link to="/workspace" onClick={() => onOpenChange(false)}>
+              <ShieldCheck className="h-4 w-4" />
+              {t("Open the full page", "Ganze Seite öffnen")}
+            </Link>
+          </Button>
         </SheetHeader>
         <div className="min-h-0 flex-1">
           {open && <ApprovalsWidgetBody config={NO_CONFIG} onConfigChange={ignore} inline />}
