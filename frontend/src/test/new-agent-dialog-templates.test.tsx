@@ -49,6 +49,7 @@ vi.mock("@/lib/hooks", () => ({
   useModels: () => ({ data: [{ id: "m1", name: "GPT", provider: "OpenAI" }] }),
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => ({ data: [] }),
+  useTriggerEvents: () => ({ data: [] }),
   useCredentialTypes: () => ({ data: [] }),
   useCredentials: () => ({ data: [] }),
   useCreateCredential: () => ({ mutateAsync: vi.fn(), isPending: false }),

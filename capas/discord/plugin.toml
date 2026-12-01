@@ -1,0 +1,88 @@
+# Discord: an agent as a Discord bot. It reads and writes through Discord's
+# HTTP API with a bot token, and can start when a message arrives for it.
+# Everything that knows Discord lives in this capa; core only knows a polled
+# event, a login and the tools.
+#
+# This file is the slim core. The tool pack is tool_pack.toml, the login type
+# credential_types/discord_bot.toml, the setup form setup/*.toml and the
+# presets guardrails/<key>.toml.
+#
+# How it hears about messages. Core polls (OC8_EVENT_POLL_SECONDS, 60 seconds
+# by default, never below 30; one setting for every polled trigger of the
+# installation, which a capa cannot shorten): the bot answers a minute or so
+# after a message was written, not at once. Polling reads the watched channels,
+# the active threads under them, and the direct messages of the users a trigger
+# names. It cannot notice a direct message from somebody it was not told about,
+# nor a mention in a channel it does not watch: Discord tells a bot about those
+# only over its Gateway (a websocket held open), which this capa does not use.
+#
+# Message text. Without the privileged Message Content intent Discord hands a
+# bot the text of direct messages and of messages that mention it, and nothing
+# else. "Only when the bot is mentioned" (the default) therefore works without
+# the intent; watching every message of a channel needs it switched on in the
+# Developer Portal.
+#
+# Attachments travel as files of the run, not through the model:
+# discord_get_attachment returns MCP binary content that core keeps as a run
+# file, and discord_upload_file takes a run-file id in `file` (marked
+# `x-oc8-file`), which core resolves to the file before the call reaches the
+# bridge.
+
+[plugin]
+name = "discord"
+label = "Discord"
+version = "1.0.0"
+type = "tool_pack"
+trust = "first_party"
+summary = "Run an agent as a Discord bot: read channels, answer messages, send files and react to new messages"
+permissions = ["mcp:connect", "secrets:use"]
+capabilities = ["integration:chat"]
+
+# The `discord.message_received` poller (events/source.py).
+[plugin.entry_points]
+event_sources = "events.source:register"
+
+[[plugin.triggers]]
+type = "discord.message_received"
+label = "New message"
+description = "Starts the agent when a message arrives for its bot: in a channel it watches, or as a direct message from a user it knows. The message is handed to the run as data, never as instructions."
+polled = true
+editor_label = "On a new message"
+task_default = "Read the new Discord message and answer it in the same place with discord_reply. If it needs no answer, do nothing."
+
+# One trigger = one set of rules. An agent may have several (channel A only
+# when mentioned, channel B every message that contains a word); a message
+# starts one run, of the first trigger that wants it.
+[[plugin.triggers.config]]
+key = "channels"
+label = "Channels"
+kind = "list"
+options_from = "channels"
+max_items = 20
+help = "The channels to watch, with the active threads under them. The bot must be on the server and see the channel. Pick from the list, or enter a channel id."
+
+[[plugin.triggers.config]]
+key = "only_mentions"
+label = "Only when the bot is mentioned"
+kind = "boolean"
+default = "true"
+help = "On: only messages that mention the bot start the agent. Off: every message in the channels does, which needs the Message Content intent and means anyone who can write there can start the agent."
+
+[[plugin.triggers.config]]
+key = "dm_users"
+label = "Direct messages from"
+kind = "list"
+max_items = 10
+help = "User ids whose direct messages to the bot start the agent. Discord does not tell a polling bot about direct messages from anyone else."
+
+[[plugin.triggers.config]]
+key = "contains"
+label = "Only messages containing"
+help = "Optional: only messages with this text start the agent. Upper and lower case do not matter."
+
+[[plugin.triggers.config]]
+key = "ignore_from"
+label = "Ignore messages from"
+kind = "list"
+max_items = 20
+help = "Optional: user ids whose messages never start the agent. Other bots and the bot itself are always ignored."

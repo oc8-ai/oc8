@@ -101,6 +101,12 @@ async def test_the_editor_lists_polled_events_with_their_settings_and_tool(
             "kind": "text",
             "default": "in",
             "defaultFrom": "",
+            "help": "",
+            "helpTranslations": {},
+            "required": False,
+            "options": [],
+            "optionsFrom": "",
+            "maxItems": 0,
         }
     ]
     pushed = events[(polled.source, "pushed.thing")]

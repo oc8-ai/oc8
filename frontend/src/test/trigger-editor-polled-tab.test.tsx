@@ -84,7 +84,7 @@ describe("trigger editor tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "On new email" }));
 
-    expect(screen.getByText("Give this agent a mailbox first")).toBeInTheDocument();
+    expect(screen.getByText("Connect Email for this agent first")).toBeInTheDocument();
   });
 
   it("opens on the polled event's tab when the agent has that trigger", () => {

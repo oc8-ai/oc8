@@ -23,6 +23,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
     useUpdateAgentTrigger: () => ({ mutate: m.update, isPending: false }),
     useDeleteAgentTrigger: () => ({ mutate: m.remove, isPending: false }),
     useAuth: () => ({ data: { memberId: "me" } }),
+    useTriggerSettingOptions: () => ({ data: undefined, isLoading: false }),
   };
 });
 
@@ -60,6 +61,7 @@ const EVENT: TriggerEventDTO = {
   editorLabelTranslations: {},
   sourceLabel: "Email",
   sourceLabelTranslations: {},
+  taskDefault: "Read the new email and take care of it.",
   config: [
     {
       key: "folder",
@@ -112,7 +114,12 @@ const TRIGGER: TriggerDTO = {
 
 function panel(trigger?: TriggerDTO) {
   return render(
-    <PolledEventTriggerPanel agentId="a1" agentName="Ada" event={EVENT} trigger={trigger} />,
+    <PolledEventTriggerPanel
+      agentId="a1"
+      agentName="Ada"
+      event={EVENT}
+      triggers={trigger ? [trigger] : []}
+    />,
   );
 }
 
@@ -149,7 +156,7 @@ describe("polled event trigger", () => {
     m.access = [{ ...MAILBOX, mode: "user", credentialId: null, targetLabel: null }];
     panel();
 
-    expect(screen.getByText("Give this agent a mailbox first")).toBeInTheDocument();
+    expect(screen.getByText("Connect Email for this agent first")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /tool settings/i })).toHaveAttribute(
       "href",
       "/agents/$id?tab=guardrails",
@@ -178,7 +185,7 @@ describe("polled event trigger", () => {
     panel({ ...TRIGGER, eventTargetCredentialId: null, eventTargetOauthConnectionId: "oauth-1" });
 
     expect(screen.getByText("app-client-id")).toBeInTheDocument();
-    expect(screen.queryByText("Give this agent a mailbox first")).toBeNull();
+    expect(screen.queryByText("Connect Email for this agent first")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(m.update).toHaveBeenCalledWith(
@@ -192,7 +199,7 @@ describe("polled event trigger", () => {
     panel();
 
     expect(screen.getByLabelText("Folder")).toHaveValue("INBOX");
-    expect(screen.getByText(/email is appended/i)).toBeInTheDocument();
+    expect(screen.getByText(/appended to this task as data from outside/i)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "Orders" } });
     fireEvent.change(screen.getByLabelText("Task"), { target: { value: "File the orders." } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -224,6 +231,7 @@ describe("polled event trigger", () => {
         triggerId: "t1",
         eventConfig: { folder: "Archive" },
         taskText: "Sort the order mail.",
+        name: "",
         eventTargetCredentialId: "cred-1",
       },
       expect.anything(),
@@ -363,6 +371,6 @@ describe("polled event trigger", () => {
     panel({ ...TRIGGER, enabled: false, lastSkipReason: "event_target_changed" });
 
     const status = screen.getByRole("status");
-    expect(within(status).getByText(/Mailbox changed/)).toBeInTheDocument();
+    expect(within(status).getByText(/Login changed/)).toBeInTheDocument();
   });
 });

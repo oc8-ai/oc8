@@ -119,3 +119,6 @@ msgid ""
 msgstr ""
 "Startet den Agenten, wenn eine neue E-Mail in einem Gmail-Postfach ankommt. "
 "Die E-Mail wird dem Lauf als Daten übergeben, nie als Anweisung."
+
+msgid "Read the new email and take care of it."
+msgstr "Lies die neue E-Mail und kümmere dich darum."

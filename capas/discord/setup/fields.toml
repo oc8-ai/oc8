@@ -1,0 +1,21 @@
+# Operator setup form, interpreted generically by core. The bot lives entirely
+# in the shared credentials store (one login = one bot); this form only
+# chooses it. Which agent is which bot is the agent's own tool setting (a
+# fixed login).
+title = "Set up Discord"
+description = "Connect a Discord bot. 1. In the Discord Developer Portal create an application and open Bot: copy the token. 2. Still under Bot, switch on the Message Content intent if the agent should read messages that do not mention it. 3. Under OAuth2 build an invite link with the scope bot and the permissions View Channels, Send Messages, Send Messages in Threads, Read Message History, Add Reactions and Attach Files, and open it to add the bot to your server. 4. Save the token as a login here."
+submit_label = "Save & test"
+
+[[fields]]
+key = "department"
+label = "Department"
+kind = "department"
+required = false
+help = "The chosen bot is enabled for this department; leave it empty to enable it for all departments."
+
+[[fields]]
+key = "bot"
+label = "Bot"
+kind = "credential"
+credential_type = "discord_bot"
+help = "The login is only chosen here, never copied: its token is read from the login each time the tools start, so replacing the token takes effect everywhere."

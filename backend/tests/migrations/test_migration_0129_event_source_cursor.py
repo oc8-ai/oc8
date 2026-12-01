@@ -62,7 +62,7 @@ def test_either_target_counts_once_and_never_both(pg_url: str) -> None:
     dsn = pg_url.replace("+psycopg", "")
     with psycopg.connect(dsn) as conn:
         index = conn.execute(
-            "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_trigger_polled_event'"
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_trigger_polled_event'"
         ).fetchone()
         check = conn.execute(
             "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
@@ -75,7 +75,8 @@ def test_either_target_counts_once_and_never_both(pg_url: str) -> None:
                 "WHERE conrelid = 'trigger'::regclass AND contype = 'f'"
             ).fetchall()
         }
-    assert index is not None
+    # Migration 0150 replaced the unique index of this revision by a plain one.
+    assert index is not None and "UNIQUE" not in index[0]
     assert "event_target_credential_id IS NOT NULL" in index[0]
     assert "event_target_oauth_connection_id IS NOT NULL" in index[0]
     assert check is not None and "event_target_oauth_connection_id" in check[0]

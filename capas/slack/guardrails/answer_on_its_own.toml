@@ -1,0 +1,36 @@
+# The bot answers on its own: it reads, replies to a message in its thread and
+# reacts, without approval. It cannot start a conversation
+# (slack_send_message, slack_send_direct_message), share files, or edit or
+# delete. A preset limits tools, not their arguments, so a reply can be to any
+# message the bot can see -- but only ever to a message: the bridge posts a
+# reply solely into the thread of a message it has read back from Slack
+# (api.Client.send), so slack_reply cannot be used as a general send.
+# Core's outward rule keys a reply by the message it answers -- its id names
+# the channel and the message -- and holds it to one reply per message in
+# each task; the daily count bounds a loop or a flood: at most 200 replies per
+# agent and UTC day. Chat is denser than mail (the mail capa's cap is 50): a
+# support channel easily sees a hundred questions a day, and a long answer
+# split into several messages still counts once.
+# Whoever can write where the bot listens gets an answer, so a stranger can
+# ask it about anything it can read; the summary says so.
+kind = "preset"
+connection = "primary"
+key = "answer_on_its_own"
+label = "Answer on its own, max 200 replies a day"
+summary = "Reads messages and answers them on its own, without approval: it can reply in the thread of a message and add reactions, up to 200 replies and 500 reactions a day per agent (the counts reset at 00:00 UTC; a reply counts once it was handed to the tool, even if posting then failed). It answers anyone who can write to it, and may tell them what it knows. It cannot start conversations, send direct messages or files, edit or delete. For a workspace with sensitive channels, choose Approval before posting."
+recommended = false
+read = true
+modify = true
+approval_actions = []
+approval_eur = ""
+only = [
+    "slack_list_channels", "slack_read_messages", "slack_read_thread",
+    "slack_get_message", "slack_lookup_user", "slack_get_attachment",
+    "slack_reply", "slack_add_reaction",
+]
+limits = [
+    { tools = ["slack_reply"], max = 200, per = "day" },
+    # A reaction reaches people too, if less loudly: bounded on its own, so a
+    # loop cannot decorate a channel without end.
+    { tools = ["slack_add_reaction"], max = 500, per = "day" },
+]

@@ -131,6 +131,15 @@ class PollResult:
 Poller = Callable[[dict[str, str], dict[str, Any], dict[str, Any] | None], Awaitable[PollResult]]
 
 
+#: `(configs) -> config`: the settings of several triggers on one event of one
+#: agent, as the one config a single poll covers them all with (the union of
+#: what they watch). Given one config per trigger, oldest trigger first.
+Merge = Callable[[list[dict[str, Any]]], dict[str, Any]]
+#: `(config, payload) -> bool`: whether a trigger with these settings wants
+#: the event with this payload. Pure and quick: it runs in the event loop.
+Match = Callable[[dict[str, Any], dict[str, Any]], bool]
+
+
 @dataclass(frozen=True)
 class RegisteredPoller:
     poller: Poller
@@ -138,6 +147,17 @@ class RegisteredPoller:
     #: with a credential; None for a capa whose tools sign in through an OAuth
     #: connection (its provider is the capa's, `PolledEventSpec.provider`).
     credential_type: str | None = None
+    #: Both set: an agent's triggers on the event are polled together, once
+    #: (`_poll_group`). Neither: each trigger is polled on its own.
+    merge: Merge | None = None
+    match: Match | None = None
+    #: `(config) -> str | None`: why a trigger's settings are refused as a
+    #: whole, asked when a trigger is saved (`triggers.service`).
+    check: Callable[[dict[str, Any]], str | None] | None = None
+
+    @property
+    def shared(self) -> bool:
+        return self.merge is not None and self.match is not None
 
 
 @dataclass(frozen=True)
@@ -211,19 +231,30 @@ class PolledEventSpec:
     #: The scope a delegating login's token is minted with for an `acts_as`
     #: setting (`[plugin.setup.oauth_provision] delegated_scope`).
     delegated_scope: str = ""
+    #: The capa's display name (its manifest `label`), "" when it has none.
+    source_label: str = ""
 
 
 _POLLERS: dict[tuple[str, str], RegisteredPoller] = {}
 
 
 def register_poller(
-    source: str, event_type: str, poller: Poller, *, credential_type: str | None = None
+    source: str,
+    event_type: str,
+    poller: Poller,
+    *,
+    credential_type: str | None = None,
+    merge: Merge | None = None,
+    match: Match | None = None,
+    check: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> None:
     if not source or not event_type:
         raise ValueError("a poller needs a source and an event type")
     if not callable(poller):
         raise ValueError("a poller must be callable")
-    _POLLERS[(source, event_type)] = RegisteredPoller(poller, credential_type)
+    if (merge is None) != (match is None):
+        raise ValueError("a poller that shares a poll needs both merge and match")
+    _POLLERS[(source, event_type)] = RegisteredPoller(poller, credential_type, merge, match, check)
 
 
 def get_poller(source: str, event_type: str) -> RegisteredPoller | None:
@@ -304,6 +335,7 @@ async def polled_event_spec(
             else None
         ),
         delegated_scope=provision.delegated_scope if provision is not None else "",
+        source_label=manifest.label,
     )
 
 
@@ -820,6 +852,9 @@ async def _due_trigger_ids(tenant_id: uuid.UUID) -> list[uuid.UUID]:
                 (m.EventSourceCursor.next_poll_at.is_(None))
                 | (m.EventSourceCursor.next_poll_at <= now),
             )
+            # Oldest first: of two triggers of one agent that both want an
+            # event, the one created first fires (`event_key`).
+            .order_by(m.Trigger.created_at, m.Trigger.id)
         )
         return list(rows.scalars().all())
 
@@ -830,17 +865,76 @@ def event_key(
     trigger_id: uuid.UUID,
     target: LoginTarget,
     baseline_id: uuid.UUID | None,
+    *,
+    agent_id: uuid.UUID | None = None,
 ) -> str:
-    """The idempotency key of `delivery_id` fired for a trigger. A source's
-    ids repeat across logins (two accounts on one server may number their
-    items alike) and may repeat after a fresh start, so the login the
-    trigger polls and the baseline it fires from are part of it: a moved or
-    restarted trigger never takes a new event for one it fired before. A cursor that
-    took its baseline before baselines had an id (`baseline_id` None) keeps
-    the old key, so nothing it fired fires again."""
+    """The idempotency key of `delivery_id` fired for an agent: one incoming
+    event starts at most one run per agent, whichever of the agent's triggers
+    on the event wants it -- the first to fire holds the key, and triggers are
+    tried oldest first. A source's ids repeat across logins (two accounts on
+    one server may number their items alike) and may repeat after a fresh
+    start, so the login polled and the baseline fired from are part of it;
+    an agent's triggers on one event share a baseline (`_baseline_id`).
+
+    Without `agent_id` it is the key of before an agent could have several
+    triggers on an event, named by the trigger: `_fire_events` still honours
+    it, so nothing fired under it fires again. A cursor that took its baseline
+    before baselines had an id (`baseline_id` None) keeps its oldest form."""
     if baseline_id is None:
         return f"{source}:{delivery_id}:{trigger_id}"
-    return f"{source}:{delivery_id}:{trigger_id}:{target.kind}:{target.id}:{baseline_id}"
+    if agent_id is None:
+        return f"{source}:{delivery_id}:{trigger_id}:{target.kind}:{target.id}:{baseline_id}"
+    return f"{source}:{delivery_id}:agent:{agent_id}:{target.kind}:{target.id}:{baseline_id}"
+
+
+async def _baseline_id(db: AsyncSession, trigger: m.Trigger, target: LoginTarget) -> uuid.UUID:
+    """The id of the baseline `trigger` takes now: the one its siblings --
+    the agent's other triggers on the same event and login that hold a
+    position -- fire from, so they share idempotency keys (`event_key`);
+    else new.
+
+    Atomic per agent: the agent's row is locked first, so two triggers of
+    one agent that take their baseline at the same moment (two scheduler
+    replicas) cannot each draw an id of their own. A sibling whose cursor
+    is from before baselines had an id (NULL) is given the id too --
+    otherwise it would keep a key of its own and the two could both fire
+    for one event; what it fired under its old key stays fired
+    (`_fire_events` still honours every older form)."""
+    await db.execute(select(m.Agent.id).where(m.Agent.id == trigger.agent_id).with_for_update())
+    column = (
+        m.Trigger.event_target_credential_id
+        if target.kind == "credential"
+        else m.Trigger.event_target_oauth_connection_id
+    )
+    siblings = (
+        (
+            await db.execute(
+                select(m.EventSourceCursor)
+                .join(m.Trigger, m.Trigger.id == m.EventSourceCursor.trigger_id)
+                .where(
+                    m.Trigger.agent_id == trigger.agent_id,
+                    m.Trigger.kind == "event",
+                    m.Trigger.event_source == trigger.event_source,
+                    m.Trigger.event_type == trigger.event_type,
+                    m.Trigger.id != trigger.id,
+                    column == target.id,
+                    m.EventSourceCursor.cursor.is_not(None),
+                )
+                .order_by(m.Trigger.created_at, m.Trigger.id)
+                # Only the cursor rows: the sibling triggers themselves are
+                # read, not changed, and stay free for whoever edits them.
+                .with_for_update(of=m.EventSourceCursor)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    shared = next((row.baseline_id for row in siblings if row.baseline_id is not None), None)
+    baseline = shared or uuid.uuid4()
+    for row in siblings:
+        if row.baseline_id is None:
+            row.baseline_id = baseline
+    return baseline
 
 
 async def _already_fired(tenant_id: uuid.UUID, key: str) -> bool:
@@ -875,13 +969,31 @@ async def _fire_events(
     *,
     target: LoginTarget,
     baseline_id: uuid.UUID | None,
+    agent_id: uuid.UUID | None = None,
 ) -> bool:
     """Fire every event not fired before, up to the per-tick limit. True when
-    every event is now fired, so the cursor may move past them."""
+    every event is now fired, so the cursor may move past them. An event one
+    of the agent's other triggers already fired counts as fired."""
     fired = 0
     for event in events:
-        key = event_key(source, event.delivery_id, trigger_id, target, baseline_id)
-        if await _already_fired(tenant_id, key):
+        key = event_key(
+            source, event.delivery_id, trigger_id, target, baseline_id, agent_id=agent_id
+        )
+        # Every form the key ever had for this trigger: named by the agent
+        # (now), by the trigger, and from before baselines had an id.
+        forms = dict.fromkeys(
+            [
+                key,
+                event_key(source, event.delivery_id, trigger_id, target, baseline_id),
+                event_key(source, event.delivery_id, trigger_id, target, None),
+            ]
+        )
+        fired_before = False
+        for form in forms:
+            if await _already_fired(tenant_id, form):
+                fired_before = True
+                break
+        if fired_before:
             continue
         if fired >= MAX_EVENTS_PER_TICK:
             return False
@@ -891,6 +1003,27 @@ async def _fire_events(
             return False  # switched off meanwhile; re-enabling takes a baseline
         fired += 1
     return True
+
+
+async def _event_label(db: AsyncSession, spec: PolledEventSpec, target: LoginTarget) -> str:
+    """How the run's event block names where the event came from: the capa,
+    the event and the login it was read through -- an agent may listen on
+    several. One line, ours except for the names an administrator gave."""
+    label = spec.label
+    if spec.source_label and spec.source_label.lower() not in label.lower():
+        label = f"{spec.source_label}: {label}"
+    login: m.Credential | m.OAuthConnection | None = (
+        await db.get(m.Credential, target.id)
+        if target.kind == "credential"
+        else await db.get(m.OAuthConnection, target.id)
+    )
+    name = ""
+    if isinstance(login, m.Credential):
+        name = login.name or ""
+    elif login is not None:
+        name = login.account_label or ""
+    name = " ".join("".join(c if c.isprintable() else " " for c in name).split())[:80]
+    return f"{label} via {name}" if name else label
 
 
 def _record_failure(cursor_row: m.EventSourceCursor, error: str) -> None:
@@ -915,6 +1048,69 @@ async def _agent_retired(db: AsyncSession, trigger: m.Trigger) -> bool:
     trigger.last_skip_reason = AGENT_MISSING if agent is None else AGENT_ARCHIVED
     logger.info("polled trigger %s switched off: %s", trigger.id, trigger.last_skip_reason)
     return True
+
+
+async def _ready(
+    db: AsyncSession,
+    trigger: m.Trigger,
+    cursor_row: m.EventSourceCursor,
+    spec: PolledEventSpec,
+    now: datetime,
+    interval: float,
+) -> tuple[LoginTarget, uuid.UUID | None, dict[str, Any], dict[str, list[str]]] | None:
+    """Whether `trigger` may be polled now: its target is still the agent's
+    fixed login, its owner's confirmation holds and its stored settings fit.
+    `(target, creator, config, allowed)`, or None with the reason recorded on
+    the trigger or its cursor row."""
+    assert spec.tool_key is not None
+    target = LoginTarget.of_trigger(trigger)
+    creator = listening_creator(trigger)
+    if (
+        target is None
+        or await fixed_login(db, trigger.agent_id, spec.tool_key, creator=creator) != target
+    ):
+        trigger.enabled = False
+        trigger.last_skip_reason = EVENT_TARGET_CHANGED
+        logger.info("polled trigger %s switched off: its login changed", trigger.id)
+        return None
+    # The owner's own login (`fixed_login` checked it is the creator's,
+    # and they own the department): polled only while their confirmation
+    # of the agent holds. A pending or revoked confirmation is not the
+    # trigger's end: it stays on, keeps its position and is tried again
+    # a tick later, then catches up on what arrived meanwhile, at most
+    # `MAX_EVENTS_PER_TICK` a tick.
+    owner = await login_owner(db, target)
+    if owner is not None:
+        from oc8.connections.confirmation import trigger_confirmed
+
+        if not await trigger_confirmed(db, trigger):
+            trigger.last_skip_reason = NEEDS_CONFIRMATION
+            cursor_row.next_poll_at = now + timedelta(seconds=interval)
+            logger.info("polled trigger %s skipped: its confirmation is pending", trigger.id)
+            return None
+    if trigger.last_skip_reason == NEEDS_CONFIRMATION:
+        trigger.last_skip_reason = None
+
+    cursor_row.last_polled_at = now
+    # What is stored, read by the event's declaration as it is now: a
+    # value that no longer fits it is never handed to the poller.
+    from oc8.triggers.settings import stored_config
+
+    config, misfit = stored_config(spec.config, trigger.event_config)
+    if misfit is not None:
+        _record_failure(cursor_row, misfit[:_ERROR_LIMIT])
+        logger.warning("polled trigger %s not polled: a setting does not fit", trigger.id)
+        return None
+    # The setup's lists may have shrunk since the trigger was saved: a
+    # setting outside them now is never polled.
+    allowed, refused = await setting_refusal(
+        db, spec, agent_id=trigger.agent_id, target=target, config=config
+    )
+    if refused is not None:
+        _record_failure(cursor_row, refused[:_ERROR_LIMIT])
+        logger.warning("polled trigger %s not polled: a setting is not allowed", trigger.id)
+        return None
+    return target, creator, config, allowed
 
 
 async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: float) -> int:
@@ -958,45 +1154,10 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
             _record_failure(cursor_row, "poller unavailable")
             logger.warning("polled trigger %s skipped: poller unavailable", trigger_id)
             return 0
-        target = LoginTarget.of_trigger(trigger)
-        creator = listening_creator(trigger)
-        if (
-            target is None
-            or await fixed_login(db, trigger.agent_id, spec.tool_key, creator=creator) != target
-        ):
-            trigger.enabled = False
-            trigger.last_skip_reason = EVENT_TARGET_CHANGED
-            logger.info("polled trigger %s switched off: its login changed", trigger_id)
+        ready = await _ready(db, trigger, cursor_row, spec, now, interval)
+        if ready is None:
             return 0
-        # The owner's own login (`fixed_login` checked it is the creator's,
-        # and they own the department): polled only while their confirmation
-        # of the agent holds. A pending or revoked confirmation is not the
-        # trigger's end: it stays on, keeps its position and is tried again
-        # a tick later, then catches up on what arrived meanwhile, at most
-        # `MAX_EVENTS_PER_TICK` a tick.
-        owner = await login_owner(db, target)
-        if owner is not None:
-            from oc8.connections.confirmation import trigger_confirmed
-
-            if not await trigger_confirmed(db, trigger):
-                trigger.last_skip_reason = NEEDS_CONFIRMATION
-                cursor_row.next_poll_at = now + timedelta(seconds=interval)
-                logger.info("polled trigger %s skipped: its confirmation is pending", trigger_id)
-                return 0
-        if trigger.last_skip_reason == NEEDS_CONFIRMATION:
-            trigger.last_skip_reason = None
-
-        cursor_row.last_polled_at = now
-        config = dict(trigger.event_config or {})
-        # The setup's lists may have shrunk since the trigger was saved: a
-        # setting outside them now is never polled.
-        allowed, refused = await setting_refusal(
-            db, spec, agent_id=trigger.agent_id, target=target, config=config
-        )
-        if refused is not None:
-            _record_failure(cursor_row, refused[:_ERROR_LIMIT])
-            logger.warning("polled trigger %s not polled: a setting is not allowed", trigger_id)
-            return 0
+        target, creator, config, allowed = ready
         secret_forms: list[str] = []
         try:
             # Signed in as the organisation's login or the creator's own: the
@@ -1013,16 +1174,17 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
             )
             if cursor_row.cursor is None:
                 done = True  # a baseline: what is there now is not news
-                cursor_row.baseline_id = uuid.uuid4()
+                cursor_row.baseline_id = await _baseline_id(db, trigger, target)
             else:
                 done = await _fire_events(
                     tenant_id,
                     trigger_id,
                     spec.source,
-                    spec.label,
+                    await _event_label(db, spec, target),
                     result.events,
                     target=target,
                     baseline_id=cursor_row.baseline_id,
+                    agent_id=trigger.agent_id,
                 )
         except TenantInactive:
             raise  # the organisation stopped mid-tick: not the source's fault
@@ -1047,6 +1209,204 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
         cursor_row.last_ok_at = finished
         cursor_row.failures = 0
         return len(result.events)
+
+
+async def _shares_a_poll(tenant_id: uuid.UUID, trigger_id: uuid.UUID) -> bool:
+    """Whether the trigger's poller covers all of its agent's triggers on the
+    event with one poll (`RegisteredPoller.shared`)."""
+    async with tenant_session(tenant_id) as db:
+        trigger = await db.get(m.Trigger, trigger_id)
+        if trigger is None or trigger.event_source is None or trigger.event_type is None:
+            return False
+        registered = get_poller(trigger.event_source, trigger.event_type)
+        return registered is not None and registered.shared
+
+
+async def _poll_group(
+    tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: float
+) -> tuple[int, list[uuid.UUID]]:
+    """Poll once for every enabled trigger of the agent of `trigger_id` on its
+    event, for a poller that shares a poll (`merge` and `match`). Returns how
+    many events the poller handed over, and the triggers this covered.
+
+    The triggers listen on one login (the agent's fixed login for the capa's
+    tools) and differ in their settings. The poller is called once, with the
+    settings `merge` makes of all of theirs, and each event goes to the first
+    trigger, oldest first, whose settings `match` its payload -- one run per
+    event, whose `trigger_id` says which trigger that was; an event no
+    trigger matches starts nothing. The triggers hold one position between
+    them: every cursor row of the group is written alike after a poll, so any
+    of them carries on when another is removed, and one that joins (new, or
+    switched on again) takes the group's position instead of a baseline of
+    its own -- the poller keeps a position per thing it watches inside the
+    cursor and starts a newly watched one from now. A group takes a baseline
+    only when none of its triggers holds a position. All cursor rows are
+    locked for the poll; when another replica holds one, nothing is polled."""
+    async with tenant_session(tenant_id) as db:
+        lead = await db.get(m.Trigger, trigger_id)
+        if lead is None or not lead.enabled:
+            return 0, [trigger_id]
+        members = list(
+            (
+                await db.execute(
+                    select(m.Trigger)
+                    .where(
+                        m.Trigger.agent_id == lead.agent_id,
+                        m.Trigger.kind == "event",
+                        m.Trigger.event_source == lead.event_source,
+                        m.Trigger.event_type == lead.event_type,
+                        m.Trigger.enabled.is_(True),
+                    )
+                    .order_by(m.Trigger.created_at, m.Trigger.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        ids = [member.id for member in members]
+        for member_id in ids:
+            await db.execute(
+                insert(m.EventSourceCursor)
+                .values(id=uuid.uuid4(), tenant_id=tenant_id, trigger_id=member_id, failures=0)
+                .on_conflict_do_nothing(index_elements=["trigger_id"])
+            )
+        now = datetime.now(tz=UTC)
+        rows = {
+            row.trigger_id: row
+            for row in (
+                await db.execute(
+                    select(m.EventSourceCursor)
+                    .where(m.EventSourceCursor.trigger_id.in_(ids))
+                    .with_for_update(skip_locked=True)
+                )
+            )
+            .scalars()
+            .all()
+        }
+        if len(rows) != len(ids):
+            return 0, ids  # another replica is polling the group
+        if not any(row.next_poll_at is None or row.next_poll_at <= now for row in rows.values()):
+            # Listed as due before another replica polled it: checked again
+            # on the locked rows, as `_poll_trigger` does.
+            return 0, ids
+        assert lead.event_source is not None and lead.event_type is not None
+        retired = [await _agent_retired(db, member) for member in members]
+        if any(retired):
+            return 0, ids
+        spec = await polled_event_spec(db, lead.event_source, lead.event_type)
+        if spec is None:
+            for row in rows.values():
+                row.cursor = None  # as `_poll_trigger`: a fresh baseline once it is back
+            return 0, ids
+        registered = spec.registered
+        if (
+            registered is None
+            or spec.tool_key is None
+            or registered.merge is None
+            or registered.match is None
+        ):
+            for row in rows.values():
+                _record_failure(row, "poller unavailable")
+            logger.warning("polled trigger %s skipped: poller unavailable", trigger_id)
+            return 0, ids
+        ready: list[tuple[m.Trigger, m.EventSourceCursor, dict[str, Any]]] = []
+        target: LoginTarget | None = None
+        creator: uuid.UUID | None = None
+        allowed: dict[str, list[str]] = {}
+        for member in members:
+            checked = await _ready(db, member, rows[member.id], spec, now, interval)
+            if checked is None:
+                continue
+            if target is None:
+                target, creator, _config, allowed = checked
+            if checked[0] != target:
+                continue  # never: one agent, one tool key, one fixed login
+            ready.append((member, rows[member.id], checked[2]))
+        if not ready or target is None:
+            return 0, ids
+        # Where the group stands is its freshest position: the cursor of the
+        # member polled successfully last. A member that sat out (its
+        # confirmation was pending, its settings did not fit) kept an old
+        # one, which must neither drag the group back nor be lost: it simply
+        # adopts the group's. Inside the cursor the poller keeps a position
+        # per thing watched, so what only that member watched starts from
+        # now, like anything that becomes watched later.
+        holders = [row for _t, row, _c in ready if row.cursor is not None]
+        position = max(
+            holders,
+            key=lambda row: row.last_ok_at or datetime.min.replace(tzinfo=UTC),
+            default=None,
+        )
+        cursor = position.cursor if position is not None else None
+        baseline_id = position.baseline_id if position is not None else None
+        secret_forms: list[str] = []
+        try:
+            merged = registered.merge([config for _t, _row, config in ready])
+            login, secret_forms = await _login_fields(
+                db, tenant_id, target, spec, merged, owner=creator
+            )
+            login.update({f"allowed_{key}": ",".join(v) for key, v in allowed.items()})
+            result = await asyncio.wait_for(
+                registered.poller(login, merged, cursor), timeout=POLL_TIMEOUT_SECONDS
+            )
+            if cursor is None:
+                done = True  # a baseline: what is there now is not news
+                baseline_id = uuid.uuid4()
+            else:
+                label = await _event_label(db, spec, target)
+                done = True
+                fired = 0
+                for event in result.events:
+                    wants = next(
+                        (t for t, _row, config in ready if registered.match(config, event.payload)),
+                        None,
+                    )
+                    if wants is None:
+                        continue
+                    key = event_key(
+                        spec.source,
+                        event.delivery_id,
+                        wants.id,
+                        target,
+                        baseline_id,
+                        agent_id=lead.agent_id,
+                    )
+                    if await _already_fired(tenant_id, key):
+                        continue
+                    if fired >= MAX_EVENTS_PER_TICK or not await _fire(
+                        tenant_id, wants.id, key, event, label
+                    ):
+                        done = False
+                        break
+                    fired += 1
+        except TenantInactive:
+            raise
+        except Exception as exc:  # recorded on the triggers, never raised
+            text = _error_text(exc, secret_forms)
+            for _t, row, _c in ready:
+                _record_failure(row, text)
+            logger.warning(
+                "polled trigger %s failed (%s), backing off", trigger_id, type(exc).__name__
+            )
+            return 0, ids
+        finished = datetime.now(tz=UTC)
+        skipped = skip_text(result.skipped) if cursor is not None else None
+        for _t, row, _c in ready:
+            if skipped is not None:
+                row.last_skipped = skipped
+                row.last_skipped_at = finished
+            row.baseline_id = baseline_id
+            if done:
+                row.cursor = result.next_cursor
+                row.next_poll_at = finished + timedelta(seconds=max(interval - 5, 0))
+            else:
+                # More are owed: straight on next tick, from the position
+                # every trigger of the group still shares.
+                row.cursor = cursor
+                row.next_poll_at = None
+            row.last_ok_at = finished
+            row.failures = 0
+        return len(result.events), ids
 
 
 async def _forget_positions(tenant_id: uuid.UUID) -> None:
@@ -1091,9 +1451,17 @@ async def poll_tick(*, interval: float | None = None) -> int:
         except Exception:
             logger.exception("event poll failed to list triggers for tenant %s", tenant_id)
             continue
+        covered: set[uuid.UUID] = set()
         for trigger_id in due:
+            if trigger_id in covered:
+                continue  # polled with another trigger of its agent just now
             try:
-                handled += await _poll_trigger(tenant_id, trigger_id, interval)
+                if await _shares_a_poll(tenant_id, trigger_id):
+                    count, members = await _poll_group(tenant_id, trigger_id, interval)
+                    covered.update(members)
+                    handled += count
+                else:
+                    handled += await _poll_trigger(tenant_id, trigger_id, interval)
             except TenantInactive:
                 logger.info(
                     "event poll skipped trigger %s: organisation %s is not active",

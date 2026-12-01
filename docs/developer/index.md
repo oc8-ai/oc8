@@ -21,6 +21,7 @@ If you change oc8 **core** (runtime, authz, database), see
 |-------|----------|
 | Architecture (author's view) | [Architecture overview](architecture-overview.md) |
 | Manifest fields (`plugin.toml`) | [Manifest reference](manifest-reference.md) |
+| A trigger your capa brings (settings, poller, several per agent) | [Triggers a capa brings](capa-triggers.md) |
 | Capa types and contributions | [Plugin types](plugin-types.md) |
 | Dependencies and requirements | [Dependencies and requirements](dependencies-and-requirements.md) |
 | Guardrails and permissions | [Guardrails and permissions](guardrails-and-permissions.md) |

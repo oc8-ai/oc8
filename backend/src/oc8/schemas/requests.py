@@ -669,6 +669,8 @@ class CreateTriggerRequest(CamelModel):
     event_target_oauth_connection_id: uuid.UUID | None = None
     #: A polled event only: its declared settings (`TriggerDecl.config`).
     event_config: dict[str, Any] | None = Field(default=None, max_length=16)
+    #: What a person calls it, to tell several triggers on one event apart.
+    name: str | None = Field(default=None, max_length=200)
 
 
 class UpdateTriggerRequest(CamelModel):
@@ -683,6 +685,8 @@ class UpdateTriggerRequest(CamelModel):
     event_config: dict[str, Any] | None = Field(default=None, max_length=16)
     event_target_credential_id: uuid.UUID | None = None
     event_target_oauth_connection_id: uuid.UUID | None = None
+    #: A new name; empty removes it, omitted keeps it.
+    name: str | None = Field(default=None, max_length=200)
 
 
 class CreateSecretRequest(CamelModel):

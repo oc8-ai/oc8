@@ -253,3 +253,34 @@ msgstr "Meist die vollständige E-Mail-Adresse."
 
 msgid "With approval, never deletes"
 msgstr "Mit Freigabe, ohne Löschen"
+
+msgid "Read the new email and take care of it."
+msgstr "Lies die neue E-Mail und kümmere dich darum."
+
+msgid "The folder new mail is watched in. POP3 only has the inbox."
+msgstr ""
+"Der Ordner, in dem auf neue E-Mails geachtet wird. POP3 kennt nur den "
+"Posteingang."
+
+msgid "Only from"
+msgstr "Nur von"
+
+msgid ""
+"Only mail from this address, domain (@example.com) or name. Several values, "
+"separated by commas, match when one does. Leave empty for mail from anyone. "
+"This sorts mail, it does not protect: a sender address can be forged."
+msgstr ""
+"Nur E-Mails von dieser Adresse, Domain (@example.com) oder diesem Namen. "
+"Mehrere Werte, durch Kommas getrennt, passen, wenn einer zutrifft. Leer "
+"lassen für E-Mails von allen. Das sortiert E-Mails, es schützt nicht: Eine "
+"Absenderadresse kann gefälscht sein."
+
+msgid "Only with subject"
+msgstr "Nur mit Betreff"
+
+msgid ""
+"Only mail whose subject contains this text. Several values, separated by "
+"commas, match when one does. Leave empty for any subject."
+msgstr ""
+"Nur E-Mails, deren Betreff diesen Text enthält. Mehrere Werte, durch Kommas "
+"getrennt, passen, wenn einer zutrifft. Leer lassen für jeden Betreff."

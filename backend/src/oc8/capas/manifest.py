@@ -5,6 +5,7 @@ bindings. Backward compatible — old agent-module manifests parse unchanged."""
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -1028,16 +1029,65 @@ TRIGGER_CONFIG_VALUE_MAX = 200
 PLAIN_SETUP_FIELD_KINDS: frozenset[str] = frozenset({"text", "url", "select"})
 
 
+#: The longest value in a `list` trigger setting.
+TRIGGER_LIST_ITEM_MAX = 100
+#: How many values a `list` trigger setting holds unless it says otherwise,
+#: and the most it may ask for.
+TRIGGER_LIST_DEFAULT_ITEMS = 20
+TRIGGER_LIST_MAX_ITEMS = 50
+#: The most options a setting may declare, and the most an option source
+#: (`options_from`) may offer.
+TRIGGER_OPTIONS_MAX = 100
+_LIST_SPLIT = re.compile(r"[,;\n]+")
+
+
+def split_list_setting(value: str) -> list[str]:
+    """A list setting written as one string (a manifest `default`, a value a
+    template or the Copilot hands over): comma, semicolon or line separated,
+    trimmed, without empties or repeats, in order."""
+    return list(dict.fromkeys(part.strip() for part in _LIST_SPLIT.split(value) if part.strip()))
+
+
+class TriggerConfigOption(BaseModel):
+    """One choice of a `select` or `list` trigger setting. `label` is shown
+    (translated through the capa's catalogs); the value is, when empty."""
+
+    model_config = ConfigDict(extra="forbid")
+    value: str = Field(min_length=1, max_length=TRIGGER_CONFIG_VALUE_MAX)
+    label: str = Field(default="", max_length=200)
+
+
 class TriggerConfigField(BaseModel):
     """One setting of a trigger on a polled event, shown in the trigger editor
-    and handed to the poller in `event_config` (always a string). A missing
-    value is filled from `default`, or, with `default_from`, from that key of
-    the setup of the connection its login belongs to (e.g. `default_user`)."""
+    and handed to the poller in `event_config`. `kind` says what it holds:
+
+    * `text` -- a string. A missing value is filled from `default`, or, with
+      `default_from`, from that key of the setup of the connection its login
+      belongs to (e.g. `default_user`).
+    * `boolean` -- true or false; `default` is "true" or "false" (false when
+      empty).
+    * `select` -- one string out of `options`, or, with `options_from`, any
+      short text: the editor offers what the connection lists and still takes
+      a typed value, since that list can fail or be cut.
+    * `list` -- several short strings (at most `max_items`, each at most
+      `TRIGGER_LIST_ITEM_MAX` characters); with `options`, only those.
+      `default` is written comma separated.
+
+    `options_from` names an option source the capa registers from its
+    `event_sources` entry point (`contrib.add_trigger_options`); core calls it
+    with the trigger's login while the trigger is edited
+    (`oc8.triggers.options`). `oc8.triggers.settings` checks every value
+    against this declaration on save and again before every poll. A manifest
+    written before kinds existed declares text settings and is unchanged."""
 
     model_config = ConfigDict(extra="forbid")
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     label: str = Field(min_length=1, max_length=200)
-    kind: Literal["text"] = "text"
+    kind: Literal["text", "boolean", "select", "list"] = "text"
+    #: A sentence under the field in the editor.
+    help: str = Field(default="", max_length=500)
+    #: Saving without a value is refused.
+    required: bool = False
     default: str = Field(default="", max_length=TRIGGER_CONFIG_VALUE_MAX)
     default_from: str = Field(default="", max_length=64)
     #: A plain setup field holding a list (comma, newline or space separated):
@@ -1049,6 +1099,47 @@ class TriggerConfigField(BaseModel):
     #: (domain-wide delegation) is handed a token for it rather than its own.
     #: Needs `allowed_from`; for such a login an empty list allows nobody.
     acts_as: bool = False
+    options: list[TriggerConfigOption] = Field(default_factory=list, max_length=TRIGGER_OPTIONS_MAX)
+    options_from: str = Field(default="", pattern=r"^([a-z][a-z0-9_]{0,63})?$")
+    max_items: int | None = Field(default=None, ge=1, le=TRIGGER_LIST_MAX_ITEMS)
+
+    @model_validator(mode="after")
+    def _fits_its_kind(self) -> TriggerConfigField:
+        name = f"trigger setting {self.key!r}"
+        choices = self.kind in ("select", "list")
+        if (self.options or self.options_from) and not choices:
+            raise ValueError(f"{name}: only a select or a list has options")
+        if self.kind != "text" and (self.default_from or self.allowed_from or self.acts_as):
+            raise ValueError(
+                f"{name}: default_from, allowed_from and acts_as are for a text setting"
+            )
+        values = [option.value for option in self.options]
+        if len(values) != len(set(values)):
+            raise ValueError(f"{name}: an option is declared twice")
+        if self.kind == "boolean" and self.default not in ("", "true", "false"):
+            raise ValueError(f'{name}: a boolean\'s default is "true" or "false"')
+        if self.kind == "select":
+            if not self.options and not self.options_from:
+                raise ValueError(f"{name}: a select needs options or options_from")
+            if self.options and self.default and self.default not in values:
+                raise ValueError(f"{name}: the default is not one of the options")
+        if self.kind == "list":
+            if self.max_items is None:
+                self.max_items = TRIGGER_LIST_DEFAULT_ITEMS
+            items = split_list_setting(self.default)
+            if len(items) > self.max_items:
+                raise ValueError(f"{name}: the default holds more than max_items values")
+            if any(len(item) > TRIGGER_LIST_ITEM_MAX for item in items) or any(
+                len(value) > TRIGGER_LIST_ITEM_MAX for value in values
+            ):
+                raise ValueError(
+                    f"{name}: a list value is at most {TRIGGER_LIST_ITEM_MAX} characters"
+                )
+            if self.options and any(item not in values for item in items):
+                raise ValueError(f"{name}: the default is not among the options")
+        elif self.max_items is not None:
+            raise ValueError(f"{name}: max_items is for a list")
+        return self
 
 
 class TriggerDecl(BaseModel):
@@ -1068,6 +1159,9 @@ class TriggerDecl(BaseModel):
     #: How the trigger editor names its tab (e.g. "On a new item"); `label`
     #: when empty. Translated through the capa's own catalogs like `label`.
     editor_label: str = Field(default="", max_length=200)
+    #: The task text the editor suggests for a new trigger on it ("Read the
+    #: new message and answer it."); translated like `label`.
+    task_default: str = Field(default="", max_length=1000)
 
     @model_validator(mode="after")
     def _unique_config_keys(self) -> TriggerDecl:

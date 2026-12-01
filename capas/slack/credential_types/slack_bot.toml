@@ -1,0 +1,12 @@
+# One Slack bot: its Bot User OAuth Token. The bot's name and workspace are
+# Slack's to say; nothing else is stored.
+name = "slack_bot"
+display_name = "Slack bot"
+validate_entry_point = "credential:validate_slack_bot"
+
+[[fields]]
+key = "token"
+label = "Bot token"
+kind = "password"
+placeholder = "xoxb-..."
+help = "api.slack.com/apps -> your app -> OAuth & Permissions -> Bot User OAuth Token (starts with xoxb-). Anyone with this token can act as the bot: paste it only here."

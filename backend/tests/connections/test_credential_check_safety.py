@@ -103,7 +103,7 @@ async def test_internal_addresses_are_never_checked(
     async with api() as c:
         await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
         r = await _check(c, anna, {**ODOO, "url": url})
-    assert r.json() == {"ok": False, "reason": "unreachable", "detail": None}
+    assert r.json() == {"ok": False, "reason": "unreachable", "detail": None, "label": None}
     assert spy.seen == []
 
 
@@ -134,7 +134,7 @@ async def test_saving_a_blocked_url_never_runs_the_validator_and_is_marked_faile
         assert r.status_code == 201
         assert r.json()["status"] == "failed"
         t = await c.post(f"/api/v1/connections/credentials/{r.json()['id']}/test", headers=anna)
-    assert t.json() == {"ok": False, "reason": "unreachable", "detail": None}
+    assert t.json() == {"ok": False, "reason": "unreachable", "detail": None, "label": None}
     assert spy.seen == []
 
 
@@ -210,6 +210,7 @@ async def test_a_validators_own_value_error_is_shown(
         "ok": False,
         "reason": "auth",
         "detail": "Odoo rejected this login: invalid username, password, or API key",
+        "label": None,
     }
 
 
@@ -340,7 +341,7 @@ async def test_the_reason_comes_from_the_exception_type(
     async with api() as c:
         await install(c, headers(tenant, "admin@acme.test", "org_admin"), "odoo_mcp")
         r = await _check(c, headers(tenant, "anna@acme.test"), ODOO)
-    assert r.json() == {"ok": False, "reason": reason, "detail": None}
+    assert r.json() == {"ok": False, "reason": reason, "detail": None, "label": None}
 
 
 async def test_a_host_field_is_guarded_like_a_url(app_session: AppSessionFactory, spy: Spy) -> None:

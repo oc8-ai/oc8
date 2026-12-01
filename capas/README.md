@@ -95,6 +95,16 @@ document:
   outward marks and five guardrails. One `moodle_token` credential (site URL +
   token) per site.
 
+- **`email/`**, **`discord/`**, **`slack/`** — tool-pack capas that also
+  bring a *trigger*: each has its own stdio bridge, one login type (a
+  mailbox; a bot token), an `events/source.py` poller registered through the
+  `event_sources` entry point, and a `[[plugin.triggers]]` declaration with
+  typed settings (the folder and sender filters of a mail trigger; the
+  watched channels, "only when mentioned" and text filter of a chat
+  trigger). `discord/` and `slack/` are the pair to read for a bot: same
+  shape, same thirteen tools with their prefix, one poll shared by all of an
+  agent's triggers. See [Triggers a capa brings](../docs/developer/capa-triggers.md).
+
 Two other complete working examples ship in this directory:
 
 - **`vertrieb_bundle/`** — a data-only department bundle. No code, no folders
@@ -295,6 +305,50 @@ of *N* same-shaped entries):
 
 `microsoft365` ships three of the four (no `validation.toml`);
 `google_workspace` ships all four.
+
+### Triggers: `[[plugin.triggers]]`
+
+A capa declares the events an agent's trigger may listen on in `plugin.toml`.
+A polled event (`polled = true`) is offered in every agent's trigger settings
+and in the hire wizard, as its own group next to schedule and webhook, once
+the agent has the capa's tools with a fixed login:
+
+```toml
+[plugin.entry_points]
+event_sources = "events.source:register"   # registers the poller
+
+[[plugin.triggers]]
+type = "discord.message_received"
+label = "New message"
+description = "Starts the agent when a message arrives for its bot. ..."
+polled = true
+editor_label = "On a new message"
+task_default = "Read the new Discord message and answer it with discord_reply."
+
+[[plugin.triggers.config]]
+key = "channels"
+label = "Channels"
+kind = "list"                 # text (default) | boolean | select | list
+options_from = "channels"     # choices read from the connection
+max_items = 20
+help = "The channels to watch."
+
+[[plugin.triggers.config]]
+key = "only_mentions"
+label = "Only when the bot is mentioned"
+kind = "boolean"
+default = "true"
+```
+
+Every setting has a `kind`, may carry `help`, `required`, a `default`,
+static `options` or `options_from` (a named option source the capa registers
+with `contrib.add_trigger_options`), and for a list `max_items`. Core
+validates a trigger's settings against this on save and before every poll;
+a manifest that declares only `key`/`label`/`default` (text settings) is
+unchanged. An agent may hold several triggers on one event and triggers of
+several capas; one incoming event starts one run. The full reference, the
+poller contract and `merge`/`match` for a shared poll are in
+[Triggers a capa brings](../docs/developer/capa-triggers.md).
 
 ## The old flat layout is rejected, not ignored
 

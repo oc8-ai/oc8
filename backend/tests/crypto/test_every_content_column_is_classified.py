@@ -317,6 +317,7 @@ EXEMPT: dict[str, str] = {
     "trigger.kind": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
     "trigger.last_skip_reason": "structural enum-like column (status/state/kind/classification/...), not content, design spec §6c",
     "trigger.task_text": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "trigger.name": "a short label a person gives a trigger to tell several apart, written beside trigger.task_text and to be encrypted with it -- content column to encrypt as-is, not yet migrated, design spec §6a",
     "trigger.timezone": "an IANA zone name -- structural/config column, not customer free text -- see design spec §6",
     "trigger.cron_expression": "dispatch-matched identifier, not customer content, design spec §6c",
     "trigger.event_source": "dispatch-matched identifier, not customer content, design spec §6c",

@@ -56,6 +56,8 @@ const sidebars: SidebarsConfig = {
       items: [
         'MICROSOFT365',
         'GOOGLE_WORKSPACE',
+        'user/integrations/discord',
+        'user/integrations/slack',
         'HELPDESK_AGENT',
       ],
     },
@@ -84,6 +86,7 @@ const sidebars: SidebarsConfig = {
         'developer/tutorial-first-plugin',
         'developer/plugin-types',
         'developer/manifest-reference',
+        'developer/capa-triggers',
         'developer/architecture-overview',
         'developer/guardrails-and-permissions',
         'developer/setup-forms-and-oauth',

@@ -1860,15 +1860,51 @@ class TriggerPollStatusDTO(CamelModel):
     last_skipped_at: str | None = None
 
 
+class TriggerEventConfigOptionDTO(CamelModel):
+    value: str
+    label: str
+    label_translations: dict[str, str] = {}
+
+
 class TriggerEventConfigFieldDTO(CamelModel):
+    """A setting a trigger on the event takes (`TriggerConfigField`)."""
+
     key: str
     label: str
     #: The capa's translations of `label`, by locale.
     label_translations: dict[str, str] = {}
+    #: text | boolean | select | list: what `eventConfig` holds under `key`
+    #: (a string, a boolean, a string, a list of strings).
     kind: str = "text"
+    #: As the manifest writes it: "true"/"false" for a boolean, comma
+    #: separated for a list.
     default: str = ""
     #: Filled from this key of the login's connection setup when left empty.
     default_from: str = ""
+    help: str = ""
+    help_translations: dict[str, str] = {}
+    required: bool = False
+    #: The static choices of a select or a list.
+    options: list[TriggerEventConfigOptionDTO] = []
+    #: Set when the choices come from the connection: the editor asks
+    #: GET /agents/{id}/trigger-events/{source}/{type}/options/{key}.
+    options_from: str = ""
+    #: A list's size limit; 0 for every other kind.
+    max_items: int = 0
+
+
+class TriggerSettingOptionDTO(CamelModel):
+    value: str
+    label: str
+
+
+class TriggerSettingOptionsDTO(CamelModel):
+    """The choices of a trigger setting, read from the connection."""
+
+    options: list[TriggerSettingOptionDTO] = []
+    #: False: they could not be read; the editor takes a typed value.
+    available: bool = True
+    truncated: bool = False
 
 
 class TriggerEventDTO(CamelModel):
@@ -1889,6 +1925,9 @@ class TriggerEventDTO(CamelModel):
     #: The trigger editor's name for its tab; the editor falls back to `label`.
     editor_label: str = ""
     editor_label_translations: dict[str, str] = {}
+    #: The task text the editor suggests for a new trigger on it.
+    task_default: str = ""
+    task_default_translations: dict[str, str] = {}
     #: The display name of the capa it comes from (its name when it has none),
     #: to tell two events with the same tab name apart.
     source_label: str = ""
@@ -1900,6 +1939,8 @@ class TriggerDTO(CamelModel):
     agent_id: str
     kind: str  # cron | event | webhook
     task_text: str
+    #: What a person calls it; None for one never named.
+    name: str | None = None
     enabled: bool
     cron_expression: str | None = None
     #: The zone the cron expression is read in; None = UTC (saved before
@@ -2140,6 +2181,9 @@ class CredentialCheckDTO(CamelModel):
     #: "auth" | "unreachable" | "invalid"; None when ok.
     reason: str | None = None
     detail: str | None = None
+    #: When ok and the login's validator said who it is (a bot's or an
+    #: account's name): one short line, the far system's own word.
+    label: str | None = None
 
 
 class AgentToolAccessDTO(CamelModel):

@@ -439,9 +439,9 @@ async def _free_name(
     return f"{base} {n}"
 
 
-def _check_result(exc: Exception | None) -> CredentialCheckDTO:
+def _check_result(exc: Exception | None, label: str | None = None) -> CredentialCheckDTO:
     if exc is None:
-        return CredentialCheckDTO(ok=True)
+        return CredentialCheckDTO(ok=True, label=label)
     if isinstance(exc, CredentialCheckFailed):
         detail = exc.detail[:300] if exc.detail else None
         reason = exc.reason or classify_check_error(exc.internal)
@@ -456,7 +456,7 @@ async def check_credential(
     integration = await _credential_integration(db, body.integration)
     assert integration.credential_type is not None
     try:
-        await check_credential_values(
+        label = await check_credential_values(
             db,
             tenant_id=principal.tenant_id,
             credential_type=integration.credential_type,
@@ -464,7 +464,7 @@ async def check_credential(
         )
     except CredentialCheckFailed as exc:
         return _check_result(exc)
-    return _check_result(None)
+    return _check_result(None, label)
 
 
 @router.post(
@@ -560,12 +560,14 @@ async def test_credential_connection(
     if cred.owner_member_id != me.id and not await may_manage_integrations(request, db, principal):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "credential not found")
     try:
-        await test_credential(db, tenant_id=principal.tenant_id, credential_id=credential_id)
+        label = await test_credential(
+            db, tenant_id=principal.tenant_id, credential_id=credential_id
+        )
     except (CredentialCheckFailed, CredentialFieldNotSet) as exc:
         await db.commit()
         return _check_result(exc)
     await db.commit()
-    return _check_result(None)
+    return _check_result(None, label)
 
 
 @router.get(

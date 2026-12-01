@@ -69,6 +69,7 @@ async def test_a_member_checks_then_saves_their_own_login(
             "ok": False,
             "reason": "auth",
             "detail": "Access Denied: wrong login/password",
+            "label": None,
         }
         good = await c.post(
             "/api/v1/connections/credentials/check",

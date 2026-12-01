@@ -187,6 +187,7 @@ default = "inbox"
 | `label`, `description` | Shown in the editor; translated through the capa's `i18n/` catalogs. |
 | `polled` | `true`: core polls for the event with a poller this capa registers (below). A pushed event (`false`) arrives through `/events` as before. |
 | `editor_label` | The trigger editor's tab name (e.g. "On new email"). |
+| `task_default` | The task text a new trigger starts with. |
 | `config` | The settings a trigger takes; nothing else is accepted in its `event_config`. |
 
 Each `[[plugin.triggers.config]]` setting:
@@ -194,11 +195,17 @@ Each `[[plugin.triggers.config]]` setting:
 | Key | Meaning |
 |-----|---------|
 | `key`, `label` | The setting's key in `event_config`, and its translated label. |
-| `kind` | `"text"`, the only kind so far. |
+| `kind` | `"text"` (the default), `"boolean"`, `"select"` or `"list"`. |
+| `help`, `required` | A sentence under the field; whether saving without a value is refused. |
+| `options`, `options_from`, `max_items` | The choices of a select or a list, static or read from the connection, and a list's size. |
 | `default` | Used when the trigger names no value. |
 | `default_from` | A plain (non-secret) setup field the connection keeps in its env (`env_fields`, or the OAuth setup's delegated identities); its value for the trigger's login is the default. |
 | `allowed_from` | A plain setup field holding a list (commas, semicolons, spaces or newlines). When the login's own setup lists anything there, the setting only takes one of those values (ASCII case ignored) — checked on save and again before every poll. |
 | `acts_as` | The login acts as this setting's value: a delegating login (a Google service account) gets a token for it. Needs `allowed_from`; for a delegating login an empty list allows nobody. At most one per trigger. |
+
+The full reference -- every kind, choices from the connection, several
+triggers on one agent, a worked example -- is
+[Triggers a capa brings](capa-triggers.md).
 
 A polled trigger listens on the organisation login the agent is fixed to for
 the capa's tools — a credential, or an OAuth connection of the capa's

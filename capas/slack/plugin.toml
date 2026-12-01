@@ -1,0 +1,89 @@
+# Slack: an agent as a Slack bot. It reads and writes through Slack's Web API
+# with a bot token (xoxb-...), and can start when a message arrives for it.
+# Everything that knows Slack lives in this capa; core only knows a polled
+# event, a login and the tools.
+#
+# This file is the slim core. The tool pack is tool_pack.toml, the login type
+# credential_types/slack_bot.toml, the setup form setup/*.toml and the presets
+# guardrails/<key>.toml.
+#
+# How it hears about messages. Core polls (OC8_EVENT_POLL_SECONDS, 60 seconds
+# by default, never below 30; one setting for every polled trigger of the
+# installation, which a capa cannot shorten): the bot answers a minute or so
+# after a message was written, not at once. A poll reads the watched channels
+# the bot is a member of, its direct messages, and the threads a recent event
+# happened in. It does not see a reply in a thread nothing fired in, nor a
+# mention in a channel that is not watched: Slack reports those only through
+# its Events API (an HTTPS endpoint Slack calls), which this capa does not
+# use.
+#
+# The app must be your own. Slack lets an app built for one's own workspace
+# read history about 50 times a minute, which a poll is sized for (at most
+# about 25 reads). An app distributed to other workspaces without being in the
+# Slack Marketplace is held to ONE history read a minute with 15 messages: far
+# too slow here. Create the app in the workspace it serves.
+#
+# Files travel as files of the run, not through the model:
+# slack_get_attachment returns MCP binary content that core keeps as a run
+# file, and slack_upload_file takes a run-file id in `file` (marked
+# `x-oc8-file`), which core resolves to the file before the call reaches the
+# bridge.
+
+[plugin]
+name = "slack"
+label = "Slack"
+version = "1.0.0"
+type = "tool_pack"
+trust = "first_party"
+summary = "Run an agent as a Slack bot: read channels, answer messages in their thread, share files and react to new messages"
+permissions = ["mcp:connect", "secrets:use"]
+capabilities = ["integration:chat"]
+
+# The `slack.message_received` poller (events/source.py).
+[plugin.entry_points]
+event_sources = "events.source:register"
+
+[[plugin.triggers]]
+type = "slack.message_received"
+label = "New message"
+description = "Starts the agent when a message arrives for its bot: in a channel it watches, or as a direct message. The message is handed to the run as data, never as instructions."
+polled = true
+editor_label = "On a new message"
+task_default = "Read the new Slack message and answer it in its thread with slack_reply. If it needs no answer, do nothing."
+
+# One trigger = one set of rules. An agent may have several (channel A only
+# when mentioned, channel B every message that contains a word); a message
+# starts one run, of the first trigger that wants it.
+[[plugin.triggers.config]]
+key = "channels"
+label = "Channels"
+kind = "list"
+options_from = "channels"
+max_items = 15
+help = "The channels to watch. The bot must be a member: invite it with /invite. Pick from the list, or enter a channel id."
+
+[[plugin.triggers.config]]
+key = "only_mentions"
+label = "Only when the bot is mentioned"
+kind = "boolean"
+default = "true"
+help = "On: only messages that mention the bot start the agent, also in a thread it already answered in. Off: every message in the channels does, which means anyone who can write there can start the agent."
+
+[[plugin.triggers.config]]
+key = "direct_messages"
+label = "Also direct messages"
+kind = "boolean"
+default = "true"
+help = "On: a direct message to the bot starts the agent, whoever writes it."
+
+[[plugin.triggers.config]]
+key = "contains"
+label = "Only messages containing"
+help = "Optional: only messages with this text start the agent. Upper and lower case do not matter."
+
+[[plugin.triggers.config]]
+key = "ignore_from"
+label = "Ignore messages from"
+kind = "list"
+max_items = 20
+help = "Optional: user ids (like U0123ABCD) whose messages never start the agent. Other bots and the bot itself are always ignored."

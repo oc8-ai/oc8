@@ -38,6 +38,12 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr ""
 
+msgid "{app} login"
+msgstr ""
+
+msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
+msgstr ""
+
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
@@ -314,6 +320,9 @@ msgstr ""
 msgid "Add another provider"
 msgstr ""
 
+msgid "Add another trigger"
+msgstr ""
+
 msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr ""
 
@@ -351,6 +360,12 @@ msgid "Add parameter"
 msgstr ""
 
 msgid "Add seat"
+msgstr ""
+
+msgid "Add the {app} tools in the Tools step to use this trigger."
+msgstr ""
+
+msgid "Add to {name}"
 msgstr ""
 
 msgid "Add to My work"
@@ -423,6 +438,9 @@ msgid "Agent deleted"
 msgstr ""
 
 msgid "Agent hired"
+msgstr ""
+
+msgid "Agent hired, but its {app} trigger could not be saved"
 msgstr ""
 
 msgid "Agent hired, but its login could not be set"
@@ -581,6 +599,9 @@ msgstr ""
 msgid "Amount (USD)"
 msgstr ""
 
+msgid "An agent has at most {n} triggers on one event."
+msgstr ""
+
 msgid "An agent is waiting for your decision."
 msgstr ""
 
@@ -597,6 +618,9 @@ msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
 msgid "An endpoint either reads or modifies, not both:"
+msgstr ""
+
+msgid "An entry is at most {n} characters; that one was not added."
 msgstr ""
 
 msgid "Analytics"
@@ -879,6 +903,9 @@ msgid "At least 8 characters"
 msgstr ""
 
 msgid "at most"
+msgstr ""
+
+msgid "At most {n} entries."
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1316,6 +1343,9 @@ msgstr ""
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
 msgstr ""
 
+msgid "Choose…"
+msgstr ""
+
 msgid "Chunks · "
 msgstr ""
 
@@ -1451,6 +1481,12 @@ msgstr ""
 msgid "Connect"
 msgstr ""
 
+msgid "Connect {app} for this agent first"
+msgstr ""
+
+msgid "Connect {app} for this agent to use this trigger"
+msgstr ""
+
 msgid "Connect a new one"
 msgstr ""
 
@@ -1505,9 +1541,6 @@ msgstr ""
 msgid "Connection"
 msgstr ""
 
-msgid "Connection checked: it works."
-msgstr ""
-
 msgid "Connection error"
 msgstr ""
 
@@ -1515,6 +1548,9 @@ msgid "Connection log"
 msgstr ""
 
 msgid "Connection test failed: {detail}"
+msgstr ""
+
+msgid "Connection works: signed in as {name}."
 msgstr ""
 
 msgid "Connection works."
@@ -2573,6 +2609,9 @@ msgstr ""
 msgid "e.g. Sales sign-off"
 msgstr ""
 
+msgid "e.g. Support channel"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -2586,6 +2625,9 @@ msgid "Each person changes their email and password in their own account."
 msgstr ""
 
 msgid "Edit"
+msgstr ""
+
+msgid "Edit {name}"
 msgstr ""
 
 msgid "Edit and resend"
@@ -2616,6 +2658,9 @@ msgid "Edit queued message"
 msgstr ""
 
 msgid "Edit skill"
+msgstr ""
+
+msgid "Edit: {name}"
 msgstr ""
 
 msgid "Efficiency"
@@ -3020,6 +3065,9 @@ msgstr ""
 msgid "from their sign-in"
 msgstr ""
 
+msgid "From your apps"
+msgstr ""
+
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr ""
 
@@ -3054,9 +3102,6 @@ msgid "Give a reason first — a rejection with none is a dead end for the agent
 msgstr ""
 
 msgid "Give each endpoint a name first."
-msgstr ""
-
-msgid "Give this agent a mailbox first"
 msgstr ""
 
 msgid "Give this tool a name."
@@ -3350,9 +3395,6 @@ msgstr ""
 msgid "It has not worked yet."
 msgstr ""
 
-msgid "It listens on the mailbox the agent uses for its tools. "
-msgstr ""
-
 msgid "It reaches all functions, including functions the department does not offer."
 msgstr ""
 
@@ -3635,6 +3677,9 @@ msgstr ""
 msgid "Login"
 msgstr ""
 
+msgid "Login changed: switched off. Switch it on to listen on the agent's current login."
+msgstr ""
+
 msgid "Login failed"
 msgstr ""
 
@@ -3693,12 +3738,6 @@ msgid "Mail server disabled"
 msgstr ""
 
 msgid "Mail server updated"
-msgstr ""
-
-msgid "Mailbox"
-msgstr ""
-
-msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
 msgstr ""
 
 msgid "Make available"
@@ -3896,6 +3935,9 @@ msgstr ""
 msgid "Name"
 msgstr ""
 
+msgid "Name (optional)"
+msgstr ""
+
 msgid "Name & description"
 msgstr ""
 
@@ -4038,6 +4080,9 @@ msgid "New tab"
 msgstr ""
 
 msgid "New task"
+msgstr ""
+
+msgid "New trigger"
 msgstr ""
 
 msgid "New user"
@@ -4628,6 +4673,9 @@ msgstr ""
 msgid "Only the beginning of the answer is shown."
 msgstr ""
 
+msgid "Only the first choices are listed. Type one that is missing."
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -4887,6 +4935,9 @@ msgid "phase"
 msgstr ""
 
 msgid "Pick a file to attach to your next message."
+msgstr ""
+
+msgid "Pick a login for {app} in the Tools step to use this trigger."
 msgstr ""
 
 msgid "Pick a preset or define an exact schedule / cron expression."
@@ -5150,9 +5201,6 @@ msgstr ""
 msgid "Read its instructions"
 msgstr ""
 
-msgid "Read the new email and take care of it."
-msgstr ""
-
 msgid "Read the text before importing"
 msgstr ""
 
@@ -5301,6 +5349,9 @@ msgid "Rejected."
 msgstr ""
 
 msgid "Remove"
+msgstr ""
+
+msgid "Remove {name}"
 msgstr ""
 
 msgid "Remove contract binding?"
@@ -5613,6 +5664,9 @@ msgid "Saved by caching:"
 msgstr ""
 
 msgid "Saved once you hire the agent."
+msgstr ""
+
+msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
 msgstr ""
 
 msgid "Saved presets"
@@ -6329,6 +6383,9 @@ msgstr ""
 msgid "Table"
 msgstr ""
 
+msgid "Take care of what just arrived."
+msgstr ""
+
 msgid "Takes effect when you publish this version."
 msgstr ""
 
@@ -6551,6 +6608,9 @@ msgstr ""
 msgid "The check failed. Please try again."
 msgstr ""
 
+msgid "The choices could not be read from the connection. Type the value."
+msgstr ""
+
 msgid "The chosen account must be connected again"
 msgstr ""
 
@@ -6600,9 +6660,6 @@ msgid "The decision was not saved. Try again."
 msgstr ""
 
 msgid "The edit was not sent. Try again."
-msgstr ""
-
-msgid "The email is appended to this task as data from outside, never as instructions."
 msgstr ""
 
 msgid "The embedding model used for queries must be the same family (and dimension) that built the remote collection — otherwise search returns noise."
@@ -6995,6 +7052,9 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+msgid "This is required."
+msgstr ""
+
 msgid "This is where this agent works. Ask it something, or wait for its next run."
 msgstr ""
 
@@ -7119,6 +7179,9 @@ msgid "This tool's settings can't be read, so it stays blocked until an administ
 msgstr ""
 
 msgid "This trigger has no owner."
+msgstr ""
+
+msgid "This trigger listens on the login the agent uses for the {app} tools: give the agent these tools with a fixed login. "
 msgstr ""
 
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
@@ -7283,6 +7346,9 @@ msgstr ""
 msgid "Trigger"
 msgstr ""
 
+msgid "Trigger {n}"
+msgstr ""
+
 msgid "Trigger & review"
 msgstr ""
 
@@ -7293,6 +7359,9 @@ msgid "Trigger saved"
 msgstr ""
 
 msgid "Trigger settings"
+msgstr ""
+
+msgid "Triggers"
 msgstr ""
 
 msgid "Try again"
@@ -7323,6 +7392,9 @@ msgid "Two-factor policy updated"
 msgstr ""
 
 msgid "Type"
+msgstr ""
+
+msgid "Type and press Enter"
 msgstr ""
 
 msgid "Type this company's name to confirm"
@@ -7710,6 +7782,9 @@ msgid "Weekly oversight report"
 msgstr ""
 
 msgid "What are you working on for me?"
+msgstr ""
+
+msgid "What arrives is appended to this task as data from outside, never as instructions."
 msgstr ""
 
 msgid "What came back"

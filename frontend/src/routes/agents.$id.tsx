@@ -142,7 +142,11 @@ import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
 import { RunStartPhase } from "@/components/run-start-phase";
 import { isStartPhase, phaseLabel } from "@/lib/run-start-phase";
 import { TriggerOwner } from "@/components/connections/trigger-owner";
-import { PolledEventTriggerPanel, polledEventTabLabels } from "@/components/polled-event-trigger";
+import {
+  PolledEventTriggerPanel,
+  eventSourceName,
+  polledEventTabLabels,
+} from "@/components/polled-event-trigger";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { RunStateBadge } from "@/components/run-state-badge";
 import { StatCard } from "@/components/stat-card";
@@ -2177,13 +2181,16 @@ function ConfigSectionHeader({ hint, title }: { hint: string; title: string }) {
 
 // ---------- Schedule / trigger ----------
 
-/** Which trigger TYPE this agent uses: a cron schedule (ScheduleEditor,
- * unchanged below), a generic webhook (WebhookTriggerPanel), or one tab per
- * polled event an enabled capa declares (PolledEventTriggerPanel, e.g. "On
- * new email"). Defaults to whichever the agent already has configured, cron
- * otherwise -- an agent has at most one of each kind, and at most one trigger
- * per polled event, so "which tab is open" and "which trigger exists" stay in
- * lockstep. */
+/** Which trigger TYPE this agent uses. The standard kinds come first: a cron
+ * schedule (ScheduleEditor, unchanged below) and a generic webhook
+ * (WebhookTriggerPanel). Under them, as a group of their own, the triggers the
+ * organisation's capas bring ("From your apps"): one entry per polled event an
+ * enabled capa declares, named by its capa and the event
+ * (PolledEventTriggerPanel, e.g. "Email: On new email"). An entry whose capa's
+ * tools this agent has no fixed login for is shown muted with a hint that
+ * names the app to connect; opening it says how. An agent has at most one
+ * schedule and one webhook, and may have several triggers on a capa's event
+ * (and on several capas' events at once). */
 export function TriggerEditor({
   initial,
   agentName,
@@ -2197,9 +2204,14 @@ export function TriggerEditor({
   const { lang } = useLang();
   const { data: triggers } = useAgentTriggers(agentId);
   const { data: events } = useTriggerEvents();
+  const { data: access } = useAgentToolAccess(agentId);
   const polledEvents = (events ?? []).filter((event) => event.polled && event.toolKey);
   const webhookTrigger = triggers?.find((tr) => tr.kind === "webhook");
   const eventTab = (source: string | null, type: string | null) => `event:${source}:${type}`;
+  const triggersOf = (event: { source: string; type: string }) =>
+    (triggers ?? []).filter(
+      (tr) => tr.kind === "event" && tr.eventSource === event.source && tr.eventType === event.type,
+    );
   const polledTrigger = triggers?.find(
     (tr) =>
       tr.kind === "event" &&
@@ -2214,15 +2226,23 @@ export function TriggerEditor({
     if (polledTrigger) setTab(eventTab(polledTrigger.eventSource, polledTrigger.eventType));
   }, [polledTrigger?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const tabClass = (active: boolean) =>
+  const tabClass = (active: boolean, muted = false) =>
     cn(
       "rounded-full border px-2.5 py-1 text-[11px] transition",
       active
         ? "border-primary/60 bg-primary/15 text-primary"
         : "border-border bg-background/40 text-muted-foreground hover:text-foreground",
+      muted && !active && "border-dashed opacity-60",
     );
   const openEvent = polledEvents.find((event) => eventTab(event.source, event.type) === tab);
   const tabLabels = polledEventTabLabels(polledEvents, t, lang);
+  const connected = (toolKey: string | null) =>
+    !!access?.some(
+      (row) =>
+        row.toolKey === toolKey &&
+        row.mode === "fixed" &&
+        (!!row.credentialId || !!row.oauthConnectionId),
+    );
 
   return (
     <div className="space-y-3">
@@ -2245,33 +2265,60 @@ export function TriggerEditor({
           <Webhook className="mr-1 inline h-3 w-3" />
           {t("Webhook", "Webhook")}
         </button>
-        {polledEvents.map((event, i) => {
-          const id = eventTab(event.source, event.type);
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              aria-pressed={tab === id}
-              className={tabClass(tab === id)}
-            >
-              <Inbox className="mr-1 inline h-3 w-3" />
-              {tabLabels[i]}
-            </button>
-          );
-        })}
       </div>
+      {polledEvents.length > 0 && (
+        <div role="group" aria-label={t("From your apps", "Aus deinen Apps")}>
+          <div className="mb-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+            {t("From your apps", "Aus deinen Apps")}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {polledEvents.map((event, i) => {
+              const id = eventTab(event.source, event.type);
+              const app = eventSourceName(event, lang);
+              const ready = connected(event.toolKey);
+              const count = triggersOf(event).length;
+              // "Email: On new email"; a label that already names its app stays.
+              const name = tabLabels[i].toLowerCase().includes(app.toLowerCase())
+                ? tabLabels[i]
+                : `${app}: ${tabLabels[i]}`;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  aria-pressed={tab === id}
+                  aria-label={name}
+                  title={
+                    ready
+                      ? undefined
+                      : t(
+                          "Connect {app} for this agent to use this trigger",
+                          "Verbinde {app} für diesen Agenten, um diesen Auslöser zu nutzen",
+                        ).replace("{app}", app)
+                  }
+                  className={tabClass(tab === id, !ready)}
+                >
+                  <Inbox className="mr-1 inline h-3 w-3" />
+                  {name}
+                  {count > 0 && <span className="ml-1 opacity-70">({count})</span>}
+                  {!ready && (
+                    <span className="ml-1 opacity-70">
+                      · {t("not connected", "nicht verbunden")}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {openEvent ? (
         <PolledEventTriggerPanel
+          key={tab}
           agentId={agentId}
           agentName={agentName}
           event={openEvent}
-          trigger={triggers?.find(
-            (tr) =>
-              tr.kind === "event" &&
-              tr.eventSource === openEvent.source &&
-              tr.eventType === openEvent.type,
-          )}
+          triggers={triggersOf(openEvent)}
         />
       ) : tab === "webhook" ? (
         <WebhookTriggerPanel agentId={agentId} agentName={agentName} trigger={webhookTrigger} />
