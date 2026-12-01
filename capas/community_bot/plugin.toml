@@ -29,10 +29,12 @@
 
 name = "community_bot"
 label = "Community bot"
-version = "1.0.0"
+version = "1.0.1"
 type = "agent_template"
 trust = "first_party"
 summary = "A bot for your Discord server or Slack workspace: answers questions in the channels it watches and in direct messages, and hands over to a person when it does not know"
+# A generic drawing of a bot. Served by GET /capas/{id}/icon.
+icon = "icon.svg"
 
 
 [plugin.agent_template]

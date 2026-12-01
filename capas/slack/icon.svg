@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+  <!-- Generic pair of overlapping message bubbles standing in for a team
+       chat; not Slack's own logo (its brand terms do not allow passing the
+       logo on, and this repository is public). -->
+  <path d="M2.5 1.5h7a1.5 1.5 0 0 1 1.5 1.5v.5H6.5A2.5 2.5 0 0 0 4 6v3.5h-.2l-1.9 1.6A.4.4 0 0 1 1.2 10.8V9.4A1.5 1.5 0 0 1 1 8.5V3a1.5 1.5 0 0 1 1.5-1.5z"/>
+  <path d="M6.5 4.5h7A1.5 1.5 0 0 1 15 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-.3v1.4a.4.4 0 0 1-.66.3L10.5 13h-4A1.5 1.5 0 0 1 5 11.5V6a1.5 1.5 0 0 1 1.5-1.5z"/>
+</svg>

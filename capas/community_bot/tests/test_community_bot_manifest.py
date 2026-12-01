@@ -49,7 +49,7 @@ def test_it_is_discovered_as_a_department_agent_template() -> None:
     manifest = _manifest()
     assert (manifest.type, manifest.version, manifest.trust) == (
         "agent_template",
-        "1.0.0",
+        "1.0.1",
         "first_party",
     )
     template = _template()
@@ -147,3 +147,16 @@ def test_every_shown_string_has_a_german_translation() -> None:
     # German addresses the reader with "du", never "Sie".
     for msgstr in catalog.values():
         assert " Sie " not in f" {msgstr} " and "Ihr" not in msgstr, msgstr
+
+
+def test_the_three_chat_capas_ship_an_icon_that_is_not_a_vendor_logo() -> None:
+    """Each declares an icon file of its own folder: a plain SVG that takes
+    the UI's text colour. The platforms' logos may not be recoloured or
+    passed on, so these are generic drawings, and each file says so."""
+    for capa in ("community_bot", *PLATFORMS):
+        manifest = _manifest(capa)
+        assert manifest.icon == "icon.svg", capa
+        svg = (CAPAS_ROOT / capa / "icon.svg").read_text(encoding="utf-8")
+        assert 'fill="currentColor"' in svg, capa
+        assert "<script" not in svg and "href" not in svg, capa
+        assert len(svg) < 2000, capa

@@ -32,12 +32,15 @@
 [plugin]
 name = "slack"
 label = "Slack"
-version = "1.0.0"
+version = "1.0.1"
 type = "tool_pack"
 trust = "first_party"
 summary = "Run an agent as a Slack bot: read channels, answer messages in their thread, share files and react to new messages"
 permissions = ["mcp:connect", "secrets:use"]
 capabilities = ["integration:chat"]
+# A generic drawing, not the platform's logo (see the file). Served by
+# GET /capas/{id}/icon.
+icon = "icon.svg"
 
 # The `slack.message_received` poller (events/source.py).
 [plugin.entry_points]
