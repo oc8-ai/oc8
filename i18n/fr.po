@@ -4294,6 +4294,9 @@ msgstr "Source d'import"
 msgid "Importing…"
 msgstr "Import en cours…"
 
+msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
+msgstr ""
+
 #, fuzzy
 msgid "In archive"
 msgstr "Dans l'archive"

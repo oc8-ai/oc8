@@ -4294,6 +4294,9 @@ msgstr "Importar desde fuente"
 msgid "Importing…"
 msgstr "Importando…"
 
+msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
+msgstr ""
+
 #, fuzzy
 msgid "In archive"
 msgstr "En el archivo"
