@@ -68,6 +68,13 @@ from oc8.copilot.guardrail_interpret import (
     interpret_guardrails_from_instruction,
 )
 from oc8.departments.frames import clip_narrowing_to_frame
+from oc8.departments.owner_confirmation import (
+    CORE,
+    SKILLS,
+    TOOLS,
+    owners_change_begins,
+    owners_change_done,
+)
 from oc8.departments.personal import (
     PersonalDepartmentRefused,
     PersonalFrameViolation,
@@ -1325,6 +1332,9 @@ async def assign_skill(
         not_found=HTTPException(status.HTTP_404_NOT_FOUND, "agent not found"),
     )
     principal = actor.principal
+    change = await owners_change_begins(
+        db, agent.department_id, actor.member.id, touches=frozenset({SKILLS})
+    )
     version = await db.get(m.SkillVersion, body.skill_version_id)
     if version is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "unknown skill version")
@@ -1381,6 +1391,7 @@ async def assign_skill(
             await db.flush()
         # Same shape as the fresh path, different status: a caller that says
         # "assigned" when nothing changed teaches the operator to distrust it.
+        await owners_change_done(db, change)
         return {"status": "already_assigned"}
 
     db.add(
@@ -1402,6 +1413,7 @@ async def assign_skill(
         resource={"agent_id": str(agent.id), "skill_version_id": str(version.id)},
         principal=principal,
     )
+    await owners_change_done(db, change)
     return {"status": "assigned"}
 
 
@@ -1426,8 +1438,13 @@ async def _publish_or_refuse(
     working-copy write before it) never reaches the database -- which is what
     makes a hook a veto rather than a complaint after the fact.
     """
+    # The owner's own publish in their personal department keeps their
+    # confirmation (`owners_change_done`); anybody else's leaves it waiting.
+    change = await owners_change_begins(
+        db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS})
+    )
     try:
-        return await publish_version(db, agent, note=note, published_by=published_by, meta=meta)
+        version = await publish_version(db, agent, note=note, published_by=published_by, meta=meta)
     except AwaitingHireApproval as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "agent awaiting hire approval") from exc
     except NoChangesToPublish as exc:
@@ -1444,6 +1461,8 @@ async def _publish_or_refuse(
                 "reason": str(exc.cause),
             },
         ) from exc
+    await owners_change_done(db, change)
+    return version
 
 
 async def _current_version_no(db: DbSession, agent: m.Agent) -> int | None:
