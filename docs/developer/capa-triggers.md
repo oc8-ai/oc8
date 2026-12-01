@@ -210,8 +210,12 @@ most 100 choices, cuts labels to one line, reuses the answer for a minute per
 login, and gives the call 15 seconds. When the source fails or is slow the
 editor shows a typed field instead — so a value is always validated against
 the declaration, never against this list. In the hire wizard the agent does
-not exist yet; choices are typed there and can be picked on the agent's page
-afterwards.
+not exist yet: for a template's trigger the choices are read through the
+login chosen for the capa
+(`GET /trigger-events/{source}/{type}/options/{key}?credentialId=…&departmentId=…`,
+for the caller's own login or an organisation login enabled for that
+department); a trigger added from scratch there takes typed values, which
+can be picked on the agent's page afterwards.
 
 ## Several triggers on one agent
 

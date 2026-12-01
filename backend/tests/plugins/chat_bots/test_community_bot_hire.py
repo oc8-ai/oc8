@@ -20,9 +20,10 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.events import sources
 from oc8.main import create_app
+from oc8.triggers import options
 from tests.conftest import AppSessionFactory
 from tests.plugins.chat_bots import flow
-from tests.plugins.chat_bots.fakes import SUPPORT
+from tests.plugins.chat_bots.fakes import SALES, SUPPORT, TOKEN, Discord
 
 pytestmark = pytest.mark.asyncio
 
@@ -34,6 +35,7 @@ SLACK_CHANNEL = "C0123ABCD"
 @pytest.fixture(autouse=True)
 def _environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     flow.real_capas_dir_with_kek(monkeypatch)
+    options.clear_cache()
     saved = dict(sources._POLLERS)
     yield
     sources._POLLERS.clear()
@@ -471,3 +473,53 @@ async def test_a_department_that_switched_the_tool_off_refuses_the_hire(
     assert r.status_code == 422, r.text
     assert r.json()["detail"] == {"error": "connection_unavailable"}
     assert await _agents(app_session, world) == []
+
+
+async def test_the_wizard_reads_the_channels_through_the_chosen_login(
+    app_session: AppSessionFactory, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before the agent exists, the channel choices come from the login the
+    hire will bind -- one the department may use, and no other."""
+    flow.fake_api(monkeypatch, "discord", Discord())
+    world = await _world(app_session, client)
+    path = "/api/v1/trigger-events/discord/discord.message_received/options/channels"
+    usable = await flow.bot_login(
+        app_session, world.tenant, credential_type="discord_bot", name="Helper bot", token=TOKEN
+    )
+    async with app_session(world.tenant) as db:
+        db.add(
+            m.CredentialDepartment(
+                tenant_id=world.tenant, credential_id=usable, department_id=world.department
+            )
+        )
+    elsewhere = await _login(app_session, world, "discord", enabled=False)
+
+    async def ask(credential: uuid.UUID, **params: str) -> Any:
+        return await client.get(
+            path,
+            params={"credentialId": str(credential), **params},
+            headers=flow.headers(world.tenant),
+        )
+
+    listed = await ask(usable, departmentId=str(world.department))
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {
+        "options": [
+            {"value": SUPPORT, "label": "#support (Acme)"},
+            {"value": SALES, "label": "#sales (Acme)"},
+        ],
+        "available": True,
+        "truncated": False,
+    }
+    # Not enabled for the department, no department named, a login of another
+    # capa, a setting without choices: nothing is read.
+    assert (await ask(elsewhere, departmentId=str(world.department))).status_code == 404
+    assert (await ask(usable)).status_code == 404
+    assert (await ask(world.logins["slack"], departmentId=str(world.department))).status_code == 404
+    contains = path.replace("/channels", "/contains")
+    r = await client.get(
+        contains,
+        params={"credentialId": str(usable), "departmentId": str(world.department)},
+        headers=flow.headers(world.tenant),
+    )
+    assert r.status_code == 404

@@ -3082,6 +3082,13 @@ export interface TriggerEventDTO {
   taskDefaultTranslations?: Record<string, string>;
 }
 
+/** A login a trigger's choices are read through before its agent exists:
+ *  the caller's own, or an organisation login enabled for the department. */
+export interface TriggerSettingsLogin {
+  credentialId: string;
+  departmentId?: string;
+}
+
 export interface TriggerSettingOptions {
   options: { value: string; label: string }[];
   //: False: they could not be read; the editor takes a typed value.
@@ -3096,14 +3103,30 @@ export function useTriggerSettingOptions(
   event: { source: string; type: string },
   key: string,
   enabled: boolean,
+  /** Without an agent (the hire wizard): the login chosen for the capa. */
+  login?: TriggerSettingsLogin,
 ) {
+  const path = `trigger-events/${encodeURIComponent(event.source)}/${encodeURIComponent(event.type)}/options/${encodeURIComponent(key)}`;
+  const query = new URLSearchParams(
+    login
+      ? {
+          credentialId: login.credentialId,
+          ...(login.departmentId ? { departmentId: login.departmentId } : {}),
+        }
+      : {},
+  ).toString();
   return useQuery({
-    queryKey: ["trigger-setting-options", agentId, event.source, event.type, key],
+    queryKey: [
+      "trigger-setting-options",
+      agentId ?? login?.credentialId,
+      login?.departmentId,
+      event.source,
+      event.type,
+      key,
+    ],
     queryFn: () =>
-      api.get<TriggerSettingOptions>(
-        `/agents/${agentId}/trigger-events/${encodeURIComponent(event.source)}/${encodeURIComponent(event.type)}/options/${encodeURIComponent(key)}`,
-      ),
-    enabled: enabled && !!agentId,
+      api.get<TriggerSettingOptions>(agentId ? `/agents/${agentId}/${path}` : `/${path}?${query}`),
+    enabled: enabled && (!!agentId || !!login),
     staleTime: 60_000,
     retry: false,
   });

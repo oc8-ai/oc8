@@ -555,6 +555,18 @@ export function NewAgentDialog({
     return standard[0]?.id ?? "";
   }
 
+  // The login chosen for a capa the template connects to, when it is a stored
+  // login: a trigger setting's choices (channels) are read through it.
+  function templateTriggerLogin(source: string) {
+    const conn = [
+      ...(loginSource?.connectionsAny ?? []),
+      ...(loginSource?.connectionsOptional ?? []),
+    ].find((c) => c.integration === source);
+    const credentialId = logins.loginFor[source];
+    if (!conn || conn.kind !== "credential" || !credentialId) return undefined;
+    return { credentialId, departmentId: identity.departmentId || undefined };
+  }
+
   // A hire from a template: the template's tools, skills and triggers, with
   // what the person changed in the wizard on top. A personal template binds
   // the member's own login they chose in the tools step.
@@ -1203,6 +1215,7 @@ export function NewAgentDialog({
                           ? templateTriggerProblems(templateRows, templateSettings, t)
                           : {}
                       }
+                      loginFor={templateTriggerLogin}
                     />
                   </Field>
                 )}

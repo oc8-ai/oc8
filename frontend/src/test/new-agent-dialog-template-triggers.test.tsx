@@ -15,6 +15,9 @@ const m = vi.hoisted(() => ({
   createAgent: vi.fn(),
   warning: vi.fn(),
   events: [] as unknown[],
+  // What each capa's connection answers for the channels, and who was asked.
+  options: {} as Record<string, unknown>,
+  asked: [] as { source: string; key: string; login?: unknown }[],
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -116,7 +119,16 @@ vi.mock("@/lib/hooks", () => ({
   useModelProviders: () => ({ data: [] }),
   useMcpConnections: () => ({ data: [] }),
   useTriggerEvents: () => ({ data: m.events }),
-  useTriggerSettingOptions: () => ({ data: undefined, isLoading: false }),
+  useTriggerSettingOptions: (
+    _agentId: string | undefined,
+    source: { source: string },
+    key: string,
+    _enabled: boolean,
+    login?: { credentialId: string; departmentId?: string },
+  ) => {
+    m.asked.push({ source: source.source, key, login });
+    return { data: login ? m.options[source.source] : undefined, isLoading: false };
+  },
   useCredentialTypes: () => ({ data: [] }),
   useCredentials: (type?: string) => ({
     data: ORG_LOGINS.filter((c) => c.credentialType === type),
@@ -209,6 +221,8 @@ beforeEach(() => {
   m.createAgent.mockReset();
   m.instantiate.mockReset().mockResolvedValue({ agentId: "a-bot", triggersOff: [] });
   m.events = EVENTS;
+  m.options = {};
+  m.asked = [];
 });
 
 describe("NewAgentDialog from a template that connects to capas", () => {
@@ -245,7 +259,7 @@ describe("NewAgentDialog from a template that connects to capas", () => {
     expect(
       within(discord).getByRole("switch", { name: "Only when the bot is mentioned" }),
     ).toHaveAttribute("aria-checked", "true");
-    // No agent yet, so the channel is typed.
+    // The connection could not be asked: the channel is typed.
     const channels = within(discord).getByRole("textbox", { name: "Channels" });
     fireEvent.change(channels, { target: { value: "700000000000000001" } });
     fireEvent.keyDown(channels, { key: "Enter" });
@@ -271,6 +285,37 @@ describe("NewAgentDialog from a template that connects to capas", () => {
     );
     expect(m.warning).not.toHaveBeenCalled();
     expect(m.navigate).toHaveBeenCalledWith({ to: "/agents/$id", params: { id: "a-bot" } });
+  });
+
+  it("offers the channels the chosen login can see", async () => {
+    m.options = {
+      discord: {
+        options: [{ value: "700000000000000001", label: "#support (Acme)" }],
+        available: true,
+        truncated: false,
+      },
+    };
+    toTools();
+    choose("Discord", /Helper bot/);
+    next();
+    const discord = form(/Discord: New message/);
+    // Read through the login the hire will bind, for this department.
+    expect(m.asked).toContainEqual({
+      source: "discord",
+      key: "channels",
+      login: { credentialId: "o-discord", departmentId: "d1" },
+    });
+    fireEvent.change(within(discord).getByLabelText("Add to Channels"), {
+      target: { value: "700000000000000001" },
+    });
+    expect(
+      within(within(discord).getByRole("list", { name: "Channels" })).getByText("#support (Acme)"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Hire agent/i }));
+    await waitFor(() => expect(m.instantiate).toHaveBeenCalled());
+    expect(m.instantiate.mock.calls[0][0].triggerSettings[0].settings.channels).toEqual([
+      "700000000000000001",
+    ]);
   });
 
   it("binds both capas and names each trigger's settings by its place in the template", async () => {

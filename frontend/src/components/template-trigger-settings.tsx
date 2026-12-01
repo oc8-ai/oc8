@@ -4,8 +4,9 @@
 // settings form (`TriggerSettingsForm`), filled from what the template
 // starts it with: what only the person hiring knows -- which channels a bot
 // watches -- is filled in here instead of failing the hire or being left to
-// chance. The agent does not exist yet, so choices that would come from its
-// connection are typed; they can be picked on the agent's page afterwards.
+// chance. The agent does not exist yet: choices that come from the connection
+// (the channels a bot can see) are read through the login chosen for the
+// capa, and typed where that login cannot be asked.
 import { Zap } from "lucide-react";
 
 import { eventSourceName } from "@/components/polled-event-trigger";
@@ -15,7 +16,12 @@ import {
   initialSettings,
   settingProblems,
 } from "@/components/trigger-settings";
-import type { HireTriggerSettingsBody, TemplateTriggerPreview, TriggerEventDTO } from "@/lib/hooks";
+import type {
+  HireTriggerSettingsBody,
+  TemplateTriggerPreview,
+  TriggerEventDTO,
+  TriggerSettingsLogin,
+} from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 
 type Translate = (en: string, de?: string) => string;
@@ -95,11 +101,14 @@ export function TemplateTriggerList({
   edited,
   onEdit,
   problems = {},
+  loginFor = () => undefined,
 }: {
   rows: TemplateTriggerRow[];
   edited: Record<number, TriggerSettings>;
   onEdit: (index: number, next: TriggerSettings) => void;
   problems?: Record<number, Record<string, string>>;
+  /** The login chosen for a capa, to read a setting's choices through. */
+  loginFor?: (source: string) => TriggerSettingsLogin | undefined;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -134,6 +143,7 @@ export function TemplateTriggerList({
             </legend>
             <p className="text-[11px] text-muted-foreground">{row.trigger.taskText}</p>
             <TriggerSettingsForm
+              login={loginFor(row.event.source)}
               event={row.event}
               settings={templateTriggerSettings(row, edited)}
               onChange={(next) => onEdit(row.index, next)}
@@ -145,8 +155,8 @@ export function TemplateTriggerList({
       {forms.length > 0 && (
         <p className="text-[11px] text-muted-foreground">
           {t(
-            "Saved once you hire the agent. A trigger whose settings are not enough to listen yet is created switched off: complete it on the agent's page, where you can also pick values from the connection.",
-            "Wird gespeichert, sobald du den Agenten einstellst. Ein Auslöser, dessen Einstellungen noch nicht zum Zuhören reichen, wird ausgeschaltet angelegt: Vervollständige ihn auf der Seite des Agenten, dort kannst du Werte auch aus der Verbindung wählen.",
+            "Saved once you hire the agent. A trigger whose settings are not enough to listen yet is created switched off: complete it on the agent's page and switch it on there.",
+            "Wird gespeichert, sobald du den Agenten einstellst. Ein Auslöser, dessen Einstellungen noch nicht zum Zuhören reichen, wird ausgeschaltet angelegt: Vervollständige ihn auf der Seite des Agenten und schalte ihn dort ein.",
           )}
         </p>
       )}

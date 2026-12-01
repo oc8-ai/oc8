@@ -723,7 +723,9 @@ connections themselves.
   `connection` and `optionalConnections` for a department template that
   connects to capas, and now answers `{"agentId", "triggersOff"}`. The
   template lists gain `config` on each trigger and, for department templates,
-  `connectionsAny`, `connectionsSeveral` and `connectionsOptional`. Existing
+  `connectionsAny`, `connectionsSeveral` and `connectionsOptional`; a new
+  route, `GET /trigger-events/{source}/{type}/options/{key}`, reads a trigger
+  setting's choices through a login before the agent exists. Existing
   templates are hired exactly as before: a request without the new fields
   does what it did, and `personal_mail_assistant`, `helpdesk_support_agent`
   and `crm_vertrieb_agent` are unchanged. One difference for template

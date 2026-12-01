@@ -61,16 +61,17 @@ tile **Community bot**.
 
 | Platform | Setting | Starts as | What to do |
 |----------|---------|-----------|------------|
-| Discord | **Channels** | empty | Enter the ids of the channels to watch (in Discord: *Copy Channel ID*). |
+| Discord | **Channels** | empty | Pick the channels to watch from the list of those the bot can see, or enter a channel id (in Discord: *Copy Channel ID*). |
 | Discord | **Only when the bot is mentioned** | on | Leave it on unless every message should start the bot — that needs the Message Content intent. |
 | Discord | **Direct messages from** | empty | Optional: user ids whose direct messages the bot answers. Discord does not tell a polling bot about direct messages from anyone else. |
-| Slack | **Channels** | empty | Enter the ids of the channels to watch (like `C0123ABCD`); the bot must be a member (`/invite`). |
+| Slack | **Channels** | empty | Pick the channels to watch, or enter a channel id (like `C0123ABCD`); the bot must be a member (`/invite`). |
 | Slack | **Only when the bot is mentioned** | on | As for Discord. |
 | Slack | **Also direct messages** | on | Every direct message to the bot starts it. Switch it off for a bot that should answer in channels only. |
 
-The wizard cannot list the channels yet, because the agent does not exist
-before the hire: ids are typed there. On the agent's page (**Configuration →
-Trigger**) the same form offers the channels the bot can see.
+The channel list is read from Discord or Slack through the login you chose
+in the Tools step. If it cannot be read (the token is wrong, the platform
+does not answer), the field takes typed ids instead; the same form is on the
+agent's page afterwards (**Configuration → Trigger**).
 
 **A trigger that would watch nothing is created switched off.** A Discord
 trigger without a channel and without a user would never fire; rather than

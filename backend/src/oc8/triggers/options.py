@@ -29,7 +29,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,7 +37,11 @@ from oc8.capas.manifest import (
     TRIGGER_CONFIG_VALUE_MAX,
     TRIGGER_LIST_ITEM_MAX,
     TRIGGER_OPTIONS_MAX,
+    TriggerConfigField,
 )
+
+if TYPE_CHECKING:
+    from oc8.events.sources import LoginTarget, PolledEventSpec
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +157,7 @@ async def prepare(
     `fixed_login` allows): a `Question` for `ask`, the answer itself when it
     is known already (cached, or nobody to ask), or None when the event or
     the setting does not exist or takes no options from the connection."""
-    from oc8.events.sources import _login_fields, fixed_login, polled_event_spec
+    from oc8.events.sources import fixed_login, polled_event_spec
 
     spec = await polled_event_spec(db, event_source, event_type)
     if spec is None or spec.tool_key is None:
@@ -161,25 +165,65 @@ async def prepare(
     declared = next((item for item in spec.config if item.key == key), None)
     if declared is None or not declared.options_from:
         return None
-    source = _option_source(event_source, declared.options_from)
     target = await fixed_login(db, agent_id, spec.tool_key, creator=creator)
+    return await _question(db, tenant_id, spec, declared, key, target, creator)
+
+
+async def prepare_for_login(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    target: LoginTarget,
+    event_source: str,
+    event_type: str,
+    key: str,
+    owner: uuid.UUID | None = None,
+) -> Question | SettingOptions | None:
+    """`prepare` for a login named directly instead of through an agent: the
+    hire wizard, where the agent does not exist yet but the login it will be
+    fixed to is chosen. The caller has checked that the asker may use
+    `target` (the organisation's for the department hired into, or `owner`'s
+    own)."""
+    from oc8.events.sources import polled_event_spec
+
+    spec = await polled_event_spec(db, event_source, event_type)
+    if spec is None or spec.tool_key is None:
+        return None
+    declared = next((item for item in spec.config if item.key == key), None)
+    if declared is None or not declared.options_from:
+        return None
+    return await _question(db, tenant_id, spec, declared, key, target, owner)
+
+
+async def _question(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    spec: PolledEventSpec,
+    declared: TriggerConfigField,
+    key: str,
+    target: LoginTarget | None,
+    owner: uuid.UUID | None,
+) -> Question | SettingOptions:
+    from oc8.events.sources import _login_fields
+
+    source = _option_source(spec.source, declared.options_from)
     if source is None or target is None:
         return SettingOptions(available=False)
-    cache_key = (tenant_id, target.kind, target.id, event_source, declared.options_from, key)
+    cache_key = (tenant_id, target.kind, target.id, spec.source, declared.options_from, key)
     cached = _cache.get(cache_key)
     if cached is not None and time.monotonic() < cached[0]:
         return cached[1]
     try:
-        login, _secrets = await _login_fields(db, tenant_id, target, spec, {}, owner=creator)
+        login, _secrets = await _login_fields(db, tenant_id, target, spec, {}, owner=owner)
     except Exception as exc:  # the login cannot be used right now
-        logger.warning("option source %s: no login (%s)", event_source, type(exc).__name__)
+        logger.warning("option source %s: no login (%s)", spec.source, type(exc).__name__)
         return SettingOptions(available=False)
     return Question(
         source=source,
         login=login,
         cache_key=cache_key,
         value_max=TRIGGER_LIST_ITEM_MAX if declared.kind == "list" else TRIGGER_CONFIG_VALUE_MAX,
-        name=f"{event_source}/{declared.options_from}",
+        name=f"{spec.source}/{declared.options_from}",
     )
 
 
