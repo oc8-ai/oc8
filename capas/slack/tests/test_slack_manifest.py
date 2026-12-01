@@ -62,7 +62,7 @@ def test_the_capa_is_discovered_as_an_available_first_party_tool_pack() -> None:
     found = {p.plugin_id: p for p in discover_plugins([str(CAPAS_ROOT)])}
     assert found["slack"].valid and found["slack"].type == "tool_pack"
     manifest = _manifest()
-    assert (manifest.name, manifest.version, manifest.trust) == ("slack", "1.0.0", "first_party")
+    assert (manifest.name, manifest.version, manifest.trust) == ("slack", "1.0.1", "first_party")
     assert manifest.label == "Slack"
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
