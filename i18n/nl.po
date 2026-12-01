@@ -792,6 +792,11 @@ msgstr "Goedkeuringen"
 msgid "Approvals and questions"
 msgstr "Goedkeuringen en vragen"
 
+#, fuzzy
+#| msgid "Decisions and questions waiting on you."
+msgid "Approvals and questions waiting for you."
+msgstr "Beslissingen en vragen die op jou wachten."
+
 msgid "Approve"
 msgstr "Goedkeuren"
 
@@ -1027,6 +1032,11 @@ msgstr "Terug naar Live"
 
 msgid "Back to office"
 msgstr "Terug naar kantoor"
+
+#, fuzzy
+#| msgid "Back to users"
+msgid "Back to the list"
+msgstr "Terug naar gebruikers"
 
 msgid "Back to users"
 msgstr "Terug naar gebruikers"
@@ -4809,6 +4819,11 @@ msgstr "De agent openen"
 
 msgid "Open the autonomy setting"
 msgstr "Autonomie-instelling openen"
+
+#, fuzzy
+#| msgid "Open the agent"
+msgid "Open the full page"
+msgstr "De agent openen"
 
 msgid "Open the record"
 msgstr "Het record openen"

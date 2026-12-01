@@ -896,6 +896,11 @@ msgstr "Godkendelser"
 msgid "Approvals and questions"
 msgstr "Forslag til godkendelseshandlinger"
 
+#, fuzzy
+#| msgid "Decisions and questions waiting on you."
+msgid "Approvals and questions waiting for you."
+msgstr "Beslutninger og spørgsmål, der venter på dig."
+
 msgid "Approve"
 msgstr "Godkend"
 
@@ -1155,6 +1160,11 @@ msgstr "Tilbage til kontoret"
 
 msgid "Back to office"
 msgstr "Tilbage til kontoret"
+
+#, fuzzy
+#| msgid "Back to users"
+msgid "Back to the list"
+msgstr "Tilbage til brugere"
 
 msgid "Back to users"
 msgstr "Tilbage til brugere"
@@ -5521,6 +5531,11 @@ msgstr "Opret agent"
 #| msgid "Save sampling settings"
 msgid "Open the autonomy setting"
 msgstr "Gem sampling-indstillinger"
+
+#, fuzzy
+#| msgid "Create agent"
+msgid "Open the full page"
+msgstr "Opret agent"
 
 #, fuzzy
 #| msgid "e.g. delete_record"

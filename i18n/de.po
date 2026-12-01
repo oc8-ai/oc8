@@ -858,6 +858,11 @@ msgstr "Freigaben"
 msgid "Approvals and questions"
 msgstr "Freigaben und Fragen"
 
+#, fuzzy
+#| msgid "Decisions and questions waiting on you."
+msgid "Approvals and questions waiting for you."
+msgstr "Entscheidungen und Rückfragen, die auf dich warten."
+
 msgid "Approve"
 msgstr "Zustimmen"
 
@@ -1107,6 +1112,11 @@ msgstr "Zurück zum Büro"
 
 msgid "Back to office"
 msgstr "Zurück zum Büro"
+
+#, fuzzy
+#| msgid "Back to users"
+msgid "Back to the list"
+msgstr "Zurück zu Benutzern"
 
 msgid "Back to users"
 msgstr "Zurück zu Benutzern"
@@ -5189,6 +5199,11 @@ msgstr "Agenten öffnen"
 #| msgid "Save sampling settings"
 msgid "Open the autonomy setting"
 msgstr "Sampling-Einstellungen speichern"
+
+#, fuzzy
+#| msgid "Open the agent"
+msgid "Open the full page"
+msgstr "Agenten öffnen"
 
 msgid "Open the record"
 msgstr "Datensatz öffnen"
