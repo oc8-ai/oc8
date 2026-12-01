@@ -990,6 +990,10 @@ msgid "Approvals and questions"
 msgstr "Approbations et questions"
 
 #, fuzzy
+msgid "Approvals and questions waiting for you."
+msgstr "Décisions et questions en attente de votre réponse."
+
+#, fuzzy
 msgid "Approve"
 msgstr "Approuver"
 
@@ -1289,6 +1293,10 @@ msgstr "Retour au bureau"
 #, fuzzy
 msgid "Back to office"
 msgstr "Retour au bureau"
+
+#, fuzzy
+msgid "Back to the list"
+msgstr "Retour aux utilisateurs"
 
 #, fuzzy
 msgid "Back to users"
@@ -6161,6 +6169,10 @@ msgstr "Ouvrir l'agent"
 #, fuzzy
 msgid "Open the autonomy setting"
 msgstr "Enregistrer les paramètres d'échantillonnage"
+
+#, fuzzy
+msgid "Open the full page"
+msgstr "Ouvrir l'agent"
 
 #, fuzzy
 msgid "Open the record"
