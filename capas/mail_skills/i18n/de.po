@@ -1,0 +1,10 @@
+#
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid ""
+"Skills for a mailbox: sort mail, answer a request with the facts, put a "
+"decision to the owner, spot phishing"
+msgstr ""
+"Skills für ein Postfach: Mails sortieren, Anfragen mit Fakten beantworten, "
+"Entscheidungen vorlegen, Phishing erkennen"
