@@ -2280,7 +2280,10 @@ def forward(
 
 
 #: The note on a draft when the mailbox has no folder to keep it in.
-NO_DRAFTS_FOLDER = "No Drafts folder found. Name it with `folder` (see mail_list_folders)."
+NO_DRAFTS_FOLDER = (
+    "This mailbox has no Drafts folder (none marked \\Drafts, none named Drafts or "
+    "Entwürfe), so no draft can be kept. Create one in the mail program."
+)
 
 
 def draft(
@@ -2294,7 +2297,6 @@ def draft(
     cc: Sequence[str] | None = None,
     bcc: Sequence[str] | None = None,
     attachments: Sequence[Mapping[str, Any]] | None = None,
-    folder: str = "",
     guard: Guard | None = None,
 ) -> dict[str, Any]:
     """Keep a mail as a draft in the mailbox's Drafts folder, flagged
@@ -2303,7 +2305,12 @@ def draft(
     that mail's thread, quoting it, to whom `mail_reply` would answer;
     otherwise a new mail to `to`. The draft carries no Auto-Submitted: the
     person who sends it is its author. Its Bcc stays in the draft, as a mail
-    program keeps it. IMAP only: POP3 has no folders to keep it in."""
+    program keeps it. IMAP only: POP3 has no folders to keep it in.
+
+    Only ever the mailbox's own Drafts folder, never one the caller names:
+    an agent that may only draft must not be able to put a mail it wrote
+    into the inbox (where it would read as received) or into an outbox
+    some providers send from."""
     _need_imap(account, "Keeping a draft")
     if reply_to:
         msg, recipients, note = _reply_message(
@@ -2322,9 +2329,8 @@ def draft(
         note = ""
     if recipients.bcc:
         msg["Bcc"] = ", ".join(recipients.bcc)
-    target = _one_line(folder, 200) or None
     with imap_session(account, guard) as conn:
-        target = target or drafts_folder_of(_folders(conn))
+        target = drafts_folder_of(_folders(conn))
         if target is None:
             raise MailError(NO_DRAFTS_FOLDER)
         _ok(

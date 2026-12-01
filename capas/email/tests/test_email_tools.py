@@ -1040,7 +1040,7 @@ async def test_a_new_draft_keeps_its_bcc_and_needs_a_drafts_folder(
     mail_env: Callable[..., dict[str, str]],
     folders: Callable[[str], None],
 ) -> None:
-    with pytest.raises(Exception, match="No Drafts folder"):
+    with pytest.raises(Exception, match="no Drafts folder"):
         await call(tools, "mail_draft", to=["bob@example.com"], subject="Hi", body="x")
 
     folders("Drafts")
@@ -1059,6 +1059,24 @@ async def test_a_new_draft_keeps_its_bcc_and_needs_a_drafts_folder(
     msg = parsed(raw)
     assert msg["Subject"] == "Offer" and msg["Bcc"] == "carol@example.com"
     assert [p.get_filename() for p in msg.iter_attachments()] == ["offer.txt"]
+
+
+async def test_a_draft_goes_only_to_the_drafts_folder(
+    tools: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    folders: Callable[[str], None],
+) -> None:
+    """A drafts-only agent cannot plant a mail in the inbox (where it reads
+    as received) or an outbox: a folder it names is not an argument."""
+    folders("Drafts")
+    schema = next(t for t in tools.TOOLS if t.name == "mail_draft").input_schema
+    assert "folder" not in schema["properties"]
+    result = await call(
+        tools, "mail_draft", to=["bob@example.com"], subject="x", body="x", folder="INBOX"
+    )
+    assert result["folder"] == "Drafts"
+    assert greenmail.messages(folder="INBOX") == []
 
 
 async def test_a_draft_needs_imap(
