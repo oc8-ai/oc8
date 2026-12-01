@@ -710,7 +710,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.34.0:** migration 0150 adds the nullable column
+- **Upgrading to 0.35.0:** migration 0150 adds the nullable column
   `trigger.name` and replaces the unique index `uq_trigger_polled_event` by
   the plain index `ix_trigger_polled_event`: an agent may now have several
   triggers on one polled event (at most 10). Both are catalogue-only changes;
@@ -719,7 +719,7 @@ connections themselves.
   trigger of an agent on the same event**. Existing triggers keep working
   without a data migration: settings a capa added read as their defaults.
   Two new capas, `discord` and `slack`, are available under Capas; nothing
-  changes until an organisation installs one. `email` 1.2.0 adds two optional
+  changes until an organisation installs one. `email` 1.3.0 adds two optional
   filters to its trigger and offers the mailbox's folders; `google_workspace`
   and `microsoft365` are 1.3.1. Organisations with these capas installed see
   the update under Capas as usual. A run started by a polled trigger now

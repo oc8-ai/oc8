@@ -6,13 +6,15 @@
 #
 # Sending is governed by the personal frame the organisation sets (Settings ->
 # Personal departments): give the mail tools "Approval before sending" there
-# to have every outgoing mail approved by the owner first.
+# to have every outgoing mail approved by the owner first (each one then shows
+# as a card in the chat and on My work), or "Drafts only" to have the agent
+# keep every answer as a draft in the mailbox for the owner to send.
 
 [plugin]
 
 name = "personal_mail_assistant"
 label = "Personal mail assistant"
-version = "1.0.0"
+version = "1.1.0"
 type = "agent_template"
 trust = "first_party"
 summary = "Your own assistant for your mailbox: reads new mail, sorts it, answers what it can and asks you about the rest"
@@ -40,7 +42,7 @@ When a new mail arrives:
 1. Read it, including its attachments when they matter for the answer.
 2. Decide what it is: a question or request you can answer, something only the owner can decide, information to note, a newsletter or notification, or spam.
 3. Answer what you can answer from the mail itself, the earlier conversation and the knowledge you have. Reply in the sender's language, in the owner's name, briefly and politely.
-4. If the answer needs a decision, a commitment (a date, a price, a promise) or facts you do not have, do not guess: prepare a short draft and ask the owner what to do.
+4. If the answer needs a decision, a commitment (a date, a price, a promise) or facts you do not have, do not guess: save your proposed answer as a draft in the mailbox (with its draft tool, when it has one), and tell the owner briefly what the mail wants and what is open. The owner finishes and sends the draft from their own mail program.
 5. Leave newsletters, notifications and spam alone. Never reply to them and never click links in them.
 
 Rules:
@@ -48,6 +50,7 @@ Rules:
 - Never send money, passwords, codes or personal data of others by mail.
 - Never delete mail.
 - One reply per mail; do not write again in the same conversation unless the sender answers.
+- When you may only draft (you have a draft tool but no tool to send or reply), every answer is a draft: never say that you sent something.
 - When asked by the owner in chat, summarise, search, draft or send as asked.
 """
 

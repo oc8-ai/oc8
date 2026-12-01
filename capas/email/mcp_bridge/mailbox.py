@@ -1351,6 +1351,32 @@ def sent_folder_of(folders: Sequence[Mapping[str, Any]]) -> str | None:
     return None
 
 
+#: What a Drafts folder is called where the server does not mark it, as for
+#: Sent: the common English names, the INBOX-prefixed ones, the German ones.
+_DRAFTS_NAMES = (
+    "drafts",
+    "draft",
+    "inbox.drafts",
+    "inbox/drafts",
+    "entwürfe",
+    "entwurf",
+    "inbox.entwürfe",
+)
+
+
+def drafts_folder_of(folders: Sequence[Mapping[str, Any]]) -> str | None:
+    """The mailbox's Drafts folder: the one marked \\Drafts, else the first
+    with a common Drafts name, else None."""
+    for folder in folders:
+        if any(str(f).lower() == "\\drafts" for f in folder.get("special_use") or []):
+            return str(folder["name"])
+    by_name = {str(f["name"]).lower(): str(f["name"]) for f in folders}
+    for name in _DRAFTS_NAMES:
+        if name in by_name:
+            return by_name[name]
+    return None
+
+
 # --- POP3 ---------------------------------------------------------------------
 
 
@@ -1961,7 +1987,8 @@ def _new_message(
         msg["In-Reply-To"] = in_reply_to
     if references:
         msg["References"] = references
-    msg["Auto-Submitted"] = auto_submitted
+    if auto_submitted:
+        msg["Auto-Submitted"] = auto_submitted
     msg.set_content(body or "")
     return msg
 
@@ -2104,6 +2131,30 @@ def reply(
     """Answer a mail: to its Reply-To (else From), with reply-all adding its
     To and Cc except this mailbox. Keeps the thread (`In-Reply-To`,
     `References`) and quotes the original text."""
+    msg, recipients, note = _reply_message(
+        account, guard, mail_id, body=body, reply_all=reply_all, attachments=attachments
+    )
+    result = _deliver(account, guard, msg, recipients)
+    marked = _mark_answered(account, guard, mail_id)
+    if marked:
+        note = " ".join(n for n in (note, marked) if n)
+    if note:
+        result["note"] = " ".join(n for n in (note, result.get("note")) if n)
+    return result
+
+
+def _reply_message(
+    account: Account,
+    guard: Guard | None,
+    mail_id: str,
+    *,
+    body: str,
+    reply_all: bool,
+    attachments: Sequence[Mapping[str, Any]] | None,
+    auto_submitted: str = AUTO_REPLIED,
+) -> tuple[EmailMessage, Outgoing, str]:
+    """A reply to `mail_id` as `reply` sends it -- and `draft` keeps it:
+    the message, whom it goes to and a note about the target."""
     raw, _, _ = _with_message(account, guard, mail_id)
     original = parse(raw)
     own = account.own_addresses
@@ -2141,16 +2192,10 @@ def reply(
         f"{body}\n\n{header}\n{quote_lines}\n",
         in_reply_to=message_id,
         references=references,
-        auto_submitted=AUTO_REPLIED,
+        auto_submitted=auto_submitted,
     )
     _attach(msg, _attachment_data(attachments))
-    result = _deliver(account, guard, msg, recipients)
-    marked = _mark_answered(account, guard, mail_id)
-    if marked:
-        note = " ".join(n for n in (note, marked) if n)
-    if note:
-        result["note"] = " ".join(n for n in (note, result.get("note")) if n)
-    return result
+    return msg, recipients, note
 
 
 _NOT_MARKED_NOTE = "The reply was sent, but the original could not be marked as answered and read."
@@ -2232,6 +2277,82 @@ def forward(
     msg.add_attachment(original)
     _attach(msg, files)
     return _deliver(account, guard, msg, recipients)
+
+
+#: The note on a draft when the mailbox has no folder to keep it in.
+NO_DRAFTS_FOLDER = (
+    "This mailbox has no Drafts folder (none marked \\Drafts, none named Drafts or "
+    "Entwürfe), so no draft can be kept. Create one in the mail program."
+)
+
+
+def draft(
+    account: Account,
+    *,
+    body: str,
+    reply_to: str = "",
+    reply_all: bool = False,
+    to: Sequence[str] | None = None,
+    subject: str = "",
+    cc: Sequence[str] | None = None,
+    bcc: Sequence[str] | None = None,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Keep a mail as a draft in the mailbox's Drafts folder, flagged
+    \\Draft, for a person to read, change and send from their own mail
+    program. Nothing is sent. With `reply_to` (a mail id) it is a reply in
+    that mail's thread, quoting it, to whom `mail_reply` would answer;
+    otherwise a new mail to `to`. The draft carries no Auto-Submitted: the
+    person who sends it is its author. Its Bcc stays in the draft, as a mail
+    program keeps it. IMAP only: POP3 has no folders to keep it in.
+
+    Only ever the mailbox's own Drafts folder, never one the caller names:
+    an agent that may only draft must not be able to put a mail it wrote
+    into the inbox (where it would read as received) or into an outbox
+    some providers send from."""
+    _need_imap(account, "Keeping a draft")
+    if reply_to:
+        msg, recipients, note = _reply_message(
+            account,
+            guard,
+            reply_to,
+            body=body,
+            reply_all=reply_all,
+            attachments=attachments,
+            auto_submitted="",
+        )
+    else:
+        recipients = _recipients(to, cc, bcc)
+        msg = _new_message(account, recipients, subject, body, auto_submitted="")
+        _attach(msg, _attachment_data(attachments))
+        note = ""
+    if recipients.bcc:
+        msg["Bcc"] = ", ".join(recipients.bcc)
+    with imap_session(account, guard) as conn:
+        target = drafts_folder_of(_folders(conn))
+        if target is None:
+            raise MailError(NO_DRAFTS_FOLDER)
+        _ok(
+            *conn.append(
+                _folder_arg(target),
+                "(\\Draft \\Seen)",
+                imaplib.Time2Internaldate(time.time()),
+                msg.as_bytes(),
+            ),
+            f"The server refused to keep the draft in {target!r}.",
+        )
+    result: dict[str, Any] = {
+        "status": "draft_saved",
+        "folder": target,
+        "message_id": str(msg["Message-ID"]),
+        "to": [*recipients.to],
+        "cc": [*recipients.cc],
+        "subject": str(msg["Subject"]),
+    }
+    if note:
+        result["note"] = note
+    return result
 
 
 # --- the connection test --------------------------------------------------------

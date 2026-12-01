@@ -122,6 +122,33 @@ msgstr "Server für ausgehende E-Mails (SMTP)"
 msgid "Password"
 msgstr "Passwort"
 
+msgid "Drafts only"
+msgstr "Nur Entwürfe"
+
+msgid "Mail assistant, drafts only"
+msgstr "Mail-Assistent, nur Entwürfe"
+
+msgid ""
+"Reads and drafts, but never sends on its own — mail_send, mail_reply and "
+"mail_forward are unreachable entirely, not merely approval-gated. Needs an "
+"IMAP mailbox."
+msgstr ""
+"Liest und erstellt Entwürfe, sendet aber niemals selbstständig — mail_send, "
+"mail_reply und mail_forward sind gar nicht erreichbar, nicht nur "
+"freigabepflichtig. Braucht ein IMAP-Postfach."
+
+msgid ""
+"Reads mail and writes its answers as drafts in your Drafts folder, without "
+"approval. It never sends anything: you open the draft in your mail program, "
+"change it if needed and send it yourself. It can mark mail read, but cannot "
+"move or delete mail. Needs an IMAP mailbox."
+msgstr ""
+"Liest E-Mails und schreibt seine Antworten als Entwürfe in deinen "
+"Entwürfe-Ordner, ohne Freigabe. Es sendet nie etwas: Du öffnest den Entwurf "
+"in deinem Mailprogramm, änderst ihn bei Bedarf und sendest ihn selbst. Es "
+"kann E-Mails als gelesen markieren, aber keine E-Mails verschieben oder "
+"löschen. Braucht ein IMAP-Postfach."
+
 msgid "Read only"
 msgstr "Nur lesen"
 
