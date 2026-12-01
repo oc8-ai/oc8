@@ -977,6 +977,9 @@ msgstr ""
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
 
+msgid "Approved with your changes — the agent sends this version now."
+msgstr ""
+
 #, fuzzy
 msgid "Apps and credentials"
 msgstr "Modifier les identifiants"
@@ -6021,6 +6024,9 @@ msgstr "Seuls les modèles sur site sont proposés : le déploiement fait passe
 #, fuzzy
 msgid "Only the beginning of the answer is shown."
 msgstr "Seul le début de la réponse est affiché."
+
+msgid "Only the text and the subject can be changed."
+msgstr ""
 
 #, fuzzy
 msgid "Only these actions"

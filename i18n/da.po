@@ -878,6 +878,9 @@ msgstr ""
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
 
+msgid "Approved with your changes — the agent sends this version now."
+msgstr ""
+
 #, fuzzy
 #| msgid "Edit credential"
 msgid "Apps and credentials"
@@ -5371,6 +5374,9 @@ msgid "Only on-prem models are offered: this deployment routes every embedding t
 msgstr "Kun on-prem-modeller tilbydes: denne installation leder hvert embedding gennem den lokale Ollama-instans, så en cloud-model ville fejle i det øjeblik, et dokument indlæses."
 
 msgid "Only the beginning of the answer is shown."
+msgstr ""
+
+msgid "Only the text and the subject can be changed."
 msgstr ""
 
 #, fuzzy
