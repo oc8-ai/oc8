@@ -20,6 +20,7 @@ This column predates that pattern and is read by too many callers to move now.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -193,14 +194,37 @@ async def append_tool_call(
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]+")
 
 
+def _suggestion_text(item: Any) -> str | None:
+    """A chip's text. Models that know `ask_user`'s `{key, label}` options
+    sometimes hand those here, as objects or as JSON written into the string;
+    the person should see the label, never the braces."""
+    if isinstance(item, Mapping):
+        label = item.get("label")
+        return label if isinstance(label, str) else None
+    if not isinstance(item, str):
+        return None
+    stripped = item.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            return item
+        if isinstance(parsed, Mapping):
+            label = parsed.get("label")
+            return label if isinstance(label, str) else None
+    return item
+
+
 def clean_suggestions(raw: list[Any]) -> list[str]:
     """Model-written, untrusted: control characters out, trimmed, empties
-    dropped, non-strings skipped, 120 characters each, three at most."""
+    dropped, an option object reduced to its label, anything else that is
+    not a string skipped, 120 characters each, three at most."""
     out: list[str] = []
     for item in raw:
-        if not isinstance(item, str):
+        text_ = _suggestion_text(item)
+        if text_ is None:
             continue
-        chip = _CONTROL_CHARS.sub(" ", item).strip()[:120].strip()
+        chip = _CONTROL_CHARS.sub(" ", text_).strip()[:120].strip()
         if chip:
             out.append(chip)
     return out[:3]

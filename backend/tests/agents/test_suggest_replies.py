@@ -55,6 +55,19 @@ async def test_clean_suggestions() -> None:
     ]
 
 
+async def test_clean_suggestions_shows_an_option_object_as_its_label() -> None:
+    """A model that mixes up `ask_user`'s options hands `{key, label}` here,
+    as objects or as JSON text; the chip is the label, never the braces."""
+    assert clean_suggestions(
+        [
+            '{"key": "ok", "label": "Passt so"}',
+            {"key": "more", "label": "Ergänze noch etwas"},
+            '{"key": "x"}',
+        ]
+    ) == ["Passt so", "Ergänze noch etwas"]
+    assert clean_suggestions(["{not json}", '{"label": 3}', "[1]"]) == ["{not json}", "[1]"]
+
+
 async def test_suggestions_land_on_the_answer_and_are_consumed(
     app_session: AppSessionFactory,
 ) -> None:
