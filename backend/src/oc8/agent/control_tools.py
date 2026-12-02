@@ -1992,6 +1992,42 @@ def fetch_url_offered(
     return any(_NAMED_URL.search(text) or _BARE_DOMAIN.search(text) for text in named)
 
 
+#: A full URL a person wrote, up to the first space or closing bracket/quote.
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
+
+
+def person_web_consent(*, source: str | None, context: Mapping[str, Any] | None) -> frozenset[str]:
+    """The web scopes the person approved themselves on this turn
+    (`b_web_access`), which the gate does not ask about again:
+
+    * `web_search`, when they switched Web on for the message (the flag only
+      a person's chat message sets);
+    * each host they wrote in this turn's message, as a URL or a bare domain
+      -- on a chat run only, never a follow-up (nobody wrote it) and never a
+      skill's or a pinned record's link.
+
+    Every other scope asks."""
+    from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE, normalize_host
+    from oc8.agent.harness.wrap_up import is_followup
+    from oc8.websearch.service import requested
+
+    ctx = context or {}
+    if is_followup(ctx):
+        return frozenset()
+    scopes: set[str] = set()
+    if requested(ctx):
+        scopes.add(WEB_SEARCH_SCOPE)
+    if source == "chat":
+        said = str((ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")) or "")
+        named = [hit.group(0) for hit in _URL_IN_TEXT.finditer(said)]
+        named += [f"https://{hit.group(0)}" for hit in _BARE_DOMAIN.finditer(said)]
+        for url in named:
+            host = normalize_host(url.rstrip(".,;:!?"))
+            if host is not None:
+                scopes.add(host)
+    return frozenset(scopes)
+
+
 def has_released_knowledge(context: Mapping[str, Any] | None) -> bool:
     """Whether the member pinned knowledge to this turn (`released_kb_ids`),
     which makes `search_knowledge` worth offering without an agent grant."""
@@ -4302,15 +4338,40 @@ async def execute_control_tool(
                 if _fetches_done(turn.context or {}) >= MAX_FETCHES_PER_CHAT_TURN:
                     return ControlOutcome(output=FETCH_LIMIT)
                 capped_run = turn
+        from oc8.agent.harness.stages.b_web_access import normalize_host
         from oc8.knowledge.connectors.base import ConnectorError
         from oc8.knowledge.connectors.fetcher import RedirectRefused, safe_fetch
+
+        # Each redirect hop stays on a host this run may reach: the one the
+        # gate let through for this call, or one a person approved before.
+        # Without the run's harness state (a run-less direct call) only the
+        # search-page check applies.
+        allowed_hosts: frozenset[str] | None = (
+            frozenset(harness_state.web_scopes) | {normalize_host(url) or ""}
+            if harness_state is not None
+            else None
+        )
+
+        def _off_approved_host(hop: str) -> bool:
+            return allowed_hosts is not None and normalize_host(hop) not in allowed_hosts
 
         fetch_error: str | None = None
         text, content_type = "", ""
         try:
-            text, content_type = await safe_fetch(url, refuse_hop=is_search_page)
-        except RedirectRefused:
-            fetch_error = FETCH_SEARCH_REFUSED
+            text, content_type = await safe_fetch(
+                url, refuse_hop=lambda hop: is_search_page(hop) or _off_approved_host(hop)
+            )
+        except RedirectRefused as refused:
+            hop = str(refused.args[0]) if refused.args else ""
+            fetch_error = (
+                FETCH_SEARCH_REFUSED
+                if is_search_page(hop) or not _off_approved_host(hop)
+                else (
+                    f"ERROR: {url!r} redirected to {normalize_host(hop) or hop!r}, a host "
+                    "this run has not been approved to reach; it was not fetched. "
+                    f"Call fetch_url with {hop!r} directly to ask for it."
+                )
+            )
         except ConnectorError as exc:
             from oc8.net.outbound import OutboundBlocked
 

@@ -44,6 +44,8 @@ from oc8.agent.control_tools import (
     has_readable_context,
     has_released_knowledge,
     offered_tools,
+    person_web_consent,
+    runs_under_routine_denial,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
@@ -87,6 +89,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_full,
     usage_limit_reason,
 )
+from oc8.agent.harness.stages.b_web_access import web_access_scope
 from oc8.agent.harness.stages.c_errors import ToolError, classify_exception
 from oc8.agent.harness.stages.c_ledger import (
     ledger_fingerprint,
@@ -419,6 +422,7 @@ def _b_gate(
     pinned: Mapping[str, Any],
     active_skills: Sequence[LoadedSkill],
     schemas: Any,
+    web_consent: frozenset[str] = frozenset(),
 ) -> GateVerdict:
     """The B risk gate's verdict on `tc` -- THE one computation of it.
 
@@ -428,6 +432,8 @@ def _b_gate(
     runs. `tc` carries the real tool name and the arguments as they will be
     sent; `advertised` is the name the model saw (annotations are listed under
     it); `renamed` says the route rewrote it to a connection's tool.
+    `web_consent`: the web scopes the person approved themselves on this turn
+    (`person_web_consent`); only a web call reads it.
     """
     cfg = _mcp_params(conn) if conn is not None else {}
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
@@ -462,6 +468,7 @@ def _b_gate(
         record_label=describe_focus(tc.name, tc.arguments, focus_spec) or "",
         identity=record_identity(tc.name, tc.arguments, focus_spec),
         procedures=_active_procedures(list(active_skills)),
+        web_consent=web_consent,
     )
 
 
@@ -3010,7 +3017,14 @@ async def _dispatch_one_tool(
     idempotent = typed_annotations is not None and typed_annotations.get("idempotentHint") is True
     gate_verdict = None
     tier = None
-    if decision.effect is Effect.ALLOW:
+    # A reading core tool that runs under the routine frame denial still
+    # reaches the web: it asks per host too.
+    if decision.effect is Effect.ALLOW or (
+        runs_under_routine_denial(
+            decision, tc.name, core_call=is_control_call and not is_edition_call
+        )
+        and web_access_scope(tc.name, tc.arguments) is not None
+    ):
         # The one gate computation (`_b_gate`), shared with /step's local
         # verdict and a held call's re-run, so they can never disagree. A
         # renamed call is the connection's: tiered by its scopes, never by a
@@ -3024,6 +3038,7 @@ async def _dispatch_one_tool(
             pinned=pinned,
             active_skills=active_skills,
             schemas=ctx.get("tool_schemas", []),
+            web_consent=person_web_consent(source=run.source, context=ctx),
         )
         tier = gate_verdict.tier
         if gate_verdict.effect == "ask":
@@ -3122,6 +3137,24 @@ async def _dispatch_one_tool(
                 "justification": justification,
                 "run_id": str(run.id),
                 "preview": gate_verdict.preview if gate_verdict is not None else "",
+                # A web-access ask: the host (or `web_search`) it is about,
+                # with what "always allow" reads (approvals.allow_rules), as
+                # the in-process engine stores them: its tier, and the
+                # connection -- None for the core tool, no key for a
+                # connection's tool of the same name (never a rule).
+                **(
+                    {
+                        "scope": gate_verdict.scope,
+                        "risk_tier": gate_verdict.tier,
+                        **(
+                            {"connection_id": None}
+                            if is_control_call and not is_edition_call
+                            else {}
+                        ),
+                    }
+                    if gate_verdict is not None and gate_verdict.scope is not None
+                    else {}
+                ),
                 **({"record_url": link} if link else {}),
             },
             record_url=link,
@@ -3665,6 +3698,9 @@ async def _dispatch_one_tool(
     before_sat = _satisfied_map(procs, harness)
     if succeeded:
         record_tool(harness.state.ledger, tc.name)
+        # The host (or search) a person approved, once reached: later calls
+        # to it this run pass the gate.
+        harness.note_web_access(tc)
         if access_identity is not None and conn is not None:
             note_access(
                 harness.state.ledger,

@@ -28,6 +28,7 @@ from oc8.agent.harness.prompts import format_step_stamp, resolve_timezone
 from oc8.agent.harness.stages.b_approval import posture, render_preview
 from oc8.agent.harness.stages.b_read_before_write import read_before_write_denial
 from oc8.agent.harness.stages.b_risk_tier import CONTROL_TOOL_TIERS
+from oc8.agent.harness.stages.b_web_access import web_access_scope, web_access_verdict
 from oc8.agent.harness.stages.c_errors import ToolError, render_error
 from oc8.agent.harness.stages.c_provenance import fence_external
 from oc8.agent.harness.stages.c_reminders import (
@@ -83,6 +84,9 @@ class GateVerdict:
     preview: str = ""
     justification: str = ""
     tier: str = "write"
+    #: What a web-access ask is about (`b_web_access`): the host, or
+    #: `web_search`. Stored on the approval as `payload["scope"]`.
+    scope: str | None = None
 
 
 class Harness:
@@ -115,7 +119,11 @@ class Harness:
         identity: tuple[str, str] | None,
         procedures: Sequence[tuple[str, str, tuple[Step, ...]]] | None = None,
         always_ask_writes: bool = False,
+        web_consent: frozenset[str] = frozenset(),
     ) -> GateVerdict:
+        """`web_consent`: web scopes the person approved themselves on this
+        turn (`control_tools.person_web_consent`), on top of the run's
+        recorded ones."""
         if procedures is not None:
             hit = procedure_denial(
                 tool=tc.name,
@@ -156,6 +164,13 @@ class Harness:
                 tier=tier,
             )
 
+        # Web access asks per host, for every agent whatever its autonomy.
+        web = web_access_verdict(
+            tc.name, tc.arguments, approved=frozenset(self.state.web_scopes) | web_consent
+        )
+        if web is not None:
+            return web
+
         if posture(tier, autonomy, granted=granted, always_ask_writes=always_ask_writes) == "ask":
             cfg = config or {}
             templates = cfg.get("approval_templates")
@@ -173,6 +188,16 @@ class Harness:
             )
 
         return GateVerdict(effect="allow", tier=tier)
+
+    def note_web_access(self, tc: ToolCall) -> bool:
+        """Record the web scope a call reached once it ran, so later calls to
+        the same host (or later searches) this run pass the gate. True when
+        the scope is new (the in-process engine then persists the set)."""
+        scope = web_access_scope(tc.name, tc.arguments)
+        if scope is None or scope in self.state.web_scopes:
+            return False
+        self.state.web_scopes.add(scope)
+        return True
 
     # ----------------------------------------------------------------- phase C
 

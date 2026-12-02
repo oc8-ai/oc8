@@ -361,6 +361,62 @@ async def test_a_redirect_to_a_search_page_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_fetch_url_refuses_a_redirect_to_an_unapproved_host(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from oc8.agent.harness.state import HarnessState
+    from oc8.knowledge.connectors import fetcher
+
+    hops: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hops.append(str(request.url))
+        if request.url.host == "a.example" and request.url.path == "/go":
+            return httpx.Response(302, headers={"location": "https://a.example/next"})
+        if request.url.host == "a.example":
+            return httpx.Response(302, headers={"location": "https://b.example/page"})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/plain"},
+            stream=httpx.ByteStream(b"should never be fetched"),
+        )
+
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
+        kw.pop("transport", None)
+        return real_client(*args, transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(fetcher, "_guard", lambda _url: None)
+    state = HarnessState()
+    state.web_scopes = {"a.example"}
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        outcome = await execute_control_tool(
+            db,
+            tenant_id=agent.tenant_id,
+            agent=agent,
+            task=task,
+            tc=ToolCall(id="c", name="fetch_url", arguments={"url": "https://a.example/go"}),
+            decision=Decision(Effect.ALLOW),
+            assigned_skills=[],
+            active_skills=[],
+            mcp_conn=None,
+            originating_operator=None,
+            run_id=run.id,
+            harness_state=state,
+        )
+    assert outcome is not None
+    assert outcome.output.startswith("ERROR") and "b.example" in outcome.output
+    # A same-host hop is followed; the hop to the unapproved host never is.
+    assert hops == ["https://a.example/go", "https://a.example/next"]
+
+
+@pytest.mark.asyncio
 async def test_the_run_row_is_not_locked_while_the_page_loads(
     app_session: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
