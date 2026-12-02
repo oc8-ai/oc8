@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -155,6 +156,10 @@ class RunPreamble:
     #: fetched on demand.
     has_instruction_files: bool = False
     copilot_permissions: frozenset[str] = frozenset()
+    #: Milliseconds the two searches this preamble runs took (`memory_ms`,
+    #: `knowledge_ms`): the parts of a run's lead-in that grow with what the
+    #: agent was given, shown on the run's first step.
+    prepare_ms: dict[str, int] = field(default_factory=dict)
     #: The Copilot only: whether a member is behind this turn (not a wake-up
     #: after a delegated sub-task, nor an operator in a colleague's session).
     #: Without one, `memory_write` has nobody to note for and is not offered.
@@ -709,6 +714,8 @@ async def build_run_preamble(
         if agent.is_tenant_assistant
         else None
     )
+    prepare_ms: dict[str, int] = {}
+    started = time.monotonic()
     memory_ctx = await retrieve_context(
         db,
         agent=agent,
@@ -721,9 +728,11 @@ async def build_run_preamble(
     )
     if memory_ctx:
         _per_turn(memory_ctx)
+    prepare_ms["memory_ms"] = int((time.monotonic() - started) * 1000)
 
     # Resolved once for this run (spec A5): what the up-front retrieval reads
     # and what `has_knowledge` offers search_knowledge for cannot disagree.
+    started = time.monotonic()
     lenders = await lending_departments(
         db, agent=agent, owner_claim=_owner_claim(db, tenant_id=tenant_id, run_id=run_id)
     )
@@ -738,6 +747,7 @@ async def build_run_preamble(
     )
     if kb_ctx:
         _per_turn(kb_ctx)
+    prepare_ms["knowledge_ms"] = int((time.monotonic() - started) * 1000)
     contains_restricted = contains_restricted or replay_restricted
     has_knowledge = bool(await granted_kb_ids(db, agent=agent, lenders=lenders))
 
@@ -876,6 +886,7 @@ async def build_run_preamble(
         has_knowledge=has_knowledge,
         has_instruction_files=has_instruction_files,
         copilot_permissions=copilot_permissions,
+        prepare_ms=prepare_ms,
         copilot_has_member=copilot_member is not None,
         produces_board=boards_text is not None,
         has_web_search=has_web_search,

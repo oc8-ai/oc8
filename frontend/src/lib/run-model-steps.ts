@@ -27,6 +27,29 @@ function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null;
 }
 
+export interface RunPreparation {
+  /** Everything before the run asked the model anything. */
+  totalMs: number;
+  /** The part spent searching the agent's knowledge bases. */
+  knowledgeMs: number | null;
+  /** The part spent searching the agent's memory. */
+  memoryMs: number | null;
+}
+
+/** What the run spent before its first model call, read off its first step.
+ *  Null for a run that recorded none (older runs, isolated runtimes). */
+export function runPreparation(
+  stepTimings: Array<Record<string, unknown>> | undefined,
+): RunPreparation | null {
+  const totalMs = num(stepTimings?.[0]?.prepareMs);
+  if (totalMs === null) return null;
+  return {
+    totalMs,
+    knowledgeMs: num(stepTimings?.[0]?.knowledgeMs),
+    memoryMs: num(stepTimings?.[0]?.memoryMs),
+  };
+}
+
 /** One entry per step that recorded usage or reasoning, in step order.
  *  Records written before either existed are left out, not shown as zeros. */
 export function modelSteps(stepTimings: Array<Record<string, unknown>> | undefined): ModelStep[] {

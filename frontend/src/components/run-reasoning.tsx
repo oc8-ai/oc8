@@ -7,9 +7,10 @@
 import { useState } from "react";
 import { Brain, ChevronDown, ChevronRight, TriangleAlert } from "lucide-react";
 
+import { formatMs } from "@/lib/format";
 import type { LiveReasoning } from "@/lib/hooks";
 import { useLang, useT } from "@/lib/i18n";
-import { formatTokens, modelSteps, type ModelStep } from "@/lib/run-model-steps";
+import { formatTokens, modelSteps, runPreparation, type ModelStep } from "@/lib/run-model-steps";
 import { cn } from "@/lib/utils";
 
 export function ReasoningBlock({
@@ -86,6 +87,38 @@ export function StepBudget({ step }: { step: ModelStep }) {
     >
       {parts.join(" · ")}
     </span>
+  );
+}
+
+/** How long the run took to get ready before it asked the model anything,
+ *  and how much of that was searching: where a run that is slow to its first
+ *  word spends the time. Shown from half a second, below that it is noise. */
+export function RunPreparation({
+  stepTimings,
+  className,
+}: {
+  stepTimings?: Array<Record<string, unknown>>;
+  className?: string;
+}) {
+  const t = useT();
+  const prep = runPreparation(stepTimings);
+  if (!prep || prep.totalMs < 500) return null;
+  const parts = [
+    prep.knowledgeMs !== null && prep.knowledgeMs >= 100
+      ? t(
+          `knowledge search ${formatMs(prep.knowledgeMs)}`,
+          `Wissenssuche ${formatMs(prep.knowledgeMs)}`,
+        )
+      : null,
+    prep.memoryMs !== null && prep.memoryMs >= 100
+      ? t(`memory ${formatMs(prep.memoryMs)}`, `Gedächtnis ${formatMs(prep.memoryMs)}`)
+      : null,
+  ].filter(Boolean);
+  return (
+    <p className={cn("text-[11px] text-muted-foreground", className)} data-testid="run-preparation">
+      {t(`Preparation ${formatMs(prep.totalMs)}`, `Vorbereitung ${formatMs(prep.totalMs)}`)}
+      {parts.length > 0 && ` (${parts.join(", ")})`}
+    </p>
   );
 }
 

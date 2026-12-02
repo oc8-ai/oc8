@@ -80,6 +80,38 @@ describe("RunStepTimeline", () => {
     expect(screen.getByText("Changed something in odoo")).toBeInTheDocument();
   });
 
+  it("says how long the run prepared and how much of that was searching", async () => {
+    vi.mocked(api.get).mockResolvedValue(catalogue);
+    render(
+      <RunStepTimeline
+        run={run({
+          stepTimings: [
+            { step: 1, stepWallMs: 1200, prepareMs: 2300, knowledgeMs: 1900, memoryMs: 40 },
+            { step: 2, stepWallMs: 800 },
+          ],
+        })}
+        defaultOpen
+      />,
+      { wrapper },
+    );
+    const line = await screen.findByTestId("run-preparation");
+    expect(line).toHaveTextContent("Preparation 2.3s (knowledge search 1.9s)");
+  });
+
+  it("stays quiet about a preparation too short to matter or never recorded", async () => {
+    vi.mocked(api.get).mockResolvedValue(catalogue);
+    const { rerender } = render(<RunStepTimeline run={run()} defaultOpen />, { wrapper });
+    await screen.findByText(/2 steps/);
+    expect(screen.queryByTestId("run-preparation")).toBeNull();
+    rerender(
+      <RunStepTimeline
+        run={run({ stepTimings: [{ step: 1, stepWallMs: 1200, prepareMs: 180 }] })}
+        defaultOpen
+      />,
+    );
+    expect(screen.queryByTestId("run-preparation")).toBeNull();
+  });
+
   it("never shows a raw tool name when a right is known", async () => {
     vi.mocked(api.get).mockResolvedValue(catalogue);
     render(<RunStepTimeline run={run()} defaultOpen />, { wrapper });

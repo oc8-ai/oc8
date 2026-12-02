@@ -18,7 +18,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
-import { RunModelSteps } from "@/components/run-reasoning";
+import { RunModelSteps, RunPreparation } from "@/components/run-reasoning";
 import {
   SLOW_START_TEXT,
   START_TEXT,
@@ -294,6 +294,7 @@ export function RunStepTimeline({
               )}
             </p>
           )}
+          <RunPreparation stepTimings={run.stepTimings} className="px-3 pb-2" />
           <RunModelSteps
             stepTimings={run.stepTimings}
             liveReasoning={run.liveReasoning}

@@ -125,10 +125,15 @@ async def test_a_two_step_run_records_one_timing_per_step_with_timing_and_budget
         )
 
     assert [t["step"] for t in result.step_timings] == [1, 2]
+    # The first step alone says what the run spent before asking the model
+    # anything, and how much of that was its two searches.
+    first = result.step_timings[0]
+    assert first["prepare_ms"] >= first["knowledge_ms"] + first["memory_ms"] >= 0
+    assert "prepare_ms" not in result.step_timings[1]
     for entry in result.step_timings:
         # The five timing keys, plus what the step used against its answer
         # budget. No reasoning keys: the scripted model reports none.
-        assert set(entry) == {
+        assert set(entry) - {"prepare_ms", "knowledge_ms", "memory_ms"} == {
             "step",
             "model_wait_ms",
             "ttft_ms",
