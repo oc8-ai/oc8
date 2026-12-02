@@ -2172,6 +2172,10 @@ msgid "Could not cancel the run"
 msgstr "No se pudo cancelar la ejecución"
 
 #, fuzzy
+msgid "Could not change the skill."
+msgstr "No se pudo crear la habilidad."
+
+#, fuzzy
 msgid "Could not change your email."
 msgstr "No se pudo cambiar tu correo electrónico."
 
@@ -2719,6 +2723,10 @@ msgstr "Crear límite"
 
 #, fuzzy
 msgid "Create new"
+msgstr "Crear nuevo"
+
+#, fuzzy
+msgid "Create one"
 msgstr "Crear nuevo"
 
 #, fuzzy
@@ -3866,6 +3874,10 @@ msgstr "Rellena primero los demás campos obligatorios."
 #, fuzzy
 msgid "Filter"
 msgstr "Filtrar"
+
+#, fuzzy
+msgid "Filter skills"
+msgstr "Editar habilidad"
 
 #, fuzzy
 msgid "Filter:"
@@ -5698,6 +5710,10 @@ msgstr "No hay entornos de ejecución disponibles en este momento."
 #, fuzzy
 msgid "No similar chunks for this one yet."
 msgstr "Aún no hay fragmentos similares a este."
+
+#, fuzzy
+msgid "No skill matches."
+msgstr "Nada coincide con eso."
 
 #, fuzzy
 msgid "No SKILL.md found there. This importer reads Claude Code skills."
@@ -8654,6 +8670,9 @@ msgstr "Copilot no encontró nada en las instrucciones que restringir aquí."
 msgid "The copilot is still answering. Try again when it's done."
 msgstr "Aún se está escribiendo una respuesta. Inténtalo de nuevo cuando termine."
 
+msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
+msgstr ""
+
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr ""
 
@@ -10539,6 +10558,9 @@ msgid "Your office is open!"
 msgstr "¡Tu oficina está abierta!"
 
 msgid "Your organisation asks for a second factor. Choose how you want to confirm it is you."
+msgstr ""
+
+msgid "Your organisation has no skills yet."
 msgstr ""
 
 msgid "Your organisation has no web search set up, so no agent searches. An admin sets it up under Settings → Web search."
