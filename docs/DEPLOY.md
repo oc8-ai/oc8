@@ -256,6 +256,7 @@ and smoke-tested on both platforms before they are pushed.
 | `ghcr.io/oc8-ai/agent-codex` | Codex | `OC8_CODEX_AGENT_IMAGE` |
 | `ghcr.io/oc8-ai/agent-opencode` | OpenCode | `OC8_OPENCODE_AGENT_IMAGE` |
 | `ghcr.io/oc8-ai/agent-isolated` | Isolated shell | `OC8_AGENT_RUNTIME_IMAGE` |
+| `ghcr.io/oc8-ai/agent-isolated-office` | Isolated shell with an office toolchain (LibreOffice, poppler, python-pptx/docx, pptxgenjs) | `OC8_AGENT_RUNTIME_IMAGE` |
 | `ghcr.io/oc8-ai/agent-runtime-base` | Shared base of the three CLI images | (build argument `BASE_IMAGE`) |
 
 ### Tags
@@ -286,6 +287,24 @@ the `oc8` package and its dependencies only, with no capas or frontend, runs as
 uid 1000, and starts `/opt/venv/bin/python -m oc8.isolated_shell` like the
 backend image does.
 
+`agent-isolated-office` is `agent-isolated` plus a headless LibreOffice,
+poppler, fonts and the python and node libraries the document skills use to
+create and render Word, Excel, PowerPoint and PDF files. It is far larger, and
+converting documents needs more room than the default sandbox limits, so raise
+them with it:
+
+```bash
+OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office:latest
+OC8_AGENT_RUNTIME_MEM_LIMIT=2g
+OC8_AGENT_RUNTIME_CPU_LIMIT=2
+OC8_AGENT_RUNTIME_PIDS_LIMIT=512
+```
+
+The limits apply to every isolated run container and default to `512m`, `1`
+CPU and `256` processes. Isolated run containers reach the control plane's
+internal API (`OC8_INTERNAL_URL`) only; on Docker that is enforced by the
+internal `oc8_agents` network.
+
 ### Building them yourself
 
 ```bash
@@ -294,6 +313,7 @@ docker build -t oc8-agent-claude-code:latest capas/claude_code_runtime
 docker build -t oc8-agent-codex:latest capas/codex_runtime
 docker build -t oc8-agent-opencode:latest capas/opencode_runtime
 docker build -f backend/Dockerfile.isolated -t oc8-agent-isolated:latest backend
+docker build -f backend/Dockerfile.isolated-office -t oc8-agent-isolated-office:latest backend
 ```
 
 Built locally, the images keep the `oc8-agent-*` names the settings default

@@ -7,6 +7,7 @@
 #
 # kind: claude | codex | opencode   a CLI runtime image (its CLI's name)
 #       isolated                    agent-isolated, the isolated runtime
+#       isolated-office             agent-isolated-office, with the office toolchain
 #
 # Every kind checks the tools oc8's sandbox contract execs inside a sandbox
 # (oc8.sandbox.linger and oc8.sandbox.scratch: sh, tar, timeout, head, stat,
@@ -62,6 +63,19 @@ assert not extra, extra
 PY
 test ! -e /app/capas
 echo 'isolated runtime: ok'
+"
+    ;;
+  isolated-office)
+    # The isolated checks, plus the office toolchain the document skills run.
+    user_args="--user 1000:1000"
+    checks="$contract
+/opt/venv/bin/python -c 'import oc8.isolated_shell, httpx'
+test \"\$(command -v python3)\" = /opt/venv/bin/python3
+soffice --headless --version
+python -c 'import pptx, docx, openpyxl'
+node -e \"require('pptxgenjs')\"
+test ! -e /app/capas
+echo 'isolated-office runtime: ok'
 "
     ;;
   *)

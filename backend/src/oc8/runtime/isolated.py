@@ -327,12 +327,13 @@ class DockerIsolatedRuntime:
             command=["/opt/venv/bin/python", "-m", "oc8.isolated_shell"],
             network=settings.agent_runtime_network,
             network_disabled=False,  # must reach the control-plane internal API
-            mem_limit="512m",
-            pids_limit=256,
-            cpu_limit=1.0,
-            # Unrestricted, as before this field existed: the shell must reach
-            # the control plane's internal API, wherever that runs.
-            egress="open",
+            mem_limit=settings.agent_runtime_mem_limit,
+            pids_limit=settings.agent_runtime_pids_limit,
+            cpu_limit=settings.agent_runtime_cpu_limit,
+            # The shell may reach the control plane's internal API
+            # (settings.internal_base_url) and nothing else the driver can
+            # fence off; web access goes through the approved web tools.
+            egress="restricted",
             # `/workspace` is a scratch dir the driver provides, with no host
             # directory behind it, so the sandbox runs the same on any node.
             # Anything written under /workspace/output/ is read out of the
