@@ -123,7 +123,11 @@ The MCP tool gateway — how a tool call actually reaches a capa's
 connection, whether that's an in-process call or a subprocess bridge — is
 `api/mcp_gateway.py`, `agent/mcp_pool.py` (the live-session cache, keyed on
 `connection_id` alone — not on the launch command/args), and
-`agent/mcp_client.py`.
+`agent/mcp_client.py`. The in-process engine opens a run's sessions through
+`agent/mcp_warm.py`: concurrently, before the preamble is built, each in a
+task of its own; a shared service account's session is lent to one run at a
+time and kept warm between runs, keyed on the connection and a fingerprint of
+its launch environment.
 
 ## Multi-tenancy
 

@@ -710,6 +710,16 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.41.0:** no migration. The in-process engine opens a run's
+  MCP sessions concurrently instead of one after the other, and starts them
+  before the knowledge search and memory recall so the handshakes overlap
+  them. A session started with a shared service account is kept open after
+  the run and lent to the next run of that connection (at most two idle per
+  connection, each lent to one run at a time, pinged before reuse, replaced
+  after 30 minutes, after 10 idle minutes, after a failure below the tool
+  level, or when the connection's settings or secret change). A session
+  started with a person's account is never kept and closes with its run, as
+  before. Expect a worker to hold a few idle MCP bridge processes.
 - **Upgrading to 0.40.0:** migration 0151 adds two tables,
   `copilot_member_skill` and `copilot_member_skill_choice` (row-level
   security and grants as for `chat_project`); nothing existing changes, and

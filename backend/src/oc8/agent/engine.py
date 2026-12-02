@@ -20,14 +20,13 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.agent import cache_flow
+from oc8.agent import cache_flow, mcp_warm
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     ENTER_AGENT_MODE,
@@ -593,6 +592,24 @@ async def _open_mcp_session(
         # The account was lent for reading only (a Copilot person whose
         # departments grant no modify): the session refuses every other call.
         return ReadOnlyBridge(await _open_tool_session_for(mcp_conn, cfg, env), mcp_conn)
+    if launch is not None and launch.reusable and mcp_conn.transport in ("stdio", "http"):
+        # A shared service account: borrow a session kept warm from an
+        # earlier run instead of paying the handshake again (mcp_warm). A
+        # person's account is never reusable and always gets its own.
+        command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
+        fp = mcp_warm.fingerprint(
+            transport=mcp_conn.transport,
+            command=command,
+            args=args,
+            server_url=mcp_conn.server_url,
+            headers=resolve_auth_header(cfg, env),
+            env=env,
+        )
+
+        async def _factory() -> Any:
+            return await _open_tool_session_for(mcp_conn, cfg, env)
+
+        return mcp_warm.WarmLease(mcp_conn.id, fp, _factory)
     return await _open_tool_session_for(mcp_conn, cfg, env)
 
 
@@ -759,6 +776,9 @@ async def run_agent(
 ) -> RunResult:
     # Each approval covers one run of its call, claimed before it runs (`claim_approval`).
     decided = pre_decided
+    # The run's MCP sessions, opening in the background from before the
+    # preamble on (mcp_warm); left in every case once the run is over.
+    startup_box: list[mcp_warm.StartupSessions] = []
 
     async def _run() -> RunResult:
         settings = get_settings()
@@ -1206,6 +1226,23 @@ async def run_agent(
         # Seeded from the shared preamble so an isolated run gets exactly the same
         # context (memory, KB, roster, skills catalog) as this one -- see
         # oc8.agent.preamble.
+        if toolset is None and extra_conns:
+            # Resolve each connection's account now (database, one after the
+            # other), then let the handshakes run while the preamble searches
+            # knowledge and recalls memory -- they are claimed when the loop
+            # starts. Before, they ran after it, one connection at a time.
+            prepared: list[tuple[Any, Any, BaseException | None]] = []
+            for conn in extra_conns:
+                try:
+                    opened_cm = await _open_mcp_session(
+                        db, tenant_id=tenant_id, mcp_conn=conn, run=run_row, record=False
+                    )
+                except Exception as exc:
+                    prepared.append((conn, None, exc))
+                else:
+                    prepared.append((conn, opened_cm, None))
+            startup_box.append(mcp_warm.StartupSessions(prepared))
+
         preamble = await build_run_preamble(
             db,
             agent=agent,
@@ -4555,76 +4592,59 @@ async def run_agent(
                         exc_info=True,
                     )
 
-                if not extra_conns:
+                if not extra_conns or not startup_box:
                     return await loop([], None)
-                if len(extra_conns) == 1:
-                    only = extra_conns[0]
-                    cfg = only.config if isinstance(only.config, dict) else {}
+                # Opened concurrently since before the preamble (mcp_warm);
+                # a failure is reported here, in the connections' order.
+                sessions: dict[str, Any] = {}
+                tools_by_connection: dict[str, list[NeutralTool]] = {}
+                auth_by_connection: dict[str, _McpAuth] = {}
+                for opened in await startup_box[0].claim():
+                    conn = opened.conn
+                    if opened.error is not None:
+                        _note_unavailable(conn, opened.error)
+                        continue
+                    cfg = conn.config if isinstance(conn.config, dict) else {}
                     try:
-                        tool_session = await _open_mcp_session(
-                            db, tenant_id=tenant_id, mcp_conn=only, run=run_row, record=False
-                        )
-                        async with tool_session as server:
-                            noted = _offerable(apply_tool_notes(server.tools, cfg), only)
-                            if any(t.name in CONTROL_TOOL_NAMES for t in noted):
-                                # A tool named like a core one is offered
-                                # qualified, as with several connections (see
-                                # build_routes' `reserved`): a bare core name
-                                # must only ever reach the core tool.
-                                single = RoutedToolset(
-                                    {only.name: server},
-                                    {only.name: noted},
-                                    auth_by_connection={only.name: _mcp_auth(only)},
-                                    reserved=CONTROL_TOOL_NAMES,
-                                )
-                                return await loop(single.tools, single)
-                            return await loop(noted, server)
+                        offered = _offerable(apply_tool_notes(opened.session.tools, cfg), conn)
                     except Exception as exc:
-                        _note_unavailable(only, exc)
-                        await _ask_for_startup_accounts(
-                            db, run_row, startup_missing, opened_any=False
-                        )
-                        return await loop([], None)
-                async with AsyncExitStack() as stack:
-                    sessions: dict[str, Any] = {}
-                    tools_by_connection: dict[str, list[NeutralTool]] = {}
-                    auth_by_connection: dict[str, _McpAuth] = {}
-                    for conn in extra_conns:
-                        cfg = conn.config if isinstance(conn.config, dict) else {}
-                        try:
-                            opened = await _open_mcp_session(
-                                db, tenant_id=tenant_id, mcp_conn=conn, run=run_row, record=False
-                            )
-                            session = await stack.enter_async_context(opened)
-                        except Exception as exc:
-                            _note_unavailable(conn, exc)
-                            continue
-                        sessions[conn.name] = session
-                        tools_by_connection[conn.name] = _offerable(
-                            apply_tool_notes(session.tools, cfg), conn
-                        )
-                        auth_by_connection[conn.name] = _mcp_auth(conn)
-                    await _ask_for_startup_accounts(
-                        db, run_row, startup_missing, opened_any=bool(sessions)
-                    )
-                    if not sessions:
-                        return await loop([], None)
-                    routed = RoutedToolset(
-                        sessions,
-                        tools_by_connection,
-                        auth_by_connection=auth_by_connection,
-                        reserved=CONTROL_TOOL_NAMES,
-                    )
-                    ended = await loop(routed.tools, routed)
-                    await _ask_after_idle_run(
-                        db,
-                        run_row,
-                        startup_unavailable,
-                        status=ended.status,
-                        calls=ended.tool_calls,
-                        output=ended.output or "",
-                    )
+                        _note_unavailable(conn, exc)
+                        continue
+                    sessions[conn.name] = opened.session
+                    tools_by_connection[conn.name] = offered
+                    auth_by_connection[conn.name] = _mcp_auth(conn)
+                await _ask_for_startup_accounts(
+                    db, run_row, startup_missing, opened_any=bool(sessions)
+                )
+                if not sessions:
+                    return await loop([], None)
+                single = len(extra_conns) == 1
+                if single:
+                    only = extra_conns[0]
+                    noted = tools_by_connection[only.name]
+                    # A tool named like a core one is offered qualified, as
+                    # with several connections (see build_routes' `reserved`):
+                    # a bare core name must only ever reach the core tool.
+                    if not any(t.name in CONTROL_TOOL_NAMES for t in noted):
+                        return await loop(noted, sessions[only.name])
+                routed = RoutedToolset(
+                    sessions,
+                    tools_by_connection,
+                    auth_by_connection=auth_by_connection,
+                    reserved=CONTROL_TOOL_NAMES,
+                )
+                ended = await loop(routed.tools, routed)
+                if single:
                     return ended
+                await _ask_after_idle_run(
+                    db,
+                    run_row,
+                    startup_unavailable,
+                    status=ended.status,
+                    calls=ended.tool_calls,
+                    output=ended.output or "",
+                )
+                return ended
             finally:
                 if session_state["started"]:
                     await dispatch_claude_event(tenant_id, "SessionEnd", _hook_ctx())
@@ -4643,6 +4663,10 @@ async def run_agent(
     with get_tracer().start_as_current_span("agent.run") as span:
         span.set_attribute("tenant_id", str(tenant_id))
         span.set_attribute("agent_id", str(agent.id))
-        result = await _run()
+        try:
+            result = await _run()
+        finally:
+            for startup in startup_box:
+                await startup.aclose()
         span.set_attribute("status", result.status)
         return result

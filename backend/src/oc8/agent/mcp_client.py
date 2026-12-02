@@ -524,6 +524,13 @@ class McpSession:
             # release -- and a long-lived pool holds many sessions.
             self._errlog.close()
 
+    async def ping(self) -> None:
+        """A round trip on the open session: whether a warm session kept from
+        an earlier run still answers (oc8.agent.mcp_warm)."""
+        if self._session is None:
+            raise RuntimeError("MCP session not started")
+        await self._session.send_ping()
+
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
         if self._session is None:
             raise RuntimeError("MCP session not started")
