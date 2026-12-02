@@ -156,3 +156,53 @@ def test_instruction_block_names_the_files_path() -> None:
 
     assert "This skill's files are in `/skills/slides`: run its scripts from there." in block
     assert "/skills" not in instruction_block(skill)
+
+
+def _root_capa(tmp_path: Path) -> Path:
+    """A capa that IS the skill (reference_root="capa"): its manifest and
+    setup sit right beside the skill's own subdirectories."""
+    folder = tmp_path / "capa"
+    (folder / "scripts").mkdir(parents=True)
+    (folder / "setup").mkdir()
+    (folder / "plugin.toml").write_text("secret = 'x'\n")
+    (folder / "setup" / "form.toml").write_text("form\n")
+    (folder / "scripts" / "ok.py").write_text("ok\n")
+    return folder
+
+
+@pytest.mark.asyncio
+async def test_a_link_out_of_its_subdir_is_neither_seeded_nor_served(tmp_path: Path) -> None:
+    folder = _root_capa(tmp_path)
+    (folder / "scripts" / "p.toml").symlink_to(Path("..") / "plugin.toml")
+    skill = _skill("Root", reference_root="capa")
+    tenant = uuid.uuid4()
+
+    files = await skill_files(None, tenant_id=tenant, skill=skill, find=_find(folder))
+
+    assert files == {"scripts/ok.py": b"ok\n"}
+    with pytest.raises(SkillFileError):
+        await read_skill_file(
+            None, tenant_id=tenant, skill=skill, rel_path="scripts/p.toml", find=_find(folder)
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_subdir_that_links_to_the_skill_folder_gives_nothing(tmp_path: Path) -> None:
+    folder = _root_capa(tmp_path)
+    (folder / "assets").symlink_to(Path("."))
+    skill = _skill("Root", reference_root="capa")
+    tenant = uuid.uuid4()
+
+    files = await skill_files(None, tenant_id=tenant, skill=skill, find=_find(folder))
+
+    assert files == {"scripts/ok.py": b"ok\n"}
+    for rel in ("assets/plugin.toml", "assets/setup/form.toml", "assets/scripts/ok.py"):
+        with pytest.raises(SkillFileError):
+            await read_skill_file(
+                None, tenant_id=tenant, skill=skill, rel_path=rel, find=_find(folder)
+            )
+
+
+@pytest.mark.parametrize("root", ["capa/.", "capa/..", "capa/", "capa/skills/.."])
+def test_skill_dir_name_falls_back_to_the_name_for_a_dotted_root(root: str) -> None:
+    assert skill_dir_name(_skill("Sheet Builder", reference_root=root)) == "sheet_builder"

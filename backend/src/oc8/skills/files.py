@@ -51,13 +51,15 @@ class SkillFileError(Exception):
 
 def skill_dir_name(skill: LoadedSkill) -> str:
     """The folder a skill's files go in: a capa skill's own folder name, an
-    imported skill's name made path-safe."""
+    imported skill's name made path-safe -- and that name too for a capa
+    root whose last segment names no folder (``.``, ``..``, empty)."""
     from oc8.skills.runtime import slugify  # deferred, see the imports above
 
     root = skill.definition.reference_root or ""
-    if root.startswith(_IMPORTED) or not root:
+    last = root.rsplit("/", 1)[-1]
+    if root.startswith(_IMPORTED) or last in ("", ".", ".."):
         return slugify(skill.name)
-    return root.rstrip("/").rsplit("/", 1)[-1]
+    return last
 
 
 def _imported_version(skill: LoadedSkill) -> uuid.UUID:
@@ -124,9 +126,11 @@ async def read_skill_file(
         return bytes(content)
     base = _capa_base(skill, find)
     target = (base / normalized).resolve()
-    # Cannot happen given the ".." check above, but a second, independent
-    # gate on the RESOLVED path (a link, say) costs nothing.
-    if not _within(base, target):
+    # The RESOLVED file must sit inside the subdirectory it was named under,
+    # not merely inside the skill's folder: a link (`scripts/x -> ../plugin
+    # .toml`, or a subdirectory that is itself a link to `.`) must not reach
+    # the skill's manifest, setup or secrets beside it.
+    if not _within(base / segments[0], target):
         raise SkillFileError("path escapes the skill's own directory")
     if not target.is_file():
         raise SkillFileError(f"no such file: {rel_path}")
@@ -141,8 +145,9 @@ async def skill_files(
     find: FindPlugin | None = None,
 ) -> dict[str, bytes]:
     """Every file under ``skill``'s three subdirectories, keyed by its path
-    relative to the skill's folder; empty for a skill without files. A link
-    that leads out of the skill's folder is left out."""
+    relative to the skill's folder; empty for a skill without files. A
+    subdirectory that is a link is left out, and so is a file whose link
+    leads out of its own subdirectory."""
     root = skill.definition.reference_root
     if not root:
         return {}
@@ -168,11 +173,11 @@ async def skill_files(
     found: dict[str, bytes] = {}
     for sub in sorted(REFERENCE_SUBDIRS):
         folder = base / sub
-        if not folder.is_dir() or not _within(base, folder.resolve()):
+        if folder.is_symlink() or not folder.is_dir() or folder.resolve() != folder:
             continue
         for path in sorted(folder.rglob("*")):
             resolved = path.resolve()
-            if not resolved.is_file() or not _within(base, resolved):
+            if not resolved.is_file() or not _within(folder, resolved):
                 continue
             found[path.relative_to(base).as_posix()] = resolved.read_bytes()
     return found
