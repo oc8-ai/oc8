@@ -382,6 +382,7 @@ async def test_the_engine_audits_one_call_and_one_result_without_content(
             context={
                 "task": "go",
                 "turn_role": "user",
+                "originating_operator": "anna",
                 "chat_session_id": str(session.id),
                 "web_search": True,
             },
@@ -447,7 +448,9 @@ async def test_the_isolated_runtime_runs_and_audits_it_the_same_way(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, _task, run = await _plain_agent_run(db, tenant, web_search=True, turn_role="user")
+        agent, _task, run = await _plain_agent_run(
+            db, tenant, web_search=True, turn_role="user", originating_operator="anna"
+        )
         agent.is_tenant_assistant = True
         await db.flush()
         agent_id, run_id = agent.id, run.id

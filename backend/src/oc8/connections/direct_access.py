@@ -64,6 +64,40 @@ def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun
     return DirectAccessRun(member_id=member_id, session_id=session_id)
 
 
+async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAccessRun | None:
+    """The member whose own chat turn this run answers, with their
+    conversation -- for any agent, the Copilot included -- or None.
+
+    The turn must be the member's own words at the composer
+    (`runtime.person.written_by_its_member`), in a conversation of theirs:
+    the sender (`originating_operator`) is the session's live member. Never a
+    scheduled, triggered or delegated run, nor a follow-up or a messenger
+    turn. A card such a turn raises for a decision only that person can make
+    (a web host they reach, `web_hold`) is theirs alone."""
+    from oc8.runtime.person import written_by_its_member
+
+    if run is None or run.source != "chat":
+        return None
+    ctx = run.context if isinstance(run.context, dict) else {}
+    if not written_by_its_member(ctx) or ctx.get("trigger_id") or ctx.get("parent_task_id"):
+        return None
+    session_id = uuid_or_none(ctx.get("chat_session_id"))
+    if session_id is None:
+        return None
+    session = await db.get(m.ChatSession, session_id)
+    if session is None or session.tenant_id != run.tenant_id:
+        return None
+    member = await db.get(m.OrgMember, session.member_id)
+    if (
+        member is None
+        or member.deleted_at is not None
+        or member.tenant_id != run.tenant_id
+        or member.subject != ctx.get("originating_operator")
+    ):
+        return None
+    return DirectAccessRun(member_id=member.id, session_id=session.id)
+
+
 async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.DirectAccessGrant]:
     return list(
         (
@@ -319,3 +353,42 @@ async def direct_hold(
             "department_id": str(holding) if holding is not None else None,
         },
     )
+
+
+async def web_hold(
+    db: AsyncSession, *, direct: DirectAccessRun, agent_name: str, scope: str
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """A web-access ask (`b_web_access`) raised on a member's own chat turn
+    (`own_chat_turn`), as that person's card: (title, payload additions,
+    `raise_approval` kwargs). The direct-access card's shape (`direct_hold`):
+    decided by the member alone, in no department, announced to them --
+    which is what lets them "always allow" the host (`approvals.allow_rules`).
+    No department decides after them: reaching a web host is the person's
+    call on their own turn."""
+    from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE
+    from oc8.runtime.fencing import one_line
+
+    member = await db.get(m.OrgMember, direct.member_id)
+    name = (member.display_name or member.subject) if member is not None else ""
+    agent = one_line(agent_name, 120)
+    if scope == WEB_SEARCH_SCOPE:
+        label = "web search"
+        title, title_de = f"{agent} wants to search the web", f"{agent} möchte im Web suchen"
+    else:
+        label = one_line(scope, 120)
+        title, title_de = f"{agent} wants to open {label}", f"{agent} möchte {label} öffnen"
+    extra: dict[str, Any] = {
+        "direct_access": {
+            "member_id": str(direct.member_id),
+            "member_name": name,
+            "session_id": str(direct.session_id),
+            "tool_key": "",
+            "label": label,
+            "account": None,
+            "decider": "member",
+            "department_id": None,
+        },
+        "i18n": {"de": {"title": title_de}},
+    }
+    kwargs: dict[str, Any] = {"department_id": None, "announce_to_member": direct.member_id}
+    return title, extra, kwargs

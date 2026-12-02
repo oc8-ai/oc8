@@ -56,6 +56,7 @@ async def _copilot_chat(
             "task": f"Alice: {said}",
             "turn_message": said,
             "turn_role": "user",
+            "originating_operator": "alice",
             "chat_session_id": str(session.id),
             **turn,
         },
@@ -222,3 +223,247 @@ async def test_an_unclear_host_is_refused_on_the_routine_path_and_never_fetched(
         assert await _approvals(db, tenant) == []
         (call,) = [t for t in result.tool_calls if t.get("tool") == "fetch_url"]
         assert "could not be determined unambiguously" in json.dumps(call)
+
+
+# -- a web card on a member's own chat turn is that person's card ---------------
+
+
+async def _member_chat(
+    db: Any, tenant: uuid.UUID, said: str, *, assistant: bool, **turn: Any
+) -> tuple[m.Agent, m.AgentRun, m.OrgMember]:
+    """A chat turn the conversation's own member wrote at the composer, for
+    the Copilot or for an ordinary agent; the member holds a seat in the
+    agent's department (what the chat's decision door admits)."""
+    from oc8.agent.engine import open_run_task
+
+    agent, _conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
+    agent.is_tenant_assistant = assistant
+    member = m.OrgMember(
+        tenant_id=tenant, subject="anna", subject_uuid=uuid.uuid4(), display_name="Anna"
+    )
+    db.add(member)
+    await db.flush()
+    db.add(
+        m.OrgMemberDepartment(
+            tenant_id=tenant,
+            member_id=member.id,
+            department_id=agent.department_id,
+            seat_role="dept_viewer",
+        )
+    )
+    session = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=member.id)
+    db.add(session)
+    await db.flush()
+    task = await open_run_task(db, agent=agent, task_text="chat", tenant_id=tenant)
+    session.task_id = task.id
+    run = await _turn_run(db, tenant, agent, session, member, said, **turn)
+    return agent, run, member
+
+
+async def _turn_run(
+    db: Any,
+    tenant: uuid.UUID,
+    agent: m.Agent,
+    session: m.ChatSession,
+    member: m.OrgMember,
+    said: str,
+    **turn: Any,
+) -> m.AgentRun:
+    context: dict[str, Any] = {
+        "task": f"Anna: {said}",
+        "turn_message": said,
+        "turn_role": "user",
+        "chat_session_id": str(session.id),
+        "originating_operator": member.subject,
+        "door": "web",
+        **({"on_behalf_of": str(member.id)} if agent.is_tenant_assistant else {}),
+        **turn,
+    }
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=session.task_id,
+        state="running",
+        source="chat",
+        context=context,
+    )
+    db.add(run)
+    await db.flush()
+    return run
+
+
+@pytest.mark.parametrize("assistant", [True, False], ids=["copilot", "agent"])
+async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allowable(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    fetched: list[str],
+    assistant: bool,
+    redis_url: str,
+) -> None:
+    """The card goes to the person chatting (no department), offers "always
+    allow", and once allowed a later turn's fetch to the same host is
+    approved by the rule without anybody asked."""
+    from oc8.agent.engine import run_agent
+    from oc8.approvals import decide_approval
+    from oc8.approvals.allow_rules import (
+        auto_decide_by_rules,
+        create_rule_from_approval,
+        rule_eligible,
+    )
+    from oc8.approvals.repo import direct_access_owner
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_principal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        monkeypatch.setattr(
+            "oc8.agent.engine.stream_completion_with_fallback",
+            _ScriptedStream([_turn("", _fetch("c1", "https://other.example/x")), _turn("x")]),
+        )
+        # The person named a page (the Copilot is offered fetch_url for it);
+        # the model reaches another host, which asks.
+        agent, run, member = await _member_chat(
+            db, tenant, "Vergleich das mit named.example/a", assistant=assistant
+        )
+        first = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert first.status == "waiting_for_approval", first
+        (card,) = await _approvals(db, tenant)
+        assert card.department_id is None
+        assert card.payload["direct_access"]["decider"] == "member"
+        assert card.payload["direct_access"]["member_id"] == str(member.id)
+        assert card.payload["direct_access"]["session_id"] == run.context["chat_session_id"]
+        assert card.payload["scope"] == "other.example"
+        assert direct_access_owner(card) == member.id
+        assert rule_eligible(card)
+        assert "other.example" in card.title
+
+        principal = Principal(subject="anna", tenant_id=tenant, role="member")
+        seated, scope = await scope_for_principal(db, principal, upsert=True)
+        assert seated is not None and seated.id == member.id
+        await decide_approval(
+            db,
+            card,
+            decision="approve",
+            tenant_id=tenant,
+            actor=HumanActor(principal=principal, member=seated, scope=scope),
+        )
+        rule = await create_rule_from_approval(db, approval=card, member_id=member.id)
+        assert rule.scope == "other.example"
+        run.state = "done"
+        await db.flush()
+
+        # A later turn of the same conversation reaches the same host.
+        session = await db.get(m.ChatSession, uuid.UUID(run.context["chat_session_id"]))
+        assert session is not None
+        later = await _turn_run(db, tenant, agent, session, member, "Und named.example/b?")
+        monkeypatch.setattr(
+            "oc8.agent.engine.stream_completion_with_fallback",
+            _ScriptedStream([_turn("", _fetch("c2", "https://other.example/y")), _turn("x")]),
+        )
+        second = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=later.id
+        )
+        assert second.status == "waiting_for_approval", second
+        later.state = "waiting_for_approval"
+        await db.flush()
+        assert await auto_decide_by_rules(db, run=later) == [later.id]
+        cards = [c for c in await _approvals(db, tenant) if c.id != card.id]
+        assert [c.status for c in cards] == ["approved"]
+        assert fetched == []
+
+
+async def test_a_web_card_on_a_scheduled_run_stays_the_departments(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, fetched: list[str]
+) -> None:
+    from oc8.agent.engine import run_agent
+    from oc8.approvals.allow_rules import rule_eligible
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        monkeypatch.setattr(
+            "oc8.agent.engine.stream_completion_with_fallback",
+            _ScriptedStream([_turn("", _fetch("c1", "https://other.example/x")), _turn("x")]),
+        )
+        agent, _conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
+            source="cron",
+            context={"task": "Lies https://other.example/x", "originating_operator": "anna"},
+        )
+        db.add(run)
+        await db.flush()
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "waiting_for_approval", result
+        (card,) = await _approvals(db, tenant)
+        assert "direct_access" not in card.payload
+        assert card.department_id == agent.department_id
+        assert not rule_eligible(card)
+
+
+# -- the tool's own refusal comes before the web ask ------------------------------
+
+
+async def test_a_copilot_fetch_not_offered_on_the_turn_is_refused_without_a_card(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, fetched: list[str]
+) -> None:
+    """Nothing named and Web off: fetch_url is not the Copilot's on this
+    turn. Asking a person about the host would lead only to that refusal."""
+    from oc8.agent.control_tools import FETCH_NOT_OFFERED
+    from oc8.agent.engine import run_agent
+
+    script = _ScriptedStream([_turn("", _fetch("c1", "https://other.example/x")), _turn("Ok.")])
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", script)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run = await _copilot_chat(db, tenant, "Was gibt's Neues?")
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "done", result
+        assert fetched == []
+        assert await _approvals(db, tenant) == []
+        (call,) = [t for t in result.tool_calls if t.get("tool") == "fetch_url"]
+        assert FETCH_NOT_OFFERED.removeprefix("ERROR: ")[:40] in json.dumps(call)
+
+
+@pytest.mark.parametrize(
+    ("ctx", "definition"),
+    [({}, {"web_search": False}), ({"web_searches": 6}, {})],
+    ids=["switch-off", "limit"],
+)
+async def test_a_search_the_tool_refuses_is_refused_without_a_card(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    ctx: dict[str, Any],
+    definition: dict[str, Any],
+) -> None:
+    from oc8.agent.engine import run_agent
+
+    search = ToolCall(id="c1", name="web_search", arguments={"query": "oc8"})
+    script = _ScriptedStream([_turn("", search), _turn("Ok.")])
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", script)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _conn = await _fixture(
+            db, tenant, tool_scopes={"read": ["read_a"]}, agent_definition=definition
+        )
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
+            source="cron",
+            context={"task": "go", **ctx},
+        )
+        db.add(run)
+        await db.flush()
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "done", result
+        assert await _approvals(db, tenant) == []

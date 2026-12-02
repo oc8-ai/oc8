@@ -2025,8 +2025,10 @@ def _own_words(text: str) -> str:
 def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     """The web scopes the person approved themselves on this turn
     (`b_web_access`), which the gate does not ask about again -- only on a
-    turn the person wrote (`turn_role == "user"`, never a follow-up or an oc8
-    notice, whose text oc8 or the Copilot composed):
+    turn a member wrote themselves (`runtime.person.written_by_its_member`:
+    `turn_role == "user"` on their own request, never a follow-up or an oc8
+    notice, whose text oc8 or the Copilot composed, nor somebody else's words
+    in their chat or a messenger channel's sender):
 
     * `WEB_SEARCH_SCOPE`, when they switched Web on for the message;
     * each host they wrote in it (`turn_message`), as a URL or a bare
@@ -2037,11 +2039,11 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
 
     Every other scope asks."""
     from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE, normalize_host
-    from oc8.agent.harness.wrap_up import is_followup
+    from oc8.runtime.person import written_by_its_member
     from oc8.websearch.service import requested
 
     ctx = context or {}
-    if ctx.get("turn_role") != "user" or is_followup(ctx):
+    if not written_by_its_member(ctx):
         return frozenset()
     scopes: set[str] = set()
     if requested(ctx):
@@ -2056,6 +2058,62 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
         if host is not None:
             scopes.add(host)
     return frozenset(scopes)
+
+
+def _www_twin(host: str) -> str:
+    """`example.com` for `www.example.com` and the other way round (a port
+    stays): the redirect check's one equivalence (`execute_control_tool`'s
+    `fetch_url`)."""
+    return host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"
+
+
+def web_call_refusal(
+    agent: m.Agent,
+    tool: str,
+    arguments: Mapping[str, Any],
+    *,
+    source: str | None,
+    context: Mapping[str, Any] | None,
+    definition: Mapping[str, Any] | None,
+    skill_texts: Sequence[str] = (),
+) -> str | None:
+    """The refusal `fetch_url` / `web_search` would answer this call with
+    before it reaches out, read off the run as it stands -- or None. The
+    tools' own first checks, in one place: `execute_control_tool` refuses
+    with them, and the B gate denies with them before it would ask a person
+    (`b_web_access.web_access_verdict`), so nobody approves a call that only
+    leads to its refusal. Each holds for the rest of the run once it holds
+    (a switch read off the pinned version, a run turned restricted, a count
+    that only grows), so the dispatch refuses what the gate let by on it.
+
+    `definition`: the run's pinned one (`resolve_version`)."""
+    from oc8.websearch.service import wanted
+
+    ctx = context or {}
+    if tool == WEB_SEARCH.name:
+        if not " ".join(str(arguments.get("query", "")).split()):
+            return "ERROR: web_search requires a query"
+        if not wanted(agent, definition=definition, context=ctx):
+            return WEB_SEARCH_NOT_REQUESTED if agent.is_tenant_assistant else WEB_SEARCH_AGENT_OFF
+        if ctx.get("contains_restricted"):
+            return WEB_SEARCH_RESTRICTED
+        if _searches_done(ctx) >= MAX_WEB_SEARCHES_PER_RUN:
+            return WEB_SEARCH_LIMIT
+        return None
+    if tool == FETCH_URL.name:
+        url = str(arguments.get("url", "")).strip()
+        if url and is_search_page(url):
+            return FETCH_SEARCH_REFUSED
+        if (
+            agent.is_tenant_assistant
+            and source == "chat"
+            and not isinstance(ctx.get("followup"), dict)
+        ):
+            if not fetch_url_offered(agent, source=source, context=ctx, skill_texts=skill_texts):
+                return FETCH_NOT_OFFERED
+            if _fetches_done(ctx) >= MAX_FETCHES_PER_CHAT_TURN:
+                return FETCH_LIMIT
+    return None
 
 
 def has_released_knowledge(context: Mapping[str, Any] | None) -> bool:
@@ -3912,7 +3970,7 @@ async def _web_search(
     from oc8.runtime.run_context import merge_context
     from oc8.websearch import providers
     from oc8.websearch.providers import SearchHit, WebSearchError, clamp_results
-    from oc8.websearch.service import resolve_config, wanted
+    from oc8.websearch.service import resolve_config
 
     query = " ".join(str(tc.arguments.get("query", "")).split())[:400]
     if not query:
@@ -3923,14 +3981,13 @@ async def _web_search(
     if run is None:
         return ControlOutcome(output=WEB_SEARCH_NOT_REQUESTED)
     definition = pinned["definition"] if pinned is not None else agent.definition
-    if not wanted(agent, definition=definition, context=run.context):
-        return ControlOutcome(
-            output=(WEB_SEARCH_NOT_REQUESTED if agent.is_tenant_assistant else WEB_SEARCH_AGENT_OFF)
-        )
-    if (run.context or {}).get("contains_restricted"):
-        return ControlOutcome(output=WEB_SEARCH_RESTRICTED)
-    if _searches_done(run.context or {}) >= MAX_WEB_SEARCHES_PER_RUN:
-        return ControlOutcome(output=WEB_SEARCH_LIMIT)
+    # The same refusals the B gate denies with before it would ask
+    # (`web_call_refusal`).
+    refused = web_call_refusal(
+        agent, tc.name, tc.arguments, source=run.source, context=run.context, definition=definition
+    )
+    if refused is not None:
+        return ControlOutcome(output=refused)
     config = await resolve_config(db, tenant_id=tenant_id)
     if config is None:
         return ControlOutcome(output=WEB_SEARCH_UNAVAILABLE)
@@ -4364,31 +4421,53 @@ async def execute_control_tool(
                 and turn.source == "chat"
                 and not isinstance((turn.context or {}).get("followup"), dict)
             ):
-                if not fetch_url_offered(
+                # The same refusals the B gate denies with before it would
+                # ask (`web_call_refusal`).
+                refused = web_call_refusal(
                     agent,
+                    tc.name,
+                    tc.arguments,
                     source=turn.source,
                     context=turn.context,
+                    definition=None,
                     skill_texts=[s.definition.instruction for s in active_skills],
-                ):
-                    return ControlOutcome(output=FETCH_NOT_OFFERED)
-                if _fetches_done(turn.context or {}) >= MAX_FETCHES_PER_CHAT_TURN:
-                    return ControlOutcome(output=FETCH_LIMIT)
+                )
+                if refused is not None:
+                    return ControlOutcome(output=refused)
                 capped_run = turn
         from oc8.knowledge.connectors.base import ConnectorError
         from oc8.knowledge.connectors.fetcher import RedirectRefused, safe_fetch
 
         # Each redirect hop stays on a host this run may reach: the one the
-        # gate let through for this call, or one a person approved before.
-        # Without the run's harness state (a run-less direct call) only the
-        # search-page check applies.
-        allowed_hosts: frozenset[str] | None = (
-            frozenset(harness_state.web_scopes) | {normalize_host(url) or ""}
-            if harness_state is not None
-            else None
-        )
+        # gate let through for this call, one a person approved before, or
+        # one the person approved themselves on this turn (named it, or
+        # switched Web on: `person_web_consent`). Without the run's harness
+        # state (a run-less direct call) only the search-page check applies.
+        allowed_hosts: frozenset[str] | None = None
+        if harness_state is not None:
+            consent: frozenset[str] = frozenset()
+            if run_id is not None:
+                consent_run = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
+                consent = person_web_consent(
+                    consent_run.context if consent_run is not None else None
+                )
+            allowed_hosts = (
+                frozenset(harness_state.web_scopes) | consent | {normalize_host(url) or ""}
+            )
 
         def _off_approved_host(hop: str) -> bool:
-            return allowed_hosts is not None and normalize_host(hop) not in allowed_hosts
+            if allowed_hosts is None:
+                return False
+            host = normalize_host(hop)
+            # Decided on purpose: a hop between `example.com` and
+            # `www.example.com` (either way, same port) stays on the approved
+            # host -- sites redirect between the two all the time, and a
+            # person who approved one means the site. For a redirect hop
+            # only: a call that names the other one itself still asks, and
+            # the twin is never recorded as approved.
+            return host is None or (
+                host not in allowed_hosts and _www_twin(host) not in allowed_hosts
+            )
 
         fetch_error: str | None = None
         text, content_type = "", ""

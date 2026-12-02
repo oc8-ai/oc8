@@ -114,14 +114,14 @@ def test_after_note_web_access_the_same_host_passes(
     harness_factory: Callable[[], Harness],
 ) -> None:
     h = harness_factory()
-    h.note_web_access(_tc("fetch_url", url="https://example.com/a"))
+    h.note_web_access(_tc("fetch_url", url="https://example.com/a"), core=True)
     assert _gate(h, _tc("fetch_url", url="https://example.com/b")).effect == "allow"
     assert _gate(h, _tc("fetch_url", url="https://other.example/")).effect == "ask"
 
 
 def test_note_web_access_ignores_other_tools() -> None:
     h = Harness()
-    h.note_web_access(_tc("mail_send", to="a@b.de"))
+    h.note_web_access(_tc("mail_send", to="a@b.de"), core=True)
     assert h.state.web_scopes == set()
 
 
@@ -138,7 +138,9 @@ def test_web_scopes_survive_a_json_round_trip() -> None:
 def _consent(said: str = "", **ctx: Any) -> frozenset[str]:
     from oc8.agent.control_tools import person_web_consent
 
-    return person_web_consent({"turn_role": "user", "turn_message": said, **ctx})
+    return person_web_consent(
+        {"turn_role": "user", "originating_operator": "anna", "turn_message": said, **ctx}
+    )
 
 
 def test_the_persons_web_switch_approves_web_search_only() -> None:
@@ -172,7 +174,10 @@ def test_only_a_turn_the_person_wrote_consents() -> None:
     # A run whose task text a trigger filled (an incoming e-mail): no person turn.
     assert person_web_consent({"task": f"Mail: {said}", "web_search": True}) == frozenset()
     # And never read off `task`, even on a person's turn.
-    assert person_web_consent({"turn_role": "user", "task": said}) == frozenset()
+    assert (
+        person_web_consent({"turn_role": "user", "originating_operator": "anna", "task": said})
+        == frozenset()
+    )
 
 
 @pytest.mark.parametrize(
@@ -264,3 +269,72 @@ def test_inline_code_is_not_the_persons_own_words() -> None:
 )
 def test_a_forwarded_mail_header_block_is_not_the_persons_own_words(said: str) -> None:
     assert _consent(said) == frozenset()
+
+
+# -- the tool's own refusal comes first; only the core web tools ask -------------
+
+
+def test_a_web_call_the_tool_would_refuse_is_denied_not_asked() -> None:
+    """A card whose approval only leads to the tool's refusal leads nowhere:
+    the gate denies with that refusal instead."""
+    v = web_access_verdict(
+        "web_search",
+        {"query": "x"},
+        approved=frozenset(),
+        refusal="ERROR: web search is switched off for this agent.",
+    )
+    assert v is not None
+    assert v.effect == "deny"
+    assert v.reason == "web search is switched off for this agent."
+    assert v.scope is None
+    # Already approved: no say, the tool answers for itself.
+    assert (
+        web_access_verdict(
+            "web_search", {"query": "x"}, approved=frozenset({WEB_SEARCH_SCOPE}), refusal="ERROR: x"
+        )
+        is None
+    )
+
+
+def test_a_connections_own_web_tool_is_neither_gated_nor_recorded() -> None:
+    h = Harness()
+    tc = _tc("fetch_url", url="https://example.com/a")
+    plain = h.gate(
+        tc,
+        tier="read",
+        ledger=h.state.ledger,
+        connection="crm",
+        config={},
+        autonomy="default",
+        granted=False,
+        record_label="",
+        identity=None,
+        web_core=False,
+    )
+    assert plain.effect == "allow"
+    assert plain.scope is None
+    assert h.note_web_access(tc, core=False) is False
+    assert h.state.web_scopes == set()
+    assert _gate(h, tc).effect == "ask"
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        # A messenger channel's sender (no member request behind the turn).
+        {"chat_channel": "telegram", "chat_channel_external_id": "42", "for_person": "anna"},
+        # No member sent it at all.
+        {},
+        # Somebody else's words in the member's chat.
+        {"originating_operator": "bob", "acting_person_withheld": "someone_elses_words"},
+    ],
+)
+def test_only_a_turn_a_member_wrote_consents(ctx: dict[str, Any]) -> None:
+    from oc8.agent.control_tools import person_web_consent
+
+    turn = {"turn_role": "user", "turn_message": "Lies https://a.example/", "web_search": True}
+    assert person_web_consent({**turn, **ctx}) == frozenset()
+    assert person_web_consent({**turn, "originating_operator": "anna"}) == {
+        "a.example",
+        WEB_SEARCH_SCOPE,
+    }

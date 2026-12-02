@@ -64,6 +64,29 @@ def person_behind(context: Mapping[str, Any] | None) -> str | None:
     return None
 
 
+def written_by_its_member(context: Mapping[str, Any] | None) -> bool:
+    """Whether a chat run answers a turn a member wrote themselves, in their
+    own conversation, at oc8's composer: the person's own words
+    (`turn_role == "user"`, never a follow-up or an oc8 notice), sent on
+    their own request (`originating_operator`), and not somebody else's
+    words in that member's chat (`chat.service._acting_person` withholds
+    those). Never a messenger turn: its sender is a channel account, whose
+    authority is a binding row, not a member's request.
+
+    Read off the context only: whether the sender is the conversation's
+    member is `connections.direct_access.own_chat_turn`'s to confirm."""
+    from oc8.connections.acting import ACTING_PERSON_WITHHELD
+
+    ctx = context or {}
+    return (
+        ctx.get("turn_role") == "user"
+        and not isinstance(ctx.get("followup"), dict)
+        and present(ctx.get("originating_operator"))
+        and not ctx.get(ACTING_PERSON_WITHHELD)
+        and not present(ctx.get("chat_channel"))
+    )
+
+
 def is_own(person: str | None, subject: str) -> bool:
     """Is `person` (from `person_behind`) the member with `subject`? Never for
     `SEVERAL_PEOPLE`, whatever subject a member happens to hold."""

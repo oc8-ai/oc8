@@ -42,6 +42,7 @@ from oc8.agent.control_tools import (
     has_released_knowledge,
     offered_tools,
     person_web_consent,
+    web_call_refusal,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.harness import GateVerdict, Harness, resolve_caps
@@ -1536,6 +1537,9 @@ async def run_agent(
                 # tiered as the connection's tool it is, not by the core tier.
                 tier = _call_tier(tc, scopes=scopes, config=config, advertised=advertised)
                 identity = record_identity(tc.name, tc.arguments, spec)
+                # Only the core fetch_url / web_search reach the web through
+                # oc8: a connection's tool of the same name is not asked about.
+                web_core = is_core_call(tc.name, routed=(advertised or tc.name) != tc.name)
                 return harness.gate(
                     tc,
                     tier=tier,
@@ -1551,6 +1555,20 @@ async def run_agent(
                     # person, whatever the autonomy (§1).
                     always_ask_writes=direct,
                     web_consent=web_consent,
+                    web_core=web_core,
+                    web_refusal=(
+                        web_call_refusal(
+                            agent,
+                            tc.name,
+                            tc.arguments,
+                            source=run_row.source if run_row is not None else None,
+                            context=run_row.context if run_row is not None else None,
+                            definition=pinned["definition"],
+                            skill_texts=[s.definition.instruction for s in active_skills],
+                        )
+                        if web_core and tc.name in WEB_TOOLS
+                        else None
+                    ),
                 )
 
             async def _direct_hold_terms(
@@ -3577,6 +3595,21 @@ async def run_agent(
                                     if direct_call
                                     else None
                                 )
+                                if (
+                                    hold_terms is None
+                                    and gate_verdict is not None
+                                    and gate_verdict.scope is not None
+                                    and (own_turn := await _direct.own_chat_turn(db, run_row))
+                                    is not None
+                                ):
+                                    # A web host (or search) asked on the
+                                    # member's own chat turn: their card.
+                                    hold_terms = await _direct.web_hold(
+                                        db,
+                                        direct=own_turn,
+                                        agent_name=agent.name,
+                                        scope=gate_verdict.scope,
+                                    )
                                 # Did read-before-write pass for this call as it
                                 # stands? The B gate answered "ask" (it ran, so it
                                 # passed), or the PEP held the call before the gate
@@ -4307,7 +4340,13 @@ async def run_agent(
                             record_tool(harness.state.ledger, tc.name)
                             # The host (or search) a person approved, once
                             # reached: later calls to it this run pass.
-                            if harness.note_web_access(auth_tc) and run_row is not None:
+                            if (
+                                harness.note_web_access(
+                                    auth_tc,
+                                    core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                                )
+                                and run_row is not None
+                            ):
                                 # Kept on the run, so a resumed leg passes too.
                                 await merge_context(
                                     db,

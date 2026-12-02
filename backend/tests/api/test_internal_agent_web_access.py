@@ -86,7 +86,11 @@ async def test_a_host_the_person_named_passes_on_a_chat_turn(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, _task, run = await _plain_agent_run(
-            db, tenant, turn_message="Lies bitte a.example/x", turn_role="user"
+            db,
+            tenant,
+            turn_message="Lies bitte a.example/x",
+            turn_role="user",
+            originating_operator="anna",
         )
         run.source = "chat"
         await db.flush()
@@ -135,3 +139,308 @@ async def test_an_unclear_host_is_refused_on_a_copilot_chat_and_never_fetched(
     assert code == 200, body
     assert "could not be determined unambiguously" in body["output"]
     assert fetched == []
+
+
+# -- a web card on a member's own chat turn is that person's card ---------------
+
+
+async def _member_chat_run(
+    db: Any, tenant: uuid.UUID, *, assistant: bool = False
+) -> tuple[m.Agent, m.AgentRun, m.OrgMember]:
+    """An isolated agent's chat turn its conversation's own member wrote; the
+    member holds a seat in the agent's department."""
+    agent, task, run = await _plain_agent_run(db, tenant)
+    agent.is_tenant_assistant = assistant
+    member = m.OrgMember(
+        tenant_id=tenant, subject="anna", subject_uuid=uuid.uuid4(), display_name="Anna"
+    )
+    db.add(member)
+    await db.flush()
+    db.add(
+        m.OrgMemberDepartment(
+            tenant_id=tenant,
+            member_id=member.id,
+            department_id=agent.department_id,
+            seat_role="dept_viewer",
+        )
+    )
+    session = m.ChatSession(
+        tenant_id=tenant, agent_id=agent.id, member_id=member.id, task_id=task.id
+    )
+    db.add(session)
+    await db.flush()
+    run.source = "chat"
+    run.context = {
+        **run.context,
+        "turn_message": "Was steht da Neues?",
+        "turn_role": "user",
+        "originating_operator": "anna",
+        "chat_session_id": str(session.id),
+        "door": "web",
+    }
+    await db.flush()
+    return agent, run, member
+
+
+async def _cards(tenant: uuid.UUID, app_session: AppSessionFactory) -> list[m.ApprovalRequest]:
+    async with app_session(tenant) as db:
+        rows = await db.execute(
+            select(m.ApprovalRequest)
+            .where(m.ApprovalRequest.tenant_id == tenant)
+            .order_by(m.ApprovalRequest.created_at)
+        )
+        return list(rows.scalars())
+
+
+async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allowable(
+    app_session: AppSessionFactory, fetched: list[str], redis_url: str
+) -> None:
+    """The isolated runtime raises it as the person's own card (no
+    department), it offers "always allow", and once allowed the next turn's
+    card for that host is approved by the rule."""
+    from oc8.approvals import decide_approval
+    from oc8.approvals.allow_rules import (
+        auto_decide_by_rules,
+        create_rule_from_approval,
+        rule_eligible,
+    )
+    from oc8.approvals.repo import direct_access_owner
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_principal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, member = await _member_chat_run(db, tenant)
+        agent_id, run_id, member_id = agent.id, run.id, member.id
+        session_id = run.context["chat_session_id"]
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
+    assert code == 200, body
+    assert fetched == []
+    (card,) = await _cards(tenant, app_session)
+    assert card.department_id is None
+    assert card.payload["direct_access"]["decider"] == "member"
+    assert card.payload["direct_access"]["member_id"] == str(member_id)
+    assert card.payload["direct_access"]["session_id"] == session_id
+    assert card.payload["scope"] == "a.example"
+    assert direct_access_owner(card) == member_id
+    assert rule_eligible(card)
+
+    async with app_session(tenant) as db:
+        card = await db.get(m.ApprovalRequest, card.id)
+        assert card is not None
+        principal = Principal(subject="anna", tenant_id=tenant, role="member")
+        seated, scope = await scope_for_principal(db, principal, upsert=True)
+        assert seated is not None
+        await decide_approval(
+            db,
+            card,
+            decision="approve",
+            tenant_id=tenant,
+            actor=HumanActor(principal=principal, member=seated, scope=scope),
+        )
+        rule = await create_rule_from_approval(db, approval=card, member_id=member_id)
+        assert rule.scope == "a.example"
+        stored = await db.get(m.AgentRun, run_id)
+        assert stored is not None
+        later = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent_id,
+            task_id=stored.task_id,
+            state="running",
+            source="chat",
+            context={**stored.context, "turn_message": "Und jetzt?"},
+        )
+        stored.state = "done"
+        db.add(later)
+        await db.flush()
+        later_id = later.id
+    code, body = await _post_tool(
+        tenant, agent_id, later_id, "fetch_url", {"url": "https://a.example/y"}, call_id="c2"
+    )
+    assert code == 200, body
+    async with app_session(tenant) as db:
+        later = await db.get(m.AgentRun, later_id)
+        assert later is not None
+        later.state = "waiting_for_approval"
+        await db.flush()
+        assert await auto_decide_by_rules(db, run=later) == [later_id]
+    second = [c for c in await _cards(tenant, app_session) if c.id != card.id]
+    assert [c.status for c in second] == ["approved"]
+    assert second[0].payload["scope"] == "a.example"
+
+
+async def test_a_copilot_web_card_on_the_members_own_turn_is_theirs(
+    app_session: AppSessionFactory, fetched: list[str]
+) -> None:
+    from oc8.approvals.allow_rules import rule_eligible
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, member = await _member_chat_run(db, tenant, assistant=True)
+        # Web on for the message: the Copilot is offered fetch_url.
+        run.context = {**run.context, "web_search": True}
+        await db.flush()
+        agent_id, run_id, member_id = agent.id, run.id, member.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
+    assert code == 200, body
+    (card,) = await _cards(tenant, app_session)
+    assert card.department_id is None
+    assert card.payload["direct_access"]["member_id"] == str(member_id)
+    assert rule_eligible(card)
+
+
+async def test_a_web_card_on_a_scheduled_run_stays_the_departments(
+    app_session: AppSessionFactory, fetched: list[str]
+) -> None:
+    from oc8.approvals.allow_rules import rule_eligible
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant, originating_operator="anna")
+        run.source = "cron"
+        await db.flush()
+        agent_id, run_id, dept_id = agent.id, run.id, agent.department_id
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
+    assert code == 200, body
+    (card,) = await _cards(tenant, app_session)
+    assert "direct_access" not in card.payload
+    assert card.department_id == dept_id
+    assert not rule_eligible(card)
+
+
+# -- only the core web tools ask; the tool's own refusal comes first -------------
+
+
+async def test_a_connections_own_fetch_url_is_not_web_gated(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, fetched: list[str]
+) -> None:
+    """`web.fetch_url` is the connection's tool, routed to the bare name: the
+    connection's own frame decides it, never the web ask, and it records no
+    approved host for the core fetch_url."""
+    calls: list[str] = []
+
+    class _Session:
+        tools: list[Any] = []
+
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *a: Any) -> None:
+            return None
+
+        async def call(self, name: str, arguments: dict[str, Any]) -> str:
+            calls.append(name)
+            return "the connection's page"
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Session)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = m.Department(
+            tenant_id=tenant,
+            name="Vertrieb",
+            frame={"tools": {"web": {"enabled": True, "read": True, "modify": True}}},
+        )
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
+        )
+        db.add(agent)
+        await db.flush()
+        conn = m.McpConnection(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="web",
+            transport="stdio",
+            server_url="stdio://web",
+            connected=True,
+            config={"command": "x", "args": []},
+            scopes={"read": ["fetch_url"]},
+        )
+        task = m.Task(
+            tenant_id=tenant,
+            department_id=dept.id,
+            assigned_agent_id=agent.id,
+            title="Angebot",
+            state="in_progress",
+        )
+        db.add_all([conn, task])
+        await db.flush()
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=task.id,
+            state="running",
+            context={
+                "task": "x",
+                "mcp_connection_id": str(conn.id),
+                "tool_routes": {"web.fetch_url": ["web", "fetch_url"]},
+            },
+        )
+        db.add(run)
+        await db.flush()
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "web.fetch_url", {"url": _URL})
+    assert code == 200, body
+    assert body["status"] == "ok", body
+    assert calls == ["fetch_url"]
+    assert fetched == []
+    assert await _cards(tenant, app_session) == []
+    async with app_session(tenant) as db:
+        stored = await db.get(m.AgentRun, run_id)
+        assert stored is not None
+        assert not (stored.context.get("harness") or {}).get("web_scopes")
+
+
+@pytest.mark.parametrize(
+    ("ctx", "definition", "refusal"),
+    [
+        ({}, {"web_search": False}, "WEB_SEARCH_AGENT_OFF"),
+        ({"contains_restricted": True}, {}, "WEB_SEARCH_RESTRICTED"),
+        ({"web_searches": 6}, {}, "WEB_SEARCH_LIMIT"),
+    ],
+    ids=["switch-off", "restricted", "limit"],
+)
+async def test_a_search_the_tool_refuses_is_refused_without_a_card(
+    app_session: AppSessionFactory,
+    ctx: dict[str, Any],
+    definition: dict[str, Any],
+    refusal: str,
+) -> None:
+    from oc8.agent import control_tools
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant, **ctx)
+        agent.definition = definition
+        await db.flush()
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "web_search", {"query": "oc8"})
+    assert code == 200, body
+    assert body["output"].endswith(getattr(control_tools, refusal).removeprefix("ERROR: "))
+    assert await _cards(tenant, app_session) == []
+
+
+async def test_a_copilot_fetch_not_offered_on_the_turn_is_refused_without_a_card(
+    app_session: AppSessionFactory, fetched: list[str]
+) -> None:
+    from oc8.agent.control_tools import FETCH_NOT_OFFERED
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, _member = await _member_chat_run(db, tenant, assistant=True)
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
+    assert code == 200, body
+    assert body["output"].endswith(FETCH_NOT_OFFERED.removeprefix("ERROR: "))
+    assert fetched == []
+    assert await _cards(tenant, app_session) == []

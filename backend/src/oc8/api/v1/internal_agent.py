@@ -46,6 +46,7 @@ from oc8.agent.control_tools import (
     offered_tools,
     person_web_consent,
     runs_under_routine_denial,
+    web_call_refusal,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
@@ -434,6 +435,7 @@ def _b_gate(
     active_skills: Sequence[LoadedSkill],
     schemas: Any,
     web_consent: frozenset[str] = frozenset(),
+    web_refusal: str | None = None,
 ) -> GateVerdict:
     """The B risk gate's verdict on `tc` -- THE one computation of it.
 
@@ -444,7 +446,10 @@ def _b_gate(
     sent; `advertised` is the name the model saw (annotations are listed under
     it); `renamed` says the route rewrote it to a connection's tool.
     `web_consent`: the web scopes the person approved themselves on this turn
-    (`person_web_consent`); only a web call reads it.
+    (`person_web_consent`); only a web call reads it. `web_refusal`: the
+    web tool's own refusal of this call (`web_call_refusal`), denied with
+    before anybody is asked. Only the core web tools are asked about: a
+    renamed call is a connection's tool of the same name.
     """
     cfg = _mcp_params(conn) if conn is not None else {}
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
@@ -457,13 +462,14 @@ def _b_gate(
         None,
     )
     annotations = schema.get("annotations") if schema is not None else None
+    core = is_core_call(tc.name, routed=renamed)
     tier = classify_tier(
         tc.name,
         scopes=_manifest_scopes(conn),
         config=cfg,
         annotations=annotations if isinstance(annotations, dict) else None,
         arguments=tc.arguments,
-        core=is_core_call(tc.name, routed=renamed),
+        core=core,
     )
     definition = pinned["definition"] if isinstance(pinned["definition"], dict) else {}
     raw_grants = definition.get("b5_grants")
@@ -480,6 +486,8 @@ def _b_gate(
         identity=record_identity(tc.name, tc.arguments, focus_spec),
         procedures=_active_procedures(list(active_skills)),
         web_consent=web_consent,
+        web_core=core,
+        web_refusal=web_refusal if core else None,
     )
 
 
@@ -3053,6 +3061,19 @@ async def _dispatch_one_tool(
             active_skills=active_skills,
             schemas=ctx.get("tool_schemas", []),
             web_consent=person_web_consent(ctx),
+            web_refusal=(
+                web_call_refusal(
+                    agent,
+                    tc.name,
+                    tc.arguments,
+                    source=run.source,
+                    context=ctx,
+                    definition=pinned["definition"],
+                    skill_texts=[s.definition.instruction for s in active_skills],
+                )
+                if is_control_call and not is_edition_call and tc.name in WEB_TOOLS
+                else None
+            ),
         )
         tier = gate_verdict.tier
         if gate_verdict.effect == "ask":
@@ -3137,13 +3158,27 @@ async def _dispatch_one_tool(
             if held_record is not None
             else None
         )
+        # A web host (or search) asked on the member's own chat turn is their
+        # card (`connections.direct_access.web_hold`), as on the in-process
+        # engine; every other card is the department's.
+        hold_terms: tuple[str, dict[str, Any], dict[str, Any]] | None = None
+        if gate_verdict is not None and gate_verdict.scope is not None:
+            from oc8.connections.direct_access import own_chat_turn, web_hold
+
+            own_turn = await own_chat_turn(db, run)
+            if own_turn is not None:
+                hold_terms = await web_hold(
+                    db, direct=own_turn, agent_name=agent.name, scope=gate_verdict.scope
+                )
         ar = await raise_approval(
             db,
             tenant_id=run.tenant_id,
             agent_id=agent.id,
             task_id=run.task_id,
             action_type="tool_send",
-            title=f"{agent.name} wants to call {tc.name}",
+            title=hold_terms[0]
+            if hold_terms is not None
+            else f"{agent.name} wants to call {tc.name}",
             detail=decision.reason,
             payload={
                 "tool": tc.name,
@@ -3170,9 +3205,11 @@ async def _dispatch_one_tool(
                     else {}
                 ),
                 **({"record_url": link} if link else {}),
+                **(hold_terms[1] if hold_terms is not None else {}),
             },
             record_url=link,
             related_links=related_links(held_ctx, tc.arguments),
+            **(hold_terms[2] if hold_terms is not None else {}),
         )
         # Record the suspend verdict so the isolated runtime maps the run to
         # waiting_for_approval after the container exits.
@@ -3719,7 +3756,7 @@ async def _dispatch_one_tool(
         record_tool(harness.state.ledger, tc.name)
         # The host (or search) a person approved, once reached: later calls
         # to it this run pass the gate.
-        harness.note_web_access(tc)
+        harness.note_web_access(tc, core=is_control_call and not is_edition_call)
         if access_identity is not None and conn is not None:
             note_access(
                 harness.state.ledger,

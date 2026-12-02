@@ -516,3 +516,136 @@ async def test_the_fifth_fetch_passes_and_the_sixth_never_leaves(
     assert sixth.startswith("ERROR") and "5 pages" in sixth
     # The refused call made no outbound request.
     assert fetched == ["https://oc8.example/5"]
+
+
+async def _redirected(
+    app_session: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    url: str,
+    to: str,
+    approved: set[str],
+    **ctx: Any,
+) -> tuple[str, list[str]]:
+    """`url` redirects to `to`, which answers: (the tool's output, the hops
+    requested)."""
+    import httpx
+
+    from oc8.agent.harness.state import HarnessState
+    from oc8.knowledge.connectors import fetcher
+
+    hops: list[str] = []
+    start = httpx.URL(url)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hops.append(str(request.url))
+        if request.url.host == start.host and request.url.path == start.path:
+            return httpx.Response(302, headers={"location": to})
+        return httpx.Response(
+            200, headers={"content-type": "text/plain"}, stream=httpx.ByteStream(b"the page")
+        )
+
+    real_client = httpx.AsyncClient
+
+    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
+        kw.pop("transport", None)
+        return real_client(*args, transport=httpx.MockTransport(handler), **kw)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(fetcher, "_guard", lambda _url: None)
+    state = HarnessState()
+    state.web_scopes = set(approved)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False, **ctx)
+        outcome = await execute_control_tool(
+            db,
+            tenant_id=agent.tenant_id,
+            agent=agent,
+            task=task,
+            tc=ToolCall(id="c", name="fetch_url", arguments={"url": url}),
+            decision=Decision(Effect.ALLOW),
+            assigned_skills=[],
+            active_skills=[],
+            mcp_conn=None,
+            originating_operator=None,
+            run_id=run.id,
+            harness_state=state,
+        )
+    assert outcome is not None
+    return outcome.output, hops
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_host_the_person_named_this_turn_is_followed(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person named b.example on their own turn: a hop there is theirs
+    to reach as much as a direct call (`person_web_consent`)."""
+    out, hops = await _redirected(
+        app_session,
+        monkeypatch,
+        url="https://a.example/go",
+        to="https://b.example/page",
+        approved={"a.example"},
+        turn_role="user",
+        originating_operator="anna",
+        turn_message="Vergleich a.example mit https://b.example/page",
+    )
+    assert out == "[text/plain] the page"
+    assert hops == ["https://a.example/go", "https://b.example/page"]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_host_only_named_in_a_quote_is_refused(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, hops = await _redirected(
+        app_session,
+        monkeypatch,
+        url="https://a.example/go",
+        to="https://b.example/page",
+        approved={"a.example"},
+        turn_role="user",
+        originating_operator="anna",
+        turn_message="Lies a.example\n> siehe https://b.example/page",
+    )
+    assert out.startswith("ERROR") and "b.example" in out
+    assert hops == ["https://a.example/go"]
+
+
+@pytest.mark.parametrize(
+    ("url", "to"),
+    [
+        ("https://example.com/go", "https://www.example.com/page"),
+        ("https://www.example.com/go", "https://example.com/page"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_redirect_between_a_host_and_its_www_twin_stays_approved(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, url: str, to: str
+) -> None:
+    """Decided: `example.com` <-> `www.example.com` is the same site for a
+    redirect hop, under the one approval."""
+    from oc8.agent.harness.stages.b_web_access import normalize_host
+
+    out, hops = await _redirected(
+        app_session, monkeypatch, url=url, to=to, approved={normalize_host(url) or ""}
+    )
+    assert out == "[text/plain] the page"
+    assert hops == [url, to]
+
+
+@pytest.mark.parametrize(
+    "to",
+    ["https://www2.example.com/page", "https://www.other.com/page", "https://sub.example.com/x"],
+)
+@pytest.mark.asyncio
+async def test_only_the_www_twin_is_the_same_host(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, to: str
+) -> None:
+    out, hops = await _redirected(
+        app_session, monkeypatch, url="https://example.com/go", to=to, approved={"example.com"}
+    )
+    assert out.startswith("ERROR")
+    assert hops == ["https://example.com/go"]

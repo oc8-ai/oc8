@@ -439,12 +439,8 @@ async def test_the_isolated_dispatch_refuses_an_agent_whose_switch_is_off(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, _task, run = await _plain_agent_run(
-            # No person on this run: a search was approved earlier (b_web_access).
-            db,
-            tenant,
-            harness={"web_scopes": [WEB_SEARCH_SCOPE]},
-        )
+        # No approval needed: the tool's own refusal comes before the web ask.
+        agent, _task, run = await _plain_agent_run(db, tenant)
         agent.definition = {"web_search": False}
         await db.flush()
         agent_id, run_id = agent.id, run.id

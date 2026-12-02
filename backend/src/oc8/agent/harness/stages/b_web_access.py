@@ -116,12 +116,22 @@ def _clip(text: str) -> str:
 
 
 def web_access_verdict(
-    tool: str, arguments: Mapping[str, Any], *, approved: frozenset[str]
+    tool: str,
+    arguments: Mapping[str, Any],
+    *,
+    approved: frozenset[str],
+    refusal: str | None = None,
 ) -> GateVerdict | None:
     """Ask when the call reaches a scope this run has not been approved for;
     deny a fetch whose host cannot be told for certain; None (no say) when it
     is approved, the call is not web access, or a fetch names no URL (the
-    tool refuses that itself)."""
+    tool refuses that itself).
+
+    `refusal`: the tool's own refusal of this call, known before it runs
+    (`control_tools.web_call_refusal`: the agent's search switch is off, the
+    run is restricted, a limit is reached, the Copilot's turn offers no
+    fetch). Such a call is denied with that text instead of asked about: a
+    card whose approval only leads to the refusal leads nowhere."""
     from oc8.agent.harness.pipeline import GateVerdict
 
     scope = web_access_scope(tool, arguments)
@@ -136,6 +146,11 @@ def web_access_verdict(
         )
     if scope is None or scope in approved:
         return None
+    if refusal:
+        # The runtimes show a denial as "ERROR: <reason>".
+        return GateVerdict(
+            effect="deny", rule="web_access", reason=refusal.removeprefix("ERROR: "), tier="read"
+        )
     if scope == WEB_SEARCH_SCOPE:
         preview = f"Web search: {_clip(str(arguments.get('query') or ''))}"
     else:
