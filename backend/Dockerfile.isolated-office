@@ -15,16 +15,19 @@ ENV UV_LINK_MODE=copy
 WORKDIR /build
 COPY pyproject.toml ./
 COPY src ./src
+# The document libraries, pinned to exact versions (backend/uv.lock's where
+# oc8 locks one too) and resolved together with oc8, so its own requirements
+# still hold. Bump them here deliberately, then run the image smoke test.
 RUN uv venv /opt/venv && VIRTUAL_ENV=/opt/venv uv pip install --no-cache --no-editable . \
- && VIRTUAL_ENV=/opt/venv uv pip install --no-cache \
-      python-pptx python-docx openpyxl pypdf pdfplumber markitdown defusedxml lxml pillow
+      python-pptx==1.0.2 python-docx==1.2.0 openpyxl==3.1.5 pypdf==6.16.2 \
+      pdfplumber==0.11.11 markitdown==0.1.9 defusedxml==0.7.1 lxml==6.1.2 pillow==13.0.0
 
 FROM docker.io/library/python:3.12-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libreoffice-core libreoffice-writer libreoffice-calc libreoffice-impress \
       poppler-utils fonts-liberation fonts-dejavu fonts-noto-core nodejs npm \
- && npm install --global pptxgenjs docx \
+ && npm install --global pptxgenjs@4.0.1 docx@9.16.2 \
  && npm cache clean --force \
  && mkdir -p /usr/share/doc/oc8-third-party \
  && cp /usr/share/doc/libreoffice-core/copyright /usr/share/doc/oc8-third-party/libreoffice-copyright \

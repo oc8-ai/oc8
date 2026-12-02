@@ -71,6 +71,12 @@ echo 'isolated runtime: ok'
     checks="$contract
 /opt/venv/bin/python -c 'import oc8.isolated_shell, httpx'
 test \"\$(command -v python3)\" = /opt/venv/bin/python3
+/opt/venv/bin/python - <<'PY'
+import importlib.metadata as md
+names = {d.metadata['Name'].lower() for d in md.distributions()}
+extra = sorted(n for n in names if n.startswith('oc8') and n != 'oc8')
+assert not extra, extra
+PY
 soffice --headless --version
 python -c 'import pptx, docx, openpyxl'
 node -e \"require('pptxgenjs')\"
