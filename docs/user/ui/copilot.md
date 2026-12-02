@@ -266,8 +266,9 @@ your chats only.
   to use it, the steps). Only you and your Copilot read it; an administrator
   sees its name and that it is yours, never the text. You can keep up to 30,
   switch each off without deleting it, and they go when your account does.
-- **From your organisation:** switch on any of your organisation's
-  [skills](skills.md) for yourself. One marked "On for everyone" was switched
+- **From your organisation:** switch on your organisation's
+  [skills](skills.md) for yourself: the ones your administrator released, or
+  all of them if your organisation allows that. One marked "On for everyone" was switched
   on by an administrator and stays on. A skill that uses a system works where
   you may use that system; it gives you no access you do not have. A skill you
   chose follows its latest published version.

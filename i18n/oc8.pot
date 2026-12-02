@@ -530,6 +530,9 @@ msgstr ""
 msgid "All runs"
 msgstr ""
 
+msgid "All skills"
+msgstr ""
+
 msgid "All skills already assigned."
 msgstr ""
 
@@ -2867,6 +2870,9 @@ msgstr ""
 msgid "Everyone"
 msgstr ""
 
+msgid "Everyone can see every skill's name and read its instructions through their Copilot."
+msgstr ""
+
 msgid "everything"
 msgstr ""
 
@@ -4724,6 +4730,9 @@ msgstr ""
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
+msgid "Only the ones I release"
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -4935,6 +4944,9 @@ msgid "Paused"
 msgstr ""
 
 msgid "People"
+msgstr ""
+
+msgid "People may switch it on for themselves"
 msgstr ""
 
 msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
@@ -6209,6 +6221,9 @@ msgstr ""
 msgid "skills found"
 msgstr ""
 
+msgid "Skills people may switch on for their own Copilot"
+msgstr ""
+
 msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
 msgstr ""
 
@@ -7284,6 +7299,9 @@ msgid "Throttle"
 msgstr ""
 
 msgid "Throttle — slow requests"
+msgstr ""
+
+msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
 msgid "Tier"

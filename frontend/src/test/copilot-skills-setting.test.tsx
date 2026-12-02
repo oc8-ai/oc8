@@ -38,9 +38,15 @@ function renderSetting() {
 
 describe("CopilotSkillsSetting", () => {
   const owners = vi.fn();
-  const skills = (rows: CopilotSkillDTO[]) =>
+  const skills = (rows: CopilotSkillDTO[], choice: "released" | "all" = "all") =>
     get.mockImplementation((path: string) =>
-      Promise.resolve(path === "/settings/copilot/personal-skills" ? owners() : rows),
+      Promise.resolve(
+        path === "/settings/copilot/personal-skills"
+          ? owners()
+          : path === "/settings/copilot"
+            ? { maxActiveFollowups: 20, personalSkillChoice: choice }
+            : rows,
+      ),
     );
 
   beforeEach(() => {
@@ -103,6 +109,46 @@ describe("CopilotSkillsSetting", () => {
     );
   });
 
+  it("lets an admin release single skills for people, or open all of them", async () => {
+    skills(
+      [
+        skill({ released: true }),
+        skill({ skillId: "s2", name: "Quotes" }),
+        // On for everyone already: nothing left to release.
+        skill({ skillId: "s3", name: "Onboarding", enabled: true }),
+      ],
+      "released",
+    );
+    renderSetting();
+    const boxes = await screen.findAllByRole("checkbox", {
+      name: "People may switch it on for themselves",
+    });
+    expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([true, false]);
+    fireEvent.click(boxes[1]);
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("/settings/copilot/skills/s2/release", { released: true }),
+    );
+
+    const mode = screen.getByRole("combobox", {
+      name: /Skills people may switch on for their own Copilot/,
+    });
+    expect(mode).toHaveValue("released");
+    fireEvent.change(mode, { target: { value: "all" } });
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("/settings/copilot", {
+        maxActiveFollowups: 20,
+        personalSkillChoice: "all",
+      }),
+    );
+  });
+
+  it("offers no single release once every skill may be chosen", async () => {
+    skills([skill({})], "all");
+    renderSetting();
+    await screen.findByText(/read its instructions through their Copilot/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("shows the list read-only to somebody who may not manage settings", async () => {
     may.mockReturnValue(false);
     skills([skill({ enabled: true, semver: "1.1.0", pinnedSemver: "1.0.0" })]);
@@ -132,13 +178,15 @@ describe("CopilotSkillsSetting: personal skills", () => {
   it("shows an admin whose skills exist and their names, nothing more", async () => {
     get.mockReset().mockImplementation((path: string) =>
       Promise.resolve(
-        path === "/settings/copilot/personal-skills"
-          ? [
-              { memberId: "a", memberName: "Lisa", name: "My offers", enabled: true },
-              { memberId: "a", memberName: "Lisa", name: "Follow-ups", enabled: false },
-              { memberId: "b", memberName: "Omar", name: "Reviews", enabled: true },
-            ]
-          : [skill({})],
+        path === "/settings/copilot"
+          ? { maxActiveFollowups: 20, personalSkillChoice: "released" }
+          : path === "/settings/copilot/personal-skills"
+            ? [
+                { memberId: "a", memberName: "Lisa", name: "My offers", enabled: true },
+                { memberId: "a", memberName: "Lisa", name: "Follow-ups", enabled: false },
+                { memberId: "b", memberName: "Omar", name: "Reviews", enabled: true },
+              ]
+            : [skill({})],
       ),
     );
     may.mockReset().mockReturnValue(true);

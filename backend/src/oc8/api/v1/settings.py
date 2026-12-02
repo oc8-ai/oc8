@@ -26,7 +26,12 @@ from oc8.auth.two_factor_policy import (
 )
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
 from oc8.copilot.followups import max_active_followups
-from oc8.copilot.member_skills import personal_skill_owners
+from oc8.copilot.member_skills import (
+    personal_choice,
+    personal_skill_owners,
+    release_skill,
+    set_personal_choice,
+)
 from oc8.copilot.skills import (
     CopilotSkill,
     list_copilot_skills,
@@ -49,6 +54,10 @@ class HireApprovalSetting(BaseModel):
 
 class CopilotSettings(CamelModel):
     max_active_followups: int = Field(ge=1, le=100)
+    #: Which organisation skills a person may switch on for their own
+    #: Copilot: the ones released one by one ("released"), or every one
+    #: ("all"). Omitted on a write, it stays as it is.
+    personal_skill_choice: Literal["released", "all"] | None = None
 
 
 class CopilotSkillDTO(CamelModel):
@@ -63,6 +72,12 @@ class CopilotSkillDTO(CamelModel):
     enabled: bool
     #: Set while the Copilot still runs an older version than `semver`.
     pinned_semver: str | None = None
+    #: Released for people to switch on for themselves.
+    released: bool = False
+
+
+class CopilotSkillRelease(CamelModel):
+    released: bool
 
 
 class CopilotSkillSwitch(CamelModel):
@@ -240,7 +255,8 @@ async def put_hire_approval(
 )
 async def get_copilot_settings(db: DbSession, principal: CurrentPrincipal) -> CopilotSettings:
     return CopilotSettings(
-        max_active_followups=await max_active_followups(db, tenant_id=principal.tenant_id)
+        max_active_followups=await max_active_followups(db, tenant_id=principal.tenant_id),
+        personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
     )
 
 
@@ -259,6 +275,10 @@ async def put_copilot_settings(
         **organization.settings,
         "copilot_max_active_followups": body.max_active_followups,
     }
+    if body.personal_skill_choice is not None:
+        await set_personal_choice(
+            db, tenant_id=principal.tenant_id, choice=body.personal_skill_choice
+        )
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -270,7 +290,10 @@ async def put_copilot_settings(
         principal=principal,
     )
     await db.commit()
-    return body
+    return CopilotSettings(
+        max_active_followups=body.max_active_followups,
+        personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
+    )
 
 
 def _copilot_skill_dto(skill: CopilotSkill) -> CopilotSkillDTO:
@@ -283,6 +306,7 @@ def _copilot_skill_dto(skill: CopilotSkill) -> CopilotSkillDTO:
         systems=list(skill.systems),
         enabled=skill.enabled,
         pinned_semver=skill.pinned_semver,
+        released=skill.released,
     )
 
 
@@ -348,6 +372,44 @@ async def put_copilot_skill(
         actor_id=None,
         category="admin",
         action="copilot.skill.enabled" if body.enabled else "copilot.skill.disabled",
+        resource={"skill_id": str(skill_id), "skill": skill.name, "by": principal.subject},
+        principal=principal,
+    )
+    await db.commit()
+    return _copilot_skill_dto(skill)
+
+
+@router.put(
+    "/settings/copilot/skills/{skill_id}/release",
+    response_model=CopilotSkillDTO,
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def put_copilot_skill_release(
+    skill_id: uuid.UUID, body: CopilotSkillRelease, db: DbSession, principal: CurrentPrincipal
+) -> CopilotSkillDTO:
+    """Release a skill for people to switch on for their own Copilot, or take
+    that back: who chose it stops getting it from their next turn."""
+    if not await release_skill(
+        db, tenant_id=principal.tenant_id, skill_id=skill_id, released=body.released
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "skill not found")
+    skill = next(
+        (
+            s
+            for s in await list_copilot_skills(db, tenant_id=principal.tenant_id)
+            if s.skill_id == skill_id
+        ),
+        None,
+    )
+    if skill is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "skill not found")
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="copilot.skill.released" if body.released else "copilot.skill.release_revoked",
         resource={"skill_id": str(skill_id), "skill": skill.name, "by": principal.subject},
         principal=principal,
     )

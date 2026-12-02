@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
-from oc8.copilot.member_skills import skill_systems
+from oc8.copilot.member_skills import released_skill_ids, skill_systems
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,10 @@ class CopilotSkill:
     #: published version reaches an assignment only when it is moved. None
     #: when off, or on the current version.
     pinned_semver: str | None = None
+    #: An admin released it for people to switch on for themselves
+    #: (`oc8.copilot.member_skills`). Counts while the organisation's mode
+    #: is "released"; under "all" every skill may be chosen.
+    released: bool = False
 
 
 async def _assignments(
@@ -71,6 +75,7 @@ async def list_copilot_skills(db: AsyncSession, *, tenant_id: uuid.UUID) -> list
         )
         if assignment.enabled
     }
+    released = await released_skill_ids(db, tenant_id=tenant_id)
     rows = await db.execute(
         select(m.Skill, m.SkillVersion)
         .join(m.SkillVersion, m.SkillVersion.id == m.Skill.current_version_id)
@@ -79,6 +84,7 @@ async def list_copilot_skills(db: AsyncSession, *, tenant_id: uuid.UUID) -> list
     )
     return [
         CopilotSkill(
+            released=skill.id in released,
             skill_id=skill.id,
             name=skill.name,
             description=skill.description or "",

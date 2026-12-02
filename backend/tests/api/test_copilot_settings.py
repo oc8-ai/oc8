@@ -37,7 +37,10 @@ async def test_copilot_settings_read_write_and_validate(app_session: AppSessionF
     async with LifespanManager(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
             got = await c.get("/api/v1/settings/copilot", headers=_headers(tenant))
-            assert got.status_code == 200 and got.json() == {"maxActiveFollowups": 20}
+            assert got.status_code == 200 and got.json() == {
+                "maxActiveFollowups": 20,
+                "personalSkillChoice": "released",
+            }
 
             forbidden = await c.put(
                 "/api/v1/settings/copilot",
@@ -59,6 +62,22 @@ async def test_copilot_settings_read_write_and_validate(app_session: AppSessionF
                 json={"maxActiveFollowups": 5},
                 headers=_headers(tenant),
             )
-            assert put.status_code == 200 and put.json() == {"maxActiveFollowups": 5}
+            # A write that names no mode leaves it as it is.
+            assert put.status_code == 200 and put.json() == {
+                "maxActiveFollowups": 5,
+                "personalSkillChoice": "released",
+            }
+            opened = await c.put(
+                "/api/v1/settings/copilot",
+                json={"maxActiveFollowups": 5, "personalSkillChoice": "all"},
+                headers=_headers(tenant),
+            )
+            assert opened.json()["personalSkillChoice"] == "all"
             got = await c.get("/api/v1/settings/copilot", headers=_headers(tenant))
-            assert got.json() == {"maxActiveFollowups": 5}
+            assert got.json() == {"maxActiveFollowups": 5, "personalSkillChoice": "all"}
+            bad = await c.put(
+                "/api/v1/settings/copilot",
+                json={"maxActiveFollowups": 5, "personalSkillChoice": "anyone"},
+                headers=_headers(tenant),
+            )
+            assert bad.status_code == 422

@@ -44,6 +44,70 @@ MAX_OWN_SKILLS = 30
 ChoiceState = Literal["everyone", "mine", "off"]
 
 
+#: Which organisation skills a person may switch on for themselves
+#: (`organization.settings["copilot_personal_skill_choice"]`): "released",
+#: the ones an admin released (the default), or "all". Choosing a skill lets
+#: its text be read through the Copilot, so an organisation whose skills hold
+#: what not everybody should read releases them one by one.
+PersonalChoice = Literal["released", "all"]
+PERSONAL_CHOICE_KEY = "copilot_personal_skill_choice"
+RELEASED_IDS_KEY = "copilot_personal_skill_ids"
+
+
+async def personal_choice(db: AsyncSession, *, tenant_id: uuid.UUID) -> PersonalChoice:
+    org = await db.get(m.Organization, tenant_id)
+    stored = org.settings.get(PERSONAL_CHOICE_KEY) if org is not None else None
+    return "all" if stored == "all" else "released"
+
+
+async def released_skill_ids(db: AsyncSession, *, tenant_id: uuid.UUID) -> set[uuid.UUID]:
+    """The skills an admin released for personal choice. Kept whatever the
+    mode, so switching to "all" and back loses nothing."""
+    org = await db.get(m.Organization, tenant_id)
+    stored = org.settings.get(RELEASED_IDS_KEY) if org is not None else None
+    out: set[uuid.UUID] = set()
+    for raw in stored if isinstance(stored, list) else []:
+        try:
+            out.add(uuid.UUID(str(raw)))
+        except ValueError:
+            continue
+    return out
+
+
+async def choosable_skill_ids(db: AsyncSession, *, tenant_id: uuid.UUID) -> set[uuid.UUID] | None:
+    """The organisation skills a person may switch on for themselves; None
+    for all of them. Asked on every list, switch and load: a release taken
+    back, or the mode tightened, counts from the next turn."""
+    if await personal_choice(db, tenant_id=tenant_id) == "all":
+        return None
+    return await released_skill_ids(db, tenant_id=tenant_id)
+
+
+async def set_personal_choice(
+    db: AsyncSession, *, tenant_id: uuid.UUID, choice: PersonalChoice
+) -> None:
+    org = await db.get(m.Organization, tenant_id)
+    if org is not None:
+        org.settings = {**org.settings, PERSONAL_CHOICE_KEY: choice}
+        await db.flush()
+
+
+async def release_skill(
+    db: AsyncSession, *, tenant_id: uuid.UUID, skill_id: uuid.UUID, released: bool
+) -> bool:
+    """Release an organisation skill for personal choice, or take that back.
+    False for a skill the organisation does not have."""
+    skill = await db.get(m.Skill, skill_id)
+    org = await db.get(m.Organization, tenant_id)
+    if org is None or skill is None or skill.tenant_id != tenant_id or skill.deleted_at is not None:
+        return False
+    ids = await released_skill_ids(db, tenant_id=tenant_id)
+    ids = ids | {skill_id} if released else ids - {skill_id}
+    org.settings = {**org.settings, RELEASED_IDS_KEY: sorted(str(i) for i in ids)}
+    await db.flush()
+    return True
+
+
 class MemberSkillError(ValueError):
     """A person's skill that cannot be stored; `code` is what the route says."""
 
@@ -222,6 +286,7 @@ async def list_organisation_choices(
         s.skill_id for s in await load_assigned_skills(db, agent=assistant, tenant_id=tenant_id)
     }
     chosen = await _chosen_ids(db, tenant_id=tenant_id, member_id=member_id)
+    choosable = await choosable_skill_ids(db, tenant_id=tenant_id)
     rows = await db.execute(
         select(m.Skill, m.SkillVersion)
         .join(m.SkillVersion, m.SkillVersion.id == m.Skill.current_version_id)
@@ -239,6 +304,9 @@ async def list_organisation_choices(
             else ("mine" if skill.id in chosen else "off"),
         )
         for skill, version in rows.all()
+        # What the Copilot offers everyone is theirs to see; of the rest,
+        # only what they may choose -- not even the name of another.
+        if skill.id in for_everyone or choosable is None or skill.id in choosable
     ]
 
 
@@ -259,6 +327,10 @@ async def choose_organisation_skill(
         or skill.deleted_at is not None
         or skill.current_version_id is None
     ):
+        return False
+    choosable = await choosable_skill_ids(db, tenant_id=tenant_id)
+    # Switching off is always allowed; on only for a skill they may choose.
+    if enabled and choosable is not None and skill_id not in choosable:
         return False
     chosen = skill_id in await _chosen_ids(db, tenant_id=tenant_id, member_id=member_id)
     if enabled and not chosen:
@@ -304,6 +376,10 @@ async def member_loaded_skills(
         return name
 
     chosen = await _chosen_ids(db, tenant_id=tenant_id, member_id=member_id)
+    choosable = await choosable_skill_ids(db, tenant_id=tenant_id)
+    if choosable is not None:
+        # A choice made while the skill was released does not outlast it.
+        chosen &= choosable
     if chosen:
         rows = await db.execute(
             select(m.Skill, m.SkillVersion)

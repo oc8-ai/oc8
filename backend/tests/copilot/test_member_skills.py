@@ -40,6 +40,23 @@ def _client(app: object) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")  # type: ignore[arg-type]
 
 
+async def _mode(db: Any, tenant: uuid.UUID, choice: str) -> None:
+    """The organisation row with its personal-choice mode."""
+    org = await db.get(m.Organization, tenant)
+    if org is None:
+        org = m.Organization(
+            id=tenant,
+            slug=f"t{tenant.hex[:6]}",
+            name="T",
+            tier="standard",
+            region="eu",
+            settings={},
+        )
+        db.add(org)
+        await db.flush()
+    await ms.set_personal_choice(db, tenant_id=tenant, choice=choice)  # type: ignore[arg-type]
+
+
 async def _org_skill(
     db: Any, tenant: uuid.UUID, name: str, *, tools: list[Any] | None = None
 ) -> m.Skill:
@@ -98,6 +115,7 @@ async def test_a_person_s_own_and_chosen_skills_reach_only_their_own_copilot_cha
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
+        await _mode(db, tenant, "all")
         lisa = await copilot_seat(db, tenant, "lisa@example.com")
         omar = await copilot_seat(db, tenant, "omar@example.com")
         everyone = await _org_skill(db, tenant, "Refunds")
@@ -178,6 +196,7 @@ async def test_the_api_serves_and_changes_only_the_caller_s_own_set(
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
+        await _mode(db, tenant, "all")
         everyone = await _org_skill(db, tenant, "Refunds")
         quotes = await _org_skill(db, tenant, "Quotes", tools=["odoo"])
         await set_copilot_skill(db, tenant_id=tenant, skill_id=everyone.id, enabled=True)
@@ -268,6 +287,7 @@ async def test_a_person_keeps_a_limited_number_and_takes_them_along_when_they_le
     monkeypatch.setattr(ms, "MAX_OWN_SKILLS", 2)
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
+        await _mode(db, tenant, "all")
         lisa = await copilot_seat(db, tenant, "lisa@example.com")
         skill = await _org_skill(db, tenant, "Quotes")
         for name in ("One", "Two"):
@@ -291,3 +311,54 @@ async def test_a_person_keeps_a_limited_number_and_takes_them_along_when_they_le
                 (await db.execute(select(model).where(model.tenant_id == tenant))).scalars().all()
             )
             assert left == []
+
+
+async def test_by_default_a_person_chooses_only_among_the_skills_an_admin_released(
+    app_session: AppSessionFactory,
+) -> None:
+    """Choosing a skill lets its text be read through the Copilot. Unless the
+    organisation opens all of them, a skill nobody released is not offered,
+    not named, not switched on -- and a release taken back ends the choice."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _mode(db, tenant, "released")
+        lisa = await copilot_seat(db, tenant, "lisa@example.com")
+        everyone = await _org_skill(db, tenant, "Refunds")
+        open_one = await _org_skill(db, tenant, "Quotes")
+        closed = await _org_skill(db, tenant, "Pricing rules")
+        await set_copilot_skill(db, tenant_id=tenant, skill_id=everyone.id, enabled=True)
+        assert await ms.personal_choice(db, tenant_id=tenant) == "released"
+        assert await ms.release_skill(db, tenant_id=tenant, skill_id=open_one.id, released=True)
+
+        async def names() -> list[tuple[str, str]]:
+            rows = await ms.list_organisation_choices(
+                db, tenant_id=tenant, member_id=lisa.member_id
+            )
+            return [(r.name, r.state) for r in rows]
+
+        async def choose(skill: m.Skill) -> bool:
+            return await ms.choose_organisation_skill(
+                db, tenant_id=tenant, member_id=lisa.member_id, skill_id=skill.id, enabled=True
+            )
+
+        assert await names() == [("Quotes", "off"), ("Refunds", "everyone")]
+        assert await choose(closed) is False
+        assert await choose(open_one) is True
+        assert [n for n, _ in await _offered(db, tenant, lisa)] == ["Refunds", "Quotes"]
+
+        # Taken back: gone from the next turn and from the list.
+        await ms.release_skill(db, tenant_id=tenant, skill_id=open_one.id, released=False)
+        assert [n for n, _ in await _offered(db, tenant, lisa)] == ["Refunds"]
+        assert await names() == [("Refunds", "everyone")]
+
+        # Opened for all: everything may be chosen, and the earlier choice counts again.
+        await ms.set_personal_choice(db, tenant_id=tenant, choice="all")
+        assert await names() == [
+            ("Pricing rules", "off"),
+            ("Quotes", "mine"),
+            ("Refunds", "everyone"),
+        ]
+        assert await choose(closed) is True
+        # Tightened again: the release list was kept, nothing else leaks.
+        await ms.set_personal_choice(db, tenant_id=tenant, choice="released")
+        assert [n for n, _ in await _offered(db, tenant, lisa)] == ["Refunds"]

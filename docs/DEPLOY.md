@@ -723,7 +723,12 @@ connections themselves.
   /copilot/skills/own/{id}`. What a person writes is private: `GET
   /settings/copilot/personal-skills` (`settings:view`) answers the owner and
   the name only. The text is stored unencrypted like chat content, is part
-  of a backup, and is deleted when the member is. A chosen organisation skill
+  of a backup, and is deleted when the member is. Which organisation skills a
+  person may choose is the organisation's setting (`GET`/`PUT
+  /settings/copilot`, `personalSkillChoice`): `released`, the default, means
+  only skills an admin released (`PUT
+  /settings/copilot/skills/{skill_id}/release`), `all` every skill. Whoever
+  may choose a skill can read its text through the Copilot. A chosen organisation skill
   follows its current version, and its required systems are not checked
   against a department frame (as for the Copilot's own skills).
 - **Upgrading to 0.39.0:** no migration. An admin can give the Copilot
