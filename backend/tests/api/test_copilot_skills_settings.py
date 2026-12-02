@@ -265,3 +265,74 @@ async def test_publishing_with_move_assignments_takes_the_copilot_along(
             body = published.json()
             assert (body["assignmentsUpdated"], body["assignmentsSkipped"]) == (1, 0)
     assert await _loaded(app_session, tenant) == [("Refunds", "Check the invoice in Odoo first.")]
+
+
+async def test_all_skills_are_switched_at_once_or_only_the_ones_named(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _org(db, tenant)
+        a = await _skill(db, tenant, "Alpha")
+        b = await _skill(db, tenant, "Beta")
+        await _skill(db, tenant, "Gamma")
+        await db.commit()
+
+    app = create_app()
+    url = "/api/v1/settings/copilot/skills"
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            forbidden = await c.put(
+                url, json={"enabled": True}, headers=_headers(tenant, "operator")
+            )
+            assert forbidden.status_code == 403
+
+            # Alpha is on already, on 1.0.0, and a newer version is published.
+            await c.put(f"{url}/{a.id}", json={"enabled": True}, headers=_headers(tenant))
+            async with app_session(tenant) as db:
+                await _version(db, await db.get(m.Skill, a.id), "1.1.0")
+                await db.commit()
+
+            everything = await c.put(url, json={"enabled": True}, headers=_headers(tenant))
+            assert everything.status_code == 200
+            rows = {s["name"]: s for s in everything.json()}
+            assert [s["enabled"] for s in rows.values()] == [True, True, True]
+            # Sweeping all on does not move a version: that is asked for per skill.
+            assert rows["Alpha"]["pinnedSemver"] == "1.0.0"
+            assert sorted(n for n, _ in await _loaded(app_session, tenant)) == [
+                "Alpha",
+                "Beta",
+                "Gamma",
+            ]
+
+            some = await c.put(
+                url,
+                json={"enabled": False, "skillIds": [str(a.id), str(b.id), str(uuid.uuid4())]},
+                headers=_headers(tenant),
+            )
+            assert [(s["name"], s["enabled"]) for s in some.json()] == [
+                ("Alpha", False),
+                ("Beta", False),
+                ("Gamma", True),
+            ]
+            assert [n for n, _ in await _loaded(app_session, tenant)] == ["Gamma"]
+
+            # Nothing left to change: no audit entry for a switch that did nothing.
+            await c.put(url, json={"enabled": True, "skillIds": []}, headers=_headers(tenant))
+
+    async with app_session(tenant) as db:
+        swept = (
+            (
+                await db.execute(
+                    select(m.AuditEvent.action, m.AuditEvent.resource)
+                    .where(m.AuditEvent.action.like("copilot.skills.%"))
+                    .order_by(m.AuditEvent.ts)
+                )
+            )
+            .tuples()
+            .all()
+        )
+    assert [(action, resource["skills"]) for action, resource in swept] == [
+        ("copilot.skills.enabled", 2),
+        ("copilot.skills.disabled", 2),
+    ]

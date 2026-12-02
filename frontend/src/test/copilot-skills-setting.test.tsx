@@ -73,12 +73,39 @@ describe("CopilotSkillsSetting", () => {
     );
   });
 
+  it("switches every skill on at once, and with a filter only the ones shown", async () => {
+    get.mockResolvedValue(
+      Array.from({ length: 9 }, (_, i) =>
+        skill({ skillId: `s${i}`, name: `Skill ${i}`, enabled: i === 0 }),
+      ),
+    );
+    renderSetting();
+    fireEvent.click(await screen.findByRole("button", { name: "Switch all on" }));
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("/settings/copilot/skills", { enabled: true }),
+    );
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter skills" }), {
+      target: { value: "skill 0" },
+    });
+    // The one shown is on already: nothing to switch on, one to switch off.
+    expect(screen.getByRole("button", { name: "Switch these 1 on" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Switch these 1 off" }));
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("/settings/copilot/skills", {
+        enabled: false,
+        skillIds: ["s0"],
+      }),
+    );
+  });
+
   it("shows the list read-only to somebody who may not manage settings", async () => {
     may.mockReturnValue(false);
     get.mockResolvedValue([skill({ enabled: true, semver: "1.1.0", pinnedSemver: "1.0.0" })]);
     renderSetting();
     expect(await screen.findByRole("switch")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Switch all/ })).toBeNull();
   });
 
   it("points to the skills page when there is none, and filters a long list", async () => {

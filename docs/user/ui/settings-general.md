@@ -41,6 +41,9 @@ everyone Copilot works for; Copilot loads it when a request calls for it,
 like any other agent does. Skills that are off stay with the agents they are
 assigned to.
 
+- **Switch all on** and **Switch all off** change every skill at once. With
+  a filter typed in, they change only the skills shown. A skill that is
+  already on keeps the version Copilot has.
 - A skill that uses a system (it says "Uses odoo", for example) works only
   for a person who may use that system: Copilot reaches a system through the
   person it acts for, never on its own. Switching the skill on gives nobody

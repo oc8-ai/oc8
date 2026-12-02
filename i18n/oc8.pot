@@ -1685,6 +1685,9 @@ msgstr ""
 msgid "Could not change the skill."
 msgstr ""
 
+msgid "Could not change the skills."
+msgstr ""
+
 msgid "Could not change your email."
 msgstr ""
 
@@ -6387,6 +6390,12 @@ msgid "Suspended"
 msgstr ""
 
 msgid "Switch"
+msgstr ""
+
+msgid "Switch all off"
+msgstr ""
+
+msgid "Switch all on"
 msgstr ""
 
 msgid "Switch chat"

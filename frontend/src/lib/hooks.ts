@@ -994,6 +994,16 @@ export function useSetCopilotSkill() {
   });
 }
 
+/** Several skills at once: the ones named, or every skill when omitted. */
+export function useSetCopilotSkills() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { enabled: boolean; skillIds?: string[] }) =>
+      api.put<CopilotSkillDTO[]>("/settings/copilot/skills", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot", "skills"] }),
+  });
+}
+
 // ---- Personal departments (admin) ----
 export interface PersonalDepartmentsSettingDTO {
   enabled: boolean;

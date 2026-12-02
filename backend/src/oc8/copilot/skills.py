@@ -100,18 +100,51 @@ async def list_copilot_skills(db: AsyncSession, *, tenant_id: uuid.UUID) -> list
     ]
 
 
+def _usable(skill: m.Skill | None, tenant_id: uuid.UUID) -> bool:
+    return (
+        skill is not None
+        and skill.tenant_id == tenant_id
+        and skill.deleted_at is None
+        and skill.current_version_id is not None
+    )
+
+
+async def _switch(
+    db: AsyncSession,
+    *,
+    assistant: m.Agent,
+    skill: m.Skill,
+    mine: list[m.SkillAssignment],
+    enabled: bool,
+) -> None:
+    """`mine`: the Copilot's assignments of any version of `skill`."""
+    current = next((a for a in mine if a.skill_version_id == skill.current_version_id), None)
+    for assignment in mine:
+        # Off removes it; on leaves one assignment, of the current version.
+        if not enabled or assignment is not current:
+            await db.delete(assignment)
+    if not enabled:
+        return
+    if current is None:
+        db.add(
+            m.SkillAssignment(
+                tenant_id=skill.tenant_id,
+                agent_id=assistant.id,
+                skill_version_id=skill.current_version_id,
+                enabled=True,
+            )
+        )
+    else:
+        current.enabled = True
+
+
 async def set_copilot_skill(
     db: AsyncSession, *, tenant_id: uuid.UUID, skill_id: uuid.UUID, enabled: bool
 ) -> CopilotSkill | None:
     """Switch one skill on or off for the Copilot. None for a skill the
     organisation does not have (or that has no version yet)."""
     skill = await db.get(m.Skill, skill_id)
-    if (
-        skill is None
-        or skill.tenant_id != tenant_id
-        or skill.deleted_at is not None
-        or skill.current_version_id is None
-    ):
+    if skill is None or not _usable(skill, tenant_id):
         return None
     assistant = await get_or_create_assistant(db, tenant_id=tenant_id)
     mine = [
@@ -121,25 +154,47 @@ async def set_copilot_skill(
         )
         if of_skill == skill_id
     ]
-    current = next((a for a in mine if a.skill_version_id == skill.current_version_id), None)
-    for assignment in mine:
-        # Off removes it; on leaves one assignment, of the current version.
-        if not enabled or assignment is not current:
-            await db.delete(assignment)
-    if enabled:
-        if current is None:
-            db.add(
-                m.SkillAssignment(
-                    tenant_id=tenant_id,
-                    agent_id=assistant.id,
-                    skill_version_id=skill.current_version_id,
-                    enabled=True,
-                )
-            )
-        else:
-            current.enabled = True
+    await _switch(db, assistant=assistant, skill=skill, mine=mine, enabled=enabled)
     await db.flush()
     return next(
         (s for s in await list_copilot_skills(db, tenant_id=tenant_id) if s.skill_id == skill_id),
         None,
     )
+
+
+async def set_copilot_skills(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    enabled: bool,
+    skill_ids: list[uuid.UUID] | None = None,
+) -> tuple[list[CopilotSkill], int]:
+    """Switch several skills at once: those named, or every skill of the
+    organisation. Returns the list as it then stands and how many changed.
+
+    On leaves a skill that is already on as it is, on the version the Copilot
+    has: moving a version is asked for skill by skill, not swept along."""
+    assistant = await get_or_create_assistant(db, tenant_id=tenant_id)
+    stmt = select(m.Skill).where(
+        m.Skill.tenant_id == tenant_id,
+        m.Skill.deleted_at.is_(None),
+        m.Skill.current_version_id.is_not(None),
+    )
+    if skill_ids is not None:
+        stmt = stmt.where(m.Skill.id.in_(skill_ids))
+    skills = list((await db.execute(stmt)).scalars().all())
+    by_skill: dict[uuid.UUID, list[m.SkillAssignment]] = {}
+    for assignment, of_skill, _semver in await _assignments(
+        db, tenant_id=tenant_id, agent_id=assistant.id
+    ):
+        by_skill.setdefault(of_skill, []).append(assignment)
+    changed = 0
+    for skill in skills:
+        mine = by_skill.get(skill.id, [])
+        is_on = any(a.enabled for a in mine)
+        if is_on == enabled:
+            continue
+        await _switch(db, assistant=assistant, skill=skill, mine=mine, enabled=enabled)
+        changed += 1
+    await db.flush()
+    return await list_copilot_skills(db, tenant_id=tenant_id), changed
