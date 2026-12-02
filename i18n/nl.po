@@ -1717,6 +1717,11 @@ msgstr "De run kon niet worden geannuleerd"
 msgid "Could not change the skill."
 msgstr "Skill aanmaken mislukt."
 
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Could not change the skills."
+msgstr "Skill aanmaken mislukt."
+
 msgid "Could not change your email."
 msgstr "Je e-mailadres wijzigen mislukt."
 
@@ -6494,6 +6499,16 @@ msgstr "Opgeschort"
 
 msgid "Switch"
 msgstr "Wisselen"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch all off"
+msgstr "Indeling wisselen"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch all on"
+msgstr "Indeling wisselen"
 
 msgid "Switch chat"
 msgstr "Van chat wisselen"
