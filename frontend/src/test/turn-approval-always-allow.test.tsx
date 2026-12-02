@@ -88,4 +88,23 @@ describe("the write card's always allow", () => {
       expect.anything(),
     );
   });
+
+  it("names the web host or web search on a scoped card, and keeps the old text otherwise", () => {
+    const { unmount } = render(<Card approval={{ ...write, scope: "example.com" }} />);
+    expect(
+      screen.getByRole("checkbox", { name: /always allow example\.com/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/only this host, only for you/i)).toBeInTheDocument();
+    expect(screen.queryByText(ALWAYS)).toBeNull();
+    unmount();
+
+    const search = render(<Card approval={{ ...write, scope: "search:web" }} />);
+    expect(screen.getByRole("checkbox", { name: /always allow web search/i })).toBeInTheDocument();
+    expect(screen.getByText(/only web searches, only for you/i)).toBeInTheDocument();
+    search.unmount();
+
+    render(<Card approval={write} />);
+    expect(screen.getByRole("checkbox", { name: ALWAYS })).toBeInTheDocument();
+    expect(screen.getByText(/only this tool on this connection/i)).toBeInTheDocument();
+  });
 });

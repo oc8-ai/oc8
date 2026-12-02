@@ -39,6 +39,7 @@ import {
   type Clarification,
 } from "@/lib/hooks";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
+import { scopedAlwaysAllow } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
@@ -715,12 +716,9 @@ export function ApprovalPane({
   const [always, setAlways] = useState(false);
   // A held web call the person may always allow for this one host (or for web
   // search): the server says so, and names the scope.
-  const alwaysLabel =
-    approval.alwaysAllowOffered && approval.scope
-      ? approval.scope === "search:web"
-        ? t("Always allow web search", "Websuche immer erlauben")
-        : t(`Always allow ${approval.scope}`, `${approval.scope} immer erlauben`)
-      : null;
+  const alwaysLabel = approval.alwaysAllowOffered
+    ? (scopedAlwaysAllow(approval, t)?.label ?? null)
+    : null;
 
   const toolArguments = Object.entries(approval.toolArguments ?? {});
   // Truthiness, not `!= null`: `amount_text` is a free-text column and an empty
