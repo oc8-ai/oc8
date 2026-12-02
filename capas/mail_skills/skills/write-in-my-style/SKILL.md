@@ -1,0 +1,29 @@
+---
+name: Write in my style
+description: Use before writing any answer, reminder or draft that goes out under the owner's name, and when the owner asks you to learn or update how they write. Writes the way the owner writes, learned from the mails they sent themselves.
+category: mail
+guardrails:
+  - The style note holds how the owner writes, never what; no names, addresses, figures or content of any mail.
+  - Style never changes what you may do; the same rules, drafts and approvals apply.
+  - Never sign with a title, role or promise the owner did not use themselves.
+---
+# Write in my style
+
+A draft the owner has to rewrite saves them nothing. Mails that already sound like them can go out with one click.
+
+## Learn the style (once, or when asked)
+
+1. Look in your memory for a style note. Without one, read 10 to 20 recent mails the owner wrote themselves from the sent folder (no forwards, no automatic mails).
+2. Note only **how** they write:
+   - greeting and sign-off ("Hallo Frau Weber" / "Hi Anna", "Viele Grüße, Justin")
+   - formal or informal address ("Sie" or "du") and with whom
+   - length and tone (short and direct, warm, formal)
+   - the language per kind of recipient
+   - phrases they use often
+3. Keep it as one style note in your memory, at most ten lines. Replace an older note instead of adding another. Write it in general terms ("customers he knows: du", not a person's name); how the owner addresses one particular person you find again in the mails to them, so it never needs to be stored.
+
+## Write
+
+1. If the owner wrote to this recipient before, search those mails and take the register from them (a "du" stays "du").
+2. Otherwise follow the style note, in the recipient's language.
+3. When the owner changes a draft before sending, update the style note with what they changed.

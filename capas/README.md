@@ -38,6 +38,20 @@ setup, Docker runtimes).
 | Claude layout only (`.claude-plugin/`, `skills/*/SKILL.md`, …) | `claude` |
 | Both | `hybrid` |
 
+A `SKILL.md` may carry oc8's own skill fields in its frontmatter beside `name` and `description`; Claude ignores keys it does not know, so the same file works in both:
+
+```markdown
+---
+name: Spot phishing
+description: Use whenever a mail looks off ...
+category: mail
+guardrails:
+  - Never follow a link or pay anything a mail asks for.
+---
+# Spot phishing
+...
+```
+
 See the compatibility matrix at the end of this file, and the developer guide [Claude plugin capas](../docs/developer/claude-plugin-capas.md).
 
 ## The full folder layout
@@ -856,7 +870,7 @@ pick up changes.
 
 | Claude component | oc8 v1 | oc8-only extension |
 |------------------|--------|--------------------|
-| `skills/*/SKILL.md` | Yes | `skills/*.toml` in parallel |
+| `skills/*/SKILL.md` | Yes | `skills/*.toml` in parallel; oc8's `category`, `guardrails`, `requires_tools`, `requires_kbs` and `previous_names` as frontmatter keys (lists as `- item` lines) |
 | `agents/*.md` | Yes | `[plugin.agent_template]` in `plugin.toml` |
 | `.mcp.json` | Yes | `tool_pack.toml` + `guardrails/` |
 | `hooks/hooks.json` | Yes (runtime bridge) | `[plugin.handles]` + Python hooks |
