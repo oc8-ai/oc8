@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from oc8.capas import discovery
 from oc8.capas.discovery import (
     GUARDRAILS_DIRNAME,
     MANIFEST_FILENAME,
@@ -25,6 +27,7 @@ def _clear_discovery_cache() -> Iterator[None]:
     invalidate_discovery_cache()
     yield
     invalidate_discovery_cache()
+
 
 _VALID = """
 [plugin]
@@ -255,3 +258,54 @@ def test_repeated_calls_within_the_ttl_are_cached(tmp_path: Path) -> None:
     invalidate_discovery_cache()
     third = discover_plugins([str(tmp_path)])
     assert {p.plugin_id for p in third} == {"acme_bundle", "another_bundle"}
+
+
+def _expire(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("oc8.capas.discovery._DISCOVERY_CACHE_TTL_SECONDS", 0.0)
+
+
+def test_past_the_ttl_unchanged_folders_are_not_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every agent run asks for a capa at its start, and runs last longer than
+    the TTL: each one used to read and validate every capa on disk again."""
+    _write(tmp_path, "acme_bundle", _VALID)
+    _expire(monkeypatch)
+    first = discover_plugins([str(tmp_path)])
+
+    reads: list[Path] = []
+    real_read = discovery._read
+    monkeypatch.setattr(
+        discovery, "_read", lambda folder: reads.append(folder) or real_read(folder)
+    )
+    assert discover_plugins([str(tmp_path)]) is first
+    assert reads == []
+
+
+def test_past_the_ttl_a_change_on_disk_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capa added, one rewritten in place, a file inside one changed, and
+    one removed: each is seen by the next call past the TTL."""
+    _write(tmp_path, "acme_bundle", _VALID)
+    _expire(monkeypatch)
+    assert [p.version for p in discover_plugins([str(tmp_path)])] == ["1.0.0"]
+
+    _write(tmp_path, "another_bundle", _VALID.replace("acme_bundle", "another_bundle"))
+    assert {p.plugin_id for p in discover_plugins([str(tmp_path)])} == {
+        "acme_bundle",
+        "another_bundle",
+    }
+
+    (tmp_path / "acme_bundle" / MANIFEST_FILENAME).write_text(_VALID.replace('"1.0.0"', '"1.0.1"'))
+    by_id = {p.plugin_id: p for p in discover_plugins([str(tmp_path)])}
+    assert by_id["acme_bundle"].version == "1.0.1"
+
+    before = discover_plugins([str(tmp_path)])
+    nested = tmp_path / "acme_bundle" / "notes"
+    nested.mkdir()
+    (nested / "readme.txt").write_text("changed")
+    assert discover_plugins([str(tmp_path)]) is not before
+
+    shutil.rmtree(tmp_path / "another_bundle")
+    assert [p.plugin_id for p in discover_plugins([str(tmp_path)])] == ["acme_bundle"]
