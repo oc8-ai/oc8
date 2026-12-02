@@ -106,8 +106,9 @@ def _stop_reason(data: dict[str, Any], *, saw_tool_call: bool) -> str:
 class OllamaAdapter:
     provider = "ollama"
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, *, embedding_keep_alive: str = "") -> None:
         self._base_url = base_url.rstrip("/")
+        self._embedding_keep_alive = embedding_keep_alive
 
     async def complete(self, req: CompletionRequest) -> CompletionResult:
         async with httpx.AsyncClient(timeout=180.0) as client:
@@ -217,10 +218,13 @@ class OllamaAdapter:
                     yield chunk if carries else heartbeat()
 
     async def embed(self, text: str, model: str) -> list[float]:
+        payload: dict[str, Any] = {"model": model, "prompt": text}
+        if self._embedding_keep_alive:
+            # Ollama unloads a model five minutes after its last call; the
+            # next question then waits for it to load before any search runs.
+            payload["keep_alive"] = self._embedding_keep_alive
         async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(
-                f"{self._base_url}/api/embeddings", json={"model": model, "prompt": text}
-            )
+            resp = await client.post(f"{self._base_url}/api/embeddings", json=payload)
             raise_for_status_with_body(resp)
             data = resp.json()
         return [float(x) for x in data.get("embedding", [])]

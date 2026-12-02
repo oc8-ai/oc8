@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 
+import { RunPreparation } from "@/components/run-reasoning";
 import { formatMs } from "@/lib/format";
 import { useLang, useT } from "@/lib/i18n";
 import { buildRunSteps, skippedLocalKnowledge, type RunStepRow } from "@/lib/run-steps";
@@ -128,6 +129,7 @@ export function StepList({ run, labelsOnly = false }: { run: StepListRun; labels
   const skipped = skippedLocalKnowledge(steps.rows);
   return (
     <>
+      <RunPreparation stepTimings={run.stepTimings} />
       <ol className="space-y-1" aria-label={t("Steps", "Schritte")}>
         {steps.rows.map((row) => (
           <Step key={row.key} row={row} timings={run.stepTimings} labelsOnly={labelsOnly} />

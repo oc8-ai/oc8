@@ -11,6 +11,7 @@ mismatched folder can't silently install the wrong plugin.
 from __future__ import annotations
 
 import logging
+import os
 import time
 import tomllib
 from collections.abc import Sequence
@@ -624,7 +625,45 @@ def _read(folder: Path) -> DiscoveredPlugin:
 #: request storm into one real scan while keeping any staleness window (an
 #: operator dropping a new plugin folder in) too small to matter in practice.
 _DISCOVERY_CACHE_TTL_SECONDS = 5.0
-_discovery_cache: dict[tuple[str, ...], tuple[float, list[DiscoveredPlugin]]] = {}
+#: roots -> (when last checked, the scan, the roots' signature at that scan).
+#:
+#: Once the TTL has passed the roots are not parsed again but compared: the
+#: scan stands for as long as no file or folder under them changed
+#: (`_roots_signature`). A scan reads and validates every capa on disk --
+#: 0.2 s for 300 of them on a local disk, a second on a slow mount -- inside
+#: whatever asked, and every agent run asks at its start. Runs last longer
+#: than the TTL, so each one paid for a full scan of folders that only a
+#: deployment changes.
+_discovery_cache: dict[tuple[str, ...], tuple[float, list[DiscoveredPlugin], int]] = {}
+#: Never part of a capa, and rewritten by merely running one.
+_SIGNATURE_SKIPS = frozenset({"__pycache__", "node_modules", ".git"})
+
+
+def _roots_signature(roots: Sequence[str]) -> int:
+    """A fingerprint of everything under `roots`: each entry's path, size and
+    modification time. Stats only, no file is opened. A file added, removed,
+    renamed or rewritten changes it."""
+    signature = 0
+    pending = [root for root in roots if os.path.isdir(root)]
+    while pending:
+        folder = pending.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name in _SIGNATURE_SKIPS:
+                continue
+            try:
+                stat = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            # XOR: the order a filesystem lists entries in must not matter.
+            signature ^= hash((entry.path, stat.st_size, stat.st_mtime_ns))
+            if is_dir:
+                pending.append(entry.path)
+    return signature
 
 
 def _iter_capa_dirs(base: Path) -> list[Path]:
@@ -664,14 +703,21 @@ def discover_plugins(paths: Sequence[str] | None = None) -> list[DiscoveredPlugi
     root wins and the later one is shadowed, mirroring an addons-path search
     order. Results are sorted by plugin id.
 
-    Cached for `_DISCOVERY_CACHE_TTL_SECONDS` per resolved root set -- see the
-    cache's own comment above for why that's safe.
+    Cached for `_DISCOVERY_CACHE_TTL_SECONDS` per resolved root set, and
+    beyond that for as long as nothing under the roots changed -- see the
+    cache's own comment above.
     """
     roots = list(paths) if paths is not None else get_settings().capas_path_list
     cache_key = tuple(roots)
     cached = _discovery_cache.get(cache_key)
     now = time.monotonic()
     if cached is not None and now - cached[0] < _DISCOVERY_CACHE_TTL_SECONDS:
+        return cached[1]
+    # Taken before the scan: a file written while the scan runs then differs
+    # from this signature at the next check, and is read again.
+    signature = _roots_signature(roots)
+    if cached is not None and cached[2] == signature:
+        _discovery_cache[cache_key] = (now, cached[1], signature)
         return cached[1]
 
     out: dict[str, DiscoveredPlugin] = {}
@@ -693,7 +739,7 @@ def discover_plugins(paths: Sequence[str] | None = None) -> list[DiscoveredPlugi
         )
 
     result = [out[key] for key in sorted(out)]
-    _discovery_cache[cache_key] = (now, result)
+    _discovery_cache[cache_key] = (now, result, signature)
     return result
 
 

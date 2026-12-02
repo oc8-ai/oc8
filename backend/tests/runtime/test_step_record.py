@@ -72,6 +72,21 @@ def test_step_timing_dto_translates_the_stored_snake_case_shape_to_camel_case() 
     }
 
 
+def test_step_timing_dto_carries_the_first_step_s_preparation() -> None:
+    stored = {
+        "step": 1,
+        "model_wait_ms": 10,
+        "tool_wait_ms": 0,
+        "step_wall_ms": 15,
+        "prepare_ms": 2300,
+        "knowledge_ms": 1900,
+        "memory_ms": 40,
+    }
+    dto = step_timing_dto(stored)
+    assert (dto["prepareMs"], dto["knowledgeMs"], dto["memoryMs"]) == (2300, 1900, 40)
+    assert "prepareMs" not in step_timing_dto({"step": 2, "step_wall_ms": 5})
+
+
 def test_step_timing_dto_carries_a_missing_ttft_through_as_none() -> None:
     """A step that never streamed a first token (no model call reached, or a
     non-streaming completion) leaves `ttft_ms` unset -- the timeline must

@@ -106,6 +106,7 @@ from oc8.agent.harness.stages.c_spill import persist_spill
 from oc8.agent.harness.step_timing import (
     finish_step,
     note_model,
+    note_prepare,
     note_reasoning,
     note_tools,
     note_usage,
@@ -762,6 +763,7 @@ async def run_agent(
     async def _run() -> RunResult:
         settings = get_settings()
         router = get_model_router()
+        run_started = time.monotonic()
 
         # A resume leg continues the task its suspended leg opened; see
         # open_run_task. The run is the only place that link is recorded, so a
@@ -2451,6 +2453,12 @@ async def run_agent(
                 )
 
                 step_rec = start_step(steps)
+                if not step_timings:
+                    note_prepare(
+                        step_rec,
+                        prepare_ms=int((time.monotonic() - run_started) * 1000),
+                        phases=preamble.prepare_ms,
+                    )
                 step_timings.append(step_rec)
                 live_step["no"] = steps
                 step_probe = StreamTiming()

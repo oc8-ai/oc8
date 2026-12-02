@@ -75,6 +75,17 @@ def start_step(step: int) -> dict:
     }
 
 
+def note_prepare(record: dict[str, Any], *, prepare_ms: int, phases: dict[str, int]) -> None:
+    """On a run's first step: what the run spent before it asked the model
+    anything (`prepare_ms`), and the parts of that worth telling apart
+    (`knowledge_ms`, `memory_ms`). A run that feels slow before its first
+    word is slow here, not in a step."""
+    record["prepare_ms"] = prepare_ms
+    for key in ("knowledge_ms", "memory_ms"):
+        if key in phases:
+            record[key] = int(phases[key])
+
+
 def note_model(record: dict, *, model_wait_ms: int, ttft_ms: int | None) -> None:
     record["model_wait_ms"] = model_wait_ms
     record["ttft_ms"] = ttft_ms

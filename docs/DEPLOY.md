@@ -710,6 +710,27 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.38.0:** no migration. An agent with several knowledge
+  bases answers sooner: one search embeds the question once per embedding
+  model instead of once per base, and a base of 1,000 chunks or more is
+  searched through the vector index instead of being read whole (measured on
+  8 bases of 10,000 chunks: about 1.0 s before, 0.2 s after, per search --
+  at the start of every run and on every `search_knowledge`). What a search
+  finds is unchanged; where the index returns fewer candidates than asked
+  for, the base is read whole as before. A local embedding model is now kept
+  loaded for 30 minutes after a call (`OC8_OLLAMA_EMBEDDING_KEEP_ALIVE`,
+  Ollama's own `keep_alive`; empty restores Ollama's five minutes), so the
+  first question after a pause no longer waits for it to load -- the model
+  stays in memory that long. The capa folders (`OC8_CAPAS_PATH`) are no
+  longer read and validated again every five seconds: after that time they
+  are compared by file size and modification time, and read again only when
+  something under them changed. Every agent run and many requests paid for
+  that scan (about 0.2 s for 300 capas on a local disk, a second on a slow
+  mount), during which the process answered nothing else. A capa changed on
+  disk is still picked up within five seconds. A run's step list shows how long the run
+  prepared before its first model call and how much of that was the
+  knowledge search (in-process runs; from half a second). The run's first
+  `stepTimings` entry carries `prepareMs`, `knowledgeMs` and `memoryMs`.
 - **Upgrading to 0.37.0:** no migration. The demo seed (`OC8_DEMO=true`)
   shows the current product: current models with an "Auto" model the Copilot
   runs on, oc8 AI Echo and Sierra as its tiers, a team of six people, 30 days

@@ -82,3 +82,27 @@ async def test_embed_with_no_model_override_uses_the_deployment_default(
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
     router = ModelRouter(Settings(ollama_base_url="http://fake:11434"))
     await router.embed("hello")
+
+
+async def test_embed_asks_ollama_to_keep_the_model_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ollama unloads a model after five minutes; the first question after a
+    pause then waits for it to load before any search runs."""
+    sent: list[dict] = []
+
+    async def fake_post(self, url, json=None, **kwargs):  # type: ignore[no-untyped-def]
+        sent.append(json)
+        return httpx.Response(
+            200, json={"embedding": [0.1]}, request=httpx.Request("POST", url, json=json)
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    await ModelRouter(Settings(ollama_base_url="http://fake:11434", _env_file=None)).embed("a")
+    await ModelRouter(
+        Settings(
+            ollama_base_url="http://fake:11434", ollama_embedding_keep_alive="", _env_file=None
+        )
+    ).embed("a")
+    assert sent[0]["keep_alive"] == "30m"
+    assert "keep_alive" not in sent[1]

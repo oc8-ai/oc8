@@ -364,6 +364,11 @@ class Settings(BaseSettings):
     default_model_provider: str = "ollama"
     default_model: str = "mistral:latest"
     default_embedding_model: str = "nomic-embed-text"
+    #: How long Ollama keeps an embedding model loaded after a call (its own
+    #: `keep_alive`: "30m", "2h", "-1" for always). Ollama's default of five
+    #: minutes makes the first question after a pause wait for the model to
+    #: load. Empty leaves Ollama's default.
+    ollama_embedding_keep_alive: str = "30m"
     #: The local (Ollama) model used wherever the default above is a cloud
     #: `<provider>/<model>` that policy or the tenant's setup does not allow:
     #: memory of a tenant without that provider, a restricted base created

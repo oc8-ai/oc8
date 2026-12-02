@@ -93,6 +93,10 @@ def step_timing_dto(entry: dict[str, object]) -> dict[str, object]:
 
 
 _OPTIONAL_KEYS: tuple[tuple[str, str], ...] = (
+    # A run's first step only (`step_timing.note_prepare`).
+    ("prepare_ms", "prepareMs"),
+    ("knowledge_ms", "knowledgeMs"),
+    ("memory_ms", "memoryMs"),
     ("tokens_in", "tokensIn"),
     ("tokens_out", "tokensOut"),
     ("reasoning_tokens", "reasoningTokens"),
