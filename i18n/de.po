@@ -1830,6 +1830,11 @@ msgstr "Archiv konnte nicht erstellt werden."
 msgid "Could not cancel the run"
 msgstr "Run konnte nicht abgebrochen werden"
 
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Could not change the skill."
+msgstr "Skill konnte nicht erstellt werden."
+
 msgid "Could not change your email."
 msgstr "E-Mail konnte nicht geändert werden."
 
@@ -2296,6 +2301,11 @@ msgid "Create limit"
 msgstr "Limit erstellen"
 
 msgid "Create new"
+msgstr "Neu erstellen"
+
+#, fuzzy
+#| msgid "Create new"
+msgid "Create one"
 msgstr "Neu erstellen"
 
 #, fuzzy
@@ -3247,6 +3257,11 @@ msgstr "Fülle zuerst die übrigen Pflichtfelder aus."
 
 msgid "Filter"
 msgstr "Filter"
+
+#, fuzzy
+#| msgid "Edit skill"
+msgid "Filter skills"
+msgstr "Skill bearbeiten"
 
 msgid "Filter:"
 msgstr "Filter:"
@@ -4779,6 +4794,11 @@ msgstr "Derzeit sind keine Runtimes verfügbar."
 
 msgid "No similar chunks for this one yet."
 msgstr "Noch keine ähnlichen Chunks für diesen."
+
+#, fuzzy
+#| msgid "Nothing matches that."
+msgid "No skill matches."
+msgstr "Dazu passt nichts."
 
 msgid "No SKILL.md found there. This importer reads Claude Code skills."
 msgstr "Dort liegt keine SKILL.md. Dieser Import liest Claude-Code-Skills."
@@ -7306,6 +7326,9 @@ msgstr "Der Copilot hat in der Instruction nichts gefunden, das hier eingeschrä
 msgid "The copilot is still answering. Try again when it's done."
 msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
 
+msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
+msgstr ""
+
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr ""
 
@@ -8934,6 +8957,9 @@ msgid "Your office is open!"
 msgstr "Dein Büro ist eröffnet!"
 
 msgid "Your organisation asks for a second factor. Choose how you want to confirm it is you."
+msgstr ""
+
+msgid "Your organisation has no skills yet."
 msgstr ""
 
 msgid "Your organisation has no web search set up, so no agent searches. An admin sets it up under Settings → Web search."
