@@ -31,3 +31,14 @@ export function scopedAlwaysAllow(
     ),
   };
 }
+
+/** A rule as the profile lists it: the tool, and for a web rule what it is
+ *  limited to -- "fetch_url · example.com", "web_search · web search". */
+export function allowRuleLabel(
+  rule: { toolKey: string; scope?: string | null },
+  t: Translate,
+): string {
+  if (!rule.scope) return rule.toolKey;
+  const scope = rule.scope === WEB_SEARCH_SCOPE ? t("web search", "Websuche") : rule.scope;
+  return `${rule.toolKey} · ${scope}`;
+}

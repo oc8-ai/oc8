@@ -89,6 +89,14 @@ describe("the write card's always allow", () => {
     );
   });
 
+  it("shows no account line on a web card", () => {
+    const { unmount } = render(<Card approval={{ ...write, scope: "example.com" }} />);
+    expect(screen.queryByText(/using your own login/i)).toBeNull();
+    unmount();
+    render(<Card approval={write} />);
+    expect(screen.getByText(/using your own login/i)).toBeInTheDocument();
+  });
+
   it("names the web host or web search on a scoped card, and keeps the old text otherwise", () => {
     const { unmount } = render(<Card approval={{ ...write, scope: "example.com" }} />);
     expect(

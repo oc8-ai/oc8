@@ -162,7 +162,8 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           {t("Hands over:", "Übergibt:")} “{info.request}”
         </p>
       )}
-      <p className="mt-1 text-xs text-muted-foreground">{account}</p>
+      {/* A web card (a host or a search) uses no account of the person's. */}
+      {!approval.scope && <p className="mt-1 text-xs text-muted-foreground">{account}</p>}
       {approval.detail && !(offersAgents && approval.detail === info.request) && (
         <p className="mt-2">{approval.detail}</p>
       )}

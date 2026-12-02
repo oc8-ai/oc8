@@ -3915,6 +3915,9 @@ export interface ToolAllowRule {
   /** null for a core tool, and once the connection is gone. */
   connectionName: string | null;
   toolKey: string;
+  /** The web host (or the web-search scope) the rule is limited to; null
+   *  for the whole tool. */
+  scope?: string | null;
   createdAt: string;
 }
 
