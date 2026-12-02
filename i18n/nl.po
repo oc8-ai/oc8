@@ -544,6 +544,11 @@ msgstr "Alle kennisbanken zijn al gekoppeld."
 msgid "All runs"
 msgstr "Alle runs"
 
+#, fuzzy
+#| msgid "skills"
+msgid "All skills"
+msgstr "skills"
+
 msgid "All skills already assigned."
 msgstr "Alle skills zijn al toegewezen."
 
@@ -1929,6 +1934,11 @@ msgstr "Preset opslaan mislukt."
 msgid "Could not save the preview setting."
 msgstr "De instelling voor voorvertoningen kon niet worden opgeslagen."
 
+#, fuzzy
+#| msgid "Could not reset the skill."
+msgid "Could not save the skill."
+msgstr "De skill kon niet worden teruggezet."
+
 msgid "Could not save web search."
 msgstr "Kon de zoekopdracht op internet niet opslaan."
 
@@ -2674,6 +2684,9 @@ msgstr "bijv. akkoord van sales"
 msgid "e.g. Support channel"
 msgstr ""
 
+msgid "e.g. When I ask for an offer to a customer"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr "bijv. werklaptop"
 
@@ -2902,6 +2915,9 @@ msgstr "Bij elke stap wordt het hele gesprek opnieuw verstuurd -- instructies, v
 
 msgid "Everyone"
 msgstr "Iedereen"
+
+msgid "Everyone can see every skill's name and read its instructions through their Copilot."
+msgstr ""
 
 msgid "everything"
 msgstr "alles"
@@ -3148,6 +3164,11 @@ msgstr "van hun inlog"
 #| msgid "Don't see your app?"
 msgid "From your apps"
 msgstr "Zie je je app niet?"
+
+#, fuzzy
+#| msgid "For the organisation"
+msgid "From your organisation"
+msgstr "Voor de organisatie"
 
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Volledige toegang tot elk scherm en elke afdeling. Uit betekent een standaardgebruiker, beperkt tot de seats in zijn afdeling."
@@ -4684,6 +4705,9 @@ msgstr "Niets aan beide kanten."
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Niets onder dit filter. Je andere afdelingen hebben nog werk."
 
+msgid "Nothing yet. Write down how you want a recurring task done."
+msgstr ""
+
 msgid "Nothing you can open matches that."
 msgstr "Niets dat je kunt openen komt hiermee overeen."
 
@@ -4750,6 +4774,11 @@ msgstr "Aan"
 msgid "On demand"
 msgstr "Op verzoek"
 
+#, fuzzy
+#| msgid "(no longer allowed by your organisation)"
+msgid "On for everyone in your organisation."
+msgstr "(niet langer toegestaan door uw organisatie)"
+
 msgid "on its own"
 msgstr "zelfstandig"
 
@@ -4789,6 +4818,9 @@ msgstr "Alleen het begin van het antwoord wordt getoond."
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
+msgid "Only the ones I release"
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -4803,6 +4835,9 @@ msgstr "Alleen deze tool op deze verbinding, alleen voor jou, alleen acties die 
 
 msgid "Only visible to you"
 msgstr "Alleen zichtbaar voor jou"
+
+msgid "Only you and your Copilot read what you write here."
+msgstr ""
 
 msgid "Only:"
 msgstr "Alleen:"
@@ -5004,6 +5039,12 @@ msgstr "Gepauzeerd"
 
 msgid "People"
 msgstr "Mensen"
+
+msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
+msgstr ""
 
 msgid "Per"
 msgstr "Per"
@@ -6290,6 +6331,14 @@ msgstr "Skills"
 msgid "skills found"
 msgstr "skills gevonden"
 
+#, fuzzy
+#| msgid "Skipped: no permission to use the Copilot"
+msgid "Skills people may switch on for their own Copilot"
+msgstr "Overgeslagen: geen toestemming om de Copilot te gebruiken"
+
+msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
+msgstr ""
+
 msgid "Skip for now"
 msgstr "Nu overslaan"
 
@@ -7378,6 +7427,9 @@ msgstr "Afremmen"
 msgid "Throttle — slow requests"
 msgstr "Afremmen — vertraag verzoeken"
 
+msgid "Tick a skill above to release it. The others stay unnamed for people."
+msgstr ""
+
 msgid "Tier"
 msgstr "Niveau"
 
@@ -8032,6 +8084,11 @@ msgstr "Stel de regels in en ga live."
 msgid "when this agent runs"
 msgstr "wanneer deze agent draait"
 
+#, fuzzy
+#| msgid "not used yet"
+msgid "When to use it"
+msgstr "nog niet gebruikt"
+
 msgid "When two agents in this department ask the model the same thing, serve the cached answer instead of asking again."
 msgstr "Als twee agents in een afdeling het model hetzelfde vragen, geef dan het gecachete antwoord in plaats van opnieuw te vragen."
 
@@ -8118,6 +8175,9 @@ msgstr "Bezig…"
 
 msgid "Workspace starting"
 msgstr "Werkruimte wordt gestart"
+
+msgid "Write the steps your Copilot should follow."
+msgstr ""
 
 msgid "Writing a file"
 msgstr "Een bestand schrijven"
@@ -8312,6 +8372,11 @@ msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr "Je organisatie vereist een tweede factor. Voeg eerst een andere methode toe."
+
+#, fuzzy
+#| msgid "No login"
+msgid "Your own"
+msgstr "Geen login"
 
 msgid "Your own answer replaces the ticked options."
 msgstr "Je eigen antwoord vervangt de aangevinkte opties."
