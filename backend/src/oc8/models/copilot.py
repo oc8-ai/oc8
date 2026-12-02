@@ -79,3 +79,56 @@ class Responsibility(Base, PkMixin, TenantMixin, TimestampMixin):
         CheckConstraint("char_length(goal) > 0", name="ck_responsibility_goal"),
         Index("ix_responsibility_member_state", "tenant_id", "member_id", "state"),
     )
+
+
+#: A person's own skill: how long its parts may be, and how many they may keep.
+MEMBER_SKILL_NAME_MAX = 80
+MEMBER_SKILL_DESCRIPTION_MAX = 300
+MEMBER_SKILL_INSTRUCTIONS_MAX = 20_000
+
+
+class CopilotMemberSkill(Base, PkMixin, TenantMixin, TimestampMixin):
+    """A skill a person wrote for their own Copilot (migration 0151). Private:
+    only the Copilot in that person's chats and the person's own routes read
+    `instructions`; an admin is shown the name and the owner."""
+
+    __tablename__ = "copilot_member_skill"
+
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    #: What the skill is for: the line the model reads to decide to load it.
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    instructions: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(nullable=False, default=True, server_default=text("true"))
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "member_id", "name", name="uq_copilot_member_skill_name"),
+        CheckConstraint(
+            f"char_length(name) BETWEEN 1 AND {MEMBER_SKILL_NAME_MAX}",
+            name="ck_copilot_member_skill_name",
+        ),
+        CheckConstraint(
+            f"char_length(description) <= {MEMBER_SKILL_DESCRIPTION_MAX}",
+            name="ck_copilot_member_skill_description",
+        ),
+        CheckConstraint(
+            f"char_length(instructions) BETWEEN 1 AND {MEMBER_SKILL_INSTRUCTIONS_MAX}",
+            name="ck_copilot_member_skill_instructions",
+        ),
+    )
+
+
+class CopilotMemberSkillChoice(Base, PkMixin, TenantMixin, TimestampMixin):
+    """An organisation skill a person switched on for their own Copilot. It
+    follows the skill's current version."""
+
+    __tablename__ = "copilot_member_skill_choice"
+
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    skill_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "member_id", "skill_id", name="uq_copilot_member_skill_choice"
+        ),
+    )

@@ -336,3 +336,40 @@ async def test_all_skills_are_switched_at_once_or_only_the_ones_named(
         ("copilot.skills.enabled", 2),
         ("copilot.skills.disabled", 2),
     ]
+
+
+async def test_an_admin_releases_a_skill_for_personal_choice_and_takes_it_back(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _org(db, tenant)
+        skill = await _skill(db, tenant, "Quotes")
+        await db.commit()
+
+    app = create_app()
+    url = f"/api/v1/settings/copilot/skills/{skill.id}/release"
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            forbidden = await c.put(
+                url, json={"released": True}, headers=_headers(tenant, "operator")
+            )
+            assert forbidden.status_code == 403
+            missing = await c.put(
+                f"/api/v1/settings/copilot/skills/{uuid.uuid4()}/release",
+                json={"released": True},
+                headers=_headers(tenant),
+            )
+            assert missing.status_code == 404
+
+            on = await c.put(url, json={"released": True}, headers=_headers(tenant))
+            assert on.status_code == 200 and on.json()["released"] is True
+            # Released for people is not on for everyone.
+            assert on.json()["enabled"] is False
+            (row,) = (
+                await c.get("/api/v1/settings/copilot/skills", headers=_headers(tenant))
+            ).json()
+            assert row["released"] is True
+            off = await c.put(url, json={"released": False}, headers=_headers(tenant))
+            assert off.json()["released"] is False
+    assert await _loaded(app_session, tenant) == []

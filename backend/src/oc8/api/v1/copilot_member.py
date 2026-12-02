@@ -20,18 +20,28 @@ from oc8.api.v1.run import run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.copilot import followups as fu
+from oc8.copilot import member_skills as ms
 from oc8.copilot import notes as nt
 from oc8.copilot import profile as pr
 from oc8.copilot import responsibilities as rs
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
+    CopilotMySkillsDTO,
     CopilotNoteDTO,
+    CopilotOrganisationSkillDTO,
+    CopilotOwnSkillDTO,
     CopilotProfileDTO,
     FollowupDTO,
     ResponsibilityDTO,
     RunDTO,
 )
-from oc8.schemas.requests import UpdateCopilotProfileRequest, UpdateResponsibilityRequest
+from oc8.schemas.requests import (
+    CopilotSkillChoiceRequest,
+    CreateCopilotOwnSkillRequest,
+    UpdateCopilotOwnSkillRequest,
+    UpdateCopilotProfileRequest,
+    UpdateResponsibilityRequest,
+)
 
 router = APIRouter(dependencies=[Depends(require_permission(COPILOT_USE))])
 Actor = Annotated[
@@ -271,5 +281,145 @@ async def delete_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Respon
         note_id=note_id,
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---- The member's own skill set (`oc8.copilot.member_skills`) ----
+
+#: What a person is told when their skill cannot be stored.
+_SKILL_ERRORS = {
+    "name_invalid": "Give the skill a name of up to 80 characters.",
+    "name_taken": "You already have a skill with this name.",
+    "description_too_long": "Keep the description to 300 characters.",
+    "instructions_invalid": "Write the instructions, up to 20,000 characters.",
+    "too_many": f"You can keep up to {ms.MAX_OWN_SKILLS} skills of your own.",
+}
+
+
+def _own_skill_dto(skill: m.CopilotMemberSkill) -> CopilotOwnSkillDTO:
+    return CopilotOwnSkillDTO(
+        id=str(skill.id),
+        name=skill.name,
+        description=skill.description,
+        instructions=skill.instructions,
+        enabled=skill.enabled,
+        updated_at=skill.updated_at,
+    )
+
+
+def _skill_refused(err: ms.MemberSkillError) -> HTTPException:
+    code = status.HTTP_409_CONFLICT if err.code in ("name_taken", "too_many") else 422
+    return HTTPException(code, {"error": err.code, "message": _SKILL_ERRORS[err.code]})
+
+
+async def _my_skills(db: DbSession, actor: HumanActor) -> CopilotMySkillsDTO:
+    tenant, member = actor.principal.tenant_id, actor.member.id
+    choices = await ms.list_organisation_choices(db, tenant_id=tenant, member_id=member)
+    own = await ms.list_own_skills(db, tenant_id=tenant, member_id=member)
+    return CopilotMySkillsDTO(
+        organisation=[
+            CopilotOrganisationSkillDTO(
+                skill_id=str(c.skill_id),
+                name=c.name,
+                description=c.description,
+                systems=list(c.systems),
+                state=c.state,
+            )
+            for c in choices
+        ],
+        own=[_own_skill_dto(s) for s in own],
+        max_own=ms.MAX_OWN_SKILLS,
+    )
+
+
+@router.get("/copilot/skills", response_model=CopilotMySkillsDTO)
+async def list_my_skills(db: DbSession, actor: Actor) -> CopilotMySkillsDTO:
+    """The organisation's skills as the caller's Copilot stands to each, and
+    the skills the caller wrote."""
+    out = await _my_skills(db, actor)
+    await db.commit()
+    return out
+
+
+@router.put("/copilot/skills/organisation/{skill_id}", response_model=CopilotMySkillsDTO)
+async def choose_organisation_skill(
+    skill_id: uuid.UUID, body: CopilotSkillChoiceRequest, db: DbSession, actor: Actor
+) -> CopilotMySkillsDTO:
+    """Switch an organisation skill on or off for the caller's own Copilot."""
+    if not await ms.choose_organisation_skill(
+        db,
+        tenant_id=actor.principal.tenant_id,
+        member_id=actor.member.id,
+        skill_id=skill_id,
+        enabled=body.enabled,
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "skill not found")
+    out = await _my_skills(db, actor)
+    await db.commit()
+    return out
+
+
+@router.post(
+    "/copilot/skills/own",
+    response_model=CopilotOwnSkillDTO,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_own_skill(
+    body: CreateCopilotOwnSkillRequest, db: DbSession, actor: Actor
+) -> CopilotOwnSkillDTO:
+    try:
+        skill = await ms.create_own_skill(
+            db,
+            tenant_id=actor.principal.tenant_id,
+            member_id=actor.member.id,
+            name=body.name,
+            description=body.description,
+            instructions=body.instructions,
+        )
+    except ms.MemberSkillError as err:
+        raise _skill_refused(err) from err
+    out = _own_skill_dto(skill)
+    await db.commit()
+    return out
+
+
+async def _own_or_404(
+    db: DbSession, actor: HumanActor, skill_id: uuid.UUID
+) -> m.CopilotMemberSkill:
+    skill = await ms.get_own_skill(
+        db, tenant_id=actor.principal.tenant_id, member_id=actor.member.id, skill_id=skill_id
+    )
+    if skill is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "skill not found")
+    return skill
+
+
+@router.patch("/copilot/skills/own/{skill_id}", response_model=CopilotOwnSkillDTO)
+async def update_own_skill(
+    skill_id: uuid.UUID, body: UpdateCopilotOwnSkillRequest, db: DbSession, actor: Actor
+) -> CopilotOwnSkillDTO:
+    skill = await _own_or_404(db, actor, skill_id)
+    try:
+        await ms.update_own_skill(
+            db,
+            skill,
+            name=body.name,
+            description=body.description,
+            instructions=body.instructions,
+            enabled=body.enabled,
+        )
+    except ms.MemberSkillError as err:
+        raise _skill_refused(err) from err
+    await db.refresh(skill)
+    out = _own_skill_dto(skill)
+    await db.commit()
+    return out
+
+
+@router.delete("/copilot/skills/own/{skill_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_own_skill(skill_id: uuid.UUID, db: DbSession, actor: Actor) -> Response:
+    skill = await _own_or_404(db, actor, skill_id)
+    await db.delete(skill)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

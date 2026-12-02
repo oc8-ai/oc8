@@ -530,6 +530,9 @@ msgstr ""
 msgid "All runs"
 msgstr ""
 
+msgid "All skills"
+msgstr ""
+
 msgid "All skills already assigned."
 msgstr ""
 
@@ -1895,6 +1898,9 @@ msgstr ""
 msgid "Could not save the preview setting."
 msgstr ""
 
+msgid "Could not save the skill."
+msgstr ""
+
 msgid "Could not save web search."
 msgstr ""
 
@@ -2636,6 +2642,9 @@ msgstr ""
 msgid "e.g. Support channel"
 msgstr ""
 
+msgid "e.g. When I ask for an offer to a customer"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -2859,6 +2868,9 @@ msgid "Every step sends the whole conversation again -- instructions, skills, th
 msgstr ""
 
 msgid "Everyone"
+msgstr ""
+
+msgid "Everyone can see every skill's name and read its instructions through their Copilot."
 msgstr ""
 
 msgid "everything"
@@ -3093,6 +3105,9 @@ msgid "from their sign-in"
 msgstr ""
 
 msgid "From your apps"
+msgstr ""
+
+msgid "From your organisation"
 msgstr ""
 
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
@@ -4604,6 +4619,9 @@ msgstr ""
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr ""
 
+msgid "Nothing yet. Write down how you want a recurring task done."
+msgstr ""
+
 msgid "Nothing you can open matches that."
 msgstr ""
 
@@ -4670,6 +4688,9 @@ msgstr ""
 msgid "On demand"
 msgstr ""
 
+msgid "On for everyone in your organisation."
+msgstr ""
+
 msgid "on its own"
 msgstr ""
 
@@ -4709,6 +4730,9 @@ msgstr ""
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
+msgid "Only the ones I release"
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -4722,6 +4746,9 @@ msgid "Only this tool on this connection, only for you, only actions that change
 msgstr ""
 
 msgid "Only visible to you"
+msgstr ""
+
+msgid "Only you and your Copilot read what you write here."
 msgstr ""
 
 msgid "Only:"
@@ -4917,6 +4944,12 @@ msgid "Paused"
 msgstr ""
 
 msgid "People"
+msgstr ""
+
+msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
 msgstr ""
 
 msgid "Per"
@@ -6188,6 +6221,12 @@ msgstr ""
 msgid "skills found"
 msgstr ""
 
+msgid "Skills people may switch on for their own Copilot"
+msgstr ""
+
+msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
+msgstr ""
+
 msgid "Skip for now"
 msgstr ""
 
@@ -7262,6 +7301,9 @@ msgstr ""
 msgid "Throttle — slow requests"
 msgstr ""
 
+msgid "Tick a skill above to release it. The others stay unnamed for people."
+msgstr ""
+
 msgid "Tier"
 msgstr ""
 
@@ -7898,6 +7940,9 @@ msgstr ""
 msgid "when this agent runs"
 msgstr ""
 
+msgid "When to use it"
+msgstr ""
+
 msgid "When two agents in this department ask the model the same thing, serve the cached answer instead of asking again."
 msgstr ""
 
@@ -7977,6 +8022,9 @@ msgid "Working…"
 msgstr ""
 
 msgid "Workspace starting"
+msgstr ""
+
+msgid "Write the steps your Copilot should follow."
 msgstr ""
 
 msgid "Writing a file"
@@ -8169,6 +8217,9 @@ msgid "Your organisation has no web search set up, so no agent searches. An admi
 msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
+msgstr ""
+
+msgid "Your own"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."

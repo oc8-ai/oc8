@@ -18,7 +18,12 @@ from oc8.models.chat import ChatCheckpoint, ChatMessage, ChatProject, ChatSessio
 from oc8.models.collab import ContractBinding, Handoff, HandoffType
 from oc8.models.components import ComponentGrant
 from oc8.models.connections import AgentToolAccess
-from oc8.models.copilot import CopilotProfile, Responsibility
+from oc8.models.copilot import (
+    CopilotMemberSkill,
+    CopilotMemberSkillChoice,
+    CopilotProfile,
+    Responsibility,
+)
 from oc8.models.core import (
     Agent,
     AgentVersion,
@@ -110,6 +115,8 @@ __all__ = [
     "Clarification",
     "ComponentGrant",
     "ContractBinding",
+    "CopilotMemberSkill",
+    "CopilotMemberSkillChoice",
     "CopilotOperation",
     "CopilotProfile",
     "CopilotProposal",

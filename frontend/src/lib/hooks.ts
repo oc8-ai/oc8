@@ -945,6 +945,10 @@ export function useUpdateOrganizationSettings() {
 
 export interface CopilotSettingsDTO {
   maxActiveFollowups: number;
+  /** Which organisation skills a person may switch on for their own
+   *  Copilot: those released one by one, or all. Omitted on a write, it
+   *  stays as it is. */
+  personalSkillChoice?: "released" | "all";
 }
 
 export function useCopilotSettings() {
@@ -959,7 +963,8 @@ export function useUpdateCopilotSettings() {
   return useMutation({
     mutationFn: (body: CopilotSettingsDTO) =>
       api.put<CopilotSettingsDTO>("/settings/copilot", body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot"] }),
+    // Exactly this key: the skill lists under it are not this setting's.
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot"], exact: true }),
   });
 }
 
@@ -976,6 +981,17 @@ export interface CopilotSkillDTO {
   enabled: boolean;
   /** Set while the Copilot still runs an older version than `semver`. */
   pinnedSemver?: string | null;
+  /** Released for people to switch on for themselves. */
+  released?: boolean;
+}
+
+export function useReleaseCopilotSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ skillId, released }: { skillId: string; released: boolean }) =>
+      api.put<CopilotSkillDTO>(`/settings/copilot/skills/${skillId}/release`, { released }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot", "skills"] }),
+  });
 }
 
 export function useCopilotSkills() {
@@ -1001,6 +1017,21 @@ export function useSetCopilotSkills() {
     mutationFn: (body: { enabled: boolean; skillIds?: string[] }) =>
       api.put<CopilotSkillDTO[]>("/settings/copilot/skills", body),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot", "skills"] }),
+  });
+}
+
+/** What an admin sees of a skill a person wrote for their own Copilot. */
+export interface CopilotPersonalSkillOwnerDTO {
+  memberId: string;
+  memberName: string;
+  name: string;
+  enabled: boolean;
+}
+
+export function useCopilotPersonalSkillOwners() {
+  return useQuery({
+    queryKey: ["settings", "copilot", "personal-skills"],
+    queryFn: () => api.get<CopilotPersonalSkillOwnerDTO[]>("/settings/copilot/personal-skills"),
   });
 }
 

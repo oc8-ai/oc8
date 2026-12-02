@@ -63,6 +63,7 @@ from oc8.chat.replay import (
 from oc8.chat.turn_context import flattened_task_text_for_model
 from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
+from oc8.copilot.member_skills import member_loaded_skills
 from oc8.copilot.notes import member_behind_run_task
 from oc8.knowledge.retrieval import granted_kb_ids, lending_departments, retrieve_kb_context
 from oc8.memory.router import retrieve_context
@@ -825,6 +826,16 @@ async def build_run_preamble(
         messages.append(NeutralMessage(role="system", content=boards_text))
 
     assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=tenant_id)
+    if copilot_member is not None:
+        # The Copilot in a person's own chat: their skill set on top of what
+        # it offers everyone (`oc8.copilot.member_skills`). Nobody else's
+        # turn, and no other agent, ever sees it.
+        assigned_skills = [
+            *assigned_skills,
+            *await member_loaded_skills(
+                db, tenant_id=tenant_id, member_id=copilot_member, taken=assigned_skills
+            ),
+        ]
     catalog = catalog_block(assigned_skills)
     if catalog:
         messages.append(NeutralMessage(role="system", content=catalog))

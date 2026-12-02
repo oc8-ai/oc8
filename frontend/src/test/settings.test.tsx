@@ -40,6 +40,7 @@ vi.mock("@/lib/api", () => ({
       // The panel's skill list has its own test (copilot-skills-setting.test.tsx).
       // One skill, not none: the empty state links to /skills and these
       // panels render without a router.
+      if (path === "/settings/copilot/personal-skills") return Promise.resolve([]);
       if (path === "/settings/copilot/skills")
         return Promise.resolve([
           {

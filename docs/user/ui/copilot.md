@@ -256,6 +256,23 @@ is also nudged when it looks something up over and over with reworded
 arguments. Work Copilot hands to an agent runs on that agent's own budget, and
 so does a follow-up Copilot runs on its own for something it keeps track of.
 
+## Your own skills
+
+The **Skills** tab in Copilot's side panel is your own skill set. Copilot
+loads a skill when your request calls for it; what you set here counts in
+your chats only.
+
+- **Your own:** write down how you want a recurring task done (a name, when
+  to use it, the steps). Only you and your Copilot read it; an administrator
+  sees its name and that it is yours, never the text. You can keep up to 30,
+  switch each off without deleting it, and they go when your account does.
+- **From your organisation:** switch on your organisation's
+  [skills](skills.md) for yourself: the ones your administrator released, or
+  all of them if your organisation allows that. One marked "On for everyone" was switched
+  on by an administrator and stays on. A skill that uses a system works where
+  you may use that system; it gives you no access you do not have. A skill you
+  chose follows its latest published version.
+
 ## Web search
 
 When your organisation has a search provider, the composer of Copilot's chat
