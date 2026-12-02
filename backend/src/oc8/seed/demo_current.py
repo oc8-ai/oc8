@@ -118,6 +118,7 @@ async def _demo_credential(session: AsyncSession, *, tenant_id: uuid.UUID) -> uu
     settings = get_settings()
     key = (settings.demo_opaas_api_key or "").strip()
     if not key:
+        print("demo seed: no oc8 AI key (OC8_DEMO_OPAAS_API_KEY), models stay offline")
         return None
     from oc8.credentials.service import create_credential
 
