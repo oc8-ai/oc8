@@ -68,8 +68,10 @@ nothing had paused. If you reject, you can give a **reason**; Copilot sees it
 
 On your own approval card for a **write**-level tool you can choose **Always
 allow (for me)**. It is never offered for delete, irreversible or outward-facing
-tools, nor for a department stage. Review and revoke your rules under
-**Profile → Always-allowed tools**.
+tools, nor for a department stage. On a web card it reads **Always allow
+example.com** or **Always allow web search** and covers only that site, or
+only searches (see [Web search](#web-search)). Review and revoke your rules
+under **Profile → Always-allowed tools**.
 
 ## Sending while an answer runs
 
@@ -281,6 +283,18 @@ best hits and answer with numbered sources; each page the answer cites is
 listed under it as a source. The browser remembers your last choice. Off, no
 search happens.
 
+Reaching the web asks you first. **Web** on is your approval for the
+searches on that message, and a link you wrote in your message is your
+approval for that site. Any other site Copilot wants to read (a search hit,
+a link on a page) shows a card in the chat — "Copilot wants to open
+example.com" — that only you decide; until you approve it, Copilot waits.
+Once approved, further pages from that site pass for the rest of that
+answer. On the card, **Always allow example.com** lets Copilot read that
+site for you from then on without asking; review and revoke these rules
+under **Profile → Always-allowed tools**. A page that redirects between
+`example.com` and `www.example.com` counts as the same site; one that
+redirects anywhere else is not read until Copilot asks for it.
+
 - A message you queue while an answer runs keeps its choice.
 - In a chat that holds restricted content, Copilot cannot search — a search
   query leaves your organisation — and says so.
@@ -297,7 +311,9 @@ search happens.
 - The switch is Copilot's alone. Another agent searches by its own **Web
   search** setting (see [Agents — Web search](agents.md#web-search)): its chat
   has no Web switch, and a task Copilot hands to it follows that agent's
-  setting, whether or not Web was on for your message.
+  setting, whether or not Web was on for your message. That agent asks
+  before its first search and before each new site, like Copilot; on a task
+  handed to it, its department's approvers decide.
 
 Admins set the provider under Settings → **Web search** (see
 [Settings](settings-general.md)).

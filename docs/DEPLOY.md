@@ -301,9 +301,13 @@ OC8_AGENT_RUNTIME_PIDS_LIMIT=512
 ```
 
 The limits apply to every isolated run container and default to `512m`, `1`
-CPU and `256` processes. Isolated run containers reach the control plane's
-internal API (`OC8_INTERNAL_URL`) only; on Docker that is enforced by the
-internal `oc8_agents` network.
+CPU and `256` processes; Docker Compose passes all three through from `.env`.
+Isolated run containers reach the control plane's internal API
+(`OC8_INTERNAL_BASE_URL`) only: on Docker that is enforced by the internal
+`oc8_agents` network; on Kubernetes the runtime asks the provisioner for
+`egress="restricted"`, which must still allow that address. The internet is
+reached only through `fetch_url` and `web_search`, which ask a person first
+(see *Web search*).
 
 ### Building them yourself
 
@@ -459,8 +463,9 @@ Who searches:
 
 - **The Copilot** searches on a turn where the person switches **Web** on,
   and only then.
-- **Every other agent** has web search on each of its runs — a chat with it,
-  a schedule, a trigger, a webhook, a task delegated to it — unless its own
+- **Every other agent** is offered web search on each of its runs — a chat
+  with it, a schedule, a trigger, a webhook, a task delegated to it — and
+  asks a person before its first search of the run, unless its own
   **Web search** switch is off (agent page → Configuration; on by default,
   also for agents that existed before the switch did). Whoever may edit the
   agent's configuration sets it, and like every such change it takes effect
@@ -468,9 +473,23 @@ Who searches:
   override it. A task the Copilot hands to an agent follows that agent's
   switch, whether or not the person had Web on for the message.
 
+Every search asks first. The first `web_search` of a run, and the first
+`fetch_url` to each host, wait for a person's approval -- for the Copilot
+and every other agent, on every kind of run, whatever the agent's autonomy
+(a query or a URL can carry data out). Once approved, later searches and
+fetches to that host pass for the rest of the run. A run nobody watches
+(a schedule, a trigger) therefore waits on its first web call until one of
+the agent's department approvers answers it. In a chat, what the person
+approved themselves does not ask: a search on a Copilot message they sent
+with **Web** on, and a host they wrote in their own message. A web card
+raised on a person's own chat turn is theirs to decide, in the chat, and
+offers **Always allow** for that host (or for web search) for that agent;
+see *Upgrading to 0.42.0* under *Operating notes*.
+
 The limits are the same for all of them: at most six searches per run, never
 on a run that holds restricted content (a search query leaves the
 organisation), and every search is in the audit trail without its results.
+A search the limits refuse is refused without asking anybody.
 A task handed on by a run that holds restricted content starts restricted
 too, so the agent that receives it does not search either.
 
@@ -730,6 +749,45 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.42.0:** web access now asks a person. Every agent, the
+  Copilot included and whatever its autonomy, asks before its first
+  `fetch_url` to each new host of a run and before its first `web_search`
+  of a run; that covers scheduled, triggered, webhook and delegated runs
+  too. A run that reaches a new host waits on an approval card until
+  somebody approves it, so **an unattended research agent now parks on its
+  first web call** where it used to fetch and search on its own: tell the
+  people who run such agents, and watch their approval queue after the
+  upgrade. Once approved, later fetches to that host (or later searches)
+  pass for the rest of that run. A host is exact (`example.com` does not
+  cover `sub.example.com`); a redirect may move between `example.com` and
+  `www.example.com` under one approval, any other host it redirects to
+  asks. Nothing asks when the person in a chat approved it themselves:
+  a host they wrote in their own message, or a search on a Copilot message
+  they sent with **Web** on. A call the tool would refuse anyway (the
+  agent's web search switched off, a restricted run, the per-run search or
+  per-turn page limit reached, a page the Copilot is not offered) is
+  refused without a card. A card raised on a chat turn a member wrote
+  themselves -- with the Copilot or with any agent -- is that person's own
+  card, decided in the chat and by nobody else; there, and only there,
+  **Always allow** makes a standing rule for that one host (or for web
+  search), for that agent and person. Cards on every other run stay with
+  the agent's department approvers and offer no rule, so a scheduled
+  agent's web cards need approving on each run. Migration 0152 adds the
+  nullable column `tool_allow_rule.scope` and widens the live-rule unique
+  index by it; existing rules keep their meaning (the whole tool). A
+  downgrade deletes every rule that has a scope (all "always allow <host>"
+  and "always allow web search" rules) before it drops the column. On
+  Kubernetes the isolated runtime now asks the provisioner for
+  `egress="restricted"`: a provisioner that enforces it must still let the
+  run reach `OC8_INTERNAL_BASE_URL`, or no isolated run starts its work
+  (Docker ignores it; the `oc8_agents` network was internal already). A
+  new image, `ghcr.io/oc8-ai/agent-isolated-office`, adds LibreOffice,
+  poppler, fonts and the document libraries for the document skills; with
+  it, raise the sandbox limits, which Docker Compose now passes through:
+  `OC8_AGENT_RUNTIME_MEM_LIMIT=2g`, `OC8_AGENT_RUNTIME_CPU_LIMIT=2`,
+  `OC8_AGENT_RUNTIME_PIDS_LIMIT=512` (defaults `512m`, `1`, `256`; see
+  *Prebuilt agent runtime images*). An assigned skill's own files are now
+  in the isolated run's container under `/skills`.
 - **Upgrading to 0.41.1:** no migration. The full-text half of the knowledge
   search found nothing for a question written as a sentence: it required a
   chunk to contain every word of the question, so an invoice number or an
