@@ -11,6 +11,7 @@ import pytest
 
 from oc8.agent.harness.pipeline import GateVerdict, Harness
 from oc8.agent.harness.stages.b_web_access import (
+    UNCLEAR_HOST_REASON,
     WEB_SEARCH_SCOPE,
     normalize_host,
     web_access_scope,
@@ -236,3 +237,30 @@ def test_the_gate_reads_the_persons_consent() -> None:
         web_consent=frozenset({"docs.example.org"}),
     )
     assert verdict.effect == "allow"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://straße.de/", "https://x@evil.com/", "https://evil.com\\@good.com/"]
+)
+def test_an_undeterminable_host_is_refused_with_a_plain_reason(url: str) -> None:
+    # straße.de: IDNA 2003 (stdlib) and 2008 read it as different hosts.
+    verdict = web_access_verdict("fetch_url", {"url": url}, approved=frozenset())
+    assert verdict is not None and verdict.effect == "deny"
+    assert verdict.reason == UNCLEAR_HOST_REASON
+    assert "could not be determined unambiguously" in verdict.reason
+
+
+def test_inline_code_is_not_the_persons_own_words() -> None:
+    assert _consent("Was macht `curl https://code.example/x` genau?") == frozenset()
+    assert _consent("Lies own.com und nicht `other.com`") == {"own.com"}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Bitte prüfen:\nFrom: Bob <bob@x.de>\nSent: Monday\nTo: me\nSiehe https://mail.example/a",
+        "Kannst du das lesen?\nVon: Bob\nGesendet: Montag\nAn: ich\nhttps://mail.example/a",
+    ],
+)
+def test_a_forwarded_mail_header_block_is_not_the_persons_own_words(said: str) -> None:
+    assert _consent(said) == frozenset()

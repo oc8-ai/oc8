@@ -89,7 +89,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_full,
     usage_limit_reason,
 )
-from oc8.agent.harness.stages.b_web_access import web_access_scope
+from oc8.agent.harness.stages.b_web_access import WEB_TOOLS
 from oc8.agent.harness.stages.c_errors import ToolError, classify_exception
 from oc8.agent.harness.stages.c_ledger import (
     ledger_fingerprint,
@@ -3023,7 +3023,7 @@ async def _dispatch_one_tool(
         runs_under_routine_denial(
             decision, tc.name, core_call=is_control_call and not is_edition_call
         )
-        and web_access_scope(tc.name, tc.arguments) is not None
+        and tc.name in WEB_TOOLS
     ):
         # The one gate computation (`_b_gate`), shared with /step's local
         # verdict and a held call's re-run, so they can never disagree. A

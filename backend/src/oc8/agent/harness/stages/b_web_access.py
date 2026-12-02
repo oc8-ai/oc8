@@ -34,6 +34,14 @@ RUN_CONTEXT_KEY: Final = "approved_web_scopes"
 
 _FETCH_TOOL: Final = "fetch_url"
 _SEARCH_TOOL: Final = "web_search"
+#: The tools that reach the web: every call of one goes through the gate,
+#: also when its host cannot be told (it is then refused).
+WEB_TOOLS: Final = frozenset({_FETCH_TOOL, _SEARCH_TOOL})
+#: Why a fetch whose host cannot be told for certain is refused.
+UNCLEAR_HOST_REASON: Final = (
+    "fetch_url refuses this URL: the host could not be determined unambiguously. "
+    "Use a plain http(s) URL."
+)
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 #: How much of a URL or query the approval card shows.
 _PREVIEW_CHARS: Final = 300
@@ -123,10 +131,7 @@ def web_access_verdict(
         return GateVerdict(
             effect="deny",
             rule="web_access",
-            reason=(
-                "fetch_url refuses this URL: only a plain http(s) URL whose host is "
-                "unambiguous (no user name or password, no backslash) can be fetched."
-            ),
+            reason=UNCLEAR_HOST_REASON,
             tier="write",
         )
     if scope is None or scope in approved:

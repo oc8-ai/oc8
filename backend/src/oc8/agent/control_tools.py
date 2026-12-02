@@ -2002,6 +2002,13 @@ _FENCED = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)")
 _TAGGED = re.compile(
     r"(?is)<((?:pasted|forwarded|quoted?)[\w-]*|blockquote)\b[^>]*>.*?(?:</\1\s*>|\Z)"
 )
+#: ... inline code spans ...
+_CODE_SPAN = re.compile(r"`[^`\n]+`")
+#: ... a forwarded mail's header block ("From:" then "Sent:" a few lines on),
+#: and everything below it ...
+_MAIL_HEADER = re.compile(
+    r"(?im)^[ \t>]*(?:from|von)[ \t]*:.*\n(?:.*\n){0,3}?[ \t>]*(?:sent|gesendet)[ \t]*:"
+)
 #: ... and everything below a mail client's forward/reply separator.
 _FORWARD_MARK = re.compile(
     r"(?im)^[ \t>]*-{2,}\s*(?:forwarded message|original message|"
@@ -2010,13 +2017,15 @@ _FORWARD_MARK = re.compile(
 
 
 def _own_words(text: str) -> str:
-    """What the person wrote themselves: without fenced code, tagged pasted
-    or forwarded blocks, `>` quoted lines, and anything below a forwarded or
-    original-message separator. Those carry hosts somebody else chose."""
-    text = _TAGGED.sub(" ", _FENCED.sub(" ", text))
-    mark = _FORWARD_MARK.search(text)
-    if mark is not None:
-        text = text[: mark.start()]
+    """What the person wrote themselves: without fenced code or inline code
+    spans, tagged pasted or forwarded blocks, `>` quoted lines, and anything
+    below a forwarded or original-message separator or a forwarded mail's
+    From:/Sent: header. Those carry hosts somebody else chose."""
+    text = _CODE_SPAN.sub(" ", _TAGGED.sub(" ", _FENCED.sub(" ", text)))
+    for separator in (_FORWARD_MARK, _MAIL_HEADER):
+        mark = separator.search(text)
+        if mark is not None:
+            text = text[: mark.start()]
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
 
 
@@ -4346,6 +4355,12 @@ async def execute_control_tool(
         url = str(tc.arguments.get("url", "")).strip()
         if not url:
             return ControlOutcome(output="ERROR: fetch_url requires a url")
+        from oc8.agent.harness.stages.b_web_access import UNCLEAR_HOST_REASON, normalize_host
+
+        if normalize_host(url) is None:
+            # Defence in depth behind the gate, which refuses it too: a URL
+            # whose host cannot be told is never fetched.
+            return ControlOutcome(output=f"ERROR: {UNCLEAR_HOST_REASON}")
         if is_search_page(url):
             return ControlOutcome(output=FETCH_SEARCH_REFUSED)
         capped_run: m.AgentRun | None = None
@@ -4366,7 +4381,6 @@ async def execute_control_tool(
                 if _fetches_done(turn.context or {}) >= MAX_FETCHES_PER_CHAT_TURN:
                     return ControlOutcome(output=FETCH_LIMIT)
                 capped_run = turn
-        from oc8.agent.harness.stages.b_web_access import normalize_host
         from oc8.knowledge.connectors.base import ConnectorError
         from oc8.knowledge.connectors.fetcher import RedirectRefused, safe_fetch
 

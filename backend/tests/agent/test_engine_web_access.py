@@ -5,6 +5,7 @@ run passes on the next leg too."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
@@ -195,3 +196,29 @@ async def test_an_oc8_notice_turn_naming_a_host_still_asks(
         )
         assert result.status == "waiting_for_approval", result
         assert fetched == []
+
+
+@pytest.mark.parametrize("url", ["https://x@evil.com/", "https://evil.com\\@good.com/"])
+async def test_an_unclear_host_is_refused_on_the_routine_path_and_never_fetched(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    fetched: list[str],
+    url: str,
+) -> None:
+    """A Copilot chat (no bound connection: fetch_url runs under the routine
+    frame denial) still goes through the gate, which refuses the URL."""
+    from oc8.agent.engine import run_agent
+
+    script = _ScriptedStream([_turn("", _fetch("c1", url)), _turn("Could not read it.")])
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", script)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run = await _copilot_chat(db, tenant, f"Lies {url}", web_search=True)
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "done", result
+        assert fetched == []
+        assert await _approvals(db, tenant) == []
+        (call,) = [t for t in result.tool_calls if t.get("tool") == "fetch_url"]
+        assert "could not be determined unambiguously" in json.dumps(call)

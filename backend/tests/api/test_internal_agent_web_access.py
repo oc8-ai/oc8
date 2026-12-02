@@ -116,3 +116,22 @@ async def test_a_url_in_a_triggered_runs_task_text_asks(
     code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
     assert code == 200, body
     assert fetched == []
+
+
+@pytest.mark.parametrize("url", ["https://x@evil.com/", "https://evil.com\\@good.com/"])
+async def test_an_unclear_host_is_refused_on_a_copilot_chat_and_never_fetched(
+    app_session: AppSessionFactory, fetched: list[str], url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(
+            db, tenant, turn_message=f"Lies {url}", turn_role="user", web_search=True
+        )
+        agent.is_tenant_assistant = True
+        run.source = "chat"
+        await db.flush()
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": url})
+    assert code == 200, body
+    assert "could not be determined unambiguously" in body["output"]
+    assert fetched == []

@@ -93,7 +93,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_limit_reason,
 )
 from oc8.agent.harness.stages.b_web_access import RUN_CONTEXT_KEY as WEB_SCOPES_CONTEXT_KEY
-from oc8.agent.harness.stages.b_web_access import web_access_scope
+from oc8.agent.harness.stages.b_web_access import WEB_TOOLS
 from oc8.agent.harness.stages.c_errors import ToolError, classify_exception
 from oc8.agent.harness.stages.c_ledger import (
     ledger_fingerprint,
@@ -3443,8 +3443,7 @@ async def run_agent(
                         # A reading core tool that runs under the routine frame
                         # denial still reaches the web: it asks per host too.
                         if decision.effect is Effect.ALLOW or (
-                            ran_despite_denial
-                            and web_access_scope(auth_tc.name, auth_tc.arguments) is not None
+                            ran_despite_denial and auth_tc.name in WEB_TOOLS
                         ):
                             gate_verdict = _gate(
                                 auth_tc,

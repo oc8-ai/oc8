@@ -361,6 +361,19 @@ async def test_a_redirect_to_a_search_page_is_refused(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://x@evil.com/", "https://evil.com\\@good.com/"])
+async def test_fetch_url_never_fetches_a_url_whose_host_is_unclear(
+    app_session: Any, fetched: list[str], url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _seed(db, tenant, assistant=False)
+        out = await _fetch(db, agent, task, run, url)
+    assert out.startswith("ERROR") and "could not be determined unambiguously" in out
+    assert fetched == []
+
+
+@pytest.mark.asyncio
 async def test_fetch_url_refuses_a_redirect_to_an_unapproved_host(
     app_session: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
