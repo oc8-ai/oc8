@@ -43,7 +43,7 @@ class LoadedSkill:
     creator_id: uuid.UUID | None
 
 
-def _slugify(value: str) -> str:
+def slugify(value: str) -> str:
     out = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
     return out or "skill"
 
@@ -162,7 +162,7 @@ async def load_assigned_skills(
             if name is None:
                 logger.warning("skipping assignment %s: confirmed without a name", assignment.id)
                 continue
-        base = f"{SKILL_TOOL_PREFIX}{_slugify(definition.slug or name)}"
+        base = f"{SKILL_TOOL_PREFIX}{slugify(definition.slug or name)}"
         tool_name = base
         suffix = 2
         while tool_name in used:

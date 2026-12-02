@@ -2469,6 +2469,46 @@ class CopilotProfileDTO(CamelModel):
     agent_id: str
 
 
+class CopilotOrganisationSkillDTO(CamelModel):
+    """An organisation skill as the calling member's Copilot stands to it."""
+
+    skill_id: str
+    name: str
+    description: str
+    #: The systems the skill's procedure calls.
+    systems: list[str]
+    #: "everyone": an admin switched it on for all (not the member's to
+    #: change); "mine": the member did; "off".
+    state: Literal["everyone", "mine", "off"]
+
+
+class CopilotOwnSkillDTO(CamelModel):
+    """A skill the calling member wrote for their own Copilot."""
+
+    id: str
+    name: str
+    description: str
+    instructions: str
+    enabled: bool
+    updated_at: datetime
+
+
+class CopilotMySkillsDTO(CamelModel):
+    organisation: list[CopilotOrganisationSkillDTO]
+    own: list[CopilotOwnSkillDTO]
+    #: How many skills of their own a member may keep.
+    max_own: int
+
+
+class CopilotPersonalSkillOwnerDTO(CamelModel):
+    """What an admin sees of a member's own skill: whose, and its name."""
+
+    member_id: str
+    member_name: str
+    name: str
+    enabled: bool
+
+
 class ResponsibilityDTO(CamelModel):
     id: str
     title: str

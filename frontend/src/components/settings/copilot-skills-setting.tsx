@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { useMay } from "@/lib/governance-hooks";
 import {
+  useCopilotPersonalSkillOwners,
   useCopilotSkills,
   useSetCopilotSkill,
   useSetCopilotSkills,
@@ -74,6 +75,42 @@ function Row({ skill, canManage }: { skill: CopilotSkillDTO; canManage: boolean 
         aria-label={t(`Offer ${skill.name} in the Copilot`, `${skill.name} im Copilot anbieten`)}
       />
     </li>
+  );
+}
+
+/** The skills people wrote for their own Copilot: whose and the name. Their
+ *  text is the person's own and is never loaded here. */
+function PersonalSkills() {
+  const t = useT();
+  const { data: rows } = useCopilotPersonalSkillOwners();
+  if (!rows || rows.length === 0) return null;
+  const people = new Set(rows.map((r) => r.memberId)).size;
+  return (
+    <details className="mt-4 border-t border-border pt-3" data-testid="copilot-personal-skills">
+      <summary className="cursor-pointer text-sm">
+        {t(
+          `Personal skills: ${rows.length} by ${people} ${people === 1 ? "person" : "people"}`,
+          `Persönliche Skills: ${rows.length} von ${people} ${people === 1 ? "Person" : "Personen"}`,
+        )}
+      </summary>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        {t(
+          "People write these for their own Copilot. You see the name and whose it is; the text stays with the person.",
+          "Personen schreiben diese für ihren eigenen Copilot. Du siehst den Namen und wem er gehört; der Text bleibt bei der Person.",
+        )}
+      </p>
+      <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs">
+        {rows.map((r) => (
+          <li key={`${r.memberId}:${r.name}`} className="flex justify-between gap-3">
+            <span className="min-w-0 truncate">{r.name}</span>
+            <span className="shrink-0 text-muted-foreground">
+              {r.memberName}
+              {!r.enabled && ` · ${t("off", "aus")}`}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -182,6 +219,7 @@ export function CopilotSkillsSetting() {
           )}
         </>
       )}
+      <PersonalSkills />
     </div>
   );
 }

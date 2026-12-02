@@ -1004,6 +1004,21 @@ export function useSetCopilotSkills() {
   });
 }
 
+/** What an admin sees of a skill a person wrote for their own Copilot. */
+export interface CopilotPersonalSkillOwnerDTO {
+  memberId: string;
+  memberName: string;
+  name: string;
+  enabled: boolean;
+}
+
+export function useCopilotPersonalSkillOwners() {
+  return useQuery({
+    queryKey: ["settings", "copilot", "personal-skills"],
+    queryFn: () => api.get<CopilotPersonalSkillOwnerDTO[]>("/settings/copilot/personal-skills"),
+  });
+}
+
 // ---- Personal departments (admin) ----
 export interface PersonalDepartmentsSettingDTO {
   enabled: boolean;

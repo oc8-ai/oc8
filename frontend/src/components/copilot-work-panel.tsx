@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { CopilotSkillsTab } from "@/components/copilot-skills-tab";
 import { NeedsMeWidgetBody } from "@/components/dashboard/widgets/needs-me-widget";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import {
@@ -346,11 +347,12 @@ export function CopilotWorkPanel() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
-        <TabsList className="mx-3 mt-3 grid grid-cols-4">
+        <TabsList className="mx-3 mt-3 grid grid-cols-5">
           <TabsTrigger value="activity">{t("Activity", "Aktivität")}</TabsTrigger>
           <TabsTrigger value="scheduled">{t("Scheduled", "Geplant")}</TabsTrigger>
           <TabsTrigger value="waiting">{t("Waiting", "Wartet")}</TabsTrigger>
           <TabsTrigger value="notes">{t("Notes", "Notizen")}</TabsTrigger>
+          <TabsTrigger value="skills">Skills</TabsTrigger>
         </TabsList>
         <div className="min-h-0 flex-1 overflow-y-auto">
           <TabsContent value="activity">
@@ -368,6 +370,9 @@ export function CopilotWorkPanel() {
           </TabsContent>
           <TabsContent value="notes">
             <NotesTab />
+          </TabsContent>
+          <TabsContent value="skills">
+            <CopilotSkillsTab />
           </TabsContent>
         </div>
       </Tabs>

@@ -710,6 +710,22 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.40.0:** migration 0151 adds two tables,
+  `copilot_member_skill` and `copilot_member_skill_choice` (row-level
+  security and grants as for `chat_project`); nothing existing changes, and
+  downgrading drops them with what people stored. Each person gets a skill
+  set of their own for the Copilot, in the Copilot panel's **Skills** tab:
+  organisation skills they switch on for themselves, and up to 30 skills
+  they write. Both reach the Copilot only in that person's own chats, on top
+  of what an admin switched on for everyone. Routes, all for the caller
+  only: `GET /copilot/skills`, `PUT /copilot/skills/organisation/{skill_id}`,
+  `POST /copilot/skills/own`, `PATCH` and `DELETE
+  /copilot/skills/own/{id}`. What a person writes is private: `GET
+  /settings/copilot/personal-skills` (`settings:view`) answers the owner and
+  the name only. The text is stored unencrypted like chat content, is part
+  of a backup, and is deleted when the member is. A chosen organisation skill
+  follows its current version, and its required systems are not checked
+  against a department frame (as for the Copilot's own skills).
 - **Upgrading to 0.39.0:** no migration. An admin can give the Copilot
   skills: Settings → General → Copilot lists the organisation's skills with a
   switch each (`GET /settings/copilot/skills`, `PUT

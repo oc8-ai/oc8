@@ -1169,6 +1169,26 @@ class UpdateCopilotProfileRequest(CamelModel):
     avatar: dict[str, Any] | None = None
 
 
+class CopilotSkillChoiceRequest(CamelModel):
+    enabled: bool
+
+
+class CreateCopilotOwnSkillRequest(CamelModel):
+    """Lengths are checked by `oc8.copilot.member_skills`, which answers
+    with a reason a person can act on."""
+
+    name: str
+    description: str = ""
+    instructions: str
+
+
+class UpdateCopilotOwnSkillRequest(CamelModel):
+    name: str | None = None
+    description: str | None = None
+    instructions: str | None = None
+    enabled: bool | None = None
+
+
 class UpdateResponsibilityRequest(CamelModel):
     state: Literal["active", "paused", "done", "cancelled"]
     reason: str = ""

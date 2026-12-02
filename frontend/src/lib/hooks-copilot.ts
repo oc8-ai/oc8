@@ -63,6 +63,7 @@ export const copilotKeys = {
   followups: ["copilot", "followups"] as const,
   delegations: ["copilot", "delegations"] as const,
   notes: ["copilot", "notes"] as const,
+  skills: ["copilot", "skills"] as const,
 };
 
 export function useCopilotProfile(enabled = true): UseQueryResult<CopilotProfileDTO> {
@@ -173,5 +174,83 @@ export function useDeleteCopilotNote(): UseMutationResult<void, Error, string> {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: copilotKeys.notes });
     },
+  });
+}
+
+// ---- The caller's own skill set (GET /copilot/skills and friends) ----
+
+/** An organisation skill as the caller's Copilot stands to it. "everyone":
+ *  an admin switched it on for all, not the caller's to change. */
+export interface CopilotOrganisationSkillDTO {
+  skillId: string;
+  name: string;
+  description: string;
+  systems: string[];
+  state: "everyone" | "mine" | "off";
+}
+
+/** A skill the caller wrote for their own Copilot. */
+export interface CopilotOwnSkillDTO {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface CopilotMySkillsDTO {
+  organisation: CopilotOrganisationSkillDTO[];
+  own: CopilotOwnSkillDTO[];
+  maxOwn: number;
+}
+
+export function useMyCopilotSkills(): UseQueryResult<CopilotMySkillsDTO> {
+  return useQuery({
+    queryKey: copilotKeys.skills,
+    queryFn: () => api.get<CopilotMySkillsDTO>("/copilot/skills"),
+  });
+}
+
+export function useChooseOrganisationSkill(): UseMutationResult<
+  CopilotMySkillsDTO,
+  Error,
+  { skillId: string; enabled: boolean }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ skillId, enabled }) =>
+      api.put<CopilotMySkillsDTO>(`/copilot/skills/organisation/${skillId}`, { enabled }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: copilotKeys.skills }),
+  });
+}
+
+export interface OwnSkillInput {
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+/** Create (no `id`) or change one of the caller's own skills. */
+export function useSaveOwnSkill(): UseMutationResult<
+  CopilotOwnSkillDTO,
+  Error,
+  { id?: string } & Partial<OwnSkillInput> & { enabled?: boolean }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...body }) =>
+      id
+        ? api.patch<CopilotOwnSkillDTO>(`/copilot/skills/own/${id}`, body)
+        : api.post<CopilotOwnSkillDTO>("/copilot/skills/own", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: copilotKeys.skills }),
+  });
+}
+
+export function useDeleteOwnSkill(): UseMutationResult<void, Error, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`/copilot/skills/own/${id}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: copilotKeys.skills }),
   });
 }

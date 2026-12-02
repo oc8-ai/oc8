@@ -53,6 +53,10 @@ assigned to.
   with "update assignments" on the Skills page moves Copilot along as well.
 - Switching needs the right to manage settings; each switch is in the audit
   log.
+- **Personal skills** lists the skills people wrote for their own Copilot
+  (see [Copilot — Your own skills](copilot.md#your-own-skills)): the name and
+  whose it is. Their text stays with the person and is not shown to
+  administrators. A backup of the organisation contains it, like chats.
 
 ## Chat previews
 

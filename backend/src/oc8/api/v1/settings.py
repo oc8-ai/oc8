@@ -26,6 +26,7 @@ from oc8.auth.two_factor_policy import (
 )
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
 from oc8.copilot.followups import max_active_followups
+from oc8.copilot.member_skills import personal_skill_owners
 from oc8.copilot.skills import (
     CopilotSkill,
     list_copilot_skills,
@@ -35,6 +36,7 @@ from oc8.copilot.skills import (
 from oc8.credentials.service import list_credentials
 from oc8.mail.send import active_smtp_credential
 from oc8.schemas.base import CamelModel
+from oc8.schemas.dto import CopilotPersonalSkillOwnerDTO
 from oc8.secrets.keyprovider import SecretStoreUnavailable
 from oc8.triggers.zones import valid_timezone
 
@@ -351,6 +353,26 @@ async def put_copilot_skill(
     )
     await db.commit()
     return _copilot_skill_dto(skill)
+
+
+@router.get(
+    "/settings/copilot/personal-skills",
+    response_model=list[CopilotPersonalSkillOwnerDTO],
+    dependencies=[Depends(require_permission(perm(SETTINGS, VIEW)))],
+)
+async def get_personal_skill_owners(
+    db: DbSession, principal: CurrentPrincipal
+) -> list[CopilotPersonalSkillOwnerDTO]:
+    """The skills people wrote for their own Copilot: whose, and the name.
+    Their text is the person's own and is not served here."""
+    return [
+        CopilotPersonalSkillOwnerDTO(
+            member_id=str(member_id), member_name=member_name, name=name, enabled=enabled
+        )
+        for member_id, member_name, name, enabled in await personal_skill_owners(
+            db, tenant_id=principal.tenant_id
+        )
+    ]
 
 
 async def _two_factor_dto(

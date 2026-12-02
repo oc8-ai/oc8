@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.copilot.member_skills import skill_systems
 
 
 @dataclass(frozen=True)
@@ -40,13 +41,6 @@ class CopilotSkill:
     #: published version reaches an assignment only when it is moved. None
     #: when off, or on the current version.
     pinned_semver: str | None = None
-
-
-def _systems(definition: dict | None) -> tuple[str, ...]:
-    requires = (definition or {}).get("requires")
-    tools = requires.get("tools", []) if isinstance(requires, dict) else []
-    keys = [str(t.get("tool") if isinstance(t, dict) else t) for t in tools or []]
-    return tuple(dict.fromkeys(k for k in keys if k and k != "None"))
 
 
 async def _assignments(
@@ -90,7 +84,7 @@ async def list_copilot_skills(db: AsyncSession, *, tenant_id: uuid.UUID) -> list
             description=skill.description or "",
             category=skill.category,
             semver=version.semver,
-            systems=_systems(version.definition),
+            systems=skill_systems(version.definition),
             enabled=skill.id in on,
             pinned_semver=on[skill.id]
             if on.get(skill.id, version.semver) != version.semver
