@@ -1494,9 +1494,7 @@ async def run_agent(
             harness.state.web_scopes = {
                 str(scope) for scope in (run_ctx or {}).get(WEB_SCOPES_CONTEXT_KEY) or []
             }
-            web_consent = person_web_consent(
-                source=run_row.source if run_row is not None else None, context=run_ctx
-            )
+            web_consent = person_web_consent(run_ctx)
             definition = agent.definition if isinstance(agent.definition, dict) else {}
             autonomy = autonomy_of(definition)
             raw_b5_grants = definition.get("b5_grants")

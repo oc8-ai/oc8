@@ -18,6 +18,7 @@ from oc8.agent.control_tools import (
     WEB_SEARCH_NOT_REQUESTED,
     WEB_SEARCH_RESTRICTED,
 )
+from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE
 from oc8.websearch.service import agent_switch, offered, save_tenant_setting
 from tests.conftest import AppSessionFactory
 from tests.websearch.conftest import FakeSearch
@@ -442,7 +443,7 @@ async def test_the_isolated_dispatch_refuses_an_agent_whose_switch_is_off(
             # No person on this run: a search was approved earlier (b_web_access).
             db,
             tenant,
-            harness={"web_scopes": ["web_search"]},
+            harness={"web_scopes": [WEB_SEARCH_SCOPE]},
         )
         agent.definition = {"web_search": False}
         await db.flush()
@@ -464,7 +465,7 @@ async def test_the_isolated_dispatch_runs_an_agents_search_without_the_flag(
             # No person on this run: a search was approved earlier (b_web_access).
             db,
             tenant,
-            harness={"web_scopes": ["web_search"]},
+            harness={"web_scopes": [WEB_SEARCH_SCOPE]},
         )
         agent_id, run_id = agent.id, run.id
     code, body = await _post_tool(tenant, agent_id, run_id, "web_search", {"query": "oc8"})

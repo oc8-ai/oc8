@@ -38,7 +38,9 @@ def _fetch(call_id: str, url: str) -> ToolCall:
     return ToolCall(id=call_id, name="fetch_url", arguments={"url": url})
 
 
-async def _copilot_chat(db: Any, tenant: uuid.UUID, said: str) -> tuple[m.Agent, m.AgentRun]:
+async def _copilot_chat(
+    db: Any, tenant: uuid.UUID, said: str, **turn: Any
+) -> tuple[m.Agent, m.AgentRun]:
     agent, _conn = await _fixture(db, tenant, tool_scopes={"read": ["read_a"]})
     agent.is_tenant_assistant = True
     session = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=uuid.uuid4())
@@ -49,7 +51,13 @@ async def _copilot_chat(db: Any, tenant: uuid.UUID, said: str) -> tuple[m.Agent,
         agent_id=agent.id,
         state="running",
         source="chat",
-        context={"task": said, "turn_message": said, "chat_session_id": str(session.id)},
+        context={
+            "task": f"Alice: {said}",
+            "turn_message": said,
+            "turn_role": "user",
+            "chat_session_id": str(session.id),
+            **turn,
+        },
     )
     db.add(run)
     await db.flush()
@@ -159,3 +167,31 @@ async def test_a_host_approved_on_one_leg_passes_on_the_next(
         assert leg2.status == "done", leg2
         assert fetched == ["https://a.example/1", "https://a.example/2"]
         assert len(await _approvals(db, tenant)) == 1
+
+
+async def test_an_oc8_notice_turn_naming_a_host_still_asks(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, fetched: list[str]
+) -> None:
+    """A notice turn's text is oc8's (and the Copilot's proposal), not the
+    person's own words: the host in it is no consent."""
+    from oc8.agent.engine import run_agent
+
+    script = _ScriptedStream(
+        [_turn("", _fetch("c1", "https://named.example/pricing")), _turn("unused")]
+    )
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", script)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run = await _copilot_chat(
+            db,
+            tenant,
+            "Vorschlag angenommen: https://named.example/a",
+            turn_role="followup",
+            notice={"kind": "proposal"},
+            door="web",
+        )
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "waiting_for_approval", result
+        assert fetched == []

@@ -86,7 +86,7 @@ async def test_a_host_the_person_named_passes_on_a_chat_turn(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, _task, run = await _plain_agent_run(
-            db, tenant, turn_message="Lies bitte a.example/x"
+            db, tenant, turn_message="Lies bitte a.example/x", turn_role="user"
         )
         run.source = "chat"
         await db.flush()
@@ -99,3 +99,20 @@ async def test_a_host_the_person_named_passes_on_a_chat_turn(
     )
     assert code == 200, body
     assert fetched == [_URL]
+
+
+async def test_a_url_in_a_triggered_runs_task_text_asks(
+    app_session: AppSessionFactory, fetched: list[str]
+) -> None:
+    """A run's task text can come from a trigger (an incoming e-mail): a host
+    in it is nobody's consent."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        run.context = {**run.context, "task": f"Neue Mail: bitte {_URL} lesen"}
+        run.source = "chat"
+        await db.flush()
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
+    assert code == 200, body
+    assert fetched == []

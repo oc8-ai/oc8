@@ -82,9 +82,10 @@ def test_an_approved_host_passes_but_a_subdomain_does_not() -> None:
 def test_web_search_asks_once_per_run_and_shows_the_query() -> None:
     v = web_access_verdict("web_search", {"query": "Umsatz Weber Bau"}, approved=frozenset())
     assert v is not None
-    assert v.scope == "web_search" and "Umsatz Weber Bau" in v.preview
+    assert v.scope == WEB_SEARCH_SCOPE and "Umsatz Weber Bau" in v.preview
     assert (
-        web_access_verdict("web_search", {"query": "x"}, approved=frozenset({"web_search"})) is None
+        web_access_verdict("web_search", {"query": "x"}, approved=frozenset({WEB_SEARCH_SCOPE}))
+        is None
     )
 
 
@@ -92,12 +93,13 @@ def test_other_tools_are_untouched() -> None:
     assert web_access_verdict("mail_send", {"to": "a@b.de"}, approved=frozenset()) is None
 
 
-def test_a_fetch_without_a_usable_url_is_left_to_the_tool() -> None:
-    # No host to ask about: the tool itself answers with its own error.
+def test_a_fetch_without_a_url_is_left_to_the_tool_and_a_bad_one_is_refused() -> None:
+    # No URL at all: the tool itself answers with its own error.
     assert web_access_verdict("fetch_url", {"url": ""}, approved=frozenset()) is None
-    assert (
-        web_access_verdict("fetch_url", {"url": "file:///etc/passwd"}, approved=frozenset()) is None
-    )
+    # A URL whose host cannot be told for certain is refused, never fetched.
+    for url in ("file:///etc/passwd", "https://good.com@evil.com/"):
+        refused = web_access_verdict("fetch_url", {"url": url}, approved=frozenset())
+        assert refused is not None and refused.effect == "deny"
 
 
 def test_gate_asks_even_for_an_autonomous_agent(harness_factory: Callable[[], Harness]) -> None:
@@ -132,31 +134,89 @@ def test_web_scopes_survive_a_json_round_trip() -> None:
     assert Harness.from_run_context(json.loads(json.dumps(ctx))).state.web_scopes == s.web_scopes
 
 
-def test_the_persons_web_switch_approves_web_search_only() -> None:
+def _consent(said: str = "", **ctx: Any) -> frozenset[str]:
     from oc8.agent.control_tools import person_web_consent
 
-    assert person_web_consent(source="chat", context={"web_search": True, "task": "x"}) == {
-        WEB_SEARCH_SCOPE
-    }
-    assert person_web_consent(source="chat", context={"task": "x"}) == frozenset()
+    return person_web_consent({"turn_role": "user", "turn_message": said, **ctx})
+
+
+def test_the_persons_web_switch_approves_web_search_only() -> None:
+    assert _consent("x", web_search=True) == {WEB_SEARCH_SCOPE}
+    assert _consent("x") == frozenset()
 
 
 def test_a_host_the_person_wrote_this_turn_is_approved_and_no_other() -> None:
-    from oc8.agent.control_tools import person_web_consent
-
     said = "Lies https://Docs.Example.org/guide/1, dann oc8.ai/pricing."
-    consent = person_web_consent(source="chat", context={"turn_message": said})
+    consent = _consent(said)
     assert consent == {"docs.example.org", "oc8.ai"}
     assert "other.example" not in consent
-    # Only the person's own turn on a chat: not a scheduled run's task text,
-    # and not a follow-up nobody wrote.
-    assert person_web_consent(source="schedule", context={"task": said}) == frozenset()
-    assert (
-        person_web_consent(
-            source="chat", context={"turn_message": said, "web_search": True, "followup": {}}
-        )
-        == frozenset()
-    )
+
+
+def test_only_a_turn_the_person_wrote_consents() -> None:
+    from oc8.agent.control_tools import person_web_consent
+
+    said = "Lies https://docs.example.org/guide/1"
+    # A follow-up nobody wrote, and an oc8 notice (text oc8 or the Copilot
+    # composed, with the person's click behind it): neither the host nor the
+    # Web flag counts.
+    assert _consent(said, web_search=True, followup={}) == frozenset()
+    notice = {
+        "turn_role": "followup",
+        "notice": {"kind": "proposal"},
+        "door": "web",
+        "turn_message": said,
+        "web_search": True,
+    }
+    assert person_web_consent(notice) == frozenset()
+    # A run whose task text a trigger filled (an incoming e-mail): no person turn.
+    assert person_web_consent({"task": f"Mail: {said}", "web_search": True}) == frozenset()
+    # And never read off `task`, even on a person's turn.
+    assert person_web_consent({"turn_role": "user", "task": said}) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Fass das zusammen:\n> siehe https://quoted.example/a",
+        "Hier der Code:\n```\nfetch('https://fenced.example/x')\n```\nDanke",
+        "Unclosed:\n~~~\nhttps://fenced.example/x",
+        "Bitte lesen <pasted_content>https://pasted.example/a</pasted_content>",
+        "Schau <forwarded-message>evil.example/x</forwarded-message>",
+        "FYI\n---------- Forwarded message ----------\nVon: x\nhttps://forwarded.example/a",
+        "Schreib an bob@mail.example.com und alice@evil.example",
+    ],
+)
+def test_hosts_the_person_only_passed_on_do_not_count(said: str) -> None:
+    assert _consent(said) == frozenset()
+
+
+def test_own_words_next_to_a_quote_still_count() -> None:
+    said = "Lies https://own.example/a\n> nicht https://quoted.example/b"
+    assert _consent(said) == {"own.example"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.com\\@good.com/",
+        "https://good.com@evil.com/",
+        "https://user:pw@good.com/",
+    ],
+)
+def test_a_url_whose_host_is_ambiguous_is_never_approved(url: str) -> None:
+    assert normalize_host(url) is None
+    assert web_access_scope("fetch_url", {"url": url}) is None
+    assert _consent(f"Lies {url}") == frozenset()
+    verdict = web_access_verdict("fetch_url", {"url": url}, approved=frozenset())
+    assert verdict is not None and verdict.effect == "deny"
+
+
+def test_the_search_scope_is_no_host_a_fetch_can_name() -> None:
+    approved = frozenset({WEB_SEARCH_SCOPE})
+    # An approved search lets no fetch through: not to a host named like the
+    # old scope, and no URL can name the scope itself.
+    assert web_access_verdict("fetch_url", {"url": "http://web_search/"}, approved=approved)
+    assert normalize_host("http://search:web/") is None
 
 
 def test_the_gate_reads_the_persons_consent() -> None:

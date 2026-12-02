@@ -18,11 +18,15 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
+import httpx
+
 if TYPE_CHECKING:
     from oc8.agent.harness.pipeline import GateVerdict
 
-#: The scope a web search is approved under: once per run, any query.
-WEB_SEARCH_SCOPE: Final = "web_search"
+#: The scope a web search is approved under: once per run, any query. Not a
+#: host any URL can name (a port is digits), so an approved search never lets
+#: a fetch through, nor the other way round.
+WEB_SEARCH_SCOPE: Final = "search:web"
 #: Key under `run.context` the in-process engine keeps the run's recorded
 #: scopes in, so a resumed leg starts with them (the isolated runtime keeps
 #: them with the rest of its harness state, `HarnessState.web_scopes`).
@@ -36,28 +40,55 @@ _PREVIEW_CHARS: Final = 300
 
 
 def normalize_host(url: str) -> str | None:
-    """The host a URL reaches, as approvals compare it: lowercase, IDNA
-    (punycode), no trailing dot, the scheme's default port dropped and any
-    other port kept (`example.com:8443`). None for anything but http(s) or a
-    URL without a host."""
+    """The host a URL reaches, as approvals compare it -- parsed the way the
+    fetcher parses it (httpx, which also follows every redirect hop):
+    lowercase, IDNA (punycode), no trailing dot, the scheme's default port
+    dropped and any other port kept (`example.com:8443`, an IPv6 address in
+    brackets).
+
+    None (so the call asks, or a hop is refused) for anything but http(s), a
+    URL without a host, one with userinfo or a backslash (`good.com@evil.com`,
+    `evil.com\\@good.com`: what a reader sees is not where it goes), and one
+    the stdlib parser reads as a different host or port than httpx does."""
+    url = url.strip()
+    if not url or "\\" in url:
+        return None
     try:
-        parts = urlsplit(url.strip())
+        parsed = httpx.URL(url)
+        raw = parsed.raw_host.decode("ascii")
+        port = parsed.port
+    except (httpx.InvalidURL, UnicodeError, ValueError, TypeError):
+        return None
+    if parsed.scheme.lower() not in _DEFAULT_PORTS or parsed.userinfo:
+        return None
+    host = raw.lower().rstrip(".")
+    if not host:
+        return None
+    if port == _DEFAULT_PORTS[parsed.scheme.lower()]:
+        port = None
+    if _stdlib_host(url) != (host, port):
+        return None
+    shown = f"[{host}]" if ":" in host else host
+    return f"{shown}:{port}" if port is not None else shown
+
+
+def _stdlib_host(url: str) -> tuple[str, int | None] | None:
+    """The same URL's (host, non-default port) as the stdlib reads it, for
+    `normalize_host`'s cross-check; None when it cannot."""
+    try:
+        parts = urlsplit(url)
         port = parts.port
-    except ValueError:
+        host = (parts.hostname or "").rstrip(".")
+        if ":" not in host:
+            host = host.encode("idna").decode("ascii")
+    except (ValueError, UnicodeError):
         return None
     scheme = parts.scheme.lower()
     if scheme not in _DEFAULT_PORTS:
         return None
-    host = (parts.hostname or "").rstrip(".")
-    if not host:
-        return None
-    try:
-        host = host.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        return None
-    if port is not None and port != _DEFAULT_PORTS[scheme]:
-        return f"{host}:{port}"
-    return host
+    if port == _DEFAULT_PORTS[scheme]:
+        port = None
+    return host.lower(), port
 
 
 def web_access_scope(tool: str, arguments: Mapping[str, Any]) -> str | None:
@@ -80,10 +111,24 @@ def web_access_verdict(
     tool: str, arguments: Mapping[str, Any], *, approved: frozenset[str]
 ) -> GateVerdict | None:
     """Ask when the call reaches a scope this run has not been approved for;
-    None (no say) when it is approved or the call is not web access."""
+    deny a fetch whose host cannot be told for certain; None (no say) when it
+    is approved, the call is not web access, or a fetch names no URL (the
+    tool refuses that itself)."""
     from oc8.agent.harness.pipeline import GateVerdict
 
     scope = web_access_scope(tool, arguments)
+    if scope is None and tool == _FETCH_TOOL and str(arguments.get("url") or "").strip():
+        # A URL whose host cannot be told for certain (not http(s), userinfo,
+        # parsers that disagree): never fetched, never asked about.
+        return GateVerdict(
+            effect="deny",
+            rule="web_access",
+            reason=(
+                "fetch_url refuses this URL: only a plain http(s) URL whose host is "
+                "unambiguous (no user name or password, no backslash) can be fetched."
+            ),
+            tier="write",
+        )
     if scope is None or scope in approved:
         return None
     if scope == WEB_SEARCH_SCOPE:

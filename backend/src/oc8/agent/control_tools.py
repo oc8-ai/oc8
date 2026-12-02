@@ -1992,19 +1992,46 @@ def fetch_url_offered(
     return any(_NAMED_URL.search(text) or _BARE_DOMAIN.search(text) for text in named)
 
 
-#: A full URL a person wrote, up to the first space or closing bracket/quote.
-_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
+#: A full URL a person wrote, up to the first space or closing bracket/quote;
+#: never one glued to an address or word before it.
+_URL_IN_TEXT = re.compile(r"(?<![\w@.-])https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
+#: Text the person passed on rather than wrote, cut before hosts are read:
+#: fenced code blocks (to the end when unclosed) ...
+_FENCED = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)")
+#: ... tagged blocks a client wraps pasted or forwarded text in ...
+_TAGGED = re.compile(
+    r"(?is)<((?:pasted|forwarded|quoted?)[\w-]*|blockquote)\b[^>]*>.*?(?:</\1\s*>|\Z)"
+)
+#: ... and everything below a mail client's forward/reply separator.
+_FORWARD_MARK = re.compile(
+    r"(?im)^[ \t>]*-{2,}\s*(?:forwarded message|original message|"
+    r"weitergeleitete nachricht|urspr\u00fcngliche nachricht)\s*-{2,}"
+)
 
 
-def person_web_consent(*, source: str | None, context: Mapping[str, Any] | None) -> frozenset[str]:
+def _own_words(text: str) -> str:
+    """What the person wrote themselves: without fenced code, tagged pasted
+    or forwarded blocks, `>` quoted lines, and anything below a forwarded or
+    original-message separator. Those carry hosts somebody else chose."""
+    text = _TAGGED.sub(" ", _FENCED.sub(" ", text))
+    mark = _FORWARD_MARK.search(text)
+    if mark is not None:
+        text = text[: mark.start()]
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+
+
+def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     """The web scopes the person approved themselves on this turn
-    (`b_web_access`), which the gate does not ask about again:
+    (`b_web_access`), which the gate does not ask about again -- only on a
+    turn the person wrote (`turn_role == "user"`, never a follow-up or an oc8
+    notice, whose text oc8 or the Copilot composed):
 
-    * `web_search`, when they switched Web on for the message (the flag only
-      a person's chat message sets);
-    * each host they wrote in this turn's message, as a URL or a bare domain
-      -- on a chat run only, never a follow-up (nobody wrote it) and never a
-      skill's or a pinned record's link.
+    * `WEB_SEARCH_SCOPE`, when they switched Web on for the message;
+    * each host they wrote in it (`turn_message`), as a URL or a bare
+      domain -- not one inside text they pasted, quoted or forwarded
+      (`_own_words`), nor the domain of an e-mail address. Never read off
+      `task`, which a trigger (an incoming e-mail) can fill, nor a skill's
+      or a pinned record's link.
 
     Every other scope asks."""
     from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE, normalize_host
@@ -2012,19 +2039,20 @@ def person_web_consent(*, source: str | None, context: Mapping[str, Any] | None)
     from oc8.websearch.service import requested
 
     ctx = context or {}
-    if is_followup(ctx):
+    if ctx.get("turn_role") != "user" or is_followup(ctx):
         return frozenset()
     scopes: set[str] = set()
     if requested(ctx):
         scopes.add(WEB_SEARCH_SCOPE)
-    if source == "chat":
-        said = str((ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")) or "")
-        named = [hit.group(0) for hit in _URL_IN_TEXT.finditer(said)]
-        named += [f"https://{hit.group(0)}" for hit in _BARE_DOMAIN.finditer(said)]
-        for url in named:
-            host = normalize_host(url.rstrip(".,;:!?"))
-            if host is not None:
-                scopes.add(host)
+    said = _own_words(str(ctx.get("turn_message") or ""))
+    named = [hit.group(0) for hit in _URL_IN_TEXT.finditer(said)]
+    # Bare domains only outside the URLs: never a piece of one (its userinfo).
+    rest = _URL_IN_TEXT.sub(" ", said)
+    named += [f"https://{hit.group(0)}" for hit in _BARE_DOMAIN.finditer(rest)]
+    for url in named:
+        host = normalize_host(url.rstrip(".,;:!?"))
+        if host is not None:
+            scopes.add(host)
     return frozenset(scopes)
 
 

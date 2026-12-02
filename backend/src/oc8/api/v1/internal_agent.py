@@ -3038,7 +3038,7 @@ async def _dispatch_one_tool(
             pinned=pinned,
             active_skills=active_skills,
             schemas=ctx.get("tool_schemas", []),
-            web_consent=person_web_consent(source=run.source, context=ctx),
+            web_consent=person_web_consent(ctx),
         )
         tier = gate_verdict.tier
         if gate_verdict.effect == "ask":
