@@ -26,7 +26,12 @@ from oc8.auth.two_factor_policy import (
 )
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
 from oc8.copilot.followups import max_active_followups
-from oc8.copilot.skills import CopilotSkill, list_copilot_skills, set_copilot_skill
+from oc8.copilot.skills import (
+    CopilotSkill,
+    list_copilot_skills,
+    set_copilot_skill,
+    set_copilot_skills,
+)
 from oc8.credentials.service import list_credentials
 from oc8.mail.send import active_smtp_credential
 from oc8.schemas.base import CamelModel
@@ -60,6 +65,12 @@ class CopilotSkillDTO(CamelModel):
 
 class CopilotSkillSwitch(CamelModel):
     enabled: bool
+
+
+class CopilotSkillsSwitch(CamelModel):
+    enabled: bool
+    #: The skills to switch; omitted, every skill of the organisation.
+    skill_ids: list[uuid.UUID] | None = None
 
 
 class TwoFactorSettingsUpdate(CamelModel):
@@ -282,6 +293,34 @@ async def get_copilot_skills(db: DbSession, principal: CurrentPrincipal) -> list
     """The organisation's skills, each with whether the Copilot offers it."""
     skills = await list_copilot_skills(db, tenant_id=principal.tenant_id)
     # The Copilot's agent row is created on first use; keep it.
+    await db.commit()
+    return [_copilot_skill_dto(s) for s in skills]
+
+
+@router.put(
+    "/settings/copilot/skills",
+    response_model=list[CopilotSkillDTO],
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def put_copilot_skills(
+    body: CopilotSkillsSwitch, db: DbSession, principal: CurrentPrincipal
+) -> list[CopilotSkillDTO]:
+    """Switch several skills at once for the Copilot: the ones named, or all.
+    A skill already on keeps the version the Copilot has."""
+    skills, changed = await set_copilot_skills(
+        db, tenant_id=principal.tenant_id, enabled=body.enabled, skill_ids=body.skill_ids
+    )
+    if changed:
+        await append_event(
+            db,
+            tenant_id=principal.tenant_id,
+            actor_type="operator",
+            actor_id=None,
+            category="admin",
+            action="copilot.skills.enabled" if body.enabled else "copilot.skills.disabled",
+            resource={"skills": changed, "by": principal.subject},
+            principal=principal,
+        )
     await db.commit()
     return [_copilot_skill_dto(s) for s in skills]
 

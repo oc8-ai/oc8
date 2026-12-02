@@ -716,7 +716,9 @@ connections themselves.
   /settings/copilot/skills/{skill_id}` with `{"enabled": bool}`;
   `settings:view` / `settings:manage`). On assigns the skill's current
   version to the Copilot's agent, off removes the assignment; nothing is
-  switched on by the upgrade. A skill's required systems are not checked
+  switched on by the upgrade. From 0.39.1, `PUT /settings/copilot/skills`
+  with `{"enabled": bool, "skillIds"?: [...]}` switches the named skills, or
+  all of them, at once and answers the list. A skill's required systems are not checked
   against a department frame for the Copilot, on assignment or when a
   published version moves assignments: it reaches a system only through the
   person it acts for, call by call.

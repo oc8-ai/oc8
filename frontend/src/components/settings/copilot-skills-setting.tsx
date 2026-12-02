@@ -8,7 +8,12 @@ import { toast } from "sonner";
 
 import { Switch } from "@/components/ui/switch";
 import { useMay } from "@/lib/governance-hooks";
-import { useCopilotSkills, useSetCopilotSkill, type CopilotSkillDTO } from "@/lib/hooks";
+import {
+  useCopilotSkills,
+  useSetCopilotSkill,
+  useSetCopilotSkills,
+  type CopilotSkillDTO,
+} from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
 /** From this many skills on, the list gets a filter. */
@@ -84,8 +89,27 @@ export function CopilotSkillsSetting() {
       (s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
     );
   }, [skills, query]);
+  const setAll = useSetCopilotSkills();
   if (!skills) return null;
   const on = skills.filter((s) => s.enabled).length;
+  // With a filter, the two buttons act on what is shown.
+  const filtered = shown.length !== skills.length;
+  const shownOn = shown.filter((s) => s.enabled).length;
+  const switchShown = async (enabled: boolean) => {
+    try {
+      await setAll.mutateAsync(
+        filtered ? { enabled, skillIds: shown.map((s) => s.skillId) } : { enabled },
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t("Could not change the skills.", "Skills konnten nicht geändert werden."),
+      );
+    }
+  };
+  const BULK =
+    "rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:text-foreground disabled:opacity-40";
 
   return (
     <div className="mt-5 border-t border-border pt-4" data-testid="copilot-skills">
@@ -121,6 +145,30 @@ export function CopilotSkillsSetting() {
               aria-label={t("Filter skills", "Skills filtern")}
               className="mt-3 w-full rounded-md border border-border bg-background/40 px-2 py-1 text-sm text-foreground"
             />
+          )}
+          {canManage && shown.length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => switchShown(true)}
+                disabled={setAll.isPending || shownOn === shown.length}
+                className={BULK}
+              >
+                {filtered
+                  ? t(`Switch these ${shown.length} on`, `Diese ${shown.length} einschalten`)
+                  : t("Switch all on", "Alle einschalten")}
+              </button>
+              <button
+                type="button"
+                onClick={() => switchShown(false)}
+                disabled={setAll.isPending || shownOn === 0}
+                className={BULK}
+              >
+                {filtered
+                  ? t(`Switch these ${shown.length} off`, `Diese ${shown.length} ausschalten`)
+                  : t("Switch all off", "Alle ausschalten")}
+              </button>
+            </div>
           )}
           <ul className="mt-2 max-h-72 divide-y divide-border overflow-y-auto pr-1">
             {shown.map((skill) => (
