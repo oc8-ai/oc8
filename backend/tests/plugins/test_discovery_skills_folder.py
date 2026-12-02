@@ -125,3 +125,53 @@ description = "old inline style"
     discovered = _read(folder)
     assert not discovered.valid
     assert "skills/<slug>.toml" in (discovered.error or "")
+
+
+def test_a_skill_md_carries_oc8_fields_in_its_frontmatter(tmp_path: Path) -> None:
+    """A SKILL.md keeps Claude's layout and adds oc8's category, guardrails and
+    requirements as frontmatter keys, so one file serves both."""
+    sub = tmp_path / "skills" / "greet"
+    sub.mkdir(parents=True)
+    (sub / "SKILL.md").write_text(
+        """---
+name: Greet
+description: Say hello, also when someone writes "hi: there".
+category: support
+requires_tools:
+  - odoo
+guardrails:
+  - Never be rude, even when they are.
+  - "Never promise a date, a price or a refund."
+previous_names: [Hello]
+---
+Say hello to the user.
+"""
+    )
+    [spec] = _read_skills_folder(tmp_path)
+    assert spec.name == "Greet"
+    assert spec.description == 'Say hello, also when someone writes "hi: there".'
+    assert spec.category == "support"
+    assert spec.requires_tools == ["odoo"]
+    assert spec.guardrails == [
+        "Never be rude, even when they are.",
+        "Never promise a date, a price or a refund.",
+    ]
+    assert spec.previous_names == ["Hello"]
+    assert spec.instruction == "Say hello to the user."
+    assert spec.reference_root == "skills/greet"
+
+
+def test_a_plain_claude_skill_md_still_reads(tmp_path: Path) -> None:
+    sub = tmp_path / "skills" / "plain"
+    sub.mkdir(parents=True)
+    (sub / "SKILL.md").write_text("---\nname: Plain\ndescription: d\n---\nDo it.\n")
+    [spec] = _read_skills_folder(tmp_path)
+    assert (spec.category, spec.guardrails, spec.requires_tools) == ("", [], [])
+
+
+def test_a_listed_category_is_refused(tmp_path: Path) -> None:
+    sub = tmp_path / "skills" / "bad"
+    sub.mkdir(parents=True)
+    (sub / "SKILL.md").write_text("---\nname: Bad\ncategory:\n  - a\n---\nDo it.\n")
+    with pytest.raises(ManifestError, match="category"):
+        _read_skills_folder(tmp_path)

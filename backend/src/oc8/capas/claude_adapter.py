@@ -166,15 +166,41 @@ def skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemp
     return _skill_from_md(path, reference_root=reference_root)
 
 
+#: oc8's own skill fields a SKILL.md may carry in its frontmatter, beside
+#: Claude's `name` and `description`: a word for `category`, a list
+#: (`- item` lines) for the others. Claude ignores keys it does not know, so
+#: the same file still works as a Claude skill.
+_OC8_TEXT_FIELDS = ("category",)
+_OC8_LIST_FIELDS = ("guardrails", "requires_tools", "requires_kbs", "previous_names")
+
+
 def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemplateSpec:
-    candidate = parse_skill(path.read_text(encoding="utf-8"), path=str(path), budget_tokens=0)
+    text = path.read_text(encoding="utf-8")
+    candidate = parse_skill(text, path=str(path), budget_tokens=0)
     if candidate is None:
         raise ManifestError(f"{path}: not a valid SKILL.md")
+    match = _FRONTMATTER.match(text)
+    meta = _frontmatter(match.group(1)) if match else {}
+    extra: dict[str, Any] = {}
+    for key in _OC8_TEXT_FIELDS:
+        value = meta.get(key)
+        if isinstance(value, list):
+            raise ManifestError(f"{path}: {key} is one value, not a list")
+        if value:
+            extra[key] = str(value)
+    for key in _OC8_LIST_FIELDS:
+        value = meta.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            raise ManifestError(f"{path}: {key} is a list of '- item' lines")
+        extra[key] = [str(item) for item in value if str(item).strip()]
     return SkillTemplateSpec(
         name=candidate.name,
         description=candidate.description,
         instruction=candidate.instruction,
         reference_root=reference_root,
+        **extra,
     )
 
 

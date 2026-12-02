@@ -3,7 +3,8 @@
 #
 # Data only -- no Python. Each skill is one kind of mail, loaded only when that
 # kind arrives, so the mission stays short and the model holds one procedure at
-# a time. No `requires_tools`: the same skill fits an IMAP mailbox, Gmail and
+# a time. Each skill is a Claude-style skills/<slug>/SKILL.md; oc8's category
+# and guardrails sit in its frontmatter. No `requires_tools`: the same skill fits an IMAP mailbox, Gmail and
 # Microsoft 365, which are different connections; a skill that uses another
 # system (a CRM, a calendar) says "when you have one".
 #
@@ -12,7 +13,7 @@
 
 [plugin]
 name = "mail_skills"
-version = "1.2.0"
+version = "1.3.0"
 type = "skill"
 trust = "first_party"
 summary = "Skills for a mailbox: sort and file mail, answer with the facts in the owner's style, put a decision to the owner, spot phishing, arrange meetings, follow up and summarise the day"
