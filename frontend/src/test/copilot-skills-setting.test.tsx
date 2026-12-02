@@ -1,0 +1,100 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { CopilotSkillsSetting } from "@/components/settings/copilot-skills-setting";
+import type { CopilotSkillDTO } from "@/lib/hooks";
+
+// An admin switches the organisation's skills on and off for the Copilot.
+
+const { get, put, may } = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), may: vi.fn() }));
+
+vi.mock("@/lib/api", () => ({
+  api: { get: (path: string) => get(path), put: (path: string, body: unknown) => put(path, body) },
+}));
+vi.mock("@/lib/governance-hooks", () => ({ useMay: () => may }));
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children }: { children: React.ReactNode }) => <a href="/skills">{children}</a>,
+}));
+
+const skill = (over: Partial<CopilotSkillDTO>): CopilotSkillDTO => ({
+  skillId: "s1",
+  name: "Refunds",
+  description: "How a refund is decided.",
+  semver: "1.0.0",
+  systems: [],
+  enabled: false,
+  ...over,
+});
+
+function renderSetting() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <CopilotSkillsSetting />
+    </QueryClientProvider>,
+  );
+}
+
+describe("CopilotSkillsSetting", () => {
+  beforeEach(() => {
+    get.mockReset();
+    put.mockReset().mockResolvedValue({});
+    may.mockReset().mockReturnValue(true);
+  });
+
+  it("lists the skills with their state and switches one on", async () => {
+    get.mockResolvedValue([
+      skill({}),
+      skill({ skillId: "s2", name: "Quotes", enabled: true, systems: ["odoo"] }),
+    ]);
+    renderSetting();
+    expect(await screen.findByText("1 of 2 on")).toBeInTheDocument();
+    // A skill that calls a system says who it works for.
+    expect(screen.getByText(/Uses odoo: only for a person who may use it/)).toBeInTheDocument();
+
+    const refunds = screen.getByRole("switch", { name: "Offer Refunds in the Copilot" });
+    expect(refunds).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Offer Quotes in the Copilot" })).toBeChecked();
+    fireEvent.click(refunds);
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("/settings/copilot/skills/s1", { enabled: true }),
+    );
+  });
+
+  it("says when the Copilot runs an older version and moves it on request", async () => {
+    get.mockResolvedValue([skill({ enabled: true, semver: "1.1.0", pinnedSemver: "1.0.0" })]);
+    renderSetting();
+    const row = (await screen.findByText("Refunds")).closest("li") as HTMLElement;
+    expect(within(row).getByText(/uses version 1\.0\.0; 1\.1\.0 is published/)).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "Update" }));
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("/settings/copilot/skills/s1", { enabled: true }),
+    );
+  });
+
+  it("shows the list read-only to somebody who may not manage settings", async () => {
+    may.mockReturnValue(false);
+    get.mockResolvedValue([skill({ enabled: true, semver: "1.1.0", pinnedSemver: "1.0.0" })]);
+    renderSetting();
+    expect(await screen.findByRole("switch")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+  });
+
+  it("points to the skills page when there is none, and filters a long list", async () => {
+    get.mockResolvedValue([]);
+    const first = renderSetting();
+    expect(await screen.findByText(/no skills yet/)).toBeInTheDocument();
+    first.unmount();
+
+    get.mockResolvedValue(
+      Array.from({ length: 9 }, (_, i) => skill({ skillId: `s${i}`, name: `Skill ${i}` })),
+    );
+    renderSetting();
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Filter skills" }), {
+      target: { value: "skill 7" },
+    });
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(screen.getByText("Skill 7")).toBeInTheDocument();
+  });
+});

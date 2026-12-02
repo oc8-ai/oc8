@@ -37,6 +37,20 @@ vi.mock("@/lib/api", () => ({
     get: (path: string) => {
       if (path === "/settings/organization") return getOrgMock();
       if (path === "/settings/copilot") return getCopilotMock();
+      // The panel's skill list has its own test (copilot-skills-setting.test.tsx).
+      // One skill, not none: the empty state links to /skills and these
+      // panels render without a router.
+      if (path === "/settings/copilot/skills")
+        return Promise.resolve([
+          {
+            skillId: "s1",
+            name: "Refunds",
+            description: "",
+            semver: "1.0.0",
+            systems: [],
+            enabled: false,
+          },
+        ]);
       if (path === "/settings/organization/two-factor") return getTwoFactorMock();
       if (path.startsWith("/credentials?type=")) return getCredentialsMock();
       // <CredentialPicker>'s own useCredentialTypes() call -- unused by these

@@ -710,6 +710,16 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.39.0:** no migration. An admin can give the Copilot
+  skills: Settings → General → Copilot lists the organisation's skills with a
+  switch each (`GET /settings/copilot/skills`, `PUT
+  /settings/copilot/skills/{skill_id}` with `{"enabled": bool}`;
+  `settings:view` / `settings:manage`). On assigns the skill's current
+  version to the Copilot's agent, off removes the assignment; nothing is
+  switched on by the upgrade. A skill's required systems are not checked
+  against a department frame for the Copilot, on assignment or when a
+  published version moves assignments: it reaches a system only through the
+  person it acts for, call by call.
 - **Upgrading to 0.38.0:** no migration. An agent with several knowledge
   bases answers sooner: one search embeds the question once per embedding
   model instead of once per base, and a base of 1,000 chunks or more is

@@ -17,6 +17,7 @@ import { Panel } from "@/components/app-shell";
 import { BackupPanel } from "@/components/backup-panel";
 import { CredentialPicker } from "@/components/credential-picker";
 import { PersonalDepartmentsAdminPanel } from "@/components/personal-departments-admin";
+import { CopilotSkillsSetting } from "@/components/settings/copilot-skills-setting";
 import { PreviewScriptsSetting } from "@/components/settings/preview-scripts-setting";
 import { SpeechSetting } from "@/components/settings/speech-setting";
 import { WebSearchSetting } from "@/components/settings/web-search-setting";
@@ -501,6 +502,7 @@ export function CopilotSettingsPanel() {
           {t("Save", "Speichern")}
         </button>
       )}
+      <CopilotSkillsSetting />
     </Panel>
   );
 }

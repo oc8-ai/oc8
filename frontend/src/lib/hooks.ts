@@ -963,6 +963,37 @@ export function useUpdateCopilotSettings() {
   });
 }
 
+/** One of the organisation's skills, with whether the Copilot offers it. */
+export interface CopilotSkillDTO {
+  skillId: string;
+  name: string;
+  description: string;
+  category?: string | null;
+  /** The skill's current version. */
+  semver: string;
+  /** The systems the skill's procedure calls. */
+  systems: string[];
+  enabled: boolean;
+  /** Set while the Copilot still runs an older version than `semver`. */
+  pinnedSemver?: string | null;
+}
+
+export function useCopilotSkills() {
+  return useQuery({
+    queryKey: ["settings", "copilot", "skills"],
+    queryFn: () => api.get<CopilotSkillDTO[]>("/settings/copilot/skills"),
+  });
+}
+
+export function useSetCopilotSkill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ skillId, enabled }: { skillId: string; enabled: boolean }) =>
+      api.put<CopilotSkillDTO>(`/settings/copilot/skills/${skillId}`, { enabled }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot", "skills"] }),
+  });
+}
+
 // ---- Personal departments (admin) ----
 export interface PersonalDepartmentsSettingDTO {
   enabled: boolean;

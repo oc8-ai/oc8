@@ -525,8 +525,11 @@ async def _judge(
             .all()
         )
 
+    # The Copilot's own assignment (`oc8.copilot.skills`): it reaches a system
+    # only through the person it acts for, so no frame decides its skills.
+    of_copilot = assignment.agent_id is not None and all(a.is_tenant_assistant for a in agents)
     narrowing_by_dept = {a.department_id: a.narrowing for a in agents} if agents else {}
-    for dept in departments:
+    for dept in [] if of_copilot else departments:
         narrowing = narrowing_by_dept.get(dept.id, {}) if assignment.agent_id else {}
         grantees = [dept.id] + ([assignment.agent_id] if assignment.agent_id else [])
         granted = await db.execute(
