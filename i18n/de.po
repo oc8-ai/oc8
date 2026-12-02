@@ -1835,6 +1835,11 @@ msgstr "Run konnte nicht abgebrochen werden"
 msgid "Could not change the skill."
 msgstr "Skill konnte nicht erstellt werden."
 
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Could not change the skills."
+msgstr "Skill konnte nicht erstellt werden."
+
 msgid "Could not change your email."
 msgstr "E-Mail konnte nicht geändert werden."
 
@@ -7012,6 +7017,16 @@ msgstr "Pausiert"
 
 msgid "Switch"
 msgstr "Wechseln"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch all off"
+msgstr "Layout wechseln"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch all on"
+msgstr "Layout wechseln"
 
 msgid "Switch chat"
 msgstr "Chat wechseln"

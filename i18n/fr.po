@@ -2176,6 +2176,10 @@ msgid "Could not change the skill."
 msgstr "Impossible de créer la compétence."
 
 #, fuzzy
+msgid "Could not change the skills."
+msgstr "Impossible de créer la compétence."
+
+#, fuzzy
 msgid "Could not change your email."
 msgstr "Impossible de modifier votre e-mail."
 
@@ -8297,6 +8301,14 @@ msgstr "Suspendu"
 #, fuzzy
 msgid "Switch"
 msgstr "Changer"
+
+#, fuzzy
+msgid "Switch all off"
+msgstr "Changer de disposition"
+
+#, fuzzy
+msgid "Switch all on"
+msgstr "Changer de disposition"
 
 #, fuzzy
 msgid "Switch chat"

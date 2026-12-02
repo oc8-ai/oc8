@@ -1981,6 +1981,11 @@ msgstr "Kunne ikke annullere kørsel"
 msgid "Could not change the skill."
 msgstr "Kunne ikke oprette skillen."
 
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Could not change the skills."
+msgstr "Kunne ikke oprette skillen."
+
 msgid "Could not change your email."
 msgstr "Kunne ikke ændre din e-mail."
 
@@ -7468,6 +7473,16 @@ msgstr ""
 
 msgid "Switch"
 msgstr "Skift"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch all off"
+msgstr "Skift layout"
+
+#, fuzzy
+#| msgid "Switch layout"
+msgid "Switch all on"
+msgstr "Skift layout"
 
 #, fuzzy
 #| msgid "Switch layout"
