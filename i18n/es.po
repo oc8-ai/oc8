@@ -9661,10 +9661,6 @@ msgid "Unchanged settings"
 msgstr "Guardar ajustes de muestreo"
 
 #, fuzzy
-msgid "Unknown"
-msgstr "Desconocido"
-
-#, fuzzy
 msgid "unknown error"
 msgstr "Error de conexión"
 

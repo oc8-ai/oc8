@@ -7556,9 +7556,6 @@ msgstr "niet-toegewezen agent"
 msgid "Unchanged settings"
 msgstr "Ongewijzigde instellingen"
 
-msgid "Unknown"
-msgstr "Onbekend"
-
 msgid "unknown error"
 msgstr "onbekende fout"
 
