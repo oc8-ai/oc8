@@ -671,6 +671,10 @@ msgid "All runs"
 msgstr "Todas las ejecuciones"
 
 #, fuzzy
+msgid "All skills"
+msgstr "Habilidades"
+
+#, fuzzy
 msgid "All skills already assigned."
 msgstr "Todas las habilidades ya están asignadas."
 
@@ -2456,6 +2460,10 @@ msgid "Could not save the preview setting."
 msgstr "No se pudo guardar el preajuste."
 
 #, fuzzy
+msgid "Could not save the skill."
+msgstr "No se pudo restaurar la habilidad."
+
+#, fuzzy
 msgid "Could not save web search."
 msgstr "No se pudo guardar el preajuste."
 
@@ -3428,6 +3436,9 @@ msgstr "p. ej. Aprobación de ventas"
 msgid "e.g. Support channel"
 msgstr ""
 
+msgid "e.g. When I ask for an offer to a customer"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -3718,6 +3729,9 @@ msgstr ""
 #, fuzzy
 msgid "Everyone"
 msgstr "Cada minuto"
+
+msgid "Everyone can see every skill's name and read its instructions through their Copilot."
+msgstr ""
 
 #, fuzzy
 msgid "everything"
@@ -4027,6 +4041,10 @@ msgstr "de su inicio de sesión"
 #, fuzzy
 msgid "From your apps"
 msgstr "¿No ves tu app?"
+
+#, fuzzy
+msgid "From your organisation"
+msgstr "Para la organización"
 
 #, fuzzy
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
@@ -5987,6 +6005,9 @@ msgstr "Nada en ninguno de los dos lados."
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Nada con este filtro. Tus otros departamentos todavía tienen trabajo."
 
+msgid "Nothing yet. Write down how you want a recurring task done."
+msgstr ""
+
 #, fuzzy
 msgid "Nothing you can open matches that."
 msgstr "Nada que puedas abrir coincide con eso."
@@ -6075,6 +6096,10 @@ msgid "On demand"
 msgstr "Bajo demanda"
 
 #, fuzzy
+msgid "On for everyone in your organisation."
+msgstr "Gestiona los roles de usuario de tu organización."
+
+#, fuzzy
 msgid "on its own"
 msgstr "por sí solo"
 
@@ -6122,6 +6147,9 @@ msgstr "Solo se muestra el principio de la respuesta."
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
+msgid "Only the ones I release"
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -6139,6 +6167,9 @@ msgstr ""
 #, fuzzy
 msgid "Only visible to you"
 msgstr "Solo visible para ti"
+
+msgid "Only you and your Copilot read what you write here."
+msgstr ""
 
 #, fuzzy
 msgid "Only:"
@@ -6389,6 +6420,12 @@ msgstr "En pausa"
 #, fuzzy
 msgid "People"
 msgstr "Personas"
+
+msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
+msgstr ""
 
 #, fuzzy
 msgid "Per"
@@ -8039,6 +8076,13 @@ msgid "skills found"
 msgstr "habilidades encontradas"
 
 #, fuzzy
+msgid "Skills people may switch on for their own Copilot"
+msgstr "Omitido: sin permiso para usar Copilot"
+
+msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
+msgstr ""
+
+#, fuzzy
 msgid "Skip for now"
 msgstr "Omitir por ahora"
 
@@ -9420,6 +9464,9 @@ msgstr "Limitar"
 msgid "Throttle — slow requests"
 msgstr "Limitar: ralentiza las solicitudes"
 
+msgid "Tick a skill above to release it. The others stay unnamed for people."
+msgstr ""
+
 #, fuzzy
 msgid "Tier"
 msgstr "Nivel"
@@ -10235,6 +10282,10 @@ msgid "when this agent runs"
 msgstr "cuando se ejecuta este agente"
 
 #, fuzzy
+msgid "When to use it"
+msgstr "Aún no hay uso registrado."
+
+#, fuzzy
 msgid "When two agents in this department ask the model the same thing, serve the cached answer instead of asking again."
 msgstr "Cuando dos agentes de este departamento le hacen la misma pregunta al modelo, se sirve la respuesta en caché en lugar de preguntar de nuevo."
 
@@ -10334,6 +10385,9 @@ msgstr "Trabajando…"
 #, fuzzy
 msgid "Workspace starting"
 msgstr "Iniciando el espacio de trabajo"
+
+msgid "Write the steps your Copilot should follow."
+msgstr ""
 
 #, fuzzy
 msgid "Writing a file"
@@ -10580,6 +10634,10 @@ msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr ""
+
+#, fuzzy
+msgid "Your own"
+msgstr "Sin acceso"
 
 #, fuzzy
 msgid "Your own answer replaces the ticked options."

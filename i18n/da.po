@@ -602,6 +602,11 @@ msgstr "Alle vidensbaser er allerede knyttet."
 msgid "All runs"
 msgstr "Alle agenter"
 
+#, fuzzy
+#| msgid "Skills"
+msgid "All skills"
+msgstr "Skills"
+
 msgid "All skills already assigned."
 msgstr "Alle skills allerede tildelt."
 
@@ -2234,6 +2239,11 @@ msgid "Could not save the preview setting."
 msgstr "Kunne ikke gemme preset."
 
 #, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Could not save the skill."
+msgstr "Kunne ikke gendanne skillen."
+
+#, fuzzy
 #| msgid "Could not save the preset."
 msgid "Could not save web search."
 msgstr "Kunne ikke gemme preset."
@@ -3106,6 +3116,9 @@ msgstr "f.eks. Salgsgodkendelse"
 msgid "e.g. Support channel"
 msgstr ""
 
+msgid "e.g. When I ask for an offer to a customer"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -3351,6 +3364,9 @@ msgid "Every step sends the whole conversation again -- instructions, skills, th
 msgstr ""
 
 msgid "Everyone"
+msgstr ""
+
+msgid "Everyone can see every skill's name and read its instructions through their Copilot."
 msgstr ""
 
 #, fuzzy
@@ -3632,6 +3648,11 @@ msgstr "fra deres login"
 
 msgid "From your apps"
 msgstr ""
+
+#, fuzzy
+#| msgid "Organization"
+msgid "From your organisation"
+msgstr "Organisation"
 
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Fuld adgang til alle skærme og afdelinger. Fra betyder en standardbruger, begrænset til deres afdelingspladser."
@@ -5370,6 +5391,9 @@ msgstr "Intet på nogen af siderne."
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Intet under dette filter. Dine andre afdelinger har stadig arbejde."
 
+msgid "Nothing yet. Write down how you want a recurring task done."
+msgstr ""
+
 msgid "Nothing you can open matches that."
 msgstr ""
 
@@ -5450,6 +5474,11 @@ msgstr "Åbn"
 msgid "On demand"
 msgstr ""
 
+#, fuzzy
+#| msgid "Manage user roles for your organization."
+msgid "On for everyone in your organisation."
+msgstr "Administrér brugerroller for Deres organisation."
+
 msgid "on its own"
 msgstr ""
 
@@ -5489,6 +5518,9 @@ msgstr ""
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
+msgid "Only the ones I release"
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -5505,6 +5537,9 @@ msgstr ""
 
 msgid "Only visible to you"
 msgstr "Kun synlig for dig"
+
+msgid "Only you and your Copilot read what you write here."
+msgstr ""
 
 msgid "Only:"
 msgstr "Kun:"
@@ -5742,6 +5777,12 @@ msgstr "pauset"
 
 msgid "People"
 msgstr "Personer"
+
+msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
+msgstr ""
 
 #, fuzzy
 #| msgid "Pie"
@@ -7236,6 +7277,12 @@ msgstr "Skills"
 msgid "skills found"
 msgstr "skills fundet"
 
+msgid "Skills people may switch on for their own Copilot"
+msgstr ""
+
+msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
+msgstr ""
+
 msgid "Skip for now"
 msgstr "Spring over for nu"
 
@@ -8474,6 +8521,9 @@ msgstr "Begræns"
 msgid "Throttle — slow requests"
 msgstr "Begræns — brems forespørgsler"
 
+msgid "Tick a skill above to release it. The others stay unnamed for people."
+msgstr ""
+
 msgid "Tier"
 msgstr "Niveau"
 
@@ -9238,6 +9288,11 @@ msgstr "Åbn mit arbejde"
 msgid "when this agent runs"
 msgstr "hvornår denne agent kører"
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "When to use it"
+msgstr "Endnu intet forbrug registreret."
+
 msgid "When two agents in this department ask the model the same thing, serve the cached answer instead of asking again."
 msgstr "Når to agenter i denne afdeling spørger modellen om det samme, serveres det cachede svar i stedet for at spørge igen."
 
@@ -9323,6 +9378,9 @@ msgid "Working…"
 msgstr "Eksporterer…"
 
 msgid "Workspace starting"
+msgstr ""
+
+msgid "Write the steps your Copilot should follow."
 msgstr ""
 
 msgid "Writing a file"
@@ -9546,6 +9604,11 @@ msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr ""
+
+#, fuzzy
+#| msgid "Login"
+msgid "Your own"
+msgstr "Login"
 
 msgid "Your own answer replaces the ticked options."
 msgstr ""
