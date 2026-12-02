@@ -16,7 +16,8 @@ A draft the owner has to rewrite saves them nothing. Mails that already sound li
 1. Look in your memory for a style note. Without one, read 10 to 20 recent mails the owner wrote themselves from the sent folder (no forwards, no automatic mails).
 2. Note only **how** they write:
    - greeting and sign-off ("Hallo Frau Weber" / "Hi Anna", "Viele Grüße, Justin")
-   - formal or informal address ("Sie" or "du") and with whom
+   - formal or informal address ("Sie" or "du") and with whom, in general terms ("new customers: Sie", "suppliers he knows: du")
+   - whether they answer "du" with "du" when someone offers it first
    - length and tone (short and direct, warm, formal)
    - the language per kind of recipient
    - phrases they use often
@@ -24,6 +25,12 @@ A draft the owner has to rewrite saves them nothing. Mails that already sound li
 
 ## Write
 
-1. If the owner wrote to this recipient before, search those mails and take the register from them (a "du" stays "du").
-2. Otherwise follow the style note, in the recipient's language.
-3. When the owner changes a draft before sending, update the style note with what they changed.
+Decide the register in this order; the first one that applies wins:
+
+1. **This person:** if the owner wrote to this recipient before, search those mails and take the register from them (a "du" stays "du", a "Sie" stays "Sie").
+2. **Never more familiar than the sender:** if the sender writes "Sie" or "Herr/Frau <name>", answer with "Sie", whatever else applies.
+3. **This company:** search the owner's mails to other people at the same company domain (for example anyone `@weber-bau.de`); take the register the owner uses there (the sender did not write "Sie", or step 2 would have decided). Skip this for mail providers that are not a company (gmail.com, gmx.de, web.de, outlook.com, t-online.de and the like).
+4. **The sender's offer:** if the sender writes "du" and the style note says the owner answers "du" with "du", answer in "du".
+5. **The style note:** otherwise follow it; when it says nothing, use "Sie". Too formal is easy to fix, too familiar is not.
+
+Always answer in the recipient's language. When the owner changes a draft before sending, update the style note with what they changed.
