@@ -584,6 +584,11 @@ msgstr "Alle Wissensdatenbanken sind bereits verknüpft."
 msgid "All runs"
 msgstr "Alle Läufe"
 
+#, fuzzy
+#| msgid "Skills"
+msgid "All skills"
+msgstr "Skills"
+
 msgid "All skills already assigned."
 msgstr "Alle Skills bereits zugewiesen."
 
@@ -2076,6 +2081,11 @@ msgid "Could not save the preview setting."
 msgstr "Preset konnte nicht gespeichert werden."
 
 #, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Could not save the skill."
+msgstr "Skill konnte nicht wiederhergestellt werden."
+
+#, fuzzy
 #| msgid "Could not save the preset."
 msgid "Could not save web search."
 msgstr "Preset konnte nicht gespeichert werden."
@@ -2890,6 +2900,9 @@ msgstr "z. B. Freigabe Vertrieb"
 msgid "e.g. Support channel"
 msgstr ""
 
+msgid "e.g. When I ask for an offer to a customer"
+msgstr ""
+
 msgid "e.g. Work laptop"
 msgstr ""
 
@@ -3126,6 +3139,9 @@ msgstr ""
 #| msgid "Every minute"
 msgid "Everyone"
 msgstr "Jede Minute"
+
+msgid "Everyone can see every skill's name and read its instructions through their Copilot."
+msgstr ""
 
 #, fuzzy
 #| msgid "Everything"
@@ -3394,6 +3410,11 @@ msgstr "aus ihrer Anmeldung"
 #| msgid "Don't see your app?"
 msgid "From your apps"
 msgstr "Deine App ist nicht dabei?"
+
+#, fuzzy
+#| msgid "For the organisation"
+msgid "From your organisation"
+msgstr "Für die Organisation"
 
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Voller Zugriff auf alle Bereiche und Departments. Aus bedeutet Standard-User, beschränkt auf seine Department-Sitze."
@@ -5042,6 +5063,9 @@ msgstr "Nichts auf beiden Seiten."
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Unter diesem Filter nichts. In deinen anderen Abteilungen liegt noch Arbeit."
 
+msgid "Nothing yet. Write down how you want a recurring task done."
+msgstr ""
+
 msgid "Nothing you can open matches that."
 msgstr "Nichts, was du öffnen darfst, passt dazu."
 
@@ -5122,6 +5146,11 @@ msgstr "Einmalig"
 msgid "On demand"
 msgstr "Auf Abruf"
 
+#, fuzzy
+#| msgid "Manage user roles for your organization."
+msgid "On for everyone in your organisation."
+msgstr "Verwalte Benutzerrollen für deine Organisation."
+
 msgid "on its own"
 msgstr "selbstständig"
 
@@ -5163,6 +5192,9 @@ msgstr "Es wird nur der Anfang der Antwort gezeigt."
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
+msgid "Only the ones I release"
+msgstr ""
+
 msgid "Only the text and the subject can be changed."
 msgstr ""
 
@@ -5179,6 +5211,9 @@ msgstr ""
 
 msgid "Only visible to you"
 msgstr "Nur für dich sichtbar"
+
+msgid "Only you and your Copilot read what you write here."
+msgstr ""
 
 msgid "Only:"
 msgstr "Nur:"
@@ -5396,6 +5431,12 @@ msgstr "Pausiert"
 
 msgid "People"
 msgstr "Personen"
+
+msgid "People may switch it on for themselves"
+msgstr ""
+
+msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
+msgstr ""
 
 #, fuzzy
 #| msgid "Pie"
@@ -6790,6 +6831,14 @@ msgstr "Skills"
 msgid "skills found"
 msgstr "Skills gefunden"
 
+#, fuzzy
+#| msgid "Skipped: no permission to use the Copilot"
+msgid "Skills people may switch on for their own Copilot"
+msgstr "Übersprungen: keine Berechtigung"
+
+msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
+msgstr ""
+
 msgid "Skip for now"
 msgstr "Später einrichten"
 
@@ -7970,6 +8019,9 @@ msgstr "Drosseln"
 msgid "Throttle — slow requests"
 msgstr "Drosseln — Anfragen bremsen"
 
+msgid "Tick a skill above to release it. The others stay unnamed for people."
+msgstr ""
+
 msgid "Tier"
 msgstr "Stufe"
 
@@ -8694,6 +8746,11 @@ msgstr "Wann er arbeitet"
 msgid "when this agent runs"
 msgstr "wann dieser Agent läuft"
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "When to use it"
+msgstr "Noch kein Verbrauch erfasst."
+
 msgid "When two agents in this department ask the model the same thing, serve the cached answer instead of asking again."
 msgstr "Wenn zwei Agenten in dieser Abteilung dasselbe fragen, wird die zweite Anfrage aus dem Cache beantwortet statt erneut ans Modell zu gehen."
 
@@ -8776,6 +8833,9 @@ msgstr "Arbeitet …"
 
 msgid "Workspace starting"
 msgstr "Arbeitsumgebung startet"
+
+msgid "Write the steps your Copilot should follow."
+msgstr ""
 
 msgid "Writing a file"
 msgstr "Schreibt eine Datei"
@@ -8982,6 +9042,11 @@ msgstr ""
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr ""
+
+#, fuzzy
+#| msgid "No login"
+msgid "Your own"
+msgstr "Keine Anmeldung"
 
 msgid "Your own answer replaces the ticked options."
 msgstr "Eine eigene Antwort ersetzt die angekreuzten Optionen."
