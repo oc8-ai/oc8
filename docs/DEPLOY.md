@@ -721,8 +721,9 @@ connections themselves.
   `OC8_ENV=dev` the demo admin is now seeded without a password when
   `OC8_DEMO_PASSWORD` is empty, so dev-login can pick them. The seed only runs
   on an empty database: to bring an existing demo up to date, run
-  `docker compose exec backend oc8 seed --reset` (this deletes every row of
-  the demo instance). Outside the demo, `GET /handoffs` now also answers
+  `docker compose run --rm migrate oc8 seed --reset` with the same `-f`
+  files the demo runs with (this deletes every row of the demo instance).
+  Run it in `migrate`, not `backend`: only `migrate` is given the key. Outside the demo, `GET /handoffs` now also answers
   `createdByName` (the agent's or person's name, "Flow" for a flow step),
   `GET /usage` takes `group_by=provider` (spend per provider that billed it,
   which the Costs overview now shows instead of each agent's own provider),
