@@ -35,6 +35,7 @@ from oc8.capas.manifest import (
 )
 from oc8.capas.registry import enabled_capability_registry
 from oc8.constants import CORE_VERSION
+from oc8.departments.frames import fit_narrowing_to_frame
 from oc8.departments.personal import (
     PersonalFrameViolation,
     enforce_personal_narrowing,
@@ -900,6 +901,10 @@ async def instantiate_agent(
     _checked_trigger_settings(triggers, settings, bound)
     report = report if report is not None else HireReport()
     narrowing = await _narrowing_for_chosen(db, spec, bindings)
+    if is_personal_dept:
+        # The organisation's personal frame is the ceiling: the template's
+        # rules are tightened to fit it rather than refusing the hire.
+        narrowing = fit_narrowing_to_frame(dict(dept.frame or {}), narrowing)
     try:
         enforce_personal_narrowing(dept, narrowing)
     except PersonalFrameViolation as exc:
