@@ -482,6 +482,21 @@ async def test_a_personal_template_is_tightened_to_fit_the_frame(
         assert agent.narrowing == fitted
 
 
+def test_a_policy_that_cannot_be_fitted_switches_the_tool_off() -> None:
+    """Fail closed: a malformed template policy for a tool the frame lists is
+    not left to the frame, which would drop the template's own approvals."""
+    from oc8.departments.frames import fit_narrowing_to_frame
+
+    frame = {"tools": {"mail": {"enabled": True, "read": True, "modify": True}}}
+    narrowing = {
+        "tools": {
+            "mail": {"enabled": True, "limits": "fifty a day"},
+            "other": {"enabled": True},
+        }
+    }
+    assert fit_narrowing_to_frame(frame, narrowing) == {"tools": {"mail": {"enabled": False}}}
+
+
 async def test_a_template_keeps_its_approvals_under_a_looser_frame(
     app_session: AppSessionFactory,
 ) -> None:

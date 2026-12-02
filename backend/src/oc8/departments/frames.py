@@ -82,21 +82,27 @@ def fit_narrowing_to_frame(frame: dict[str, Any], narrowing: dict[str, Any]) -> 
     tightening it. Each tool keeps its `only`, `approval_actions`, `conditions`
     and limits; an `enabled`, a right or an approval threshold the frame does
     not grant comes down to the frame's, and a limit above the frame's to its
-    maximum. A tool the closed frame does not list, or a malformed policy, is
-    dropped: it would grant nothing there. Only ever tightens, so the agent
-    gets no more than the frame allows, and an organisation's frame that is
-    stricter than a template no longer refuses the hire."""
+    maximum. A tool the closed frame does not list is dropped: it would grant
+    nothing there. A malformed policy, or one that still does not fit, fails
+    closed: the tool is switched off for the agent rather than left to the
+    frame, which would lose the template's own approvals. Only ever tightens,
+    so the agent gets no more than the frame allows, and an organisation's
+    frame that is stricter than a template no longer refuses the hire."""
     raw_tools = narrowing.get("tools")
     if not isinstance(raw_tools, dict):
         return narrowing
     frame_tools = frame.get("tools") or {}
     kept: dict[str, Any] = {}
     for key, raw in raw_tools.items():
-        if key not in frame_tools or not isinstance(raw, dict):
+        if key not in frame_tools:
+            continue
+        if not isinstance(raw, dict):
+            kept[key] = {"enabled": False}
             continue
         try:
             n = ToolPolicy.from_json(raw, strict=True)
         except (ValueError, KeyError, TypeError):
+            kept[key] = {"enabled": False}
             continue
         f = ToolPolicy.from_json(frame_tools.get(key))
         policy = dict(raw)
@@ -116,11 +122,10 @@ def fit_narrowing_to_frame(frame: dict[str, Any], narrowing: dict[str, Any]) -> 
                 for lim in n.limits
             ]
         try:
-            if narrowing_within_frame({"tools": frame_tools}, {"tools": {key: policy}}):
-                continue
+            fits = not narrowing_within_frame({"tools": frame_tools}, {"tools": {key: policy}})
         except ValueError:
-            continue
-        kept[key] = policy
+            fits = False
+        kept[key] = policy if fits else {"enabled": False}
     return {**narrowing, "tools": kept}
 
 
