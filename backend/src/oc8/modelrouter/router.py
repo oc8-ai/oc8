@@ -479,7 +479,10 @@ class ModelRouter:
         return canonical, api_key, base_url
 
     async def _embed_ollama(self, text: str, model: str) -> list[float]:
-        adapter = OllamaAdapter(self._settings.ollama_base_url)
+        adapter = OllamaAdapter(
+            self._settings.ollama_base_url,
+            embedding_keep_alive=self._settings.ollama_embedding_keep_alive,
+        )
         try:
             return await adapter.embed(text, model)
         except httpx.HTTPError as exc:
