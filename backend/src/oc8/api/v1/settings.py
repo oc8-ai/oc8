@@ -26,6 +26,7 @@ from oc8.auth.two_factor_policy import (
 )
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
 from oc8.copilot.followups import max_active_followups
+from oc8.copilot.skills import CopilotSkill, list_copilot_skills, set_copilot_skill
 from oc8.credentials.service import list_credentials
 from oc8.mail.send import active_smtp_credential
 from oc8.schemas.base import CamelModel
@@ -41,6 +42,24 @@ class HireApprovalSetting(BaseModel):
 
 class CopilotSettings(CamelModel):
     max_active_followups: int = Field(ge=1, le=100)
+
+
+class CopilotSkillDTO(CamelModel):
+    skill_id: str
+    name: str
+    description: str
+    category: str | None = None
+    semver: str
+    #: The systems the skill's procedure calls. The Copilot reaches each only
+    #: for a person who may use it.
+    systems: list[str]
+    enabled: bool
+    #: Set while the Copilot still runs an older version than `semver`.
+    pinned_semver: str | None = None
+
+
+class CopilotSkillSwitch(CamelModel):
+    enabled: bool
 
 
 class TwoFactorSettingsUpdate(CamelModel):
@@ -239,6 +258,60 @@ async def put_copilot_settings(
     )
     await db.commit()
     return body
+
+
+def _copilot_skill_dto(skill: CopilotSkill) -> CopilotSkillDTO:
+    return CopilotSkillDTO(
+        skill_id=str(skill.skill_id),
+        name=skill.name,
+        description=skill.description,
+        category=skill.category,
+        semver=skill.semver,
+        systems=list(skill.systems),
+        enabled=skill.enabled,
+        pinned_semver=skill.pinned_semver,
+    )
+
+
+@router.get(
+    "/settings/copilot/skills",
+    response_model=list[CopilotSkillDTO],
+    dependencies=[Depends(require_permission(perm(SETTINGS, VIEW)))],
+)
+async def get_copilot_skills(db: DbSession, principal: CurrentPrincipal) -> list[CopilotSkillDTO]:
+    """The organisation's skills, each with whether the Copilot offers it."""
+    skills = await list_copilot_skills(db, tenant_id=principal.tenant_id)
+    # The Copilot's agent row is created on first use; keep it.
+    await db.commit()
+    return [_copilot_skill_dto(s) for s in skills]
+
+
+@router.put(
+    "/settings/copilot/skills/{skill_id}",
+    response_model=CopilotSkillDTO,
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def put_copilot_skill(
+    skill_id: uuid.UUID, body: CopilotSkillSwitch, db: DbSession, principal: CurrentPrincipal
+) -> CopilotSkillDTO:
+    """Switch one skill on or off for the Copilot, for everybody it works for."""
+    skill = await set_copilot_skill(
+        db, tenant_id=principal.tenant_id, skill_id=skill_id, enabled=body.enabled
+    )
+    if skill is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "skill not found")
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="copilot.skill.enabled" if body.enabled else "copilot.skill.disabled",
+        resource={"skill_id": str(skill_id), "skill": skill.name, "by": principal.subject},
+        principal=principal,
+    )
+    await db.commit()
+    return _copilot_skill_dto(skill)
 
 
 async def _two_factor_dto(

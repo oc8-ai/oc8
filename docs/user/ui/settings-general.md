@@ -26,11 +26,30 @@ backup/restore entry points, and guided setup.
 | Pilot checklist | Links to models, credentials, capas |
 | Organization | Tenant profile |
 | Credentials / secrets | Secret store entry (see also [Credentials](credentials.md)) |
+| Copilot | Follow-up limit per person, and the **skills** Copilot offers — see below |
 | Chat previews | **Allow scripts in previews** — see below |
 | Web search | The provider for Copilot's **Web** switch and the agents' web search — see below |
 | Speech | Dictation and read-aloud models and daily limits — see below |
 | Backup and restore | Operator hooks — full runbook in Install docs |
 | Guided setup | Wizard-style continuation |
+
+## Copilot skills
+
+Under **Copilot → Skills** you choose which of your organisation's
+[skills](skills.md) Copilot offers. A skill switched on here is offered to
+everyone Copilot works for; Copilot loads it when a request calls for it,
+like any other agent does. Skills that are off stay with the agents they are
+assigned to.
+
+- A skill that uses a system (it says "Uses odoo", for example) works only
+  for a person who may use that system: Copilot reaches a system through the
+  person it acts for, never on its own. Switching the skill on gives nobody
+  more access.
+- When you publish a new version of a skill, Copilot keeps the version it
+  has until you move it: the row says so and offers **Update**. Publishing
+  with "update assignments" on the Skills page moves Copilot along as well.
+- Switching needs the right to manage settings; each switch is in the audit
+  log.
 
 ## Chat previews
 
