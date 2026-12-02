@@ -8170,9 +8170,6 @@ msgstr "nicht zugeordneter Agent"
 msgid "Unchanged settings"
 msgstr "Sampling-Einstellungen speichern"
 
-msgid "Unknown"
-msgstr "Unbekannt"
-
 #, fuzzy
 #| msgid "Connection error"
 msgid "unknown error"

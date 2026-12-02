@@ -8680,9 +8680,6 @@ msgstr "utildelt agent"
 msgid "Unchanged settings"
 msgstr "Gem sampling-indstillinger"
 
-msgid "Unknown"
-msgstr "Ukendt"
-
 #, fuzzy
 #| msgid "Connection error"
 msgid "unknown error"
