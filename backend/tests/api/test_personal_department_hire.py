@@ -512,9 +512,11 @@ async def test_two_members_each_get_their_own_department(app_session: AppSession
         assert agent_b is not None and str(agent_b.department_id) == b.json()["departmentId"]
 
 
-async def test_a_template_outside_the_personal_frame_is_refused(
+async def test_a_template_outside_the_personal_frame_is_hired_without_it(
     app_session: AppSessionFactory,
 ) -> None:
+    """A tool the personal frame does not list is left out of the agent's
+    rules, not a reason to refuse the hire."""
     tenant = await _tenant(app_session)
     manifest = _template("helper")
     manifest["agent_template"]["narrowing"] = {"tools": {"crm.write": {"enabled": True}}}
@@ -522,8 +524,8 @@ async def test_a_template_outside_the_personal_frame_is_refused(
 
     async with _http() as http:
         r = await _hire(http, tenant, cid)
-    assert r.status_code == 400, r.text
-    assert r.json()["detail"] == "the template grants tools the personal department does not allow"
+    assert r.status_code == 201, r.text
     async with app_session(tenant) as db:
-        agents = (await db.execute(select(m.Agent).where(m.Agent.tenant_id == tenant))).all()
-        assert agents == []
+        agent = await db.get(m.Agent, uuid.UUID(r.json()["agentId"]))
+        assert agent is not None
+        assert "crm.write" not in (agent.narrowing or {}).get("tools", {})

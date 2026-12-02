@@ -249,4 +249,15 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
             "Arrange a meeting",
             "Follow up",
             "Daily summary",
+            "Write in my style",
+            "File a mail",
         }
+
+        # Safe by default: what leaves the mailbox waits for the owner,
+        # drafting and filing do not, deleting is out of reach.
+        hired = await db.get(m.Agent, agent_id)
+        assert hired is not None
+        policy = hired.narrowing["tools"]["email"]
+        assert {"mail_send", "mail_reply", "mail_forward"} <= set(policy["approval_actions"])
+        assert "mail_delete" not in policy["only"]
+        assert "mail_draft" not in policy["approval_actions"]

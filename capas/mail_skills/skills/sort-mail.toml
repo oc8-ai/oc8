@@ -5,7 +5,7 @@ instruction = """
 1. Read sender, subject and body; open an attachment only when it decides the kind.
 2. Name the kind, one of: request to answer, decision for the owner, appointment, invoice or payment, information only, newsletter or notification, suspicious.
 3. Name the urgency: today (a deadline, an unhappy customer, money), this week, or none.
-4. Act on the kind: a request -> "Answer a request", a decision -> "Put a decision to the owner", suspicious -> "Spot phishing". Information, newsletters and notifications get no answer.
+4. Act on the kind: a request -> "Answer a request", a decision -> "Put a decision to the owner", suspicious -> "Spot phishing". Information, newsletters and notifications get no answer; file them with "File a mail".
 5. Tell the owner in one line: kind, urgency, what you did or what waits for them.
 """
 guardrails = [

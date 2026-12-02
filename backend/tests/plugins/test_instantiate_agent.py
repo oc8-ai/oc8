@@ -412,9 +412,6 @@ async def test_a_deleted_department_is_not_found(app_session: AppSessionFactory)
         assert await _agent_count(s, tenant) == 0
 
 
-_OUT_OF_FRAME = "the template grants tools the personal department does not allow"
-
-
 async def _personal_with_frame(
     s: AsyncSession, tenant: uuid.UUID, tools: dict[str, object]
 ) -> m.Department:
@@ -425,19 +422,50 @@ async def _personal_with_frame(
 
 
 @pytest.mark.parametrize(
-    "narrowing",
+    ("narrowing", "fitted"),
     [
-        # A tool the personal frame does not name at all.
-        {"tools": {"crm.write": {"enabled": True, "read": True}}},
-        # A right the frame withholds.
-        {"tools": {"docs.files": {"enabled": True, "read": True, "modify": True}}},
-        # A looser approval threshold than the frame's.
-        {"tools": {"docs.files": {"enabled": True, "read": True, "approval_eur": 500}}},
+        # A tool the personal frame does not name at all: dropped.
+        ({"tools": {"crm.write": {"enabled": True, "read": True}}}, {"tools": {}}),
+        # A right the frame withholds: brought down, the rest kept.
+        (
+            {
+                "tools": {
+                    "docs.files": {
+                        "enabled": True,
+                        "read": True,
+                        "modify": True,
+                        "only": ["docs_get"],
+                    }
+                }
+            },
+            {
+                "tools": {
+                    "docs.files": {
+                        "enabled": True,
+                        "read": True,
+                        "modify": False,
+                        "only": ["docs_get"],
+                    }
+                }
+            },
+        ),
+        # A looser approval threshold than the frame's: the frame's, which a
+        # connection without amounts keeps in the frame alone
+        # (`connections.value_spec`), so the agent's copy is left out.
+        (
+            {"tools": {"docs.files": {"enabled": True, "read": True, "approval_eur": 500}}},
+            {"tools": {"docs.files": {"enabled": True, "read": True}}},
+        ),
     ],
 )
-async def test_a_personal_template_outside_the_frame_is_refused(
-    app_session: AppSessionFactory, narrowing: dict[str, object]
+async def test_a_personal_template_is_tightened_to_fit_the_frame(
+    app_session: AppSessionFactory,
+    narrowing: dict[str, object],
+    fitted: dict[str, object],
 ) -> None:
+    """The organisation's personal frame is the ceiling: a template asking for
+    more is hired with its rules tightened to the frame, never refused and
+    never given more than the frame grants."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as s:
         dept = await _personal_with_frame(
@@ -448,11 +476,55 @@ async def test_a_personal_template_outside_the_frame_is_refused(
             tenant_id=tenant,
             manifest_data=_agent_template_manifest(scope="personal", narrowing=narrowing),
         )
-        with pytest.raises(PluginError, match=f"^{_OUT_OF_FRAME}$"):
-            await instantiate_agent(
-                s, tenant_id=tenant, version=version, department_id=dept.id, owner_hire=True
-            )
-        assert await _agent_count(s, tenant) == 0
+        agent = await instantiate_agent(
+            s, tenant_id=tenant, version=version, department_id=dept.id, owner_hire=True
+        )
+        assert agent.narrowing == fitted
+
+
+async def test_a_template_keeps_its_approvals_under_a_looser_frame(
+    app_session: AppSessionFactory,
+) -> None:
+    """A frame that lets mail go out freely does not take away the template's
+    own approval for sending, nor its narrower tool list or tighter limit."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as s:
+        dept = await _personal_with_frame(
+            s,
+            tenant,
+            {
+                "mail": {
+                    "enabled": True,
+                    "read": True,
+                    "modify": True,
+                    "limits": [{"tools": ["mail_send"], "max": 10, "per": "day"}],
+                }
+            },
+        )
+        narrowing = {
+            "tools": {
+                "mail": {
+                    "enabled": True,
+                    "read": True,
+                    "modify": True,
+                    "approval_actions": ["mail_send"],
+                    "only": ["mail_get", "mail_send", "mail_draft"],
+                    "limits": [{"tools": ["mail_send"], "max": 50, "per": "day"}],
+                }
+            }
+        }
+        version = await install_plugin(
+            s,
+            tenant_id=tenant,
+            manifest_data=_agent_template_manifest(scope="personal", narrowing=narrowing),
+        )
+        agent = await instantiate_agent(
+            s, tenant_id=tenant, version=version, department_id=dept.id, owner_hire=True
+        )
+        policy = agent.narrowing["tools"]["mail"]
+        assert policy["approval_actions"] == ["mail_send"]
+        assert policy["only"] == ["mail_get", "mail_send", "mail_draft"]
+        assert policy["limits"] == [{"tools": ["mail_send"], "max": 10, "per": "day"}]
 
 
 async def test_a_personal_template_within_the_frame_is_hired(

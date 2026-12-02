@@ -24,7 +24,7 @@ from oc8.agents.versioning import (
     draft_status,
     publish_version,
 )
-from oc8.authz.pdp import narrowing_within_frame
+from oc8.authz.pdp import RIGHTS, ToolPolicy, narrowing_within_frame
 from oc8.capas.discovery import connection_supports_value_spec, resolve_tool_pack_connection
 from oc8.connections.limit_tools import unknown_limit_tools
 from oc8.connections.tool_connection import not_retired
@@ -75,6 +75,53 @@ def clip_narrowing_to_frame(
     if len(kept) == len(raw_tools):
         return None
     return {**(narrowing or {}), "tools": kept}
+
+
+def fit_narrowing_to_frame(frame: dict[str, Any], narrowing: dict[str, Any]) -> dict[str, Any]:
+    """A template's narrowing fitted into a personal department's frame by
+    tightening it. Each tool keeps its `only`, `approval_actions`, `conditions`
+    and limits; an `enabled`, a right or an approval threshold the frame does
+    not grant comes down to the frame's, and a limit above the frame's to its
+    maximum. A tool the closed frame does not list, or a malformed policy, is
+    dropped: it would grant nothing there. Only ever tightens, so the agent
+    gets no more than the frame allows, and an organisation's frame that is
+    stricter than a template no longer refuses the hire."""
+    raw_tools = narrowing.get("tools")
+    if not isinstance(raw_tools, dict):
+        return narrowing
+    frame_tools = frame.get("tools") or {}
+    kept: dict[str, Any] = {}
+    for key, raw in raw_tools.items():
+        if key not in frame_tools or not isinstance(raw, dict):
+            continue
+        try:
+            n = ToolPolicy.from_json(raw, strict=True)
+        except (ValueError, KeyError, TypeError):
+            continue
+        f = ToolPolicy.from_json(frame_tools.get(key))
+        policy = dict(raw)
+        if n.enabled and not f.enabled:
+            policy["enabled"] = False
+        for right in RIGHTS:
+            if getattr(n, right) and not getattr(f, right):
+                policy[right] = False
+        if f.approval_eur is not None and (
+            n.approval_eur is None or n.approval_eur > f.approval_eur
+        ):
+            policy["approval_eur"] = f.approval_eur
+        if n.limits:
+            ceilings = {(lim.key, lim.per): lim.max for lim in f.limits}
+            policy["limits"] = [
+                {**lim.to_json(), "max": min(lim.max, ceilings.get((lim.key, lim.per), lim.max))}
+                for lim in n.limits
+            ]
+        try:
+            if narrowing_within_frame({"tools": frame_tools}, {"tools": {key: policy}}):
+                continue
+        except ValueError:
+            continue
+        kept[key] = policy
+    return {**narrowing, "tools": kept}
 
 
 def deviation_counts(tools: dict[str, Any], agents: Sequence[m.Agent]) -> dict[str, int]:

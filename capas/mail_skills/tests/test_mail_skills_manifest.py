@@ -20,6 +20,8 @@ SKILLS = [
     "Arrange a meeting",
     "Follow up",
     "Daily summary",
+    "Write in my style",
+    "File a mail",
 ]
 
 
@@ -64,3 +66,25 @@ def test_the_scheduled_runs_name_their_skills() -> None:
     assert [t.cron_expression for t in crons] == ["0 6 * * 1-5", "30 6 * * 1-5"]
     assert "Daily summary" in crons[0].task_text
     assert "Follow up" in crons[1].task_text
+
+
+# What reaches other people, per mailbox kind: these wait for the owner.
+_OUTWARD = {
+    "email": {"mail_send", "mail_reply", "mail_forward"},
+    "google_workspace": {"gmail_send", "gmail_reply", "calendar_respond_to_invite"},
+    "microsoft365": {"mail_send", "mail_reply", "calendar_respond_to_invite"},
+}
+
+
+def test_the_mail_assistant_asks_before_anything_leaves() -> None:
+    template = _manifest("personal_mail_assistant").agent_template
+    assert template is not None
+    tools = template.narrowing["tools"]
+    assert set(tools) == set(_OUTWARD)
+    for key, outward in _OUTWARD.items():
+        policy = tools[key]
+        assert outward <= set(policy["approval_actions"]), key
+        # Approval per tool, not per right: drafting and filing need none.
+        assert "modify" not in policy["approval_actions"], key
+        assert outward <= set(policy["only"]), key
+        assert not any("delete" in tool for tool in policy["only"]), key
