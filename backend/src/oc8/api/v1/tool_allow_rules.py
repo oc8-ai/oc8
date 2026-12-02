@@ -43,6 +43,7 @@ async def list_own_tool_allow_rules(
             agent_name=view.agent_name,
             connection_name=view.connection_name,
             tool_key=view.rule.tool_key,
+            scope=view.rule.scope,
             created_at=view.rule.created_at.isoformat(),
         )
         for view in await member_rules(db, member_id=member_id)

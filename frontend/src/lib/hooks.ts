@@ -181,6 +181,9 @@ export interface Approval {
   directAccess?: DirectAccessInfo | null;
   // The person's own pending write-tier card: it may offer "Always allow for me".
   alwaysAllowOffered?: boolean;
+  // What a held web call is about: a host ("example.com") or "search:web".
+  // The "always allow" offer then covers only that.
+  scope?: string | null;
 }
 
 /** A question an agent parked mid-run. The other half of the workspace queue. */
@@ -2520,9 +2523,12 @@ export function useDecideApproval() {
       reason,
       option,
       arguments: args,
+      alwaysAllow,
     }: {
       approvalId: string;
       decision: string;
+      // Also make an "always allow" rule from this approval (own write cards only).
+      alwaysAllow?: boolean;
       reason?: string;
       // Which of the agent's proposed options was picked. Free text travels
       // either way, so an operator can choose one, write an instruction, or both.
@@ -2536,6 +2542,7 @@ export function useDecideApproval() {
         reason,
         option,
         ...(args ? { arguments: args } : {}),
+        ...(alwaysAllow ? { alwaysAllow: true } : {}),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["approvals"] }),
   });

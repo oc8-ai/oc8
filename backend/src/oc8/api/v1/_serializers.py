@@ -472,6 +472,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         ],
         result_url=safe_url(a.result_url),
         always_allow_offered=a.status == "pending" and rule_eligible(a),
+        scope=payload["scope"] if isinstance(payload.get("scope"), str) else None,
     )
 
 
