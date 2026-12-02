@@ -215,11 +215,25 @@ def catalog_block(skills: Sequence[LoadedSkill], *, prefix: str = "") -> str:
     )
 
 
-def instruction_block(skill: LoadedSkill, satisfied: frozenset[str] | None = None) -> str:
+def files_note(files_path: str) -> str:
+    """Where a skill's own files are in the agent's sandbox."""
+    return f"This skill's files are in `{files_path}`: run its scripts from there."
+
+
+def instruction_block(
+    skill: LoadedSkill,
+    satisfied: frozenset[str] | None = None,
+    *,
+    files_path: str | None = None,
+) -> str:
+    """The skill's procedure as the model reads it. ``files_path``: where the
+    skill's own files were put in the agent's sandbox, when they were."""
     parts = [f"[Skill: {skill.name}]", skill.definition.instruction]
     if skill.definition.prose_guardrails:
         rules = "\n".join(f"- {g}" for g in skill.definition.prose_guardrails)
         parts.append(f"Rules you must follow:\n{rules}")
     if skill.definition.steps:
         parts.append(checklist(skill.definition.steps, satisfied or frozenset()))
+    if files_path:
+        parts.append(files_note(files_path))
     return "\n\n".join(parts)

@@ -1,0 +1,158 @@
+"""oc8.skills.files: the one reader of a skill's own files, for both shapes
+of `reference_root` -- a capa skill on disk (`<capa>/<subpath>`) and an
+imported one in the database (`imported:<skill_version_id>`). Only what is
+under references/, assets/ and scripts/ is ever served."""
+
+from __future__ import annotations
+
+import types
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+# skills.runtime only imports once the agent package has (a cycle older
+# than this module); importing it first keeps this file runnable on its own.
+import oc8.agent  # noqa: F401
+from oc8 import models as m
+from oc8.skills.files import (
+    SkillFileError,
+    read_skill_file,
+    skill_dir_name,
+    skill_files,
+)
+from oc8.skills.runtime import LoadedSkill, instruction_block
+from oc8.skills.schema import parse_definition
+from tests.conftest import AppSessionFactory
+
+
+def _skill(name: str, *, reference_root: str | None) -> LoadedSkill:
+    definition: dict[str, Any] = {
+        "oc8_skill": 1,
+        "id": "sk-x",
+        "version": "1.0.0",
+        "instruction": "Do the thing.",
+        "requires": {"tools": [], "kbs": []},
+        "guardrails": [],
+        "reference_root": reference_root,
+    }
+    return LoadedSkill(
+        skill_id=uuid.uuid4(),
+        skill_version_id=uuid.uuid4(),
+        name=name,
+        description="d",
+        tool_name="skill_x",
+        definition=parse_definition(definition),
+        creator_id=None,
+    )
+
+
+def _capa(tmp_path: Path) -> Path:
+    folder = tmp_path / "docs_capa"
+    skill = folder / "skills" / "slides"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "references").mkdir()
+    (skill / "SKILL.md").write_text("# Slides\n")
+    (skill / "secret.toml").write_text("key = 'x'\n")
+    (skill / "scripts" / "a.py").write_text("print('hi')\n")
+    (skill / "references" / "r.md").write_text("read me\n")
+    return folder
+
+
+def _find(folder: Path) -> Any:
+    plugin = types.SimpleNamespace(valid=True, path=str(folder))
+    return lambda name: plugin
+
+
+@pytest.mark.asyncio
+async def test_skill_files_returns_only_the_three_subdirs(tmp_path: Path) -> None:
+    folder = _capa(tmp_path)
+    skill = _skill("Slides", reference_root="docs_capa/skills/slides")
+
+    files = await skill_files(None, tenant_id=uuid.uuid4(), skill=skill, find=_find(folder))
+
+    assert files == {"scripts/a.py": b"print('hi')\n", "references/r.md": b"read me\n"}
+
+
+@pytest.mark.asyncio
+async def test_skill_files_never_follows_a_link_out_of_the_skill(tmp_path: Path) -> None:
+    folder = _capa(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not yours")
+    (folder / "skills" / "slides" / "references" / "leak.md").symlink_to(outside)
+    skill = _skill("Slides", reference_root="docs_capa/skills/slides")
+
+    files = await skill_files(None, tenant_id=uuid.uuid4(), skill=skill, find=_find(folder))
+
+    assert "references/leak.md" not in files
+
+
+@pytest.mark.asyncio
+async def test_skill_files_reads_imported_skills_from_the_db(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    version_id = uuid.uuid4()
+    async with app_session(tenant) as db:
+        for rel, content in (
+            ("scripts/build.py", b"print(1)\n"),
+            ("references/how.md", b"how\n"),
+        ):
+            db.add(
+                m.ImportedSkillFile(
+                    tenant_id=tenant, skill_version_id=version_id, rel_path=rel, content=content
+                )
+            )
+        # Another version's file is not this skill's.
+        db.add(
+            m.ImportedSkillFile(
+                tenant_id=tenant,
+                skill_version_id=uuid.uuid4(),
+                rel_path="scripts/other.py",
+                content=b"x",
+            )
+        )
+        await db.flush()
+        skill = _skill("Sheet Builder", reference_root=f"imported:{version_id}")
+
+        files = await skill_files(db, tenant_id=tenant, skill=skill)
+        one = await read_skill_file(db, tenant_id=tenant, skill=skill, rel_path="scripts/build.py")
+
+    assert files == {"scripts/build.py": b"print(1)\n", "references/how.md": b"how\n"}
+    assert one == b"print(1)\n"
+
+
+@pytest.mark.asyncio
+async def test_read_skill_file_keeps_todays_error_texts(tmp_path: Path) -> None:
+    folder = _capa(tmp_path)
+    skill = _skill("Slides", reference_root="docs_capa/skills/slides")
+    tenant = uuid.uuid4()
+
+    with pytest.raises(SkillFileError, match="must start with references/"):
+        await read_skill_file(
+            None, tenant_id=tenant, skill=skill, rel_path="secret.toml", find=_find(folder)
+        )
+    with pytest.raises(SkillFileError, match=r"no such file: scripts/nope\.py"):
+        await read_skill_file(
+            None, tenant_id=tenant, skill=skill, rel_path="scripts/nope.py", find=_find(folder)
+        )
+    with pytest.raises(SkillFileError, match="has no reference files"):
+        await read_skill_file(
+            None, tenant_id=tenant, skill=_skill("Bare", reference_root=None), rel_path="x"
+        )
+
+
+def test_skill_dir_name() -> None:
+    assert skill_dir_name(_skill("X", reference_root="docs_capa/skills/slides")) == "slides"
+    imported = _skill("Sheet Builder!", reference_root=f"imported:{uuid.uuid4()}")
+    assert skill_dir_name(imported) == "sheet_builder"
+
+
+def test_instruction_block_names_the_files_path() -> None:
+    skill = _skill("Slides", reference_root="docs_capa/skills/slides")
+
+    block = instruction_block(skill, files_path="/skills/slides")
+
+    assert "This skill's files are in `/skills/slides`: run its scripts from there." in block
+    assert "/skills" not in instruction_block(skill)

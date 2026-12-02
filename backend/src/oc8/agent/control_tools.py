@@ -19,7 +19,6 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import case, select
@@ -88,6 +87,7 @@ from oc8.runtime.fencing import one_line
 from oc8.runtime.person import FOR_PERSON, person_behind
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import clean_suggestions
+from oc8.skills.files import SkillFileError, read_skill_file
 from oc8.skills.runtime import LoadedSkill, instruction_block, skill_tool_schemas
 from oc8.storage import s3
 from oc8.storage.attachments import (
@@ -525,13 +525,6 @@ WEB_SEARCH = NeutralTool(
 #: How many times one run (for the Copilot: one chat turn) may search the web.
 MAX_WEB_SEARCHES_PER_RUN = 6
 
-
-#: Where a skill's own reference material may live -- matches
-#: skills.importer.parse_skill's detection regex and capas.manifest
-#: .SkillTemplateSpec.reference_root's own docstring. Nothing outside these
-#: three names is ever served, whatever a skill's on-disk layout otherwise
-#: contains (its plugin.toml, guardrails/, setup/ forms, secrets, ...).
-_REFERENCE_SUBDIRS = frozenset({"references", "assets", "scripts"})
 
 #: ~15k tokens' worth of text -- generous for a real reference document,
 #: small enough that one read cannot blow the model's context window on its
@@ -4486,56 +4479,14 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=f"ERROR: '{skill_name}' is not one of your assigned skills"
             )
-        if not skill.definition.reference_root:
-            return ControlOutcome(output=f"ERROR: '{skill_name}' has no reference files")
-        normalized = rel_path.replace("\\", "/").lstrip("/")
-        segments = normalized.split("/")
-        if segments[0] not in _REFERENCE_SUBDIRS or ".." in segments:
-            return ControlOutcome(
-                output=(
-                    "ERROR: path must start with references/, assets/, or "
-                    "scripts/ and stay within the skill's own directory"
-                )
+        try:
+            # Capas resolve through this module's `find_plugin`, at call time.
+            content = await read_skill_file(
+                db, tenant_id=tenant_id, skill=skill, rel_path=rel_path, find=find_plugin
             )
-        if skill.definition.reference_root.startswith("imported:"):
-            try:
-                skill_version_id = uuid.UUID(
-                    skill.definition.reference_root.removeprefix("imported:")
-                )
-            except ValueError:
-                return ControlOutcome(
-                    output=f"ERROR: '{skill_name}' has a malformed reference_root"
-                )
-            row = (
-                await db.execute(
-                    select(m.ImportedSkillFile).where(
-                        m.ImportedSkillFile.tenant_id == tenant_id,
-                        m.ImportedSkillFile.skill_version_id == skill_version_id,
-                        m.ImportedSkillFile.rel_path == normalized,
-                    )
-                )
-            ).scalar_one_or_none()
-            if row is None:
-                return ControlOutcome(output=f"ERROR: no such file: {rel_path}")
-            content, size = row.content, len(row.content)
-        else:
-            capa_name, _, skill_subpath = skill.definition.reference_root.partition("/")
-            plugin = find_plugin(capa_name)
-            if plugin is None or not plugin.valid:
-                return ControlOutcome(output=f"ERROR: '{skill_name}'s capa is not installed here")
-            base = (Path(plugin.path) / skill_subpath).resolve()
-            target = (base / normalized).resolve()
-            try:
-                target.relative_to(base)
-            except ValueError:
-                # Cannot actually happen given the ".." check above, but a second,
-                # independent gate on the RESOLVED path costs nothing and a
-                # regression in the string check alone would still be caught here.
-                return ControlOutcome(output="ERROR: path escapes the skill's own directory")
-            if not target.is_file():
-                return ControlOutcome(output=f"ERROR: no such file: {rel_path}")
-            size = target.stat().st_size
-            content = target.read_bytes()
+        except SkillFileError as exc:
+            return ControlOutcome(output=f"ERROR: {exc}")
+        size = len(content)
         raw = content[:_MAX_REFERENCE_FILE_BYTES]
         text = raw.decode("utf-8", errors="replace")
         if size > _MAX_REFERENCE_FILE_BYTES:

@@ -212,7 +212,8 @@ from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.step_record import call_state_for, step_timing_dto
-from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
+from oc8.skills.files import SKILL_FILES_KEY
+from oc8.skills.runtime import LoadedSkill, files_note, instruction_block, load_assigned_skills
 from oc8.storage import s3
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -248,16 +249,26 @@ def _satisfied_map(
     }
 
 
-def _instruction_for(skill: LoadedSkill, harness: Harness) -> str:
+def _skill_files_path(ctx: Mapping[str, Any], skill: LoadedSkill) -> str | None:
+    """Where ``skill``'s own files are in this run's container -- only for a
+    skill the isolated runtime actually seeded (`runtime.isolated`)."""
+    paths = ctx.get(SKILL_FILES_KEY)
+    if not isinstance(paths, dict):
+        return None
+    path = paths.get(str(skill.skill_version_id))
+    return str(path) if path else None
+
+
+def _instruction_for(skill: LoadedSkill, harness: Harness, *, files_path: str | None = None) -> str:
     if not skill.definition.steps:
-        return instruction_block(skill)
+        return instruction_block(skill, files_path=files_path)
     slug = skill.definition.slug or skill.tool_name
     done = satisfied_ids(
         skill.definition.steps,
         harness.state.ledger,
         harness.state.procedure.get(slug),
     )
-    return instruction_block(skill, done)
+    return instruction_block(skill, done, files_path=files_path)
 
 
 async def _run_for_token(
@@ -2019,7 +2030,10 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             current_messages,
             summary=summary_result.text,
             ledger_block=render_ledger_block(harness.state.ledger),
-            skill_blocks=[_instruction_for(skill, harness) for skill in active_skills],
+            skill_blocks=[
+                _instruction_for(skill, harness, files_path=_skill_files_path(ctx, skill))
+                for skill in active_skills
+            ],
         )
         transcript[:] = [_from_message(message) for message in rebuilt]
         harness.state.compactions += 1
@@ -3398,6 +3412,11 @@ async def _dispatch_one_tool(
             # worker could otherwise read a run whose row isn't durably visible.
             ctx["pending_runs"] = [*ctx.get("pending_runs", []), str(control.pending_run)]
         if control.activated_skill is not None:
+            # The procedure the model just got, plus where the skill's files
+            # are in this container -- when they were put there.
+            files_path = _skill_files_path(ctx, control.activated_skill)
+            if files_path:
+                output = f"{output}\n\n{files_note(files_path)}"
             # There is no loop here to hold the activation, so it lives on the run
             # and the next /step recomputes the narrowed tool list from it.
             ctx["active_skill_ids"] = [
