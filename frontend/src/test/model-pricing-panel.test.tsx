@@ -1,7 +1,7 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { ModelPricingPanel } from "@/routes/models";
+import { ModelPricingPanel, agentIdsByPrice } from "@/routes/models";
 import type { ModelPrice } from "@/lib/model-prices-hooks";
 import type { Governance } from "@/lib/governance-hooks";
 import type { ModelDTO } from "@/lib/hooks";
@@ -13,7 +13,11 @@ const { getPrices, getGovernance, postPrice, deletePrice } = vi.hoisted(() => ({
   deletePrice: vi.fn(),
 }));
 
-const { getModels, getPolicy } = vi.hoisted(() => ({ getModels: vi.fn(), getPolicy: vi.fn() }));
+const { getModels, getPolicy, getAgents } = vi.hoisted(() => ({
+  getModels: vi.fn(),
+  getPolicy: vi.fn(),
+  getAgents: vi.fn(),
+}));
 
 vi.mock("@/lib/api", () => ({
   api: {
@@ -22,6 +26,7 @@ vi.mock("@/lib/api", () => ({
       if (path === "/governance") return getGovernance();
       if (path === "/models") return getModels();
       if (path === "/model-prices/policy") return getPolicy();
+      if (path.startsWith("/agents?")) return getAgents();
       return Promise.reject(new Error(`unexpected GET ${path}`));
     },
     post: (path: string, body: unknown) => {
@@ -111,6 +116,20 @@ describe("ModelPricingPanel", () => {
     getGovernance.mockResolvedValue(GOVERNANCE);
     getModels.mockResolvedValue([]);
     getPolicy.mockReset().mockResolvedValue({ readOnly: false });
+    getAgents.mockReset().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 200 });
+  });
+
+  it("names the agents whose model a price row bills, not a fixed demo list", async () => {
+    getPrices.mockResolvedValue(PRICES);
+    getModels.mockResolvedValue([{ ...REGISTERED_MODELS[0], assignedTo: ["agent-vera"] }]);
+    getAgents.mockResolvedValue({
+      items: [{ id: "agent-vera", name: "Vera", avatarColor: "#f00" }],
+      total: 1,
+      page: 1,
+      pageSize: 200,
+    });
+    renderPanel();
+    expect(await screen.findByText("Vera")).toBeInTheDocument();
   });
 
   it("offers no editing when the operator manages the prices", async () => {
@@ -241,5 +260,38 @@ describe("ModelPricingPanel", () => {
 
     expect(await screen.findByPlaceholderText(/model pattern/i)).toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  });
+});
+
+describe("agentIdsByPrice", () => {
+  const price = (id: string, provider: string, modelPattern: string) => ({
+    id,
+    provider,
+    modelPattern,
+  });
+  const model = (provider: string, name: string, assignedTo: string[]) => ({
+    provider,
+    model: name,
+    assignedTo,
+  });
+
+  it("bills each model on its longest matching pattern of the same provider", () => {
+    const byPrice = agentIdsByPrice(
+      [price("gpt5", "openai", "gpt-5"), price("mini", "openai", "gpt-5-mini")],
+      [model("openai", "gpt-5-mini", ["a1"]), model("openai", "gpt-5", ["a2"])],
+    );
+    expect(byPrice.get("mini")).toEqual(["a1"]);
+    expect(byPrice.get("gpt5")).toEqual(["a2"]);
+  });
+
+  it("ignores another provider's pattern and models without agents", () => {
+    const byPrice = agentIdsByPrice(
+      [price("p", "anthropic", "claude-sonnet-5-5")],
+      [
+        model("openrouter", "claude-sonnet-5-5", ["a1"]),
+        model("anthropic", "claude-sonnet-5-5", []),
+      ],
+    );
+    expect(byPrice.size).toBe(0);
   });
 });

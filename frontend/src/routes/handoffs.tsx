@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
-import { departmentById } from "@/lib/mock-data";
 import { statusMeta, type Handoff, type HandoffStatus } from "@/lib/collaboration";
 import {
   useDeleteHandoffType,
@@ -59,7 +58,8 @@ function mapHandoff(d: HandoffDTO): Handoff {
     sourceDept: d.sourceDept,
     targetDept: d.targetDept,
     status: d.status as HandoffStatus,
-    createdBy: d.createdBy,
+    // The id is no one's name; an unknown creator reads as a dash.
+    createdBy: d.createdByName || "—",
     createdAt: d.createdAt,
     age: relativeAge(d.createdAt),
     gate: d.gate === "approval" ? "approval" : "auto",
@@ -215,8 +215,6 @@ function HandoffsPage() {
 }
 
 function HandoffRow({ h, onOpen }: { h: Handoff; onOpen: () => void }) {
-  const src = departmentById(h.sourceDept);
-  const tgt = departmentById(h.targetDept);
   const meta = statusMeta[h.status];
   return (
     <button
@@ -234,9 +232,9 @@ function HandoffRow({ h, onOpen }: { h: Handoff; onOpen: () => void }) {
           )}
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <span>{src?.name ?? h.sourceDept}</span>
+          <span>{h.sourceDept}</span>
           <ArrowRight className="h-3 w-3" />
-          <span>{tgt?.name ?? h.targetDept}</span>
+          <span>{h.targetDept}</span>
           <span>·</span>
           <span>by {h.createdBy}</span>
           <span>·</span>
@@ -271,8 +269,6 @@ function HandoffDrawer({
   onReject: (reason: string) => void;
   onComplete: () => void;
 }) {
-  const src = departmentById(h.sourceDept);
-  const tgt = departmentById(h.targetDept);
   const [reason, setReason] = useState("");
   const meta = statusMeta[h.status];
   return (
@@ -293,10 +289,10 @@ function HandoffDrawer({
           </span>
         </div>
         <SheetDescription className="text-xs">
-          <span className="font-medium">{src?.name ?? h.sourceDept}</span>
+          <span className="font-medium">{h.sourceDept}</span>
           <ArrowRight className="mx-1 inline h-3 w-3" />
-          <span className="font-medium">{tgt?.name ?? h.targetDept}</span> · created by{" "}
-          {h.createdBy} · {h.createdAt}
+          <span className="font-medium">{h.targetDept}</span> · created by {h.createdBy} ·{" "}
+          {h.createdAt}
         </SheetDescription>
       </SheetHeader>
 
@@ -376,10 +372,10 @@ function HandoffDrawer({
           </div>
           <div className="space-y-1.5 rounded-md border border-border bg-panel/60 p-3 text-xs">
             <div>
-              Source task: <span className="font-mono">{h.type}.request</span> in {src?.name}
+              Source task: <span className="font-mono">{h.type}.request</span> in {h.sourceDept}
             </div>
             <div className="pl-3 text-muted-foreground">↳ handoff {h.id}</div>
-            <div className="pl-3">Target tree · {tgt?.name}:</div>
+            <div className="pl-3">Target tree · {h.targetDept}:</div>
             <ul className="ml-6 space-y-1">
               {h.subtasks.map((s) => (
                 <li key={s.id} className="flex items-center gap-2">

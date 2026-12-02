@@ -285,3 +285,42 @@ async def test_usage_reports_tokens_of_models_without_a_price(
     assert row["providerCostMicros"] == round(1000 * 3.0 + 100 * 15.0)
     assert row["unpricedTokens"] == 750
     assert row["unpricedModels"] == ["anthropic/claude-haiku-4-5"]
+
+
+async def test_usage_by_provider_counts_the_provider_that_billed(
+    app_session: AppSessionFactory,
+) -> None:
+    """An agent on Auto is billed by whichever provider answered: the
+    grouping follows the usage record, not the agent."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        for provider, model, price in (("anthropic", "claude-x", 10.0), ("opaas_ai", "echo", 1.0)):
+            db.add(
+                m.ModelPrice(
+                    provider=provider,
+                    model_pattern=model.replace("-", ""),
+                    price_in_usd_per_1m=price,
+                    price_out_usd_per_1m=price,
+                )
+            )
+            db.add(
+                m.TokenUsageRecord(
+                    tenant_id=tenant,
+                    request_id=uuid.uuid4(),
+                    model=model,
+                    provider=provider,
+                    tokens_in=1000,
+                    tokens_out=0,
+                )
+            )
+        await db.commit()
+    async with _http() as http:
+        resp = await http.get(
+            "/api/v1/usage?group_by=provider", headers=_headers(tenant, "org_admin")
+        )
+    assert resp.status_code == 200, resp.text
+    rows = {r["group"]: r for r in resp.json()}
+    assert set(rows) == {"anthropic", "opaas_ai"}
+    assert rows["anthropic"]["name"] == "anthropic"
+    assert rows["anthropic"]["providerCostMicros"] == 10_000
+    assert rows["opaas_ai"]["providerCostMicros"] == 1_000

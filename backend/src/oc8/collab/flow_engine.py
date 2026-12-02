@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from oc8.auth.principal import Principal
 
 # Flow-created handoffs are attributed to a stable non-agent actor.
-_FLOW_ACTOR = uuid.UUID("00000000-0000-7000-8000-0000000f0000")
+FLOW_ACTOR = uuid.UUID("00000000-0000-7000-8000-0000000f0000")
 
 _OPS = {
     ">": lambda a, b: a > b,
@@ -80,7 +80,7 @@ async def _fire_stage(
         source_department_id=spec.trigger.from_department_id,
         target_department_id=stage.handoff.to_department_id,
         payload=mapped,
-        created_by=_FLOW_ACTOR,
+        created_by=FLOW_ACTOR,
         gate=stage.handoff.gate,
         flow_run_id=run.id,
     )

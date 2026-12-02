@@ -19,7 +19,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useActivity, useAgents, useDepartments } from "@/lib/hooks";
-import { agents, type ActivityItem } from "@/lib/mock-data";
+import type { ActivityItem } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 
 // The approvals half of this file is GONE, not merely unmounted: it was a sheet
@@ -224,9 +224,4 @@ export const OPEN_NOTIFICATIONS_EVENT = "oc8:open-notifications";
 export function openNotifications() {
   if (typeof window !== "undefined")
     window.dispatchEvent(new CustomEvent(OPEN_NOTIFICATIONS_EVENT));
-}
-
-/** Count of unread notifications (warning + error). */
-export function notificationsCount() {
-  return agents.filter((a) => a.status === "warning" || a.status === "error").length;
 }

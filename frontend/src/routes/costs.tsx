@@ -168,6 +168,7 @@ function CostsPage() {
   // is labelled there as an estimate).
   const { data: agentUsage } = useUsage("agent", period);
   const { data: deptUsage } = useUsage("department", period);
+  const { data: providerUsage } = useUsage("provider", period);
 
   const unassignedLabel = t("Unassigned", "Nicht zugewiesen");
 
@@ -354,7 +355,12 @@ function CostsPage() {
       </Panel>
 
       {tab === "overview" && (
-        <OverviewTab agentRows={agentRows} deptRows={deptRows} currency={currency} />
+        <OverviewTab
+          agentRows={agentRows}
+          deptRows={deptRows}
+          providers={spendByProvider(providerUsage)}
+          currency={currency}
+        />
       )}
       {tab === "agents" && <AgentsTab agentRows={agentRows} currency={currency} />}
       {tab === "departments" && (
@@ -505,13 +511,26 @@ function Bar({
   );
 }
 
+/** Spend per provider that billed it, largest first. Taken from the usage
+ *  records, not the agents: an agent on Auto, or the Copilot, is billed by
+ *  whichever provider answered each call. */
+export function spendByProvider(
+  usage: Pick<UsageDTO, "group" | "providerCostMicros">[] | undefined,
+): [string, number][] {
+  return (usage ?? [])
+    .map((r): [string, number] => [r.group, r.providerCostMicros / 1_000_000])
+    .sort((a, b) => b[1] - a[1]);
+}
+
 function OverviewTab({
   agentRows,
   deptRows,
+  providers,
   currency,
 }: {
   agentRows: AgentSpendRow[];
   deptRows: DeptSpendRow[];
+  providers: [string, number][];
   currency: Currency;
 }) {
   const t = useT();
@@ -520,14 +539,6 @@ function OverviewTab({
   const topDept = [...deptRows].sort((a, b) => b.costUSD - a.costUSD);
   const topDeptMax = topDept[0]?.costUSD ?? 1;
 
-  // By-provider aggregation (real agent metadata joined to real usage rows).
-  const unknownProvider = t("Unknown", "Unbekannt");
-  const byProvider = new Map<string, number>();
-  for (const r of agentRows) {
-    const key = r.provider ?? unknownProvider;
-    byProvider.set(key, (byProvider.get(key) ?? 0) + r.costUSD);
-  }
-  const providers = [...byProvider.entries()].sort((a, b) => b[1] - a[1]);
   const provMax = providers[0]?.[1] ?? 1;
 
   const noUsage = t("No usage recorded yet.", "Noch kein Verbrauch erfasst.");

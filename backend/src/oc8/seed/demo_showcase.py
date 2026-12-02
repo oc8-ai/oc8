@@ -52,26 +52,22 @@ SHOWCASE_CAPAS: tuple[str, ...] = (
     "github_mcp",
     "jira_mcp",
     "telegram_approvals",
+    # Current chat and mail capas, so Capas -> Installed shows what is new.
+    "email",
+    "slack",
+    "discord",
+    "community_bot",
+    "personal_mail_assistant",
 )
 
-# Agent slug -> (provider, model) matching model_price patterns in migrations.
-_AGENT_MODEL: dict[str, tuple[str, str]] = {
-    "vera": ("anthropic", "claude-3-5-sonnet"),
-    "fin": ("anthropic", "claude-3-5-sonnet"),
-    "sam": ("anthropic", "claude-3-5-sonnet"),
-    "dex": ("anthropic", "claude-3-5-sonnet"),
-    "mara": ("anthropic", "claude-3-5-sonnet"),
-    "data": ("openai", "gpt-4o"),
-    "ada": ("openai", "gpt-4o"),
-    "tim": ("openai", "gpt-4o"),
-    "hera": ("openai_compatible", "mistral-large"),  # local llama has no price row
-    "doku": ("openai_compatible", "mistral-large"),
-    "cent": ("openai_compatible", "mistral-large"),
-    "kern": ("openai_compatible", "mistral-large"),
-    "leo": ("openai", "gpt-4o-mini"),
-    "nina": ("anthropic", "claude-3-5-haiku"),
-    "ops": ("openai", "gpt-4o-mini"),
-    "echo": ("openai", "gpt-4o-mini"),
+# Department -> the team member (`demo_current.TEAM`) an agent's calls are
+# made for, when they are made for someone.
+_DEPT_PEOPLE: dict[str, str] = {
+    "lena": "vertrieb",
+    "jonas": "entwicklung",
+    "mia": "marketing",
+    "tobias": "buchhaltung",
+    "sara": "support",
 }
 
 
@@ -166,58 +162,125 @@ async def seed_showcase_capas(session: AsyncSession, *, tenant_id: uuid.UUID) ->
 
 
 async def seed_demo_usage(session: AsyncSession, *, tenant_id: uuid.UUID) -> None:
-    """Token usage + budgets for the Costs page."""
+    """30 days of token usage and budgets for the Costs page.
+
+    Agents run mostly in working hours, about a third of their calls for a
+    person; the Copilot is used by every member of the team, two of them now
+    and then in the evening, so the per-person chart has something to show.
+    Each record is billed on the model that answered.
+    """
     existing = (
         await session.execute(
-            select(m.TokenUsageRecord.id)
-            .where(m.TokenUsageRecord.tenant_id == tenant_id)
-            .limit(1)
+            select(m.TokenUsageRecord.id).where(m.TokenUsageRecord.tenant_id == tenant_id).limit(1)
         )
     ).scalar_one_or_none()
     if existing is not None:
         return
 
-    now = dt.datetime.now(tz=dt.UTC)
-    # Spread ~14 days of traffic; scale loosely with seeded tasks_today.
-    for slug, _name, _role, _llm, _prov, _status, _tools, _la, _lr, tasks_today, *_ in _agents():
-        provider, model = _AGENT_MODEL.get(slug, ("openai", "gpt-4o-mini"))
-        dept_slug = next(row[13] for row in _agents() if row[0] == slug)
-        agent_id = _det(tenant_id, "agent", slug)
-        dept_id = _det(tenant_id, "dept", dept_slug)
-        days = max(3, min(10, tasks_today // 3 or 3))
-        for day in range(days):
-            tin = 8_000 + tasks_today * 400 + day * 900
-            tout = 2_000 + tasks_today * 80 + day * 200
-            cache = day == 0 and slug == "vera"
-            session.add(
-                m.TokenUsageRecord(
-                    id=_det(tenant_id, "usage", slug, day),
-                    tenant_id=tenant_id,
-                    agent_id=agent_id,
-                    department_id=dept_id,
-                    provider=provider,
-                    model=model,
-                    tokens_in=tin,
-                    tokens_out=tout,
-                    cache_hit=cache,
-                    saved_tokens_in=12_000 if cache else 0,
-                    saved_tokens_out=3_000 if cache else 0,
-                    platform_units=0,
-                    request_id=_det(tenant_id, "usage-req", slug, day),
-                    ts=now - dt.timedelta(days=day, hours=2 + (day % 5)),
-                )
+    from oc8.agent.assistant import get_or_create_assistant
+    from oc8.seed.demo_current import (
+        OPAAS_PROVIDER,
+        answering_model,
+        spread,
+        team_member_id,
+        usage_members,
+    )
+
+    now = dt.datetime.now(tz=dt.UTC).replace(minute=0, second=0, microsecond=0)
+    person_in = {dept: team_member_id(tenant_id, key) for key, dept in _DEPT_PEOPLE.items()}
+
+    def record(
+        key: tuple[Any, ...],
+        *,
+        agent_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        member_id: uuid.UUID | None,
+        provider: str,
+        model: str,
+        ts: dt.datetime,
+        tokens_in: int,
+        tokens_out: int,
+    ) -> None:
+        cached = int(tokens_in * 0.6) if provider == "anthropic" else 0
+        session.add(
+            m.TokenUsageRecord(
+                id=_det(tenant_id, "usage", *key),
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                department_id=department_id,
+                member_id=member_id,
+                provider=provider,
+                model=model,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                cache_read_tokens=cached,
+                cache_hit=cached > 0,
+                platform_units=0,
+                request_id=_det(tenant_id, "usage-req", *key),
+                ts=ts,
             )
+        )
+
+    for row in _agents():
+        slug, tasks_today, dept_slug = row[0], row[9], row[13]
+        provider, model = answering_model(tenant_id, slug)
+        calls_per_day = 1 + min(4, tasks_today // 6)
+        for day in range(30):
+            when = now - dt.timedelta(days=day)
+            for call in range(calls_per_day):
+                roll = spread(slug, day, call)
+                if when.weekday() >= 5 and roll > 250:
+                    continue
+                used_model = model
+                if provider == OPAAS_PROVIDER and roll % 7 == 0:
+                    used_model = "opaas-sierra"  # Auto stepped up on a hard task
+                record(
+                    (slug, day, call),
+                    agent_id=_det(tenant_id, "agent", slug),
+                    department_id=_det(tenant_id, "dept", dept_slug),
+                    member_id=person_in.get(dept_slug) if roll % 3 == 0 else None,
+                    provider=provider,
+                    model=used_model,
+                    ts=when.replace(hour=7 + roll % 11, minute=roll % 60),
+                    tokens_in=40_000 + roll * 110,
+                    tokens_out=1_500 + roll * 4,
+                )
+
+    assistant = await get_or_create_assistant(session, tenant_id=tenant_id)
+    members = usage_members(tenant_id)
+    night_owls = set(members[2:4])
+    for member_id in members:
+        for day in range(30):
+            when = now - dt.timedelta(days=day)
+            for call in range(5):
+                roll = spread(member_id, day, call)
+                late = member_id in night_owls and roll % 9 == 0
+                if not late and (when.weekday() >= 5 or roll < 300):
+                    continue
+                record(
+                    ("copilot", member_id, day, call),
+                    agent_id=assistant.id,
+                    department_id=assistant.department_id,
+                    member_id=member_id,
+                    provider=OPAAS_PROVIDER,
+                    model="opaas-sierra" if roll % 5 == 0 else "opaas-echo",
+                    ts=when.replace(
+                        hour=20 + roll % 4 if late else 8 + roll % 10, minute=roll % 60
+                    ),
+                    tokens_in=12_000 + roll * 40,
+                    tokens_out=600 + roll * 2,
+                )
 
     session.add(
         m.Budget(
             id=_det(tenant_id, "budget", "tenant"),
             tenant_id=tenant_id,
             department_id=None,
-            soft_limit_tokens=5_000_000,
-            hard_limit_tokens=8_000_000,
+            soft_limit_tokens=150_000_000,
+            hard_limit_tokens=200_000_000,
             dollar_budget_usd=500.0,
             dollar_reference_provider="anthropic",
-            dollar_reference_model="claude-3-5-sonnet",
+            dollar_reference_model="claude-sonnet-5-5",
         )
     )
     session.add(
@@ -225,8 +288,8 @@ async def seed_demo_usage(session: AsyncSession, *, tenant_id: uuid.UUID) -> Non
             id=_det(tenant_id, "budget", "vertrieb"),
             tenant_id=tenant_id,
             department_id=_det(tenant_id, "dept", "vertrieb"),
-            soft_limit_tokens=800_000,
-            hard_limit_tokens=1_200_000,
+            soft_limit_tokens=30_000_000,
+            hard_limit_tokens=40_000_000,
         )
     )
     await session.flush()
@@ -318,7 +381,9 @@ async def seed_demo_collab(session: AsyncSession, *, tenant_id: uuid.UUID) -> No
     vertrieb = _det(tenant_id, "dept", "vertrieb")
     entwicklung = _det(tenant_id, "dept", "entwicklung")
     buchhaltung = _det(tenant_id, "dept", "buchhaltung")
-    actor = _det(tenant_id, "actor", "collab-seed")
+    # Handoffs are raised by an agent in real use; Dex leads Engineering,
+    # where both seeded handoffs start.
+    actor = _det(tenant_id, "agent", "dex")
 
     schemas: dict[str, dict[str, Any]] = {
         "project.kickoff": {
@@ -501,8 +566,17 @@ async def seed_demo_collab(session: AsyncSession, *, tenant_id: uuid.UUID) -> No
 
 
 async def seed_demo_showcase(session: AsyncSession, *, tenant_id: uuid.UUID) -> None:
-    """All demo extras for costs / statistics / capas / flows / handoffs."""
+    """All demo extras for costs / statistics / capas / flows / handoffs,
+    plus the current product (`demo_current`): models, team, usage."""
+    from oc8.seed.demo_current import seed_demo_models, seed_demo_team
+
+    # A demo opens on the Office, not on the setup wizard of a new company.
+    org = await session.get(m.Organization, tenant_id)
+    if org is not None:
+        org.onboarding_status = "completed"
     await seed_showcase_capas(session, tenant_id=tenant_id)
+    await seed_demo_models(session, tenant_id=tenant_id)
+    await seed_demo_team(session, tenant_id=tenant_id)
     await seed_demo_usage(session, tenant_id=tenant_id)
     await seed_demo_runs(session, tenant_id=tenant_id)
     await seed_demo_collab(session, tenant_id=tenant_id)
