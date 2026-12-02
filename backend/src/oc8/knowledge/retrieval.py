@@ -16,12 +16,13 @@ import hashlib
 import logging
 import math
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import Select, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -55,6 +56,20 @@ RRF_K = 60
 #: nearest rows sit among other bases' rows got fewer than `_CANDIDATE_LIMIT`
 #: candidates, or none, where the exact scan before the index found them all.
 HNSW_EF_SEARCH = 4 * _CANDIDATE_LIMIT
+#: A base with at least this many live chunks is searched through the HNSW
+#: index first. Up to a few tens of thousands of chunks the planner prices
+#: reading the whole base and sorting it below the index scan, and is wrong by
+#: a wide margin: every row's vector is fetched and compared (measured: 120 ms
+#: for 10,000 chunks against 3 ms through the index), once per base and
+#: search. Below this size the whole base is read faster than the index is
+#: walked for it.
+INDEX_MIN_CHUNKS = 1000
+#: How long a base stays off the index after the index found it too few
+#: candidates (its rows are too thin a share of the index, or carry no
+#: vectors): each such attempt walks the index for nothing.
+_INDEX_RETRY_SECONDS = 600.0
+#: base id -> `time.monotonic()` until which it is searched without the index.
+_index_skipped_until: dict[uuid.UUID, float] = {}
 #: pgvector's version as `(major, minor)`, read once per process: `None` until
 #: read, `()` when the extension is absent.
 _pgvector_version: tuple[int, ...] | None = None
@@ -226,6 +241,7 @@ async def _embed_for_kb(
     query_text: str,
     local_agent: bool,
     skipped_local: list[str] | None = None,
+    embedded: dict[tuple[str, str | None], list[float]] | None = None,
 ) -> list[float] | None:
     """Query embedding with the KB's own model, through the tenant's own
     provider credentials. Skip this KB on failure -- at WARNING with the
@@ -235,16 +251,26 @@ async def _embed_for_kb(
     The query stays local when the base must (restricted, local-only) and
     when the agent runs on a local model: such an agent may hold restricted
     material, and the question it searches with is derived from it -- the
-    same rule memory embeddings follow."""
+    same rule memory embeddings follow.
+
+    `embedded` is one search's vectors so far: bases that share a model and
+    the same locality rule share the vector, instead of each asking the
+    provider for it again."""
     require_local = require_local_reason(kb=kb) or (LOCAL_AGENT_REASON if local_agent else None)
+    shared = (kb.embedding_model, require_local)
+    if embedded is not None and shared in embedded:
+        return embedded[shared]
     try:
-        return await get_model_router().embed(
+        vector = await get_model_router().embed(
             query_text,
             model=kb.embedding_model,
             tenant_id=tenant_id,
             db=db,
             require_local=require_local,
         )
+        if embedded is not None:
+            embedded[shared] = vector
+        return vector
     except EmbeddingUnavailable as exc:
         # A base whose cloud embedding the question may not reach: the caller
         # tells the member, who otherwise sees the base as merely empty.
@@ -294,6 +320,43 @@ async def _widen_hnsw_scan(db: AsyncSession) -> None:
     )
 
 
+async def _nearest_chunks(
+    db: AsyncSession,
+    *,
+    kb_id: uuid.UUID,
+    stmt: Select[tuple[m.KbChunk]],
+    query_embedding: list[float],
+    whole_base: bool,
+) -> list[m.KbChunk]:
+    """The base's `_CANDIDATE_LIMIT` chunks nearest the question.
+
+    Through the HNSW index when the base is large enough to gain from it
+    (`INDEX_MIN_CHUNKS`); as the planner sees fit otherwise, and again
+    whenever the index hands back fewer candidates than asked for -- so a
+    search never finds less than it did before. `whole_base` is False for a
+    search narrowed to a few documents, which the index cannot serve."""
+    by_vector = stmt.order_by(m.KbChunk.embedding.cosine_distance(query_embedding)).limit(
+        _CANDIDATE_LIMIT
+    )
+    if (
+        whole_base
+        and (_pgvector_version or ()) >= (0, 8)
+        and _index_skipped_until.get(kb_id, 0.0) <= time.monotonic()
+    ):
+        probe = stmt.with_only_columns(m.KbChunk.id).limit(INDEX_MIN_CHUNKS).subquery()
+        if (await db.scalar(select(func.count()).select_from(probe))) >= INDEX_MIN_CHUNKS:
+            # For this statement only: without a sort to fall back on, the
+            # planner orders by the index. Set back at once, the transaction
+            # is the caller's. A statement that fails aborts it anyway.
+            await db.execute(text("SELECT set_config('enable_sort', 'off', true)"))
+            chunks = list((await db.execute(by_vector)).scalars().all())
+            await db.execute(text("SELECT set_config('enable_sort', 'on', true)"))
+            if len(chunks) >= _CANDIDATE_LIMIT:
+                return chunks
+            _index_skipped_until[kb_id] = time.monotonic() + _INDEX_RETRY_SECONDS
+    return list((await db.execute(by_vector)).scalars().all())
+
+
 async def _search_internal(
     db: AsyncSession,
     *,
@@ -312,10 +375,13 @@ async def _search_internal(
         # candidate limit.
         stmt = stmt.where(m.KbChunk.source_uri.in_(sorted(only_sources)))
     await _widen_hnsw_scan(db)
-    by_vector = stmt.order_by(m.KbChunk.embedding.cosine_distance(query_embedding)).limit(
-        _CANDIDATE_LIMIT
+    vector_chunks = await _nearest_chunks(
+        db,
+        kb_id=kb.id,
+        stmt=stmt,
+        query_embedding=query_embedding,
+        whole_base=only_sources is None,
     )
-    vector_chunks = list((await db.execute(by_vector)).scalars().all())
     text_chunks: list[m.KbChunk] = []
     if _HAS_WORD.search(query_text):
         tsq = func.websearch_to_tsquery("simple", query_text)
@@ -520,6 +586,7 @@ async def retrieve_kb_context(
     # Each internal base's vector list, then its full-text list; each external
     # base's one remote list. Fused once, across bases, before any filter.
     ranked_lists: list[list[_Hit]] = []
+    embedded: dict[tuple[str, str | None], list[float]] = {}
     for kb in bases:
         query_embedding = await _embed_for_kb(
             db,
@@ -528,6 +595,7 @@ async def retrieve_kb_context(
             query_text=query_text,
             local_agent=local_agent,
             skipped_local=skipped_local,
+            embedded=embedded,
         )
         if query_embedding is None:
             continue
