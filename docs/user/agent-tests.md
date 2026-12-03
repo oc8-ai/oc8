@@ -46,11 +46,13 @@ A rehearsal runs as the person who started it. Your **personal** connections
 **input and expectation were both last written by you**, the person who starts
 the tests. If a colleague changes the input or the expectation of your case,
 it no longer uses your accounts until you have rewritten that field yourself;
-changing the title changes nothing. In any other case, a tool that needs your
-personal account does not run: the test records that it would have needed a connected account,
-and the agent carries on. This way a colleague's case cannot read your mailbox
-or act through your login. Connections the agent uses through a shared or
-service account work in every case.
+changing the title changes nothing. What counts is the case as it was when its
+test run started: editing it while the tests run changes neither this nor what
+the judge grades against. In any other case, a tool that needs your personal
+account does not run: the test records that it would have needed a connected
+account, and the agent carries on. This way a colleague's case cannot read
+your mailbox or act through your login. Connections the agent uses through a
+shared or service account work in every case.
 
 Tests check **the agent's configuration**: prompt, skills assigned, tools,
 model and settings. They do not cover what is inside a skill's files or in the
