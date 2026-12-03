@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.preamble import Resume
-from oc8.agent.rehearsal import is_rehearsal
+from oc8.agent.rehearsal import REHEARSAL_SOURCE, is_rehearsal
 from oc8.agents.versioning import resolve_version
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
@@ -1141,7 +1141,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 )
                 return
             run = claimed
-            if is_rehearsal(run):
+            # Gated on the server-set source alone: a rehearsal-source run
+            # whose context names no suite is no ordinary run either -- it
+            # fails below (`_act_as_rehearsing_member`), never runs for real.
+            if run.source == REHEARSAL_SOURCE:
                 # A test run leaves no line in the activity feed, whichever
                 # way it ends (`keep_off_the_feed`).
                 keep_off_the_feed(db)
@@ -1168,7 +1171,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # The status this run may overwrite from here on: every later write
             # is a compare-and-set against it (`oc8.runtime.agent_status`).
             remember_claimed_status(db, agent)
-            if is_rehearsal(run):
+            if run.source == REHEARSAL_SOURCE:
                 # A test run is not the agent at work: its status stays as it
                 # is. It runs as the member who started the suite -- or not at
                 # all: never unattributed.

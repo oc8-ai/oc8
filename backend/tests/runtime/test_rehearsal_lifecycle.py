@@ -503,3 +503,34 @@ async def test_a_rehearsal_whose_suite_is_another_agents_fails(
         assert run.state == RunState.FAILED.value
         assert run.context["error"] == "rehearsal suite not found"
         assert "on_behalf_of" not in run.context
+
+
+async def test_a_rehearsal_source_run_without_a_suite_fails_and_never_runs(
+    app_session: AppSessionFactory,
+) -> None:
+    """The source column alone hides a run from lists, KPIs and notifications;
+    such a run naming no suite must not run for real, invisibly."""
+    agent = await _make_agent(app_session, status="idle")
+    tenant = agent.tenant_id
+    async with app_session(tenant) as db:
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            source="rehearsal",
+            state=RunState.QUEUED.value,
+            context={"task": "x"},
+        )
+        db.add(run)
+        await db.flush()
+        run_id = run.id
+    runtime = _Runtime()
+    runtime.release.set()
+    await execute_run(_message(run_id, tenant), runtime=runtime)
+    assert runtime.thinking.is_set() is False
+    assert await _status(app_session, agent) == "idle"
+    assert await _activity_count(app_session, tenant) == 0
+    async with app_session(tenant) as db:
+        row = await db.get(m.AgentRun, run_id)
+        assert row is not None
+        assert row.state == RunState.FAILED.value
+        assert row.context["error"] == "rehearsal suite not found"
