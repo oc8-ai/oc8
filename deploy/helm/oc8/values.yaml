@@ -65,7 +65,24 @@ oc8:
     apiKey: ""
 
   agentIsolation: false
-  sandboxUser: ""
+  sandboxUser: "" # "1000:1000" for the agent-isolated / agent-isolated-office images
+
+  # The isolated agent runtime (docs/DEPLOY.md, "Prebuilt agent runtime
+  # images"). Empty values keep the backend defaults: image oc8-backend:latest,
+  # 512m memory, 1 CPU, 256 processes, no runtime features. For the office
+  # document skills: image ghcr.io/oc8-ai/agent-isolated-office:<pinned tag>,
+  # memLimit "2g", cpuLimit "2", pidsLimit "512", features "office" and
+  # sandboxUser "1000:1000". Pin a version or sha tag, never :dev or :latest.
+  agentRuntime:
+    image: ""
+    memLimit: ""
+    cpuLimit: ""
+    pidsLimit: ""
+    features: "" # comma-separated, e.g. "office"
+
+  # Extra environment variables for every backend process (backend, worker,
+  # scheduler, ingestion worker), e.g. [{name: OC8_FOO, value: "bar"}].
+  extraEnv: []
   internalBaseUrl: "" # defaults to in-cluster backend service URL
 
   evidence:

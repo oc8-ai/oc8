@@ -129,6 +129,28 @@ app.kubernetes.io/component: {{ .component }}
   value: "oc8_agents"
 - name: OC8_SANDBOX_USER
   value: {{ .Values.oc8.sandboxUser | quote }}
+{{- with .Values.oc8.agentRuntime }}
+{{- if .image }}
+- name: OC8_AGENT_RUNTIME_IMAGE
+  value: {{ .image | quote }}
+{{- end }}
+{{- if .memLimit }}
+- name: OC8_AGENT_RUNTIME_MEM_LIMIT
+  value: {{ .memLimit | quote }}
+{{- end }}
+{{- if .cpuLimit }}
+- name: OC8_AGENT_RUNTIME_CPU_LIMIT
+  value: {{ .cpuLimit | quote }}
+{{- end }}
+{{- if .pidsLimit }}
+- name: OC8_AGENT_RUNTIME_PIDS_LIMIT
+  value: {{ .pidsLimit | quote }}
+{{- end }}
+{{- if .features }}
+- name: OC8_AGENT_RUNTIME_FEATURES
+  value: {{ .features | quote }}
+{{- end }}
+{{- end }}
 - name: OC8_RUNTIME_SESSION_ROOT
   value: {{ .Values.backend.sessions.mountPath | quote }}
 - name: OC8_EVIDENCE_SWEEP_ENABLED
@@ -200,6 +222,9 @@ app.kubernetes.io/component: {{ .component }}
 {{- if not (kindIs "invalid" .Values.oc8.modelStreamStallSeconds) }}
 - name: OC8_MODEL_STREAM_STALL_SECONDS
   value: {{ .Values.oc8.modelStreamStallSeconds | quote }}
+{{- end }}
+{{- with .Values.oc8.extraEnv }}
+{{ toYaml . }}
 {{- end }}
 {{- end }}
 
