@@ -131,6 +131,13 @@ async def test_a_host_approved_on_one_leg_passes_on_the_next(
             tool_scopes={"read": ["read_a"]},
             agent_definition={"autonomy": "autonomous"},
         )
+        # Both legs start from the same prompt but are scripted to answer it
+        # differently. With Redis up (any earlier test that started it) the
+        # department's prompt cache would hand leg 2 leg 1's first answer --
+        # the fetch of a.example/1 again -- so the scripted answers decide here.
+        department = await db.get(m.Department, agent.department_id)
+        assert department is not None
+        department.prompt_caching_enabled = False
         run = m.AgentRun(
             tenant_id=tenant, agent_id=agent.id, state="running", context={"task": "go"}
         )
