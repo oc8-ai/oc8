@@ -51,7 +51,7 @@ const AUTO = {
   semver: "1.4.0",
   enabled: true,
   auto: true,
-  capa: "microsoft365",
+  capa: "Microsoft 365",
 };
 
 function renderTab() {
@@ -78,7 +78,7 @@ describe("AgentSkillsTab, automatic skills", () => {
     renderTab();
 
     expect(screen.getByText("Word documents")).toBeInTheDocument();
-    expect(screen.getByText("Automatic via microsoft365")).toBeInTheDocument();
+    expect(screen.getByText("Automatic via Microsoft 365")).toBeInTheDocument();
     expect(screen.queryByLabelText("Remove")).not.toBeInTheDocument();
   });
 

@@ -70,7 +70,9 @@ async def _run(
     driver = _SpyDriver()
     monkeypatch.setattr("oc8.runtime.isolated.get_sandbox_driver", lambda: driver)
 
-    async def _load(db: Any, *, agent: Any, tenant_id: Any) -> list[LoadedSkill]:
+    async def _load(
+        db: Any, *, agent: Any, tenant_id: Any, pinned: Any = None
+    ) -> list[LoadedSkill]:
         return skills
 
     monkeypatch.setattr("oc8.runtime.isolated.load_assigned_skills", _load)

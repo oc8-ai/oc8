@@ -314,8 +314,19 @@ class SkillTemplateSpec(BaseModel):
     reference_root: str | None = None
     #: Applied by itself to every agent that can use it -- the capa enabled,
     #: the tools in `requires_tools` granted, a runtime with a shell -- without
-    #: an assignment (`oc8.skills.runtime.auto_assigned_skills`).
+    #: an assignment (`oc8.skills.runtime.auto_assigned_skills`). Needs
+    #: `requires_tools`: a skill that needs no tool would reach every agent.
     auto_assign: bool = False
+    #: The shared source this skill is a copy of, when several capas ship the
+    #: same skill (each with its own name and `requires_tools`): an agent that
+    #: could use more than one copy gets ONE of them by itself.
+    source_id: str = ""
+
+    @model_validator(mode="after")
+    def _auto_assign_needs_tools(self) -> SkillTemplateSpec:
+        if self.auto_assign and not self.requires_tools:
+            raise ValueError(f"skill {self.name!r}: auto_assign needs requires_tools")
+        return self
 
 
 class SkillPackSpec(BaseModel):

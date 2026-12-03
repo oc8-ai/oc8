@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,7 +75,11 @@ def _owner_gid() -> int:
 
 
 async def _skill_tree(
-    db: AsyncSession, *, agent: m.Agent, tenant_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    tenant_id: uuid.UUID,
+    pinned: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """The assigned skills' own files, keyed ``<dir>/<path in the skill>``,
     and where each seeded skill landed (version id -> ``/skills/<dir>``).
@@ -86,7 +90,9 @@ async def _skill_tree(
     tree: dict[str, bytes] = {}
     paths: dict[str, str] = {}
     total = 0
-    for skill in await load_assigned_skills(db, agent=agent, tenant_id=tenant_id):
+    # `pinned`: the run's version, as /step's own load reads it -- so the
+    # skills seeded here are the ones the prompt names.
+    for skill in await load_assigned_skills(db, agent=agent, tenant_id=tenant_id, pinned=pinned):
         try:
             files = await skill_files(db, tenant_id=tenant_id, skill=skill)
         except (SkillFileError, OSError) as exc:
@@ -193,7 +199,8 @@ class DockerIsolatedRuntime:
         run_row = await db.get(m.AgentRun, run_id)
         # The step budget the container is bounded by is the one of the version
         # this run is pinned to -- the same one /step enforces.
-        pinned_definition = (await resolve_version(db, run_row, agent))["definition"]
+        pinned = await resolve_version(db, run_row, agent)
+        pinned_definition = pinned["definition"]
         task = await open_run_task(
             db,
             agent=agent,
@@ -236,7 +243,9 @@ class DockerIsolatedRuntime:
                 message=f"{agent.name} is approaching its token budget",
             )
 
-        skill_tree, skill_paths = await _skill_tree(db, agent=agent, tenant_id=tenant_id)
+        skill_tree, skill_paths = await _skill_tree(
+            db, agent=agent, tenant_id=tenant_id, pinned=pinned
+        )
         if run_row is not None:
             run_row.task_id = task_id
             ctx = dict(run_row.context)

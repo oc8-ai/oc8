@@ -15,11 +15,11 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -93,7 +93,11 @@ def reaches_agent(agent: m.Agent) -> ColumnElement[bool]:
 
 
 async def load_assigned_skills(
-    db: AsyncSession, *, agent: m.Agent, tenant_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    tenant_id: uuid.UUID,
+    pinned: Mapping[str, Any] | None = None,
 ) -> list[LoadedSkill]:
     """The agent's enabled skills, narrowest assignment first. An agent in a
     department with an owner runs on the skills the owner confirmed
@@ -103,7 +107,9 @@ async def load_assigned_skills(
 
     After them, the skills the agent has by themselves
     (`auto_assigned_skills`): never held, and never a second time beside an
-    assignment of the same skill."""
+    assignment of the same skill. A run passes its resolved version as
+    `pinned` (`agents.versioning.resolve_version`): which of those apply
+    follows the version the run executes, not the live row's draft."""
     # Deferred: confirmation reaches the agent package, which imports this module.
     from oc8.connections.confirmation import held_skill_entries
 
@@ -140,7 +146,6 @@ async def load_assigned_skills(
 
     out: list[LoadedSkill] = []
     used: set[str] = set()
-    auto = await auto_assigned_skills(db, agent=agent)
     # The SAME skill can now reach an agent by more than one route -- personally,
     # through its department, and through a tenant-wide set. Offering it three
     # times would fill the tool list with skill_x, skill_x_2 and skill_x_3, all
@@ -193,12 +198,13 @@ async def load_assigned_skills(
                 creator_id=skill.owner_user_id,
             )
         )
-    # After the explicit ones, which win: an assignment of the same skill
-    # (here, or held for an owner) is never offered twice.
-    have = {s.skill_id for s in out}
+    # After the explicit ones, which win: an assignment of the same skill --
+    # or of another copy of the same shared skill -- (here, or held for an
+    # owner) is never offered twice.
+    auto = await auto_assigned_skills(
+        db, agent=agent, pinned=pinned, explicit={auto_group_of(s) for s in out}
+    )
     for loaded in auto:
-        if loaded.skill_id in have:
-            continue
         tool_name, suffix = loaded.tool_name, 2
         while tool_name in used:
             tool_name = f"{loaded.tool_name}_{suffix}"
@@ -208,47 +214,92 @@ async def load_assigned_skills(
     return out
 
 
+def auto_group_of(skill: LoadedSkill) -> str:
+    """Skills with the same group reach an agent by themselves once: copies
+    of one shared skill (`SkillDefinition.source_id`) shipped by several
+    capas, or else the one skill itself."""
+    return skill.definition.source_id or str(skill.skill_id)
+
+
 @dataclass(frozen=True)
 class AutoSkillCandidate:
     """A skill that applies to an agent by itself, before any assignment of
-    it is considered, and the capa that ships it."""
+    it is considered: its SHIPPED version, the capa that ships it (internal
+    name and display label) and its group (`auto_group_of`)."""
 
     skill: m.Skill
     version: m.SkillVersion
     capa: str
+    capa_label: str
+    group: str
 
 
-async def auto_skill_candidates(db: AsyncSession, *, agent: m.Agent) -> list[AutoSkillCandidate]:
-    """The skills that reach `agent` without an assignment: shipped with
-    `auto_assign` by a capa enabled in its tenant, the tools they require
-    granted to it (`authz.pdp.missing_skill_requirements`), and a runtime with
-    a shell (`runtime.registry.runs_shell_work`) -- never the tenant Assistant,
-    never in-process. The current version runs, so an admin's edit of the
-    skill applies; whether it is automatic is the shipped version's to say.
+def _shipped_skill_names(manifest: Any) -> set[str]:
+    """The skill names a capa version's manifest ships."""
+    if not isinstance(manifest, Mapping):
+        return set()
+    names: set[str] = set()
+    pack = manifest.get("skill_pack")
+    if isinstance(pack, Mapping) and isinstance(pack.get("skills"), list):
+        names.update(
+            str(spec["name"])
+            for spec in pack["skills"]
+            if isinstance(spec, Mapping) and spec.get("name")
+        )
+    template = manifest.get("skill_template")
+    if isinstance(template, Mapping) and template.get("name"):
+        names.add(str(template["name"]))
+    return names
 
-    Computed every time, never stored: take the tools away or move the agent
-    in-process and the next run has no such skill."""
+
+def _requires_tools(definition: Any) -> list[Any] | None:
+    """`requires.tools` of a definition, or None when it names no tool."""
+    requires = definition.get("requires") if isinstance(definition, Mapping) else None
+    tools = requires.get("tools") if isinstance(requires, Mapping) else None
+    return tools if isinstance(tools, list) and tools else None
+
+
+async def auto_skill_candidates(
+    db: AsyncSession, *, agent: m.Agent, pinned: Mapping[str, Any] | None = None
+) -> list[AutoSkillCandidate]:
+    """The skills that reach `agent` without an assignment, every copy of a
+    shared one included (`auto_assigned_skills` picks one per group).
+
+    A candidate is a skill a capa enabled in the tenant ships with
+    `auto_assign`, under the name it ships it by, as the SHIPPED version
+    (`Skill.shipped_version_id`) -- never an admin's edit of it, nor their
+    description: an auto skill reaches agents in departments that admin may
+    not be able to write to, so what it says must be the capa's own text. An
+    admin's customised version still reaches an agent through an explicit
+    assignment, as before. The shipped version must name the tools it needs,
+    all of them granted to the agent (`authz.pdp.missing_skill_requirements`),
+    and the agent's runtime must offer a shell (`runtime.registry.
+    runs_shell_work`) -- never the tenant Assistant, never in-process.
+
+    `pinned` is the run's resolved version (`agents.versioning.
+    resolve_version`): its runtime and narrowing decide, not the draft on the
+    live row, which is the default for a caller with no run (the agent's
+    Skills tab). Computed every time, never stored: take the tools away or
+    move the agent in-process and the next run has no such skill."""
     # Deferred: both reach packages that import this module.
     from oc8.authz.pdp import missing_skill_requirements
-    from oc8.runtime.registry import runs_shell_work
+    from oc8.runtime.registry import LIVE_ROW, runs_shell_work
 
-    if not runs_shell_work(agent):
+    runtime_ref = pinned.get("runtime_ref") if pinned is not None else LIVE_ROW
+    if not runs_shell_work(agent, runtime_ref=runtime_ref):
         return []
-    current = aliased(m.SkillVersion)
+    narrowing = (pinned.get("narrowing") if pinned is not None else agent.narrowing) or {}
     shipped = aliased(m.SkillVersion)
     rows = (
         await db.execute(
-            select(m.Skill, current, m.Capa.name)
-            .join(current, current.id == m.Skill.current_version_id)
-            .join(
-                shipped,
-                shipped.id == func.coalesce(m.Skill.shipped_version_id, m.Skill.current_version_id),
-            )
+            select(m.Skill, shipped, m.Capa.name, m.CapaVersion.manifest)
+            .join(shipped, shipped.id == m.Skill.shipped_version_id)
             .join(
                 m.Capa,
                 and_(m.Capa.tenant_id == m.Skill.tenant_id, m.Capa.name == m.Skill.author),
             )
             .join(m.CapaInstallation, m.CapaInstallation.capa_id == m.Capa.id)
+            .join(m.CapaVersion, m.CapaVersion.id == m.Capa.current_version_id)
             .where(
                 m.Skill.tenant_id == agent.tenant_id,
                 m.Skill.origin == "store",
@@ -256,10 +307,30 @@ async def auto_skill_candidates(db: AsyncSession, *, agent: m.Agent) -> list[Aut
                 m.CapaInstallation.status == "enabled",
                 shipped.definition["auto_assign"].as_boolean().is_(True),
             )
-            .order_by(m.Skill.name, m.Skill.created_at)
+            # Capa first in name order: of several copies of one shared
+            # skill, the first one an agent may use is the one it gets.
+            .order_by(m.Capa.name, m.Skill.name, m.Skill.created_at)
         )
     ).tuples()
-    candidates = [AutoSkillCandidate(skill, version, capa) for skill, version, capa in rows]
+    candidates: list[AutoSkillCandidate] = []
+    for skill, version, capa, manifest in rows:
+        # Renamed by an admin: no longer the skill the capa ships by that
+        # name, and its name is text the model reads.
+        if skill.name not in _shipped_skill_names(manifest):
+            continue
+        if _requires_tools(version.definition) is None:
+            continue
+        label = manifest.get("label") if isinstance(manifest, Mapping) else None
+        source_id = (version.definition or {}).get("source_id")
+        candidates.append(
+            AutoSkillCandidate(
+                skill=skill,
+                version=version,
+                capa=capa,
+                capa_label=str(label or capa),
+                group=source_id if isinstance(source_id, str) and source_id else str(skill.id),
+            )
+        )
     if not candidates:
         return []
     department = await db.get(m.Department, agent.department_id)
@@ -269,7 +340,7 @@ async def auto_skill_candidates(db: AsyncSession, *, agent: m.Agent) -> list[Aut
     for candidate in candidates:
         requires = (candidate.version.definition or {}).get("requires") or {}
         if not isinstance(requires, dict):
-            requires = {}
+            continue
         if requires.get("kbs") and granted_kb_ids is None:
             granted = await db.execute(
                 select(m.KnowledgeGrant.kb_id).where(
@@ -277,49 +348,78 @@ async def auto_skill_candidates(db: AsyncSession, *, agent: m.Agent) -> list[Aut
                 )
             )
             granted_kb_ids = {str(k) for k in granted.scalars().all()}
-        if missing_skill_requirements(frame or {}, agent.narrowing or {}, requires, granted_kb_ids):
+        if missing_skill_requirements(frame or {}, narrowing, requires, granted_kb_ids):
             continue
         out.append(candidate)
     return out
 
 
-async def disabled_skill_ids(
+async def reaching_assignments(
     db: AsyncSession, *, agent: m.Agent, skill_ids: Collection[uuid.UUID]
-) -> set[uuid.UUID]:
-    """Which of `skill_ids` an assignment that applies to `agent` -- its
-    own, its department's or the tenant's -- switches off (`enabled = false`),
-    whatever version it names."""
+) -> list[tuple[m.SkillAssignment, uuid.UUID]]:
+    """Every live assignment of one of `skill_ids` that reaches `agent` -- its
+    own, its department's or the tenant's -- whatever version it names, with
+    the skill it is of."""
     if not skill_ids:
-        return set()
+        return []
     rows = await db.execute(
-        select(m.SkillVersion.skill_id)
-        .join(m.SkillAssignment, m.SkillAssignment.skill_version_id == m.SkillVersion.id)
+        select(m.SkillAssignment, m.SkillVersion.skill_id)
+        .join(m.SkillVersion, m.SkillVersion.id == m.SkillAssignment.skill_version_id)
         .where(
             m.SkillAssignment.tenant_id == agent.tenant_id,
-            m.SkillAssignment.enabled.is_(False),
             m.SkillAssignment.deleted_at.is_(None),
             m.SkillVersion.skill_id.in_(list(skill_ids)),
             reaches_agent(agent),
         )
+        .order_by(m.SkillAssignment.created_at)
     )
-    return set(rows.scalars().all())
+    return list(rows.tuples().all())
 
 
-async def auto_assigned_skills(db: AsyncSession, *, agent: m.Agent) -> list[LoadedSkill]:
-    """The skills `agent` has by themselves (`auto_skill_candidates`), less
-    those an assignment switches off for it (`disabled_skill_ids`).
+def pick_auto(
+    candidates: Sequence[AutoSkillCandidate], *, skip_groups: Collection[str]
+) -> list[AutoSkillCandidate]:
+    """One candidate per group, the first (capa name order), and none of a
+    group in `skip_groups`."""
+    out: list[AutoSkillCandidate] = []
+    seen = set(skip_groups)
+    for candidate in candidates:
+        if candidate.group in seen:
+            continue
+        seen.add(candidate.group)
+        out.append(candidate)
+    return out
+
+
+async def auto_assigned_skills(
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    pinned: Mapping[str, Any] | None = None,
+    explicit: Collection[str] = (),
+) -> list[LoadedSkill]:
+    """The skills `agent` has by themselves (`auto_skill_candidates`): one
+    per group (`auto_group_of`), none of a group in `explicit` (the groups of
+    the skills it already has through an assignment), and none of a group an
+    assignment that reaches it switches off (`enabled = false`, on any copy).
 
     Not held for an owner's confirmation (`held_skill_entries`): such a skill
     adds instructions, never rights -- the tools it needs are already the
-    agent's. The cost: an owner is not asked before one starts appearing in
-    their agent's prompt."""
-    candidates = await auto_skill_candidates(db, agent=agent)
-    off = await disabled_skill_ids(db, agent=agent, skill_ids={c.skill.id for c in candidates})
+    agent's -- and only ever the shipping capa's own text (see
+    `auto_skill_candidates`). The cost: an owner is not asked before one
+    starts appearing in their agent's prompt."""
+    candidates = await auto_skill_candidates(db, agent=agent, pinned=pinned)
+    group_of = {c.skill.id: c.group for c in candidates}
+    off = {
+        group_of[skill_id]
+        for assignment, skill_id in await reaching_assignments(
+            db, agent=agent, skill_ids=set(group_of)
+        )
+        if not assignment.enabled
+    }
     out: list[LoadedSkill] = []
-    for candidate in candidates:
+    for candidate in pick_auto(candidates, skip_groups={*explicit, *off}):
         skill, version = candidate.skill, candidate.version
-        if skill.id in off:
-            continue
         try:
             definition = parse_definition(version.definition or {})
         except SkillDefinitionError as exc:
@@ -330,7 +430,7 @@ async def auto_assigned_skills(db: AsyncSession, *, agent: m.Agent) -> list[Load
                 skill_id=skill.id,
                 skill_version_id=version.id,
                 name=skill.name,
-                description=skill.description or skill.name,
+                description=skill.shipped_description or skill.name,
                 tool_name=f"{SKILL_TOOL_PREFIX}{slugify(definition.slug or skill.name)}",
                 definition=definition,
                 creator_id=skill.owner_user_id,

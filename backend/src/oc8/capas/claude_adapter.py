@@ -168,7 +168,7 @@ def skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemp
 #: Claude's `name` and `description`: a word for `category`, a list
 #: (`- item` lines) for the others, and `auto_assign: true|false`. Claude
 #: ignores keys it does not know, so the same file still works as a Claude skill.
-_OC8_TEXT_FIELDS = ("category",)
+_OC8_TEXT_FIELDS = ("category", "source_id")
 _OC8_LIST_FIELDS = ("guardrails", "requires_tools", "requires_kbs", "previous_names")
 
 
@@ -198,6 +198,9 @@ def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTem
         if auto_assign not in ("true", "false"):
             raise ManifestError(f"{path}: auto_assign is true or false")
         extra["auto_assign"] = auto_assign == "true"
+        if extra["auto_assign"] and not extra.get("requires_tools"):
+            # A skill that needs no tool would reach every agent with a shell.
+            raise ManifestError(f"{path}: auto_assign needs requires_tools")
     return SkillTemplateSpec(
         name=candidate.name,
         description=candidate.description,

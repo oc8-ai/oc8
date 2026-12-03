@@ -45,7 +45,12 @@ from oc8.runtime.registry import check_runtime_capabilities, resolve_runtime_plu
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import SkillDTO
 from oc8.skills.importer import DEFAULT_BUDGET_TOKENS, discover
-from oc8.skills.runtime import auto_skill_candidates, reaches_agent
+from oc8.skills.runtime import (
+    AutoSkillCandidate,
+    auto_skill_candidates,
+    pick_auto,
+    reaching_assignments,
+)
 from oc8.skills.schema import SkillDefinitionError, parse_definition
 from oc8.skills.shipped import (
     artifact_hash,
@@ -111,7 +116,7 @@ class SkillAssignmentDTO(CamelModel):
     #: auto_skill_candidates`): `enabled` False is the assignment that switches
     #: it off here, and deleting that assignment switches it on again.
     auto: bool = False
-    #: The capa that ships an `auto` skill.
+    #: The display label of the capa that ships an `auto` skill.
     capa: str | None = None
 
 
@@ -864,60 +869,54 @@ async def list_agent_skills(
             .order_by(m.SkillAssignment.created_at)
         )
     ).all()
-    auto = {c.skill.id: c for c in await auto_skill_candidates(db, agent=agent)}
-    # Every assignment of an automatic skill that reaches this agent, from any
-    # scope: one beside the agent's own switch-off means the switch is not the
-    # whole story, so the skill is not shown as automatic.
-    reaching: dict[uuid.UUID, list[m.SkillAssignment]] = {}
-    if auto:
-        found = await db.execute(
-            select(m.SkillAssignment, m.SkillVersion.skill_id)
-            .join(m.SkillVersion, m.SkillVersion.id == m.SkillAssignment.skill_version_id)
-            .where(
-                m.SkillAssignment.tenant_id == principal.tenant_id,
-                m.SkillAssignment.deleted_at.is_(None),
-                m.SkillVersion.skill_id.in_(list(auto)),
-                reaches_agent(agent),
+    candidates = await auto_skill_candidates(db, agent=agent)
+    by_skill = {c.skill.id: c for c in candidates}
+    # Every assignment of an automatic skill -- or of another copy of it --
+    # that reaches this agent, from any scope, by group (`auto_group_of`).
+    reaching: dict[str, list[uuid.UUID]] = {}
+    for row, skill_id in await reaching_assignments(db, agent=agent, skill_ids=set(by_skill)):
+        reaching.setdefault(by_skill[skill_id].group, []).append(row.id)
+
+    def _switch_off(
+        assignment: m.SkillAssignment, skill_id: uuid.UUID
+    ) -> AutoSkillCandidate | None:
+        """The candidate when `assignment` is the agent's own switch-off of
+        it and the only assignment of its group reaching the agent: one
+        beside it means the switch is not the whole story."""
+        candidate = by_skill.get(skill_id)
+        if candidate is None or assignment.enabled:
+            return None
+        return candidate if reaching.get(candidate.group) == [assignment.id] else None
+
+    out: list[SkillAssignmentDTO] = []
+    for assignment, version, skill in rows:
+        off = _switch_off(assignment, skill.id)
+        out.append(
+            SkillAssignmentDTO(
+                id=str(assignment.id),
+                agent_id=str(assignment.agent_id),
+                skill_id=str(skill.id),
+                skill_name=skill.name,
+                skill_version_id=str(version.id),
+                semver=version.semver,
+                enabled=assignment.enabled,
+                auto=off is not None,
+                capa=off.capa_label if off is not None else None,
             )
         )
-        for row, skill_id in found.tuples():
-            reaching.setdefault(skill_id, []).append(row)
-
-    def _switch_off(assignment: m.SkillAssignment, skill_id: uuid.UUID) -> bool:
-        return (
-            skill_id in auto
-            and not assignment.enabled
-            and [r.id for r in reaching.get(skill_id, [])] == [assignment.id]
-        )
-
-    out = [
-        SkillAssignmentDTO(
-            id=str(assignment.id),
-            agent_id=str(assignment.agent_id),
-            skill_id=str(skill.id),
-            skill_name=skill.name,
-            skill_version_id=str(version.id),
-            semver=version.semver,
-            enabled=assignment.enabled,
-            auto=_switch_off(assignment, skill.id),
-            capa=auto[skill.id].capa if _switch_off(assignment, skill.id) else None,
-        )
-        for assignment, version, skill in rows
-    ]
     out.extend(
         SkillAssignmentDTO(
             id=None,
             agent_id=str(agent.id),
-            skill_id=str(skill_id),
+            skill_id=str(candidate.skill.id),
             skill_name=candidate.skill.name,
             skill_version_id=str(candidate.version.id),
             semver=candidate.version.semver,
             enabled=True,
             auto=True,
-            capa=candidate.capa,
+            capa=candidate.capa_label,
         )
-        for skill_id, candidate in auto.items()
-        if not reaching.get(skill_id)
+        for candidate in pick_auto(candidates, skip_groups=set(reaching))
     )
     return out
 

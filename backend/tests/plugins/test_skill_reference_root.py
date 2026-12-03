@@ -151,7 +151,8 @@ def test_discovered_skill_carries_auto_assign(tmp_path: Path) -> None:
     skills_dir.mkdir(parents=True)
     _write_plugin_toml(folder)
     (skills_dir / "SKILL.md").write_text(
-        "---\nname: Word documents\nauto_assign: true\n---\n\nMake the document."
+        "---\nname: Word documents\nrequires_tools:\n  - docs\nauto_assign: true\n"
+        "---\n\nMake the document."
     )
 
     discovered = _read(folder)
@@ -170,7 +171,9 @@ async def test_materialise_carries_auto_assign_only_when_set(
     manifest = Manifest(name="docs_plugin", version="1.0.0")
     async with app_session(tenant) as db:
         for name, auto in (("Word documents", True), ("Plain", False)):
-            spec = SkillTemplateSpec(name=name, instruction="Do it.", auto_assign=auto)
+            spec = SkillTemplateSpec(
+                name=name, instruction="Do it.", requires_tools=["docs"], auto_assign=auto
+            )
             await _materialise_one_skill(db, tenant_id=tenant, manifest=manifest, spec=spec)
         await db.flush()
         rows = (

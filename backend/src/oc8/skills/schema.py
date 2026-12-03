@@ -75,6 +75,9 @@ class SkillDefinition:
     #: Applied without an assignment to every agent that can use it
     #: (`oc8.skills.runtime.auto_assigned_skills`); set by the shipping capa.
     auto_assign: bool = False
+    #: The shared source this skill is a copy of (`capas.manifest.
+    #: SkillTemplateSpec.source_id`), "" for none.
+    source_id: str = ""
 
 
 def _parse_requires(requires: Any) -> tuple[str, str] | None:
@@ -262,4 +265,5 @@ def parse_definition(data: Mapping[str, Any]) -> SkillDefinition:
         steps=steps,
         code_mode=data.get("code_mode") is True,
         auto_assign=data.get("auto_assign") is True,
+        source_id=data["source_id"] if isinstance(data.get("source_id"), str) else "",
     )

@@ -1651,7 +1651,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         agent=agent,
         pinned=pinned,
         active_skills=_active_skills_of(
-            ctx, await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+            ctx, await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
         ),
     )
     if parked_reason is not None:
@@ -1673,7 +1673,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     model_locality = locality_for_provider(provider)
 
     frame = dept.frame if dept is not None else {}
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
+    )
 
     if not transcript:
         # Seed the SAME context the in-process engine seeds -- memory, KB, roster,
@@ -2669,7 +2671,9 @@ async def _precompute_leading_reads(
     guardrail_attribute_specs = _manifest_guardrail_attributes(conn)
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
+    )
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     ctx = run.context if isinstance(run.context, dict) else {}
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
@@ -2912,7 +2916,9 @@ async def _dispatch_one_tool(
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
 
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
+    )
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     # Recomputed per call from the run, exactly as the /step that offered the
     # tools computed it: a call is checked against what this leg offered.
