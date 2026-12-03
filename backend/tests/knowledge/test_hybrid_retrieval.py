@@ -18,7 +18,13 @@ from sqlalchemy import text
 
 from oc8 import models as m
 from oc8.knowledge import retrieval
-from oc8.knowledge.retrieval import RRF_K, _Hit, fuse_rrf, retrieve_kb_context
+from oc8.knowledge.retrieval import (
+    RRF_K,
+    _Hit,
+    full_text_query,
+    fuse_rrf,
+    retrieve_kb_context,
+)
 from oc8.knowledge.vector_indexes.base import VectorHit
 from oc8.models.knowledge import EMBED_DIM, KB_KIND_CHAT
 from tests.conftest import AppSessionFactory
@@ -135,6 +141,38 @@ async def test_an_invoice_number_is_found_by_full_text_that_cosine_misses(
     assert TARGET in hybrid
     assert TARGET not in cosine_only
     assert "decoy note 0 about the weather" in cosine_only
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        f"What is the status of invoice {INVOICE}?",
+        f"Wie ist der Status von Rechnung {INVOICE}, bitte?",
+    ],
+)
+async def test_an_invoice_number_asked_about_in_a_sentence_is_found(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    """Full text used to AND every word of the question, so a number cosine
+    misses was found only when it was typed alone."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, kb = await _granted_kb(db, tenant)
+        await _seed_decoys(db, tenant, kb)
+        db.add(_chunk(tenant, kb, TARGET, _unit(1)))
+        await db.flush()
+        hybrid, _ = await _retrieve(db, agent, tenant, question)
+
+    assert TARGET in hybrid
+
+
+def test_a_sentence_is_searched_for_its_exact_terms_and_a_short_query_as_written() -> None:
+    assert full_text_query(f"What is the status of invoice {INVOICE}?") == INVOICE
+    assert full_text_query('Was sagt der Vertrag zu "höhere Gewalt" und der DSGVO?') == (
+        '"höhere Gewalt" or DSGVO'
+    )
+    assert full_text_query("Kündigungsfrist Jahresvertrag") == "Kündigungsfrist Jahresvertrag"
+    assert full_text_query("How do we handle a refund for an annual plan?") == ""
 
 
 # ------------------------------------------------------------------- fusion

@@ -77,6 +77,45 @@ _pgvector_version: tuple[int, ...] | None = None
 #: `websearch_to_tsquery` yields an empty query (and a NOTICE per base).
 _HAS_WORD = re.compile(r"\w")
 
+#: Up to this many words, a question is searched as written: it is a few
+#: keywords ("Kündigungsfrist Jahresvertrag"), and every one of them matters.
+KEYWORD_QUERY_MAX_WORDS = 3
+_TERM = re.compile(r'"[^"]+"|\S+')
+_EDGE_PUNCTUATION = "?!.,;:()[]{}<>'`“”„«»-"
+
+
+def _is_exact_term(word: str) -> bool:
+    """A word worth finding verbatim: it holds a digit (an invoice number, an
+    article code, a date) or is written in capitals (an abbreviation)."""
+    return any(ch.isdigit() for ch in word) or (
+        len(word) >= 2 and any(ch.isalpha() for ch in word) and word.isupper()
+    )
+
+
+def full_text_query(question: str) -> str:
+    """What the full-text half of a search looks for, in `websearch_to_tsquery`
+    syntax; empty when it has nothing to look for.
+
+    `websearch_to_tsquery` ANDs every word. For a question that is a sentence
+    that meant nothing was ever found: "What is the status of invoice
+    INV-2026-0042?" requires a chunk to contain "what", "is", "the" ... as
+    well as the number, so the very case full text is here for -- a number
+    cosine cannot find -- only worked when the number was typed alone. A
+    short question stays as written; a longer one is searched for its exact
+    terms (and quoted phrases), any of them."""
+    terms = _TERM.findall(question)
+    if len(terms) <= KEYWORD_QUERY_MAX_WORDS:
+        return question
+    wanted: list[str] = []
+    for term in terms:
+        if term.startswith('"'):
+            wanted.append(term)
+            continue
+        word = term.strip(_EDGE_PUNCTUATION)
+        if word and _is_exact_term(word) and word not in wanted:
+            wanted.append(word)
+    return " or ".join(wanted)
+
 
 @dataclass
 class _Hit:
@@ -383,8 +422,9 @@ async def _search_internal(
         whole_base=only_sources is None,
     )
     text_chunks: list[m.KbChunk] = []
-    if _HAS_WORD.search(query_text):
-        tsq = func.websearch_to_tsquery("simple", query_text)
+    searched = full_text_query(query_text)
+    if _HAS_WORD.search(searched):
+        tsq = func.websearch_to_tsquery("simple", searched)
         # `numnode` is 0 for a query without lexemes; the planner folds the
         # constant, so such a query reads no rows at all.
         by_text = (
