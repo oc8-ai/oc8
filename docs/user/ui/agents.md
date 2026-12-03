@@ -150,6 +150,28 @@ and that switch is your approval for its searches on that message (see
 | Part of a pipeline | [Flows](flows.md) |
 | Missing tools | [Capas](capas.md) → department permissions |
 
+## Office documents
+
+Agents that run isolated, in a department holding the Microsoft 365 or
+Google Workspace capa, get four document skills automatically: **Word
+documents**, **Excel workbooks**, **PowerPoint decks** and **PDF files**.
+With them the agent creates, revises (with tracked changes), checks and
+converts office files -- for example "make me a presentation from this
+report" or "check the Excel for errors".
+
+- **Attach the files in the chat.** The agent finds them in its workspace
+  (`/workspace/input/`) as you sent them. Only this conversation's files are
+  there, plus the agent's own Instructions files; very many or very large
+  files are left out, and the agent is told which.
+- **Results come back as files.** What the agent produces appears under its
+  answer as a downloadable file (`.docx`, `.xlsx`, `.pptx`, `.pdf`). Your
+  original is never changed in place.
+- **It needs the office runtime.** Your administrator must run isolated agents
+  on the office image (see the deployment guide). Without it the agent says
+  so instead of handing over a half-finished file.
+- An admin can switch a document skill off for one agent on its **Skills**
+  tab; it does not come back on its own.
+
 ## Isolation note
 
 When isolation is on, each run can execute in a **sandbox container**. Details:

@@ -24,6 +24,13 @@ from oc8.config import get_settings
 from oc8.metering import check_budget, trigger_budget_hard_stop
 from oc8.observability import record_budget_exceeded
 from oc8.realtime.emit import record_activity
+from oc8.runtime.input_files import (
+    INPUT_SEEDED_KEY,
+    INPUT_SUBDIR,
+    InputFiles,
+    input_note,
+    run_input_files,
+)
 from oc8.runtime.run_state import pack_files
 from oc8.runtime.start_phase import (
     PROVISIONING,
@@ -246,6 +253,12 @@ class DockerIsolatedRuntime:
         skill_tree, skill_paths = await _skill_tree(
             db, agent=agent, tenant_id=tenant_id, pinned=pinned
         )
+        # The conversation's files, on the run's first leg only: a later leg
+        # finds them in the workspace the leg before saved. Marked in the run
+        # context, not read off a saved workspace -- a first leg may save none.
+        inputs = InputFiles()
+        if run_row is not None and not run_row.context.get(INPUT_SEEDED_KEY):
+            inputs = await run_input_files(db, run=run_row)
         if run_row is not None:
             run_row.task_id = task_id
             ctx = dict(run_row.context)
@@ -259,6 +272,11 @@ class DockerIsolatedRuntime:
             # leg that text is the approval's focused resume instruction, not the
             # original task.
             ctx["task"] = task_text
+            if not ctx.get(INPUT_SEEDED_KEY):
+                ctx[INPUT_SEEDED_KEY] = True
+                note = input_note(inputs)
+                if note:
+                    ctx["task"] = f"{task_text}\n\n{note}"
             # That text is already flattened (`chat.turn_context`): a later leg
             # of this run -- after an answered question or an offer -- must
             # take it as it is, not prepend the transcript to it a second time.
@@ -320,6 +338,11 @@ class DockerIsolatedRuntime:
         # Whatever the previous leg left in /workspace (without output/): a
         # resume leg starts a fresh conversation, not a fresh workspace.
         workspace_files = await load_workspace(tenant_id=tenant_id, run_id=run_id)
+        if inputs.files:
+            workspace_files = {
+                **(workspace_files or {}),
+                **{f"{INPUT_SUBDIR}/{name}": raw for name, raw in inputs.files.items()},
+            }
         step_budget_s = _max_steps(pinned_definition) * 60
         spec = SandboxSpec(
             image=settings.agent_runtime_image,

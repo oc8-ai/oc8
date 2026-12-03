@@ -471,8 +471,13 @@ def catalog_block(skills: Sequence[LoadedSkill], *, prefix: str = "") -> str:
 
 
 def files_note(files_path: str) -> str:
-    """Where a skill's own files are in the agent's sandbox."""
-    return f"This skill's files are in `{files_path}`: run its scripts from there."
+    """Where a skill's own files are in the agent's sandbox, and where the
+    files it works on and the ones it hands back are."""
+    return (
+        f"This skill's files are in `{files_path}`: run its scripts from there. "
+        "Files attached to the conversation are in `/workspace/input/`; write "
+        "what you hand back to `/workspace/output/`."
+    )
 
 
 def instruction_block(

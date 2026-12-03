@@ -215,6 +215,27 @@ async def test_output_from_the_sandbox_becomes_attachments(
     assert not _host_output_exists(run.id)
 
 
+async def test_a_pptx_output_is_stored(app_session: AppSessionFactory, minio_url: str) -> None:
+    """A deck the agent wrote reaches the person: typed by its extension, not
+    by the host's mime tables (which a slim image does not have)."""
+    from tests.api.test_files import _deck
+
+    tenant = uuid.uuid4()
+    driver = _FakeDriver({"deck.pptx": _deck("Agenda")})
+    async with app_session(tenant) as db:
+        run = await _dept_agent_run(db, tenant)
+        synced = await sync_sandbox_output(
+            db, tenant_id=tenant, run_id=run.id, driver=driver, handle=HANDLE
+        )
+    assert [(f.filename, f.content_type) for f in synced] == [
+        (
+            "deck.pptx",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        )
+    ]
+    assert synced[0].extracted_text is not None and "Agenda" in synced[0].extracted_text
+
+
 async def test_the_listing_is_a_bounded_find_of_the_output_dir(
     app_session: AppSessionFactory, minio_url: str
 ) -> None:

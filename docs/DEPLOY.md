@@ -752,6 +752,28 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.43.0:** no migration. The `microsoft365` and
+  `google_workspace` capas (1.4.0) ship four document skills each -- Word
+  documents, Excel workbooks, PowerPoint decks and PDF files -- that create,
+  edit, check and convert office files. They are assigned automatically to
+  every agent of a department holding that capa's tools that runs on the
+  isolated runtime (never to an in-process agent or the Copilot, and never
+  back onto an agent whose admin switched one off). They run their scripts
+  in the run's container and need the office image and raised limits:
+  `OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`,
+  `OC8_AGENT_RUNTIME_MEM_LIMIT=2g`, `OC8_AGENT_RUNTIME_CPU_LIMIT=2`,
+  `OC8_AGENT_RUNTIME_PIDS_LIMIT=512` (see *Prebuilt agent runtime images*);
+  without it a skill tells the person the deployment lacks the office
+  runtime instead of delivering a degraded file. An isolated run's first
+  leg now finds the files of the conversation it answers (only that chat's,
+  only the branch it answers, only on its owner's turn) and the agent's
+  Instructions files under `/workspace/input/`, original bytes, newest
+  first, up to `OC8_RUN_INPUT_MAX_FILES` (default `20`) files and
+  `OC8_RUN_INPUT_MAX_BYTES` (default `104857600`, 100 MB); what does not fit
+  is left out and named to the agent. `.pptx` is now an allowed attachment
+  type, both for chat uploads and for files an agent writes to
+  `/workspace/output/` -- before, a deck an agent made was dropped with a
+  warning. The slides' text is extracted like a document's.
 - **Upgrading to 0.42.0:** web access now asks a person. Every agent, the
   Copilot included and whatever its autonomy, asks before its first
   `fetch_url` to each new host of a run and before its first `web_search`

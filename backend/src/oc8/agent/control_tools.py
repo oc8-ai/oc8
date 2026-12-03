@@ -709,7 +709,9 @@ RUN_SHELL = NeutralTool(
         "covers: render a JavaScript-heavy page, take a screenshot, generate "
         "a PDF, resize or convert an image, convert a data file. Python 3.12, "
         "a headless Chromium via Playwright, Pillow, pandas, and a PDF "
-        "library are preinstalled. Write files under /workspace/output/ to "
+        "library are preinstalled. Files attached to the conversation are "
+        "under /workspace/input/ (read them, never change them in place). "
+        "Write files under /workspace/output/ to "
         "hand them back -- they are saved automatically when the run ends, "
         "the same as write_output_file. Output is truncated if very long; "
         "prefer writing a file over printing large results."
@@ -2720,7 +2722,7 @@ async def _chat_of_owner_run(
 
 
 async def _run_chat_files(
-    db: AsyncSession, *, session: m.ChatSession, run: m.AgentRun
+    db: AsyncSession, *, session: m.ChatSession, run: m.AgentRun, images: bool = False
 ) -> list[m.FileAttachment]:
     """The files of the conversation this run answers: root to its own turn
     (`reply_to_message_id`), so another branch's files stay out of reach even
@@ -2731,7 +2733,22 @@ async def _run_chat_files(
         anchor: uuid.UUID | None = uuid.UUID(str((run.context or {}).get("reply_to_message_id")))
     except (ValueError, TypeError):
         anchor = None
-    return await chat_files_on_path(db, session=session, anchor_id=anchor)
+    return await chat_files_on_path(db, session=session, anchor_id=anchor, images=images)
+
+
+async def owner_run_chat_files(
+    db: AsyncSession, *, tenant_id: uuid.UUID, agent: m.Agent, run_id: uuid.UUID | None
+) -> list[m.FileAttachment]:
+    """Every file, images included, attached in the conversation a run
+    answers -- by the same rule as the chat-file tools (`_chat_of_owner_run`:
+    the run's own chat, on its owner's own turn; `_run_chat_files`: only the
+    branch it answers). Empty for any other run. What the isolated runtime
+    puts into `/workspace/input/` (`oc8.runtime.input_files`)."""
+    found = await _chat_of_owner_run(db, tenant_id=tenant_id, agent=agent, run_id=run_id)
+    if found is None:
+        return []
+    session, run = found
+    return await _run_chat_files(db, session=session, run=run, images=True)
 
 
 def _chat_file_name(att: m.FileAttachment) -> str:

@@ -315,6 +315,12 @@ class Settings(BaseSettings):
     """Largest ``/workspace`` (without ``output/``) kept between legs of a run
     whose sandbox has no host directory. A larger one is dropped with a
     warning, and the next leg starts with an empty workspace."""
+    run_input_max_bytes: int = 100 * 1024 * 1024
+    """Most bytes of the conversation's files an isolated run's first leg puts
+    into ``/workspace/input/`` (``oc8.runtime.input_files``). Newest files
+    first; what does not fit is left out and named to the agent."""
+    run_input_max_files: int = 20
+    """Most files put into ``/workspace/input/``, with the same rule."""
     run_state_max_files: int = 20000
     """Most archive members (files and directories) one saved run state may
     hold. More than that and the save is refused."""

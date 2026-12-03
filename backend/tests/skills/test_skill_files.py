@@ -155,6 +155,7 @@ def test_instruction_block_names_the_files_path() -> None:
     block = instruction_block(skill, files_path="/skills/slides")
 
     assert "This skill's files are in `/skills/slides`: run its scripts from there." in block
+    assert "`/workspace/input/`" in block and "`/workspace/output/`" in block
     assert "/skills" not in instruction_block(skill)
 
 

@@ -1,0 +1,143 @@
+"""The files an isolated run finds in ``/workspace/input/``.
+
+On a run's first leg the isolated runtime seeds the original bytes of the
+files of the conversation it answers -- by the rule of the chat-file tools
+(``control_tools.owner_run_chat_files``: the run's own chat, on its owner's
+own turn, only the branch it answers; never another chat's file, nor one
+uploaded but not sent yet) -- and of the agent's Instructions files. Later
+legs carry them on in the saved workspace (``oc8.runtime.workspace_state``).
+
+Newest files first, until ``run_input_max_files`` or ``run_input_max_bytes``
+is reached; what does not fit is left out and named to the agent in one line
+of its first prompt (``input_note``). Names are made safe (no directories,
+no ``..``, no control characters) and unique (``report (2).pptx``).
+"""
+
+from __future__ import annotations
+
+import logging
+import posixpath
+from dataclasses import dataclass, field
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.config import get_settings
+from oc8.runtime.workspace import sanitize_output_name
+from oc8.storage import s3
+
+logger = logging.getLogger(__name__)
+
+#: Where the files are in the sandbox, and under ``/workspace`` in the seed.
+INPUT_PATH = "/workspace/input/"
+INPUT_SUBDIR = "input"
+#: Run-context marker: the run's ``/workspace/input/`` was seeded (on its
+#: first leg), so a later leg does not seed it again.
+INPUT_SEEDED_KEY = "workspace_input_seeded"
+#: The name a file whose own name leaves nothing usable is given.
+_FALLBACK_NAME = "file"
+
+
+@dataclass(frozen=True)
+class InputFiles:
+    #: Safe, unique basename -> the file's original bytes.
+    files: dict[str, bytes] = field(default_factory=dict)
+    #: The files left out, each as ``"<name> (<why>)"``.
+    skipped: list[str] = field(default_factory=list)
+
+
+def _safe_name(filename: str) -> str:
+    """A basename that can only land directly under the input directory."""
+    clean = sanitize_output_name(filename.replace("\\", "/"))
+    return posixpath.basename(clean) if clean else _FALLBACK_NAME
+
+
+def _size(n: int) -> str:
+    mb = 1024 * 1024
+    return f"{n // mb} MB" if n >= mb else f"{n} bytes"
+
+
+def _unique(name: str, taken: set[str]) -> str:
+    if name not in taken:
+        return name
+    stem, ext = posixpath.splitext(name)
+    if not stem:  # ".env": the whole name is the stem
+        stem, ext = name, ""
+    n = 2
+    while f"{stem} ({n}){ext}" in taken:
+        n += 1
+    return f"{stem} ({n}){ext}"
+
+
+async def _candidates(db: AsyncSession, *, run: m.AgentRun) -> list[m.FileAttachment]:
+    from oc8.agent.control_tools import owner_run_chat_files
+
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None or agent.tenant_id != run.tenant_id:
+        return []
+    chat = await owner_run_chat_files(db, tenant_id=run.tenant_id, agent=agent, run_id=run.id)
+    instructions = (
+        (
+            await db.execute(
+                select(m.FileAttachment).where(
+                    m.FileAttachment.tenant_id == run.tenant_id,
+                    m.FileAttachment.owner_type == "agent_instructions",
+                    m.FileAttachment.owner_id == agent.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    def newest_first(rows: list[m.FileAttachment]) -> list[m.FileAttachment]:
+        return sorted(rows, key=lambda row: (row.created_at, row.id), reverse=True)
+
+    # The conversation's own files before the agent's standing ones.
+    return newest_first(chat) + newest_first(list(instructions))
+
+
+async def run_input_files(db: AsyncSession, *, run: m.AgentRun) -> InputFiles:
+    """What ``run``'s ``/workspace/input/`` holds. Never raises for a single
+    file: one that cannot be read is skipped (and logged)."""
+    settings = get_settings()
+    max_bytes, max_files = settings.run_input_max_bytes, settings.run_input_max_files
+    files: dict[str, bytes] = {}
+    skipped: list[str] = []
+    total = 0
+    for row in await _candidates(db, run=run):
+        name = _unique(_safe_name(row.filename), set(files))
+        if len(files) >= max_files:
+            skipped.append(f"{name} (more than {max_files} files)")
+            continue
+        if total + row.size_bytes > max_bytes:
+            skipped.append(f"{name} (over the {_size(max_bytes)} limit for all files)")
+            continue
+        try:
+            raw = await s3.get_object(row.bucket_key)
+        except Exception:
+            logger.warning("run %s: file %s could not be read", run.id, row.id, exc_info=True)
+            skipped.append(f"{name} (could not be read)")
+            continue
+        files[name] = raw
+        total += len(raw)
+    return InputFiles(files=files, skipped=skipped)
+
+
+def input_note(inputs: InputFiles) -> str | None:
+    """The lines the run's first prompt gets about ``/workspace/input/``:
+    which files are there, and which were left out and why. None when there
+    is nothing to say."""
+    lines = []
+    if inputs.files:
+        lines.append(
+            f"Files attached to this conversation are in {INPUT_PATH}: "
+            + ", ".join(sorted(inputs.files))
+            + "."
+        )
+    if inputs.skipped:
+        lines.append(
+            f"These files were not put into {INPUT_PATH}: " + "; ".join(inputs.skipped) + "."
+        )
+    return "\n".join(lines) or None
