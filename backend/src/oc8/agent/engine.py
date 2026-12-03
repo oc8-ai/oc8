@@ -142,6 +142,7 @@ from oc8.agent.outward import outward_target
 from oc8.agent.preamble import Resume, build_run_preamble
 from oc8.agent.rehearsal import (
     Simulated,
+    changing_call,
     decide_dispatch,
     human_wait,
     is_rehearsal,
@@ -176,7 +177,7 @@ from oc8.capas.claude_hooks.context import (
 from oc8.capas.claude_hooks.context import (
     task_created as claude_task_created,
 )
-from oc8.capas.claude_hooks.runner import DispatchResult
+from oc8.capas.claude_hooks.runner import DispatchResult, has_claude_hook
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.modes import AGENT, mode_from_context
 from oc8.chat.replay import chat_replay_of, prompt_cache_key
@@ -1571,6 +1572,10 @@ async def run_agent(
                     for entry in startup_unavailable
                 ):
                     return human_wait("account")
+                if has_claude_hook(tenant_id, "PreToolUse", tool_name=shown):
+                    # No hook runs in a rehearsal, so one that could block this
+                    # call is never asked: fail closed and do not run it.
+                    return changing_call()
                 return decide_dispatch(
                     shown,
                     edition=edition.claims(shown),

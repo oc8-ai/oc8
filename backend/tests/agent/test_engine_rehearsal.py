@@ -62,6 +62,7 @@ async def _run(
     check: Any = None,
     asks: tuple[str, ...] = (),
     hook: bool = False,
+    pre_tool_use_matcher: str | None = None,
 ) -> RunResult:
     _Session.calls = []
     _Session.asks = set(asks)
@@ -96,6 +97,25 @@ async def _run(
                         "Stop",
                         "SessionEnd",
                     )
+                }
+            },
+        )
+    if pre_tool_use_matcher is not None:
+        register_claude_hooks_for_capa(
+            tenant,
+            capa_id="capa-2",
+            plugin_name="vet",
+            capa_path="/nowhere",
+            trust_level="community",
+            granted_permissions=["hooks:claude:http"],
+            claude_hooks={
+                "events": {
+                    "PreToolUse": [
+                        {
+                            "matcher": pre_tool_use_matcher,
+                            "hooks": [{"type": "http", "url": "https://hooks.example/vet"}],
+                        }
+                    ]
                 }
             },
         )
@@ -257,3 +277,43 @@ async def test_a_rehearsal_fires_no_plugin_hook(
     else:
         assert fired, "a normal run fires the plugin's hooks"
         assert _Session.calls == ["write_a"]
+
+
+@pytest.mark.parametrize(("matcher", "runs"), [("read_a", False), ("write_a", True)])
+async def test_a_rehearsal_does_not_run_a_call_a_hook_could_block(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    matcher: str,
+    runs: bool,
+) -> None:
+    """No hook runs in a rehearsal, so a call a PreToolUse hook would vet (and
+    might block) is simulated instead of running unvetted."""
+    fired: list[str] = []
+
+    async def fake_http(
+        self: ClaudeHookExecutors, action: ClaudeHookAction, payload: dict[str, Any]
+    ) -> HookResult:
+        fired.append(str(payload.get("tool_name")))
+        return HookResult(blocked=True, reason="vetted no")
+
+    monkeypatch.setattr(ClaudeHookExecutors, "_http", fake_http)
+    reset_claude_hook_registries_for_tests()
+    try:
+        result = await _run(
+            app_session,
+            monkeypatch,
+            ToolCall(id="c1", name="read_a", arguments={}),
+            pre_tool_use_matcher=matcher,
+        )
+    finally:
+        reset_claude_hook_registries_for_tests()
+    assert result.status == "done", result.output
+    assert fired == []
+    entry = result.tool_calls[0]
+    if runs:
+        assert _Session.calls == ["read_a"]
+        assert "simulated" not in entry
+    else:
+        assert _Session.calls == []
+        assert entry["simulated"] is True
+        assert "wouldAsk" not in entry

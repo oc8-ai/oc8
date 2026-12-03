@@ -156,6 +156,12 @@ def decide_dispatch(
     return decide(tool_name, tier=tier(), is_control=False, needs_approval=needs_approval)
 
 
+def changing_call() -> Simulated:
+    """The result for a call that may have a side effect the rehearsal cannot
+    see, decided outside `decide` (e.g. a plugin hook that would vet it)."""
+    return Simulated(_CHANGING)
+
+
 def human_wait(kind: str) -> Simulated:
     """The result for a human wait raised during an otherwise allowed call."""
     if kind == "user":
