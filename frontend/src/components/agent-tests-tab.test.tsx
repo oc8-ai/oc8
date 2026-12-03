@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AgentTestsTab } from "@/components/agent-tests-tab";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { AgentTestResult, AgentTests } from "@/lib/agent-tests";
 
@@ -157,5 +158,20 @@ describe("AgentTestsTab", () => {
     await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(btn);
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/agents/a1/test-suites"));
+  });
+
+  it("says so when a suite is already running (409 suite_running)", async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      Object.assign(new Error(JSON.stringify({ error: "suite_running" })), { status: 409 }),
+    );
+    setup(tests({ cases: [aCase(null)] }));
+    const btn = await screen.findByRole("button", { name: /Run all/ });
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(btn);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.any(String), {
+        description: "Tests are already running.",
+      }),
+    );
   });
 });

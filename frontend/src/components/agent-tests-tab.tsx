@@ -221,7 +221,7 @@ export function AgentTestCaseForm({
   );
 }
 
-function Modal({
+export function Modal({
   title,
   onClose,
   children,

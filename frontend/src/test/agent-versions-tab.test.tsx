@@ -32,6 +32,7 @@ const VERSIONS = {
       publishedAt: "2026-09-27T12:00:00+00:00",
       isCurrent: true,
       rolledBackFrom: 1,
+      testSummary: { state: "done", passed: 9, failed: 0, errored: 0 },
     },
     {
       id: "v2",
@@ -41,6 +42,7 @@ const VERSIONS = {
       publishedAt: "2026-09-26T12:00:00+00:00",
       isCurrent: false,
       rolledBackFrom: null,
+      testSummary: { state: "done", passed: 7, failed: 1, errored: 1 },
     },
     {
       id: "v1",
@@ -96,6 +98,33 @@ describe("AgentVersionsTab", () => {
     expect(within(rows[1]).getByText("v3")).toBeTruthy();
     expect(within(rows[1]).getByText(/running/i)).toBeTruthy();
     expect(within(rows[3]).getByText("v1")).toBeTruthy();
+  });
+
+  it("badges each version with its test result", async () => {
+    renderTab(<AgentVersionsTab agentId="ag-1" mayManage={true} />);
+    const rows = await screen.findAllByRole("row");
+    expect(within(rows[1]).getByText("✓ 9/9")).toBeTruthy();
+    expect(within(rows[2]).getByText("✗ 7/9")).toBeTruthy();
+    // v1 has no suite: no badge.
+    expect(within(rows[3]).queryByText(/[✓✗]|tests running/i)).toBeNull();
+  });
+
+  it("shows a running suite as running", async () => {
+    getMock.mockImplementation((url: string) =>
+      url.includes("/versions?")
+        ? Promise.resolve({
+            items: [
+              {
+                ...VERSIONS.items[0],
+                testSummary: { state: "running", passed: 1, failed: 0, errored: 0 },
+              },
+            ],
+            totalCount: 1,
+          })
+        : Promise.reject(new Error(url)),
+    );
+    renderTab(<AgentVersionsTab agentId="ag-1" mayManage={true} />);
+    expect(await screen.findByText("tests running")).toBeTruthy();
   });
 
   it("shows that a version came from a rollback", async () => {

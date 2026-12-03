@@ -80,11 +80,11 @@ export const agentTestKeys = {
   suite: (agentId: string, suiteId: string) => ["agents", agentId, "test-suites", suiteId] as const,
 };
 
-export function useAgentTests(agentId: string) {
+export function useAgentTests(agentId: string, opts: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: agentTestKeys.list(agentId),
     queryFn: () => api.get<AgentTests>(`/agents/${agentId}/tests`),
-    enabled: !!agentId,
+    enabled: !!agentId && (opts.enabled ?? true),
     // A running suite also arrives as a live event; polling covers a dropped socket.
     refetchInterval: (q) => {
       const s = q.state.data?.latestSuite?.state;

@@ -23,3 +23,28 @@ describe("notification.created", () => {
     expect(liveQueryKeys).toContainEqual(notificationKeys.all);
   });
 });
+
+describe("agent_test.suite", () => {
+  const event = (data: Record<string, unknown>) =>
+    ({ id: "e2", type: "agent_test.suite", data }) as unknown as RealtimeEvent;
+
+  it("refreshes the tests tab, that suite and the versions list", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["agents", "a1", "tests"], {});
+    qc.setQueryData(["agents", "a1", "test-suites", "s1"], {});
+    qc.setQueryData(["agents", "a1", "versions"], {});
+    qc.setQueryData(["agents", "a2", "tests"], {});
+    applyEvent(qc, event({ agent_id: "a1", suite_id: "s1" }));
+    expect(qc.getQueryState(["agents", "a1", "tests"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["agents", "a1", "test-suites", "s1"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["agents", "a1", "versions"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["agents", "a2", "tests"])?.isInvalidated).toBe(false);
+  });
+
+  it("ignores an event without an agent id", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["agents", "a1", "tests"], {});
+    applyEvent(qc, event({ suite_id: "s1" }));
+    expect(qc.getQueryState(["agents", "a1", "tests"])?.isInvalidated).toBe(false);
+  });
+});
