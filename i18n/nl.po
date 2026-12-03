@@ -2108,6 +2108,16 @@ msgstr "Je dashboard delen mislukt"
 msgid "Couldn't start run"
 msgstr "Run starten mislukt"
 
+#, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Couldn't turn the skill off"
+msgstr "Skill herstellen mislukt."
+
+#, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Couldn't turn the skill on"
+msgstr "Skill herstellen mislukt."
+
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr "Die vangrail is niet begrepen — probeer het anders te formuleren."
 
@@ -4761,6 +4771,11 @@ msgstr "uit"
 msgid "Off"
 msgstr "Uit"
 
+#, fuzzy
+#| msgid "Create this agent"
+msgid "Off for this agent"
+msgstr "Deze agent aanmaken"
+
 msgid "Office"
 msgstr "Kantoor"
 
@@ -6334,6 +6349,16 @@ msgstr "Skill verwijderd"
 msgid "Skill restored"
 msgstr "Skill hersteld"
 
+#, fuzzy
+#| msgid "Some tools are turned off for this department"
+msgid "Skill turned off for this agent"
+msgstr "Sommige hulpmiddelen zijn voor deze afdeling uitgeschakeld"
+
+#, fuzzy
+#| msgid "Some tools are turned off for this department"
+msgid "Skill turned on for this agent"
+msgstr "Sommige hulpmiddelen zijn voor deze afdeling uitgeschakeld"
+
 msgid "Skill updated"
 msgstr "Skill bijgewerkt"
 
@@ -7613,8 +7638,18 @@ msgstr "Opnieuw proberen"
 msgid "Turn off"
 msgstr "Uitzetten"
 
+#, fuzzy
+#| msgid "Who is this agent?"
+msgid "Turn off for this agent"
+msgstr "Wie is deze agent?"
+
 msgid "Turn on"
 msgstr "Aanzetten"
+
+#, fuzzy
+#| msgid "Who is this agent?"
+msgid "Turn on for this agent"
+msgstr "Wie is deze agent?"
 
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Uitgeschakeld voor deze afdeling. De agent kan dit gebruiken zodra de afdeling het inschakelt."

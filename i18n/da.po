@@ -2448,6 +2448,16 @@ msgstr "Kunne ikke gemme dit dashboard-layout"
 msgid "Couldn't start run"
 msgstr "Kunne ikke starte kørsel"
 
+#, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Couldn't turn the skill off"
+msgstr "Kunne ikke gendanne skillen."
+
+#, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Couldn't turn the skill on"
+msgstr "Kunne ikke gendanne skillen."
+
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr "Kunne ikke forstå den guardrail — prøv at formulere den anderledes."
 
@@ -5457,6 +5467,11 @@ msgstr "Kontor"
 msgid "Off"
 msgstr "Kontor"
 
+#, fuzzy
+#| msgid "Create agent"
+msgid "Off for this agent"
+msgstr "Opret agent"
+
 msgid "Office"
 msgstr "Kontor"
 
@@ -7278,6 +7293,16 @@ msgstr "Skill fjernet"
 msgid "Skill restored"
 msgstr "Skill gendannet"
 
+#, fuzzy
+#| msgid "No usage metered yet for this tenant."
+msgid "Skill turned off for this agent"
+msgstr "Endnu intet forbrug målt for denne tenant."
+
+#, fuzzy
+#| msgid "No usage metered yet for this tenant."
+msgid "Skill turned on for this agent"
+msgstr "Endnu intet forbrug målt for denne tenant."
+
 msgid "Skill updated"
 msgstr "Skill opdateret"
 
@@ -8729,8 +8754,18 @@ msgstr "Prøv igen"
 msgid "Turn off"
 msgstr "Slå fra"
 
+#, fuzzy
+#| msgid "What powers this agent?"
+msgid "Turn off for this agent"
+msgstr "Hvad driver denne agent?"
+
 msgid "Turn on"
 msgstr "Slå til"
+
+#, fuzzy
+#| msgid "What powers this agent?"
+msgid "Turn on for this agent"
+msgstr "Hvad driver denne agent?"
 
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr ""
