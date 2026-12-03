@@ -687,6 +687,11 @@ msgid "Always allow for me"
 msgstr "Kun for mig"
 
 #, fuzzy
+#| msgid "Only for me"
+msgid "Always allow web search"
+msgstr "Kun for mig"
+
+#, fuzzy
 #| msgid "Allowed"
 msgid "Always-allowed tools"
 msgstr "Tilladt"
@@ -5532,11 +5537,21 @@ msgstr "Kun disse områder (valgfrit)"
 msgid "Only these surfaces (optional)"
 msgstr "Kun disse områder (valgfrit)"
 
+#, fuzzy
+#| msgid "No activity yet for this agent."
+msgid "Only this host, only for you, for this agent."
+msgstr "Endnu ingen aktivitet for denne agent."
+
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
 msgstr ""
 
 msgid "Only visible to you"
 msgstr "Kun synlig for dig"
+
+#, fuzzy
+#| msgid "No activity yet for this agent."
+msgid "Only web searches, only for you, for this agent."
+msgstr "Endnu ingen aktivitet for denne agent."
 
 msgid "Only you and your Copilot read what you write here."
 msgstr ""
@@ -9162,6 +9177,11 @@ msgstr ""
 #| msgid "Webhook"
 msgid "Web"
 msgstr "Webhook"
+
+#, fuzzy
+#| msgid "Search"
+msgid "web search"
+msgstr "Søg"
 
 #, fuzzy
 #| msgid "Search"

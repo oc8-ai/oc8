@@ -755,6 +755,10 @@ msgid "Always allow for me"
 msgstr "Solo para mí"
 
 #, fuzzy
+msgid "Always allow web search"
+msgstr "Solo para mí"
+
+#, fuzzy
 msgid "Always-allowed tools"
 msgstr "Permitido"
 
@@ -6161,12 +6165,20 @@ msgstr "Solo estas superficies (opcional)"
 msgid "Only these surfaces (optional)"
 msgstr "Solo estas superficies (opcional)"
 
+#, fuzzy
+msgid "Only this host, only for you, for this agent."
+msgstr "Aún no hay actividad de este agente."
+
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
 msgstr ""
 
 #, fuzzy
 msgid "Only visible to you"
 msgstr "Solo visible para ti"
+
+#, fuzzy
+msgid "Only web searches, only for you, for this agent."
+msgstr "Aún no hay actividad de este agente."
 
 msgid "Only you and your Copilot read what you write here."
 msgstr ""
@@ -10145,6 +10157,10 @@ msgstr ""
 #, fuzzy
 msgid "Web"
 msgstr "Webhook"
+
+#, fuzzy
+msgid "web search"
+msgstr "Buscar"
 
 #, fuzzy
 msgid "Web search"
