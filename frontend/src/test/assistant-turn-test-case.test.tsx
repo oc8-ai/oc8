@@ -71,7 +71,7 @@ const message = {
 };
 
 function renderTurn() {
-  render(
+  return render(
     <QueryClientProvider client={new QueryClient()}>
       <AssistantTurn
         sessionId="s"
@@ -156,5 +156,13 @@ describe("Use as test case", () => {
         sourceMessageId: "a1",
       }),
     );
+  });
+  it("opens the form outside the turn, so the turn's animation cannot clip it", async () => {
+    const { container } = renderTurn();
+    fireEvent.click(screen.getByRole("button", { name: "Bad answer" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use as test case" }));
+    const dialog = await screen.findByRole("dialog", { name: "New test case" });
+    expect(container.contains(dialog)).toBe(false);
+    expect(document.body.contains(dialog)).toBe(true);
   });
 });

@@ -5,6 +5,7 @@
 // and an LLM judge compares the answer with the expectation.
 
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -247,7 +248,9 @@ export function Modal({
   side?: boolean;
 }) {
   const t = useT();
-  return (
+  // Portalled to <body>: an ancestor with a transform (the chat turn's entry
+  // animation keeps one) would otherwise trap this fixed overlay inside it.
+  return createPortal(
     <div
       className={`fixed inset-0 z-40 bg-black/60 p-4 backdrop-blur-sm ${side ? "flex justify-end" : "grid place-items-center"}`}
       onClick={onClose}
@@ -272,7 +275,8 @@ export function Modal({
         </div>
         <div className="space-y-4 p-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
