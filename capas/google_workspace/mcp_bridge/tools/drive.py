@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 from mcp.types import Tool
 
 from .. import files as bridge_files
@@ -180,56 +181,182 @@ async def drive_search(args: dict[str, Any]) -> Any:
     )
 
 
-async def drive_upload(args: dict[str, Any]) -> Any:
-    token = google_api.self_token()
-    metadata = {"name": args["name"], "parents": [args["driveId"]]}
-    # A random, unpredictable boundary per request -- a static boundary would
-    # let model-supplied `content` (untrusted, LLM-generated) inject an extra
-    # MIME part into the request body by embedding the boundary sequence
-    # itself. As defense in depth (belt-and-suspenders, not a substitute for
-    # the randomness above) we also reject content that happens to contain
-    # the chosen boundary outright, rather than silently building a malformed
-    # request.
-    boundary = uuid.uuid4().hex
-    if boundary in args["content"]:
-        raise RuntimeError("drive_upload: content collides with the generated multipart boundary")
-    body = (
-        f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
-        f"{json.dumps(metadata)}\r\n"
-        f"--{boundary}\r\nContent-Type: text/plain\r\n\r\n"
-        f"{args['content']}\r\n--{boundary}--"
-    )
-    async with google_api.get_client() as client:
-        resp = await client.post(
-            f"{API_DRIVE_UPLOAD}/files",
-            params={"uploadType": "multipart", "supportsAllDrives": "true"},
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": f"multipart/related; boundary={boundary}",
-            },
-            content=body.encode(),
+#: Drive takes a file in one request up to 5 MiB; a larger one goes through a
+#: resumable upload, chunk by chunk.
+SIMPLE_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+#: A resumable upload's chunks are multiples of 256 KiB (all but the last).
+UPLOAD_CHUNK_UNIT = 256 * 1024
+UPLOAD_CHUNK_BYTES = 20 * UPLOAD_CHUNK_UNIT
+#: What an Office file becomes with `convert_to_native`: the Google-native
+#: type `drive_download` exports as that format (a Drawing has none to come
+#: back to: it is exported as PDF).
+NATIVE_IMPORTS: dict[str, str] = {
+    office: native for native, (office, suffix, _) in NATIVE_EXPORTS.items() if suffix != ".pdf"
+}
+_FILE_SUFFIX_TYPES = {suffix: office for office, suffix, _ in NATIVE_EXPORTS.values()}
+
+
+def _api_error(resp: httpx.Response) -> RuntimeError:
+    return RuntimeError(f"Google API error (HTTP {resp.status_code}): {resp.text[:200]}")
+
+
+def _native_type(name: str | None, mime: str) -> str:
+    """The Google-native type `convert_to_native` uploads an Office file as."""
+    suffix = ("." + name.rsplit(".", 1)[-1].lower()) if name and "." in name else ""
+    native = NATIVE_IMPORTS.get(mime) or NATIVE_IMPORTS.get(_FILE_SUFFIX_TYPES.get(suffix, ""))
+    if native is None:
+        raise RuntimeError(
+            "`convert_to_native` takes a .docx, .xlsx or .pptx file, which becomes a Google "
+            "Doc, Sheet or Slides file."
         )
+    return native
+
+
+async def _upload(
+    method: str,
+    path: str,
+    *,
+    token: str,
+    data: bytes,
+    mime: str,
+    metadata: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Send `data` (and `metadata`, when given) to Drive's upload endpoint at
+    `path`: one media or multipart request up to `SIMPLE_UPLOAD_MAX_BYTES`,
+    otherwise a resumable upload in chunks of `UPLOAD_CHUNK_BYTES`."""
+    url = f"{API_DRIVE_UPLOAD}{path}"
+    auth = {"Authorization": f"Bearer {token}"}
+    if len(data) > SIMPLE_UPLOAD_MAX_BYTES:
+        return await _resumable(method, url, auth=auth, data=data, mime=mime, metadata=metadata)
+    async with google_api.get_client() as client:
+        if metadata is None:
+            resp = await client.request(
+                method,
+                url,
+                params={"uploadType": "media", "supportsAllDrives": "true"},
+                headers={**auth, "Content-Type": mime},
+                content=data,
+            )
+        else:
+            # A random, unpredictable boundary per request -- a static boundary
+            # would let model-supplied `content` (untrusted, LLM-generated)
+            # inject an extra MIME part into the request body by embedding the
+            # boundary sequence itself. As defense in depth (belt-and-suspenders,
+            # not a substitute for the randomness above) content that happens to
+            # contain the chosen boundary is refused outright, rather than
+            # silently building a malformed request.
+            boundary = uuid.uuid4().hex
+            if boundary.encode() in data:
+                raise RuntimeError("drive upload: content collides with the multipart boundary")
+            head = (
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+                f"{json.dumps(metadata)}\r\n"
+                f"--{boundary}\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            body = head.encode() + data + f"\r\n--{boundary}--".encode()
+            resp = await client.request(
+                method,
+                url,
+                params={"uploadType": "multipart", "supportsAllDrives": "true"},
+                headers={**auth, "Content-Type": f"multipart/related; boundary={boundary}"},
+                content=body,
+            )
     if resp.status_code >= 400:
-        raise RuntimeError(f"Google API error (HTTP {resp.status_code}): {resp.text[:200]}")
+        raise _api_error(resp)
     result: dict[str, Any] = resp.json()
     return result
+
+
+async def _resumable(
+    method: str,
+    url: str,
+    *,
+    auth: dict[str, str],
+    data: bytes,
+    mime: str,
+    metadata: dict[str, Any] | None,
+) -> dict[str, Any]:
+    total = len(data)
+    async with google_api.get_client() as client:
+        resp = await client.request(
+            method,
+            url,
+            params={"uploadType": "resumable", "supportsAllDrives": "true"},
+            headers={
+                **auth,
+                "X-Upload-Content-Type": mime,
+                "X-Upload-Content-Length": str(total),
+            },
+            json=metadata or {},
+        )
+        if resp.status_code >= 400:
+            raise _api_error(resp)
+        session = resp.headers.get("location", "")
+        # The session URI carries the upload; the token goes only to Drive's
+        # own upload endpoint, never to wherever a response points.
+        if not session.startswith(f"{API_DRIVE_UPLOAD}/"):
+            raise RuntimeError("Google Drive opened no resumable upload session.")
+        result: dict[str, Any] = {}
+        try:
+            for start in range(0, total, UPLOAD_CHUNK_BYTES):
+                chunk = data[start : start + UPLOAD_CHUNK_BYTES]
+                end = start + len(chunk) - 1
+                resp = await client.put(
+                    session,
+                    headers={**auth, "Content-Range": f"bytes {start}-{end}/{total}"},
+                    content=chunk,
+                )
+                if resp.status_code == 308:
+                    continue
+                if resp.status_code >= 400:
+                    raise _api_error(resp)
+                result = resp.json() if resp.content else {}
+        except BaseException:
+            try:
+                await client.delete(session, headers=auth)
+            except httpx.HTTPError:
+                pass
+            raise
+    return result
+
+
+async def drive_upload(args: dict[str, Any]) -> Any:
+    """A new file in the Shared Drive, from `file` (any file of the run, up to
+    25 MB) or `content` (text). With `convert_to_native` an Office file
+    becomes a Google Doc, Sheet or Slides file."""
+    data, file_name, file_mime = bridge_files.upload_bytes_of(args)
+    name = args.get("name") or file_name
+    if not isinstance(name, str) or not name.strip():
+        raise RuntimeError("`name` is required with `content`.")
+    mime = file_mime or "text/plain"
+    metadata: dict[str, Any] = {"name": name, "parents": [args["driveId"]]}
+    if args.get("convert_to_native"):
+        metadata["mimeType"] = _native_type(name, mime)
+    return await _upload(
+        "POST", "/files", token=google_api.self_token(), data=data, mime=mime, metadata=metadata
+    )
 
 
 async def drive_update_content(args: dict[str, Any]) -> Any:
-    token = google_api.self_token()
-    content = args["content"]
-    raw = content.encode() if isinstance(content, str) else content
-    async with google_api.get_client() as client:
-        resp = await client.patch(
-            f"{API_DRIVE_UPLOAD}/files/{args['fileId']}",
-            params={"uploadType": "media", "supportsAllDrives": "true"},
-            headers={"Authorization": f"Bearer {token}"},
-            content=raw,
-        )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Google API error (HTTP {resp.status_code}): {resp.text[:200]}")
-    result: dict[str, Any] = resp.json()
-    return result
+    """A file's content replaced (a new revision of the same file), from
+    `file` or `content`. With `convert_to_native` an Office file is imported
+    into the Google Doc, Sheet or Slides file it was exported from."""
+    file_id = args.get("fileId")
+    if not isinstance(file_id, str) or not file_id:
+        raise RuntimeError("`fileId` is required.")
+    data, file_name, file_mime = bridge_files.upload_bytes_of(args)
+    mime = file_mime or "text/plain"
+    metadata = (
+        {"mimeType": _native_type(file_name, mime)} if args.get("convert_to_native") else None
+    )
+    return await _upload(
+        "PATCH",
+        f"/files/{quote(file_id, safe='')}",
+        token=google_api.self_token(),
+        data=data,
+        mime=mime,
+        metadata=metadata,
+    )
 
 
 async def drive_delete(args: dict[str, Any]) -> Any:
@@ -242,6 +369,15 @@ async def drive_delete(args: dict[str, Any]) -> Any:
     )
     return {"deleted": args["fileId"]}
 
+
+_CONVERT_SCHEMA: dict[str, Any] = {
+    "type": "boolean",
+    "default": False,
+    "description": (
+        "Upload a .docx, .xlsx or .pptx as a Google Doc, Sheet or Slides file. Use it when "
+        "the original is one (drive_download exported it)."
+    ),
+}
 
 TOOLS: list[Tool] = [
     Tool(
@@ -291,24 +427,44 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="drive_upload",
-        description="Upload a new text file into a Shared Drive.",
+        description=(
+            "Upload a new file into a Shared Drive. Pass `file` for a file of this run, such "
+            "as one you wrote to /workspace/output/ (any type, up to 25 MB), or `content` for "
+            "text. With convert_to_native=true a .docx, .xlsx or .pptx becomes a Google Doc, "
+            "Sheet or Slides file."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
                 "driveId": {"type": "string"},
-                "name": {"type": "string"},
-                "content": {"type": "string"},
+                "name": {
+                    "type": "string",
+                    "description": "The new file's name; by default the name of `file`.",
+                },
+                "file": bridge_files.UPLOAD_FILE_SCHEMA,
+                "content": {"type": "string", "description": "Text. Use this or `file`."},
+                "convert_to_native": _CONVERT_SCHEMA,
             },
-            "required": ["driveId", "name", "content"],
+            "required": ["driveId"],
         },
     ),
     Tool(
         name="drive_update_content",
-        description="Replace an existing file's content.",
+        description=(
+            "Replace an existing file's content; it becomes a new revision of the same file. "
+            "Pass `file` for a file of this run, such as one you wrote to /workspace/output/ "
+            "(up to 25 MB), or `content` for text. When the file is a Google Doc, Sheet or "
+            "Slides file (drive_download exported it), set convert_to_native=true."
+        ),
         inputSchema={
             "type": "object",
-            "properties": {"fileId": {"type": "string"}, "content": {"type": "string"}},
-            "required": ["fileId", "content"],
+            "properties": {
+                "fileId": {"type": "string"},
+                "file": bridge_files.UPLOAD_FILE_SCHEMA,
+                "content": {"type": "string", "description": "Text. Use this or `file`."},
+                "convert_to_native": _CONVERT_SCHEMA,
+            },
+            "required": ["fileId"],
         },
     ),
     Tool(

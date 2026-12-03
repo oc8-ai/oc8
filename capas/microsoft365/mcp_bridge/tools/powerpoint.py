@@ -18,6 +18,8 @@ from typing import Any
 from mcp.types import Tool
 
 from .. import graph
+from ..files import UPLOAD_FILE_SCHEMA
+from .files import replace_item_content
 
 
 def _extract_pptx_text(raw: bytes) -> str:
@@ -40,11 +42,7 @@ async def powerpoint_get_text(args: dict[str, Any]) -> Any:
 
 
 async def powerpoint_replace_file(args: dict[str, Any]) -> Any:
-    content = args["content"]
-    raw = content.encode() if isinstance(content, str) else content
-    return await graph.put_bytes(
-        f"/drives/{args['driveId']}/items/{args['itemId']}/content", raw
-    )
+    return await replace_item_content(args)
 
 
 TOOLS: list[Tool] = [
@@ -59,15 +57,20 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="powerpoint_replace_file",
-        description="Replace an entire PowerPoint file's binary content (no targeted slide edit is available).",
+        description=(
+            "Replace an entire PowerPoint file (no targeted slide edit is available): pass "
+            "`file`, the edited deck, such as /workspace/output/<name>.pptx (up to 25 MB). It "
+            "becomes a new version of the same file."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
                 "driveId": {"type": "string"},
                 "itemId": {"type": "string"},
-                "content": {"type": "string"},
+                "file": UPLOAD_FILE_SCHEMA,
+                "content": {"type": "string", "description": "Text. Use this or `file`."},
             },
-            "required": ["driveId", "itemId", "content"],
+            "required": ["driveId", "itemId"],
         },
     ),
 ]

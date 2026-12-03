@@ -125,6 +125,58 @@ async def put_bytes(path: str, content: bytes) -> dict[str, Any]:
     return _unwrap(resp)
 
 
+#: Graph takes a file in one PUT up to 4 MiB; a larger one goes through an
+#: upload session (`upload_bytes`).
+SIMPLE_UPLOAD_MAX_BYTES = 4 * 1024 * 1024
+#: An upload session takes its file in ranges that are multiples of 320 KiB
+#: (all but the last); ten of them is 3.125 MiB a request.
+UPLOAD_CHUNK_UNIT = 320 * 1024
+UPLOAD_CHUNK_BYTES = 10 * UPLOAD_CHUNK_UNIT
+
+
+async def upload_bytes(
+    content_path: str, session_path: str, content: bytes, *, session_body: dict[str, Any]
+) -> dict[str, Any]:
+    """Put `content` as a file's bytes: one PUT to `content_path` up to
+    `SIMPLE_UPLOAD_MAX_BYTES`, otherwise an upload session opened at
+    `session_path` (`.../createUploadSession`) and filled range by range.
+
+    The session's `uploadUrl` is pre-authenticated: it never gets the Graph
+    token, and it is cancelled when a range fails, so no half-written upload
+    is left open."""
+    if len(content) <= SIMPLE_UPLOAD_MAX_BYTES:
+        return await put_bytes(content_path, content)
+    session = await post(session_path, json=session_body)
+    upload_url = session.get("uploadUrl")
+    if not isinstance(upload_url, str) or not upload_url.startswith("https://"):
+        raise RuntimeError("Microsoft Graph opened no upload session [createUploadSession]")
+    total = len(content)
+    result: dict[str, Any] = {}
+    async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT_S) as client:
+        try:
+            for start in range(0, total, UPLOAD_CHUNK_BYTES):
+                chunk = content[start : start + UPLOAD_CHUNK_BYTES]
+                end = start + len(chunk) - 1
+                resp = await client.put(
+                    upload_url,
+                    headers={
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {start}-{end}/{total}",
+                    },
+                    content=chunk,
+                )
+                _raise_for_status(resp, f"upload session bytes {start}-{end}/{total}")
+                if resp.status_code in (200, 201):
+                    result = resp.json() if resp.content else {}
+        except BaseException:
+            try:
+                await client.delete(upload_url)
+            except httpx.HTTPError:
+                pass
+            raise
+    return result
+
+
 async def delete(path: str) -> None:
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.delete(f"{API}{path}", headers=_headers())

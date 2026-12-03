@@ -235,6 +235,46 @@ async def test_the_marker_is_not_shown_to_the_model(tmp_path: Path) -> None:
     assert item["description"].startswith("A file.") and "file id" in item["description"]
 
 
+async def test_the_tool_names_its_file_arguments_outside_its_schema(tmp_path: Path) -> None:
+    """Where a tool takes a file, as plain path steps a run's container shell
+    can follow -- beside the model's schema, never in it."""
+    command, args = _server(tmp_path)
+    async with McpSession(command, args) as session:
+        by_name = {t.name: t for t in session.tools}
+    assert sorted(by_name["send"].file_arguments) == [("attachments", "*", "file"), ("cover",)]
+    assert by_name["fetch"].file_arguments == ()
+    assert "file_arguments" not in json.dumps(by_name["send"].parameters)
+
+
+def test_tool_notes_keep_the_file_arguments() -> None:
+    from oc8.agent.tool_notes import apply_tool_notes
+    from oc8.modelrouter.types import NeutralTool
+
+    tool = NeutralTool(name="send", description="d", parameters={}, file_arguments=(("cover",),))
+    (noted,) = apply_tool_notes([tool], {"tool_notes": {"send": "Mind the cover."}})
+    assert noted.file_arguments == (("cover",),)
+
+
+def test_a_path_through_a_maps_other_values_is_not_handed_to_the_shell() -> None:
+    from oc8.agent.run_files import AnyKey, plain_file_paths
+
+    assert plain_file_paths([("file",), ("items", "*", "file"), ("m", AnyKey(), "file")]) == (
+        ("file",),
+        ("items", "*", "file"),
+    )
+
+
+async def test_a_workspace_path_that_was_not_handed_over_says_so(
+    tmp_path: Path, app_session: Any, minio_url: str
+) -> None:
+    tenant, agent, run = await _setup(app_session)
+    command, args = _server(tmp_path)
+    async with McpSession(command, args) as session:
+        with bind_run_files(_files(app_session, tenant, agent, run)):
+            with pytest.raises(McpToolError, match="not handed over"):
+                await session.call("send", {"cover": "/workspace/output/cover.exe"})
+
+
 async def test_a_file_reference_reaches_the_tool_as_the_files_content(
     tmp_path: Path, app_session: Any, minio_url: str
 ) -> None:

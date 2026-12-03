@@ -17,8 +17,10 @@ import binascii
 import errno
 import json
 import os
+import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -320,6 +322,108 @@ def _write_input_files(files: object, *, root: str, log: Any) -> None:
             log(f"wrote {path} ({entry.get('size')} bytes, file id {entry.get('file_id')})")
 
 
+#: Where a file argument names a workspace file, as the model writes it.
+#: Mirrors `oc8.agent.run_files.WORKSPACE_PATH`.
+WORKSPACE_PATH = "/workspace/"
+#: The most bytes a workspace file handed over may have: the control plane's
+#: cap for every run file (`MAX_ATTACHMENT_BYTES`). A larger file is refused
+#: here, before it is read.
+MAX_WORKSPACE_FILE_BYTES = 25 * 1024 * 1024
+
+
+class WorkspaceFileRefused(Exception):
+    """A file argument's workspace path this shell will not hand over."""
+
+
+def read_workspace_file(path: str, *, root: str) -> bytes:
+    """The bytes of the plain file `path` (`/workspace/...`) names under `root`.
+
+    The path must stay inside the workspace once every symlink and `..` is
+    resolved, and name a regular file no larger than the run-file cap."""
+    if not path.startswith(WORKSPACE_PATH) or "\x00" in path:
+        raise WorkspaceFileRefused(f"{path!r} is not under {WORKSPACE_PATH}")
+    workspace = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(workspace, path[len(WORKSPACE_PATH) :]))
+    if os.path.commonpath([workspace, real]) != workspace or real == workspace:
+        raise WorkspaceFileRefused(f"{path!r} leads outside the workspace")
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise WorkspaceFileRefused(f"{path!r} cannot be opened: {exc.strerror}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceFileRefused(f"{path!r} is not a plain file")
+        if info.st_size > MAX_WORKSPACE_FILE_BYTES:
+            raise WorkspaceFileRefused(
+                f"{path!r} is {info.st_size} bytes; a file can be handed over up to "
+                f"{MAX_WORKSPACE_FILE_BYTES // (1024 * 1024)} MB"
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_WORKSPACE_FILE_BYTES + 1)
+    if len(data) > MAX_WORKSPACE_FILE_BYTES:
+        raise WorkspaceFileRefused(f"{path!r} grew past the cap while it was read")
+    return data
+
+
+def _file_slots(node: Any, path: list[Any]) -> list[tuple[Any, Any]]:
+    """`(container, key)` of every value `path` reaches in `node` (a property
+    name, "*" for every item of an array, an index)."""
+    if not path:
+        return []
+    head, rest = path[0], path[1:]
+    if head == "*":
+        keys: list[Any] = list(range(len(node))) if isinstance(node, list) else []
+    elif isinstance(head, int) and not isinstance(head, bool):
+        keys = [head] if isinstance(node, list) and 0 <= head < len(node) else []
+    elif isinstance(head, str):
+        keys = [head] if isinstance(node, dict) and head in node else []
+    else:
+        keys = []
+    if not rest:
+        return [(node, key) for key in keys]
+    return [slot for key in keys for slot in _file_slots(node[key], rest)]
+
+
+def rewrite_file_arguments(
+    call: dict[str, Any], *, upload: Callable[[str], str], log: Callable[[str], None]
+) -> dict[str, Any]:
+    """`call`'s arguments with every workspace path in a file argument (the
+    `file_arguments` /step names for its tool) replaced by the id `upload`
+    returns for it -- so the call, and an approval held on it, name those
+    exact bytes, never a path whose file may change. A path that cannot be
+    handed over is logged and left as it is: the control plane then refuses
+    the call as naming no file of the run."""
+    arguments = call.get("arguments")
+    paths = call.get("file_arguments")
+    if not isinstance(arguments, dict) or not isinstance(paths, list) or not paths:
+        return arguments if isinstance(arguments, dict) else {}
+    rewritten: dict[str, Any] = json.loads(json.dumps(arguments))
+    handed: dict[str, str] = {}
+    for path in paths:
+        if not isinstance(path, list):
+            continue
+        for container, key in _file_slots(rewritten, path):
+            value = container[key]
+            if not isinstance(value, str) or not value.startswith(WORKSPACE_PATH):
+                continue
+            if value not in handed:
+                try:
+                    handed[value] = upload(value)
+                except WorkspaceFileRefused as exc:
+                    log(f"did not hand over {value!r}: {exc}")
+                    continue
+                except httpx.HTTPError as exc:
+                    log(f"could not hand over {value!r}: {exc}")
+                    continue
+                log(f"handed over {value} as file id {handed[value]}")
+            container[key] = handed[value]
+    return rewritten
+
+
 def main() -> int:
     base = os.environ["OC8_INTERNAL_URL"].rstrip("/")
     token = os.environ["OC8_AGENT_TOKEN"]
@@ -415,6 +519,17 @@ def main() -> int:
                 # later run_shell / run_program mutating /workspace unused.
                 batch: list[dict[str, Any]] = []
 
+                def _upload(path: str) -> str:
+                    """Hand the workspace file at `path` over; its file id."""
+                    data = read_workspace_file(path, root=workspace)
+                    ur = c.post(
+                        f"{api}/files",
+                        data={"path": path},
+                        files={"content": (os.path.basename(path), data)},
+                    )
+                    check_response(ur)
+                    return str(ur.json()["file_id"])
+
                 def _flush_batch() -> bool:
                     """POST the pending batch. True when the run suspended."""
                     if not batch:
@@ -479,7 +594,7 @@ def main() -> int:
                             {
                                 "id": tc["id"],
                                 "name": name,
-                                "arguments": tc.get("arguments", {}),
+                                "arguments": rewrite_file_arguments(tc, upload=_upload, log=log),
                             }
                         )
                 if _flush_batch():

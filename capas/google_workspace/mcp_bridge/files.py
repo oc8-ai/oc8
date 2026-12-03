@@ -112,3 +112,43 @@ def attachment_files(items: Sequence[Any] | None) -> list[tuple[str, str, bytes]
         mime = mime or mimetypes.guess_type(name)[0] or "application/octet-stream"
         out.append((name, mime, data))
     return out
+
+
+#: The `file` parameter of a tool that puts a file's bytes somewhere.
+UPLOAD_FILE_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": (
+        "The file to upload: its path in the run's workspace (for example "
+        "/workspace/output/report.pptx) or the id of a file of this run. Use this or "
+        "`content`, not both."
+    ),
+    "x-oc8-file": True,
+}
+
+
+def upload_bytes_of(args: dict[str, Any]) -> tuple[bytes, str | None, str | None]:
+    """`(bytes, name, media type)` to upload: from `file`, a run file core
+    resolved (name and type are the file's), or from `content`, text (neither
+    is known). Exactly one of the two."""
+    file, content = args.get("file"), args.get("content")
+    if file not in (None, "") and content is not None:
+        raise RuntimeError("Pass either `file` or `content`, not both.")
+    if file in (None, ""):
+        if content is None:
+            raise RuntimeError(
+                "Pass `file` (a workspace path or a run file id) or `content` (text)."
+            )
+        if not isinstance(content, str):
+            raise RuntimeError("`content` is text; pass a binary file as `file`.")
+        return content.encode(), None, None
+    if not isinstance(file, dict):
+        raise RuntimeError(
+            "`file` is a workspace path or a run file id that oc8 turns into the file; "
+            "this one reached the tool unresolved."
+        )
+    try:
+        data = base64.b64decode(str(file.get("content_base64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise RuntimeError("The file's content is not valid base64.") from None
+    name = safe_name(file.get("name"))
+    return data, name, media_type_of(name, file.get("mime_type"))

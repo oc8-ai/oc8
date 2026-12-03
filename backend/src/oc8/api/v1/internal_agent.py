@@ -21,13 +21,14 @@ import copy
 import datetime as dt
 import json
 import logging
+import posixpath
 import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm.attributes import flag_modified
@@ -213,10 +214,18 @@ from oc8.runtime.input_files import INPUT_PATH, unique_input_name
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
+from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import call_state_for, step_timing_dto
 from oc8.skills.files import SKILL_FILES_KEY
 from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
 from oc8.storage import s3
+from oc8.storage.attachments import (
+    MAX_ATTACHMENT_BYTES,
+    AttachmentTooLarge,
+    UnsupportedContentType,
+    content_type_for,
+    store_attachment_bytes,
+)
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
 router = APIRouter()
@@ -881,14 +890,18 @@ async def _list_connection_tools(
     schemas: list[dict[str, Any]] = []
     for conn_name, tools in discovered.items():
         for tool in tools:
-            schemas.append(
-                {
-                    "name": by_real[(conn_name, tool.name)],
-                    "description": tool.description,
-                    "parameters": tool.parameters,
-                    "annotations": tool.annotations,
-                }
-            )
+            schema: dict[str, Any] = {
+                "name": by_real[(conn_name, tool.name)],
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "annotations": tool.annotations,
+            }
+            file_arguments = getattr(tool, "file_arguments", ())
+            if file_arguments:
+                # For the container's shell (`StepResult.tool_calls`), never
+                # for the model: `mcp_tools` below takes the named keys only.
+                schema["file_arguments"] = [list(path) for path in file_arguments]
+            schemas.append(schema)
     route_map = {name: [route.connection, route.tool] for name, route in routes.items()}
     return schemas, route_map, unavailable, resources, prompts
 
@@ -2669,6 +2682,13 @@ async def _step(
                 break
             tool_tiers[t.id] = "read"
 
+    # Where each called tool takes a file: the shell hands a /workspace path
+    # named there over as a file of the run and passes its id instead.
+    file_arguments = {
+        str(raw["name"]): raw["file_arguments"]
+        for raw in tool_schemas_raw
+        if isinstance(raw, dict) and raw.get("name") and raw.get("file_arguments")
+    }
     return StepResult(
         done=not result.tool_calls and int(ctx["steps"]) <= max_steps,
         text=step_text,
@@ -2678,6 +2698,7 @@ async def _step(
                 "name": t.name,
                 "arguments": t.arguments,
                 "tier": tool_tiers.get(t.id, "modify"),
+                **({"file_arguments": file_arguments[t.name]} if t.name in file_arguments else {}),
             }
             for t in result.tool_calls
             if t.id not in handed
@@ -2986,6 +3007,90 @@ async def tools(
         if result.status in ("waiting_for_approval", "waiting_for_input"):
             break
     return ToolsResult(results=results)
+
+
+class StoredWorkspaceFile(BaseModel):
+    """A file of the run's workspace, kept as a file of the run: the id the
+    shell passes in place of its path."""
+
+    file_id: str
+    name: str
+    size: int
+    mime_type: str
+
+
+#: Where the files a shell hands over live in its container.
+_WORKSPACE_PATH = "/workspace/"
+_MAX_NAME_CHARS = 255
+
+
+def _workspace_file_name(path: str) -> str:
+    """The name a file at `path` is kept under: its last part, for a path
+    that stays inside the workspace and names a file."""
+    normalized = posixpath.normpath(path)
+    if not path.startswith(_WORKSPACE_PATH) or not normalized.startswith(_WORKSPACE_PATH):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, f"{path!r} is not a file under {_WORKSPACE_PATH}"
+        )
+    name = posixpath.basename(normalized)
+    if (
+        not name
+        or name in {".", ".."}
+        or len(name) > _MAX_NAME_CHARS
+        or "\\" in name
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    ):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{path!r} names no file")
+    return name
+
+
+@router.post(
+    "/internal/agent/{run_id}/files",
+    response_model=StoredWorkspaceFile,
+    dependencies=[Depends(unguarded("run-scoped agent token, verified by the route itself"))],
+)
+async def put_workspace_file(
+    run_id: uuid.UUID,
+    db: DbSession,
+    principal: CurrentPrincipal,
+    path: str = Form(...),
+    content: UploadFile = File(...),
+    mime_type: str | None = Form(None),
+) -> StoredWorkspaceFile:
+    """Keep a file of the run's workspace as a file of the run.
+
+    The shell posts it before a tool call that names its path in a file
+    argument and passes the returned id instead, so the call -- and an
+    approval held on it -- names exactly these bytes: a newer file written
+    under the same name later is another file with another id. The same size
+    cap and type allowlist as every other run file."""
+    run = await _run_for_token(run_id, db, principal)
+    if RunState(run.state) in TERMINAL:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
+    if not await tenant_may_run(run.tenant_id):
+        raise TenantInactive(run.tenant_id)
+    name = _workspace_file_name(path)
+    raw = await content.read(MAX_ATTACHMENT_BYTES + 1)
+    declared = (mime_type or "").split(";", 1)[0].strip().lower()
+    try:
+        row = await store_attachment_bytes(
+            db,
+            tenant_id=run.tenant_id,
+            owner_type="agent_run",
+            owner_id=run.id,
+            filename=name,
+            raw=raw,
+            content_type=declared or content_type_for(name),
+        )
+    except AttachmentTooLarge as exc:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
+    except UnsupportedContentType as exc:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from exc
+    stored = StoredWorkspaceFile(
+        file_id=str(row.id), name=row.filename, size=row.size_bytes, mime_type=row.content_type
+    )
+    await db.commit()
+    return stored
 
 
 async def _dispatch_one_tool(

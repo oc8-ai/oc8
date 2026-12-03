@@ -59,6 +59,11 @@ class NeutralTool:
     description: str
     parameters: dict[str, Any]  # JSON Schema (draft 2020-12)
     annotations: dict[str, Any] | None = None
+    #: Where the tool takes a file of the run (`oc8.agent.run_files`), as
+    #: plain path steps: a property name, "*" for every array item, an index.
+    #: Never sent to a model: a run's container shell reads it to hand over a
+    #: workspace file by id before the call leaves it.
+    file_arguments: tuple[tuple[str | int, ...], ...] = ()
 
 
 @dataclass

@@ -7,7 +7,7 @@ from urllib.parse import quote
 from mcp.types import Tool
 
 from .. import graph
-from ..files import FileContent, media_type_of, safe_name
+from ..files import UPLOAD_FILE_SCHEMA, FileContent, media_type_of, safe_name, upload_bytes_of
 
 
 def _segment(value: object, label: str) -> str:
@@ -93,20 +93,43 @@ async def files_download(args: dict[str, Any]) -> FileContent:
     )
 
 
+#: What an upload session is opened with for a new file at a path: the same
+#: as the simple PUT there, which replaces a file already at that path.
+_NEW_FILE_SESSION = {"item": {"@microsoft.graph.conflictBehavior": "replace"}}
+
+
+def _drive_path(value: object) -> str:
+    """A path in a drive as `root:/<path>:` takes it: each part quoted."""
+    if not isinstance(value, str) or not value.strip("/"):
+        raise RuntimeError("`path` is required.")
+    return "/".join(quote(part, safe="") for part in value.strip("/").split("/"))
+
+
 async def files_upload(args: dict[str, Any]) -> Any:
-    content = args["content"]
-    raw = content.encode() if isinstance(content, str) else content
-    return await graph.put_bytes(
-        f"/drives/{args['driveId']}/root:/{args['path']}:/content", raw
+    """A new file at `path`, from `file` (any file of the run, up to 25 MB;
+    an upload session above 4 MB) or from `content` (text)."""
+    raw, _name, _mime = upload_bytes_of(args)
+    drive = _segment(args.get("driveId"), "driveId")
+    at = f"/drives/{drive}/root:/{_drive_path(args.get('path'))}:"
+    return await graph.upload_bytes(
+        f"{at}/content", f"{at}/createUploadSession", raw, session_body=_NEW_FILE_SESSION
+    )
+
+
+async def replace_item_content(args: dict[str, Any]) -> Any:
+    """An existing file's bytes replaced (a new version of the same item),
+    from `file` or `content`; shared with `powerpoint_replace_file`."""
+    raw, _name, _mime = upload_bytes_of(args)
+    drive = _segment(args.get("driveId"), "driveId")
+    item = _segment(args.get("itemId"), "itemId")
+    at = f"/drives/{drive}/items/{item}"
+    return await graph.upload_bytes(
+        f"{at}/content", f"{at}/createUploadSession", raw, session_body={}
     )
 
 
 async def files_update_content(args: dict[str, Any]) -> Any:
-    content = args["content"]
-    raw = content.encode() if isinstance(content, str) else content
-    return await graph.put_bytes(
-        f"/drives/{args['driveId']}/items/{args['itemId']}/content", raw
-    )
+    return await replace_item_content(args)
 
 
 async def files_delete(args: dict[str, Any]) -> Any:
@@ -166,28 +189,38 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         name="files_upload",
-        description="Upload a new file at the given path.",
+        description=(
+            "Upload a new file at the given path (folders/name.ext). Pass `file` for a file "
+            "of this run, such as one you wrote to /workspace/output/ (any type, up to 25 MB), "
+            "or `content` for text."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
                 "driveId": {"type": "string"},
                 "path": {"type": "string"},
-                "content": {"type": "string"},
+                "file": UPLOAD_FILE_SCHEMA,
+                "content": {"type": "string", "description": "Text. Use this or `file`."},
             },
-            "required": ["driveId", "path", "content"],
+            "required": ["driveId", "path"],
         },
     ),
     Tool(
         name="files_update_content",
-        description="Replace an existing file's content.",
+        description=(
+            "Replace an existing file's content; it becomes a new version of the same file. "
+            "Pass `file` for a file of this run, such as one you wrote to /workspace/output/ "
+            "(up to 25 MB), or `content` for text."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
                 "driveId": {"type": "string"},
                 "itemId": {"type": "string"},
-                "content": {"type": "string"},
+                "file": UPLOAD_FILE_SCHEMA,
+                "content": {"type": "string", "description": "Text. Use this or `file`."},
             },
-            "required": ["driveId", "itemId", "content"],
+            "required": ["driveId", "itemId"],
         },
     ),
     Tool(

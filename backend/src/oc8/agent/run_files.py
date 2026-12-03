@@ -63,7 +63,11 @@ from oc8.runtime.person import (
     whose_run,
 )
 from oc8.storage import s3
-from oc8.storage.attachments import AttachmentRejected, store_attachment_bytes
+from oc8.storage.attachments import (
+    MAX_ATTACHMENT_BYTES,
+    AttachmentRejected,
+    store_attachment_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +76,14 @@ FILE_MARKER = "x-oc8-file"
 
 #: Appended to a marked parameter's description in the model's copy.
 _FILE_HINT = (
-    "A file id (from a tool result that kept a file, or write_output_file); "
-    "oc8 hands the tool the file itself."
+    "A file id (from a tool result that kept a file, or write_output_file), or, in a run "
+    "with a workspace, the file's path under /workspace/; oc8 hands the tool the file itself."
 )
+
+#: Where a run's container keeps its files. A file argument naming a path
+#: there is turned into a file id by the container's shell before the call
+#: leaves it; one that still names a path here was not handed over.
+WORKSPACE_PATH = "/workspace/"
 
 #: At most this many file references in one tool call (repeats count), and at
 #: most this many bytes of distinct files behind them: one call must not be
@@ -161,6 +170,14 @@ class RunFiles:
             rows: list[m.FileAttachment] = []
             for ref in refs:
                 row = await self._find(db, ref)
+                if row is None and ref.strip().startswith(WORKSPACE_PATH):
+                    raise FileReferenceError(
+                        f"{ref.strip()!r} was not handed over as a file of this run: it does "
+                        "not exist, is not a plain file in the workspace, is over "
+                        f"{_size(MAX_ATTACHMENT_BYTES)}, or is of a type oc8 does not keep "
+                        "(office documents, PDF, text, images). A run without a workspace "
+                        "passes a file id instead."
+                    )
                 if row is None:
                     raise FileReferenceError(
                         f"There is no file {ref!r} this run can use. Pass the file id a "
@@ -442,6 +459,18 @@ def file_paths(schema: Mapping[str, Any]) -> list[FilePath]:
 
     walk(schema, (), 0, frozenset())
     return sorted(out, key=repr)
+
+
+def plain_file_paths(paths: list[FilePath]) -> tuple[tuple[str | int, ...], ...]:
+    """`paths` a caller outside core can follow: property names, "*" and
+    indexes only. A path through a map's other values (`AnyKey`) is left out;
+    a file there is still resolved by id, only never handed over by path."""
+    out: list[tuple[str | int, ...]] = []
+    for path in paths:
+        plain = tuple(step for step in path if isinstance(step, str | int))
+        if len(plain) == len(path):
+            out.append(plain)
+    return tuple(out)
 
 
 def model_schema(schema: Mapping[str, Any]) -> dict[str, Any]:

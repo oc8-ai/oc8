@@ -415,3 +415,198 @@ def test_drive_download_is_declared() -> None:
     names = {t.name for t in tools_drive.TOOLS}
     assert "drive_download" in names
     assert "drive_download" in tools_drive.CALL_HANDLERS
+
+
+# --- putting a file back --------------------------------------------------------
+
+_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+_SESSION = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=u1"
+
+
+def _run_file(data: bytes, name: str = "Q3 review.pptx", mime: str = _PPTX) -> dict[str, Any]:
+    """A `file` argument as core resolves it before the call arrives."""
+    import base64
+
+    return {
+        "file_id": "0f4c2a51-0000-4000-8000-000000000000",
+        "name": name,
+        "mime_type": mime,
+        "size": len(data),
+        "content_base64": base64.b64encode(data).decode(),
+    }
+
+
+def _upload_mock(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
+    from mcp_bridge import google_api
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        seen.append(request)
+        if request.method == "PUT" and str(request.url) == _SESSION:
+            _, rest = request.headers["content-range"].removeprefix("bytes ").split("-")
+            end, total = (int(n) for n in rest.split("/"))
+            if end + 1 < total:
+                return httpx.Response(308, headers={"Range": f"bytes=0-{end}"})
+            return httpx.Response(200, json={"id": "new-file", "size": str(total)})
+        if request.url.params.get("uploadType") == "resumable":
+            return httpx.Response(200, headers={"Location": _SESSION})
+        return httpx.Response(200, json={"id": "new-file"})
+
+    monkeypatch.setattr(
+        google_api, "get_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(google_api, "self_token", lambda: "tok")
+    return seen
+
+
+@pytest.mark.parametrize("tool", ["drive_upload", "drive_update_content"])
+async def test_file_and_content_are_one_or_the_other(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _upload_mock(monkeypatch)
+    args = {"driveId": "d1", "name": "a.pptx", "fileId": "f1"}
+    with pytest.raises(RuntimeError, match="not both"):
+        await tools_drive.CALL_HANDLERS[tool]({**args, "file": _run_file(b"x"), "content": "x"})
+    with pytest.raises(RuntimeError, match="`file`"):
+        await tools_drive.CALL_HANDLERS[tool](args)
+    assert seen == []
+
+
+def test_the_upload_tools_take_a_file_marked_for_core() -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    for tool in tools_drive.TOOLS:
+        if tool.name in {"drive_upload", "drive_update_content"}:
+            props = tool.input_schema["properties"]
+            assert props["file"]["x-oc8-file"] is True
+            assert props["convert_to_native"]["type"] == "boolean"
+            assert not {"file", "content"} & set(tool.input_schema["required"])
+
+
+async def test_a_small_file_is_uploaded_in_one_multipart_request_under_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _upload_mock(monkeypatch)
+    deck = b"PK\x03\x04deck\x00\xff"
+    result = await tools_drive.drive_upload({"driveId": "d1", "file": _run_file(deck)})
+
+    assert result == {"id": "new-file"}
+    (request,) = seen
+    assert request.url.params["uploadType"] == "multipart"
+    body = request.content
+    assert deck in body
+    assert b'"name": "Q3 review.pptx"' in body
+    assert f"Content-Type: {_PPTX}".encode() in body
+    assert b"vnd.google-apps" not in body
+
+
+async def test_convert_to_native_uploads_a_pptx_as_google_slides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _upload_mock(monkeypatch)
+    await tools_drive.drive_upload(
+        {"driveId": "d1", "file": _run_file(b"PK\x03\x04deck"), "convert_to_native": True}
+    )
+    await tools_drive.drive_update_content(
+        {"fileId": "f1", "file": _run_file(b"PK\x03\x04deck"), "convert_to_native": True}
+    )
+    big = b"\x03" * (6 * 1024 * 1024)
+    await tools_drive.drive_update_content(
+        {"fileId": "f1", "file": _run_file(big), "convert_to_native": True}
+    )
+
+    native = b'"mimeType": "application/vnd.google-apps.presentation"'
+    assert native in seen[0].content
+    assert seen[1].method == "PATCH" and native in seen[1].content
+    assert seen[1].url.params["uploadType"] == "multipart"
+    opened = seen[2]
+    assert opened.url.params["uploadType"] == "resumable"
+    assert json.loads(opened.content) == {"mimeType": "application/vnd.google-apps.presentation"}
+    assert opened.headers["x-upload-content-type"] == _PPTX
+
+
+async def test_convert_to_native_refuses_a_file_with_no_native_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _upload_mock(monkeypatch)
+    with pytest.raises(RuntimeError, match="convert_to_native"):
+        await tools_drive.drive_upload(
+            {
+                "driveId": "d1",
+                "file": _run_file(b"%PDF", name="r.pdf", mime="application/pdf"),
+                "convert_to_native": True,
+            }
+        )
+    assert seen == []
+
+
+async def test_a_small_update_is_a_media_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _upload_mock(monkeypatch)
+    await tools_drive.drive_update_content({"fileId": "f1", "file": _run_file(b"PK\x03\x04")})
+
+    (request,) = seen
+    assert request.method == "PATCH"
+    assert request.url.path == "/upload/drive/v3/files/f1"
+    assert request.url.params["uploadType"] == "media"
+    assert request.headers["content-type"] == _PPTX
+    assert request.content == b"PK\x03\x04"
+
+
+async def test_a_large_file_goes_up_resumably_in_ordered_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _upload_mock(monkeypatch)
+    deck = bytes(range(256)) * (6 * 1024 * 4)  # 6 MiB
+    result = await tools_drive.drive_upload({"driveId": "d1", "file": _run_file(deck)})
+
+    assert result == {"id": "new-file", "size": str(len(deck))}
+    opened, *chunks = seen
+    assert opened.method == "POST" and opened.url.params["uploadType"] == "resumable"
+    assert opened.headers["x-upload-content-length"] == str(len(deck))
+    assert all(c.method == "PUT" and str(c.url) == _SESSION for c in chunks)
+    chunk = 20 * 256 * 1024
+    assert [c.headers["content-range"] for c in chunks] == [
+        f"bytes 0-{chunk - 1}/{len(deck)}",
+        f"bytes {chunk}-{len(deck) - 1}/{len(deck)}",
+    ]
+    assert len(chunks[0].content) % (256 * 1024) == 0
+    assert b"".join(c.content for c in chunks) == deck
+
+
+async def test_a_session_somewhere_else_never_gets_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge import google_api
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, headers={"Location": "https://evil.example/upload"})
+
+    monkeypatch.setattr(
+        google_api, "get_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(google_api, "self_token", lambda: "tok")
+    with pytest.raises(RuntimeError, match="resumable"):
+        await tools_drive.drive_upload(
+            {"driveId": "d1", "file": _run_file(b"\x00" * (6 * 1024 * 1024))}
+        )
+    assert not any("evil.example" in url for url in seen)
