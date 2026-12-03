@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.runtime.fencing import one_line
-from oc8.runtime.workspace import sanitize_output_name
+from oc8.runtime.workspace import MAX_OUTPUT_SEGMENT_BYTES, sanitize_output_name
 from oc8.storage import s3
 
 logger = logging.getLogger(__name__)
@@ -65,15 +65,22 @@ def _size(n: int) -> str:
 
 
 def _unique(name: str, taken: set[str]) -> str:
+    """`name`, or `name (2)`, `name (3)`, ... -- the first not in `taken`.
+    The suffix never takes a name over `MAX_OUTPUT_SEGMENT_BYTES`: the stem
+    is shortened to make room, and the extension kept."""
     if name not in taken:
         return name
     stem, ext = posixpath.splitext(name)
     if not stem:  # ".env": the whole name is the stem
         stem, ext = name, ""
     n = 2
-    while f"{stem} ({n}){ext}" in taken:
+    while True:
+        suffix = f" ({n}){ext}"
+        room = MAX_OUTPUT_SEGMENT_BYTES - len(suffix.encode())
+        candidate = stem.encode()[: max(room, 1)].decode(errors="ignore") + suffix
+        if candidate not in taken:
+            return candidate
         n += 1
-    return f"{stem} ({n}){ext}"
 
 
 def unique_input_name(filename: str, taken: Iterable[str]) -> str:

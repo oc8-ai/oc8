@@ -222,3 +222,142 @@ async def test_render_content_reports_what_it_kept_to_a_collector(
     assert file.name == "report.pdf"
     assert file.mime_type == "application/pdf"
     assert file.raw == PDF
+
+
+# --- a held call finished by /step ---------------------------------------------
+
+
+async def _post_step(
+    tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID, body: dict[str, Any] | None
+) -> dict[str, Any]:
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.main import create_app
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/internal/agent/{run_id}/step",
+                headers={"Authorization": f"Bearer {_agent_token(tenant, agent_id, run_id)}"},
+                **({"json": body} if body is not None else {}),
+            )
+    assert r.status_code == 200, r.text
+    out: dict[str, Any] = r.json()
+    return out
+
+
+async def _held_download_run(app_session: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A run whose download asked a question that is answered now: the next
+    /step finishes the call (`_finish_elicitation`) before the model's turn."""
+    from oc8.modelrouter.types import CompletionResult, Usage
+    from tests.api.test_internal_agent import _as_stream
+
+    async def fake_complete(*args: object, **kw: object) -> CompletionResult:
+        return CompletionResult(
+            text="done",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
+        )
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Bridge)
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(fake_complete)
+    )
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id = await _mcp_backed_run(db, tenant)
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "pending_elicitation": {
+                "connection": "odoo",
+                "tool": "search_records",
+                "arguments": {"model": "report"},
+                "question": "Which version?",
+            },
+            "clarifications": [{"question": "Which version?", "answer": "latest"}],
+        }
+        await db.flush()
+    return tenant, agent_id, run_id
+
+
+async def test_a_held_download_reaches_the_workspace_with_the_step_that_finishes_it(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _held_download_run(app_session, monkeypatch)
+
+    result = await _post_step(tenant, agent_id, run_id, {"workspace_input": ["report.pdf"]})
+
+    (row,) = await _kept_rows(app_session, tenant, run_id)
+    (placed,) = result["files"]
+    assert placed["path"] == "/workspace/input/report (2).pdf"
+    assert placed["file_id"] == str(row.id)
+    assert base64.b64decode(placed["content_b64"]) == PDF
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        context = str(run.context)
+    assert "placed at /workspace/input/report (2).pdf" in context
+    assert B64[:40] not in context
+
+
+async def test_a_held_download_without_a_listing_is_kept_and_placed_nowhere(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller that cannot write files (no listing sent) gets no bytes, and
+    the model is told the file id, never a path."""
+    tenant, agent_id, run_id = await _held_download_run(app_session, monkeypatch)
+
+    result = await _post_step(tenant, agent_id, run_id, None)
+
+    assert result["files"] == []
+    (row,) = await _kept_rows(app_session, tenant, run_id)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        transcript = str(run.context.get("transcript"))
+    assert str(row.id) in transcript
+    assert "/workspace" not in transcript
+
+
+# --- one response's byte budget ---------------------------------------------------
+
+
+async def test_files_past_a_responses_byte_budget_stay_run_files_only(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "run_tool_files_max_bytes", len(PDF) + len(PDF) // 2)
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Bridge)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id = await _mcp_backed_run(db, tenant)
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            {"id": "c1", "name": "search_records", "arguments": {"n": 1}},
+            {"id": "c2", "name": "search_records", "arguments": {"n": 2}},
+        ],
+        workspace_input=[],
+    )
+
+    first, second = body["results"]
+    assert [f["path"] for f in first["files"]] == ["/workspace/input/report.pdf"]
+    assert second["files"] == []
+    rows = await _kept_rows(app_session, tenant, run_id)
+    assert len(rows) == 2
+    second_id = next(str(r.id) for r in rows if str(r.id) not in first["output"])
+    assert f"kept as run file {second_id}" in second["output"]
+    assert "not placed in /workspace/input/" in second["output"]
+    assert "again in a call of its own" in second["output"]

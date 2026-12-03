@@ -1182,8 +1182,14 @@ async def _finish_elicitation(
     agent: m.Agent,
     pinned: Mapping[str, Any],
     active_skills: Sequence[LoadedSkill],
+    placement: _Placement | None = None,
+    placed: list[WorkspaceFile] | None = None,
 ) -> tuple[str, str] | None:
     """Send the operator's answer back to the server and finish the same call.
+
+    A file the finished call fetched is appended to `placed` (for the shell
+    to write into /workspace/input) when `placement` says where; the model
+    reads its path, or only its file id when there is no `placement`.
 
     Returns `(status, text)` when this /step has to end suspended instead:
     ("waiting_for_approval", reason) when the answered call is parked for an
@@ -1279,6 +1285,8 @@ async def _finish_elicitation(
     #: audit. A usage refusal never reached the tool.
     ran = False
     held_started_at = dt.datetime.now(dt.UTC)
+    #: The files the held call's result kept (oc8.agent.run_files).
+    held_kept: list[KeptFile] = []
     if conn is None or not tool:
         output = "ERROR: the connection that asked for this answer is no longer available"
     elif refusal is not None:
@@ -1351,21 +1359,22 @@ async def _finish_elicitation(
                     cfg.get("command", ""), cfg.get("args", []), cfg
                 )
                 held_reached = True
-                output = await mcp_pool.call(
-                    conn.id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    tool=tool,
-                    arguments=arguments,
-                    transport=conn.transport,
-                    server_url=conn.server_url or "",
-                    headers=headers,
-                    http_tools=list(cfg.get("http_tools", [])),
-                    login=resolve_http_login(cfg, env),
-                    reusable=launch.reusable,
-                    files=RunFiles.of(run),
-                )
+                with collect_kept_files() as held_kept:
+                    output = await mcp_pool.call(
+                        conn.id,
+                        command=command,
+                        args=args,
+                        env=env,
+                        tool=tool,
+                        arguments=arguments,
+                        transport=conn.transport,
+                        server_url=conn.server_url or "",
+                        headers=headers,
+                        http_tools=list(cfg.get("http_tools", [])),
+                        login=resolve_http_login(cfg, env),
+                        reusable=launch.reusable,
+                        files=RunFiles.of(run),
+                    )
                 await record_for(
                     db,
                     tenant_id=run.tenant_id,
@@ -1428,6 +1437,17 @@ async def _finish_elicitation(
                     arguments=arguments,
                     urls=issued,
                 )
+    if (
+        held_kept
+        and placement is not None
+        and placed is not None
+        and not output.startswith("ERROR:")
+    ):
+        # Handed back with this /step: the shell writes it before it runs
+        # anything the model asks for next.
+        files, lines = _workspace_files(held_kept, placement)
+        placed.extend(files)
+        output = "\n".join(lines) + "\n" + output
     ctx.pop("pending_elicitation", None)
     transcript.append(
         _from_message(
@@ -1469,6 +1489,49 @@ async def _finish_elicitation(
     return None
 
 
+class WorkspaceFile(BaseModel):
+    """A file a tool result kept, for the shell to write into the run's
+    workspace. The bytes travel here, beside the result -- never in `output`,
+    which the model reads."""
+
+    path: str  # /workspace/input/<safe, unique name>
+    file_id: str
+    content_b64: str
+    size: int
+    mime_type: str
+
+
+#: The most names of /workspace/input a shell's listing is read for.
+_MAX_INPUT_NAMES = 10_000
+
+
+@dataclass
+class _Placement:
+    """Where one response's fetched files go: the names /workspace/input
+    already has (the shell's listing, and those handed out so far) and the
+    bytes still left to hand out (`run_tool_files_max_bytes`)."""
+
+    taken: set[str]
+    budget: int
+
+    @classmethod
+    def of(cls, listing: list[str] | None) -> _Placement | None:
+        """None for a caller that sent no listing: it writes no files."""
+        if listing is None:
+            return None
+        return cls(
+            taken={str(name) for name in listing[:_MAX_INPUT_NAMES]},
+            budget=get_settings().run_tool_files_max_bytes,
+        )
+
+
+class StepBody(BaseModel):
+    #: As `ToolsBody.workspace_input`: the shell's listing of the run's
+    #: /workspace/input, so a held call this /step finishes can hand back the
+    #: file it fetched (`StepResult.files`). An older shell posts no body.
+    workspace_input: list[str] | None = None
+
+
 class StepResult(BaseModel):
     done: bool
     text: str = ""
@@ -1502,6 +1565,9 @@ class StepResult(BaseModel):
     #: two identical calls and one approval lets exactly one of them run,
     #: where the name list above can only allow both or neither.
     local_allowed_calls: list[str] = []
+    #: The files a held call this /step finished fetched, for the shell to
+    #: write into /workspace/input before it runs anything else.
+    files: list[WorkspaceFile] = []
 
 
 @router.post(
@@ -1513,13 +1579,23 @@ async def step(
     run_id: uuid.UUID,
     db: DbSession,
     principal: CurrentPrincipal,
+    body: StepBody | None = None,
 ) -> StepResult:
     run = await _run_for_token(run_id, db, principal)
     if run.phase in START_PHASES:
         # The shell is up and asking: the workspace has started.
         await clear_start_phase(run.tenant_id, run.id)
+    placed: list[WorkspaceFile] = []
     try:
-        return await _step(run_id, db, run)
+        result = await _step(
+            run_id,
+            db,
+            run,
+            placement=_Placement.of(body.workspace_input if body is not None else None),
+            placed=placed,
+        )
+        result.files = placed
+        return result
     except Exception as exc:
         reason = limit_reason(exc)
         if reason is None:
@@ -1538,7 +1614,14 @@ async def step(
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, reason) from exc
 
 
-async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult:
+async def _step(
+    run_id: uuid.UUID,
+    db: DbSession,
+    run: m.AgentRun,
+    *,
+    placement: _Placement | None = None,
+    placed: list[WorkspaceFile] | None = None,
+) -> StepResult:
     # The in-process engine's per-step cancel probe (§7.2), for a container
     # run: an operator cancel, an organisation that may no longer run, or a run
     # that came to act through someone else's account after it received a
@@ -1654,6 +1737,8 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         active_skills=_active_skills_of(
             ctx, await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
         ),
+        placement=placement,
+        placed=placed,
     )
     if parked_reason is not None:
         await db.commit()
@@ -2620,18 +2705,6 @@ class ToolBody(BaseModel):
     local_result: dict[str, Any] | None = None
 
 
-class WorkspaceFile(BaseModel):
-    """A file a tool result kept, for the shell to write into the run's
-    workspace. The bytes travel here, beside the result -- never in `output`,
-    which the model reads."""
-
-    path: str  # /workspace/input/<safe, unique name>
-    file_id: str
-    content_b64: str
-    size: int
-    mime_type: str
-
-
 class ToolResult(BaseModel):
     status: str  # ok | denied | waiting_for_approval | waiting_for_input
     output: str = ""
@@ -2639,10 +2712,6 @@ class ToolResult(BaseModel):
     #: Only for a /tools call that sent `workspace_input`: the shell that will
     #: write them.
     files: list[WorkspaceFile] = []
-
-
-#: The most names of /workspace/input a shell's listing is read for.
-_MAX_INPUT_NAMES = 10_000
 
 
 class ToolsBody(BaseModel):
@@ -2885,13 +2954,10 @@ async def tools(
         )
     except ElicitationNeeded:
         prepared = {}
-    # The names /workspace/input holds, and those this batch hands out: a
-    # fetched file never takes the name of one already there.
-    input_names = (
-        {str(name) for name in body.workspace_input[:_MAX_INPUT_NAMES]}
-        if body.workspace_input is not None
-        else None
-    )
+    # The names /workspace/input holds, and those this batch hands out (a
+    # fetched file never takes the name of one already there), and the bytes
+    # the whole batch may hand out.
+    placement = _Placement.of(body.workspace_input)
     results: list[ToolResult] = []
     for call in body.calls:
         # Reload run/context after each dispatch so ledger/transcript commits
@@ -2914,7 +2980,7 @@ async def tools(
             db=db,
             principal=principal,
             precomputed=prepared.pop(call.id, None),
-            input_names=input_names,
+            placement=placement,
         )
         results.append(result)
         if result.status in ("waiting_for_approval", "waiting_for_input"):
@@ -2933,7 +2999,7 @@ async def _dispatch_one_tool(
     db: DbSession,
     principal: CurrentPrincipal,
     precomputed: tuple[str, ToolError | None, int, list[KeptFile]] | None = None,
-    input_names: set[str] | None = None,
+    placement: _Placement | None = None,
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
 
@@ -3800,9 +3866,9 @@ async def _dispatch_one_tool(
     # model reads where it is, never its bytes. Ahead of the rest of the
     # output, so a spilled long result still shows the path in its preview.
     workspace_files: list[WorkspaceFile] = []
-    if succeeded and kept_files and input_names is not None:
-        workspace_files = _workspace_files(kept_files, input_names)
-        output = "\n".join(_workspace_line(f) for f in workspace_files) + "\n" + output
+    if succeeded and kept_files and placement is not None:
+        workspace_files, lines = _workspace_files(kept_files, placement)
+        output = "\n".join(lines) + "\n" + output
     # harness.shape() below prepends a "[step N/max · ...]" stamp to EVERY
     # shaped result, so the reassigned `output` no longer starts with a
     # literal "ERROR:" even for a genuine dispatched failure. call_state_for
@@ -4002,32 +4068,41 @@ async def _dispatch_one_tool(
     )
 
 
-def _workspace_files(kept: list[KeptFile], taken: set[str]) -> list[WorkspaceFile]:
+def _workspace_files(
+    kept: list[KeptFile], placement: _Placement
+) -> tuple[list[WorkspaceFile], list[str]]:
     """`kept` as the shell writes them into /workspace/input, each under a
-    safe name none of `taken` has; the names given are added to `taken`."""
-    out: list[WorkspaceFile] = []
+    safe name `placement` does not have yet, while its byte budget lasts;
+    and one line per kept file for the model -- path, file id, type and size,
+    never the bytes. A file past the budget stays a run file only."""
+    placed: list[WorkspaceFile] = []
+    lines: list[str] = []
     for file in kept:
-        name = unique_input_name(file.name, taken)
-        taken.add(name)
-        out.append(
-            WorkspaceFile(
-                path=f"{INPUT_PATH}{name}",
-                file_id=str(file.file_id),
-                content_b64=base64.b64encode(file.raw).decode(),
-                size=len(file.raw),
-                mime_type=file.mime_type,
+        size = len(file.raw)
+        if size > placement.budget:
+            limit_mb = get_settings().run_tool_files_max_bytes // (1024 * 1024)
+            lines.append(
+                f"[File kept as run file {file.file_id} ({file.mime_type}, {size} bytes); "
+                f"not placed in {INPUT_PATH}: the files of one response may be at most "
+                f"{limit_mb} MB together. Download it again in a call of its own.]"
             )
+            continue
+        placement.budget -= size
+        name = unique_input_name(file.name, placement.taken)
+        placement.taken.add(name)
+        entry = WorkspaceFile(
+            path=f"{INPUT_PATH}{name}",
+            file_id=str(file.file_id),
+            content_b64=base64.b64encode(file.raw).decode(),
+            size=size,
+            mime_type=file.mime_type,
         )
-    return out
-
-
-def _workspace_line(file: WorkspaceFile) -> str:
-    """What the model reads about a file put in the workspace: path, file id,
-    type and size -- the bytes never."""
-    return (
-        f"[File written to {file.path} ({file.mime_type}, {file.size} bytes), "
-        f"file id {file.file_id}.]"
-    )
+        placed.append(entry)
+        lines.append(
+            f"[File placed at {entry.path} ({entry.mime_type}, {size} bytes), "
+            f"file id {entry.file_id}.]"
+        )
+    return placed, lines
 
 
 # --------------------------------------------------------------------- finish

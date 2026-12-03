@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import json
 import os
 import subprocess
@@ -261,12 +262,7 @@ def write_input_file(entry: dict[str, Any], *, root: str) -> str:
                 fh.write(data)
                 fh.flush()
                 os.fsync(fh.fileno())
-            try:
-                os.link(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            except FileExistsError:
-                raise InputFileRefused(
-                    f"{INPUT_PATH}{name} already exists; it is left as it is"
-                ) from None
+            _place(tmp, name, dir_fd=dir_fd)
         finally:
             try:
                 os.unlink(tmp, dir_fd=dir_fd)
@@ -275,6 +271,36 @@ def write_input_file(entry: dict[str, Any], *, root: str) -> str:
     finally:
         os.close(dir_fd)
     return os.path.join(input_dir, name)
+
+
+#: `link` errors that mean the filesystem has no hard links, not a conflict.
+_NO_HARD_LINKS = frozenset(
+    {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS}
+)
+
+
+def _place(tmp: str, name: str, *, dir_fd: int) -> None:
+    """Move the written `tmp` to `name`, never replacing anything there.
+
+    A hard link fails atomically when `name` exists. Where the filesystem has
+    none, a rename after an existence check (`lstat`, so a symlink counts as
+    there): the check and the rename are not one step, but nothing else
+    writes into the input directory while the shell does."""
+    taken = f"{INPUT_PATH}{name} already exists; it is left as it is"
+    try:
+        os.link(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return
+    except FileExistsError:
+        raise InputFileRefused(taken) from None
+    except OSError as exc:
+        if exc.errno not in _NO_HARD_LINKS:
+            raise
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return
+    raise InputFileRefused(taken)
 
 
 def _write_input_files(files: object, *, root: str, log: Any) -> None:
@@ -327,9 +353,12 @@ def main() -> int:
         # (agent_max_steps * 60s, config.py) stays the real backstop.
         with httpx.Client(timeout=300.0, headers=headers) as c:
             for step_no in range(1, MAX_ITERS + 1):
-                r = c.post(f"{api}/step")
+                r = c.post(f"{api}/step", json={"workspace_input": _input_listing(workspace)})
                 check_response(r)
                 step = r.json()
+                # A held call this step finished may have fetched a file:
+                # written before anything the model asks for next runs.
+                _write_input_files(step.get("files"), root=workspace, log=log)
                 output = step.get("text") or output
                 calls = step.get("tool_calls") or []
                 # The control plane's go-ahead for running a local tool at all.

@@ -10,7 +10,9 @@ where nobody can re-run the call to find out.
 from __future__ import annotations
 
 import base64
+import errno
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -896,3 +898,65 @@ def test_main_writes_a_fetched_file_and_reports_what_input_holds(
     assert "refused" in err
     # The bytes never reach the log.
     assert base64.b64encode(b"PK\x03\x04deck").decode() not in err
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EXDEV, errno.ENOTSUP])
+def test_write_input_file_falls_back_to_a_rename_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "link", no_links)
+    write_input_file(_placed("/workspace/input/deck.pptx"), root=str(tmp_path))
+    assert (tmp_path / "input" / "deck.pptx").read_bytes() == b"PK\x03\x04deck"
+    assert [p.name for p in (tmp_path / "input").iterdir()] == ["deck.pptx"]
+
+
+def test_the_rename_fallback_still_never_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "no links")
+
+    monkeypatch.setattr(os, "link", no_links)
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "x.pdf").write_bytes(b"mine")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    (tmp_path / "input" / "y.pdf").symlink_to(victim)
+    for name in ("x.pdf", "y.pdf"):
+        with pytest.raises(InputFileRefused):
+            write_input_file(_placed(f"/workspace/input/{name}"), root=str(tmp_path))
+    assert (tmp_path / "input" / "x.pdf").read_bytes() == b"mine"
+    assert victim.read_text() == "keep me"
+    assert sorted(p.name for p in (tmp_path / "input").iterdir()) == ["x.pdf", "y.pdf"]
+
+
+def test_main_writes_the_files_a_step_hands_back_and_sends_its_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "brief.docx").write_bytes(b"seeded")
+    step_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/step"):
+            step_bodies.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "done": True,
+                    "text": "ok",
+                    "tool_calls": [],
+                    "files": [_placed("/workspace/input/held.pptx")],
+                },
+            )
+        if request.url.path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(request.url.path)
+
+    assert _run_main(monkeypatch, handler) == 0
+    assert step_bodies[0]["workspace_input"] == ["brief.docx"]
+    assert (tmp_path / "input" / "held.pptx").read_bytes() == b"PK\x03\x04deck"
