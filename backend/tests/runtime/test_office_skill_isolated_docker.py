@@ -41,9 +41,26 @@ from tests.chat.test_edit_and_switch import _client, _new_chat, _post
 from tests.conftest import AppSessionFactory
 from tests.runtime.test_run_input_files import _upload
 
-pytestmark = pytest.mark.asyncio
-
 OFFICE_IMAGE = "oc8-agent-isolated-office:dev"
+
+
+def _no_office_image() -> str | None:
+    """Why the test cannot run here, or None. Asked once, at collection, so a
+    missing image skips before the database/Redis/MinIO containers start."""
+    try:
+        docker.from_env().images.get(OFFICE_IMAGE)
+    except docker.errors.ImageNotFound:
+        return f"{OFFICE_IMAGE} is not built locally"
+    except docker.errors.DockerException as exc:
+        return f"no Docker: {exc}"
+    return None
+
+
+_SKIP_REASON = _no_office_image()
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(_SKIP_REASON is not None, reason=_SKIP_REASON or ""),
+]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _CAPAS = Path(__file__).resolve().parents[3] / "capas"
 _RW: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
@@ -56,15 +73,6 @@ COMMAND = (
     "cd /skills/xlsx/scripts; "
     "python recalc.py /workspace/output/sample-checked.xlsx 90 > /workspace/output/recalc.json"
 )
-
-
-def _office_image_or_skip() -> None:
-    try:
-        docker.from_env().images.get(OFFICE_IMAGE)
-    except docker.errors.ImageNotFound:
-        pytest.skip(f"{OFFICE_IMAGE} is not built locally")
-    except docker.errors.DockerException as exc:
-        pytest.skip(f"no Docker: {exc}")
 
 
 def _workbook() -> bytes:
@@ -138,17 +146,15 @@ async def test_recalc_runs_on_an_attached_workbook_and_the_copy_comes_back(
     minio_url: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _office_image_or_skip()
     settings = get_settings()
     monkeypatch.setattr(settings, "capas_path", str(_CAPAS))
     monkeypatch.setattr(settings, "agent_runtime_image", OFFICE_IMAGE)
     monkeypatch.setattr(settings, "agent_runtime_mem_limit", "2g")
     monkeypatch.setattr(settings, "agent_runtime_cpu_limit", 2.0)
     monkeypatch.setattr(settings, "agent_runtime_pids_limit", 512)
-    # As the dev stack's .env sets it: the image runs as uid 1000, and the
-    # seeded /workspace must be that uid's (with it unset, the seed is
-    # root's and 0700, and the shell cannot enter /workspace).
-    monkeypatch.setattr(settings, "sandbox_user", "1000:1000")
+    # The shipped default: no sandbox_user. The seed is then root's, and the
+    # image's own user (uid 1000) must still enter /workspace and write to it.
+    monkeypatch.setattr(settings, "sandbox_user", "")
     driver = _OneShellCall()
     monkeypatch.setattr("oc8.runtime.isolated.get_sandbox_driver", lambda: driver)
 

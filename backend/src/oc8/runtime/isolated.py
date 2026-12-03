@@ -126,14 +126,20 @@ async def _skill_tree(
 
 
 def _seed_mode(name: str, is_dir: bool) -> int | None:
-    """Skill files are read-only, their scripts runnable; everything else
-    (the workspace) keeps `pack_files`' own modes."""
+    """Skill files are read-only, their scripts runnable. The workspace keeps
+    `pack_files`' own modes when it is owned by the shell's user
+    (``settings.sandbox_user``); with no such user it is owned by root, and
+    the image's own (non-root) user must still use it -- so it is open to
+    every user: dirs 1777 (sticky, like /tmp), files 0666. The container is
+    the run's own, so there is no one else to keep out."""
     parts = name.split("/")
-    if parts[0] != "skills":
-        return None
-    if is_dir or (len(parts) > 2 and parts[2] == "scripts"):
-        return 0o555
-    return 0o444
+    if parts[0] == "skills":
+        if is_dir or (len(parts) > 2 and parts[2] == "scripts"):
+            return 0o555
+        return 0o444
+    if not get_settings().sandbox_user:
+        return 0o1777 if is_dir else 0o666
+    return None
 
 
 def _seed(
@@ -143,7 +149,13 @@ def _seed(
     and the skills' files under `/skills`."""
     if not skill_tree:
         return (
-            pack_files(workspace_files, prefix="workspace", uid=_owner_uid(), gid=_owner_gid())
+            pack_files(
+                workspace_files,
+                prefix="workspace",
+                uid=_owner_uid(),
+                gid=_owner_gid(),
+                mode_for=_seed_mode,
+            )
             if workspace_files
             else None
         )

@@ -165,15 +165,47 @@ async def test_a_skill_whose_files_cannot_be_read_does_not_fail_the_run(
     assert "skill_files" not in ctx
 
 
-async def test_one_seed_carries_the_workspace_and_the_skills() -> None:
+async def test_one_seed_carries_the_workspace_and_the_skills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.config import get_settings
     from oc8.runtime.isolated import _seed
 
+    monkeypatch.setattr(get_settings(), "sandbox_user", "1000:1000")
     members = _members(_seed({"notes/a.txt": b"n"}, {"slides/scripts/a.py": b"p"}))
 
-    # The workspace keeps the modes it always had; skills are read-only.
+    # Owned by the shell's user: the workspace keeps the modes it always had;
+    # skills are read-only.
+    assert members["workspace"].uid == 1000
     assert members["workspace"].mode == 0o700
     assert members["workspace/notes/a.txt"].mode == 0o600
     assert members["skills/slides/scripts/a.py"].mode == 0o555
+
+
+@pytest.mark.parametrize("skills", [{}, {"slides/scripts/a.py": b"p"}])
+async def test_without_a_sandbox_user_the_image_user_can_use_the_workspace(
+    monkeypatch: pytest.MonkeyPatch, skills: dict[str, bytes]
+) -> None:
+    """No `sandbox_user` (the shipped default): the seed is root-owned, and
+    the image's own non-root user (uid 1000) must still enter the workspace
+    and write to it -- with or without skills in the same seed."""
+    from oc8.config import get_settings
+    from oc8.runtime.isolated import _seed
+
+    monkeypatch.setattr(get_settings(), "sandbox_user", "")
+    seed = _seed({"input/a.xlsx": b"x", "notes.txt": b"n"}, skills)
+    assert seed is not None
+    members = _members(seed)
+
+    assert members["workspace"].uid == 0
+    for name in ("workspace", "workspace/input"):
+        assert members[name].mode == 0o1777
+    for name in ("workspace/input/a.xlsx", "workspace/notes.txt"):
+        assert members[name].mode == 0o666
+    # Skills stay read-only either way.
+    if skills:
+        assert members["skills"].mode == 0o555
+        assert members["skills/slides/scripts/a.py"].mode == 0o555
 
 
 def test_the_prompt_names_the_path_only_for_a_seeded_skill() -> None:

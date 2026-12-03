@@ -285,7 +285,10 @@ OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated:latest
 (`oc8-backend:latest`). `agent-isolated` is a slimmer alternative: it holds
 the `oc8` package and its dependencies only, with no capas or frontend, runs as
 uid 1000, and starts `/opt/venv/bin/python -m oc8.isolated_shell` like the
-backend image does.
+backend image does. With either of the two isolated images, set
+`OC8_SANDBOX_USER=1000:1000` (recommended): the files oc8 puts into a run's
+`/workspace` are then that user's own. Without it they belong to root and are
+opened to every user of the run's container instead, which also works.
 
 `agent-isolated-office` is `agent-isolated` plus a headless LibreOffice,
 poppler, fonts and the python and node libraries the document skills use to
@@ -298,6 +301,7 @@ OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office:latest
 OC8_AGENT_RUNTIME_MEM_LIMIT=2g
 OC8_AGENT_RUNTIME_CPU_LIMIT=2
 OC8_AGENT_RUNTIME_PIDS_LIMIT=512
+OC8_SANDBOX_USER=1000:1000
 ```
 
 The limits apply to every isolated run container and default to `512m`, `1`
