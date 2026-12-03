@@ -599,6 +599,7 @@ async def test_a_finished_rehearsal_is_graded_after_its_run(
                 input="What is open?",
                 expectation="Says what is open.",
                 input_by=uuid.uuid4(),
+                expectation_by=uuid.uuid4(),
             )
         )
         await db.flush()

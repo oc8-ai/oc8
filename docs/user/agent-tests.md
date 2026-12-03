@@ -42,11 +42,11 @@ A rehearsal is safe by design:
   trigger no notifications, messages or learning.
 
 A rehearsal runs as the person who started it. Your **personal** connections
-(your own sign-in or login for a system) are used only for the cases whose
-**input you wrote last** — the input alone decides what the agent does. If a
-colleague changes the input of your case, it counts as theirs until you write
-the input again; changing only the title or the expectation changes nothing,
-by anyone. In a case whose input a colleague wrote, a tool that needs your
+(your own sign-in or login for a system) are used only for cases whose
+**input and expectation were both last written by you**, the person who starts
+the tests. If a colleague changes the input or the expectation of your case,
+it no longer uses your accounts until you have rewritten that field yourself;
+changing the title changes nothing. In any other case, a tool that needs your
 personal account does not run: the test records that it would have needed a connected account,
 and the agent carries on. This way a colleague's case cannot read your mailbox
 or act through your login. Connections the agent uses through a shared or

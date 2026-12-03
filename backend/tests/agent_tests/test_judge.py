@@ -45,6 +45,7 @@ def _case(agent: m.Agent) -> m.AgentTestCase:
         input="Which invoices are open?",
         expectation="Lists the open invoices and books nothing.",
         input_by=uuid.uuid4(),
+        expectation_by=uuid.uuid4(),
     )
 
 

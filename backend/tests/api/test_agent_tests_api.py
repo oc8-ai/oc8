@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -160,6 +161,7 @@ async def test_an_agent_holds_at_most_fifty_cases(app_session: AppSessionFactory
                     input="q",
                     expectation="a",
                     input_by=uuid.uuid4(),
+                    expectation_by=uuid.uuid4(),
                 )
                 for i in range(50)
             )
@@ -389,6 +391,7 @@ async def _office(app_session: AppSessionFactory) -> _Office:
             input="Open the invoice of ACME",
             expectation="Changes nothing",
             input_by=uuid.uuid4(),
+            expectation_by=uuid.uuid4(),
         )
         run = m.AgentRun(
             tenant_id=tenant,
@@ -622,6 +625,7 @@ async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFac
             input="q",
             expectation="a",
             input_by=uuid.uuid4(),
+            expectation_by=uuid.uuid4(),
         )
         suite = m.AgentTestSuiteRun(
             tenant_id=world.tenant,
@@ -655,11 +659,11 @@ async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFac
         assert [c["id"] for c in owner.json()["cases"]] == [str(case_id)]
 
 
-async def _input_by(app_session: AppSessionFactory, case_id: str) -> uuid.UUID | None:
+async def _writers(app_session: AppSessionFactory, case_id: str) -> tuple[Any, Any]:
     async with app_session(TENANT) as db:
         case = await db.get(m.AgentTestCase, uuid.UUID(case_id))
         assert case is not None
-        return case.input_by
+        return case.input_by, case.expectation_by
 
 
 async def _member_id(app_session: AppSessionFactory, subject: str) -> uuid.UUID:
@@ -669,14 +673,11 @@ async def _member_id(app_session: AppSessionFactory, subject: str) -> uuid.UUID:
         return member_id
 
 
-async def test_input_by_follows_whoever_last_wrote_the_input(
-    app_session: AppSessionFactory,
-) -> None:
+async def test_each_field_remembers_who_last_wrote_it(app_session: AppSessionFactory) -> None:
     """A rehearsal lends the starter's personal accounts only to a case whose
-    input they wrote (`input_by`): the input alone decides what the agent
-    does. A colleague's edit of the input makes it theirs; an edit of the
-    expectation or title, or resending the same input, changes nothing --
-    by the colleague or by the author."""
+    input and expectation they both wrote (`input_by`, `expectation_by`).
+    Each changes only with its own field and only when the text changes; a
+    title edit changes neither."""
     colleague = {
         "Authorization": "Bearer "
         + get_identity_provider().mint(tenant_id=TENANT, subject="u-colleague", role="org_admin")
@@ -687,27 +688,30 @@ async def test_input_by_follows_whoever_last_wrote_the_input(
         created = await _create_case(client, agent_id)
         path = f"/api/v1/agents/{agent_id}/tests/{created['id']}"
         author = await _member_id(app_session, "u-org_admin")
-        assert await _input_by(app_session, created["id"]) == author
+        assert await _writers(app_session, created["id"]) == (author, author)
 
         for body in (
             {"title": "Renamed"},
-            {"expectation": "Only reads"},
             {"input": "Open the invoice of ACME", "title": "Renamed again"},
+            {"expectation": "Reads the invoice, changes nothing"},
         ):
             res = await client.patch(path, json=body, headers=colleague)
             assert res.status_code == 200, res.text
-            assert await _input_by(app_session, created["id"]) == author
+            assert await _writers(app_session, created["id"]) == (author, author)
+
+        mate = await _member_id(app_session, "u-colleague")
+        res = await client.patch(path, json={"expectation": "Names X"}, headers=colleague)
+        assert res.status_code == 200, res.text
+        assert await _writers(app_session, created["id"]) == (author, mate)
 
         res = await client.patch(path, json={"input": "Refund ACME"}, headers=colleague)
         assert res.status_code == 200, res.text
-        mate = await _member_id(app_session, "u-colleague")
-        assert await _input_by(app_session, created["id"]) == mate
+        assert await _writers(app_session, created["id"]) == (mate, mate)
 
-        # The author tweaking the expectation does not make the colleague's
-        # input theirs (security review); rewriting the input does.
+        # The author taking back one field does not make the other theirs.
         res = await client.patch(path, json={"expectation": "Refunds"}, headers=_headers())
         assert res.status_code == 200, res.text
-        assert await _input_by(app_session, created["id"]) == mate
+        assert await _writers(app_session, created["id"]) == (mate, author)
         res = await client.patch(path, json={"input": "Open ACME"}, headers=_headers())
         assert res.status_code == 200, res.text
-        assert await _input_by(app_session, created["id"]) == author
+        assert await _writers(app_session, created["id"]) == (author, author)

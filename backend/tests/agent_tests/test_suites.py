@@ -66,6 +66,7 @@ async def _agent_with_cases(app_session: AppSessionFactory, n: int) -> tuple[m.A
                     input=f"question {i}",
                     expectation=f"answers {i}",
                     input_by=uuid.uuid4(),
+                    expectation_by=uuid.uuid4(),
                 )
             )
         await db.flush()
@@ -281,6 +282,7 @@ async def test_no_suite_without_cases(app_session: AppSessionFactory) -> None:
                 input="q",
                 expectation="e",
                 input_by=uuid.uuid4(),
+                expectation_by=uuid.uuid4(),
                 archived_at=dt.datetime.now(dt.UTC),
             )
         )
@@ -382,6 +384,7 @@ async def test_a_failing_grade_does_not_stop_the_sweep(
                 input="q",
                 expectation="e",
                 input_by=uuid.uuid4(),
+                expectation_by=uuid.uuid4(),
             )
         )
     suite_b = await _start(app_session, stuck, _graded_member)

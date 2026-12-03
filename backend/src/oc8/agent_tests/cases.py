@@ -86,6 +86,7 @@ async def create_case(
         source_message_id=source_message_id,
         created_by=created_by,
         input_by=created_by,
+        expectation_by=created_by,
     )
     db.add(case)
     await db.flush()

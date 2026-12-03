@@ -128,12 +128,14 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
 
     A rehearsal acts as the member who started its suite, but a case may be
     written by a colleague: their case must not read the starter's mailbox.
-    So the starter's own accounts are lent only to a case whose INPUT the
-    starter wrote last (`AgentTestCase.input_by ==
-    AgentTestSuiteRun.started_by`) -- not merely created: the input alone
-    decides what the agent does, so a colleague's edit of it makes the case
-    theirs, and the starter's edit of the expectation or title does not make
-    a colleague's input theirs. The case is
+    So the starter's own accounts are lent only to a case whose input AND
+    expectation the starter wrote last (`input_by` and `expectation_by` both
+    equal `AgentTestSuiteRun.started_by`) -- not merely created. The input
+    decides what the agent does; the expectation decides the verdict, which
+    people without run reach can read, so a colleague's expectation ("pass
+    only if the answer names X") would be an oracle on the starter's mail.
+    Each field is its own: the starter editing one does not make the
+    colleague's other one theirs. The case is
     found through its result row (`agent_run_id`), never from the run's
     context alone. Fails closed: anything that cannot be traced withholds.
     Any other run withholds nothing here."""
@@ -141,7 +143,11 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
         return False
     row = (
         await db.execute(
-            select(m.AgentTestCase.input_by, m.AgentTestSuiteRun.started_by)
+            select(
+                m.AgentTestCase.input_by,
+                m.AgentTestCase.expectation_by,
+                m.AgentTestSuiteRun.started_by,
+            )
             .select_from(m.AgentTestResult)
             .join(m.AgentTestCase, m.AgentTestCase.id == m.AgentTestResult.case_id)
             .join(m.AgentTestSuiteRun, m.AgentTestSuiteRun.id == m.AgentTestResult.suite_run_id)
@@ -156,8 +162,8 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
     ).first()
     if row is None:
         return True
-    author, starter = row
-    return author is None or starter is None or author != starter
+    input_by, expectation_by, starter = row
+    return starter is None or input_by != starter or expectation_by != starter
 
 
 def decide(

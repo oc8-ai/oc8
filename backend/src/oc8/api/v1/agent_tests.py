@@ -313,12 +313,14 @@ async def update_agent_test_case(
     case = await _case_or_404(db, agent, case_id)
     await _refuse_unless_gate_manager(request, db, actor, agent)
     changed = body.model_dump(exclude_none=True)
+    # Each field now this person's once they change it: a rehearsal lends the
+    # suite starter's personal accounts only to a case whose input (what the
+    # agent does) and expectation (the verdict anyone may read) are both the
+    # starter's. A title edit, or resending the same text, changes neither.
     if "input" in changed and changed["input"] != case.input:
-        # The input is now this person's: a rehearsal lends the suite
-        # starter's personal accounts only to a case whose input they wrote.
-        # Only the input decides what the agent does; an edit of the
-        # expectation or title leaves this as it is.
         case.input_by = actor.member.id
+    if "expectation" in changed and changed["expectation"] != case.expectation:
+        case.expectation_by = actor.member.id
     for field, value in changed.items():
         setattr(case, field, value)
     await db.flush()

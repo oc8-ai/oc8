@@ -36,13 +36,11 @@ async def _rehearse(
     run: m.AgentRun,
     *,
     starter: uuid.UUID,
-    author: uuid.UUID | None,
-    input_by: uuid.UUID | None = None,
+    author: uuid.UUID,
 ) -> uuid.UUID:
-    """Make `run` the rehearsal of a case `author` created and whose input
-    `input_by` (default: the author) last wrote, in a suite `starter`
-    started, acting as the starter (as the executor stamps it). Returns the
-    case's id."""
+    """Make `run` the rehearsal of a case `author` wrote, in a suite
+    `starter` started, acting as the starter (as the executor stamps it).
+    Returns the case's id."""
     suite = m.AgentTestSuiteRun(
         tenant_id=run.tenant_id,
         agent_id=run.agent_id,
@@ -57,7 +55,8 @@ async def _rehearse(
         input="What is open?",
         expectation="Says what is open.",
         created_by=author,
-        input_by=input_by or author,
+        input_by=author,
+        expectation_by=author,
     )
     db.add_all([suite, case])
     await db.flush()
@@ -176,11 +175,11 @@ async def test_a_shared_login_is_unaffected_for_a_colleagues_case(
 
 
 async def _isolated_world(
-    app_session: AppSessionFactory, *, author: str, input_by: str
+    app_session: AppSessionFactory, *, author: str
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
     """An agent whose odoo tool acts through the acting person's own login
-    (access mode "user"); Anna (who starts the suite) has one. `author` and
-    `input_by` name "anna" or "bob". Returns tenant, agent, run and case."""
+    (access mode "user"); Anna (who starts the suite) has one. `author` is
+    "anna" or "bob". Returns tenant, agent, run and case."""
     tenant = uuid.uuid4()
     people = {
         "anna": await member(app_session, tenant, "anna@acme.test"),
@@ -199,23 +198,21 @@ async def _isolated_world(
         db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent_id, tool_key="odoo", mode="user"))
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        case_id = await _rehearse(
-            db, run, starter=people["anna"], author=people[author], input_by=people[input_by]
-        )
+        case_id = await _rehearse(db, run, starter=people["anna"], author=people[author])
     return tenant, agent_id, run_id, case_id
 
 
-async def _starter_edits_the_expectation(
-    tenant: uuid.UUID, agent_id: uuid.UUID, case_id: uuid.UUID
+async def _edit(
+    tenant: uuid.UUID, agent_id: uuid.UUID, case_id: uuid.UUID, who: str, field: str
 ) -> None:
-    """Anna changes only the case's expectation, through the API."""
+    """`who` ("anna" or "bob") changes one field of the case, through the API."""
     from tests.connections.helpers import api, headers
 
     async with api() as client:
         res = await client.patch(
             f"/api/v1/agents/{agent_id}/tests/{case_id}",
-            json={"expectation": "Lists the leads, changes nothing."},
-            headers=headers(tenant, "anna@acme.test", role="org_admin"),
+            json={field: f"{field} by {who}"},
+            headers=headers(tenant, f"{who}@acme.test", role="org_admin"),
         )
         assert res.status_code == 200, res.text
 
@@ -228,32 +225,39 @@ async def _context(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uu
 
 
 @pytest.mark.parametrize(
-    ("author", "input_by", "starter_edits_expectation", "lends"),
+    ("author", "edits", "lends"),
     [
-        ("anna", "anna", False, True),
-        ("bob", "bob", False, False),
-        ("anna", "bob", False, False),
-        ("bob", "bob", True, False),
+        ("anna", [], True),
+        ("anna", [("anna", "expectation"), ("anna", "input"), ("anna", "title")], True),
+        ("anna", [("bob", "title")], True),
+        ("bob", [], False),
+        ("anna", [("bob", "input")], False),
+        ("anna", [("bob", "expectation")], False),
+        ("bob", [("anna", "expectation")], False),
+        ("bob", [("anna", "input")], False),
     ],
     ids=[
         "starter's case",
+        "starter edits their own case",
+        "colleague renames the starter's case",
         "colleague's case",
-        "starter's case whose input a colleague rewrote",
-        "colleague's case whose expectation the starter edited",
+        "colleague rewrites the input",
+        "colleague rewrites the expectation",
+        "starter edits only the expectation of a colleague's case",
+        "starter edits only the input of a colleague's case",
     ],
 )
-async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_input(
+async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_case(
     app_session: AppSessionFactory,
     monkeypatch: pytest.MonkeyPatch,
     author: str,
-    input_by: str,
-    starter_edits_expectation: bool,
+    edits: list[tuple[str, str]],
     lends: bool,
 ) -> None:
-    """Whose case it is: who last wrote its input (`input_by`), which alone
-    decides what the agent does -- not who created it, and not who touched
-    the expectation. A colleague's input must never run with the starter's
-    login, even after the starter edited the expectation."""
+    """Whose case it is: who last wrote its input (what the agent does) AND
+    who last wrote its expectation (the verdict anyone may read, which would
+    otherwise be an oracle on the starter's mail) -- both must be the
+    starter. Not who created it; a title changes nothing."""
     called: list[tuple[str, str | None]] = []
 
     async def fake_call(_connection_id: uuid.UUID, *, tool: str = "", **kw: Any) -> str:
@@ -261,11 +265,9 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
         return f"ok:{tool}"
 
     monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
-    tenant, agent_id, run_id, case_id = await _isolated_world(
-        app_session, author=author, input_by=input_by
-    )
-    if starter_edits_expectation:
-        await _starter_edits_the_expectation(tenant, agent_id, case_id)
+    tenant, agent_id, run_id, case_id = await _isolated_world(app_session, author=author)
+    for who, field in edits:
+        await _edit(tenant, agent_id, case_id, who, field)
 
     code, body = await _post_tools(
         tenant,
