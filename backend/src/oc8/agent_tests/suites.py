@@ -17,7 +17,7 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,6 +77,26 @@ async def _publish(suite: m.AgentTestSuiteRun) -> None:
     )
 
 
+def rehearsal_context(suite: m.AgentTestSuiteRun, case: m.AgentTestCase) -> dict[str, Any]:
+    """The context a case's rehearsal starts with. `rehearsal` holds what the
+    case said when its run was queued -- the input, the expectation and who
+    wrote each -- so a later edit changes neither whose personal accounts the
+    run may use (`agent.rehearsal.withholds_personal_accounts`) nor what the
+    judge grades against (`_verdict`). Server-set: intake strips a
+    `rehearsal` key from any other source."""
+    return {
+        "rehearsal": {
+            "suite_run_id": str(suite.id),
+            "case_id": str(case.id),
+            "input": case.input,
+            "expectation": case.expectation,
+            "input_by": str(case.input_by),
+            "expectation_by": str(case.expectation_by),
+        },
+        "task": case.input,
+    }
+
+
 async def _start_case(
     db: AsyncSession,
     suite: m.AgentTestSuiteRun,
@@ -90,10 +110,7 @@ async def _start_case(
         db,
         tenant_id=suite.tenant_id,
         agent_id=suite.agent_id,
-        context={
-            "rehearsal": {"suite_run_id": str(suite.id), "case_id": str(case.id)},
-            "task": case.input,
-        },
+        context=rehearsal_context(suite, case),
         source=REHEARSAL_SOURCE,
         idempotency_key=f"agent-test:{suite.id}:{case.id}",
     )
@@ -230,12 +247,15 @@ async def _verdict(
 ) -> judge.Verdict:
     if run.state != RunState.DONE.value:
         return judge.Verdict("error", f"The test run did not finish: {run.state}")
-    case = await db.get(m.AgentTestCase, case_id)
     agent = await db.get(m.Agent, suite.agent_id)
+    # Graded against the case as it was when its run was queued
+    # (`rehearsal_context`), never the live row: an expectation changed while
+    # the suite ran would turn the verdict into an oracle on what the run saw.
+    ctx = run.context or {}
+    case = judge.GradedCase.of_run(case_id, ctx.get("rehearsal"))
     if case is None or agent is None:
         return judge.Verdict("error", "The test case or its agent is gone.")
     # Read as the run detail reads them (`api/v1/run.run_to_dto`).
-    ctx = run.context or {}
     output = ctx.get("output")
     return await judge.grade(
         db,

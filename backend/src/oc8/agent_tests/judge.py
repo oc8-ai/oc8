@@ -52,6 +52,28 @@ SYSTEM_PROMPT = (
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 
 
+@dataclass(frozen=True)
+class GradedCase:
+    """The case as the judge grades it: what it said when its rehearsal was
+    queued (`suites.rehearsal_context`), not the live row. An
+    `m.AgentTestCase` has the same shape."""
+
+    id: uuid.UUID
+    input: str
+    expectation: str
+
+    @classmethod
+    def of_run(cls, case_id: uuid.UUID, snapshot: Any) -> GradedCase | None:
+        """From a rehearsal run's `rehearsal` context; None when it holds no
+        input or expectation (nothing to grade against: an error)."""
+        if not isinstance(snapshot, dict):
+            return None
+        task, expected = snapshot.get("input"), snapshot.get("expectation")
+        if not isinstance(task, str) or not isinstance(expected, str):
+            return None
+        return cls(case_id, task, expected)
+
+
 @dataclass
 class Verdict:
     verdict: Literal["pass", "fail", "error"]
@@ -74,7 +96,7 @@ def _calls_for_judge(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def judge_prompt(
-    *, case: m.AgentTestCase, answer: str, tool_calls: list[dict[str, Any]]
+    *, case: GradedCase | m.AgentTestCase, answer: str, tool_calls: list[dict[str, Any]]
 ) -> list[NeutralMessage]:
     """The system prompt, then the whole test as ONE JSON-encoded object, so
     nothing the agent or a tool wrote can pass for a part of the prompt."""
@@ -135,7 +157,7 @@ async def grade(
     *,
     tenant_id: uuid.UUID,
     agent: m.Agent,
-    case: m.AgentTestCase,
+    case: GradedCase | m.AgentTestCase,
     answer: str,
     tool_calls: list[dict[str, Any]],
     run: m.AgentRun | None = None,

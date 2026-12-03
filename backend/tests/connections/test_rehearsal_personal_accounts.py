@@ -31,23 +31,7 @@ async def run_mcp_env(db: Any, **kw: Any) -> Any:
     return await resolve(db, **kw)
 
 
-async def _rehearse(
-    db: Any,
-    run: m.AgentRun,
-    *,
-    starter: uuid.UUID,
-    author: uuid.UUID,
-) -> uuid.UUID:
-    """Make `run` the rehearsal of a case `author` wrote, in a suite
-    `starter` started, acting as the starter (as the executor stamps it).
-    Returns the case's id."""
-    suite = m.AgentTestSuiteRun(
-        tenant_id=run.tenant_id,
-        agent_id=run.agent_id,
-        payload={},
-        payload_hash=payload_hash({}),
-        started_by=starter,
-    )
+async def _new_case(db: Any, run: m.AgentRun, author: uuid.UUID) -> m.AgentTestCase:
     case = m.AgentTestCase(
         tenant_id=run.tenant_id,
         agent_id=run.agent_id,
@@ -58,7 +42,27 @@ async def _rehearse(
         input_by=author,
         expectation_by=author,
     )
-    db.add_all([suite, case])
+    db.add(case)
+    await db.flush()
+    return case
+
+
+async def _rehearse_case(
+    db: Any, run: m.AgentRun, *, starter: uuid.UUID, case: m.AgentTestCase
+) -> None:
+    """Make `run` the rehearsal of `case` as it is now, in a suite `starter`
+    started, acting as the starter: the context `suites.start_suite` queues it
+    with (`rehearsal_context`), plus what the executor stamps."""
+    from oc8.agent_tests.suites import rehearsal_context
+
+    suite = m.AgentTestSuiteRun(
+        tenant_id=run.tenant_id,
+        agent_id=run.agent_id,
+        payload={},
+        payload_hash=payload_hash({}),
+        started_by=starter,
+    )
+    db.add(suite)
     await db.flush()
     db.add(
         m.AgentTestResult(
@@ -70,12 +74,16 @@ async def _rehearse(
     run.source = "rehearsal"
     run.context = {
         **(run.context or {}),
-        "rehearsal": {"suite_run_id": str(suite.id), "case_id": str(case.id)},
+        **rehearsal_context(suite, case),
         "originating_operator": starter_row.subject,
         "on_behalf_of": str(starter),
     }
     await db.flush()
-    return case.id
+
+
+async def _rehearse(db: Any, run: m.AgentRun, *, starter: uuid.UUID, author: uuid.UUID) -> None:
+    """`run` rehearses a new case `author` wrote, in a suite `starter` started."""
+    await _rehearse_case(db, run, starter=starter, case=await _new_case(db, run, author))
 
 
 async def _oauth_world(
@@ -176,10 +184,11 @@ async def test_a_shared_login_is_unaffected_for_a_colleagues_case(
 
 async def _isolated_world(
     app_session: AppSessionFactory, *, author: str
-) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, dict[str, uuid.UUID]]:
     """An agent whose odoo tool acts through the acting person's own login
-    (access mode "user"); Anna (who starts the suite) has one. `author` is
-    "anna" or "bob". Returns tenant, agent, run and case."""
+    (access mode "user"); Anna (who starts the suite) has one. `author`
+    ("anna" or "bob") writes a case. Returns tenant, agent, run, case and the
+    two people's member ids."""
     tenant = uuid.uuid4()
     people = {
         "anna": await member(app_session, tenant, "anna@acme.test"),
@@ -198,8 +207,23 @@ async def _isolated_world(
         db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent_id, tool_key="odoo", mode="user"))
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        case_id = await _rehearse(db, run, starter=people["anna"], author=people[author])
-    return tenant, agent_id, run_id, case_id
+        case = await _new_case(db, run, people[author])
+    return tenant, agent_id, run_id, case.id, people
+
+
+async def _queue(
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    run_id: uuid.UUID,
+    case_id: uuid.UUID,
+    starter: uuid.UUID,
+) -> None:
+    """The suite starts: the run is queued with the case as it is now."""
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        case = await db.get(m.AgentTestCase, case_id)
+        assert run is not None and case is not None
+        await _rehearse_case(db, run, starter=starter, case=case)
 
 
 async def _edit(
@@ -225,16 +249,18 @@ async def _context(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uu
 
 
 @pytest.mark.parametrize(
-    ("author", "edits", "lends"),
+    ("author", "edits", "edits_while_running", "lends"),
     [
-        ("anna", [], True),
-        ("anna", [("anna", "expectation"), ("anna", "input"), ("anna", "title")], True),
-        ("anna", [("bob", "title")], True),
-        ("bob", [], False),
-        ("anna", [("bob", "input")], False),
-        ("anna", [("bob", "expectation")], False),
-        ("bob", [("anna", "expectation")], False),
-        ("bob", [("anna", "input")], False),
+        ("anna", [], [], True),
+        ("anna", [("anna", "expectation"), ("anna", "input"), ("anna", "title")], [], True),
+        ("anna", [("bob", "title")], [], True),
+        ("bob", [], [], False),
+        ("anna", [("bob", "input")], [], False),
+        ("anna", [("bob", "expectation")], [], False),
+        ("bob", [("anna", "expectation")], [], False),
+        ("bob", [("anna", "input")], [], False),
+        ("anna", [], [("bob", "expectation"), ("bob", "input")], True),
+        ("anna", [("bob", "expectation")], [("anna", "expectation")], False),
     ],
     ids=[
         "starter's case",
@@ -245,6 +271,8 @@ async def _context(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uu
         "colleague rewrites the expectation",
         "starter edits only the expectation of a colleague's case",
         "starter edits only the input of a colleague's case",
+        "colleague edits while it runs: the snapshot counts",
+        "starter takes the expectation back while it runs: the snapshot counts",
     ],
 )
 async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_case(
@@ -252,12 +280,15 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
     monkeypatch: pytest.MonkeyPatch,
     author: str,
     edits: list[tuple[str, str]],
+    edits_while_running: list[tuple[str, str]],
     lends: bool,
 ) -> None:
     """Whose case it is: who last wrote its input (what the agent does) AND
     who last wrote its expectation (the verdict anyone may read, which would
     otherwise be an oracle on the starter's mail) -- both must be the
-    starter. Not who created it; a title changes nothing."""
+    starter. Not who created it; a title changes nothing. Decided from the
+    case as it was when its run was queued: an edit while the run is under
+    way changes nothing."""
     called: list[tuple[str, str | None]] = []
 
     async def fake_call(_connection_id: uuid.UUID, *, tool: str = "", **kw: Any) -> str:
@@ -265,8 +296,11 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
         return f"ok:{tool}"
 
     monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
-    tenant, agent_id, run_id, case_id = await _isolated_world(app_session, author=author)
+    tenant, agent_id, run_id, case_id, people = await _isolated_world(app_session, author=author)
     for who, field in edits:
+        await _edit(tenant, agent_id, case_id, who, field)
+    await _queue(app_session, tenant, run_id, case_id, people["anna"])
+    for who, field in edits_while_running:
         await _edit(tenant, agent_id, case_id, who, field)
 
     code, body = await _post_tools(

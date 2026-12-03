@@ -14,6 +14,7 @@ executes. An unknown control name is simulated.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -122,6 +123,13 @@ def is_rehearsal(run: Any) -> bool:
     return isinstance(rehearsal, dict) and bool(rehearsal.get("suite_run_id"))
 
 
+def _uuid(raw: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
 async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) -> bool:
     """Whether `run` is a rehearsal that must not use the acting member's
     PERSONAL accounts (their own sign-in or login).
@@ -129,40 +137,40 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
     A rehearsal acts as the member who started its suite, but a case may be
     written by a colleague: their case must not read the starter's mailbox.
     So the starter's own accounts are lent only to a case whose input AND
-    expectation the starter wrote last (`input_by` and `expectation_by` both
-    equal `AgentTestSuiteRun.started_by`) -- not merely created. The input
+    expectation the starter wrote last -- not merely created. The input
     decides what the agent does; the expectation decides the verdict, which
     people without run reach can read, so a colleague's expectation ("pass
     only if the answer names X") would be an oracle on the starter's mail.
-    Each field is its own: the starter editing one does not make the
-    colleague's other one theirs. The case is
-    found through its result row (`agent_run_id`), never from the run's
-    context alone. Fails closed: anything that cannot be traced withholds.
-    Any other run withholds nothing here."""
+
+    Who wrote them is read from the snapshot the run was queued with
+    (`suites.rehearsal_context`: `input_by`, `expectation_by`), so an edit
+    while the suite runs changes nothing; the judge grades against the same
+    snapshot. The suite (and so its starter) is found through the run's
+    result row (`agent_run_id`) for the case the snapshot names, never from
+    the context alone. Fails closed: anything that cannot be traced
+    withholds. Any other run withholds nothing here."""
     if run is None or getattr(run, "source", None) != REHEARSAL_SOURCE:
         return False
-    row = (
-        await db.execute(
-            select(
-                m.AgentTestCase.input_by,
-                m.AgentTestCase.expectation_by,
-                m.AgentTestSuiteRun.started_by,
-            )
-            .select_from(m.AgentTestResult)
-            .join(m.AgentTestCase, m.AgentTestCase.id == m.AgentTestResult.case_id)
-            .join(m.AgentTestSuiteRun, m.AgentTestSuiteRun.id == m.AgentTestResult.suite_run_id)
-            .where(
-                m.AgentTestResult.agent_run_id == run.id,
-                m.AgentTestResult.tenant_id == run.tenant_id,
-                m.AgentTestCase.agent_id == run.agent_id,
-                m.AgentTestSuiteRun.agent_id == run.agent_id,
-            )
-            .limit(1)
-        )
-    ).first()
-    if row is None:
+    snapshot = (run.context or {}).get("rehearsal")
+    if not isinstance(snapshot, dict):
         return True
-    input_by, expectation_by, starter = row
+    case_id = _uuid(snapshot.get("case_id"))
+    input_by = _uuid(snapshot.get("input_by"))
+    expectation_by = _uuid(snapshot.get("expectation_by"))
+    if case_id is None or input_by is None or expectation_by is None:
+        return True
+    starter = await db.scalar(
+        select(m.AgentTestSuiteRun.started_by)
+        .select_from(m.AgentTestResult)
+        .join(m.AgentTestSuiteRun, m.AgentTestSuiteRun.id == m.AgentTestResult.suite_run_id)
+        .where(
+            m.AgentTestResult.agent_run_id == run.id,
+            m.AgentTestResult.case_id == case_id,
+            m.AgentTestResult.tenant_id == run.tenant_id,
+            m.AgentTestSuiteRun.agent_id == run.agent_id,
+        )
+        .limit(1)
+    )
     return starter is None or input_by != starter or expectation_by != starter
 
 

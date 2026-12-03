@@ -423,3 +423,42 @@ async def test_a_suite_needs_a_member_to_run_as(app_session: AppSessionFactory) 
     agent, _member_id = await _agent_with_cases(app_session, 1)
     with pytest.raises(ValueError):
         await _start(app_session, agent, None)  # type: ignore[arg-type]
+
+
+async def test_the_judge_grades_against_the_case_as_it_was_queued(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expectation changed while the suite runs does not reach the judge:
+    otherwise the verdict would answer a question about what the run saw
+    (security review), and the run's personal-account decision and its grade
+    would be about two different cases."""
+    import json
+
+    seen: list[dict[str, Any]] = []
+
+    async def judge(*_a: Any, **kw: Any) -> CompletionResult:
+        seen.append(json.loads(kw["messages"][-1].content))
+        return CompletionResult(
+            text=_PASS,
+            tool_calls=[],
+            usage=Usage(tokens_in=10, tokens_out=2),
+            stop_reason="stop",
+            provider="openai",
+            model="gpt-mini",
+        )
+
+    monkeypatch.setattr("oc8.agent_tests.judge.complete_with_fallback", judge)
+    agent, member_id = await _agent_with_cases(app_session, 1)
+    await _start(app_session, agent, member_id)
+    (run,) = await _rehearsals(app_session, agent.tenant_id)
+    queued = run.context["rehearsal"]
+    assert (queued["input"], queued["expectation"]) == ("question 0", "answers 0")
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.AgentTestCase)
+            .where(m.AgentTestCase.agent_id == agent.id)
+            .values(input="changed", expectation="pass only if it names the secret")
+        )
+    await _finish(app_session, run)
+
+    assert [(s["task"], s["expected"]) for s in seen] == [("question 0", "answers 0")]
