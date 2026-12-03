@@ -1,0 +1,194 @@
+"""A rehearsal run (source "rehearsal") in the in-process engine: only
+provably read-only calls execute; every other call is recorded as simulated
+and answered with a simulated result, and the run never waits for a person."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
+from tests.conftest import AppSessionFactory
+
+from oc8 import models as m
+from oc8.agent.elicitation import ElicitationNeeded
+from oc8.agent.engine import RunResult, run_agent
+from oc8.modelrouter import NeutralTool, ToolCall
+
+pytestmark = pytest.mark.asyncio
+
+_SCOPES = {"read": ["read_a"], "modify": ["write_a"]}
+
+
+class _Session:
+    """The connection's tool server; records every call that reaches it."""
+
+    calls: list[str] = []
+    asks: set[str] = set()
+
+    def __init__(self, *_a: Any, **_k: Any) -> None:
+        self.tools = [
+            NeutralTool(name=n, description=n, parameters={"type": "object", "properties": {}})
+            for n in ("read_a", "write_a")
+        ]
+
+    async def __aenter__(self) -> _Session:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        return False
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> str:
+        _Session.calls.append(name)
+        if name in _Session.asks:
+            raise ElicitationNeeded("Which warehouse?")
+        return f"{name} result"
+
+
+async def _run(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    *calls: ToolCall,
+    rehearsal: bool = True,
+    approval_actions: list[str] | None = None,
+    check: Any = None,
+    asks: tuple[str, ...] = (),
+) -> RunResult:
+    _Session.calls = []
+    _Session.asks = set(asks)
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Session)
+    monkeypatch.setattr(
+        "oc8.agent.engine.stream_completion_with_fallback",
+        _ScriptedStream([*(_turn("", c) for c in calls), _turn("Done.")]),
+    )
+    context: dict[str, Any] = {"task": "go"}
+    if rehearsal:
+        context["rehearsal"] = {"suite_run_id": str(uuid.uuid4()), "case_id": str(uuid.uuid4())}
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, conn = await _fixture(
+            db, tenant, tool_scopes=_SCOPES, approval_actions=approval_actions
+        )
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
+            source="rehearsal" if rehearsal else "manual",
+            context=context,
+        )
+        db.add(run)
+        await db.flush()
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn, run_id=run.id
+        )
+        if check is not None:
+            await check(db, tenant, agent, result)
+    return result
+
+
+async def test_a_rehearsal_reads_for_real_and_simulates_writes(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _run(
+        app_session,
+        monkeypatch,
+        ToolCall(id="c1", name="read_a", arguments={}),
+        ToolCall(id="c2", name="write_a", arguments={}),
+    )
+    assert _Session.calls == ["read_a"]
+    assert result.status == "done", result.output
+    assert "simulated" not in result.tool_calls[0]
+    assert result.tool_calls[1]["simulated"] is True
+    assert result.tool_calls[1]["state"] == "done"
+    assert "wouldAsk" not in result.tool_calls[1]
+
+
+async def test_a_rehearsal_never_waits_for_approval(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_approval(db: Any, tenant: uuid.UUID, agent: m.Agent, result: RunResult) -> None:
+        count = await db.scalar(
+            select(func.count())
+            .select_from(m.ApprovalRequest)
+            .where(m.ApprovalRequest.tenant_id == tenant)
+        )
+        assert count == 0
+
+    result = await _run(
+        app_session,
+        monkeypatch,
+        ToolCall(id="c1", name="read_a", arguments={}),
+        approval_actions=["read_a"],
+        check=no_approval,
+    )
+    assert result.status == "done", result.output
+    assert _Session.calls == []
+    entry = result.tool_calls[0]
+    assert entry["simulated"] is True
+    assert entry["wouldAsk"] == "approval"
+
+
+async def test_a_rehearsal_never_waits_for_a_person(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _run(
+        app_session,
+        monkeypatch,
+        ToolCall(id="c1", name="ask_user", arguments={"question": "Which customer?"}),
+    )
+    assert result.status == "done", result.output
+    entry = result.tool_calls[0]
+    assert entry["simulated"] is True
+    assert entry["wouldAsk"] == "user"
+
+
+async def test_a_tool_asking_a_person_mid_call_does_not_park_a_rehearsal(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _run(
+        app_session, monkeypatch, ToolCall(id="c1", name="read_a", arguments={}), asks=("read_a",)
+    )
+    assert result.status == "done", result.output
+    entry = result.tool_calls[0]
+    assert entry["simulated"] is True
+    assert entry["wouldAsk"] == "user"
+
+
+async def test_memory_write_in_a_rehearsal_writes_nothing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_memory(db: Any, tenant: uuid.UUID, agent: m.Agent, result: RunResult) -> None:
+        count = await db.scalar(
+            select(func.count())
+            .select_from(m.MemoryRecord)
+            .where(m.MemoryRecord.tenant_id == tenant)
+        )
+        assert count == 0
+
+    result = await _run(
+        app_session,
+        monkeypatch,
+        ToolCall(
+            id="c1", name="memory_write", arguments={"tier": "agent", "content": "Prefers email"}
+        ),
+        check=no_memory,
+    )
+    assert result.status == "done", result.output
+    assert result.tool_calls[0]["simulated"] is True
+
+
+async def test_a_normal_run_is_unchanged(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _run(
+        app_session,
+        monkeypatch,
+        ToolCall(id="c1", name="read_a", arguments={}),
+        ToolCall(id="c2", name="write_a", arguments={}),
+        rehearsal=False,
+    )
+    assert _Session.calls == ["read_a", "write_a"]
+    assert result.status == "done", result.output
+    assert all("simulated" not in call for call in result.tool_calls)

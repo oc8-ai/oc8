@@ -14,9 +14,12 @@ executes. An unknown control name is simulated.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from oc8.agent.control_tools import CONTROL_TOOL_NAMES
+from oc8.edition.tools import edition_tool_writes
 
 REHEARSAL_SOURCE = "rehearsal"
 
@@ -122,6 +125,35 @@ def decide(
     if is_control:
         return None if tool_name in SAFE_CONTROL_TOOLS else Simulated(_CHANGING)
     return None if tier == "read" else Simulated(_CHANGING)
+
+
+def decide_dispatch(
+    tool_name: str,
+    *,
+    edition: bool,
+    skill: bool,
+    tier: Callable[[], str],
+    needs_approval: bool = False,
+) -> Simulated | None:
+    """`decide` for a call as the core dispatcher would route it
+    (`execute_control_tool`): an edition tool first, then a control tool,
+    then a skill load; anything else is a connection's tool, tiered by `tier`.
+
+    An edition tool runs only when it is registered as not writing; one whose
+    `writes` is unknown is a side effect."""
+    if edition:
+        writes = edition_tool_writes(tool_name)
+        return decide(
+            tool_name,
+            tier="read" if writes is False else "modify",
+            is_control=False,
+            needs_approval=needs_approval,
+        )
+    if tool_name in CONTROL_TOOL_NAMES:
+        return decide(tool_name, tier="read", is_control=True, needs_approval=needs_approval)
+    if skill:
+        return decide(tool_name, tier="read", is_control=False, needs_approval=needs_approval)
+    return decide(tool_name, tier=tier(), is_control=False, needs_approval=needs_approval)
 
 
 def human_wait(kind: str) -> Simulated:

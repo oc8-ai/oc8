@@ -231,7 +231,12 @@ async def runtime_supports_rehearsal(db: AsyncSession, agent: m.Agent) -> bool:
     """Whether the agent's runtime honours rehearsal runs (simulating every
     call that is not provably read-only). Built-ins do; a plugin runtime must
     declare `rehearsal` -- one that does not would execute real side effects."""
-    resolved = await resolve_runtime_plugin(db, tenant_id=agent.tenant_id, agent=agent)
+    try:
+        resolved = await resolve_runtime_plugin(db, tenant_id=agent.tenant_id, agent=agent)
+    except RuntimeResolutionError:
+        # A pinned runtime that is not installed cannot run anything; it
+        # certainly cannot be trusted to simulate side effects.
+        return False
     if resolved is None:
         return True
     _, version = resolved

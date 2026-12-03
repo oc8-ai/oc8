@@ -26,6 +26,8 @@ from oc8.runtime.registry import (
 def test_every_control_tool_is_classified() -> None:
     classified = SAFE_CONTROL_TOOLS | SIMULATED_CONTROL_TOOLS
     assert classified >= set(CONTROL_TOOL_NAMES) | COPILOT_TOOL_NAMES | BUILDER_TOOL_NAMES
+    # Exact: a name added to a set but not to the control tools is a stale entry.
+    assert classified == set(CONTROL_TOOL_NAMES)
     assert not (SAFE_CONTROL_TOOLS & SIMULATED_CONTROL_TOOLS)
 
 
@@ -67,3 +69,16 @@ async def test_only_builtin_runtimes_support_rehearsal(app_session: AppSessionFa
             db.add(agent)
             await db.flush()
             assert await runtime_supports_rehearsal(db, agent) is expected
+
+
+async def test_a_runtime_that_is_not_installed_does_not_support_rehearsal(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        agent = m.Agent(
+            tenant_id=tenant, department_id=uuid.uuid4(), name="A", runtime_ref=str(uuid.uuid4())
+        )
+        db.add(agent)
+        await db.flush()
+        assert await runtime_supports_rehearsal(db, agent) is False
