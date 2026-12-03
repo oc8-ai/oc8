@@ -614,6 +614,11 @@ msgstr "Werk ook de {count} agents bij die deze skill gebruiken"
 msgid "Always allow for me"
 msgstr "Altijd toestaan voor mij"
 
+#, fuzzy
+#| msgid "Always allow for me"
+msgid "Always allow web search"
+msgstr "Altijd toestaan voor mij"
+
 msgid "Always-allowed tools"
 msgstr "Altijd toegestane hulpmiddelen"
 
@@ -4830,11 +4835,21 @@ msgstr "Alleen deze acties"
 msgid "Only these surfaces (optional)"
 msgstr "Alleen deze oppervlakken (optioneel)"
 
+#, fuzzy
+#| msgid "No activity yet for this agent."
+msgid "Only this host, only for you, for this agent."
+msgstr "Nog geen activiteit voor deze agent."
+
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
 msgstr "Alleen deze tool op deze verbinding, alleen voor jou, alleen acties die gegevens wijzigen — nooit iets verwijderen of naar buiten sturen."
 
 msgid "Only visible to you"
 msgstr "Alleen zichtbaar voor jou"
+
+#, fuzzy
+#| msgid "Feedback is not counted for this agent."
+msgid "Only web searches, only for you, for this agent."
+msgstr "Feedback wordt niet meegeteld voor deze agent."
 
 msgid "Only you and your Copilot read what you write here."
 msgstr ""
@@ -7968,6 +7983,11 @@ msgstr "We sturen een zescijferige code naar het e-mailadres waarmee je inlogt. 
 
 msgid "Web"
 msgstr "Web"
+
+#, fuzzy
+#| msgid "Web search"
+msgid "web search"
+msgstr "Zoeken op het web"
 
 msgid "Web search"
 msgstr "Zoeken op het web"
