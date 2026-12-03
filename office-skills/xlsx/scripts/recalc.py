@@ -24,6 +24,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 from xml.parsers import expat
 
 from office.soffice import get_soffice_env, harden_profile, profile_is_hardened, run_soffice
@@ -219,19 +220,88 @@ def _cut_external_targets(path):
         # Data connections (web queries, databases) go: LibreOffice's copy
         # needs none of them to compute formulas.
         # Query tables lose their connection and their own relationships.
+        # Found by what the package's relationships say they are -- whatever
+        # their part is called -- and, as well, by the usual part names.
+        by_type = _data_connection_parts(archive, members)
+        names = _members_by_name(members)
         for item in members:
             lowered = item.filename.lower()
-            if posixpath.basename(lowered) == "connections.xml":
+            kind = by_type.get(item.filename)
+            if kind == "connections" or posixpath.basename(lowered) == "connections.xml":
                 cut[item.filename] = _EMPTY_CONNECTIONS
-            elif "/querytables/" in f"/{lowered}":
+            elif kind == "querytable" or "/querytables/" in f"/{lowered}":
                 if lowered.endswith(".rels"):
                     cut[item.filename] = _NO_RELATIONSHIPS
-                elif lowered.endswith(".xml"):
-                    name = re.search(rb"""\bname\s*=\s*["']([^"'<>&]{1,255})["']""", archive.read(item))
-                    cut[item.filename] = _IDLE_QUERY_TABLE % (name[1] if name else b"Query")
+                    continue
+                name = re.search(rb"""\bname\s*=\s*["']([^"'<>&]{1,255})["']""", archive.read(item))
+                cut[item.filename] = _IDLE_QUERY_TABLE % (name[1] if name else b"Query")
+                # Its own relationships go too, wherever the part is.
+                folder, part = posixpath.split(item.filename.replace("\\", "/"))
+                own_rels = names.get(posixpath.join(folder, "_rels", f"{part}.rels").casefold())
+                if own_rels is not None:
+                    cut[own_rels] = _NO_RELATIONSHIPS
     if cut:
         _replace_parts(path, cut)
     return len(cut)
+
+
+#: Relationship types (their last segment, case folded) whose target is a
+#: data connection LibreOffice could refresh: the workbook's connections part
+#: and a sheet's query tables.
+_DATA_CONNECTION_TYPES = {"connections": "connections", "querytable": "querytable"}
+
+
+class UnsafeDataConnection(ValueError):
+    pass
+
+
+def _members_by_name(members):
+    """Case-folded member name -> the member's own name."""
+    return {item.filename.replace("\\", "/").casefold(): item.filename for item in members}
+
+
+def _data_connection_parts(archive, members):
+    """Member name -> "connections" or "querytable", for every part a
+    relationship of that type points at, in any .rels of the package.
+    Fails closed: a relationship of that type whose target cannot be told
+    to be exactly one member is refused (`UnsafeDataConnection`)."""
+    names = _members_by_name(members)
+    found = {}
+    for item in members:
+        if not item.filename.lower().endswith(".rels"):
+            continue
+        rels_name = item.filename.replace("\\", "/")
+        # "<folder>/_rels/<part>.rels" describes "<folder>/<part>".
+        base = posixpath.dirname(posixpath.dirname(rels_name))
+        for rel in _xml(archive.read(item), item.filename):
+            if not str(rel.tag).endswith("Relationship"):
+                continue
+            kind = _DATA_CONNECTION_TYPES.get(
+                (rel.get("Type") or "").rstrip("/").rsplit("/", 1)[-1].casefold()
+            )
+            if kind is None:
+                continue
+            if (rel.get("TargetMode") or "").casefold() == "external":
+                continue  # not a part; its target is cut to about:blank above
+            target = unquote(rel.get("Target") or "").replace("\\", "/")
+            if not target:
+                raise UnsafeDataConnection(
+                    f"a data connection in {item.filename} names no part"
+                )
+            if target.startswith("/"):
+                resolved = posixpath.normpath(target.lstrip("/"))
+            else:
+                resolved = posixpath.normpath(posixpath.join(base, target))
+            member = names.get(resolved.casefold())
+            if member is None or resolved.startswith("../"):
+                raise UnsafeDataConnection(
+                    f"a data connection in {item.filename} points at {target!r}, "
+                    "which is not a part of the package"
+                )
+            if found.get(member, kind) != kind:
+                raise UnsafeDataConnection(f"{member} is named as two kinds of data connection")
+            found[member] = kind
+    return found
 
 
 def _network_formulas(path):
@@ -372,6 +442,14 @@ def recalc(filename, timeout=30, force=False):
             shutil.copyfile(abs_path, copy)
             profile_dir.mkdir()
             _cut_external_targets(copy)
+        except UnsafeDataConnection as e:
+            return {
+                "error": (
+                    f"unsafe data connection: {e}. recalc.py does not recalculate a workbook "
+                    f"whose data connections it cannot switch off; {filename} is unchanged. "
+                    "Tell the user."
+                )
+            }
         except (OSError, zipfile.BadZipFile, ValueError) as e:
             return {"error": f"Could not copy {filename} for LibreOffice to work on: {e}"}
         return _recalc_with_profile(filename, abs_path, copy, timeout, profile_dir)
