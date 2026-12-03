@@ -596,6 +596,9 @@ msgstr ""
 msgid "Always allow for me"
 msgstr ""
 
+msgid "Always allow web search"
+msgstr ""
+
 msgid "Always-allowed tools"
 msgstr ""
 
@@ -4742,10 +4745,16 @@ msgstr ""
 msgid "Only these surfaces (optional)"
 msgstr ""
 
+msgid "Only this host, only for you, for this agent."
+msgstr ""
+
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
 msgstr ""
 
 msgid "Only visible to you"
+msgstr ""
+
+msgid "Only web searches, only for you, for this agent."
 msgstr ""
 
 msgid "Only you and your Copilot read what you write here."
@@ -7833,6 +7842,9 @@ msgid "We send a 6-digit code to your sign-in email. Enter it to confirm the add
 msgstr ""
 
 msgid "Web"
+msgstr ""
+
+msgid "web search"
 msgstr ""
 
 msgid "Web search"
