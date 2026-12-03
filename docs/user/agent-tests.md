@@ -41,8 +41,13 @@ A rehearsal is safe by design:
 - Rehearsals do not appear in run history, statistics or feedback counts, and
   trigger no notifications, messages or learning.
 
-A rehearsal runs as the person who started it, so personal connections resolve
-as that person.
+A rehearsal runs as the person who started it. Your **personal** connections
+(your own sign-in or login for a system) are used only for the cases **you
+created**. In a case a colleague wrote, a tool that needs your personal account
+does not run: the test records that it would have needed a connected account,
+and the agent carries on. This way a colleague's case cannot read your mailbox
+or act through your login. Connections the agent uses through a shared or
+service account work in every case.
 
 Tests check **the agent's configuration**: prompt, skills assigned, tools,
 model and settings. They do not cover what is inside a skill's files or in the
@@ -99,7 +104,8 @@ Nothing is saved until you confirm. There is no list of other people's feedback.
 Tests need a runtime that can rehearse safely. The built-in in-process and
 isolated runtimes can. For Claude Code, Codex and plugin runtimes the Tests tab
 says **Tests are not available for this runtime**, no suite can start, and the
-gate does nothing (warn and block alike).
+gate does nothing (warn and block alike). This holds even for a plugin runtime
+that says it supports tests.
 
 ## See also
 

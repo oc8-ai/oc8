@@ -18,6 +18,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
 from oc8.agent.control_tools import CONTROL_TOOL_NAMES
 from oc8.edition.tools import edition_tool_writes
 
@@ -116,6 +120,40 @@ def is_rehearsal(run: Any) -> bool:
         return False
     rehearsal = (getattr(run, "context", None) or {}).get("rehearsal")
     return isinstance(rehearsal, dict) and bool(rehearsal.get("suite_run_id"))
+
+
+async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) -> bool:
+    """Whether `run` is a rehearsal that must not use the acting member's
+    PERSONAL accounts (their own sign-in or login).
+
+    A rehearsal acts as the member who started its suite, but a case may be
+    written by a colleague: their case must not read the starter's mailbox.
+    So the starter's own accounts are lent only to a case the starter created
+    (`AgentTestCase.created_by == AgentTestSuiteRun.started_by`). The case is
+    found through its result row (`agent_run_id`), never from the run's
+    context alone. Fails closed: anything that cannot be traced withholds.
+    Any other run withholds nothing here."""
+    if run is None or getattr(run, "source", None) != REHEARSAL_SOURCE:
+        return False
+    row = (
+        await db.execute(
+            select(m.AgentTestCase.created_by, m.AgentTestSuiteRun.started_by)
+            .select_from(m.AgentTestResult)
+            .join(m.AgentTestCase, m.AgentTestCase.id == m.AgentTestResult.case_id)
+            .join(m.AgentTestSuiteRun, m.AgentTestSuiteRun.id == m.AgentTestResult.suite_run_id)
+            .where(
+                m.AgentTestResult.agent_run_id == run.id,
+                m.AgentTestResult.tenant_id == run.tenant_id,
+                m.AgentTestCase.agent_id == run.agent_id,
+                m.AgentTestSuiteRun.agent_id == run.agent_id,
+            )
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        return True
+    author, starter = row
+    return author is None or starter is None or author != starter
 
 
 def decide(
