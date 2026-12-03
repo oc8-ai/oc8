@@ -32,6 +32,7 @@ from sqlalchemy import func, select
 from oc8 import models as m
 from oc8.agent.harness.stages.b_approval import autonomy_grants_of, autonomy_of
 from oc8.agent.usage_limits import current_usage
+from oc8.agent_tests.suites import suites_of_versions
 from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import (
     diff_payloads,
@@ -430,9 +431,13 @@ async def list_agent_versions(
         .scalars()
         .all()
     )
+    # One query for every listed version's tests, not one per row.
+    suites = await suites_of_versions(db, [row.id for row in rows])
     return Page(
         items=[
-            agent_version_to_summary_dto(row, current_version_id=agent.current_version_id)
+            agent_version_to_summary_dto(
+                row, current_version_id=agent.current_version_id, test_suite=suites.get(row.id)
+            )
             for row in rows
         ],
         total_count=total_count,
@@ -516,7 +521,10 @@ async def get_agent_version(
     """
     agent = await _visible_agent_or_404(request, db, actor, agent_id)
     row = await _version_or_404(db, agent, version_no)
-    return agent_version_to_dto(row, current_version_id=agent.current_version_id)
+    suites = await suites_of_versions(db, [row.id])
+    return agent_version_to_dto(
+        row, current_version_id=agent.current_version_id, test_suite=suites.get(row.id)
+    )
 
 
 @router.get(

@@ -224,6 +224,30 @@ class InstructionsRequest(CamelModel):
     instructions: str = ""
 
 
+class AgentTestCaseCreateRequest(CamelModel):
+    """Body of `POST /agents/{id}/tests`. `source_message_id` names the chat
+    message a case made from feedback started from."""
+
+    title: str = Field(min_length=1, max_length=200)
+    input: str = Field(min_length=1, max_length=20_000)
+    expectation: str = Field(min_length=1, max_length=5_000)
+    source: Literal["manual", "feedback"] = "manual"
+    source_message_id: uuid.UUID | None = None
+
+
+class AgentTestCaseUpdateRequest(CamelModel):
+    """Body of `PATCH /agents/{id}/tests/{case_id}`: only the fields given
+    change."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    input: str | None = Field(default=None, min_length=1, max_length=20_000)
+    expectation: str | None = Field(default=None, min_length=1, max_length=5_000)
+
+
+class AgentTestGateRequest(CamelModel):
+    gate: Literal["warn", "block"]
+
+
 class AgentRenameRequest(CamelModel):
     name: str = Field(min_length=1, max_length=200)
 

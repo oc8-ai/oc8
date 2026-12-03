@@ -49,6 +49,7 @@ from oc8.schemas.dto import (
     SkillDTO,
     TaskBoardRowDTO,
     TaskDTO,
+    TestSummaryDTO,
 )
 from oc8.skills.shipped import is_customized
 from oc8.workspace import tasks as _workspace_tasks
@@ -672,8 +673,19 @@ def skill_to_dto(s: m.Skill, version: m.SkillVersion | None) -> SkillDTO:
     )
 
 
+def test_summary_dto(suite: m.AgentTestSuiteRun | None) -> TestSummaryDTO | None:
+    if suite is None:
+        return None
+    return TestSummaryDTO(
+        state=suite.state, passed=suite.passed, failed=suite.failed, errored=suite.errored
+    )
+
+
 def agent_version_to_summary_dto(
-    v: m.AgentVersion, *, current_version_id: uuid.UUID | None
+    v: m.AgentVersion,
+    *,
+    current_version_id: uuid.UUID | None,
+    test_suite: m.AgentTestSuiteRun | None = None,
 ) -> AgentVersionSummaryDTO:
     """`is_current` is passed IN rather than read off the row.
 
@@ -691,11 +703,15 @@ def agent_version_to_summary_dto(
         published_at=v.published_at.isoformat(),
         is_current=current_version_id is not None and v.id == current_version_id,
         rolled_back_from=(int(rolled_back_from) if isinstance(rolled_back_from, int) else None),
+        test_summary=test_summary_dto(test_suite),
     )
 
 
 def agent_version_to_dto(
-    v: m.AgentVersion, *, current_version_id: uuid.UUID | None
+    v: m.AgentVersion,
+    *,
+    current_version_id: uuid.UUID | None,
+    test_suite: m.AgentTestSuiteRun | None = None,
 ) -> AgentVersionDTO:
     """The summary plus the configuration snapshot and its hash.
 
@@ -703,7 +719,9 @@ def agent_version_to_dto(
     surfaced as `rolled_back_from`, and leaving it inside `payload` would make
     every client's payload renderer show a field that is not configuration.
     """
-    summary = agent_version_to_summary_dto(v, current_version_id=current_version_id)
+    summary = agent_version_to_summary_dto(
+        v, current_version_id=current_version_id, test_suite=test_suite
+    )
     return AgentVersionDTO(
         **summary.model_dump(),
         payload=version_payload(v),

@@ -492,3 +492,96 @@ def schedule_grading(*, tenant_id: uuid.UUID, run_id: uuid.UUID) -> None:
     task = asyncio.get_running_loop().create_task(_grade_in_own_session(tenant_id, run_id))
     _grading.add(task)
     task.add_done_callback(_grading.discard)
+
+
+# ------------------------------------------------------------------- reads
+
+
+async def latest_suite(db: AsyncSession, agent_id: uuid.UUID) -> m.AgentTestSuiteRun | None:
+    """The agent's newest suite, in any state."""
+    suite: m.AgentTestSuiteRun | None = await db.scalar(
+        select(m.AgentTestSuiteRun)
+        .where(m.AgentTestSuiteRun.agent_id == agent_id)
+        .order_by(m.AgentTestSuiteRun.started_at.desc(), m.AgentTestSuiteRun.id.desc())
+        .limit(1)
+    )
+    return suite
+
+
+async def draft_suite(db: AsyncSession, agent: m.Agent) -> m.AgentTestSuiteRun | None:
+    """The newest suite, in any state, of the configuration the agent's draft
+    has now -- what a publish now would be checked against."""
+    digest = payload_hash(await snapshot_agent(db, agent))
+    suite: m.AgentTestSuiteRun | None = await db.scalar(
+        select(m.AgentTestSuiteRun)
+        .where(
+            m.AgentTestSuiteRun.agent_id == agent.id,
+            m.AgentTestSuiteRun.payload_hash == digest,
+        )
+        .order_by(m.AgentTestSuiteRun.started_at.desc(), m.AgentTestSuiteRun.id.desc())
+        .limit(1)
+    )
+    return suite
+
+
+async def suite_of_agent(
+    db: AsyncSession, agent_id: uuid.UUID, suite_id: uuid.UUID
+) -> m.AgentTestSuiteRun | None:
+    suite: m.AgentTestSuiteRun | None = await db.scalar(
+        select(m.AgentTestSuiteRun).where(
+            m.AgentTestSuiteRun.id == suite_id, m.AgentTestSuiteRun.agent_id == agent_id
+        )
+    )
+    return suite
+
+
+async def case_counts(db: AsyncSession, suite_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """How many cases each suite holds, graded or not. One query."""
+    if not suite_ids:
+        return {}
+    rows = await db.execute(
+        select(m.AgentTestResult.suite_run_id, func.count())
+        .where(m.AgentTestResult.suite_run_id.in_(suite_ids))
+        .group_by(m.AgentTestResult.suite_run_id)
+    )
+    return {suite_id: int(count) for suite_id, count in rows.all()}
+
+
+async def suites_of_versions(
+    db: AsyncSession, version_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, m.AgentTestSuiteRun]:
+    """The newest suite linked to each version. One query."""
+    if not version_ids:
+        return {}
+    rows = (
+        (
+            await db.execute(
+                select(m.AgentTestSuiteRun)
+                .where(m.AgentTestSuiteRun.agent_version_id.in_(version_ids))
+                .distinct(m.AgentTestSuiteRun.agent_version_id)
+                .order_by(
+                    m.AgentTestSuiteRun.agent_version_id,
+                    m.AgentTestSuiteRun.started_at.desc(),
+                    m.AgentTestSuiteRun.id.desc(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {row.agent_version_id: row for row in rows if row.agent_version_id is not None}
+
+
+async def suite_results(
+    db: AsyncSession, suite_id: uuid.UUID
+) -> list[tuple[m.AgentTestResult, m.AgentTestCase, m.AgentRun | None]]:
+    """Every result of the suite with its case and rehearsal run, in the order
+    the suite runs its cases. Archived cases included: they were run."""
+    rows = await db.execute(
+        select(m.AgentTestResult, m.AgentTestCase, m.AgentRun)
+        .join(m.AgentTestCase, m.AgentTestCase.id == m.AgentTestResult.case_id)
+        .outerjoin(m.AgentRun, m.AgentRun.id == m.AgentTestResult.agent_run_id)
+        .where(m.AgentTestResult.suite_run_id == suite_id)
+        .order_by(m.AgentTestCase.created_at, m.AgentTestCase.id)
+    )
+    return [(result, case, run) for result, case, run in rows.tuples().all()]
