@@ -2278,6 +2278,16 @@ msgstr "Dein Dashboard-Layout konnte nicht gespeichert werden"
 msgid "Couldn't start run"
 msgstr "Lauf konnte nicht gestartet werden"
 
+#, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Couldn't turn the skill off"
+msgstr "Skill konnte nicht wiederhergestellt werden."
+
+#, fuzzy
+#| msgid "Could not restore the skill."
+msgid "Couldn't turn the skill on"
+msgstr "Skill konnte nicht wiederhergestellt werden."
+
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr "Diese Guardrail konnte nicht verstanden werden — versuche es anders zu formulieren."
 
@@ -5129,6 +5139,11 @@ msgstr "Büro"
 msgid "Off"
 msgstr "Büro"
 
+#, fuzzy
+#| msgid "Create this agent"
+msgid "Off for this agent"
+msgstr "Anlegen"
+
 msgid "Office"
 msgstr "Büro"
 
@@ -6832,6 +6847,16 @@ msgstr "Skill entfernt"
 msgid "Skill restored"
 msgstr "Skill wiederhergestellt"
 
+#, fuzzy
+#| msgid "A system is switched off or restricted for this department."
+msgid "Skill turned off for this agent"
+msgstr "Ein System ist für diese Abteilung abgeschaltet oder eingeschränkt."
+
+#, fuzzy
+#| msgid "A system is switched off or restricted for this department."
+msgid "Skill turned on for this agent"
+msgstr "Ein System ist für diese Abteilung abgeschaltet oder eingeschränkt."
+
 msgid "Skill updated"
 msgstr "Skill aktualisiert"
 
@@ -8219,8 +8244,18 @@ msgstr "Erneut versuchen"
 msgid "Turn off"
 msgstr "Ausschalten"
 
+#, fuzzy
+#| msgid "What powers this agent?"
+msgid "Turn off for this agent"
+msgstr "Was treibt diesen Agenten an?"
+
 msgid "Turn on"
 msgstr "Einschalten"
+
+#, fuzzy
+#| msgid "What powers this agent?"
+msgid "Turn on for this agent"
+msgstr "Was treibt diesen Agenten an?"
 
 #, fuzzy
 #| msgid "Agents in this department get its tools; agents in other departments don't."

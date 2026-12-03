@@ -2683,6 +2683,14 @@ msgid "Couldn't start run"
 msgstr "Impossible de lancer l'exécution"
 
 #, fuzzy
+msgid "Couldn't turn the skill off"
+msgstr "Impossible de restaurer la compétence."
+
+#, fuzzy
+msgid "Couldn't turn the skill on"
+msgstr "Impossible de restaurer la compétence."
+
+#, fuzzy
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr "Ce garde-fou n'a pas été compris : essayez de le reformuler."
 
@@ -6076,6 +6084,10 @@ msgid "Off"
 msgstr "Bureau"
 
 #, fuzzy
+msgid "Off for this agent"
+msgstr "Créer cet agent"
+
+#, fuzzy
 msgid "Office"
 msgstr "Bureau"
 
@@ -8072,6 +8084,14 @@ msgid "Skill restored"
 msgstr "Compétence restaurée"
 
 #, fuzzy
+msgid "Skill turned off for this agent"
+msgstr "Un système est désactivé ou restreint pour ce service."
+
+#, fuzzy
+msgid "Skill turned on for this agent"
+msgstr "Un système est désactivé ou restreint pour ce service."
+
+#, fuzzy
 msgid "Skill updated"
 msgstr "Compétence mise à jour"
 
@@ -9689,8 +9709,16 @@ msgid "Turn off"
 msgstr "Désactiver"
 
 #, fuzzy
+msgid "Turn off for this agent"
+msgstr "Qu'est-ce qui fait fonctionner cet agent ?"
+
+#, fuzzy
 msgid "Turn on"
 msgstr "Activer"
+
+#, fuzzy
+msgid "Turn on for this agent"
+msgstr "Qu'est-ce qui fait fonctionner cet agent ?"
 
 #, fuzzy
 msgid "Turned off for this department: the agent can use it once the department turns it on."

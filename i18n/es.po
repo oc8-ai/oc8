@@ -2683,6 +2683,14 @@ msgid "Couldn't start run"
 msgstr "No se pudo iniciar la ejecución"
 
 #, fuzzy
+msgid "Couldn't turn the skill off"
+msgstr "No se pudo restaurar la habilidad."
+
+#, fuzzy
+msgid "Couldn't turn the skill on"
+msgstr "No se pudo restaurar la habilidad."
+
+#, fuzzy
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr "No se entendió esa barrera de protección: prueba a formularla de otra manera."
 
@@ -6076,6 +6084,10 @@ msgid "Off"
 msgstr "Oficina"
 
 #, fuzzy
+msgid "Off for this agent"
+msgstr "Crear este agente"
+
+#, fuzzy
 msgid "Office"
 msgstr "Oficina"
 
@@ -8072,6 +8084,14 @@ msgid "Skill restored"
 msgstr "Habilidad restaurada"
 
 #, fuzzy
+msgid "Skill turned off for this agent"
+msgstr "Un sistema está desactivado o restringido para este departamento."
+
+#, fuzzy
+msgid "Skill turned on for this agent"
+msgstr "Un sistema está desactivado o restringido para este departamento."
+
+#, fuzzy
 msgid "Skill updated"
 msgstr "Habilidad actualizada"
 
@@ -9689,8 +9709,16 @@ msgid "Turn off"
 msgstr "Desactivar"
 
 #, fuzzy
+msgid "Turn off for this agent"
+msgstr "¿Qué impulsa a este agente?"
+
+#, fuzzy
 msgid "Turn on"
 msgstr "Activar"
+
+#, fuzzy
+msgid "Turn on for this agent"
+msgstr "¿Qué impulsa a este agente?"
 
 #, fuzzy
 msgid "Turned off for this department: the agent can use it once the department turns it on."
