@@ -15,3 +15,6 @@ Adapted for oc8 (https://github.com/oc8-ai/oc8). Changes from upstream:
 - Modified: references/REFERENCE.md -- a note on what the runtime provides.
 - Modified: scripts/convert_pdf_to_images.py -- renders with pypdfium2
   instead of pdf2image.
+- Added: scripts/office/soffice.py -- the shared LibreOffice wrapper from the
+  docx/pptx/xlsx skills (with the oc8 changes listed there), so PDFs are
+  created without a bare soffice call.

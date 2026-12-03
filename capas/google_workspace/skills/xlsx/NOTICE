@@ -13,7 +13,13 @@ Adapted for oc8 (https://github.com/oc8-ai/oc8). Changes from upstream:
   with one printed line when the schema files are absent; every other check runs.
 - Added: scripts/office/pack.py -- packs an unpacked folder (or rewrites a
   package) without ZIP folder entries; the oc8 runtime has no zip command.
-- Modified: scripts/recalc.py -- refuses workbooks whose formulas call
-  WEBSERVICE, FILTERXML or DDE; points every external relationship of
-  LibreOffice's working copy at about:blank; its LibreOffice profile never
-  updates links and disables active content (OLE, DDE).
+- Modified: scripts/recalc.py -- runs LibreOffice with the hardened profile
+  (see soffice.py); refuses an ambiguous package (duplicate member names or
+  relationship Ids, a sheet that is not a worksheet or chart sheet) and any
+  workbook whose parts call WEBSERVICE, FILTERXML or DDE or carry DDE/OLE
+  links; LibreOffice's working copy has its outside relationship targets
+  pointed at about:blank and its data connections removed.
+- Modified: scripts/office/soffice.py -- every LibreOffice profile it uses is
+  hardened first (a proxy that goes nowhere, links never updated, active
+  content off, untrusted referer links blocked); outside targets other than
+  web/mail hyperlinks are removed from the input for every conversion.

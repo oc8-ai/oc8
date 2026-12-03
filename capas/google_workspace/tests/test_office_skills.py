@@ -7,6 +7,7 @@ the source, and the skills to what an isolated run can seed and use.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -65,13 +66,20 @@ def test_the_check_names_a_copy_that_drifted(tmp_path: Path) -> None:
     shutil.copytree(SOURCE, tmp_path / "office-skills")
     for capa in ("microsoft365", "google_workspace"):
         shutil.copytree(CAPAS_ROOT / capa / "skills", tmp_path / "capas" / capa / "skills")
-    stale = tmp_path / "capas" / CAPA / "skills" / "xlsx" / "scripts" / "recalc.py"
-    stale.write_text("# edited by hand\n")
+    skills = tmp_path / "capas" / CAPA / "skills"
+    (skills / "xlsx" / "scripts" / "recalc.py").write_text("# edited by hand\n")
+    (skills / "pdf" / "scripts" / "left_over.py").write_text("print('stale')\n")
+    (skills / "pptx" / "scripts" / "render_check.py").chmod(0o644)
 
     result = _sync("--check", "--repo-root", str(tmp_path))
 
     assert result.returncode == 1
-    assert f"capas/{CAPA}/skills/xlsx/scripts/recalc.py" in result.stdout
+    for path in (
+        "xlsx/scripts/recalc.py",
+        "pdf/scripts/left_over.py",
+        "pptx/scripts/render_check.py",
+    ):
+        assert f"capas/{CAPA}/skills/{path}" in result.stdout
 
 
 def test_the_capa_ships_the_four_document_skills() -> None:
@@ -142,6 +150,22 @@ def test_every_skill_keeps_its_license_and_notice() -> None:
         notice = (folder / "NOTICE").read_text()
         assert "anthropics/skills" in notice
         assert PINNED in notice
+
+
+#: A command line that starts LibreOffice itself, not through the hardened
+#: scripts/office/soffice.py wrapper.
+_BARE_SOFFICE = re.compile(r"(?<![\w./-])soffice\s+-")
+
+
+def test_no_skill_text_starts_libreoffice_without_the_wrapper() -> None:
+    for root in (SOURCE, PLUGIN_ROOT / "skills"):
+        texts = [*root.glob("*/SKILL.md"), *root.glob("*/references/*.md")]
+        assert len(texts) >= len(SKILLS)
+        for path in texts:
+            for number, line in enumerate(path.read_text().splitlines(), start=1):
+                assert not _BARE_SOFFICE.search(line), f"{path}:{number}: {line}"
+    for slug in SKILLS:
+        assert (PLUGIN_ROOT / "skills" / slug / "scripts" / "office" / "soffice.py").is_file()
 
 
 def test_the_shared_source_is_not_a_capa() -> None:

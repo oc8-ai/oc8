@@ -15,3 +15,8 @@ Adapted for oc8 (https://github.com/oc8-ai/oc8). Changes from upstream:
 - Added: scripts/office/pack.py -- packs an unpacked folder (or rewrites a
   package) without ZIP folder entries; the oc8 runtime has no zip command.
 - Modified: scripts/comment.py -- default comment author "Agent" (initials "A").
+- Modified: scripts/office/soffice.py -- every LibreOffice profile it uses is
+  hardened first (a proxy that goes nowhere, links never updated, active
+  content off, untrusted referer links blocked); outside targets other than
+  web/mail hyperlinks are removed from the input for every conversion.
+- Modified: scripts/accept_changes.py -- runs LibreOffice through run_soffice.

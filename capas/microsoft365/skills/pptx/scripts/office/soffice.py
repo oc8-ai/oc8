@@ -12,7 +12,14 @@ Call soffice through run_soffice, not through subprocess with get_soffice_env():
 the env dict carries the shim but names no user profile, and a non-root sandbox
 cannot bootstrap the default one -- soffice aborts with "User installation could
 not be completed" and converts nothing. get_soffice_env() stays public for the
-callers that build their own argv (they must pass -env:UserInstallation too).
+callers that build their own argv (they must pass -env:UserInstallation too,
+and call harden_profile on that profile first).
+
+oc8: every profile run_soffice uses is hardened first (harden_profile): all
+internet access goes to a proxy that does not exist, links are never updated,
+active content (OLE, DDE) is off and links from untrusted documents are
+blocked -- so a document cannot make LibreOffice reach anything, whatever it
+contains. Removing outside links from the input (below) is a second line.
 """
 
 from __future__ import annotations
@@ -24,9 +31,11 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import urllib.parse
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 
 def get_soffice_env() -> dict:
@@ -43,36 +52,102 @@ def get_soffice_env() -> dict:
 def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
     args = list(args)
     with contextlib.ExitStack() as stack:
-        if not any(str(a).startswith("-env:UserInstallation") for a in args):
-            profile = stack.enter_context(
+        given = [str(a) for a in args if str(a).startswith("-env:UserInstallation=")]
+        if given:
+            profile_dir = profile_path(given[-1].split("=", 1)[1])
+        else:
+            profile_dir = Path(stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="lo_profile_", ignore_cleanup_errors=True)
-            )
-            args = [f"-env:UserInstallation={Path(profile).as_uri()}"] + args
-        if _draws_the_document(args):
+            ))
+            args = [f"-env:UserInstallation={profile_dir.as_uri()}"] + args
+        harden_profile(profile_dir)
+        if _converts_the_document(args):
             copies = Path(stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="lo_input_", ignore_cleanup_errors=True)
             ))
             args = [_without_outside_links(str(a), copies / str(i)) for i, a in enumerate(args)]
-        return subprocess.run(["soffice"] + args, env=get_soffice_env(), **kwargs)
+        try:
+            return subprocess.run(["soffice"] + args, env=get_soffice_env(), **kwargs)
+        finally:
+            # LibreOffice rewrites the file on exit; the next run starts hardened too.
+            with contextlib.suppress(OSError, ValueError):
+                harden_profile(profile_dir)
+
+
+#: (path, property, type, value) LibreOffice must run with -- see the module
+#: docstring. The proxy 127.0.0.1:9 has nothing behind it, and no host is
+#: exempt from it.
+HARDENED_SETTINGS = (
+    ("/org.openoffice.Inet/Settings", "ooInetProxyType", "int", "2"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPProxyName", "string", "127.0.0.1"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPProxyPort", "int", "9"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPSProxyName", "string", "127.0.0.1"),
+    ("/org.openoffice.Inet/Settings", "ooInetHTTPSProxyPort", "int", "9"),
+    ("/org.openoffice.Inet/Settings", "ooInetFTPProxyName", "string", "127.0.0.1"),
+    ("/org.openoffice.Inet/Settings", "ooInetFTPProxyPort", "int", "9"),
+    ("/org.openoffice.Inet/Settings", "ooInetNoProxy", "string", ""),
+    ("/org.openoffice.Office.Calc/Content/Update", "Link", "int", "1"),  # never
+    ("/org.openoffice.Office.Writer/Content/Update", "Link", "int", "0"),  # never
+    ("/org.openoffice.Office.Common/Security/Scripting", "DisableActiveContent", "boolean", "true"),
+    ("/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "boolean", "true"),
+)
+_REGISTRY_HEAD = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+    'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+)
+
+
+def profile_path(url: str) -> Path:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+        raise ValueError(f"LibreOffice profile must be a local file: URL, got {url!r}")
+    return Path(urllib.parse.unquote(parsed.path))
+
+
+def _item(path: str, name: str, kind: str, value: str) -> str:
+    return (f'<item oor:path="{path}"><prop oor:name="{name}" oor:op="fuse">'
+            f'<value>{escape(value)}</value></prop></item>\n')
+
+
+def harden_profile(profile_dir: Path) -> None:
+    """Write HARDENED_SETTINGS into the profile's registrymodifications.xcu,
+    replacing any value the profile had for them. Works on a profile that
+    does not exist yet (LibreOffice then starts from these settings)."""
+    registry = Path(profile_dir) / "user" / "registrymodifications.xcu"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    text = registry.read_text(encoding="utf-8") if registry.is_file() else _REGISTRY_HEAD + "</oor:items>\n"
+    if "</oor:items>" not in text:
+        raise ValueError(f"{registry} has no <oor:items>")
+    for path, name, _kind, _value in HARDENED_SETTINGS:
+        text = re.sub(
+            r'<item oor:path="' + re.escape(path) + r'">\s*<prop oor:name="' + re.escape(name)
+            + r'"[^>]*?(?:/>|>.*?</prop>)\s*</item>\s*',
+            "", text, flags=re.S,
+        )
+    ours = "".join(_item(*setting) for setting in HARDENED_SETTINGS)
+    registry.write_text(text.replace("</oor:items>", ours + "</oor:items>", 1), encoding="utf-8")
+
+
+def profile_is_hardened(profile_dir: Path) -> bool:
+    registry = Path(profile_dir) / "user" / "registrymodifications.xcu"
+    try:
+        text = registry.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return all(_item(*setting) in text for setting in HARDENED_SETTINGS)
 
 
 
 _SHIM_SO = Path(tempfile.gettempdir()) / "lo_socket_shim.so"
 
-_DRAWN_FORMATS = frozenset(
-    {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg", "eps", "emf", "wmf"}
-)
 _WEB_OR_MAIL = re.compile(r"^(?:https?|mailto):", re.I)
 _RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _NO_RELS = f'<Relationships xmlns="{_RELS_NS}"/>'.encode()
 _MAX_RELS_BYTES = 32 * 1024 * 1024
 
 
-def _draws_the_document(args: list) -> bool:
-    for flag, value in zip(args, args[1:]):
-        if str(flag) in ("--convert-to", "-convert-to"):
-            return str(value).split(":")[0].lower() in _DRAWN_FORMATS
-    return False
+def _converts_the_document(args: list) -> bool:
+    return any(str(flag) in ("--convert-to", "-convert-to") for flag in args)
 
 
 def _cut_outside_links(rels: bytes) -> bytes | None:
@@ -86,7 +161,10 @@ def _cut_outside_links(rels: bytes) -> bytes | None:
     for entry in root.iter():
         if entry.get("TargetMode", "Internal") == "Internal":
             continue
-        if _WEB_OR_MAIL.match(entry.get("Target", "")):
+        # A hyperlink to the web or a mail address stays a link in the
+        # output; any other outside target (a linked image, an OLE object,
+        # another workbook) is something LibreOffice would load.
+        if entry.get("Type", "").endswith("/hyperlink") and _WEB_OR_MAIL.match(entry.get("Target", "")):
             continue
         entry.set("TargetMode", "External")
         entry.set("Target", "about:blank")

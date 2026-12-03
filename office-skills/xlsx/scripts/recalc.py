@@ -26,7 +26,7 @@ import zipfile
 from pathlib import Path
 from xml.parsers import expat
 
-from office.soffice import get_soffice_env, run_soffice
+from office.soffice import get_soffice_env, harden_profile, profile_is_hardened, run_soffice
 
 MACRO_FILENAME = "Module1.xba"
 SOFFICE_MISSING = "soffice not found on PATH; LibreOffice is required to recalculate"
@@ -82,32 +82,88 @@ def setup_libreoffice_macro(profile_dir: Path, timeout=30):
         return None, f"Could not install the recalculation macro: {e}"
 
     try:
-        _never_update_links(profile_dir)
+        harden_profile(profile_dir)
     except (OSError, ValueError) as e:
-        return None, f"Could not turn off link updates in LibreOffice's profile: {e}"
+        return None, f"Could not keep LibreOffice's profile off the network: {e}"
 
     return url, None
 
 
 # oc8: the recalculation must not reach anything outside the workbook. Its
 # sandbox has no internet but can reach its own control plane, so a link or a
-# fetching formula would be a request from inside. Three layers: a workbook
-# whose formulas call a fetching function is refused before LibreOffice starts
-# (_network_formulas); LibreOffice's copy has every external relationship
-# pointed at about:blank (_cut_external_targets); and its profile never
-# updates links and runs no DDE or OLE content (_never_update_links).
+# fetching formula would be a request from inside. The root layer does not
+# depend on reading the file: LibreOffice runs with a hardened profile
+# (office.soffice.harden_profile -- a proxy that goes nowhere, links never
+# updated, active content off). On top, parsing checks fail closed: a package
+# that could be read two ways is refused (_ambiguity), so is any part that
+# calls a fetching function (_fetching_parts, a raw scan of every XML part,
+# and _network_formulas over the parsed cells), and LibreOffice's working copy
+# has its outside targets and data connections removed (_cut_external_targets).
 NETWORK_FUNCTIONS = frozenset({"WEBSERVICE", "FILTERXML", "DDE"})
-_REGISTRY_ITEMS = """<item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1</value></prop></item>
-<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableActiveContent" oor:op="fuse"><value>true</value></prop></item>
-"""
+_FETCHING_RE = re.compile(
+    r"(?i)(?<![\w.])(?:_xlfn\.)?(?:WEBSERVICE|FILTERXML|DDE)\s*\(|<(?:\w+:)?(?:ddeLink|oleLink)\b"
+)
+_CHAR_REF_RE = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
+_SHEET_TYPES = ("/worksheet", "/chartsheet")
+_EMPTY_CONNECTIONS = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>'
+)
 
 
-def _never_update_links(profile_dir: Path):
-    registry = profile_dir / "user" / "registrymodifications.xcu"
-    text = registry.read_text(encoding="utf-8")
-    if "</oor:items>" not in text:
-        raise ValueError(f"{registry.name} has no <oor:items>")
-    registry.write_text(text.replace("</oor:items>", _REGISTRY_ITEMS + "</oor:items>", 1), encoding="utf-8")
+def _part_text(data):
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = data.decode("utf-16", "replace")
+    else:
+        text = data.decode("utf-8", "replace").replace("\x00", "")
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S).replace("<![CDATA[", "").replace("]]>", "")
+    return _CHAR_REF_RE.sub(_char, text)
+
+
+def _char(m):
+    value = m[1]
+    number = int(value[1:], 16) if value[0] in "xX" else int(value)
+    return chr(number) if number < 0x110000 else ""
+
+
+def _ambiguity(path):
+    """Why the package could be read two ways, or None."""
+    with zipfile.ZipFile(path) as archive:
+        names = [item.filename for item in archive.infolist()]
+        folded = [name.replace("\\", "/").casefold() for name in names]
+        if len(set(folded)) != len(folded):
+            return "two members of the package have the same name"
+        for name in names:
+            if not name.lower().endswith(".rels"):
+                continue
+            ids = re.findall(rb"""\bId\s*=\s*["']([^"']*)["']""", archive.read(name))
+            if len(set(ids)) != len(ids):
+                return f"{name} gives two relationships the same Id"
+        workbook = _workbook_part(archive)
+        if workbook is None:
+            return "the package names no workbook part"
+        folder, file_name = posixpath.split(workbook)
+        rels_name = posixpath.join(folder, "_rels", f"{file_name}.rels")
+        rels = {rel.get("Id"): rel for rel in _xml(archive.read(rels_name), rels_name)}
+        for sheet in _workbook_xml(archive).iter():
+            if not sheet.tag.endswith("}sheet"):
+                continue
+            rel_ids = [value for key, value in sheet.attrib.items() if key.endswith("}id")]
+            rel = rels.get(rel_ids[0]) if len(rel_ids) == 1 else None
+            if rel is None or not rel.get("Type", "").endswith(_SHEET_TYPES):
+                return f"sheet {sheet.get('name')!r} is not a worksheet or chart sheet"
+    return None
+
+
+def _fetching_parts(path):
+    found = []
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if not item.filename.lower().endswith((".xml", ".rels", ".vml")):
+                continue
+            if _FETCHING_RE.search(_part_text(archive.read(item))):
+                found.append(item.filename)
+    return found
 
 
 def _cut_external_targets(path):
@@ -126,6 +182,11 @@ def _cut_external_targets(path):
             )
             if new != data:
                 cut[item.filename] = new
+        # Data connections (web queries, databases) go: LibreOffice's copy
+        # needs none of them to compute formulas.
+        for item in archive.infolist():
+            if posixpath.basename(item.filename).lower() == "connections.xml":
+                cut[item.filename] = _EMPTY_CONNECTIONS
     if cut:
         _replace_parts(path, cut)
     return len(cut)
@@ -203,6 +264,32 @@ def recalc(filename, timeout=30, force=False):
     if not _is_workbook(abs_path):
         return {"error": f"{filename} is not an .xlsx or .xlsm workbook; recalc.py cannot read it"}
 
+    try:
+        ambiguous = _ambiguity(abs_path)
+        fetching_parts = _fetching_parts(abs_path)
+        fetching = _network_formulas(abs_path)
+    except Exception as e:  
+        return {"error": f"Could not read the formulas of {filename}, which is unchanged: {e}"}
+    if ambiguous:
+        return {
+            "error": (
+                f"ambiguous package: {ambiguous}. recalc.py does not recalculate a workbook that "
+                f"could be read two ways; {filename} is unchanged. Tell the user; saving it once "
+                "with openpyxl in a copy usually gives an unambiguous file."
+            )
+        }
+    if fetching or fetching_parts:
+        return {
+            "error": (
+                f"{len(fetching or fetching_parts)} formula(s) or part(s) call "
+                f"{'/'.join(sorted(NETWORK_FUNCTIONS))}, which fetch "
+                "data from outside the workbook. recalc.py does not let LibreOffice run them, so "
+                f"nothing was recalculated and {filename} is unchanged. Tell the user; to check the "
+                "other formulas, replace these with their values in a copy and run recalc.py on it."
+            ),
+            "network_formulas": (fetching or fetching_parts)[:MAX_LOCATIONS],
+        }
+
     if not _has_formulas(abs_path):
         report = _report(filename)
         if "error" not in report:
@@ -215,21 +302,6 @@ def recalc(filename, timeout=30, force=False):
     if not (os.access(abs_path, os.W_OK) and os.access(os.path.dirname(abs_path), os.W_OK)):
         return {
             "error": f"{filename} or its folder is not writable; recalc.py needs to write to both"
-        }
-
-    try:
-        fetching = _network_formulas(abs_path)
-    except Exception as e:  
-        return {"error": f"Could not read the formulas of {filename}, which is unchanged: {e}"}
-    if fetching:
-        return {
-            "error": (
-                f"{len(fetching)} formula(s) call {'/'.join(sorted(NETWORK_FUNCTIONS))}, which fetch "
-                "data from outside the workbook. recalc.py does not let LibreOffice run them, so "
-                f"nothing was recalculated and {filename} is unchanged. Tell the user; to check the "
-                "other formulas, replace these with their values in a copy and run recalc.py on it."
-            ),
-            "network_formulas": fetching[:MAX_LOCATIONS],
         }
 
     try:
@@ -257,6 +329,13 @@ def _recalc_with_profile(filename, abs_path, copy, timeout, profile_dir: Path):
         return {"error": err}
 
     timeout = max(5, int(timeout - (time.monotonic() - started)))
+
+    try:
+        harden_profile(profile_dir)
+    except (OSError, ValueError) as e:
+        return {"error": f"Could not keep LibreOffice's profile off the network: {e}"}
+    if not profile_is_hardened(profile_dir):
+        return {"error": "LibreOffice's profile is not hardened; formulas were NOT recalculated"}
 
     before = _stamp(copy)
 

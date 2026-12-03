@@ -20,7 +20,7 @@ license: Complete terms in LICENSE.txt
 - **Files:** what the person attached is under `/workspace/input/`. Write the deliverable to `/workspace/output/<descriptive name>.pdf` (that is how the person receives it); scripts, page images and intermediate files go to `/workspace/tmp/`.
 - **Tools:** write Python to `/workspace/tmp/*.py` and run it with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/pdf/scripts/`; run them by absolute path. Read the guides with `cat /skills/pdf/references/FORMS.md` (form filling) and `/skills/pdf/references/REFERENCE.md` (advanced use).
-- **Nothing to install, no internet.** Preinstalled: `pypdf`, `pdfplumber`, `pypdfium2`, `Pillow`, `openpyxl`, Poppler (`pdftotext`, `pdfinfo`, `pdfimages`, `pdftoppm`, `pdfunite`, `pdfseparate`) and LibreOffice. **Not** available: `reportlab`, `qpdf`, `pdftk`, `pandas`, OCR (`tesseract`), JavaScript PDF libraries. A scanned PDF without a text layer cannot be read here: say so.
+- **Nothing to install, no internet.** Preinstalled: `pypdf`, `pdfplumber`, `pypdfium2`, `Pillow`, `openpyxl`, Poppler (`pdftotext`, `pdfinfo`, `pdfimages`, `pdftoppm`, `pdfunite`, `pdfseparate`) and LibreOffice (through `/skills/pdf/scripts/office/soffice.py`). **Not** available: `reportlab`, `qpdf`, `pdftk`, `pandas`, OCR (`tesseract`), JavaScript PDF libraries. A scanned PDF without a text layer cannot be read here: say so.
 - **You cannot see images here.** Work from extracted text, coordinates and form-field data.
 
 ## Working loop
@@ -144,9 +144,11 @@ There is no PDF-drawing library here. Write the content as a Word document (the 
 
 ```bash
 cd /workspace/tmp
-soffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf --outdir /workspace/output report.docx
-soffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf:writer_web_pdf_Export --outdir /workspace/output report.html
+python /skills/pdf/scripts/office/soffice.py --headless --convert-to pdf --outdir /workspace/output report.docx
+python /skills/pdf/scripts/office/soffice.py --headless --convert-to pdf:writer_web_pdf_Export --outdir /workspace/output report.html
 ```
+
+Always go through `soffice.py`, never a bare `soffice`: the wrapper runs LibreOffice with a profile that cannot reach the network.
 
 HTML for conversion must reference only local files (images under `/workspace/`); never point it at a URL. Check the result: `pdfinfo` for the page count and `pdftotext -layout` for the text.
 

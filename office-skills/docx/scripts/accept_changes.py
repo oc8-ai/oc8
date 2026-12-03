@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from office.soffice import get_soffice_env
+from office.soffice import run_soffice
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,6 @@ def accept_changes(
         return None, "Error: Failed to setup LibreOffice macro"
 
     cmd = [
-        "soffice",
         "--headless",
         f"-env:UserInstallation=file://{LIBREOFFICE_PROFILE}",
         "--norestore",
@@ -65,13 +64,12 @@ def accept_changes(
     ]
 
     try:
-        result = subprocess.run(
+        result = run_soffice(
             cmd,
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
-            env=get_soffice_env(),
         )
     except subprocess.TimeoutExpired:
         return (
@@ -96,9 +94,8 @@ def _setup_libreoffice_macro() -> bool:
         return True
 
     if not macro_dir.exists():
-        subprocess.run(
+        run_soffice(
             [
-                "soffice",
                 "--headless",
                 f"-env:UserInstallation=file://{LIBREOFFICE_PROFILE}",
                 "--terminate_after_init",
@@ -106,7 +103,6 @@ def _setup_libreoffice_macro() -> bool:
             capture_output=True,
             timeout=10,
             check=False,
-            env=get_soffice_env(),
         )
         macro_dir.mkdir(parents=True, exist_ok=True)
 
