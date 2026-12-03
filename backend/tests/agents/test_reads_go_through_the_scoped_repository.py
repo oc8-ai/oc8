@@ -48,6 +48,10 @@ ALLOWED: dict[str, str] = {
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
     "api/v1/skills_write.py": "loads the agent it is about to assign a skill to",
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
+    "agent_tests/suites.py": (
+        "the judge loads the suite's own agent to grade a finished rehearsal; there "
+        "is no human caller"
+    ),
     "agent_tests/gate.py": (
         "the publish hook loads the agent of the version being published, which "
         "the publisher was already authorized for; nothing is shown to a person"
