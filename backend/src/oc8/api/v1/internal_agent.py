@@ -3168,7 +3168,7 @@ async def _dispatch_one_tool(
             own_turn = await own_chat_turn(db, run)
             if own_turn is not None:
                 hold_terms = await web_hold(
-                    db, direct=own_turn, agent_name=agent.name, scope=gate_verdict.scope
+                    db, direct=own_turn, agent=agent, scope=gate_verdict.scope
                 )
         ar = await raise_approval(
             db,

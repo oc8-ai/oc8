@@ -88,14 +88,17 @@ its autonomy: the first search of a run, and the first page from each web
 host (`example.com`), wait for an approval. Once approved, later searches and
 pages from that host pass for the rest of that run. A host is exact
 (`example.com` does not cover `sub.example.com`); a page that redirects
-between `example.com` and `www.example.com` counts as the same host.
+between `example.com` and `www.example.com` counts as the same host. A page
+that redirects to another host is not read: the agent has to ask for that
+host itself.
 
-- In your own chat with the agent, the card comes to **you**, in the chat,
-  and nobody else decides it. A host you wrote in your message yourself does
-  not ask at all. On such a card **Always allow example.com** (or **Always
-  allow web search**) lets this agent reach that host for you from then on
-  without asking; review and revoke these rules under **Profile →
-  Always-allowed tools**.
+- In your own chat with the agent, the card comes to **you** first, in the
+  chat; once you approve, the approvers of the agent's department decide
+  too, and the agent goes on only after both. A host you wrote in your
+  message yourself does not ask at all. On your card **Always allow
+  example.com** (or **Always allow web search**) answers your part for that
+  host from then on; the department is still asked each time. Review and
+  revoke these rules under **Profile → Always-allowed tools**.
 - On a schedule, a trigger or a handed-on task nobody is chatting, so the
   card goes to the agent's department approvers, and the run waits until one
   of them answers. Such cards offer no "always allow": an agent that searches

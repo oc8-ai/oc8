@@ -3607,7 +3607,7 @@ async def run_agent(
                                     hold_terms = await _direct.web_hold(
                                         db,
                                         direct=own_turn,
-                                        agent_name=agent.name,
+                                        agent=agent,
                                         scope=gate_verdict.scope,
                                     )
                                 # Did read-before-write pass for this call as it

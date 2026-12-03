@@ -300,9 +300,11 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
     assistant: bool,
     redis_url: str,
 ) -> None:
-    """The card goes to the person chatting (no department), offers "always
-    allow", and once allowed a later turn's fetch to the same host is
-    approved by the rule without anybody asked."""
+    """The card goes to the person chatting first (filed in no department)
+    and offers "always allow". A department agent's department decides after
+    the person, as for a direct write; the Copilot's card is the person's
+    alone. Once allowed, the rule answers a later turn's card for the same
+    host -- the person's stage only, never the department's."""
     from oc8.agent.engine import run_agent
     from oc8.approvals import decide_approval
     from oc8.approvals.allow_rules import (
@@ -310,7 +312,7 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
         create_rule_from_approval,
         rule_eligible,
     )
-    from oc8.approvals.repo import direct_access_owner
+    from oc8.approvals.repo import department_after_person, direct_access_owner
     from oc8.auth.principal import Principal
     from oc8.authz.scope import HumanActor, scope_for_principal
 
@@ -334,15 +336,23 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
         assert card.payload["direct_access"]["decider"] == "member"
         assert card.payload["direct_access"]["member_id"] == str(member.id)
         assert card.payload["direct_access"]["session_id"] == run.context["chat_session_id"]
+        # The agent's department decides after the person; the Copilot's card
+        # is the person's alone.
+        assert card.payload["direct_access"]["department_id"] == (
+            None if assistant else str(agent.department_id)
+        )
+        assert department_after_person(card) == (None if assistant else agent.department_id)
         assert card.payload["scope"] == "other.example"
         assert direct_access_owner(card) == member.id
         assert rule_eligible(card)
         assert "other.example" in card.title
 
+        run.state = "waiting_for_approval"
+        await db.flush()
         principal = Principal(subject="anna", tenant_id=tenant, role="member")
         seated, scope = await scope_for_principal(db, principal, upsert=True)
         assert seated is not None and seated.id == member.id
-        await decide_approval(
+        decided = await decide_approval(
             db,
             card,
             decision="approve",
@@ -351,6 +361,21 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
         )
         rule = await create_rule_from_approval(db, approval=card, member_id=member.id)
         assert rule.scope == "other.example"
+        if assistant:
+            assert decided.resumed_run_id == run.id
+            assert await _department_stages(db, tenant) == []
+        else:
+            # The person's approval wakes nothing: the department is asked.
+            assert decided.resumed_run_id is None
+            (stage,) = await _department_stages(db, tenant)
+            assert stage.status == "pending"
+            assert stage.department_id == agent.department_id
+            assert stage.payload["direct_access"]["member_approval_id"] == str(card.id)
+            approver = await _department_approver(db, tenant, agent.department_id)
+            done = await decide_approval(
+                db, stage, decision="approve", tenant_id=tenant, actor=approver
+            )
+            assert done.resumed_run_id == run.id
         run.state = "done"
         await db.flush()
 
@@ -368,10 +393,58 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
         assert second.status == "waiting_for_approval", second
         later.state = "waiting_for_approval"
         await db.flush()
-        assert await auto_decide_by_rules(db, run=later) == [later.id]
-        cards = [c for c in await _approvals(db, tenant) if c.id != card.id]
-        assert [c.status for c in cards] == ["approved"]
+        before = {c.id for c in await _approvals(db, tenant)}
+        # The rule answers the person's card, never the department's stage.
+        assert await auto_decide_by_rules(db, run=later) == ([later.id] if assistant else [])
+        new_cards = [c for c in await _approvals(db, tenant) if c.id not in before]
+        person = next(
+            c
+            for c in await _approvals(db, tenant)
+            if c.payload.get("run_id") == str(later.id)
+            and c.payload["direct_access"]["decider"] == "member"
+        )
+        assert person.status == "approved"
+        if assistant:
+            assert new_cards == []
+        else:
+            (stage,) = new_cards
+            assert stage.payload["direct_access"]["decider"] == "department"
+            assert stage.status == "pending"
+            assert stage.department_id == agent.department_id
+            assert await auto_decide_by_rules(db, run=later) == []
+        # Nothing ran here: the resumed legs are the executor's.
         assert fetched == []
+
+
+async def _department_stages(db: Any, tenant: uuid.UUID) -> list[m.ApprovalRequest]:
+    return [
+        c
+        for c in await _approvals(db, tenant)
+        if (c.payload.get("direct_access") or {}).get("decider") == "department"
+    ]
+
+
+async def _department_approver(db: Any, tenant: uuid.UUID, department_id: uuid.UUID) -> Any:
+    """An approver seated in the agent's department."""
+    from oc8.auth.principal import Principal
+    from oc8.authz.permissions import MEMBER_ROLE, SEAT_APPROVER
+    from oc8.authz.scope import HumanActor, scope_for_principal
+
+    principal = Principal(subject="hos", tenant_id=tenant, role=MEMBER_ROLE)
+    member, _scope = await scope_for_principal(db, principal, upsert=True)
+    assert member is not None
+    db.add(
+        m.OrgMemberDepartment(
+            tenant_id=tenant,
+            member_id=member.id,
+            department_id=department_id,
+            seat_role=SEAT_APPROVER,
+        )
+    )
+    await db.flush()
+    member, scope = await scope_for_principal(db, principal, upsert=True)
+    assert member is not None
+    return HumanActor(principal=principal, member=member, scope=scope)
 
 
 async def test_a_web_card_on_a_scheduled_run_stays_the_departments(

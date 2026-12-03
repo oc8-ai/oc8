@@ -356,27 +356,35 @@ async def direct_hold(
 
 
 async def web_hold(
-    db: AsyncSession, *, direct: DirectAccessRun, agent_name: str, scope: str
+    db: AsyncSession, *, direct: DirectAccessRun, agent: m.Agent, scope: str
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """A web-access ask (`b_web_access`) raised on a member's own chat turn
     (`own_chat_turn`), as that person's card: (title, payload additions,
     `raise_approval` kwargs). The direct-access card's shape (`direct_hold`):
-    decided by the member alone, in no department, announced to them --
-    which is what lets them "always allow" the host (`approvals.allow_rules`).
-    No department decides after them: reaching a web host is the person's
-    call on their own turn."""
+    the person decides first, filed in no department and announced to them
+    -- which is what lets them "always allow" the host
+    (`approvals.allow_rules`).
+
+    An agent that works in a department keeps that department's stage, as
+    `direct_hold` keeps a holding department's: once the person approved
+    (themselves or by a rule, which only ever answers the person's card),
+    the agent's department approvers are asked
+    (`approvals.repo.department_after_person`). Only the Copilot (the
+    tenant assistant), which acts for the person alone, has no second
+    stage."""
     from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE
     from oc8.runtime.fencing import one_line
 
     member = await db.get(m.OrgMember, direct.member_id)
     name = (member.display_name or member.subject) if member is not None else ""
-    agent = one_line(agent_name, 120)
+    who = one_line(agent.name, 120)
     if scope == WEB_SEARCH_SCOPE:
         label = "web search"
-        title, title_de = f"{agent} wants to search the web", f"{agent} möchte im Web suchen"
+        title, title_de = f"{who} wants to search the web", f"{who} möchte im Web suchen"
     else:
         label = one_line(scope, 120)
-        title, title_de = f"{agent} wants to open {label}", f"{agent} möchte {label} öffnen"
+        title, title_de = f"{who} wants to open {label}", f"{who} möchte {label} öffnen"
+    holding = None if agent.is_tenant_assistant else agent.department_id
     extra: dict[str, Any] = {
         "direct_access": {
             "member_id": str(direct.member_id),
@@ -385,8 +393,10 @@ async def web_hold(
             "tool_key": "",
             "label": label,
             "account": None,
+            # The person's card, always; the agent's department decides
+            # after them (none for the Copilot).
             "decider": "member",
-            "department_id": None,
+            "department_id": str(holding) if holding is not None else None,
         },
         "i18n": {"de": {"title": title_de}},
     }
