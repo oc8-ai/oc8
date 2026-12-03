@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0153"
@@ -29,6 +30,10 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _TABLES = ("agent_test_case", "agent_test_suite_run", "agent_test_result")
+
+#: Never a member's id: a writer nobody can be, so a rehearsal lends no
+#: personal account to a case whose writer is unknown (fails closed).
+_NOBODY = "00000000-0000-0000-0000-000000000000"
 
 _SOURCES = "'manual','cron','event','webhook','delegation','decision','handoff','chat'"
 
@@ -92,16 +97,7 @@ def upgrade() -> None:
                 CHECK (verdict IN ('pending','pass','fail','error'))
         )
     """)
-    # Who last wrote the case's input and its expectation: a rehearsal lends
-    # the suite starter's personal accounts only to a case whose input and
-    # expectation are both theirs. A table made by an earlier draft of this
-    # revision lacks them (and may carry its `content_by`): filled from
-    # `created_by`, then required.
-    for column in ("input_by", "expectation_by"):
-        op.execute(f"ALTER TABLE agent_test_case ADD COLUMN IF NOT EXISTS {column} uuid")
-        op.execute(f"UPDATE agent_test_case SET {column} = COALESCE({column}, created_by)")
-        op.execute(f"ALTER TABLE agent_test_case ALTER COLUMN {column} SET NOT NULL")
-    op.execute("ALTER TABLE agent_test_case DROP COLUMN IF EXISTS content_by")
+    _writers()
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_agent_test_case_agent_id ON agent_test_case (agent_id)"
     )
@@ -144,6 +140,41 @@ def upgrade() -> None:
         "ALTER TABLE agent_run ADD CONSTRAINT ck_agent_run_source "
         f"CHECK (source IN ({_SOURCES},'rehearsal'))"
     )
+
+
+def _writers() -> None:
+    """Who last wrote each case's input and expectation: a rehearsal lends the
+    suite starter's personal accounts only to a case whose input and
+    expectation are both theirs.
+
+    A table made by an earlier draft of this revision lacks the columns. One
+    draft kept `content_by` (who last wrote the input OR the expectation),
+    which cannot say who wrote which: a row keeps its creator only where
+    that was the creator anyway, and gets nobody otherwise (fails closed).
+    Without it, the creator -- a fresh table has no rows."""
+    for column in ("input_by", "expectation_by"):
+        op.execute(f"ALTER TABLE agent_test_case ADD COLUMN IF NOT EXISTS {column} uuid")
+    had_content_by = op.get_bind().scalar(
+        sa.text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'agent_test_case' "
+            "AND column_name = 'content_by')"
+        )
+    )
+    for column in ("input_by", "expectation_by"):
+        if had_content_by:
+            op.execute(
+                f"UPDATE agent_test_case SET {column} = CASE "
+                f"WHEN content_by = created_by THEN created_by ELSE '{_NOBODY}'::uuid END "
+                f"WHERE {column} IS NULL"
+            )
+        else:
+            op.execute(f"UPDATE agent_test_case SET {column} = created_by WHERE {column} IS NULL")
+        op.execute(
+            f"UPDATE agent_test_case SET {column} = '{_NOBODY}'::uuid WHERE {column} IS NULL"
+        )
+        op.execute(f"ALTER TABLE agent_test_case ALTER COLUMN {column} SET NOT NULL")
+    op.execute("ALTER TABLE agent_test_case DROP COLUMN IF EXISTS content_by")
 
 
 def downgrade() -> None:
