@@ -105,6 +105,30 @@ async def test_the_agent_is_freed(app_session: AppSessionFactory) -> None:
         assert agent.status == "idle"
 
 
+async def test_a_stale_rehearsal_leaves_the_agents_status_alone(
+    app_session: AppSessionFactory,
+) -> None:
+    """A rehearsal (test run) never set its agent running, so closing it must
+    not set the agent idle either: the status belongs to the agent's real
+    work, which may be running right now. The run itself is still closed."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        run = await _run(db, tenant)
+        run.source = "rehearsal"
+        run.context = {"task": "x", "rehearsal": {"suite_run_id": str(uuid.uuid4())}}
+        run_id, agent_id = run.id, run.agent_id
+        await _age(db, run, LONG_AGO)
+
+    assert run_id in await close_abandoned_runs()
+
+    async with app_session(tenant) as db:
+        after = await db.get(m.AgentRun, run_id)
+        agent = await db.get(m.Agent, agent_id)
+        assert after is not None and after.state == "failed"
+        assert agent is not None
+        assert agent.status == "running"
+
+
 async def test_a_run_that_is_still_beating_is_left_alone(
     app_session: AppSessionFactory,
 ) -> None:

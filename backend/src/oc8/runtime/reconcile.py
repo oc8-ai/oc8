@@ -133,11 +133,23 @@ async def close_abandoned_runs(*, now: dt.datetime | None = None) -> list[uuid.U
                     .scalars()
                     .all()
                 )
+                # Deferred: agent.rehearsal reaches the control tools, which
+                # import the runtime.
+                from oc8.agent.rehearsal import REHEARSAL_SOURCE
+
                 repo = RunRepository(db)
                 for run in stale:
                     await merge_context(db, run, {"error": REASON})
                     agent = await db.get(m.Agent, run.agent_id)
-                    if agent is not None and agent.status == "running":
+                    # A rehearsal (test run) never set its agent running, so
+                    # it frees nothing: the status is the agent's real work's
+                    # (as in `executor.recover_reclaimed`). Keyed on the
+                    # server-set source alone.
+                    if (
+                        agent is not None
+                        and run.source != REHEARSAL_SOURCE
+                        and agent.status == "running"
+                    ):
                         # Freeing the agent is the point: while it reads as busy
                         # the office view lies, and a lead may hold work back.
                         # Announced once this commits, never for a rolled-back write.
