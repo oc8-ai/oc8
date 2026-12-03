@@ -28,6 +28,7 @@ from oc8.runtime.adapter import EchoRuntimeStub, Oc8AgentRuntime, RuntimeAdapter
 
 RUNTIME_CAPABILITY_CHECKPOINTS = "checkpoints"
 RUNTIME_CAPABILITY_SKILLS = "skills"
+RUNTIME_CAPABILITY_REHEARSAL = "rehearsal"
 
 #: The two built-in runtimes, now independently selectable (not just a
 #: tenant-wide `agent_isolation` toggle) -- see `GET /runtimes`
@@ -56,8 +57,12 @@ LIVE_ROW = _LiveRow()
 # omits `checkpoints` from its own manifest for exactly this reason. A
 # built-in entry (or an assignment) claiming a capability the agent does not
 # actually get would be a picker -- and a capability check -- that lies.
-BUILTIN_IN_PROCESS_CAPABILITIES = [RUNTIME_CAPABILITY_CHECKPOINTS, RUNTIME_CAPABILITY_SKILLS]
-BUILTIN_ISOLATED_CAPABILITIES = [RUNTIME_CAPABILITY_SKILLS]
+BUILTIN_IN_PROCESS_CAPABILITIES = [
+    RUNTIME_CAPABILITY_CHECKPOINTS,
+    RUNTIME_CAPABILITY_SKILLS,
+    RUNTIME_CAPABILITY_REHEARSAL,
+]
+BUILTIN_ISOLATED_CAPABILITIES = [RUNTIME_CAPABILITY_SKILLS, RUNTIME_CAPABILITY_REHEARSAL]
 
 
 def _isolated_runtime() -> type[RuntimeAdapter]:
@@ -220,6 +225,17 @@ async def resolve_runtime_plugin(
     if resolved is None:
         raise RuntimeResolutionError(f"runtime {ref!r} is not installed/enabled for this tenant")
     return resolved
+
+
+async def runtime_supports_rehearsal(db: AsyncSession, agent: m.Agent) -> bool:
+    """Whether the agent's runtime honours rehearsal runs (simulating every
+    call that is not provably read-only). Built-ins do; a plugin runtime must
+    declare `rehearsal` -- one that does not would execute real side effects."""
+    resolved = await resolve_runtime_plugin(db, tenant_id=agent.tenant_id, agent=agent)
+    if resolved is None:
+        return True
+    _, version = resolved
+    return RUNTIME_CAPABILITY_REHEARSAL in (version.capabilities or [])
 
 
 async def resolve_runtime(

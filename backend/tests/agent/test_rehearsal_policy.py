@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import uuid
+
+from tests.conftest import AppSessionFactory
+from tests.runtime.test_registry import _install_stub_runtime
+
+from oc8 import models as m
+from oc8.agent.control_tools import BUILDER_TOOL_NAMES, CONTROL_TOOL_NAMES, COPILOT_TOOL_NAMES
+from oc8.agent.rehearsal import (
+    SAFE_CONTROL_TOOLS,
+    SIMULATED_CONTROL_TOOLS,
+    decide,
+    human_wait,
+    is_rehearsal,
+    mark,
+)
+from oc8.constants import ACME_TENANT_ID
+from oc8.runtime.registry import (
+    BUILTIN_IN_PROCESS_RUNTIME_REF,
+    BUILTIN_ISOLATED_RUNTIME_REF,
+    runtime_supports_rehearsal,
+)
+
+
+def test_every_control_tool_is_classified() -> None:
+    classified = SAFE_CONTROL_TOOLS | SIMULATED_CONTROL_TOOLS
+    assert classified >= set(CONTROL_TOOL_NAMES) | COPILOT_TOOL_NAMES | BUILDER_TOOL_NAMES
+    assert not (SAFE_CONTROL_TOOLS & SIMULATED_CONTROL_TOOLS)
+
+
+def test_reads_run_and_everything_else_is_simulated() -> None:
+    assert decide("crm.read_a", tier="read", is_control=False) is None
+    assert decide("crm.write_a", tier="modify", is_control=False).would_ask is None
+    assert decide("crm.send_a", tier="outward", is_control=False) is not None
+    assert decide("memory_write", tier="read", is_control=True) is not None
+    assert decide("not_a_known_tool", tier="read", is_control=True) is not None
+    assert decide("search_knowledge", tier="read", is_control=True) is None
+    sim = decide("crm.read_a", tier="read", is_control=False, needs_approval=True)
+    assert sim is not None and sim.would_ask == "approval"
+    assert decide("search_knowledge", tier="read", is_control=True, needs_approval=True)
+    assert decide("ask_user", tier="read", is_control=True).would_ask == "user"
+    assert decide("web_search", tier="read", is_control=True).would_ask == "web_access"
+    assert decide("fetch_url", tier="read", is_control=True).would_ask == "web_access"
+
+
+def test_helpers() -> None:
+    assert is_rehearsal({"rehearsal": {"suite_run_id": "x"}})
+    assert not is_rehearsal({"rehearsal": {}})
+    assert not is_rehearsal(None)
+    sim = human_wait("account")
+    assert mark({"a": 1}, sim) == {"a": 1, "simulated": True, "wouldAsk": "account"}
+    assert "wouldAsk" not in mark({}, decide("crm.w", tier="write", is_control=False))
+
+
+async def test_only_builtin_runtimes_support_rehearsal(app_session: AppSessionFactory) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        plugin_id = await _install_stub_runtime(db, tenant, capabilities=["skills"])
+        for ref, expected in (
+            (None, True),
+            (BUILTIN_IN_PROCESS_RUNTIME_REF, True),
+            (BUILTIN_ISOLATED_RUNTIME_REF, True),
+            (str(plugin_id), False),
+        ):
+            agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="A", runtime_ref=ref)
+            db.add(agent)
+            await db.flush()
+            assert await runtime_supports_rehearsal(db, agent) is expected
