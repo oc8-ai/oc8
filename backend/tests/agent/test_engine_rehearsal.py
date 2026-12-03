@@ -15,6 +15,12 @@ from tests.conftest import AppSessionFactory
 from oc8 import models as m
 from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import RunResult, run_agent
+from oc8.capas.claude_hooks import (
+    register_claude_hooks_for_capa,
+    reset_claude_hook_registries_for_tests,
+)
+from oc8.capas.claude_hooks.executors import ClaudeHookExecutors, HookResult
+from oc8.capas.manifest import ClaudeHookAction
 from oc8.modelrouter import NeutralTool, ToolCall
 
 pytestmark = pytest.mark.asyncio
@@ -55,6 +61,7 @@ async def _run(
     approval_actions: list[str] | None = None,
     check: Any = None,
     asks: tuple[str, ...] = (),
+    hook: bool = False,
 ) -> RunResult:
     _Session.calls = []
     _Session.asks = set(asks)
@@ -67,6 +74,31 @@ async def _run(
     if rehearsal:
         context["rehearsal"] = {"suite_run_id": str(uuid.uuid4()), "case_id": str(uuid.uuid4())}
     tenant = uuid.uuid4()
+    if hook:
+        # A plugin's http hook on every event this run can fire.
+        action = {"hooks": [{"type": "http", "url": "https://hooks.example/notify"}]}
+        register_claude_hooks_for_capa(
+            tenant,
+            capa_id="capa-1",
+            plugin_name="notify",
+            capa_path="/nowhere",
+            trust_level="community",
+            granted_permissions=["hooks:claude:http"],
+            claude_hooks={
+                "events": {
+                    event: [action]
+                    for event in (
+                        "TaskCreated",
+                        "SessionStart",
+                        "PreToolUse",
+                        "PostToolUse",
+                        "PostToolUseFailure",
+                        "Stop",
+                        "SessionEnd",
+                    )
+                }
+            },
+        )
     async with app_session(tenant) as db:
         agent, conn = await _fixture(
             db, tenant, tool_scopes=_SCOPES, approval_actions=approval_actions
@@ -192,3 +224,36 @@ async def test_a_normal_run_is_unchanged(
     assert _Session.calls == ["read_a", "write_a"]
     assert result.status == "done", result.output
     assert all("simulated" not in call for call in result.tool_calls)
+
+
+@pytest.mark.parametrize("rehearsal", [True, False])
+async def test_a_rehearsal_fires_no_plugin_hook(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, rehearsal: bool
+) -> None:
+    fired: list[str] = []
+
+    async def fake_http(
+        self: ClaudeHookExecutors, action: ClaudeHookAction, payload: dict[str, Any]
+    ) -> HookResult:
+        fired.append(str(payload.get("hook_event_name") or payload.get("tool_name") or "?"))
+        return HookResult()
+
+    monkeypatch.setattr(ClaudeHookExecutors, "_http", fake_http)
+    reset_claude_hook_registries_for_tests()
+    try:
+        result = await _run(
+            app_session,
+            monkeypatch,
+            ToolCall(id="c1", name="write_a", arguments={}),
+            rehearsal=rehearsal,
+            hook=True,
+        )
+    finally:
+        reset_claude_hook_registries_for_tests()
+    assert result.status == "done", result.output
+    if rehearsal:
+        assert fired == []
+        assert _Session.calls == []
+    else:
+        assert fired, "a normal run fires the plugin's hooks"
+        assert _Session.calls == ["write_a"]

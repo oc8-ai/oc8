@@ -176,6 +176,7 @@ from oc8.capas.claude_hooks.context import (
 from oc8.capas.claude_hooks.context import (
     task_created as claude_task_created,
 )
+from oc8.capas.claude_hooks.runner import DispatchResult
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.modes import AGENT, mode_from_context
 from oc8.chat.replay import chat_replay_of, prompt_cache_key
@@ -452,6 +453,7 @@ async def open_run_task(
     parent_task_id: uuid.UUID | None = None,
     delegation_depth: int = 0,
     resume_task_id: uuid.UUID | None = None,
+    hooks: bool = True,
 ) -> m.Task:
     """Open the Task row a run works on, and flush it so it has an id.
 
@@ -503,6 +505,9 @@ async def open_run_task(
     )
     db.add(task)
     await db.flush()
+    if not hooks:
+        # A rehearsal fires no plugin hook (see run_agent).
+        return task
     await dispatch_claude_event(
         tenant_id,
         "TaskCreated",
@@ -811,6 +816,15 @@ async def run_agent(
         run_row: m.AgentRun | None = (
             await db.get(m.AgentRun, run_id) if run_id is not None else None
         )
+        # A rehearsal (test run) fires no plugin hook: a hook's action (a shell
+        # command, an HTTP call) is an outside effect nobody can prove read-only.
+        hooks_off = is_rehearsal(run_row.context if run_row is not None else None)
+
+        async def _claude_event(*args: Any, **kwargs: Any) -> DispatchResult:
+            if hooks_off:
+                return DispatchResult()
+            return await dispatch_claude_event(*args, **kwargs)
+
         # The slash command this turn was sent with, if any (chat/service.py
         # writes it into the run's context; oc8.chat.modes reads it back).
         chat_mode = mode_from_context(run_row.context if run_row is not None else None)
@@ -1191,6 +1205,7 @@ async def run_agent(
             parent_task_id=parent_task_id,
             delegation_depth=delegation_depth,
             resume_task_id=resume_task_id,
+            hooks=not hooks_off,
         )
         # The conversation (else task chain) this run's record links are issued
         # in and checked against -- the executor computes the same one.
@@ -1957,7 +1972,7 @@ async def run_agent(
                         force=True,
                         contains_restricted=contains_restricted,
                     )
-                    await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+                    await _claude_event(tenant_id, "Stop", _hook_ctx())
                     return RunResult(
                         task.id,
                         agent.id,
@@ -2328,7 +2343,7 @@ async def run_agent(
                         parked_ctx.pop("pending_elicitation", None)
                         parked.context = parked_ctx
                 if not session_state["started"]:
-                    await dispatch_claude_event(
+                    await _claude_event(
                         tenant_id,
                         "SessionStart",
                         session_start(prompt=task_text, **_hook_ctx()),
@@ -2387,7 +2402,7 @@ async def run_agent(
                     )
                     harness.state.ledger_sent_hash = ledger_hash
 
-                await dispatch_claude_event(
+                await _claude_event(
                     tenant_id,
                     "UserPromptSubmit",
                     user_prompt_submit(prompt=task_text, **_hook_ctx()),
@@ -2939,7 +2954,7 @@ async def run_agent(
                             force=True,
                             contains_restricted=contains_restricted,
                         )
-                        await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+                        await _claude_event(tenant_id, "Stop", _hook_ctx())
                         return RunResult(
                             task.id,
                             agent.id,
@@ -3057,7 +3072,7 @@ async def run_agent(
                         force=True,
                         contains_restricted=contains_restricted,
                     )
-                    await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+                    await _claude_event(tenant_id, "Stop", _hook_ctx())
                     return RunResult(
                         task.id,
                         agent.id,
@@ -3424,7 +3439,7 @@ async def run_agent(
                             reason=audited.reason or None,
                             originating_operator=originating_operator,
                         )
-                        pre_hook = await dispatch_claude_event(
+                        pre_hook = await _claude_event(
                             tenant_id,
                             "PreToolUse",
                             tool_event(
@@ -3502,7 +3517,7 @@ async def run_agent(
                                     provider = model_config.provider
                                     model = model_config.model
                                     model_locality = model_config.locality
-                            await dispatch_claude_event(
+                            await _claude_event(
                                 tenant_id,
                                 "PostToolUseFailure",
                                 tool_result(
@@ -4631,7 +4646,7 @@ async def run_agent(
                         post_event = (
                             "PostToolUseFailure" if tool_error is not None else "PostToolUse"
                         )
-                        await dispatch_claude_event(
+                        await _claude_event(
                             tenant_id,
                             post_event,
                             tool_result(
@@ -4685,7 +4700,7 @@ async def run_agent(
                 force=True,
                 contains_restricted=contains_restricted,
             )
-            await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+            await _claude_event(tenant_id, "Stop", _hook_ctx())
             return RunResult(
                 task.id,
                 agent.id,
@@ -4831,7 +4846,7 @@ async def run_agent(
                 return ended
             finally:
                 if session_state["started"]:
-                    await dispatch_claude_event(tenant_id, "SessionEnd", _hook_ctx())
+                    await _claude_event(tenant_id, "SessionEnd", _hook_ctx())
 
         # Every MCP call of this run keeps its binary results as this run's
         # files and resolves file arguments against them (agent/run_files.py).
