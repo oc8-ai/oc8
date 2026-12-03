@@ -10,7 +10,12 @@ vi.mock("@/lib/record-links", async (orig) => ({
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
-const state = vi.hoisted(() => ({ manage: true, post: vi.fn() }));
+const state = vi.hoisted(() => ({
+  manage: true,
+  ownerSeat: false,
+  hidden: false,
+  post: vi.fn(),
+}));
 vi.mock("@/lib/api", () => ({
   api: {
     get: vi.fn(async () => ({})),
@@ -33,11 +38,18 @@ vi.mock("@/lib/hooks-chat", async (orig) => ({
 }));
 vi.mock("@/lib/hooks-agent-detail", async (orig) => ({
   ...(await orig<typeof import("@/lib/hooks-agent-detail")>()),
-  useAgent: () => ({ data: { id: "ag-1", departmentId: "d1" } }),
+  useAgent: () => ({ data: { id: "ag-1", departmentId: "d1", contentHidden: state.hidden } }),
 }));
 vi.mock("@/lib/governance-hooks", async (orig) => ({
   ...(await orig<typeof import("@/lib/governance-hooks")>()),
   useMayManageAgent: () => () => state.manage,
+  useGovernance: () => ({
+    data: {
+      seats: state.ownerSeat
+        ? [{ departmentId: "d1", agentManage: false, ownerPermissions: ["run:start"] }]
+        : [{ departmentId: "d1", agentManage: false }],
+    },
+  }),
 }));
 
 import { AssistantTurn } from "@/components/conversation/assistant-turn";
@@ -78,6 +90,8 @@ function renderTurn() {
 describe("Use as test case", () => {
   beforeEach(() => {
     state.manage = true;
+    state.ownerSeat = false;
+    state.hidden = false;
     state.post.mockReset();
   });
 
@@ -96,6 +110,24 @@ describe("Use as test case", () => {
 
   it("is not offered to someone who may not manage the agent", async () => {
     state.manage = false;
+    renderTurn();
+    fireEvent.click(screen.getByRole("button", { name: "Bad answer" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "Use as test case" })).toBeNull();
+  });
+
+  it("is offered to the owner of a personal agent without agent:manage", async () => {
+    state.manage = false;
+    state.ownerSeat = true;
+    renderTurn();
+    fireEvent.click(screen.getByRole("button", { name: "Bad answer" }));
+    expect(await screen.findByRole("button", { name: "Use as test case" })).toBeTruthy();
+  });
+
+  it("is not offered for a personal agent whose content is hidden from the viewer", async () => {
+    state.manage = false;
+    state.ownerSeat = true;
+    state.hidden = true;
     renderTurn();
     fireEvent.click(screen.getByRole("button", { name: "Bad answer" }));
     await new Promise((r) => setTimeout(r, 20));

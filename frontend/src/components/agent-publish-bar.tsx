@@ -140,11 +140,22 @@ function blockedText(t: (en: string, de: string) => string): string {
 
 /** What the draft's own suite says: its hash matched the current draft, so the
  *  numbers are about exactly what Publish would ship. */
-function testLine(draft: AgentTestSuite | null, t: (en: string, de: string) => string) {
-  if (!draft) return { text: t("Draft not tested yet", "Entwurf noch nicht getestet"), ok: false };
+function testLine(
+  draft: AgentTestSuite | null,
+  t: (en: string, de: string) => string,
+  /** Block mode: every active case must have passed in THIS suite. A case
+   *  added since has not run against this draft (backend gate.py). */
+  allCasesPassedHere: boolean,
+) {
+  const untested = { text: t("Draft not tested yet", "Entwurf noch nicht getestet"), ok: false };
+  if (!draft) return untested;
+  if (draft.state === "failed") {
+    return { text: t("Tests could not run", "Tests konnten nicht laufen"), ok: false };
+  }
   if (draft.state === "queued" || draft.state === "running") {
     return { text: t("Tests running…", "Tests laufen…"), ok: false };
   }
+  if (draft.failed + draft.errored === 0 && !allCasesPassedHere) return untested;
   const n = draft.passed + draft.failed + draft.errored;
   return {
     text: t(`Tests: ${draft.passed}/${n} passed`, `Tests: ${draft.passed}/${n} bestanden`),
@@ -259,7 +270,12 @@ export function AgentPublishBar({
   const count = status.changedFields.length;
   // Hidden entirely when the runtime cannot rehearse or there is nothing to run.
   const showTests = tests?.available === true && tests.cases.length > 0;
-  const line = showTests ? testLine(tests.draftSuite, t) : null;
+  const draft = tests?.draftSuite ?? null;
+  const allCasesPassedHere =
+    !!draft &&
+    !!tests &&
+    tests.cases.every((c) => c.lastResult?.verdict === "pass" && c.lastResult.suiteId === draft.id);
+  const line = showTests ? testLine(draft, t, tests.gate === "warn" || allCasesPassedHere) : null;
   const running = tests?.draftSuite?.state === "queued" || tests?.draftSuite?.state === "running";
   const blocked = showTests && tests.gate === "block" && !line?.ok;
   const warned = showTests && tests.gate === "warn" && !line?.ok && !running;

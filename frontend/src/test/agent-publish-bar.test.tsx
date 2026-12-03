@@ -192,7 +192,7 @@ describe("AgentPublishBar", () => {
       available: true,
       gate: "warn",
       mayChangeGate: false,
-      cases: [{ id: "c1" }],
+      cases: [{ id: "c1", lastResult: { verdict: "pass", suiteId: "s1" } }],
       latestSuite: null,
       draftSuite: suite(),
       ...over,
@@ -248,6 +248,35 @@ describe("AgentPublishBar", () => {
       await waitFor(() =>
         expect(postMock).toHaveBeenCalledWith("/agents/ag-1/test-suites", undefined),
       );
+    });
+
+    it("keeps Publish disabled in block mode while a case has not run against the draft", async () => {
+      serve(
+        tests({
+          gate: "block",
+          draftSuite: suite({ id: "s1", passed: 1, failed: 0 }),
+          cases: [
+            { id: "c1", lastResult: { verdict: "pass", suiteId: "s1" } },
+            { id: "c2", lastResult: null },
+          ],
+        }),
+      );
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Draft not tested yet")).toBeTruthy();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(screen.getByRole("button", { name: "Run tests" })).toBeTruthy();
+    });
+
+    it("says a failed suite could not run and blocks in block mode", async () => {
+      serve(tests({ gate: "block", draftSuite: suite({ state: "failed", passed: 0, failed: 0 }) }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests could not run")).toBeTruthy();
+      expect(screen.queryByText(/0\/0/)).toBeNull();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(true);
     });
 
     it("enables Publish in block mode once every test passes", async () => {

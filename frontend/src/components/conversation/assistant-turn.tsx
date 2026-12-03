@@ -22,7 +22,7 @@ import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
 import { AgentTestCaseForm, Modal } from "@/components/agent-tests-tab";
 import { useMessageFeedback, useTurnRun } from "@/lib/conversation-api";
 import { useAgent } from "@/lib/hooks-agent-detail";
-import { useMayManageAgent } from "@/lib/governance-hooks";
+import { useGovernance, useMayManageAgent } from "@/lib/governance-hooks";
 import { sourcesOf, useChatMessages, type RunActivityDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
 
@@ -65,7 +65,14 @@ function UseAsTestCase({
   const t = useT();
   const [open, setOpen] = useState(false);
   const { data: agent } = useAgent(agentId);
-  const mayManage = useMayManageAgent()(agent?.departmentId);
+  const mayManageDept = useMayManageAgent()(agent?.departmentId);
+  // The owner of a personal agent writes it without agent:manage: their seat in
+  // that department carries ownerPermissions (backend authorize_agent_write).
+  const { data: governance } = useGovernance();
+  const ownsIt = !!governance?.seats?.some(
+    (s) => s.departmentId === agent?.departmentId && !!s.ownerPermissions?.length,
+  );
+  const mayManage = !agent?.contentHidden && (mayManageDept || ownsIt);
   const { data: messages } = useChatMessages(sessionId);
   const question = messages?.find((m) => m.id === replyToId && m.role === "user")?.content;
   if (!mayManage || !question) return null;
