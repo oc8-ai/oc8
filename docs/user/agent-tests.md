@@ -52,7 +52,9 @@ the judge grades against. In any other case, a tool that needs your personal
 account does not run: the test records that it would have needed a connected
 account, and the agent carries on. This way a colleague's case cannot read
 your mailbox or act through your login. Connections the agent uses through a
-shared or service account work in every case.
+shared or service account work in every case, and so does an account someone
+bound to the agent for everyone: that account answers any person who uses the
+agent, so it answers test runs too.
 
 Tests check **the agent's configuration**: prompt, skills assigned, tools,
 model and settings. They do not cover what is inside a skill's files or in the
