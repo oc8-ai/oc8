@@ -534,3 +534,94 @@ async def test_a_rehearsal_source_run_without_a_suite_fails_and_never_runs(
         assert row is not None
         assert row.state == RunState.FAILED.value
         assert row.context["error"] == "rehearsal suite not found"
+
+
+# -- grading and recovery (Task 6) ----------------------------------------------
+
+
+async def test_a_finished_rehearsal_is_graded_after_its_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """The executor hands an ended rehearsal to the judge in the background,
+    after its own transaction committed."""
+    from oc8.agent_tests import suites
+    from oc8.agent_tests.suites import start_suite
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    async def judged(*_a: Any, **_k: Any) -> CompletionResult:
+        return CompletionResult(
+            text='{"verdict": "pass", "reason": "ok"}',
+            tool_calls=[],
+            usage=Usage(),
+            stop_reason="stop",
+            provider="openai",
+            model="gpt-mini",
+        )
+
+    monkeypatch.setattr("oc8.agent_tests.judge.complete_with_fallback", judged)
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _member(db, agent.tenant_id)
+        db.add(
+            m.AgentTestCase(
+                tenant_id=agent.tenant_id,
+                agent_id=agent.id,
+                title="t",
+                input="What is open?",
+                expectation="Says what is open.",
+            )
+        )
+        await db.flush()
+        row = await db.get(m.Agent, agent.id)
+        assert row is not None
+        suite = await start_suite(db, agent=row, member_id=member.id, trigger="manual")
+    async with app_session(agent.tenant_id) as db:
+        result = (
+            await db.execute(
+                select(m.AgentTestResult).where(m.AgentTestResult.suite_run_id == suite.id)
+            )
+        ).scalar_one()
+    assert result.agent_run_id is not None
+    runtime = _Runtime()
+    runtime.release.set()
+    await execute_run(_message(result.agent_run_id, agent.tenant_id), runtime=runtime)
+    await asyncio.gather(*suites._grading)
+
+    async with app_session(agent.tenant_id) as db:
+        graded = await db.get(m.AgentTestResult, result.id)
+        done = await db.get(m.AgentTestSuiteRun, suite.id)
+    assert graded is not None and graded.verdict == "pass"
+    assert done is not None and done.state == "done" and done.passed == 1
+
+
+async def test_a_reclaimed_rehearsal_writes_nothing_to_the_feed(
+    app_session: AppSessionFactory,
+) -> None:
+    """A rehearsal whose worker died mid-run is failed like any run, but leaves
+    no "worker died" line in the feed and does not touch the agent's status."""
+    import datetime as dt
+
+    from sqlalchemy import update
+
+    from oc8.runtime.executor import recover_reclaimed
+    from oc8.runtime.reconcile import ABANDONED_AFTER
+    from tests.runtime.test_recovery import _reclaimed
+
+    agent, run_id, _member_row = await _queued_rehearsal(app_session)
+    async with app_session(agent.tenant_id) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        await RunRepository(db).transition(run, RunState.RUNNING)
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == run_id)
+            .values(updated_at=dt.datetime.now(tz=dt.UTC) - ABANDONED_AFTER * 2)
+        )
+
+    await recover_reclaimed(_reclaimed(run_id, agent.tenant_id))
+
+    async with app_session(agent.tenant_id) as db:
+        failed = await db.get(m.AgentRun, run_id)
+        assert failed is not None and failed.state == RunState.FAILED.value
+    assert await _activity_count(app_session, agent.tenant_id) == 0

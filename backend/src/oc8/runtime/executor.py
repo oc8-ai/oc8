@@ -2228,6 +2228,15 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
         for pending_id in pending_runs:
             await publish_run(run_id=pending_id, tenant_id=tenant_id)
 
+        if run.source == REHEARSAL_SOURCE:
+            # A test run's ending is graded by the judge -- a model call, so
+            # in the background and in a session of its own, never inside
+            # this run's committed transaction. A no-op for a run that has
+            # not ended; housekeeping grades one whose grading never ran.
+            from oc8.agent_tests.suites import schedule_grading
+
+            schedule_grading(tenant_id=tenant_id, run_id=run.id)
+
         # Same reasoning as the publish loop above: a chat reply is sent
         # only once the record_assistant_reply write it reports on is
         # durably committed, never from inside the still-open transaction.
@@ -2272,6 +2281,9 @@ async def recover_reclaimed(message: RunMessage) -> None:
         run = await repo.get(run_id, for_update=True)
         if run is None or run.state in (RunState.DONE.value, RunState.FAILED.value):
             return
+        if run.source == REHEARSAL_SOURCE:
+            # A test run leaves no line in the activity feed, however it ends.
+            keep_off_the_feed(db)
         if run.state == RunState.RUNNING.value:
             # Read before anything writes this row: `updated_at` carries
             # onupdate=now(), so our own merge_context would refresh the very
