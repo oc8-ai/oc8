@@ -710,6 +710,13 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.41.1:** no migration. The full-text half of the knowledge
+  search found nothing for a question written as a sentence: it required a
+  chunk to contain every word of the question, so an invoice number or an
+  article code was found only when it was typed alone. A question of up to
+  three words is still searched as written; a longer one is searched for its
+  exact terms (words with a digit, words in capitals, quoted phrases), any of
+  them, and skips full text when it has none.
 - **Upgrading to 0.41.0:** no migration. The in-process engine opens a run's
   MCP sessions concurrently instead of one after the other, and starts them
   before the knowledge search and memory recall so the handshakes overlap
