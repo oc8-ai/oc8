@@ -425,7 +425,9 @@ class InvalidOperation(ValueError):
     """Safe, value-free validation failure exposed at every boundary.
 
     `reason` is an optional fixed code saying why (never submitted text), so
-    the agent builder can tell the member which rule a step broke."""
+    the agent builder can tell the member which rule a step broke -- or a
+    publish hook's refusal (`PublishHookFailed`), whose text the hook wrote
+    (the test gate's "1 of 2 tests did not pass."), never the submitter."""
 
     def __init__(self, reason: str | None = None) -> None:
         super().__init__("invalid copilot operation")
@@ -728,7 +730,8 @@ async def _publish_copilot_change(
     except NoChangesToPublish:
         pass
     except PublishHookFailed as exc:
-        raise InvalidOperation() from exc
+        # The hook's own words, so a change the test gate refuses says why.
+        raise InvalidOperation(str(exc)) from exc
 
 
 def _refuse_personal(dept: m.Department) -> None:

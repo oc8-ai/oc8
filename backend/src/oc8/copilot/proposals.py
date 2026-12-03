@@ -28,8 +28,13 @@ from oc8.copilot.models import CopilotOperation, CopilotProposal
 
 
 class ProposalRejected(ValueError):
-    def __init__(self) -> None:
-        super().__init__("copilot proposal cannot be applied")
+    """`reason`: why, when an operation said (`InvalidOperation.reason`: a
+    fixed code or a publish hook's refusal -- never submitted text)."""
+
+    def __init__(self, reason: str | None = None) -> None:
+        message = "copilot proposal cannot be applied"
+        super().__init__(f"{message}: {reason}" if reason else message)
+        self.reason = reason
 
 
 class ProposalNotRejectable(ValueError):
@@ -158,7 +163,7 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
         db.info.pop(AWAITING_PUBLISH_KEY, None)
         proposal.status = "rejected"
         await db.flush()
-        raise ProposalRejected() from exc
+        raise ProposalRejected(exc.reason) from exc
     awaiting = tuple(db.info.pop(AWAITING_PUBLISH_KEY, None) or ())
     proposal.status = "applied"
     proposal.applied_by = actor.subject

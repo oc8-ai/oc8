@@ -521,3 +521,30 @@ async def test_the_tests_tab_shows_the_gates_own_decision(
         if reason is not None:
             assert res.json()["detail"]["reason"] == reason
         await _drain_after_commit()
+
+
+async def test_a_copilot_change_refused_by_block_says_why(app_session: AppSessionFactory) -> None:
+    """The gate's own reason reaches the Copilot's refusal (and the 409 / MCP
+    error built from it), not just "cannot be applied"."""
+    from oc8.agent_tests.gate import register_test_gate
+    from oc8.auth import Principal
+    from oc8.copilot.capabilities import InvalidOperation
+    from oc8.copilot.proposals import ProposalRejected, apply_proposal, create_proposal
+
+    register_test_gate()
+    agent_id = await _copilot_agent(app_session, "block")
+    actor = Principal(subject=f"op-{uuid.uuid4().hex[:8]}", tenant_id=TENANT, role="org_admin")
+    async with app_session(TENANT) as db:
+        proposal = await create_proposal(
+            db,
+            actor,
+            [{"type": "agent.mission.set", "agentId": str(agent_id), "mission": "new"}],
+        )
+        with pytest.raises(ProposalRejected) as refused:
+            await apply_proposal(db, proposal.id, actor)
+    cause = refused.value.__cause__
+    assert isinstance(cause, InvalidOperation)
+    assert cause.reason is not None
+    assert "This configuration has not been tested yet." in cause.reason
+    assert refused.value.reason == cause.reason
+    assert "This configuration has not been tested yet." in str(refused.value)

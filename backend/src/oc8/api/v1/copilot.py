@@ -121,10 +121,8 @@ async def apply(
 ) -> dict[str, Any]:
     try:
         await apply_proposal(db, proposal_id, principal)
-    except ProposalRejected:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "copilot proposal cannot be applied"
-        ) from None
+    except ProposalRejected as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     proposal = await db.get(CopilotProposal, proposal_id)
     assert proposal is not None
     return await _response(db, proposal)
