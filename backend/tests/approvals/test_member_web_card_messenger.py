@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent.harness.stages.b_web_access import web_access_verdict
 from oc8.approvals import decide_approval, raise_approval
 from oc8.auth.principal import Principal
 from oc8.authz.permissions import SEAT_APPROVER
@@ -55,6 +56,7 @@ class _World:
 class _FakeChannel:
     channel_id: str = _CHANNEL
     delivered: list[str] = field(default_factory=list)
+    notices: list[ApprovalNotice] = field(default_factory=list)
     withdrawn: list[tuple[str, str | None]] = field(default_factory=list)
 
     def capabilities(self) -> ChannelCapabilities:
@@ -62,6 +64,7 @@ class _FakeChannel:
 
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
         self.delivered.append(external_id)
+        self.notices.append(notice)
         return f"msg-{external_id}"
 
     async def withdraw(
@@ -156,26 +159,41 @@ def _spy(monkeypatch: pytest.MonkeyPatch) -> _FakeChannel:
     return channel
 
 
+_PAGE_URL = "https://Example.com/reports/q3?token=s3cret&q=anna+salary#section-2"
+_SEARCH = "anna mueller salary negotiation"
+
+
 async def _raise_web_card(
-    app_session: AppSessionFactory, w: _World, *, agent_id: uuid.UUID, scope: str = "example.com"
+    app_session: AppSessionFactory,
+    w: _World,
+    *,
+    agent_id: uuid.UUID,
+    tool: str = "fetch_url",
+    arguments: dict[str, Any] | None = None,
 ) -> uuid.UUID:
-    """The card exactly as the engine raises it on anna's own chat turn."""
+    """The card as the engine raises it on anna's own chat turn: the B
+    gate's real verdict, its preview as the card's detail (the engine's
+    `decision.reason or gate.preview`), `web_hold`'s terms."""
+    args = arguments if arguments is not None else {"url": _PAGE_URL}
+    verdict = web_access_verdict(tool, args, approved=frozenset())
+    assert verdict is not None and verdict.scope is not None
     async with app_session(w.tenant) as db:
         agent = (await db.execute(select(m.Agent).where(m.Agent.id == agent_id))).scalar_one()
         direct = DirectAccessRun(member_id=w.members["anna"], session_id=uuid.uuid4())
-        title, extra, kwargs = await web_hold(db, direct=direct, agent=agent, scope=scope)
+        title, extra, kwargs = await web_hold(db, direct=direct, agent=agent, scope=verdict.scope)
         card = await raise_approval(
             db,
             tenant_id=w.tenant,
             agent_id=agent_id,
             action_type="tool_send",
             title=title,
-            detail=f"Web access: {scope} — https://{scope}/page",
+            detail=verdict.preview,
             payload={
-                "tool": "fetch_url",
-                "arguments": {"url": f"https://{scope}/page"},
-                "scope": scope,
-                "risk_tier": "read",
+                "tool": tool,
+                "arguments": args,
+                "preview": verdict.preview,
+                "scope": verdict.scope,
+                "risk_tier": verdict.tier,
                 **extra,
             },
             **kwargs,
@@ -213,6 +231,14 @@ async def test_a_persons_web_card_reaches_their_own_phone_only(
     row = await _row(app_session, w, card)
     assert row.department_id is None
     assert row.payload["channel_handles"] == {_CHANNEL: {"phone-anna": "msg-phone-anna"}}
+    # The phone gets the host and scheme://host/path: no query string, no
+    # fragment -- the in-app card keeps the gate's full preview.
+    assert "token=s3cret" in row.detail
+    (notice,) = channel.notices
+    assert notice.title == "Nora wants to open example.com"
+    assert notice.detail == "example.com — https://example.com/reports/q3"
+    for text in (notice.title, notice.detail, notice.amount_text, notice.record_url):
+        assert "s3cret" not in text and "salary" not in text and "section-2" not in text
 
 
 async def test_a_personal_agents_web_card_reaches_its_owners_phone(
@@ -221,9 +247,19 @@ async def test_a_personal_agents_web_card_reaches_its_owners_phone(
     w = await _world(app_session)
     channel = _spy(monkeypatch)
 
-    await _raise_web_card(app_session, w, agent_id=w.pia, scope="web_search")
+    card = await _raise_web_card(
+        app_session, w, agent_id=w.pia, tool="web_search", arguments={"query": _SEARCH}
+    )
 
     assert channel.delivered == ["phone-anna"]
+    # The in-app card keeps the query; the phone never sees it.
+    row = await _row(app_session, w, card)
+    assert _SEARCH in row.detail
+    (notice,) = channel.notices
+    assert notice.title == "Pia wants to search the web"
+    assert notice.detail == "web search"
+    for text in (notice.title, notice.detail, notice.amount_text, notice.record_url):
+        assert "salary" not in text and "anna" not in text.lower()
 
 
 async def test_a_persons_other_cards_stay_off_the_messenger(

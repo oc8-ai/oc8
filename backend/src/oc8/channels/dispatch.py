@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,8 +46,58 @@ logger = logging.getLogger(__name__)
 REFUSED = "this sender may not decide anything here"
 
 
+def _web_card_detail(approval: m.ApprovalRequest) -> str:
+    """What a person's own web card says on a phone, built from its scope
+    alone (`approvals.repo.is_member_web_card`). Never the card's own
+    `detail` -- the gate's preview, which for a search is the query the agent
+    wrote from the chat -- and never a URL's query string or fragment, which
+    can carry the same: a search is "web search", a page is its host and
+    `scheme://host/path`."""
+    from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE, normalize_host
+    from oc8.runtime.fencing import one_line
+
+    payload = approval.payload if isinstance(approval.payload, dict) else {}
+    info = payload.get("direct_access")
+    scope = str(info.get("web_scope") or "") if isinstance(info, dict) else ""
+    if scope == WEB_SEARCH_SCOPE:
+        return "web search"
+    host = one_line(scope, 120)
+    arguments = payload.get("arguments")
+    url = str(arguments.get("url") or "") if isinstance(arguments, dict) else ""
+    try:
+        parts = urlsplit(url.strip())
+        same_host = normalize_host(url) == scope
+    except ValueError:
+        return host
+    if not same_host:
+        return host
+    # The host as approved (lowercase, IDNA, default port dropped).
+    trimmed = f"{parts.scheme.lower()}://{scope}{parts.path}"
+    return f"{host} — {one_line(trimmed, 200)}"
+
+
 def notice_for(approval: m.ApprovalRequest) -> ApprovalNotice:
-    """The neutral description of one request. Nothing messenger-shaped here."""
+    """The neutral description of one request. Nothing messenger-shaped here.
+
+    A person's own web card (`is_member_web_card`) says only its agent, host
+    and trimmed URL (`_web_card_detail`): what the person asked in their chat
+    stays in oc8."""
+    from oc8.approvals.repo import is_member_web_card
+
+    if is_member_web_card(approval):
+        return ApprovalNotice(
+            approval_id=approval.id,
+            tenant_id=approval.tenant_id,
+            # `web_hold`'s title: the agent's name and the host (or "search
+            # the web"), never a query.
+            title=approval.title or "Eine Entscheidung wartet",
+            detail=_web_card_detail(approval),
+            amount_text="",
+            options=(),
+            expires_at=approval.expires_at,
+            classification=_classification_of(approval),
+            record_url="",
+        )
     labels = option_labels(approval) if approval.action_type == "decision" else {}
     return ApprovalNotice(
         approval_id=approval.id,
