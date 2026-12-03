@@ -38,6 +38,7 @@ import {
   type TestCaseInput,
   type TestGate,
   type TestVerdict,
+  type WouldAsk,
 } from "@/lib/agent-tests";
 
 type Tr = (en: string, de: string) => string;
@@ -55,6 +56,19 @@ function errorCode(err: unknown): string {
     // not JSON
   }
   return "";
+}
+
+function wouldAskText(kind: WouldAsk, t: Tr): string {
+  switch (kind) {
+    case "approval":
+      return t("would ask for approval", "hätte um Freigabe gebeten");
+    case "user":
+      return t("would ask the user", "hätte nachgefragt");
+    case "web_access":
+      return t("would ask for web access", "hätte um Webzugriff gebeten");
+    case "account":
+      return t("would need a connected account", "hätte ein verbundenes Konto gebraucht");
+  }
 }
 
 function unavailableText(t: Tr): string {
@@ -327,7 +341,7 @@ function CaseDetails({
                 {call.simulated && <Badge variant="secondary">{t("simulated", "simuliert")}</Badge>}
                 {call.wouldAsk && (
                   <span className="text-xs text-muted-foreground">
-                    {t("would ask", "würde nachfragen")}
+                    {wouldAskText(call.wouldAsk, t)}
                   </span>
                 )}
               </li>

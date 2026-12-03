@@ -10,13 +10,17 @@ export type TestVerdict = "pending" | "pass" | "fail" | "error";
 export type TestGate = "warn" | "block";
 export type TestSuiteState = "queued" | "running" | "done" | "failed";
 
+/** What a simulated call would have asked a person for in a real run. */
+export type WouldAsk = "approval" | "user" | "web_access" | "account";
+
 /** One tool call of a rehearsal run, verbatim from the run DTO. */
 export interface TestToolCall {
   tool?: string;
   state?: string;
   step?: number;
   simulated?: boolean;
-  wouldAsk?: boolean;
+  /** What a real run would have waited for (backend agent/rehearsal.py). */
+  wouldAsk?: WouldAsk;
   [key: string]: unknown;
 }
 

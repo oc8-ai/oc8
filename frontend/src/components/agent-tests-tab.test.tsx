@@ -113,12 +113,20 @@ describe("AgentTestsTab", () => {
     setup(tests({ cases: [aCase()] }), [
       result({
         answer: "No.",
-        toolCalls: [{ tool: "odoo.refund", simulated: true, wouldAsk: true }],
+        toolCalls: [
+          { tool: "odoo.refund", simulated: true, wouldAsk: "approval" },
+          { tool: "ask_user", simulated: true, wouldAsk: "user" },
+          { tool: "fetch_url", simulated: true, wouldAsk: "web_access" },
+          { tool: "mail.list", simulated: true, wouldAsk: "account" },
+        ],
       }),
     ]);
     fireEvent.click(await screen.findByText("Refund"));
-    expect(await screen.findByText("simulated")).toBeTruthy();
-    expect(screen.getByText("would ask")).toBeTruthy();
+    expect((await screen.findAllByText("simulated")).length).toBe(4);
+    expect(screen.getByText("would ask for approval")).toBeTruthy();
+    expect(screen.getByText("would ask the user")).toBeTruthy();
+    expect(screen.getByText("would ask for web access")).toBeTruthy();
+    expect(screen.getByText("would need a connected account")).toBeTruthy();
     expect(await screen.findByText("No.")).toBeTruthy();
   });
 
