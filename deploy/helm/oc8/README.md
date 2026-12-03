@@ -100,8 +100,30 @@ oc8:
 | `caddy.service.type` | `LoadBalancer` (default), `NodePort`, or `ClusterIP` |
 | `ingress.enabled` | Use Ingress instead of Caddy (set `caddy.enabled: false`) |
 | `ollama.enabled` | Bundled Ollama StatefulSet |
+| `oc8.sandboxUser` | User the isolated runtime runs as; `1000:1000` for the `agent-isolated` images |
+| `oc8.agentRuntime.*` | Isolated runtime image, `memLimit`, `cpuLimit`, `pidsLimit`, `features` (empty = backend defaults) |
+| `oc8.extraEnv` | Extra `OC8_*` environment variables for every backend process |
 
 See `values.yaml` for the full list.
+
+### Office document skills
+
+The office skills in the Microsoft 365 and Google Workspace capas run in the
+isolated runtime with the office image. Pin a version or sha tag:
+
+```yaml
+oc8:
+  agentIsolation: true
+  sandboxUser: "1000:1000"
+  agentRuntime:
+    image: ghcr.io/oc8-ai/agent-isolated-office:<tag>
+    memLimit: "2g"
+    cpuLimit: "2"
+    pidsLimit: "512"
+    features: "office"
+```
+
+Without `features: "office"` no agent gets the office skills automatically.
 
 ## Upgrade
 
