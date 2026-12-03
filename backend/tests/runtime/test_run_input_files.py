@@ -14,7 +14,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.runtime.input_files import run_input_files
+from oc8.runtime.input_files import InputFiles, input_note, run_input_files
 from oc8.runtime.isolated import DockerIsolatedRuntime
 from oc8.storage.attachments import store_attachment_bytes
 from tests.chat.test_edit_and_switch import _client, _new_chat, _post, _seed_agent, _token
@@ -271,3 +271,23 @@ async def test_a_resumed_leg_does_not_seed_again(
     assert not any(n.startswith("workspace/input") for n in _seeded(leg2.spec.seed))
     run = await _run(app_session, tenant, turn["runId"])
     assert run.context["task"] == "weiter"
+
+
+async def test_the_note_names_at_most_twenty_left_out_files_each_on_one_line() -> None:
+    long = "x" * 300 + ".pptx"
+    inputs = InputFiles(
+        files={long: b"d", "a\u2028b.txt": b"t"},
+        skipped=[f"f{i}.txt (could not be read)" for i in range(25)],
+    )
+
+    note = input_note(inputs)
+
+    assert note is not None
+    lines = note.split("\n")
+    assert len(lines) == 2
+    # Each name bounded and on one line.
+    assert long not in note and "x" * 119 + "…" in lines[0]
+    assert "a b.txt" in lines[0]
+    # Twenty named, the rest counted.
+    assert "f19.txt" in lines[1] and "f20.txt" not in lines[1]
+    assert lines[1].endswith("; and 5 more.")

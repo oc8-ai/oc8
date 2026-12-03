@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.runtime.fencing import one_line
 from oc8.runtime.workspace import sanitize_output_name
 from oc8.storage import s3
 
@@ -37,6 +38,10 @@ INPUT_SUBDIR = "input"
 INPUT_SEEDED_KEY = "workspace_input_seeded"
 #: The name a file whose own name leaves nothing usable is given.
 _FALLBACK_NAME = "file"
+#: The most characters of one file name on oc8's own lines.
+_NAME_CHARS = 120
+#: The most left-out files ``input_note`` names; the rest are counted.
+_MAX_SKIPPED_NAMED = 20
 
 
 @dataclass(frozen=True)
@@ -108,17 +113,18 @@ async def run_input_files(db: AsyncSession, *, run: m.AgentRun) -> InputFiles:
     total = 0
     for row in await _candidates(db, run=run):
         name = _unique(_safe_name(row.filename), set(files))
+        shown = one_line(name, _NAME_CHARS)
         if len(files) >= max_files:
-            skipped.append(f"{name} (more than {max_files} files)")
+            skipped.append(f"{shown} (more than {max_files} files)")
             continue
         if total + row.size_bytes > max_bytes:
-            skipped.append(f"{name} (over the {_size(max_bytes)} limit for all files)")
+            skipped.append(f"{shown} (over the {_size(max_bytes)} limit for all files)")
             continue
         try:
             raw = await s3.get_object(row.bucket_key)
         except Exception:
             logger.warning("run %s: file %s could not be read", run.id, row.id, exc_info=True)
-            skipped.append(f"{name} (could not be read)")
+            skipped.append(f"{shown} (could not be read)")
             continue
         files[name] = raw
         total += len(raw)
@@ -127,17 +133,23 @@ async def run_input_files(db: AsyncSession, *, run: m.AgentRun) -> InputFiles:
 
 def input_note(inputs: InputFiles) -> str | None:
     """The lines the run's first prompt gets about ``/workspace/input/``:
-    which files are there, and which were left out and why. None when there
-    is nothing to say."""
+    which files are there, and which were left out and why -- at most
+    `_MAX_SKIPPED_NAMED` of those, the rest counted. Every name on one line
+    and bounded (`one_line`). None when there is nothing to say."""
     lines = []
     if inputs.files:
         lines.append(
             f"Files attached to this conversation are in {INPUT_PATH}: "
-            + ", ".join(sorted(inputs.files))
+            + ", ".join(one_line(name, _NAME_CHARS) for name in sorted(inputs.files))
             + "."
         )
     if inputs.skipped:
+        named = inputs.skipped[:_MAX_SKIPPED_NAMED]
+        more = len(inputs.skipped) - len(named)
         lines.append(
-            f"These files were not put into {INPUT_PATH}: " + "; ".join(inputs.skipped) + "."
+            f"These files were not put into {INPUT_PATH}: "
+            + "; ".join(named)
+            + (f"; and {more} more" if more else "")
+            + "."
         )
     return "\n".join(lines) or None
