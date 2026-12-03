@@ -4097,6 +4097,7 @@ async def execute_control_tool(
     active_procedure_skills: Sequence[LoadedSkill] | None = None,
     edition_offer: EditionOffer = NO_EDITION_OFFER,
     direct_read_conn: m.McpConnection | None = None,
+    skill_files: Mapping[str, Any] | None = None,
 ) -> ControlOutcome | None:
     """Run one core-owned tool call, or return None if it isn't one.
 
@@ -4114,6 +4115,11 @@ async def execute_control_tool(
     `pinned` is the run's resolved agent version (`resolve_version`); every
     real runtime passes it so a control tool sees the same configuration the
     rest of the run does. None (a run-less direct call) reads the live row.
+
+    `skill_files` is where this run's container holds each seeded skill's
+    files (`skills.files.SKILL_FILES_KEY`: version id -> path; the isolated
+    runtime only): a skill's procedure then names that path
+    (`skills.runtime.instruction_block`).
 
     `harness_state` is optional until both runtimes thread it (Package 8 A4).
     find_tools needs it to read the deferred catalog and write pins;
@@ -5547,6 +5553,8 @@ async def execute_control_tool(
 
     if tc.name in skill_by_tool:
         skill = skill_by_tool[tc.name]
+        seeded = (skill_files or {}).get(str(skill.skill_version_id))
+        files_path = str(seeded) if seeded else None
         if skill in active_skills:
             # The procedure again, not only "already active": masking or a
             # compaction may have dropped the first result, and calling the
@@ -5555,7 +5563,7 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=(
                     f"Skill '{skill.name}' is already active. Its procedure:\n\n"
-                    f"{instruction_block(skill)}"
+                    f"{instruction_block(skill, files_path=files_path)}"
                 )
             )
         await append_event(
@@ -5603,9 +5611,9 @@ async def execute_control_tool(
                 harness_state.ledger,
                 harness_state.procedure.get(slug),
             )
-            block = instruction_block(skill, done)
+            block = instruction_block(skill, done, files_path=files_path)
         else:
-            block = instruction_block(skill)
+            block = instruction_block(skill, files_path=files_path)
         return ControlOutcome(
             output=(f"Skill '{skill.name}' activated. Follow this procedure:\n\n{block}"),
             activated_skill=skill,

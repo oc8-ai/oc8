@@ -159,6 +159,37 @@ def test_instruction_block_names_the_files_path() -> None:
     assert "/skills" not in instruction_block(skill)
 
 
+def test_instruction_block_points_moved_files_at_their_folder() -> None:
+    """Seeded at /skills/slides_2 (another skill took /skills/slides): the
+    procedure's paths follow, whole segments only, and the note says where
+    the skill's reference files' own paths now point."""
+    from dataclasses import replace
+
+    base = _skill("Slides", reference_root="docs_capa/skills/slides")
+    skill = replace(
+        base,
+        definition=replace(
+            base.definition,
+            instruction=(
+                "Run /skills/slides/scripts/a.py, read `/skills/slides/references/r.md`, "
+                "see /skills/slides. Not /skills/slides_tools/x.py."
+            ),
+        ),
+    )
+
+    moved = instruction_block(skill, files_path="/skills/slides_2")
+    assert "Run /skills/slides_2/scripts/a.py" in moved
+    assert "`/skills/slides_2/references/r.md`" in moved
+    assert "see /skills/slides_2." in moved
+    assert "/skills/slides_tools/x.py" in moved
+    assert "say `/skills/slides/`, use `/skills/slides_2/` instead." in moved
+
+    # In its own folder, or with no files seeded: the text is unchanged.
+    home = instruction_block(skill, files_path="/skills/slides")
+    assert "Run /skills/slides/scripts/a.py" in home and "instead" not in home
+    assert "Run /skills/slides/scripts/a.py" in instruction_block(skill)
+
+
 def _root_capa(tmp_path: Path) -> Path:
     """A capa that IS the skill (reference_root="capa"): its manifest and
     setup sit right beside the skill's own subdirectories."""

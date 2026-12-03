@@ -121,6 +121,36 @@ async def test_isolated_spec_seeds_assigned_skills_under_skills(
     assert ctx["skill_files"] == {str(slides.skill_version_id): "/skills/slides"}
 
 
+async def test_two_skills_in_one_folder_each_read_the_path_of_their_own_files(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two copies of one skill (both capas, or an explicit import beside the
+    auto one) want /skills/slides; the second lands in /skills/slides_2, and
+    its procedure must name that folder -- where ITS files are."""
+    from dataclasses import replace
+
+    from oc8.skills.runtime import instruction_block
+
+    folder = _capa(tmp_path)
+    first, second = (
+        replace(
+            s,
+            definition=replace(s.definition, instruction="Run /skills/slides/scripts/a.py."),
+        )
+        for s in (_skill("Slides", "a/skills/slides"), _skill("Slides B", "b/skills/slides"))
+    )
+
+    driver, ctx = await _run(app_session, monkeypatch, [first, second], folder)
+
+    members = _members(driver.spec.seed)
+    for skill in (first, second):
+        path = ctx["skill_files"][str(skill.skill_version_id)]
+        block = instruction_block(skill, files_path=path)
+        assert f"Run {path}/scripts/a.py." in block
+        assert f"{path.lstrip('/')}/scripts/a.py" in members
+    assert ctx["skill_files"][str(second.skill_version_id)] == "/skills/slides_2"
+
+
 async def test_isolated_spec_unchanged_without_skill_files(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

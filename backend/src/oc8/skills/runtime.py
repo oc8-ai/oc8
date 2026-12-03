@@ -489,14 +489,62 @@ def catalog_block(skills: Sequence[LoadedSkill], *, prefix: str = "") -> str:
     )
 
 
-def files_note(files_path: str) -> str:
+#: Where the isolated runtime puts a skill's files (`runtime.isolated`).
+SKILLS_ROOT = "/skills"
+
+
+def canonical_files_path(skill: LoadedSkill) -> str:
+    """Where a skill's text says its files are: ``/skills/<its folder>``.
+    The isolated runtime puts them there unless another skill of the run took
+    that folder first (`runtime.isolated._skill_tree` then adds ``_2``...)."""
+    from oc8.skills.files import skill_dir_name  # deferred: files imports this module
+
+    return f"{SKILLS_ROOT}/{skill_dir_name(skill)}"
+
+
+def _moved(skill: LoadedSkill, files_path: str | None) -> str | None:
+    """The folder a skill's text names when its files landed elsewhere."""
+    if not files_path:
+        return None
+    canonical = canonical_files_path(skill)
+    return canonical if canonical != files_path.rstrip("/") else None
+
+
+def localize_paths(text: str, skill: LoadedSkill, files_path: str | None) -> str:
+    """`text` with the skill's canonical folder (``/skills/xlsx``) replaced
+    by ``files_path`` (``/skills/xlsx_2``) where they differ, so the procedure
+    runs the scripts that were seeded for THIS skill -- not another skill's
+    that took the canonical folder. Only whole path segments are replaced:
+    ``/skills/xlsx_tools`` is left alone."""
+    canonical = _moved(skill, files_path)
+    if canonical is None or files_path is None:
+        return text
+    pattern = re.compile(re.escape(canonical) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
+    target = files_path.rstrip("/")
+    return pattern.sub(lambda _m: target, text)
+
+
+def files_note(files_path: str, *, canonical: str | None = None) -> str:
     """Where a skill's own files are in the agent's sandbox, and where the
-    files it works on and the ones it hands back are."""
+    files it works on and the ones it hands back are. ``canonical``: the
+    folder the skill's own files name, when it differs (`localize_paths`
+    rewrites the procedure, not the files the agent reads)."""
+    moved = (
+        f" Where this skill's text or reference files say `{canonical}/`, use "
+        f"`{files_path}/` instead."
+        if canonical
+        else ""
+    )
     return (
-        f"This skill's files are in `{files_path}`: run its scripts from there. "
+        f"This skill's files are in `{files_path}`: run its scripts from there.{moved} "
         "Files attached to the conversation are in `/workspace/input/`; write "
         "what you hand back to `/workspace/output/`."
     )
+
+
+def skill_files_note(skill: LoadedSkill, files_path: str) -> str:
+    """`files_note` for `skill`, naming its canonical folder when moved."""
+    return files_note(files_path, canonical=_moved(skill, files_path))
 
 
 def instruction_block(
@@ -506,13 +554,15 @@ def instruction_block(
     files_path: str | None = None,
 ) -> str:
     """The skill's procedure as the model reads it. ``files_path``: where the
-    skill's own files were put in the agent's sandbox, when they were."""
+    skill's own files were put in the agent's sandbox, when they were; the
+    procedure's paths are pointed there (`localize_paths`)."""
     parts = [f"[Skill: {skill.name}]", skill.definition.instruction]
     if skill.definition.prose_guardrails:
         rules = "\n".join(f"- {g}" for g in skill.definition.prose_guardrails)
         parts.append(f"Rules you must follow:\n{rules}")
     if skill.definition.steps:
         parts.append(checklist(skill.definition.steps, satisfied or frozenset()))
+    block = localize_paths("\n\n".join(parts), skill, files_path)
     if files_path:
-        parts.append(files_note(files_path))
-    return "\n\n".join(parts)
+        block = f"{block}\n\n{skill_files_note(skill, files_path)}"
+    return block
