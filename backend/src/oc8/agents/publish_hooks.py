@@ -23,9 +23,9 @@ this by having its hook enqueue a run and mark the version pending, not by
 blocking -- and this module deliberately provides no timeout, because a
 timeout would turn a gate that is merely slow into a gate that fails open.
 
-Core registers nothing. Keeping the registry empty is what keeps the seam
-domain-neutral: a hook shipped here would give every publish in the product,
-and in every test, an opinion about compliance before either subsystem exists.
+This module registers nothing itself: the subsystems that gate register
+their own hooks. Agent tests register theirs (`agent_tests.gate`) when the
+app is built (`create_app`); it is inert for an agent without test cases.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def register_publish_hook(name: str, hook: PublishHook) -> None:
 
 def registered_publish_hooks() -> tuple[str, ...]:
     """The registered names, in run order. For diagnostics and for the test
-    that pins core to registering none."""
+    that pins what the app registers."""
     return tuple(name for name, _ in _HOOKS)
 
 

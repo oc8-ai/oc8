@@ -113,18 +113,25 @@ async def _arm(
 
 
 async def _draft_suite(
-    app_session: AppSessionFactory,
-    agent_id: uuid.UUID,
-    *,
-    passed: int = 1,
-    failed: int = 0,
-    errored: int = 0,
+    app_session: AppSessionFactory, agent_id: uuid.UUID, verdicts: tuple[str, ...]
 ) -> uuid.UUID:
-    """A finished suite of the agent's current draft."""
+    """A finished suite of the agent's current draft: one result per active
+    case, in creation order, with `verdicts`."""
     async with app_session(TENANT) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
         snapshot = await snapshot_agent(db, agent)
+        cases = (
+            (
+                await db.execute(
+                    select(m.AgentTestCase.id)
+                    .where(m.AgentTestCase.agent_id == agent_id)
+                    .order_by(m.AgentTestCase.created_at, m.AgentTestCase.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
         suite = m.AgentTestSuiteRun(
             tenant_id=TENANT,
             agent_id=agent_id,
@@ -132,11 +139,16 @@ async def _draft_suite(
             payload_hash=payload_hash(snapshot),
             trigger="manual",
             state="done",
-            passed=passed,
-            failed=failed,
-            errored=errored,
+            passed=verdicts.count("pass"),
+            failed=verdicts.count("fail"),
+            errored=verdicts.count("error"),
         )
         db.add(suite)
+        await db.flush()
+        db.add_all(
+            m.AgentTestResult(tenant_id=TENANT, suite_run_id=suite.id, case_id=case, verdict=v)
+            for case, v in zip(cases, verdicts, strict=True)
+        )
         await db.flush()
         return suite.id
 
@@ -238,7 +250,7 @@ async def test_block_allows_a_draft_whose_suite_passed(app_session: AppSessionFa
         agent_id = await _hire(client)
         await _arm(app_session, agent_id, gate="block")
         await _edit(client, agent_id, "changed")
-        suite_id = await _draft_suite(app_session, agent_id, passed=1)
+        suite_id = await _draft_suite(app_session, agent_id, ("pass",))
         res = await _publish(client, agent_id, 1)
         assert res.status_code == 201, res.text
         await _drain_after_commit()
@@ -254,16 +266,16 @@ async def test_block_allows_a_draft_whose_suite_passed(app_session: AppSessionFa
     assert suites[0].agent_version_id == version.id
 
 
-@pytest.mark.parametrize(("failed", "errored"), [(1, 0), (0, 1)])
+@pytest.mark.parametrize("verdict", ["fail", "error"])
 async def test_block_treats_an_error_verdict_as_not_passed(
-    app_session: AppSessionFactory, failed: int, errored: int
+    app_session: AppSessionFactory, verdict: str
 ) -> None:
     app = create_app()
     async with LifespanManager(app), _client(app) as client:
         agent_id = await _hire(client)
         await _arm(app_session, agent_id, gate="block", cases=2)
         await _edit(client, agent_id, "changed")
-        await _draft_suite(app_session, agent_id, passed=1, failed=failed, errored=errored)
+        await _draft_suite(app_session, agent_id, ("pass", verdict))
         res = await _publish(client, agent_id, 1)
         assert res.status_code == 422, res.text
         assert res.json()["detail"]["hook"] == "agent_tests"
@@ -302,13 +314,31 @@ async def test_warn_reuses_the_draft_suite(app_session: AppSessionFactory) -> No
         agent_id = await _hire(client)
         await _arm(app_session, agent_id, gate="warn")
         await _edit(client, agent_id, "changed")
-        suite_id = await _draft_suite(app_session, agent_id, passed=0, failed=1)
+        suite_id = await _draft_suite(app_session, agent_id, ("fail",))
         res = await _publish(client, agent_id, 1)
         assert res.status_code == 201, res.text
         await _drain_after_commit()
     suites = await _suites(app_session, agent_id)
     assert [s.id for s in suites] == [suite_id]
-    assert suites[0].agent_version_id is not None
+    assert str(suites[0].agent_version_id) == res.json()["id"]
+
+
+async def test_block_refuses_when_a_case_was_added_after_the_suite(
+    app_session: AppSessionFactory,
+) -> None:
+    """Every case active now must have passed: one added since the suite ran
+    was never run against this configuration."""
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        agent_id = await _hire(client)
+        await _arm(app_session, agent_id, gate="block")
+        await _edit(client, agent_id, "changed")
+        await _draft_suite(app_session, agent_id, ("pass",))
+        await _arm(app_session, agent_id, gate="block")
+        res = await _publish(client, agent_id, 1)
+        assert res.status_code == 422, res.text
+        assert res.json()["detail"]["reason"] == "This configuration has not been tested yet."
+    assert await _version_count(app_session, agent_id) == 1
 
 
 async def test_system_publishes_and_rollbacks_are_never_gated(
@@ -333,7 +363,7 @@ async def test_system_publishes_and_rollbacks_are_never_gated(
         await publish_version(db, agent, note="v1", origin="system")
         dept_id, agent_id = dept.id, agent.id
     await _arm(app_session, agent_id, gate="block")
-    await _draft_suite(app_session, agent_id, passed=0, failed=1)
+    await _draft_suite(app_session, agent_id, ("fail",))
 
     app = create_app()
     async with LifespanManager(app), _client(app) as client:
@@ -364,3 +394,85 @@ async def test_no_cases_no_gate(app_session: AppSessionFactory) -> None:
         assert res.status_code == 201, res.text
         await _drain_after_commit()
     assert await _suites(app_session, agent_id) == []
+
+
+async def _copilot_agent(app_session: AppSessionFactory, gate: str) -> uuid.UUID:
+    """A published agent with one case, for a Copilot mission change."""
+    async with app_session(TENANT) as db:
+        dept = m.Department(tenant_id=TENANT, name=f"D-{uuid.uuid4().hex}", frame={})
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(tenant_id=TENANT, department_id=dept.id, name=f"A-{uuid.uuid4().hex[:8]}")
+        db.add(agent)
+        await db.flush()
+        await publish_version(db, agent, note="v1", origin="system")
+        agent_id = agent.id
+    await _arm(app_session, agent_id, gate=gate)
+    return agent_id
+
+
+async def _apply_copilot_mission(
+    app_session: AppSessionFactory, agent_id: uuid.UUID, subject: str
+) -> str:
+    """Apply a Copilot mission change and COMMIT whatever the apply left, as
+    the external MCP endpoint does with a rejected apply. Returns the
+    proposal's status."""
+    from oc8.auth import Principal
+    from oc8.copilot.proposals import ProposalRejected, apply_proposal, create_proposal
+
+    actor = Principal(subject=subject, tenant_id=TENANT, role="org_admin")
+    async with app_session(TENANT) as db:
+        proposal = await create_proposal(
+            db,
+            actor,
+            [{"type": "agent.mission.set", "agentId": str(agent_id), "mission": "new"}],
+        )
+        try:
+            await apply_proposal(db, proposal.id, actor)
+        except ProposalRejected:
+            pass
+        return str(proposal.status)
+
+
+async def test_a_copilot_change_is_refused_by_block_and_nothing_lands(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.agent_tests.gate import register_test_gate
+
+    register_test_gate()
+    agent_id = await _copilot_agent(app_session, "block")
+    status = await _apply_copilot_mission(app_session, agent_id, f"op-{uuid.uuid4().hex[:8]}")
+    assert status == "rejected"
+    assert await _version_count(app_session, agent_id) == 1
+    async with app_session(TENANT) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        assert agent.mission != "new"
+        current = await db.get(m.AgentVersion, agent.current_version_id)
+        assert current is not None and current.version_no == 1
+
+
+async def test_a_copilot_change_in_warn_queues_a_suite_as_the_applying_member(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.agent_tests.gate import register_test_gate
+
+    register_test_gate()
+    agent_id = await _copilot_agent(app_session, "warn")
+    subject = f"op-{uuid.uuid4().hex[:8]}"
+    assert await _apply_copilot_mission(app_session, agent_id, subject) == "applied"
+    await _drain_after_commit()
+    async with app_session(TENANT) as db:
+        member_id = await db.scalar(select(m.OrgMember.id).where(m.OrgMember.subject == subject))
+        version = await db.scalar(
+            select(m.AgentVersion).where(
+                m.AgentVersion.agent_id == agent_id, m.AgentVersion.version_no == 2
+            )
+        )
+    assert member_id is not None and version is not None
+    assert version.published_by == member_id
+    suites = await _suites(app_session, agent_id)
+    assert len(suites) == 1
+    assert suites[0].trigger == "publish"
+    assert suites[0].agent_version_id == version.id
+    assert suites[0].started_by == member_id

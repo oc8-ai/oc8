@@ -134,20 +134,26 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
     actor_member_id = actor_member.id if actor_member is not None else None
     db.info.pop(AWAITING_PUBLISH_KEY, None)
     try:
-        for operation in operations:
-            created = await apply_operation(
-                db,
-                tenant_id=actor.tenant_id,
-                data=operation.configuration,
-                actor_member_id=actor_member_id,
-            )
-            if operation.operation_type == "agent.create" and created is not None:
-                agent = await db.get(m.Agent, created)
-                if agent is not None and agent.status == "pending_approval":
-                    # The tenant's hire gate held it (`apply_operation` read the
-                    # flag): raise its hire request, as the agent-create route
-                    # and the builder do -- or nobody could ever approve it.
-                    await create_hire_request(db, agent=agent)
+        # A savepoint, as the builder's apply has: a refusal half-way (a publish
+        # hook refusing after its version row was written) unwinds every
+        # operation, while the `rejected` status below still commits -- the
+        # external MCP endpoint commits a rejected apply.
+        async with db.begin_nested():
+            for operation in operations:
+                created = await apply_operation(
+                    db,
+                    tenant_id=actor.tenant_id,
+                    data=operation.configuration,
+                    actor_member_id=actor_member_id,
+                )
+                if operation.operation_type == "agent.create" and created is not None:
+                    agent = await db.get(m.Agent, created)
+                    if agent is not None and agent.status == "pending_approval":
+                        # The tenant's hire gate held it (`apply_operation` read
+                        # the flag): raise its hire request, as the agent-create
+                        # route and the builder do -- or nobody could ever
+                        # approve it.
+                        await create_hire_request(db, agent=agent)
     except InvalidOperation as exc:
         db.info.pop(AWAITING_PUBLISH_KEY, None)
         proposal.status = "rejected"

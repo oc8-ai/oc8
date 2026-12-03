@@ -28,6 +28,7 @@ from oc8.agents.publish_hooks import (
 )
 from oc8.agents.versioning import publish_version
 from oc8.constants import ACME_TENANT_ID
+from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -58,11 +59,13 @@ async def _make_agent(db: AsyncSession, tenant: uuid.UUID) -> m.Agent:
     return agent
 
 
-def test_core_registers_no_publish_hooks() -> None:
-    """The seam stays domain-neutral. A hook shipped in core would give the
-    registry an opinion about compliance or evaluation before either subsystem
-    exists, and would make every publish in every test depend on it."""
+def test_the_app_registers_only_the_test_gate() -> None:
+    """Importing the seam registers nothing; building the app registers the
+    agent-test gate, once however often it is built."""
     assert registered_publish_hooks() == ()
+    create_app()
+    create_app()
+    assert registered_publish_hooks() == ("agent_tests",)
 
 
 async def test_hooks_run_in_registration_order(app_session: AppSessionFactory) -> None:

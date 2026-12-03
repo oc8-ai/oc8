@@ -20,7 +20,7 @@ import logging
 import uuid
 from functools import partial
 
-from sqlalchemy import exists, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -35,20 +35,40 @@ logger = logging.getLogger(__name__)
 HOOK_NAME = "agent_tests"
 
 
+_UNTESTED = "This configuration has not been tested yet."
+
+
 class TestsNotPassed(Exception):
     """A `block` agent's draft has no passing test suite."""
 
 
-async def _has_cases(db: AsyncSession, agent_id: uuid.UUID) -> bool:
-    return bool(
-        await db.scalar(
-            select(
-                exists().where(
+async def _active_cases(db: AsyncSession, agent_id: uuid.UUID) -> set[uuid.UUID]:
+    return set(
+        (
+            await db.execute(
+                select(m.AgentTestCase.id).where(
                     m.AgentTestCase.agent_id == agent_id,
                     m.AgentTestCase.archived_at.is_(None),
                 )
             )
         )
+        .scalars()
+        .all()
+    )
+
+
+async def _passed_cases(db: AsyncSession, suite_id: uuid.UUID) -> set[uuid.UUID]:
+    return set(
+        (
+            await db.execute(
+                select(m.AgentTestResult.case_id).where(
+                    m.AgentTestResult.suite_run_id == suite_id,
+                    m.AgentTestResult.verdict == "pass",
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
 
 
@@ -100,7 +120,8 @@ async def test_gate_hook(db: AsyncSession, version: m.AgentVersion) -> None:
     here (`run_publish_hooks` wraps it), which keeps `block` closed."""
     if current_publish_origin() != "person":
         return
-    if not await _has_cases(db, version.agent_id):
+    cases = await _active_cases(db, version.agent_id)
+    if not cases:
         return
     agent = await db.get(m.Agent, version.agent_id)
     if agent is None:
@@ -110,16 +131,24 @@ async def test_gate_hook(db: AsyncSession, version: m.AgentVersion) -> None:
     suite = await _draft_suite(db, version)
     if agent.test_gate == "block":
         if suite is None:
-            raise TestsNotPassed("This configuration has not been tested yet.")
+            raise TestsNotPassed(_UNTESTED)
         not_passed = suite.failed + suite.errored
         if not_passed:
             total = suite.passed + not_passed
             raise TestsNotPassed(f"{not_passed} of {total} tests did not pass.")
+        # Every case active now, not only those the suite ran: a case added
+        # since has not been run against this configuration.
+        if not cases <= await _passed_cases(db, suite.id):
+            raise TestsNotPassed(_UNTESTED)
     if suite is not None:
-        suite.agent_version_id = version.id
-        await db.flush()
+        # A suite already linked to an earlier version of the same
+        # configuration keeps that link.
+        if suite.agent_version_id is None:
+            suite.agent_version_id = version.id
+            await db.flush()
         return
     if version.published_by is None:
+        logger.info("agent tests: no suite queued for version %s: nobody published it", version.id)
         return
     publish_after_commit(
         db,
