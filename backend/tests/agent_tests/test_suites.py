@@ -1,4 +1,4 @@
-"""A test suite: one rehearsal run per active case, at most three at a time,
+"""A test suite: one rehearsal run per active case, one at a time,
 each graded by the judge as it finishes; stuck suites are failed by
 housekeeping."""
 
@@ -134,22 +134,32 @@ async def _suite(app_session: AppSessionFactory, agent: m.Agent, suite_id: uuid.
         return suite, list(results)
 
 
-async def test_a_suite_runs_three_cases_at_a_time(
+async def test_a_suite_runs_one_case_at_a_time(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Test runs share the agent's run queue with real work: one at a time,
+    so a suite holds back at most one real request at once."""
     monkeypatch.setattr("oc8.agent_tests.judge.complete_with_fallback", _verdicts(_PASS))
     agent, member_id = await _agent_with_cases(app_session, 5)
     suite_id = await _start(app_session, agent, member_id)
 
     runs = await _rehearsals(app_session, agent.tenant_id)
-    assert len(runs) == 3
+    assert len(runs) == 1
     for run in runs:
         assert run.context["rehearsal"]["suite_run_id"] == str(suite_id)
         assert "member_id" not in run.context
         assert run.context["task"].startswith("question ")
 
     await _finish(app_session, runs[0])
-    assert len(await _rehearsals(app_session, agent.tenant_id)) == 4
+    assert len(await _rehearsals(app_session, agent.tenant_id)) == 2
+
+
+async def _finish_each(app_session: AppSessionFactory, tenant: uuid.UUID, count: int) -> None:
+    """Finish the suite's rehearsals one by one, as each next one starts."""
+    for n in range(count):
+        runs = await _rehearsals(app_session, tenant)
+        assert len(runs) == n + 1
+        await _finish(app_session, runs[-1])
 
 
 async def test_a_suite_finishes_with_counts(
@@ -160,8 +170,7 @@ async def test_a_suite_finishes_with_counts(
     )
     agent, member_id = await _agent_with_cases(app_session, 3)
     suite_id = await _start(app_session, agent, member_id)
-    for run in await _rehearsals(app_session, agent.tenant_id):
-        await _finish(app_session, run)
+    await _finish_each(app_session, agent.tenant_id, 3)
 
     suite, results = await _suite(app_session, agent, suite_id)
     assert suite.state == "done"
@@ -317,7 +326,7 @@ async def test_a_stuck_suite_is_failed_after_30_minutes(app_session: AppSessionF
     assert {r.reason for r in results} == {"Timed out"}
     assert suite.errored == 4
     runs = await _rehearsals(app_session, agent.tenant_id)
-    assert len(runs) == 3
+    assert len(runs) == 1
     async with app_session(agent.tenant_id) as db:
         cancels = (
             (
@@ -330,7 +339,7 @@ async def test_a_stuck_suite_is_failed_after_30_minutes(app_session: AppSessionF
             .scalars()
             .all()
         )
-    assert len(cancels) == 3
+    assert len(cancels) == 1
     assert {c.cancellation_kind for c in cancels} == {suites.TIMED_OUT_KIND}
 
 

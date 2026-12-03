@@ -550,6 +550,12 @@ export function AgentTestsTab({ agentId, mayManage }: { agentId: string; mayMana
             "Tests prüfen die Konfiguration des Agenten; Dokumente und Skill-Dateien werden nicht abgedeckt.",
           )}
         </p>
+        <p className="text-xs text-muted-foreground">
+          {t(
+            "Test runs use the same queue as real work and can delay it.",
+            "Testläufe nutzen dieselbe Warteschlange wie echte Arbeit und können sie verzögern.",
+          )}
+        </p>
       </Panel>
 
       {form && (

@@ -77,6 +77,13 @@ describe("AgentTestsTab", () => {
     expect(await screen.findByText("Tests are not available for this runtime")).toBeTruthy();
   });
 
+  it("says that test runs share the agent's queue with real work", async () => {
+    setup(tests());
+    expect(
+      await screen.findByText("Test runs use the same queue as real work and can delay it."),
+    ).toBeTruthy();
+  });
+
   it("disables Run all with no cases", async () => {
     setup(tests());
     const btn = (await screen.findByRole("button", { name: /Run all/ })) as HTMLButtonElement;

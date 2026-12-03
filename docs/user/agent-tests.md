@@ -56,8 +56,14 @@ starts, so editing while it runs does not change the result).
 
 **Cost:** every case is a real agent run plus one judge call, metered to the
 agent like any other run. The tab shows the tokens a suite used. Only one suite
-runs per agent at a time, at most three cases of it in parallel, and a suite
-that hangs for more than 30 minutes is marked failed.
+runs per agent at a time, one case after the other, and a suite that hangs for
+more than 30 minutes is marked failed.
+
+**Test runs share the agent's queue.** An agent works on one run at a time,
+and a test run takes its turn in the same queue as real work (chats, triggers,
+delegations). While a suite runs, a real request to the agent may wait until
+the current test case has finished. Run tests when a short delay does not
+matter.
 
 ## Warn or block
 

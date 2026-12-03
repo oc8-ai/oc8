@@ -33,8 +33,10 @@ from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
 
-#: Cases of one suite running at the same time.
-MAX_PARALLEL = 3
+#: Cases of one suite running at the same time. One: a rehearsal takes the
+#: agent's run slot like any run, so test runs wait in the same queue as real
+#: work and can delay it -- one at a time keeps that delay to a single run.
+MAX_PARALLEL = 1
 #: An open suite where no case started or was graded for this long is failed
 #: by housekeeping.
 SUITE_TIMEOUT = dt.timedelta(minutes=30)
