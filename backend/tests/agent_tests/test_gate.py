@@ -477,3 +477,46 @@ async def test_a_copilot_change_in_warn_queues_a_suite_as_the_applying_member(
     assert suites[0].trigger == "publish"
     assert suites[0].agent_version_id == version.id
     assert suites[0].started_by == member_id
+
+
+@pytest.mark.parametrize(
+    ("gate", "verdicts", "added_after", "reason"),
+    [
+        ("block", None, False, "This configuration has not been tested yet."),
+        ("block", ("pass",), False, None),
+        ("block", ("pass", "fail"), False, "1 of 2 tests did not pass."),
+        ("block", ("pass",), True, "This configuration has not been tested yet."),
+        ("warn", None, False, None),
+    ],
+    ids=["untested", "passed", "one failed", "case added since", "warn"],
+)
+async def test_the_tests_tab_shows_the_gates_own_decision(
+    app_session: AppSessionFactory,
+    gate: str,
+    verdicts: tuple[str, ...] | None,
+    added_after: bool,
+    reason: str | None,
+) -> None:
+    """`publishAllowed` / `blockReason` on GET /agents/{id}/tests are the
+    publish hook's own decision (`evaluate_block`) for the current draft, so
+    the publish bar cannot say "go" where the publish is refused."""
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        agent_id = await _hire(client)
+        await _arm(app_session, agent_id, gate=gate, cases=len(verdicts or ("x",)))
+        await _edit(client, agent_id, "changed")
+        if verdicts is not None:
+            await _draft_suite(app_session, agent_id, verdicts)
+        if added_after:
+            await _arm(app_session, agent_id, gate=gate)
+        tests = await client.get(f"/api/v1/agents/{agent_id}/tests", headers=_headers())
+        assert tests.status_code == 200, tests.text
+        assert (tests.json()["publishAllowed"], tests.json()["blockReason"]) == (
+            reason is None,
+            reason,
+        )
+        res = await _publish(client, agent_id, 1)
+        assert res.status_code == (201 if reason is None else 422), res.text
+        if reason is not None:
+            assert res.json()["detail"]["reason"] == reason
+        await _drain_after_commit()

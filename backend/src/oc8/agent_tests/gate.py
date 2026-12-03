@@ -72,14 +72,16 @@ async def _passed_cases(db: AsyncSession, suite_id: uuid.UUID) -> set[uuid.UUID]
     )
 
 
-async def _draft_suite(db: AsyncSession, version: m.AgentVersion) -> m.AgentTestSuiteRun | None:
-    """The newest finished suite of the configuration `version` publishes."""
+async def _draft_suite(
+    db: AsyncSession, agent_id: uuid.UUID, digest: bytes
+) -> m.AgentTestSuiteRun | None:
+    """The newest finished suite of the configuration hashing to `digest`."""
     suite: m.AgentTestSuiteRun | None = await db.scalar(
         select(m.AgentTestSuiteRun)
         .where(
-            m.AgentTestSuiteRun.agent_id == version.agent_id,
+            m.AgentTestSuiteRun.agent_id == agent_id,
             m.AgentTestSuiteRun.state == "done",
-            m.AgentTestSuiteRun.payload_hash == version.payload_hash,
+            m.AgentTestSuiteRun.payload_hash == digest,
         )
         .order_by(m.AgentTestSuiteRun.started_at.desc(), m.AgentTestSuiteRun.id.desc())
         .limit(1)
@@ -115,31 +117,54 @@ async def _start_publish_suite(
         )
 
 
+async def evaluate_block(
+    db: AsyncSession, agent: m.Agent, digest: bytes
+) -> tuple[bool, str | None]:
+    """The block decision: may a person publish `agent`'s configuration that
+    hashes to `digest`? `(True, None)`, or `(False, why)`.
+
+    The one place this is decided: the publish hook raises with `why`, and
+    the Tests tab shows the same answer for the current draft
+    (`AgentTestsDTO.publish_allowed` / `block_reason`), so the publish bar
+    never offers a publish the hook refuses. Always allowed unless the gate
+    is `block`, the agent has an active case and its runtime can rehearse.
+    Allowed only when the newest finished suite of that configuration
+    passed every case that is active now."""
+    if agent.test_gate != "block":
+        return True, None
+    cases = await _active_cases(db, agent.id)
+    if not cases or not await runtime_supports_rehearsal(db, agent):
+        return True, None
+    suite = await _draft_suite(db, agent.id, digest)
+    if suite is None:
+        return False, _UNTESTED
+    not_passed = suite.failed + suite.errored
+    if not_passed:
+        total = suite.passed + not_passed
+        return False, f"{not_passed} of {total} tests did not pass."
+    # Every case active now, not only those the suite ran: a case added
+    # since has not been run against this configuration.
+    if not cases <= await _passed_cases(db, suite.id):
+        return False, _UNTESTED
+    return True, None
+
+
 async def test_gate_hook(db: AsyncSession, version: m.AgentVersion) -> None:
     """The publish hook. Raising refuses the publish -- so does any error in
     here (`run_publish_hooks` wraps it), which keeps `block` closed."""
     if current_publish_origin() != "person":
         return
-    cases = await _active_cases(db, version.agent_id)
-    if not cases:
+    if not await _active_cases(db, version.agent_id):
         return
     agent = await db.get(m.Agent, version.agent_id)
     if agent is None:
         raise TestsNotPassed("The agent is gone.")
     if not await runtime_supports_rehearsal(db, agent):
         return
-    suite = await _draft_suite(db, version)
-    if agent.test_gate == "block":
-        if suite is None:
-            raise TestsNotPassed(_UNTESTED)
-        not_passed = suite.failed + suite.errored
-        if not_passed:
-            total = suite.passed + not_passed
-            raise TestsNotPassed(f"{not_passed} of {total} tests did not pass.")
-        # Every case active now, not only those the suite ran: a case added
-        # since has not been run against this configuration.
-        if not cases <= await _passed_cases(db, suite.id):
-            raise TestsNotPassed(_UNTESTED)
+    allowed, reason = await evaluate_block(db, agent, version.payload_hash)
+    if not allowed:
+        raise TestsNotPassed(reason or _UNTESTED)
+    suite = await _draft_suite(db, agent.id, version.payload_hash)
     if suite is not None:
         # A suite already linked to an earlier version of the same
         # configuration keeps that link.

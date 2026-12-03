@@ -1098,6 +1098,11 @@ class AgentTestsDTO(CamelModel):
     #: The newest suite of the current draft's configuration (same payload
     #: hash), which is what a publish now would be checked against.
     draft_suite: AgentTestSuiteDTO | None = None
+    #: Whether a person may publish the current draft now, and if not, why --
+    #: the publish hook's own decision (`agent_tests.gate.evaluate_block`).
+    #: Only a `block` gate ever refuses: under `warn` this is always True.
+    publish_allowed: bool = True
+    block_reason: str | None = None
 
 
 class AgentVersionFieldDiffDTO(CamelModel):

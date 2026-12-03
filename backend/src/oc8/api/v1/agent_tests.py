@@ -30,7 +30,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent_tests import cases as test_cases
 from oc8.agent_tests import suites
+from oc8.agent_tests.gate import evaluate_block
 from oc8.agents.repo import resolve_run_reach, run_reachable_agent
+from oc8.agents.versioning import payload_hash, snapshot_agent
 from oc8.api.deps import (
     DbSession,
     authorize_agent_write,
@@ -178,6 +180,9 @@ async def _tests_dto(
     counts = await suites.case_counts(db, [s.id for s in (latest, draft) if s is not None])
     authority = await authority_for_principal(request, db, actor.principal)
     sees_runs = await _sees_runs(request, db, actor, agent)
+    # The publish hook's own decision for the draft as it is now, so the
+    # publish bar shows what a publish would meet (`gate.evaluate_block`).
+    allowed, reason = await evaluate_block(db, agent, payload_hash(await snapshot_agent(db, agent)))
     return AgentTestsDTO(
         available=await runtime_supports_rehearsal(db, agent),
         gate=agent.test_gate,
@@ -187,6 +192,8 @@ async def _tests_dto(
         cases=[_case_dto(case, last.get(case.id), sees_runs=sees_runs) for case in rows],
         latest_suite=_suite_dto(latest, total=counts.get(latest.id, 0)) if latest else None,
         draft_suite=_suite_dto(draft, total=counts.get(draft.id, 0)) if draft else None,
+        publish_allowed=allowed,
+        block_reason=reason,
     )
 
 
