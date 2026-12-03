@@ -35,6 +35,10 @@ class AgentTestCase(Base, PkMixin, TenantMixin, TimestampMixin):
     #: The chat message a case was made from, for a case born of feedback.
     source_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: Who last wrote `input` or `expectation`. A rehearsal lends the suite
+    #: starter's personal accounts only to a case whose content is theirs
+    #: (`agent.rehearsal.withholds_personal_accounts`); a title edit keeps it.
+    content_by: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     archived_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (

@@ -62,7 +62,7 @@ async def create_case(
     expectation: str,
     source: Literal["manual", "feedback"],
     source_message_id: uuid.UUID | None,
-    created_by: uuid.UUID | None,
+    created_by: uuid.UUID,
 ) -> m.AgentTestCase:
     """Add a case; `TooManyCases` at the limit. Two creates at once serialise
     on the agent, so neither can slip past the count."""
@@ -85,6 +85,7 @@ async def create_case(
         source=source,
         source_message_id=source_message_id,
         created_by=created_by,
+        content_by=created_by,
     )
     db.add(case)
     await db.flush()

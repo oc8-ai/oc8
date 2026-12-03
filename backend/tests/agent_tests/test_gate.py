@@ -107,6 +107,7 @@ async def _arm(
                     title=f"case {i}",
                     input=f"question {i}",
                     expectation=f"answers {i}",
+                    content_by=uuid.uuid4(),
                 )
             )
         await db.flush()

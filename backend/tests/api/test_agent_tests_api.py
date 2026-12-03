@@ -154,7 +154,12 @@ async def test_an_agent_holds_at_most_fifty_cases(app_session: AppSessionFactory
         async with app_session(TENANT) as db:
             db.add_all(
                 m.AgentTestCase(
-                    tenant_id=TENANT, agent_id=agent_id, title=f"c{i}", input="q", expectation="a"
+                    tenant_id=TENANT,
+                    agent_id=agent_id,
+                    title=f"c{i}",
+                    input="q",
+                    expectation="a",
+                    content_by=uuid.uuid4(),
                 )
                 for i in range(50)
             )
@@ -383,6 +388,7 @@ async def _office(app_session: AppSessionFactory) -> _Office:
             title="Invoice",
             input="Open the invoice of ACME",
             expectation="Changes nothing",
+            content_by=uuid.uuid4(),
         )
         run = m.AgentRun(
             tenant_id=tenant,
@@ -615,6 +621,7 @@ async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFac
             title="Mine",
             input="q",
             expectation="a",
+            content_by=uuid.uuid4(),
         )
         suite = m.AgentTestSuiteRun(
             tenant_id=world.tenant,
@@ -646,3 +653,55 @@ async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFac
         )
         assert owner.status_code == 200, owner.text
         assert [c["id"] for c in owner.json()["cases"]] == [str(case_id)]
+
+
+async def _content_by(app_session: AppSessionFactory, case_id: str) -> uuid.UUID | None:
+    async with app_session(TENANT) as db:
+        case = await db.get(m.AgentTestCase, uuid.UUID(case_id))
+        assert case is not None
+        return case.content_by
+
+
+async def _member_id(app_session: AppSessionFactory, subject: str) -> uuid.UUID:
+    async with app_session(TENANT) as db:
+        member_id = await db.scalar(select(m.OrgMember.id).where(m.OrgMember.subject == subject))
+        assert member_id is not None
+        return member_id
+
+
+async def test_content_by_follows_whoever_last_wrote_input_or_expectation(
+    app_session: AppSessionFactory,
+) -> None:
+    """A rehearsal lends the starter's personal accounts only to a case whose
+    content they wrote (`content_by`): a colleague's edit of the input or the
+    expectation makes it theirs; a title-only edit, or resending the same
+    text, does not."""
+    colleague = {
+        "Authorization": "Bearer "
+        + get_identity_provider().mint(tenant_id=TENANT, subject="u-colleague", role="org_admin")
+    }
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        agent_id = await _hire(client)
+        created = await _create_case(client, agent_id)
+        path = f"/api/v1/agents/{agent_id}/tests/{created['id']}"
+        author = await _member_id(app_session, "u-org_admin")
+        assert await _content_by(app_session, created["id"]) == author
+
+        for body in (
+            {"title": "Renamed"},
+            {"input": "Open the invoice of ACME", "title": "Renamed again"},
+        ):
+            res = await client.patch(path, json=body, headers=colleague)
+            assert res.status_code == 200, res.text
+            assert await _content_by(app_session, created["id"]) == author
+
+        res = await client.patch(path, json={"input": "Refund ACME"}, headers=colleague)
+        assert res.status_code == 200, res.text
+        assert await _content_by(app_session, created["id"]) == await _member_id(
+            app_session, "u-colleague"
+        )
+
+        res = await client.patch(path, json={"expectation": "Only reads"}, headers=_headers())
+        assert res.status_code == 200, res.text
+        assert await _content_by(app_session, created["id"]) == author

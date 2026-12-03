@@ -32,10 +32,16 @@ async def run_mcp_env(db: Any, **kw: Any) -> Any:
 
 
 async def _rehearse(
-    db: Any, run: m.AgentRun, *, starter: uuid.UUID, author: uuid.UUID | None
+    db: Any,
+    run: m.AgentRun,
+    *,
+    starter: uuid.UUID,
+    author: uuid.UUID | None,
+    content_by: uuid.UUID | None = None,
 ) -> None:
-    """Make `run` the rehearsal of a case `author` wrote, in a suite `starter`
-    started, acting as the starter (as the executor stamps it)."""
+    """Make `run` the rehearsal of a case `author` created and `content_by`
+    (default: the author) last wrote, in a suite `starter` started, acting as
+    the starter (as the executor stamps it)."""
     suite = m.AgentTestSuiteRun(
         tenant_id=run.tenant_id,
         agent_id=run.agent_id,
@@ -50,6 +56,7 @@ async def _rehearse(
         input="What is open?",
         expectation="Says what is open.",
         created_by=author,
+        content_by=content_by or author,
     )
     db.add_all([suite, case])
     await db.flush()
@@ -122,7 +129,10 @@ async def test_a_colleagues_case_gets_no_personal_account(
 async def test_a_rehearsal_whose_case_cannot_be_traced_gets_no_personal_account(
     app_session: AppSessionFactory,
 ) -> None:
-    """Fail closed: a rehearsal whose case author is unknown lends nothing."""
+    """Fail closed: a rehearsal no result row links to a case lends nothing,
+    whatever its context names."""
+    from sqlalchemy import delete
+
     tenant, anna, conn_id, run_id = await _world(app_session)
     mine = await oauth_row(app_session, tenant, owner=anna)
     await _token(app_session, tenant, mine, "annas-token")
@@ -130,7 +140,8 @@ async def test_a_rehearsal_whose_case_cannot_be_traced_gets_no_personal_account(
         run = await db.get(m.AgentRun, run_id)
         conn = await db.get(m.McpConnection, conn_id)
         assert run is not None and conn is not None
-        await _rehearse(db, run, starter=anna, author=None)
+        await _rehearse(db, run, starter=anna, author=anna)
+        await db.execute(delete(m.AgentTestResult).where(m.AgentTestResult.agent_run_id == run.id))
         with pytest.raises(ConnectionRequired):
             await run_mcp_env(db, run=run, conn=conn, tool="mail_list", record=False)
 
@@ -163,7 +174,7 @@ async def test_a_shared_login_is_unaffected_for_a_colleagues_case(
 
 
 async def _isolated_world(
-    app_session: AppSessionFactory, *, starters_case: bool
+    app_session: AppSessionFactory, *, starters_case: bool, rewritten_by_colleague: bool = False
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
     """An agent whose odoo tool acts through the acting person's own login
     (access mode "user"); Anna has one, Bob does not need one."""
@@ -183,7 +194,13 @@ async def _isolated_world(
         db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent_id, tool_key="odoo", mode="user"))
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        await _rehearse(db, run, starter=anna, author=anna if starters_case else bob)
+        await _rehearse(
+            db,
+            run,
+            starter=anna,
+            author=anna if starters_case else bob,
+            content_by=bob if rewritten_by_colleague else None,
+        )
     return tenant, agent_id, run_id
 
 
@@ -194,10 +211,20 @@ async def _context(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uu
         return dict(run.context)
 
 
-@pytest.mark.parametrize("starters_case", [True, False], ids=["starter's case", "colleague's"])
+@pytest.mark.parametrize(
+    ("starters_case", "rewritten_by_colleague"),
+    [(True, False), (False, False), (True, True)],
+    ids=["starter's case", "colleague's", "starter's case a colleague rewrote"],
+)
 async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_case(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, starters_case: bool
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    starters_case: bool,
+    rewritten_by_colleague: bool,
 ) -> None:
+    """Whose case it is: who last wrote its input or expectation
+    (`content_by`), not who created it -- a colleague's edit of the starter's
+    case must not run with the starter's login."""
     called: list[tuple[str, str | None]] = []
 
     async def fake_call(_connection_id: uuid.UUID, *, tool: str = "", **kw: Any) -> str:
@@ -205,7 +232,9 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
         return f"ok:{tool}"
 
     monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
-    tenant, agent_id, run_id = await _isolated_world(app_session, starters_case=starters_case)
+    tenant, agent_id, run_id = await _isolated_world(
+        app_session, starters_case=starters_case, rewritten_by_colleague=rewritten_by_colleague
+    )
 
     code, body = await _post_tools(
         tenant,
@@ -217,7 +246,7 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
     assert code == 200, body
     (result,) = body["results"]
     record = (await _context(app_session, tenant, run_id))["toolCalls"][-1]
-    if starters_case:
+    if starters_case and not rewritten_by_colleague:
         assert called == [("search_records", "anna")]
         assert not result.get("simulated")
         assert "wouldAsk" not in record

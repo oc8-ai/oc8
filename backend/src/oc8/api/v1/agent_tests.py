@@ -306,6 +306,14 @@ async def update_agent_test_case(
     case = await _case_or_404(db, agent, case_id)
     await _refuse_unless_gate_manager(request, db, actor, agent)
     changed = body.model_dump(exclude_none=True)
+    if any(
+        getattr(case, field) != changed[field]
+        for field in ("input", "expectation")
+        if field in changed
+    ):
+        # The content is now this person's: a rehearsal lends the suite
+        # starter's personal accounts only to a case whose content they wrote.
+        case.content_by = actor.member.id
     for field, value in changed.items():
         setattr(case, field, value)
     await db.flush()
