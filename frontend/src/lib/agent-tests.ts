@@ -67,6 +67,12 @@ export interface AgentTests {
   cases: AgentTestCase[];
   latestSuite: AgentTestSuite | null;
   draftSuite: AgentTestSuite | null;
+  /** Whether a person may publish the current draft now -- the backend
+   *  gate's own decision (`agent_tests/gate.py` `evaluate_block`). Only a
+   *  "block" gate ever says false. */
+  publishAllowed: boolean;
+  /** Why the gate refuses, when it does (backend wording). */
+  blockReason: string | null;
 }
 
 export interface TestCaseInput {

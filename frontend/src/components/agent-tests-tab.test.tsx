@@ -33,6 +33,8 @@ const tests = (over: Partial<AgentTests> = {}): AgentTests => ({
   cases: [],
   latestSuite: null,
   draftSuite: null,
+  publishAllowed: true,
+  blockReason: null,
   ...over,
 });
 

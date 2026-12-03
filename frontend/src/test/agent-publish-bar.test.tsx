@@ -195,7 +195,14 @@ describe("AgentPublishBar", () => {
       cases: [{ id: "c1", lastResult: { verdict: "pass", suiteId: "s1" } }],
       latestSuite: null,
       draftSuite: suite(),
+      publishAllowed: true,
+      blockReason: null,
       ...over,
+    });
+    /** What the backend's gate (`evaluate_block`) says for a refused draft. */
+    const refused = (blockReason = "1 of 9 tests did not pass.") => ({
+      publishAllowed: false,
+      blockReason,
     });
     function serve(testsBody: Record<string, unknown>) {
       getMock.mockImplementation((url: string) =>
@@ -238,7 +245,7 @@ describe("AgentPublishBar", () => {
     });
 
     it("disables Publish in block mode until the draft passes, and offers Run tests", async () => {
-      serve(tests({ gate: "block" }));
+      serve(tests({ gate: "block", ...refused() }));
       postMock.mockResolvedValue({ id: "s2" });
       renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
       expect(await screen.findByText("Publishing is blocked until all tests pass")).toBeTruthy();
@@ -254,6 +261,7 @@ describe("AgentPublishBar", () => {
       serve(
         tests({
           gate: "block",
+          ...refused("This configuration has not been tested yet."),
           draftSuite: suite({ id: "s1", passed: 1, failed: 0 }),
           cases: [
             { id: "c1", lastResult: { verdict: "pass", suiteId: "s1" } },
@@ -270,7 +278,13 @@ describe("AgentPublishBar", () => {
     });
 
     it("says a failed suite could not run and blocks in block mode", async () => {
-      serve(tests({ gate: "block", draftSuite: suite({ state: "failed", passed: 0, failed: 0 }) }));
+      serve(
+        tests({
+          gate: "block",
+          ...refused("This configuration has not been tested yet."),
+          draftSuite: suite({ state: "failed", passed: 0, failed: 0 }),
+        }),
+      );
       renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
       expect(await screen.findByText("Tests could not run")).toBeTruthy();
       expect(screen.queryByText(/0\/0/)).toBeNull();
@@ -286,6 +300,26 @@ describe("AgentPublishBar", () => {
       const publish = screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement;
       expect(publish.disabled).toBe(false);
       expect(screen.queryByRole("button", { name: "Run tests" })).toBeNull();
+    });
+
+    it("takes the block decision from the server, not from the results it shows", async () => {
+      // The results alone look fine; the server's gate still refuses.
+      serve(tests({ gate: "block", draftSuite: suite({ passed: 9, failed: 0 }), ...refused("x") }));
+      const first = renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests: 9/9 passed")).toBeTruthy();
+      expect(screen.getByText("Publishing is blocked until all tests pass")).toBeTruthy();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      first.unmount();
+      // And the other way round: the server allows, so Publish is enabled.
+      serve(tests({ gate: "block" }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests: 8/9 passed")).toBeTruthy();
+      expect(screen.queryByText("Publishing is blocked until all tests pass")).toBeNull();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(false);
     });
 
     it("words a hook refusal from the test gate like the block text", async () => {

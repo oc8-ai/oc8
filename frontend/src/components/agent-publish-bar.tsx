@@ -277,7 +277,9 @@ export function AgentPublishBar({
     tests.cases.every((c) => c.lastResult?.verdict === "pass" && c.lastResult.suiteId === draft.id);
   const line = showTests ? testLine(draft, t, tests.gate === "warn" || allCasesPassedHere) : null;
   const running = tests?.draftSuite?.state === "queued" || tests?.draftSuite?.state === "running";
-  const blocked = showTests && tests.gate === "block" && !line?.ok;
+  // The block decision is the server's (`publishAllowed`, the publish hook's
+  // own rule), never re-derived here: the line above only reports results.
+  const blocked = showTests && tests.gate === "block" && !tests.publishAllowed;
   const warned = showTests && tests.gate === "warn" && !line?.ok && !running;
 
   function submit() {
@@ -327,7 +329,11 @@ export function AgentPublishBar({
         {line && (
           <div className="flex min-w-0 flex-col text-xs text-muted-foreground">
             <span>{line.text}</span>
-            {blocked && <span className="text-destructive">{blockedText(t)}</span>}
+            {blocked && (
+              <span className="text-destructive" title={tests?.blockReason ?? undefined}>
+                {blockedText(t)}
+              </span>
+            )}
             {warned && (
               <span className="text-[color:var(--status-warning)]">
                 {t(
