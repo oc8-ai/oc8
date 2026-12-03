@@ -204,7 +204,11 @@ async def list_runs(
     """
     reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
     stmt = restrict_to_run_reach(
-        select(m.AgentRun).where(m.AgentRun.tenant_id == actor.principal.tenant_id),
+        select(m.AgentRun).where(
+            m.AgentRun.tenant_id == actor.principal.tenant_id,
+            # A rehearsal (test run) is seen only on the agent's Tests tab.
+            m.AgentRun.source != "rehearsal",
+        ),
         m.AgentRun.agent_id,
         reach,
     )
@@ -303,7 +307,10 @@ async def list_agent_runs(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
 
     base = select(m.AgentRun).where(
-        m.AgentRun.tenant_id == actor.principal.tenant_id, m.AgentRun.agent_id == agent_id
+        m.AgentRun.tenant_id == actor.principal.tenant_id,
+        m.AgentRun.agent_id == agent_id,
+        # A rehearsal (test run) is seen only on the agent's Tests tab.
+        m.AgentRun.source != "rehearsal",
     )
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
     rows = list(

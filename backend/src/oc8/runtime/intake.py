@@ -69,6 +69,12 @@ async def enqueue_run(
     """
     if not await tenant_may_run(tenant_id):
         raise TenantInactive(tenant_id)
+    if source != "rehearsal":
+        # A trigger's payload lands in the context: a `rehearsal` key there is
+        # nobody's to set (only a test suite starts a rehearsal), so it is
+        # dropped rather than carried -- inert anyway, as `is_rehearsal` reads
+        # the run's source first.
+        context = {k: v for k, v in context.items() if k != "rehearsal"}
     # 1. Coalesce (best-effort): fold a repeat fire onto a still-queued run so
     #    it doesn't stack a second identical job. RLS scopes this to the tenant.
     #    Gate on ``idempotency_key is None``: coalescing only matches

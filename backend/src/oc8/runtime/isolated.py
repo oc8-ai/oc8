@@ -204,8 +204,8 @@ class DockerIsolatedRuntime:
             delegation_depth=delegation_depth,
             # A resume leg continues the suspended leg's task; see open_run_task.
             resume_task_id=run_row.task_id if run_row is not None else None,
-            # A rehearsal (test run) fires no plugin hook, as in the engine.
-            hooks=not is_rehearsal(run_row.context if run_row is not None else None),
+            # A rehearsal (test run) fires no plugin hook and stays off the board.
+            rehearsal=is_rehearsal(run_row),
         )
         task_id = task.id
 

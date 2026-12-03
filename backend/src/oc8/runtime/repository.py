@@ -242,10 +242,11 @@ class RunRepository:
             # the terminal state is COMMITTED: a rolled-back transition leaves
             # a run that may still resume. Best-effort; see delete_run_state.
             _delete_state_after_commit(self._s, tenant_id=run.tenant_id, run_id=run.id)
-        if dst is RunState.FAILED:
+        if dst is RunState.FAILED and run.source != "rehearsal":
             # Past the already-terminal return above, so once per run that
             # FAILS, whichever of the executor's sites or closers got here,
-            # and in the same transaction as the ending itself.
+            # and in the same transaction as the ending itself. A rehearsal
+            # (test run) notifies nobody: its result is on the Tests tab.
             await on_run_failed(self._s, run)
         from oc8.realtime.bus import get_event_bus
 

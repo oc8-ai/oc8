@@ -635,6 +635,8 @@ async def _agent_detail_dto(
             .where(
                 m.AgentRun.agent_id == agent.id,
                 m.AgentRun.state.notin_([s.value for s in TERMINAL]),
+                # A rehearsal (test run) is not the agent at work.
+                m.AgentRun.source != "rehearsal",
             )
             # id breaks the tie: created_at is the TRANSACTION time in
             # Postgres, so two runs enqueued together share it exactly. The ids

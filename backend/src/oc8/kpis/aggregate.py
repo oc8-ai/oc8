@@ -106,7 +106,11 @@ def _base_run_filter(**scope: Unpack[_Scope]) -> list[ColumnElement[bool]]:
     """Shared WHERE-clause builder every AgentRun-scoped sub-query uses, so
     agent/department/date-range/status scoping cannot drift between them."""
     tenant_id = scope["tenant_id"]
-    conditions: list[ColumnElement[bool]] = [AgentRun.tenant_id == tenant_id]
+    conditions: list[ColumnElement[bool]] = [
+        AgentRun.tenant_id == tenant_id,
+        # A rehearsal (test run) is no work of the agent's: not counted.
+        AgentRun.source != "rehearsal",
+    ]
     if scope["agent_id"] is not None:
         conditions.append(AgentRun.agent_id == scope["agent_id"])
     if scope["department_id"] is not None:

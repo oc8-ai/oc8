@@ -233,6 +233,7 @@ from oc8.modelrouter.sampling import (
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, with_prompt_cache_key
+from oc8.models.ops import REHEARSAL_TASK_KEY
 from oc8.observability import get_tracer, record_budget_exceeded, record_tool_call
 from oc8.realtime.emit import (
     note_focus,
@@ -454,7 +455,7 @@ async def open_run_task(
     parent_task_id: uuid.UUID | None = None,
     delegation_depth: int = 0,
     resume_task_id: uuid.UUID | None = None,
-    hooks: bool = True,
+    rehearsal: bool = False,
 ) -> m.Task:
     """Open the Task row a run works on, and flush it so it has an id.
 
@@ -484,12 +485,14 @@ async def open_run_task(
         "state": "in_progress",
         "created_by": agent.id,
     }
-    task_fields = await dispatch_filter(
-        HookCtx(tenant_id=tenant_id),
-        "task.before_create",
-        task_fields,
-        executor_default=InProcessExecutor(),
-    )
+    if not rehearsal:
+        # A rehearsal fires no plugin hook, a filter included (see run_agent).
+        task_fields = await dispatch_filter(
+            HookCtx(tenant_id=tenant_id),
+            "task.before_create",
+            task_fields,
+            executor_default=InProcessExecutor(),
+        )
     task = m.Task(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
@@ -503,10 +506,12 @@ async def open_run_task(
         # able to reset it to 0 and defeat it.
         parent_task_id=parent_task_id,
         delegation_depth=delegation_depth,
+        # Kept off every board and task list (`workspace.tasks.on_the_board`).
+        payload={REHEARSAL_TASK_KEY: True} if rehearsal else {},
     )
     db.add(task)
     await db.flush()
-    if not hooks:
+    if rehearsal:
         # A rehearsal fires no plugin hook (see run_agent).
         return task
     await dispatch_claude_event(
@@ -643,7 +648,7 @@ async def _ask_for_startup_accounts(
     It is asked for when the model reaches for it (`_ask_when_reached`), and
     right away when the run has nothing else to work with -- or when the
     login must be connected again: that one is broken, not merely unused."""
-    if run is None or not missing or is_rehearsal(run.context):
+    if run is None or not missing or is_rehearsal(run):
         return
     expired = next((exc for exc in missing if exc.reason == "needs_reauth"), None)
     ask = expired or (None if opened_any else missing[0])
@@ -670,7 +675,7 @@ async def _ask_after_idle_run(
         run is None
         or status != "done"
         or (run.context or {}).get("connection_required")
-        or is_rehearsal(run.context)
+        or is_rehearsal(run)
     ):
         return
     needed = [e for e in unavailable if isinstance(e.get("connection_required"), dict)]
@@ -734,7 +739,7 @@ async def _ask_when_reached(
     """The model reached for a connection whose account is missing: now the
     person is asked to connect it (review of N3). Once per run -- the first
     call to action stands."""
-    if run is None or (run.context or {}).get("connection_required") or is_rehearsal(run.context):
+    if run is None or (run.context or {}).get("connection_required") or is_rehearsal(run):
         return
     for entry in unavailable:
         needed = entry.get("connection_required")
@@ -819,7 +824,7 @@ async def run_agent(
         )
         # A rehearsal (test run) fires no plugin hook: a hook's action (a shell
         # command, an HTTP call) is an outside effect nobody can prove read-only.
-        hooks_off = is_rehearsal(run_row.context if run_row is not None else None)
+        hooks_off = is_rehearsal(run_row)
 
         async def _claude_event(*args: Any, **kwargs: Any) -> DispatchResult:
             if hooks_off:
@@ -860,7 +865,8 @@ async def run_agent(
         route_attached_chars = int(_route_ctx.get("attached_chars") or 0)
         # A chat turn is judged on its own: the agent's tier remembered from
         # earlier runs is neither applied to it nor learned from it.
-        route_affinity = not (run_row is not None and run_row.source == "chat")
+        # Nor is a rehearsal (test run): it learns nothing about the agent.
+        route_affinity = not (run_row is not None and run_row.source == "chat") and not hooks_off
         cascade_flag = {"attempted": False, "escalated": False}
         # Mutated in place each step so nested completions see an escalation
         # without rebinding the names they close over.
@@ -1206,7 +1212,7 @@ async def run_agent(
             parent_task_id=parent_task_id,
             delegation_depth=delegation_depth,
             resume_task_id=resume_task_id,
-            hooks=not hooks_off,
+            rehearsal=hooks_off,
         )
         # The conversation (else task chain) this run's record links are issued
         # in and checked against -- the executor computes the same one.
@@ -1525,7 +1531,7 @@ async def run_agent(
             }
             web_consent = person_web_consent(run_ctx)
             # A test run: only provably read-only calls execute (agent/rehearsal.py).
-            rehearsal = is_rehearsal(run_ctx)
+            rehearsal = is_rehearsal(run_row)
             definition = agent.definition if isinstance(agent.definition, dict) else {}
             autonomy = autonomy_of(definition)
             raw_b5_grants = definition.get("b5_grants")
@@ -2851,13 +2857,15 @@ async def run_agent(
                             f"cascade_verify:{verdict.via}"
                         ):
                             cascade_flag["escalated"] = True
-                            record_preference_label(
-                                auto_cfg,
-                                messages=resolved_messages,
-                                needs_strong=True,
-                                source=f"cascade:{verdict.via}",
-                                turn_text=route_turn_text,
-                            )
+                            # A rehearsal teaches the router nothing.
+                            if not rehearsal:
+                                record_preference_label(
+                                    auto_cfg,
+                                    messages=resolved_messages,
+                                    needs_strong=True,
+                                    source=f"cascade:{verdict.via}",
+                                    turn_text=route_turn_text,
+                                )
                             cascade_request_id = uuid.uuid4()
                             result, cascade_request_id = await _complete_with_overflow_retry(
                                 resolved_params,
@@ -3032,7 +3040,8 @@ async def run_agent(
                     )
 
                     task.state = "done"
-                    if auto_cfg is not None:
+                    # A rehearsal teaches the router nothing.
+                    if auto_cfg is not None and not rehearsal:
                         # Task-success label: escalated runs needed strong;
                         # clean finishes teach weak_ok for similar prompts.
                         ar = (

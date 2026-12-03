@@ -29,6 +29,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 from oc8.db.base import Base, TimestampMixin
 from oc8.models._mixins import PkMixin, TenantMixin
 
+#: `Task.payload` key marking the task a rehearsal (test run) works on. The run
+#: needs its task (tool calls, links and checkpoints hang off it), but no board
+#: or task list shows it (`workspace.tasks.on_the_board`).
+REHEARSAL_TASK_KEY = "rehearsal"
+
 
 class Task(Base, PkMixin, TenantMixin, TimestampMixin):
     __tablename__ = "task"

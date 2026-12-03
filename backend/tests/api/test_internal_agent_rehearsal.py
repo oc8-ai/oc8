@@ -148,7 +148,7 @@ async def test_isolated_rehearsal_never_runs_a_local_shell(
     """The shell runs run_shell before /tools decides, so /step gives no
     go-ahead in a rehearsal; /tools then answers the call as simulated."""
     body, _n, _ctx = await _step_with_scripted_turns(
-        app_session, monkeypatch, [[_LS]], context=REHEARSAL
+        app_session, monkeypatch, [[_LS]], context=REHEARSAL, source="rehearsal"
     )
     assert [c["name"] for c in body["tool_calls"]] == ["run_shell"]
     assert body["local_allowed"] == []

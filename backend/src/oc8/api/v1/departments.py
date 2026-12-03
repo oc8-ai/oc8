@@ -75,6 +75,7 @@ from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import AgentDTO, BoardDTO, DepartmentDetailDTO, DepartmentDTO, TaskDTO
 from oc8.schemas.paging import Page
+from oc8.workspace.tasks import on_the_board
 
 logger = logging.getLogger(__name__)
 
@@ -824,7 +825,7 @@ async def department_board(
         (
             await db.execute(
                 select(m.Task)
-                .where(m.Task.department_id == dept_id)
+                .where(m.Task.department_id == dept_id, on_the_board())
                 .order_by(m.Task.created_at.desc(), m.Task.id.desc())
             )
         )

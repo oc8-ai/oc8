@@ -182,6 +182,7 @@ from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
 from oc8.realtime.emit import (
+    keep_off_the_feed,
     note_focus,
     publish_run_content,
     publish_run_reasoning_delta,
@@ -285,6 +286,9 @@ async def _run_for_token(
     run = await db.get(m.AgentRun, run_id)
     if run is None or run.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    if is_rehearsal(run):
+        # A test run leaves no line in the activity feed.
+        keep_off_the_feed(db)
     return run
 
 
@@ -572,7 +576,7 @@ async def _local_allowed(
     A rehearsal (test run) gets no go-ahead at all: the shell then posts each
     local call unexecuted and /tools answers it with the simulated result.
     """
-    if is_rehearsal(ctx):
+    if is_rehearsal(run):
         return [], []
     decisions = await live_decisions(db, context=ctx, tenant_id=run.tenant_id, task_id=run.task_id)
     names: list[str] = []
@@ -1015,7 +1019,7 @@ async def _mcp_env(
         tool=tool,
         listing=listing,
         ctx=ctx,
-        record=not is_rehearsal(run.context),
+        record=not is_rehearsal(run),
     )
 
 
@@ -1272,7 +1276,7 @@ async def _finish_elicitation(
     # run (as the in-process engine's held-call resume).
     held_sim = (
         human_wait("approval")
-        if is_rehearsal(ctx) and conn is not None and tool and effect != "refuse"
+        if is_rehearsal(run) and conn is not None and tool and effect != "refuse"
         else None
     )
     if effect == "run" and on_approval and held_sim is None:
@@ -2690,7 +2694,7 @@ async def _precompute_leading_reads(
     """
     if conn is None or len(calls) < 2:
         return {}
-    if is_rehearsal(run.context):
+    if is_rehearsal(run):
         # A rehearsal runs a call only once the rehearsal module allowed it,
         # which happens per call in `_dispatch_one_tool`.
         return {}
@@ -3163,7 +3167,7 @@ async def _dispatch_one_tool(
     ran_despite_denial = bool(audit_terms)
     # A test run (agent/rehearsal.py): decided here, after the policy (a denial
     # stays a denial) and before an approval is raised or anything dispatched.
-    rehearsal = is_rehearsal(run.context)
+    rehearsal = is_rehearsal(run)
     simulated: Simulated | None = (
         decide_dispatch(
             body.name,

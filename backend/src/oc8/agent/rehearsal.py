@@ -14,7 +14,7 @@ executes. An unknown control name is simulated.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -107,8 +107,14 @@ class Simulated:
     would_ask: str | None = None
 
 
-def is_rehearsal(run_context: Mapping[str, Any] | None) -> bool:
-    rehearsal = (run_context or {}).get("rehearsal")
+def is_rehearsal(run: Any) -> bool:
+    """Whether `run` (an `AgentRun`, or None) is a rehearsal: its server-set
+    `source` says so AND its context names a suite. The context alone never
+    counts -- a trigger's payload is merged into it, so a `rehearsal` key there
+    must not switch a real run into rehearsal behaviour."""
+    if run is None or getattr(run, "source", None) != REHEARSAL_SOURCE:
+        return False
+    rehearsal = (getattr(run, "context", None) or {}).get("rehearsal")
     return isinstance(rehearsal, dict) and bool(rehearsal.get("suite_run_id"))
 
 

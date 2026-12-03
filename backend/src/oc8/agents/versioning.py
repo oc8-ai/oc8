@@ -428,6 +428,30 @@ async def resolved_payload(
     return payload
 
 
+async def _rehearsed_payload(
+    db: AsyncSession, run: m.AgentRun | None, agent: m.Agent
+) -> dict[str, Any] | None:
+    """The frozen payload of the suite a rehearsal run belongs to, or None for
+    any other run (and for a suite that is gone)."""
+    rehearsal = (run.context or {}).get("rehearsal") if run is not None else None
+    if run is None or run.source != "rehearsal" or not isinstance(rehearsal, dict):
+        return None
+    try:
+        suite_id = uuid.UUID(str(rehearsal.get("suite_run_id")))
+    except ValueError:
+        return None
+    suite = await db.get(m.AgentTestSuiteRun, suite_id)
+    if suite is None or suite.agent_id != agent.id:
+        return None
+    payload = {k: v for k, v in (suite.payload or {}).items() if k != META_KEY}
+    # Same gap-filling as a stored version (`resolved_payload`).
+    for col in _VERSIONED_COLUMNS:
+        if col not in payload:
+            val = getattr(agent, col)
+            payload[col] = str(val) if isinstance(val, uuid.UUID) else val
+    return payload
+
+
 async def resolve_version(
     db: AsyncSession, run: m.AgentRun | None, agent: m.Agent
 ) -> dict[str, Any]:
@@ -446,9 +470,15 @@ async def resolve_version(
 
     `run` may be None for a caller with no run behind it (a direct
     `run_agent` call in a test); that resolves exactly like an unpinned run.
+
+    A rehearsal (test run) executes the configuration its suite froze when it
+    started (`AgentTestSuiteRun.payload`), never the live draft: every case of
+    one suite tests the same thing.
     """
-    pinned = run.agent_version_id if run is not None else None
-    payload = await resolved_payload(db, agent, pinned or agent.current_version_id)
+    payload = await _rehearsed_payload(db, run, agent)
+    if payload is None:
+        pinned = run.agent_version_id if run is not None else None
+        payload = await resolved_payload(db, agent, pinned or agent.current_version_id)
     if payload is None:
         payload = await snapshot_agent(db, agent)
     # Deferred: oc8.chat reaches the runtime, which imports this module.

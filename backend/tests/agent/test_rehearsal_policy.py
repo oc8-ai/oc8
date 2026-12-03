@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 from tests.conftest import AppSessionFactory
 from tests.runtime.test_registry import _install_stub_runtime
@@ -47,8 +48,11 @@ def test_reads_run_and_everything_else_is_simulated() -> None:
 
 
 def test_helpers() -> None:
-    assert is_rehearsal({"rehearsal": {"suite_run_id": "x"}})
-    assert not is_rehearsal({"rehearsal": {}})
+    named = {"rehearsal": {"suite_run_id": "x"}}
+    assert is_rehearsal(SimpleNamespace(source="rehearsal", context=named))
+    assert not is_rehearsal(SimpleNamespace(source="rehearsal", context={"rehearsal": {}}))
+    # The context alone never makes a rehearsal: a trigger's payload lands there.
+    assert not is_rehearsal(SimpleNamespace(source="manual", context=named))
     assert not is_rehearsal(None)
     sim = human_wait("account")
     assert mark({"a": 1}, sim) == {"a": 1, "simulated": True, "wouldAsk": "account"}

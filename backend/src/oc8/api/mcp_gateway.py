@@ -118,7 +118,7 @@ from oc8.copilot.door import chat_door
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
-from oc8.realtime.emit import note_focus, publish_run_content, record_activity
+from oc8.realtime.emit import keep_off_the_feed, note_focus, publish_run_content, record_activity
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
@@ -187,6 +187,9 @@ async def _caller(
     run = await db.get(m.AgentRun, run_id)
     if run is None or run.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    if is_rehearsal(run):
+        # A test run leaves no line in the activity feed.
+        keep_off_the_feed(db)
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
@@ -366,7 +369,7 @@ async def _env(
         conn=conn,
         tool=tool,
         listing=listing,
-        record=not is_rehearsal(run.context),
+        record=not is_rehearsal(run),
     )
 
 
@@ -798,7 +801,7 @@ async def _call_tool(
     #: A test run (agent/rehearsal.py): only provably read-only calls run; the
     #: rest is answered with a simulated result, after the policy decision (a
     #: denial stays a denial) and before an approval is raised or a call made.
-    rehearsal = is_rehearsal(run.context)
+    rehearsal = is_rehearsal(run)
 
     def _rehearse(
         *,

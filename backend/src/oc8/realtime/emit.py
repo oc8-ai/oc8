@@ -288,6 +288,21 @@ async def publish_run_step_timing(
     )
 
 
+#: `session.info` key: this session works for a run that writes no feed line.
+_OFF_THE_FEED_KEY = "oc8_off_the_feed"
+
+
+def keep_off_the_feed(db: AsyncSession) -> None:
+    """Nothing `db` does from here writes to the activity feed: it works for a
+    rehearsal (test run), whose only lasting traces are its run row, token
+    usage and audit entries. Set by whoever loads such a run into a session."""
+    db.info[_OFF_THE_FEED_KEY] = True
+
+
+def _off_the_feed(db: AsyncSession) -> bool:
+    return bool(db.info.get(_OFF_THE_FEED_KEY))
+
+
 async def record_activity(
     db: AsyncSession,
     *,
@@ -297,7 +312,10 @@ async def record_activity(
     message: str,
     detail: str | None = None,
     cache_hit: bool = False,
-) -> m.ActivityEvent:
+) -> m.ActivityEvent | None:
+    """One feed line; None when `db` is kept off the feed (`keep_off_the_feed`)."""
+    if _off_the_feed(db):
+        return None
     row = m.ActivityEvent(
         tenant_id=tenant_id,
         agent_id=agent_id,
@@ -353,6 +371,8 @@ async def note_focus(
     The label is cosmetic, so nothing here may cost a real action: a task that
     has gone missing is skipped, not raised.
     """
+    if _off_the_feed(db):
+        return
     # `feed=False` is for a refinement of something already logged -- the card
     # gains the record's name, the feed does not gain a duplicate line.
     if feed:

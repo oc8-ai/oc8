@@ -38,7 +38,8 @@ def test_transcript_serde_round_trips() -> None:
         NeutralMessage(role="system", content="sys"),
         NeutralMessage(role="user", content="do it"),
         NeutralMessage(
-            role="assistant", content="",
+            role="assistant",
+            content="",
             tool_calls=[ToolCall(id="c1", name="search_records", arguments={"model": "crm.lead"})],
         ),
         NeutralMessage(role="tool", content="result", tool_call_id="c1", name="search_records"),
@@ -139,13 +140,19 @@ async def test_a_step_is_metered(app_session: object, monkeypatch: pytest.Monkey
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
         )
         db.add(agent)
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state=RunState.RUNNING.value,
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state=RunState.RUNNING.value,
             context={"task": "verkauf etwas"},
         )
         db.add(run)
@@ -154,8 +161,12 @@ async def test_a_step_is_metered(app_session: object, monkeypatch: pytest.Monkey
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="fertig", tool_calls=[], usage=Usage(tokens_in=120, tokens_out=30),
-            stop_reason="stop", provider="openai_compatible", model="opaas_ai:odoo-gpt",
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=120, tokens_out=30),
+            stop_reason="stop",
+            provider="openai_compatible",
+            model="opaas_ai:odoo-gpt",
         )
 
     monkeypatch.setattr(
@@ -163,7 +174,10 @@ async def test_a_step_is_metered(app_session: object, monkeypatch: pytest.Monkey
     )
 
     token = get_identity_provider().mint(
-        tenant_id=tenant, subject=f"agent:{agent.id}", role="agent_default", kind="agent",
+        tenant_id=tenant,
+        subject=f"agent:{agent.id}",
+        role="agent_default",
+        kind="agent",
         scopes=[f"run:{run_id}"],
     )
     app = create_app()
@@ -204,8 +218,11 @@ def _agent_token(tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID) -> s
     from oc8.auth import get_identity_provider
 
     return get_identity_provider().mint(
-        tenant_id=tenant, subject=f"agent:{agent_id}", role="agent_default",
-        kind="agent", scopes=[f"run:{run_id}"],
+        tenant_id=tenant,
+        subject=f"agent:{agent_id}",
+        role="agent_default",
+        kind="agent",
+        scopes=[f"run:{run_id}"],
     )
 
 
@@ -217,23 +234,42 @@ async def _seed_lead_with_mate_and_skill(db: Any, tenant: uuid.UUID) -> tuple[An
     db.add(dept)
     await db.flush()
     lead = m.Agent(
-        tenant_id=tenant, department_id=dept.id, name="Nora", role_title="Lead",
-        status="running", narrowing={}, definition={}, presentation={}, is_team_lead=True,
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Nora",
+        role_title="Lead",
+        status="running",
+        narrowing={},
+        definition={},
+        presentation={},
+        is_team_lead=True,
     )
     mate = m.Agent(
-        tenant_id=tenant, department_id=dept.id, name="Rico", status="idle",
-        narrowing={}, definition={}, presentation={},
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Rico",
+        status="idle",
+        narrowing={},
+        definition={},
+        presentation={},
     )
     skill = m.Skill(
-        tenant_id=tenant, name="Angebots-Check", description="Pruft Angebote.",
+        tenant_id=tenant,
+        name="Angebots-Check",
+        description="Pruft Angebote.",
         author="oc8 core",
     )
     db.add_all([lead, mate, skill])
     await db.flush()
     version = m.SkillVersion(
-        tenant_id=tenant, skill_id=skill.id, semver="1.0.0", artifact_hash=b"\x00" * 32,
+        tenant_id=tenant,
+        skill_id=skill.id,
+        semver="1.0.0",
+        artifact_hash=b"\x00" * 32,
         definition={
-            "oc8_skill": 1, "id": "sk-angebot", "version": "1.0.0",
+            "oc8_skill": 1,
+            "id": "sk-angebot",
+            "version": "1.0.0",
             "instruction": "Prufe das Angebot.",
             "requires": {"tools": [{"tool": "read_record", "rights": ["read"]}], "kbs": []},
             "guardrails": [],
@@ -242,11 +278,15 @@ async def _seed_lead_with_mate_and_skill(db: Any, tenant: uuid.UUID) -> tuple[An
     db.add(version)
     await db.flush()
     skill.current_version_id = version.id
-    db.add(m.SkillAssignment(
-        tenant_id=tenant, agent_id=lead.id, skill_version_id=version.id, enabled=True
-    ))
+    db.add(
+        m.SkillAssignment(
+            tenant_id=tenant, agent_id=lead.id, skill_version_id=version.id, enabled=True
+        )
+    )
     run = m.AgentRun(
-        tenant_id=tenant, agent_id=lead.id, state=RunState.RUNNING.value,
+        tenant_id=tenant,
+        agent_id=lead.id,
+        state=RunState.RUNNING.value,
         context={"task": "Erstelle ein Angebot fuer Kunde X"},
     )
     db.add(run)
@@ -282,8 +322,12 @@ async def test_step_offers_the_same_tools_as_the_in_process_engine(
         seen["tools"] = kw["tools"]
         seen["messages"] = kw["messages"]
         return CompletionResult(
-            text="fertig", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -305,12 +349,22 @@ async def test_step_offers_the_same_tools_as_the_in_process_engine(
         agent = await db.get(m.Agent, lead_id)
         assert agent is not None
         pre = await build_run_preamble(
-            db, agent=agent, tenant_id=tenant, task_text="Erstelle ein Angebot fuer Kunde X",
-            frame={}, model_locality="eu", caps=ModelCaps(), max_steps=40,
+            db,
+            agent=agent,
+            tenant_id=tenant,
+            task_text="Erstelle ein Angebot fuer Kunde X",
+            frame={},
+            model_locality="eu",
+            caps=ModelCaps(),
+            max_steps=40,
         )
         offered_in_process = sorted(
-            t.name for t in offered_tools(
-                agent, assigned_skills=pre.assigned_skills, active_skills=[], mcp_tools=[],
+            t.name
+            for t in offered_tools(
+                agent,
+                assigned_skills=pre.assigned_skills,
+                active_skills=[],
+                mcp_tools=[],
                 # The in-process engine always passes this (it has no workspace
                 # mount); this agent has no runtime_ref set either, so it falls
                 # back to the builtin isolated shell -- also with no local
@@ -368,8 +422,12 @@ async def test_step_withholds_write_output_file_from_a_real_runtime_plugin(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen["tools"] = kw["tools"]
         return CompletionResult(
-            text="fertig", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -411,8 +469,12 @@ async def test_step_seeds_the_roster_so_delegation_can_name_a_real_agent(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen["messages"] = kw["messages"]
         return CompletionResult(
-            text="fertig", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -438,8 +500,11 @@ async def test_step_seeds_the_roster_so_delegation_can_name_a_real_agent(
 
 
 async def _post_tool(
-    tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID,
-    name: str, arguments: dict[str, Any],
+    tenant: uuid.UUID,
+    agent_id: uuid.UUID,
+    run_id: uuid.UUID,
+    name: str,
+    arguments: dict[str, Any],
     local_result: dict[str, Any] | None = None,
     call_id: str = "c1",
 ) -> tuple[int, dict[str, Any]]:
@@ -463,9 +528,7 @@ async def _post_tool(
             return r.status_code, (r.json() if r.content else {})
 
 
-async def _plain_agent_run(
-    db: Any, tenant: uuid.UUID, **run_ctx: Any
-) -> tuple[Any, Any, Any]:
+async def _plain_agent_run(db: Any, tenant: uuid.UUID, **run_ctx: Any) -> tuple[Any, Any, Any]:
     """An agent and a RUNNING run with a task already open, and NO MCP
     connection bound -- a control tool must work without one."""
     from oc8 import models as m
@@ -475,19 +538,30 @@ async def _plain_agent_run(
     db.add(dept)
     await db.flush()
     agent = m.Agent(
-        tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-        narrowing={}, definition={}, presentation={},
+        tenant_id=tenant,
+        department_id=dept.id,
+        name="Nora",
+        status="running",
+        narrowing={},
+        definition={},
+        presentation={},
     )
     db.add(agent)
     await db.flush()
     task = m.Task(
-        tenant_id=tenant, department_id=dept.id, assigned_agent_id=agent.id,
-        title="Erstelle ein Angebot", state="in_progress",
+        tenant_id=tenant,
+        department_id=dept.id,
+        assigned_agent_id=agent.id,
+        title="Erstelle ein Angebot",
+        state="in_progress",
     )
     db.add(task)
     await db.flush()
     run = m.AgentRun(
-        tenant_id=tenant, agent_id=agent.id, task_id=task.id, state=RunState.RUNNING.value,
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        state=RunState.RUNNING.value,
         context={"task": "Erstelle ein Angebot", **run_ctx},
     )
     db.add(run)
@@ -509,7 +583,10 @@ async def test_memory_write_needs_no_mcp_connection(app_session: object) -> None
         agent_id, run_id = agent.id, run.id
 
     code, body = await _post_tool(
-        tenant, agent_id, run_id, "memory_write",
+        tenant,
+        agent_id,
+        run_id,
+        "memory_write",
         {"tier": "agent", "content": "Kunde zahlt per Rechnung."},
     )
     assert code == 200, body
@@ -518,9 +595,9 @@ async def test_memory_write_needs_no_mcp_connection(app_session: object) -> None
     async with app_session(tenant) as db:  # type: ignore[operator]
         count = (
             await db.execute(
-                select(func.count()).select_from(m.MemoryRecord).where(
-                    m.MemoryRecord.tenant_id == tenant
-                )
+                select(func.count())
+                .select_from(m.MemoryRecord)
+                .where(m.MemoryRecord.tenant_id == tenant)
             )
         ).scalar_one()
         assert count == 1
@@ -617,15 +694,23 @@ async def test_delegation_at_the_depth_cap_is_denied(app_session: object) -> Non
         )
         agent.is_team_lead = True
         mate = m.Agent(
-            tenant_id=tenant, department_id=agent.department_id, name="Rico",
-            status="idle", narrowing={}, definition={}, presentation={},
+            tenant_id=tenant,
+            department_id=agent.department_id,
+            name="Rico",
+            status="idle",
+            narrowing={},
+            definition={},
+            presentation={},
         )
         db.add(mate)
         await db.flush()
         agent_id, mate_id, run_id = agent.id, mate.id, run.id
 
     code, body = await _post_tool(
-        tenant, agent_id, run_id, "delegate_task",
+        tenant,
+        agent_id,
+        run_id,
+        "delegate_task",
         {"agent_id": str(mate_id), "task_text": "Ruf den Kunden an"},
     )
     assert code == 200, body
@@ -651,15 +736,23 @@ async def test_a_delegated_sub_run_is_recorded_for_the_executor_to_publish(
         agent, _task, run = await _plain_agent_run(db, tenant)
         agent.is_team_lead = True
         mate = m.Agent(
-            tenant_id=tenant, department_id=agent.department_id, name="Rico",
-            status="idle", narrowing={}, definition={}, presentation={},
+            tenant_id=tenant,
+            department_id=agent.department_id,
+            name="Rico",
+            status="idle",
+            narrowing={},
+            definition={},
+            presentation={},
         )
         db.add(mate)
         await db.flush()
         agent_id, mate_id, run_id = agent.id, mate.id, run.id
 
     code, body = await _post_tool(
-        tenant, agent_id, run_id, "delegate_task",
+        tenant,
+        agent_id,
+        run_id,
+        "delegate_task",
         {"agent_id": str(mate_id), "task_text": "Ruf den Kunden an"},
     )
     assert code == 200, body
@@ -688,8 +781,11 @@ async def test_invoking_an_assigned_skill_activates_it_across_steps(
     async with app_session(tenant) as db:  # type: ignore[operator]
         lead, _mate, run = await _seed_lead_with_mate_and_skill(db, tenant)
         task = m.Task(
-            tenant_id=tenant, department_id=lead.department_id, assigned_agent_id=lead.id,
-            title="Erstelle ein Angebot", state="in_progress",
+            tenant_id=tenant,
+            department_id=lead.department_id,
+            assigned_agent_id=lead.id,
+            title="Erstelle ein Angebot",
+            state="in_progress",
         )
         db.add(task)
         await db.flush()
@@ -729,8 +825,11 @@ async def test_a_skill_instruction_never_splits_a_tool_call_from_its_result(
     async with app_session(tenant) as db:  # type: ignore[operator]
         lead, _mate, run = await _seed_lead_with_mate_and_skill(db, tenant)
         task = m.Task(
-            tenant_id=tenant, department_id=lead.department_id, assigned_agent_id=lead.id,
-            title="Erstelle ein Angebot", state="in_progress",
+            tenant_id=tenant,
+            department_id=lead.department_id,
+            assigned_agent_id=lead.id,
+            title="Erstelle ein Angebot",
+            state="in_progress",
         )
         db.add(task)
         await db.flush()
@@ -804,31 +903,48 @@ async def test_a_repeated_write_does_not_reach_the_tool_server_twice(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
         dept = m.Department(
-            tenant_id=tenant, name="Vertrieb",
+            tenant_id=tenant,
+            name="Vertrieb",
             frame={"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}},
         )
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={}, presentation={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
         )
         db.add(agent)
         await db.flush()
         conn = m.McpConnection(
-            tenant_id=tenant, department_id=dept.id, name="odoo", transport="stdio",
-            server_url="stdio://odoo", connected=True, config={"command": "x", "args": []},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="odoo",
+            transport="stdio",
+            server_url="stdio://odoo",
+            connected=True,
+            config={"command": "x", "args": []},
             scopes={"read": ["search_records"], "write": ["create_record"]},
         )
         task = m.Task(
-            tenant_id=tenant, department_id=dept.id, assigned_agent_id=agent.id,
-            title="Angebot", state="in_progress",
+            tenant_id=tenant,
+            department_id=dept.id,
+            assigned_agent_id=agent.id,
+            title="Angebot",
+            state="in_progress",
         )
         db.add_all([conn, task])
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, task_id=task.id,
-            state="running", context={"task": "x", "mcp_connection_id": str(conn.id)},
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=task.id,
+            state="running",
+            context={"task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -1526,27 +1642,41 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
         dept = m.Department(
-            tenant_id=tenant, name="Ops",
+            tenant_id=tenant,
+            name="Ops",
             frame={"tools": {"echo": {"enabled": True, "read": True, "modify": True}}},
         )
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={}, presentation={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
         )
         db.add(agent)
         await db.flush()
         conn = m.McpConnection(
-            tenant_id=tenant, department_id=dept.id, name="echo", transport="http",
-            server_url=echo_http_server, scopes={"read": [], "send": []}, config={},
-            connected=True, health={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="echo",
+            transport="http",
+            server_url=echo_http_server,
+            scopes={"read": [], "send": []},
+            config={},
+            connected=True,
+            health={},
         )
         db.add(conn)
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id,
-            state="running", context={"task": "say hi", "mcp_connection_id": str(conn.id)},
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
+            context={"task": "say hi", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
         await db.flush()
@@ -1557,8 +1687,12 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen["tools"] = kw["tools"]
         return CompletionResult(
-            text="done", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="fake", model="fake",
+            text="done",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="fake",
+            model="fake",
         )
 
     monkeypatch.setattr(
@@ -1619,15 +1753,18 @@ async def test_a_second_identical_first_step_in_the_same_department_is_served_fr
     settings = get_settings()
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
-        dept = m.Department(
-            tenant_id=tenant, name="Support", frame={}, prompt_caching_enabled=True
-        )
+        dept = m.Department(tenant_id=tenant, name="Support", frame={}, prompt_caching_enabled=True)
         db.add(dept)
         await db.flush()
         agents = [
             m.Agent(
-                tenant_id=tenant, department_id=dept.id, name="Triage Agent",
-                status="running", narrowing={}, definition={}, presentation={},
+                tenant_id=tenant,
+                department_id=dept.id,
+                name="Triage Agent",
+                status="running",
+                narrowing={},
+                definition={},
+                presentation={},
             )
             for _ in range(2)
         ]
@@ -1635,7 +1772,9 @@ async def test_a_second_identical_first_step_in_the_same_department_is_served_fr
         await db.flush()
         runs = [
             m.AgentRun(
-                tenant_id=tenant, agent_id=a.id, state=RunState.RUNNING.value,
+                tenant_id=tenant,
+                agent_id=a.id,
+                state=RunState.RUNNING.value,
                 context={"task": "classify this ticket"},
             )
             for a in agents
@@ -1652,9 +1791,12 @@ async def test_a_second_identical_first_step_in_the_same_department_is_served_fr
         # cache a result whose provider/model differs from the key's, so a fake
         # answering as something else would never populate the cache at all.
         return CompletionResult(
-            text="Triage: billing.", tool_calls=[], usage=Usage(tokens_in=120, tokens_out=40),
+            text="Triage: billing.",
+            tool_calls=[],
+            usage=Usage(tokens_in=120, tokens_out=40),
             stop_reason="stop",
-            provider=settings.default_model_provider, model=settings.default_model,
+            provider=settings.default_model_provider,
+            model=settings.default_model,
         )
 
     monkeypatch.setattr(
@@ -1738,8 +1880,13 @@ async def test_restricted_content_reaches_the_model_call_on_every_step(
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Agent R", status="running",
-            narrowing={}, definition={}, presentation={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Agent R",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
         )
         db.add(agent)
         await db.flush()
@@ -1747,8 +1894,12 @@ async def test_restricted_content_reaches_the_model_call_on_every_step(
         db.add(kb)
         await db.flush()
         await ingest_document(
-            db, tenant_id=tenant, kb_id=kb.id, filename="a.txt",
-            content="top secret merger terms", content_type="text/plain",
+            db,
+            tenant_id=tenant,
+            kb_id=kb.id,
+            filename="a.txt",
+            content="top secret merger terms",
+            content_type="text/plain",
         )
         chunk = (await db.execute(select(m.KbChunk).where(m.KbChunk.kb_id == kb.id))).scalar_one()
         chunk.classification = "restricted"
@@ -1758,7 +1909,9 @@ async def test_restricted_content_reaches_the_model_call_on_every_step(
             )
         )
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state=RunState.RUNNING.value,
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state=RunState.RUNNING.value,
             context={"task": "merger terms"},
         )
         db.add(run)
@@ -1770,8 +1923,12 @@ async def test_restricted_content_reaches_the_model_call_on_every_step(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen.append(kw["contains_restricted"])
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -1893,21 +2050,33 @@ async def test_step_persists_and_reoffers_copilot_permissions_across_calls(
         db.add(dept)
         await db.flush()
         assistant = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Assistant", status="running",
-            narrowing={}, definition={}, presentation={}, is_team_lead=True,
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Assistant",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
+            is_team_lead=True,
             is_tenant_assistant=True,
         )
         db.add(assistant)
         await db.flush()
         task = m.Task(
-            tenant_id=tenant, department_id=dept.id, assigned_agent_id=assistant.id,
-            title="Chat", state="in_progress",
+            tenant_id=tenant,
+            department_id=dept.id,
+            assigned_agent_id=assistant.id,
+            title="Chat",
+            state="in_progress",
         )
         db.add(task)
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=assistant.id, task_id=task.id,
-            state=RunState.RUNNING.value, context={"task": "Hallo"},
+            tenant_id=tenant,
+            agent_id=assistant.id,
+            task_id=task.id,
+            state=RunState.RUNNING.value,
+            context={"task": "Hallo"},
         )
         db.add(run)
         await db.flush()
@@ -1917,7 +2086,9 @@ async def test_step_persists_and_reoffers_copilot_permissions_across_calls(
         # makes `all_departments` set `_unrestricted`, which is exactly what
         # `holds_anywhere(perm(APPROVAL, VIEW))` reads.
         member = m.OrgMember(
-            tenant_id=tenant, subject=f"anna-{uuid.uuid4()}", subject_uuid=uuid.uuid4(),
+            tenant_id=tenant,
+            subject=f"anna-{uuid.uuid4()}",
+            subject_uuid=uuid.uuid4(),
             all_departments=True,
         )
         db.add(member)
@@ -1935,8 +2106,12 @@ async def test_step_persists_and_reoffers_copilot_permissions_across_calls(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen.append([t.name for t in kw["tools"]])
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -2149,9 +2324,7 @@ async def test_the_internal_endpoints_step_streams_token_deltas_live(
         yield CompletionChunk(text="lo")
         yield CompletionChunk(usage=Usage(tokens_in=10, tokens_out=2), stop_reason="stop")
 
-    monkeypatch.setattr(
-        "oc8.api.v1.internal_agent.stream_completion_with_fallback", fake_stream
-    )
+    monkeypatch.setattr("oc8.api.v1.internal_agent.stream_completion_with_fallback", fake_stream)
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
@@ -2196,13 +2369,20 @@ async def test_step_retries_an_empty_length_truncation_with_a_bigger_budget(
         seen_max_tokens.append(getattr(params, "max_tokens", -1))
         if len(seen_max_tokens) == 1:
             return CompletionResult(
-                text="", tool_calls=[], usage=Usage(tokens_in=6832, tokens_out=1536),
-                stop_reason="length", provider="openrouter", model="z-ai/glm-5.3-flash",
+                text="",
+                tool_calls=[],
+                usage=Usage(tokens_in=6832, tokens_out=1536),
+                stop_reason="length",
+                provider="openrouter",
+                model="z-ai/glm-5.3-flash",
             )
         return CompletionResult(
-            text="Approval code BIOS-7743-QUARTZ noted.", tool_calls=[],
-            usage=Usage(tokens_in=7000, tokens_out=40), stop_reason="stop",
-            provider="openrouter", model="z-ai/glm-5.3-flash",
+            text="Approval code BIOS-7743-QUARTZ noted.",
+            tool_calls=[],
+            usage=Usage(tokens_in=7000, tokens_out=40),
+            stop_reason="stop",
+            provider="openrouter",
+            model="z-ai/glm-5.3-flash",
         )
 
     monkeypatch.setattr(
@@ -2247,21 +2427,31 @@ async def test_step_compacts_and_retries_when_the_length_retry_overflows(
         request_ids.append(kw["request_id"])  # type: ignore[arg-type]
         if len(request_ids) == 1:
             return CompletionResult(
-                text="", tool_calls=[], usage=Usage(tokens_in=6832, tokens_out=1536),
-                stop_reason="length", provider="openrouter", model="z-ai/glm-5.3-flash",
+                text="",
+                tool_calls=[],
+                usage=Usage(tokens_in=6832, tokens_out=1536),
+                stop_reason="length",
+                provider="openrouter",
+                model="z-ai/glm-5.3-flash",
             )
         if len(request_ids) == 2:
             raise RuntimeError("max_tokens must be at least 1, got -7075")
         if len(request_ids) == 3:
             return CompletionResult(
-                text="Task remains; retry the completion.", tool_calls=[],
-                usage=Usage(tokens_in=5000, tokens_out=30), stop_reason="stop",
-                provider="openrouter", model="z-ai/glm-5.3-flash",
+                text="Task remains; retry the completion.",
+                tool_calls=[],
+                usage=Usage(tokens_in=5000, tokens_out=30),
+                stop_reason="stop",
+                provider="openrouter",
+                model="z-ai/glm-5.3-flash",
             )
         return CompletionResult(
-            text="Ticket resolved after compaction.", tool_calls=[],
-            usage=Usage(tokens_in=5100, tokens_out=20), stop_reason="stop",
-            provider="openrouter", model="z-ai/glm-5.3-flash",
+            text="Ticket resolved after compaction.",
+            tool_calls=[],
+            usage=Usage(tokens_in=5100, tokens_out=20),
+            stop_reason="stop",
+            provider="openrouter",
+            model="z-ai/glm-5.3-flash",
         )
 
     monkeypatch.setattr(
@@ -2302,8 +2492,12 @@ async def test_step_reports_status_override_failed_when_still_truncated_after_re
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         calls["n"] += 1
         return CompletionResult(
-            text="", tool_calls=[], usage=Usage(tokens_in=8000, tokens_out=1536),
-            stop_reason="length", provider="openrouter", model="z-ai/glm-5.3-flash",
+            text="",
+            tool_calls=[],
+            usage=Usage(tokens_in=8000, tokens_out=1536),
+            stop_reason="length",
+            provider="openrouter",
+            model="z-ai/glm-5.3-flash",
         )
 
     monkeypatch.setattr(
@@ -2364,21 +2558,27 @@ async def test_step_nudges_instead_of_finishing_when_todos_are_still_open(
         calls["n"] += 1
         if calls["n"] == 1:
             return CompletionResult(
-                text="Ticket A is resolved.", tool_calls=[],
-                usage=Usage(tokens_in=100, tokens_out=20), stop_reason="stop",
-                provider="openrouter", model="z-ai/glm-5.3-flash",
+                text="Ticket A is resolved.",
+                tool_calls=[],
+                usage=Usage(tokens_in=100, tokens_out=20),
+                stop_reason="stop",
+                provider="openrouter",
+                model="z-ai/glm-5.3-flash",
             )
         assert "Resolve ticket B" in str(kw["messages"][-1].content)  # type: ignore[index]
         return CompletionResult(
             text="",
             tool_calls=[
                 ToolCall(
-                    id="c1", name="todo_write",
+                    id="c1",
+                    name="todo_write",
                     arguments={"todos": [{"content": "Resolve ticket B", "status": "completed"}]},
                 )
             ],
-            usage=Usage(tokens_in=120, tokens_out=20), stop_reason="tool_calls",
-            provider="openrouter", model="z-ai/glm-5.3-flash",
+            usage=Usage(tokens_in=120, tokens_out=20),
+            stop_reason="tool_calls",
+            provider="openrouter",
+            model="z-ai/glm-5.3-flash",
         )
 
     monkeypatch.setattr(
@@ -2444,9 +2644,12 @@ async def test_step_round_cap_stops_nudging_and_lets_the_run_end(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         calls["n"] += 1
         return CompletionResult(
-            text="I'm done.", tool_calls=[],
-            usage=Usage(tokens_in=100, tokens_out=10), stop_reason="stop",
-            provider="openrouter", model="z-ai/glm-5.3-flash",
+            text="I'm done.",
+            tool_calls=[],
+            usage=Usage(tokens_in=100, tokens_out=10),
+            stop_reason="stop",
+            provider="openrouter",
+            model="z-ai/glm-5.3-flash",
         )
 
     monkeypatch.setattr(
@@ -2492,7 +2695,11 @@ async def test_run_shell_records_the_locally_computed_result(app_session: object
         agent_id, run_id = agent.id, run.id
 
     code, body = await _post_tool(
-        tenant, agent_id, run_id, "run_shell", {"command": "echo hi"},
+        tenant,
+        agent_id,
+        run_id,
+        "run_shell",
+        {"command": "echo hi"},
         local_result={"stdout": "hi\n", "stderr": "", "exit_code": 0, "timed_out": False},
     )
     assert code == 200, body
@@ -2537,8 +2744,12 @@ async def test_step_withholds_run_shell_from_a_real_runtime_plugin(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen["tools"] = kw["tools"]
         return CompletionResult(
-            text="fertig", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -2565,6 +2776,7 @@ async def _step_with_scripted_turns(
     *,
     context: dict[str, Any] | None = None,
     definition: dict[str, Any] | None = None,
+    source: str | None = None,
 ) -> tuple[dict[str, Any], int, dict[str, Any]]:
     """POST /step once over scripted model turns. Returns the body, how many
     completions ran, and the run's context afterwards."""
@@ -2580,6 +2792,8 @@ async def _step_with_scripted_turns(
         lead, _mate, run = await _seed_lead_with_mate_and_skill(db, tenant)
         if context:
             run.context = {**run.context, **context}
+        if source is not None:
+            run.source = source
         if definition is not None:
             lead.definition = definition
         lead_id, run_id = lead.id, run.id
@@ -2592,9 +2806,12 @@ async def _step_with_scripted_turns(
         completions["n"] += 1
         calls = script.pop(0) if script else []
         return CompletionResult(
-            text="" if calls else "Here is the plan.", tool_calls=calls,
+            text="" if calls else "Here is the plan.",
+            tool_calls=calls,
             usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="tool_use" if calls else "stop", provider="ollama", model="m",
+            stop_reason="tool_use" if calls else "stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -2724,7 +2941,10 @@ async def test_two_identical_local_calls_on_one_approval_let_only_one_run(
     }
     twice = [_LS, ToolCall(id="c2", name="run_shell", arguments={"command": "ls"})]
     body, _n, ctx = await _step_with_scripted_turns(
-        app_session, monkeypatch, [twice], context=context,
+        app_session,
+        monkeypatch,
+        [twice],
+        context=context,
         definition={"autonomy": "conservative"},
     )
     assert body["local_allowed_calls"] == allowed
@@ -2743,8 +2963,13 @@ async def test_two_identical_local_calls_on_one_approval_let_only_one_run(
     assert (code, first["status"]) == (200, "ok"), first
     if approvals == 1:
         _code, second = await _post_tool(
-            tenant, agent_id, run_id, "run_shell", {"command": "ls"},
-            local_result=ran, call_id="c2",
+            tenant,
+            agent_id,
+            run_id,
+            "run_shell",
+            {"command": "ls"},
+            local_result=ran,
+            call_id="c2",
         )
         assert second["status"] == "waiting_for_approval", second
 
@@ -2774,7 +2999,10 @@ async def test_duplicate_call_ids_in_one_step_borrow_no_go_ahead(
     rm = ToolCall(id="c1", name="run_shell", arguments={"command": "rm -rf x"})
     turn = [ls, rm] if approved_first else [rm, ls]
     body, _n, _ctx = await _step_with_scripted_turns(
-        app_session, monkeypatch, [turn], context=context,
+        app_session,
+        monkeypatch,
+        [turn],
+        context=context,
         definition={"autonomy": "conservative"},
     )
     ids = [c["id"] for c in body["tool_calls"]]
@@ -2951,26 +3179,40 @@ async def test_step_result_never_marks_control_tools_read_tier(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
         dept = m.Department(
-            tenant_id=tenant, name="Vertrieb",
+            tenant_id=tenant,
+            name="Vertrieb",
             frame={"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}},
         )
         db.add(dept)
         await db.flush()
         model_config = m.ModelConfig(
-            tenant_id=tenant, provider="fake", model="fake",
+            tenant_id=tenant,
+            provider="fake",
+            model="fake",
             params={"parallel_tool_calls": True},
         )
         db.add(model_config)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={}, presentation={}, model_config_id=model_config.id,
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
+            model_config_id=model_config.id,
         )
         db.add(agent)
         await db.flush()
         conn = m.McpConnection(
-            tenant_id=tenant, department_id=dept.id, name="odoo", transport="stdio",
-            server_url="stdio://odoo", connected=True, config={"command": "x", "args": []},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="odoo",
+            transport="stdio",
+            server_url="stdio://odoo",
+            connected=True,
+            config={"command": "x", "args": []},
             # todo_write is deliberately granted "read" here to prove the
             # control-tool exclusion runs on the NAME, not on this scope.
             scopes={"read": ["search_records", "todo_write"], "write": []},
@@ -2978,7 +3220,9 @@ async def test_step_result_never_marks_control_tools_read_tier(
         db.add(conn)
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state="running",
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
             context={"task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
@@ -2991,7 +3235,8 @@ async def test_step_result_never_marks_control_tools_read_tier(
             tool_calls=[
                 ToolCall(id="c1", name="search_records", arguments={"model": "crm.lead"}),
                 ToolCall(
-                    id="c2", name="todo_write",
+                    id="c2",
+                    name="todo_write",
                     arguments={"todos": [{"content": "look things up", "status": "completed"}]},
                 ),
                 ToolCall(id="c3", name="search_records", arguments={"model": "crm.lead"}),
@@ -3029,33 +3274,48 @@ async def test_step_result_excludes_outward_calls_from_read_tier(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
         dept = m.Department(
-            tenant_id=tenant, name="Vertrieb",
+            tenant_id=tenant,
+            name="Vertrieb",
             frame={"tools": {"odoo": {"enabled": True, "read": True, "modify": True}}},
         )
         db.add(dept)
         await db.flush()
         model_config = m.ModelConfig(
-            tenant_id=tenant, provider="fake", model="fake",
+            tenant_id=tenant,
+            provider="fake",
+            model="fake",
             params={"parallel_tool_calls": True},
         )
         db.add(model_config)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={}, presentation={}, model_config_id=model_config.id,
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
+            model_config_id=model_config.id,
         )
         db.add(agent)
         await db.flush()
         conn = m.McpConnection(
-            tenant_id=tenant, department_id=dept.id, name="odoo", transport="stdio",
-            server_url="stdio://odoo", connected=True,
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="odoo",
+            transport="stdio",
+            server_url="stdio://odoo",
+            connected=True,
             config={"command": "x", "args": [], "outward_tools": ["send_reply"]},
             scopes={"read": ["search_records", "send_reply"], "write": []},
         )
         db.add(conn)
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, state="running",
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="running",
             context={"task": "x", "mcp_connection_id": str(conn.id)},
         )
         db.add(run)
@@ -3253,9 +3513,7 @@ async def test_restricted_knowledge_fetched_through_the_tool_endpoint_marks_the_
         agent, _task, run = await _plain_agent_run(db, tenant)
         agent_id, run_id = agent.id, run.id
 
-    code, body = await _post_tool(
-        tenant, agent_id, run_id, "search_knowledge", {"query": "Gehalt"}
-    )
+    code, body = await _post_tool(tenant, agent_id, run_id, "search_knowledge", {"query": "Gehalt"})
     assert code == 200, body
     async with app_session(tenant) as db:  # type: ignore[operator]
         row = await db.get(m.AgentRun, run_id)
@@ -3309,24 +3567,40 @@ async def test_a_routed_core_name_is_the_connections_tool(
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={}, presentation={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={},
+            presentation={},
         )
         db.add(agent)
         await db.flush()
         conn = m.McpConnection(
-            tenant_id=tenant, department_id=dept.id, name="odoo", transport="stdio",
-            server_url="stdio://odoo", connected=True, config={"command": "x", "args": []},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="odoo",
+            transport="stdio",
+            server_url="stdio://odoo",
+            connected=True,
+            config={"command": "x", "args": []},
             scopes={"read": ["search_records"], "write": ["ask_user"]},
         )
         task = m.Task(
-            tenant_id=tenant, department_id=dept.id, assigned_agent_id=agent.id,
-            title="Angebot", state="in_progress",
+            tenant_id=tenant,
+            department_id=dept.id,
+            assigned_agent_id=agent.id,
+            title="Angebot",
+            state="in_progress",
         )
         db.add_all([conn, task])
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, task_id=task.id, state="running",
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=task.id,
+            state="running",
             context={
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
@@ -3387,24 +3661,40 @@ async def test_a_routed_core_name_is_tiered_as_the_connections_write(
         db.add(dept)
         await db.flush()
         agent = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora", status="running",
-            narrowing={}, definition={"autonomy": "conservative"}, presentation={},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            status="running",
+            narrowing={},
+            definition={"autonomy": "conservative"},
+            presentation={},
         )
         db.add(agent)
         await db.flush()
         conn = m.McpConnection(
-            tenant_id=tenant, department_id=dept.id, name="odoo", transport="stdio",
-            server_url="stdio://odoo", connected=True, config={"command": "x", "args": []},
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="odoo",
+            transport="stdio",
+            server_url="stdio://odoo",
+            connected=True,
+            config={"command": "x", "args": []},
             scopes={"read": ["search_records"], "modify": ["todo_write"]},
         )
         task = m.Task(
-            tenant_id=tenant, department_id=dept.id, assigned_agent_id=agent.id,
-            title="Angebot", state="in_progress",
+            tenant_id=tenant,
+            department_id=dept.id,
+            assigned_agent_id=agent.id,
+            title="Angebot",
+            state="in_progress",
         )
         db.add_all([conn, task])
         await db.flush()
         run = m.AgentRun(
-            tenant_id=tenant, agent_id=agent.id, task_id=task.id, state="running",
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=task.id,
+            state="running",
             context={
                 "task": "x",
                 "mcp_connection_id": str(conn.id),
@@ -3539,8 +3829,12 @@ async def test_an_answered_elicitation_is_authorized_again_before_the_call_runs(
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
@@ -3574,9 +3868,9 @@ async def test_an_answered_elicitation_is_authorized_again_before_the_call_runs(
             row = await db.get(m.AgentRun, run_id)
             assert row is not None
             assert "pending_elicitation" not in row.context
-            assert any(
-                "/plan" in str(e.get("content", "")) for e in row.context["transcript"]
-            ), "the model must hear why the held call did not run"
+            assert any("/plan" in str(e.get("content", "")) for e in row.context["transcript"]), (
+                "the model must hear why the held call did not run"
+            )
 
 
 @pytest.mark.asyncio
@@ -3599,8 +3893,12 @@ async def test_an_answered_elicitation_is_decided_on_the_arguments_that_run(
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
@@ -3615,9 +3913,7 @@ async def test_an_answered_elicitation_is_decided_on_the_arguments_that_run(
         dept = await db.get(m.Department, agent.department_id)
         assert dept is not None
         dept.frame = {
-            "tools": {
-                "odoo": {"enabled": True, "read": True, "modify": True, "approval_eur": 3000}
-            }
+            "tools": {"odoo": {"enabled": True, "read": True, "modify": True, "approval_eur": 3000}}
         }
         conn = (
             await db.execute(
@@ -3658,9 +3954,12 @@ async def test_local_allowed_uses_the_gate_the_call_will_meet(
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="", tool_calls=[ToolCall(id="c1", name="run_shell", arguments={"command": "ls"})],
+            text="",
+            tool_calls=[ToolCall(id="c1", name="run_shell", arguments={"command": "ls"})],
             usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="tool_use", provider="ollama", model="m",
+            stop_reason="tool_use",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -3671,9 +3970,10 @@ async def test_local_allowed_uses_the_gate_the_call_will_meet(
         agent_id, run_id = await _mcp_backed_run(db, tenant, destructive_tools=["run_shell"])
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        run.context = {**run.context, "tool_schemas": [
-            {"name": "search_records", "description": "", "parameters": {}}
-        ]}
+        run.context = {
+            **run.context,
+            "tool_schemas": [{"name": "search_records", "description": "", "parameters": {}}],
+        }
         await db.flush()
 
     body = await _post_step(tenant, agent_id, run_id)
@@ -3740,23 +4040,35 @@ async def _with_guarded_skill(db: Any, tenant: uuid.UUID, agent: Any, run: Any, 
     db.add(skill)
     await db.flush()
     version = m.SkillVersion(
-        tenant_id=tenant, skill_id=skill.id, semver="1.0.0", artifact_hash=b"\x00" * 32,
+        tenant_id=tenant,
+        skill_id=skill.id,
+        semver="1.0.0",
+        artifact_hash=b"\x00" * 32,
         definition={
-            "oc8_skill": 1, "id": "sk-guarded", "version": "1.0.0",
+            "oc8_skill": 1,
+            "id": "sk-guarded",
+            "version": "1.0.0",
             "instruction": "Be careful.",
             "requires": {"tools": [], "kbs": []},
             "guardrails": [
-                {"type": "value_threshold", "action": "send_action", "metric": "amount_total",
-                 "gt": gt, "then": "require_approval"}
+                {
+                    "type": "value_threshold",
+                    "action": "send_action",
+                    "metric": "amount_total",
+                    "gt": gt,
+                    "then": "require_approval",
+                }
             ],
         },
     )
     db.add(version)
     await db.flush()
     skill.current_version_id = version.id
-    db.add(m.SkillAssignment(
-        tenant_id=tenant, agent_id=agent.id, skill_version_id=version.id, enabled=True
-    ))
+    db.add(
+        m.SkillAssignment(
+            tenant_id=tenant, agent_id=agent.id, skill_version_id=version.id, enabled=True
+        )
+    )
     run.context = {**run.context, "active_skill_ids": [str(version.id)]}
     await db.flush()
 
@@ -3793,8 +4105,12 @@ async def _resume_held_call(
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
@@ -3830,13 +4146,21 @@ async def _resume_held_call(
         }
         if annotations is not None:
             context["tool_schemas"] = [
-                {"name": "create_record", "description": "", "parameters": {},
-                 "annotations": annotations}
+                {
+                    "name": "create_record",
+                    "description": "",
+                    "parameters": {},
+                    "annotations": annotations,
+                }
             ]
         if approved_original:
             context["resolved_tool_approvals"] = [
-                {"sig": call_signature("create_record", held), "tool": "create_record",
-                 "arguments": held, "decision": "approve"}
+                {
+                    "sig": call_signature("create_record", held),
+                    "tool": "create_record",
+                    "arguments": held,
+                    "decision": "approve",
+                }
             ]
         run.context = {**run.context, **context}
         await db.flush()
@@ -3986,8 +4310,12 @@ async def test_a_held_call_keeps_the_guardrail_it_was_made_under(
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
@@ -4104,8 +4432,12 @@ async def test_a_held_call_that_asks_again_suspends_for_the_operator(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         completions["n"] += 1
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", asks)
@@ -4175,8 +4507,12 @@ async def test_step_persists_and_reoffers_board_write_across_calls(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         seen.append([t.name for t in kw["tools"]])
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr(
@@ -4211,8 +4547,12 @@ async def test_step_reports_failed_when_the_model_declines_the_request(
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         calls["n"] += 1
         return CompletionResult(
-            text="Here is the first half of", tool_calls=[], usage=Usage(tokens_in=900),
-            stop_reason="refusal", provider="anthropic", model="claude-opus-5-5",
+            text="Here is the first half of",
+            tool_calls=[],
+            usage=Usage(tokens_in=900),
+            stop_reason="refusal",
+            provider="anthropic",
+            model="claude-opus-5-5",
         )
 
     monkeypatch.setattr(
@@ -4259,8 +4599,12 @@ async def test_an_answered_elicitation_over_the_usage_limit_is_refused(
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
@@ -4329,8 +4673,12 @@ async def test_an_answered_elicitation_refused_by_the_usage_limit_is_not_audited
 
     async def fake_complete(*args: object, **kw: object) -> CompletionResult:
         return CompletionResult(
-            text="ok", tool_calls=[], usage=Usage(tokens_in=1, tokens_out=1),
-            stop_reason="stop", provider="ollama", model="m",
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", fake_call)
