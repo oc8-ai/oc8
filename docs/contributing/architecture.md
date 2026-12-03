@@ -129,6 +129,17 @@ task of its own; a shared service account's session is lent to one run at a
 time and kept warm between runs, keyed on the connection and a fingerprint of
 its launch environment.
 
+**Rehearsal runs** back the agent tests. A run with source `rehearsal` goes
+through the real engine, but `agent/rehearsal.py` is the only place that decides
+what may happen: connection tools classified `read` and an explicit allowlist of
+core tools run; everything else, and anything that would wait for a person
+(approval, `ask_user`, web consent, a missing personal account), is recorded
+with `simulated: true` and answered with a simulated result. Unclassified means
+side effect. The interception sits after the policy decision at every dispatch
+site (engine, isolated runtime, MCP gateway), and a runtime must declare the
+`rehearsal` capability or it never gets such a run. The suite, the judge and the
+publish hook live in `agent_tests/`.
+
 ## Multi-tenancy
 
 Every tenant-scoped table is protected by Postgres row-level security,
