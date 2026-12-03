@@ -155,3 +155,23 @@ async def test_a_raising_hook_fails_the_publish_and_no_version_lands(
         reloaded = await db.get(m.Agent, agent_id)
         assert reloaded is not None
         assert reloaded.mission == "original"
+
+
+async def test_the_worker_registers_the_test_gate() -> None:
+    """The worker publishes too (a Copilot edit applied during an agent run):
+    without the gate there, block mode would not hold for it."""
+    from typing import Any
+
+    from oc8.runtime.worker import run_worker
+
+    class _IdleQueue:
+        async def claim_stale(self, **_k: Any) -> list[Any]:
+            return []
+
+        async def dequeue(self, **_k: Any) -> None:
+            return None
+
+    assert registered_publish_hooks() == ()
+    await run_worker(_IdleQueue(), once=True)  # type: ignore[arg-type]
+    await run_worker(_IdleQueue(), once=True)  # type: ignore[arg-type]
+    assert registered_publish_hooks() == ("agent_tests",)

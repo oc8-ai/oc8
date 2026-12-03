@@ -214,6 +214,13 @@ async def run_worker(
     from oc8.observability import setup_observability, shutdown_observability
 
     setup_observability(get_settings())
+    # The publish gate of agent tests, as `create_app` registers it for the
+    # API: this process publishes too (a Copilot edit applied in an agent run),
+    # and a block-mode gate must hold there. Idempotent; lazily imported like
+    # the rest, so importing this module registers nothing.
+    from oc8.agent_tests.gate import register_test_gate
+
+    register_test_gate()
     # Housekeeping lives in the WORKER, not the scheduler, because it is the
     # worker that can see containers -- it is the only process with the docker
     # socket, and giving a second one root-equivalent access to answer a
