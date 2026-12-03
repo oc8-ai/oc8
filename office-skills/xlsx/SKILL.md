@@ -1,8 +1,9 @@
 ---
-name: Excel workbooks
+name: Excel workbooks ({{CAPA_LABEL}})
 description: Use any time a spreadsheet file is the primary input or output - open, read, check, edit or fix an existing .xlsx, .xlsm, .xltx, .csv or .tsv (adding columns, formulas, formatting, charts, cleaning messy data), create a new workbook from scratch or from other data, or convert between tabular formats. Trigger when the person names or attaches a spreadsheet, even casually, and wants something done to it or produced from it; also for financial models, budgets, price lists and forms to fill in. German requests count too: "prüf die Excel", "mach mir eine Tabelle mit Formeln", "erstell eine Kalkulation als Excel", "bereinige die CSV und mach eine Excel-Datei daraus", "rechne die Mappe nach und finde die Fehler", "füg eine Spalte mit der Summe hinzu". The deliverable must be a spreadsheet file. Not when the deliverable is a Word document, a slide deck, a script or an online Google Sheets edit, even if tabular data is involved.
 category: documents
 auto_assign: true
+source_id: office-skills/xlsx
 requires_tools:
   - {{REQUIRES_TOOL}}
 guardrails:

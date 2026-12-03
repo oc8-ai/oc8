@@ -29,10 +29,10 @@ REPO_ROOT = CAPAS_ROOT.parent
 SOURCE = REPO_ROOT / "office-skills"
 SYNC = REPO_ROOT / "scripts" / "sync_office_skills.py"
 SKILLS = {
-    "docx": "Word documents",
-    "pptx": "PowerPoint decks",
-    "xlsx": "Excel workbooks",
-    "pdf": "PDF files",
+    "docx": "Word documents (Google Workspace)",
+    "pptx": "PowerPoint decks (Google Workspace)",
+    "xlsx": "Excel workbooks (Google Workspace)",
+    "pdf": "PDF files (Google Workspace)",
 }
 PINNED = "6e83444ffacecd38b93d1be8381967de84a427f6"
 
@@ -89,10 +89,11 @@ def test_the_capa_ships_the_four_document_skills() -> None:
         assert skill.category == "documents"
         assert skill.requires_tools == [CAPA]
         assert skill.auto_assign
+        assert skill.source_id == f"office-skills/{slug}"
         assert skill.guardrails
         assert skill.reference_root == f"skills/{slug}"
         assert 0 < len(skill.description) <= 1024
-        assert "{{" not in skill.description + skill.instruction
+        assert "{{" not in skill.name + skill.description + skill.instruction
         # Everything the run needs is in the office image; it has no internet.
         assert "pip install" not in skill.instruction
         assert "npm install" not in skill.instruction

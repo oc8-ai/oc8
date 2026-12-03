@@ -1,8 +1,9 @@
 ---
-name: Word documents
+name: Word documents ({{CAPA_LABEL}})
 description: Use whenever a Word document (.docx, .dotx, legacy .doc) is the input or the deliverable - create, read, edit or review one. Covers letters, offers, contracts, reports, memos and templates with headings, tables of contents, page numbers or letterheads; find-and-replace; images; tracked changes (redlining) and comments; turning content into a polished Word file. German requests count too: "schreib mir einen Brief als Word-Datei", "erstell ein Angebot als Word-Dokument", "überarbeite den Vertrag mit Änderungsverfolgung", "füg Kommentare in das Dokument ein", "lies das angehängte Word-Dokument", "mach aus den Notizen ein Protokoll (docx)". Not for PDFs, spreadsheets, slide decks or Google Docs edited online.
 category: documents
 auto_assign: true
+source_id: office-skills/docx
 requires_tools:
   - {{REQUIRES_TOOL}}
 guardrails:

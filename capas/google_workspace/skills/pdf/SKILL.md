@@ -1,8 +1,9 @@
 ---
-name: PDF files
+name: PDF files (Google Workspace)
 description: Use whenever the person wants anything done with PDF files - reading or extracting text and tables, merging several PDFs into one, splitting one apart, rotating or cropping pages, adding a watermark, creating a new PDF, filling in a PDF form, encrypting or decrypting, extracting images. If a .pdf is attached or a PDF is asked for, use this skill. German requests count too: "füll das PDF-Formular aus", "führ die PDFs zusammen", "teil das PDF in einzelne Seiten", "zieh die Tabelle aus dem PDF in eine Excel", "was steht in dem angehängten PDF", "mach daraus ein PDF", "dreh die Seiten im PDF". For a Word, Excel or PowerPoint deliverable use that skill; it can also export a PDF.
 category: documents
 auto_assign: true
+source_id: office-skills/pdf
 requires_tools:
   - google_workspace
 guardrails:

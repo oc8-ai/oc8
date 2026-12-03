@@ -9,8 +9,13 @@ python scripts/sync_office_skills.py --check   # what differs; exit 1 if anythin
 ```
 
 The sync replaces `{{REQUIRES_TOOL}}` in each `SKILL.md` with the capa's
-connection name (`microsoft365`, `google_workspace`) and removes files the
-source no longer has. Each capa's `tests/test_office_skills.py` runs `--check`,
+connection name (`microsoft365`, `google_workspace`) and `{{CAPA_LABEL}}` with
+its display label (`Microsoft 365`, `Google Workspace`), and removes files the
+source no longer has. The label is part of the skill's name: a tenant finds a
+shipped skill by its name, so both capas enabled side by side need two names to
+keep two skills, each with its own `requires_tools`. Both copies share
+`source_id: office-skills/<slug>`, so an agent that holds both capas' tools
+gets one of them automatically (`auto_assign`), not two. Each capa's `tests/test_office_skills.py` runs `--check`,
 so a copy that drifted fails the test suite.
 
 This folder sits at the repository root on purpose: capa discovery treats a
@@ -19,10 +24,10 @@ folder with a root `SKILL.md` as a capa, so the source must stay outside
 
 | Folder | Skill name | What the agent gets at run time |
 |---|---|---|
-| `docx/` | Word documents | `/skills/docx/scripts/` |
-| `xlsx/` | Excel workbooks | `/skills/xlsx/scripts/` |
-| `pptx/` | PowerPoint decks | `/skills/pptx/scripts/` |
-| `pdf/` | PDF files | `/skills/pdf/scripts/`, `/skills/pdf/references/` |
+| `docx/` | Word documents (<label>) | `/skills/docx/scripts/` |
+| `xlsx/` | Excel workbooks (<label>) | `/skills/xlsx/scripts/` |
+| `pptx/` | PowerPoint decks (<label>) | `/skills/pptx/scripts/` |
+| `pdf/` | PDF files (<label>) | `/skills/pdf/scripts/`, `/skills/pdf/references/` |
 
 Only `scripts/`, `references/` and `assets/` reach the run container; the
 `SKILL.md` body is the instruction. The scripts need the office runtime image

@@ -5,7 +5,9 @@ The source lives in ``office-skills/<slug>/`` at the repository root, outside
 every capa discovery root (a folder with a root SKILL.md would otherwise be
 discovered as a capa of its own). This script writes
 ``capas/<capa>/skills/<slug>/`` for every capa in ``CAPAS``, replacing the one
-per-capa value ``{{REQUIRES_TOOL}}`` in each SKILL.md, and removes files the
+per-capa values in each SKILL.md (``{{REQUIRES_TOOL}}``, the capa's tool-pack
+connection, and ``{{CAPA_LABEL}}``, its display label -- a skill is found by its
+name, so two capas shipping one name would collide), and removes files the
 source no longer has. File contents and the executable bit must match.
 
     python scripts/sync_office_skills.py           # write the copies
@@ -19,11 +21,15 @@ import shutil
 import sys
 from pathlib import Path
 
-#: capa -> the value its SKILL.md files get for ``{{REQUIRES_TOOL}}`` (the
-#: capa's tool-pack connection name).
-CAPAS = {"microsoft365": "microsoft365", "google_workspace": "google_workspace"}
+#: capa -> the values its SKILL.md files get for each placeholder.
+CAPAS = {
+    "microsoft365": {"{{REQUIRES_TOOL}}": "microsoft365", "{{CAPA_LABEL}}": "Microsoft 365"},
+    "google_workspace": {
+        "{{REQUIRES_TOOL}}": "google_workspace",
+        "{{CAPA_LABEL}}": "Google Workspace",
+    },
+}
 SLUGS = ("docx", "pptx", "xlsx", "pdf")
-PLACEHOLDER = "{{REQUIRES_TOOL}}"
 _IGNORED = {"__pycache__", ".DS_Store"}
 
 
@@ -40,14 +46,15 @@ def _executable(path: Path) -> bool:
     return bool(path.stat().st_mode & 0o111)
 
 
-def _content(path: Path, rel: str, requires_tool: str) -> bytes:
+def _content(path: Path, rel: str, values: dict[str, str]) -> bytes:
     data = path.read_bytes()
     if rel == "SKILL.md":
-        return data.replace(PLACEHOLDER.encode(), requires_tool.encode())
+        for placeholder, value in values.items():
+            data = data.replace(placeholder.encode(), value.encode())
     return data
 
 
-def _expected(source: Path, requires_tool: str) -> dict[str, tuple[bytes, Path]]:
+def _expected(source: Path, values: dict[str, str]) -> dict[str, tuple[bytes, Path]]:
     """``<slug>/<path>`` -> (bytes, source file) for one capa."""
     out: dict[str, tuple[bytes, Path]] = {}
     for slug in SLUGS:
@@ -55,7 +62,7 @@ def _expected(source: Path, requires_tool: str) -> dict[str, tuple[bytes, Path]]
         if "SKILL.md" not in files:
             raise SystemExit(f"{source / slug}: no SKILL.md")
         for rel, path in files.items():
-            out[f"{slug}/{rel}"] = (_content(path, rel, requires_tool), path)
+            out[f"{slug}/{rel}"] = (_content(path, rel, values), path)
     return out
 
 
@@ -71,9 +78,9 @@ def sync(repo_root: Path, *, check: bool) -> list[str]:
     repository-relative paths that differ(ed)."""
     source = repo_root / "office-skills"
     differences: list[str] = []
-    for capa, requires_tool in CAPAS.items():
+    for capa, values in CAPAS.items():
         skills_dir = repo_root / "capas" / capa / "skills"
-        expected = _expected(source, requires_tool)
+        expected = _expected(source, values)
         for rel, (data, origin) in expected.items():
             target = skills_dir / rel
             if (
