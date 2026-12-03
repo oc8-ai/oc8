@@ -101,6 +101,13 @@ def _connection_of(approval: m.ApprovalRequest) -> uuid.UUID | None:
     return _uuid_or_none((approval.payload or {}).get("connection_id"))
 
 
+def _scope_of(approval: m.ApprovalRequest) -> str | None:
+    """The card's scope (a web host, or the web-search constant), or None for
+    a card that names none."""
+    raw = (approval.payload or {}).get("scope")
+    return raw if isinstance(raw, str) and raw else None
+
+
 async def _live_rule(
     db: AsyncSession,
     *,
@@ -108,12 +115,14 @@ async def _live_rule(
     agent_id: uuid.UUID,
     connection_id: uuid.UUID | None,
     tool_key: str,
+    scope: str | None,
 ) -> m.ToolAllowRule | None:
     stmt = select(m.ToolAllowRule).where(
         m.ToolAllowRule.member_id == member_id,
         m.ToolAllowRule.agent_id == agent_id,
         m.ToolAllowRule.tool_key == tool_key,
         m.ToolAllowRule.revoked_at.is_(None),
+        m.ToolAllowRule.scope.is_(None) if scope is None else m.ToolAllowRule.scope == scope,
         m.ToolAllowRule.connection_id.is_(None)
         if connection_id is None
         else m.ToolAllowRule.connection_id == connection_id,
@@ -135,6 +144,7 @@ async def create_rule_from_approval(
         raise NotEligible("always allow covers only your own approved write")
     tool_key = str(approval.payload["tool"])
     connection_id = _connection_of(approval)
+    scope = _scope_of(approval)
     # DO NOTHING, untargeted: the live-rule index is a partial expression
     # index, and a second click (or tab) must not fail the decision.
     await db.execute(
@@ -146,6 +156,7 @@ async def create_rule_from_approval(
             agent_id=approval.agent_id,
             connection_id=connection_id,
             tool_key=tool_key,
+            scope=scope,
             created_from_approval_id=approval.id,
         )
         .on_conflict_do_nothing()
@@ -156,6 +167,7 @@ async def create_rule_from_approval(
         agent_id=approval.agent_id,
         connection_id=connection_id,
         tool_key=tool_key,
+        scope=scope,
     )
     if rule is None:  # pragma: no cover - READ COMMITTED sees the winner
         raise RuntimeError("could not create or re-read the allow rule")
@@ -172,6 +184,7 @@ async def create_rule_from_approval(
             "agent_id": str(rule.agent_id),
             "connection_id": str(connection_id) if connection_id else None,
             "tool_key": tool_key,
+            "scope": scope,
             "member_id": str(member_id),
         },
     )
@@ -243,6 +256,7 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
             agent_id=approval.agent_id,
             connection_id=_connection_of(approval),
             tool_key=str(approval.payload["tool"]),
+            scope=_scope_of(approval),
         )
         if rule is None:
             continue
@@ -274,6 +288,7 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
                         "agent_id": str(approval.agent_id),
                         "connection_id": str(rule.connection_id) if rule.connection_id else None,
                         "tool_key": rule.tool_key,
+                        "scope": rule.scope,
                         "member_id": str(rule.member_id),
                         "run_id": str(run.id),
                     },

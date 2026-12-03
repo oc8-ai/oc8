@@ -44,6 +44,9 @@ from oc8.agent.control_tools import (
     has_readable_context,
     has_released_knowledge,
     offered_tools,
+    person_web_consent,
+    runs_under_routine_denial,
+    web_call_refusal,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
@@ -87,6 +90,7 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_full,
     usage_limit_reason,
 )
+from oc8.agent.harness.stages.b_web_access import WEB_TOOLS
 from oc8.agent.harness.stages.c_errors import ToolError, classify_exception
 from oc8.agent.harness.stages.c_ledger import (
     ledger_fingerprint,
@@ -209,7 +213,8 @@ from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.step_record import call_state_for, step_timing_dto
-from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
+from oc8.skills.files import SKILL_FILES_KEY
+from oc8.skills.runtime import LoadedSkill, files_note, instruction_block, load_assigned_skills
 from oc8.storage import s3
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -245,16 +250,26 @@ def _satisfied_map(
     }
 
 
-def _instruction_for(skill: LoadedSkill, harness: Harness) -> str:
+def _skill_files_path(ctx: Mapping[str, Any], skill: LoadedSkill) -> str | None:
+    """Where ``skill``'s own files are in this run's container -- only for a
+    skill the isolated runtime actually seeded (`runtime.isolated`)."""
+    paths = ctx.get(SKILL_FILES_KEY)
+    if not isinstance(paths, dict):
+        return None
+    path = paths.get(str(skill.skill_version_id))
+    return str(path) if path else None
+
+
+def _instruction_for(skill: LoadedSkill, harness: Harness, *, files_path: str | None = None) -> str:
     if not skill.definition.steps:
-        return instruction_block(skill)
+        return instruction_block(skill, files_path=files_path)
     slug = skill.definition.slug or skill.tool_name
     done = satisfied_ids(
         skill.definition.steps,
         harness.state.ledger,
         harness.state.procedure.get(slug),
     )
-    return instruction_block(skill, done)
+    return instruction_block(skill, done, files_path=files_path)
 
 
 async def _run_for_token(
@@ -419,6 +434,8 @@ def _b_gate(
     pinned: Mapping[str, Any],
     active_skills: Sequence[LoadedSkill],
     schemas: Any,
+    web_consent: frozenset[str] = frozenset(),
+    web_refusal: str | None = None,
 ) -> GateVerdict:
     """The B risk gate's verdict on `tc` -- THE one computation of it.
 
@@ -428,6 +445,11 @@ def _b_gate(
     runs. `tc` carries the real tool name and the arguments as they will be
     sent; `advertised` is the name the model saw (annotations are listed under
     it); `renamed` says the route rewrote it to a connection's tool.
+    `web_consent`: the web scopes the person approved themselves on this turn
+    (`person_web_consent`); only a web call reads it. `web_refusal`: the
+    web tool's own refusal of this call (`web_call_refusal`), denied with
+    before anybody is asked. Only the core web tools are asked about: a
+    renamed call is a connection's tool of the same name.
     """
     cfg = _mcp_params(conn) if conn is not None else {}
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
@@ -440,13 +462,14 @@ def _b_gate(
         None,
     )
     annotations = schema.get("annotations") if schema is not None else None
+    core = is_core_call(tc.name, routed=renamed)
     tier = classify_tier(
         tc.name,
         scopes=_manifest_scopes(conn),
         config=cfg,
         annotations=annotations if isinstance(annotations, dict) else None,
         arguments=tc.arguments,
-        core=is_core_call(tc.name, routed=renamed),
+        core=core,
     )
     definition = pinned["definition"] if isinstance(pinned["definition"], dict) else {}
     raw_grants = definition.get("b5_grants")
@@ -462,6 +485,9 @@ def _b_gate(
         record_label=describe_focus(tc.name, tc.arguments, focus_spec) or "",
         identity=record_identity(tc.name, tc.arguments, focus_spec),
         procedures=_active_procedures(list(active_skills)),
+        web_consent=web_consent,
+        web_core=core,
+        web_refusal=web_refusal if core else None,
     )
 
 
@@ -2012,7 +2038,10 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
             current_messages,
             summary=summary_result.text,
             ledger_block=render_ledger_block(harness.state.ledger),
-            skill_blocks=[_instruction_for(skill, harness) for skill in active_skills],
+            skill_blocks=[
+                _instruction_for(skill, harness, files_path=_skill_files_path(ctx, skill))
+                for skill in active_skills
+            ],
         )
         transcript[:] = [_from_message(message) for message in rebuilt]
         harness.state.compactions += 1
@@ -3010,7 +3039,14 @@ async def _dispatch_one_tool(
     idempotent = typed_annotations is not None and typed_annotations.get("idempotentHint") is True
     gate_verdict = None
     tier = None
-    if decision.effect is Effect.ALLOW:
+    # A reading core tool that runs under the routine frame denial still
+    # reaches the web: it asks per host too.
+    if decision.effect is Effect.ALLOW or (
+        runs_under_routine_denial(
+            decision, tc.name, core_call=is_control_call and not is_edition_call
+        )
+        and tc.name in WEB_TOOLS
+    ):
         # The one gate computation (`_b_gate`), shared with /step's local
         # verdict and a held call's re-run, so they can never disagree. A
         # renamed call is the connection's: tiered by its scopes, never by a
@@ -3024,6 +3060,20 @@ async def _dispatch_one_tool(
             pinned=pinned,
             active_skills=active_skills,
             schemas=ctx.get("tool_schemas", []),
+            web_consent=person_web_consent(ctx),
+            web_refusal=(
+                web_call_refusal(
+                    agent,
+                    tc.name,
+                    tc.arguments,
+                    source=run.source,
+                    context=ctx,
+                    definition=pinned["definition"],
+                    skill_texts=[s.definition.instruction for s in active_skills],
+                )
+                if is_control_call and not is_edition_call and tc.name in WEB_TOOLS
+                else None
+            ),
         )
         tier = gate_verdict.tier
         if gate_verdict.effect == "ask":
@@ -3108,13 +3158,27 @@ async def _dispatch_one_tool(
             if held_record is not None
             else None
         )
+        # A web host (or search) asked on the member's own chat turn is their
+        # card (`connections.direct_access.web_hold`), as on the in-process
+        # engine; every other card is the department's.
+        hold_terms: tuple[str, dict[str, Any], dict[str, Any]] | None = None
+        if gate_verdict is not None and gate_verdict.scope is not None:
+            from oc8.connections.direct_access import own_chat_turn, web_hold
+
+            own_turn = await own_chat_turn(db, run)
+            if own_turn is not None:
+                hold_terms = await web_hold(
+                    db, direct=own_turn, agent=agent, scope=gate_verdict.scope
+                )
         ar = await raise_approval(
             db,
             tenant_id=run.tenant_id,
             agent_id=agent.id,
             task_id=run.task_id,
             action_type="tool_send",
-            title=f"{agent.name} wants to call {tc.name}",
+            title=hold_terms[0]
+            if hold_terms is not None
+            else f"{agent.name} wants to call {tc.name}",
             detail=decision.reason,
             payload={
                 "tool": tc.name,
@@ -3122,10 +3186,30 @@ async def _dispatch_one_tool(
                 "justification": justification,
                 "run_id": str(run.id),
                 "preview": gate_verdict.preview if gate_verdict is not None else "",
+                # A web-access ask: the host (or `web_search`) it is about,
+                # with what "always allow" reads (approvals.allow_rules), as
+                # the in-process engine stores them: its tier, and the
+                # connection -- None for the core tool, no key for a
+                # connection's tool of the same name (never a rule).
+                **(
+                    {
+                        "scope": gate_verdict.scope,
+                        "risk_tier": gate_verdict.tier,
+                        **(
+                            {"connection_id": None}
+                            if is_control_call and not is_edition_call
+                            else {}
+                        ),
+                    }
+                    if gate_verdict is not None and gate_verdict.scope is not None
+                    else {}
+                ),
                 **({"record_url": link} if link else {}),
+                **(hold_terms[1] if hold_terms is not None else {}),
             },
             record_url=link,
             related_links=related_links(held_ctx, tc.arguments),
+            **(hold_terms[2] if hold_terms is not None else {}),
         )
         # Record the suspend verdict so the isolated runtime maps the run to
         # waiting_for_approval after the container exits.
@@ -3365,6 +3449,11 @@ async def _dispatch_one_tool(
             # worker could otherwise read a run whose row isn't durably visible.
             ctx["pending_runs"] = [*ctx.get("pending_runs", []), str(control.pending_run)]
         if control.activated_skill is not None:
+            # The procedure the model just got, plus where the skill's files
+            # are in this container -- when they were put there.
+            files_path = _skill_files_path(ctx, control.activated_skill)
+            if files_path:
+                output = f"{output}\n\n{files_note(files_path)}"
             # There is no loop here to hold the activation, so it lives on the run
             # and the next /step recomputes the narrowed tool list from it.
             ctx["active_skill_ids"] = [
@@ -3665,6 +3754,9 @@ async def _dispatch_one_tool(
     before_sat = _satisfied_map(procs, harness)
     if succeeded:
         record_tool(harness.state.ledger, tc.name)
+        # The host (or search) a person approved, once reached: later calls
+        # to it this run pass the gate.
+        harness.note_web_access(tc, core=is_control_call and not is_edition_call)
         if access_identity is not None and conn is not None:
             note_access(
                 harness.state.ledger,

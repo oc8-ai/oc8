@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
 import { Button } from "@/components/ui/button";
+import { scopedAlwaysAllow } from "@/lib/always-allow";
 import { ApiError } from "@/lib/api";
 import {
   useDecideDirectAccess,
@@ -58,6 +59,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
     !offersAgents &&
     status === "pending" &&
     info.decider === "member";
+  const scoped = offersAlwaysAllow ? scopedAlwaysAllow(approval, t) : null;
   const title = offersAgents
     ? t(`${agents[0].name} does this — run it?`, `${agents[0].name} erledigt das – starten?`)
     : resolveTranslation(approval.title, approval.titleTranslations, lang);
@@ -160,7 +162,8 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           {t("Hands over:", "Übergibt:")} “{info.request}”
         </p>
       )}
-      <p className="mt-1 text-xs text-muted-foreground">{account}</p>
+      {/* A web card (a host or a search) uses no account of the person's. */}
+      {!approval.scope && <p className="mt-1 text-xs text-muted-foreground">{account}</p>}
       {approval.detail && !(offersAgents && approval.detail === info.request) && (
         <p className="mt-2">{approval.detail}</p>
       )}
@@ -266,13 +269,14 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           />
           <span>
             <span className="font-medium">
-              {t("Always allow for me", "Immer erlauben (für mich)")}
+              {scoped?.label ?? t("Always allow for me", "Immer erlauben (für mich)")}
             </span>
             <span className="block text-muted-foreground">
-              {t(
-                "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside.",
-                "Nur dieses Werkzeug auf dieser Verbindung, nur für dich, nur ändernde Aktionen — nie Löschen oder Versenden nach außen.",
-              )}
+              {scoped?.help ??
+                t(
+                  "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside.",
+                  "Nur dieses Werkzeug auf dieser Verbindung, nur für dich, nur ändernde Aktionen — nie Löschen oder Versenden nach außen.",
+                )}
             </span>
           </span>
         </label>

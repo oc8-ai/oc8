@@ -107,8 +107,8 @@ async def test_provisions_a_scratch_workspace_and_no_mounts(
     assert spec.seed is None
     assert set(spec.env) == {"OC8_INTERNAL_URL", "OC8_AGENT_TOKEN", "OC8_RUN_ID"}
     assert spec.workdir == "/app"
-    # The shell reaches the control plane's internal API; same as before.
-    assert spec.egress == "open"
+    # The shell reaches only the control plane's internal API.
+    assert spec.egress == "restricted"
     assert spec.network_disabled is False
 
 

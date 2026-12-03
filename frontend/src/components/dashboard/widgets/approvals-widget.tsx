@@ -39,6 +39,7 @@ import {
   type Clarification,
 } from "@/lib/hooks";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
+import { scopedAlwaysAllow } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
@@ -225,9 +226,16 @@ export function ApprovalsWidgetBody({
     decision: "approve" | "reject",
     reason: string,
     option: string | null,
+    alwaysAllow = false,
   ) {
     try {
-      const result = await decide.mutateAsync({ approvalId: a.id, decision, reason, option });
+      const result = await decide.mutateAsync({
+        approvalId: a.id,
+        decision,
+        reason,
+        option,
+        ...(alwaysAllow ? { alwaysAllow: true } : {}),
+      });
       if (result?.resumed === false) {
         toast.warning(
           decision === "approve"
@@ -695,6 +703,7 @@ export function ApprovalPane({
     decision: "approve" | "reject",
     reason: string,
     option: string | null,
+    alwaysAllow?: boolean,
   ) => void;
 }) {
   const t = useT();
@@ -704,6 +713,12 @@ export function ApprovalPane({
   );
   const [reason, setReason] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [always, setAlways] = useState(false);
+  // A held web call the person may always allow for this one host (or for web
+  // search): the server says so, and names the scope.
+  const alwaysLabel = approval.alwaysAllowOffered
+    ? (scopedAlwaysAllow(approval, t)?.label ?? null)
+    : null;
 
   const toolArguments = Object.entries(approval.toolArguments ?? {});
   // Truthiness, not `!= null`: `amount_text` is a free-text column and an empty
@@ -714,7 +729,7 @@ export function ApprovalPane({
   const needsConfirm = hasAmount || approval.actionType === "tool_send";
   const canReject = reason.trim().length > 0;
 
-  const approve = () => onDecide(approval, "approve", reason, choice);
+  const approve = () => onDecide(approval, "approve", reason, choice, always && !!alwaysLabel);
   const reasonSentence = formatReasonContext(approval.reasonContext, t);
 
   return (
@@ -941,6 +956,21 @@ export function ApprovalPane({
             >
               <XCircle className="h-4 w-4" /> {t("Reject", "Ablehnen")}
             </button>
+            {alwaysLabel && (
+              <button
+                type="button"
+                aria-pressed={always}
+                onClick={() => setAlways((v) => !v)}
+                disabled={busy}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm transition disabled:opacity-40 ${
+                  always
+                    ? "border-primary bg-primary/10 text-foreground"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {alwaysLabel}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => (needsConfirm ? setConfirming(true) : approve())}

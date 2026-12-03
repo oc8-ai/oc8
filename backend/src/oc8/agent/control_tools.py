@@ -19,7 +19,6 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import case, select
@@ -88,6 +87,7 @@ from oc8.runtime.fencing import one_line
 from oc8.runtime.person import FOR_PERSON, person_behind
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import clean_suggestions
+from oc8.skills.files import SkillFileError, read_skill_file
 from oc8.skills.runtime import LoadedSkill, instruction_block, skill_tool_schemas
 from oc8.storage import s3
 from oc8.storage.attachments import (
@@ -525,13 +525,6 @@ WEB_SEARCH = NeutralTool(
 #: How many times one run (for the Copilot: one chat turn) may search the web.
 MAX_WEB_SEARCHES_PER_RUN = 6
 
-
-#: Where a skill's own reference material may live -- matches
-#: skills.importer.parse_skill's detection regex and capas.manifest
-#: .SkillTemplateSpec.reference_root's own docstring. Nothing outside these
-#: three names is ever served, whatever a skill's on-disk layout otherwise
-#: contains (its plugin.toml, guardrails/, setup/ forms, secrets, ...).
-_REFERENCE_SUBDIRS = frozenset({"references", "assets", "scripts"})
 
 #: ~15k tokens' worth of text -- generous for a real reference document,
 #: small enough that one read cannot blow the model's context window on its
@@ -1990,6 +1983,137 @@ def fetch_url_offered(
     said = ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")
     named = [str(said or ""), *skill_texts]
     return any(_NAMED_URL.search(text) or _BARE_DOMAIN.search(text) for text in named)
+
+
+#: A full URL a person wrote, up to the first space or closing bracket/quote;
+#: never one glued to an address or word before it.
+_URL_IN_TEXT = re.compile(r"(?<![\w@.-])https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
+#: Text the person passed on rather than wrote, cut before hosts are read:
+#: fenced code blocks (to the end when unclosed) ...
+_FENCED = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1[ \t]*$|\Z)")
+#: ... tagged blocks a client wraps pasted or forwarded text in ...
+_TAGGED = re.compile(
+    r"(?is)<((?:pasted|forwarded|quoted?)[\w-]*|blockquote)\b[^>]*>.*?(?:</\1\s*>|\Z)"
+)
+#: ... inline code spans ...
+_CODE_SPAN = re.compile(r"`[^`\n]+`")
+#: ... a forwarded mail's header block ("From:" then "Sent:" a few lines on),
+#: and everything below it ...
+_MAIL_HEADER = re.compile(
+    r"(?im)^[ \t>]*(?:from|von)[ \t]*:.*\n(?:.*\n){0,3}?[ \t>]*(?:sent|gesendet)[ \t]*:"
+)
+#: ... and everything below a mail client's forward/reply separator.
+_FORWARD_MARK = re.compile(
+    r"(?im)^[ \t>]*-{2,}\s*(?:forwarded message|original message|"
+    r"weitergeleitete nachricht|urspr\u00fcngliche nachricht)\s*-{2,}"
+)
+
+
+def _own_words(text: str) -> str:
+    """What the person wrote themselves: without fenced code or inline code
+    spans, tagged pasted or forwarded blocks, `>` quoted lines, and anything
+    below a forwarded or original-message separator or a forwarded mail's
+    From:/Sent: header. Those carry hosts somebody else chose."""
+    text = _CODE_SPAN.sub(" ", _TAGGED.sub(" ", _FENCED.sub(" ", text)))
+    for separator in (_FORWARD_MARK, _MAIL_HEADER):
+        mark = separator.search(text)
+        if mark is not None:
+            text = text[: mark.start()]
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+
+
+def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
+    """The web scopes the person approved themselves on this turn
+    (`b_web_access`), which the gate does not ask about again -- only on a
+    turn a member wrote themselves (`runtime.person.written_by_its_member`:
+    `turn_role == "user"` on their own request, never a follow-up or an oc8
+    notice, whose text oc8 or the Copilot composed, nor somebody else's words
+    in their chat or a messenger channel's sender):
+
+    * `WEB_SEARCH_SCOPE`, when they switched Web on for the message;
+    * each host they wrote in it (`turn_message`), as a URL or a bare
+      domain -- not one inside text they pasted, quoted or forwarded
+      (`_own_words`), nor the domain of an e-mail address. Never read off
+      `task`, which a trigger (an incoming e-mail) can fill, nor a skill's
+      or a pinned record's link.
+
+    Every other scope asks."""
+    from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE, normalize_host
+    from oc8.runtime.person import written_by_its_member
+    from oc8.websearch.service import requested
+
+    ctx = context or {}
+    if not written_by_its_member(ctx):
+        return frozenset()
+    scopes: set[str] = set()
+    if requested(ctx):
+        scopes.add(WEB_SEARCH_SCOPE)
+    said = _own_words(str(ctx.get("turn_message") or ""))
+    named = [hit.group(0) for hit in _URL_IN_TEXT.finditer(said)]
+    # Bare domains only outside the URLs: never a piece of one (its userinfo).
+    rest = _URL_IN_TEXT.sub(" ", said)
+    named += [f"https://{hit.group(0)}" for hit in _BARE_DOMAIN.finditer(rest)]
+    for url in named:
+        host = normalize_host(url.rstrip(".,;:!?"))
+        if host is not None:
+            scopes.add(host)
+    return frozenset(scopes)
+
+
+def _www_twin(host: str) -> str:
+    """`example.com` for `www.example.com` and the other way round (a port
+    stays): the redirect check's one equivalence (`execute_control_tool`'s
+    `fetch_url`)."""
+    return host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"
+
+
+def web_call_refusal(
+    agent: m.Agent,
+    tool: str,
+    arguments: Mapping[str, Any],
+    *,
+    source: str | None,
+    context: Mapping[str, Any] | None,
+    definition: Mapping[str, Any] | None,
+    skill_texts: Sequence[str] = (),
+) -> str | None:
+    """The refusal `fetch_url` / `web_search` would answer this call with
+    before it reaches out, read off the run as it stands -- or None. The
+    tools' own first checks, in one place: `execute_control_tool` refuses
+    with them, and the B gate denies with them before it would ask a person
+    (`b_web_access.web_access_verdict`), so nobody approves a call that only
+    leads to its refusal. Each holds for the rest of the run once it holds
+    (a switch read off the pinned version, a run turned restricted, a count
+    that only grows), so the dispatch refuses what the gate let by on it.
+
+    `definition`: the run's pinned one (`resolve_version`)."""
+    from oc8.websearch.service import wanted
+
+    ctx = context or {}
+    if tool == WEB_SEARCH.name:
+        if not " ".join(str(arguments.get("query", "")).split()):
+            return "ERROR: web_search requires a query"
+        if not wanted(agent, definition=definition, context=ctx):
+            return WEB_SEARCH_NOT_REQUESTED if agent.is_tenant_assistant else WEB_SEARCH_AGENT_OFF
+        if ctx.get("contains_restricted"):
+            return WEB_SEARCH_RESTRICTED
+        if _searches_done(ctx) >= MAX_WEB_SEARCHES_PER_RUN:
+            return WEB_SEARCH_LIMIT
+        return None
+    if tool == FETCH_URL.name:
+        url = str(arguments.get("url", "")).strip()
+        if url and is_search_page(url):
+            return FETCH_SEARCH_REFUSED
+        if (
+            agent.is_tenant_assistant
+            and source == "chat"
+            and not isinstance(ctx.get("followup"), dict)
+        ):
+            if not fetch_url_offered(agent, source=source, context=ctx, skill_texts=skill_texts):
+                return FETCH_NOT_OFFERED
+            if _fetches_done(ctx) >= MAX_FETCHES_PER_CHAT_TURN:
+                return FETCH_LIMIT
+    return None
 
 
 def has_released_knowledge(context: Mapping[str, Any] | None) -> bool:
@@ -3846,7 +3970,7 @@ async def _web_search(
     from oc8.runtime.run_context import merge_context
     from oc8.websearch import providers
     from oc8.websearch.providers import SearchHit, WebSearchError, clamp_results
-    from oc8.websearch.service import resolve_config, wanted
+    from oc8.websearch.service import resolve_config
 
     query = " ".join(str(tc.arguments.get("query", "")).split())[:400]
     if not query:
@@ -3857,14 +3981,13 @@ async def _web_search(
     if run is None:
         return ControlOutcome(output=WEB_SEARCH_NOT_REQUESTED)
     definition = pinned["definition"] if pinned is not None else agent.definition
-    if not wanted(agent, definition=definition, context=run.context):
-        return ControlOutcome(
-            output=(WEB_SEARCH_NOT_REQUESTED if agent.is_tenant_assistant else WEB_SEARCH_AGENT_OFF)
-        )
-    if (run.context or {}).get("contains_restricted"):
-        return ControlOutcome(output=WEB_SEARCH_RESTRICTED)
-    if _searches_done(run.context or {}) >= MAX_WEB_SEARCHES_PER_RUN:
-        return ControlOutcome(output=WEB_SEARCH_LIMIT)
+    # The same refusals the B gate denies with before it would ask
+    # (`web_call_refusal`).
+    refused = web_call_refusal(
+        agent, tc.name, tc.arguments, source=run.source, context=run.context, definition=definition
+    )
+    if refused is not None:
+        return ControlOutcome(output=refused)
     config = await resolve_config(db, tenant_id=tenant_id)
     if config is None:
         return ControlOutcome(output=WEB_SEARCH_UNAVAILABLE)
@@ -4282,6 +4405,12 @@ async def execute_control_tool(
         url = str(tc.arguments.get("url", "")).strip()
         if not url:
             return ControlOutcome(output="ERROR: fetch_url requires a url")
+        from oc8.agent.harness.stages.b_web_access import UNCLEAR_HOST_REASON, normalize_host
+
+        if normalize_host(url) is None:
+            # Defence in depth behind the gate, which refuses it too: a URL
+            # whose host cannot be told is never fetched.
+            return ControlOutcome(output=f"ERROR: {UNCLEAR_HOST_REASON}")
         if is_search_page(url):
             return ControlOutcome(output=FETCH_SEARCH_REFUSED)
         capped_run: m.AgentRun | None = None
@@ -4292,25 +4421,71 @@ async def execute_control_tool(
                 and turn.source == "chat"
                 and not isinstance((turn.context or {}).get("followup"), dict)
             ):
-                if not fetch_url_offered(
+                # The same refusals the B gate denies with before it would
+                # ask (`web_call_refusal`).
+                refused = web_call_refusal(
                     agent,
+                    tc.name,
+                    tc.arguments,
                     source=turn.source,
                     context=turn.context,
+                    definition=None,
                     skill_texts=[s.definition.instruction for s in active_skills],
-                ):
-                    return ControlOutcome(output=FETCH_NOT_OFFERED)
-                if _fetches_done(turn.context or {}) >= MAX_FETCHES_PER_CHAT_TURN:
-                    return ControlOutcome(output=FETCH_LIMIT)
+                )
+                if refused is not None:
+                    return ControlOutcome(output=refused)
                 capped_run = turn
         from oc8.knowledge.connectors.base import ConnectorError
         from oc8.knowledge.connectors.fetcher import RedirectRefused, safe_fetch
 
+        # Each redirect hop stays on a host this run may reach: the one the
+        # gate let through for this call, one a person approved before, or
+        # one the person approved themselves on this turn (named it, or
+        # switched Web on: `person_web_consent`). Without the run's harness
+        # state (a run-less direct call) only the search-page check applies.
+        allowed_hosts: frozenset[str] | None = None
+        if harness_state is not None:
+            consent: frozenset[str] = frozenset()
+            if run_id is not None:
+                consent_run = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
+                consent = person_web_consent(
+                    consent_run.context if consent_run is not None else None
+                )
+            allowed_hosts = (
+                frozenset(harness_state.web_scopes) | consent | {normalize_host(url) or ""}
+            )
+
+        def _off_approved_host(hop: str) -> bool:
+            if allowed_hosts is None:
+                return False
+            host = normalize_host(hop)
+            # Decided on purpose: a hop between `example.com` and
+            # `www.example.com` (either way, same port) stays on the approved
+            # host -- sites redirect between the two all the time, and a
+            # person who approved one means the site. For a redirect hop
+            # only: a call that names the other one itself still asks, and
+            # the twin is never recorded as approved.
+            return host is None or (
+                host not in allowed_hosts and _www_twin(host) not in allowed_hosts
+            )
+
         fetch_error: str | None = None
         text, content_type = "", ""
         try:
-            text, content_type = await safe_fetch(url, refuse_hop=is_search_page)
-        except RedirectRefused:
-            fetch_error = FETCH_SEARCH_REFUSED
+            text, content_type = await safe_fetch(
+                url, refuse_hop=lambda hop: is_search_page(hop) or _off_approved_host(hop)
+            )
+        except RedirectRefused as refused:
+            hop = str(refused.args[0]) if refused.args else ""
+            fetch_error = (
+                FETCH_SEARCH_REFUSED
+                if is_search_page(hop) or not _off_approved_host(hop)
+                else (
+                    f"ERROR: {url!r} redirected to {normalize_host(hop) or hop!r}, a host "
+                    "this run has not been approved to reach; it was not fetched. "
+                    f"Call fetch_url with {hop!r} directly to ask for it."
+                )
+            )
         except ConnectorError as exc:
             from oc8.net.outbound import OutboundBlocked
 
@@ -4383,56 +4558,14 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=f"ERROR: '{skill_name}' is not one of your assigned skills"
             )
-        if not skill.definition.reference_root:
-            return ControlOutcome(output=f"ERROR: '{skill_name}' has no reference files")
-        normalized = rel_path.replace("\\", "/").lstrip("/")
-        segments = normalized.split("/")
-        if segments[0] not in _REFERENCE_SUBDIRS or ".." in segments:
-            return ControlOutcome(
-                output=(
-                    "ERROR: path must start with references/, assets/, or "
-                    "scripts/ and stay within the skill's own directory"
-                )
+        try:
+            # Capas resolve through this module's `find_plugin`, at call time.
+            content = await read_skill_file(
+                db, tenant_id=tenant_id, skill=skill, rel_path=rel_path, find=find_plugin
             )
-        if skill.definition.reference_root.startswith("imported:"):
-            try:
-                skill_version_id = uuid.UUID(
-                    skill.definition.reference_root.removeprefix("imported:")
-                )
-            except ValueError:
-                return ControlOutcome(
-                    output=f"ERROR: '{skill_name}' has a malformed reference_root"
-                )
-            row = (
-                await db.execute(
-                    select(m.ImportedSkillFile).where(
-                        m.ImportedSkillFile.tenant_id == tenant_id,
-                        m.ImportedSkillFile.skill_version_id == skill_version_id,
-                        m.ImportedSkillFile.rel_path == normalized,
-                    )
-                )
-            ).scalar_one_or_none()
-            if row is None:
-                return ControlOutcome(output=f"ERROR: no such file: {rel_path}")
-            content, size = row.content, len(row.content)
-        else:
-            capa_name, _, skill_subpath = skill.definition.reference_root.partition("/")
-            plugin = find_plugin(capa_name)
-            if plugin is None or not plugin.valid:
-                return ControlOutcome(output=f"ERROR: '{skill_name}'s capa is not installed here")
-            base = (Path(plugin.path) / skill_subpath).resolve()
-            target = (base / normalized).resolve()
-            try:
-                target.relative_to(base)
-            except ValueError:
-                # Cannot actually happen given the ".." check above, but a second,
-                # independent gate on the RESOLVED path costs nothing and a
-                # regression in the string check alone would still be caught here.
-                return ControlOutcome(output="ERROR: path escapes the skill's own directory")
-            if not target.is_file():
-                return ControlOutcome(output=f"ERROR: no such file: {rel_path}")
-            size = target.stat().st_size
-            content = target.read_bytes()
+        except SkillFileError as exc:
+            return ControlOutcome(output=f"ERROR: {exc}")
+        size = len(content)
         raw = content[:_MAX_REFERENCE_FILE_BYTES]
         text = raw.decode("utf-8", errors="replace")
         if size > _MAX_REFERENCE_FILE_BYTES:

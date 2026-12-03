@@ -10,6 +10,7 @@ name: Agent runtime images
 #   agent-codex           > FROM agent-runtime-base
 #   agent-opencode       /
 #   agent-isolated       the isolated runtime's slim sandbox image
+#   agent-isolated-office  agent-isolated plus an office toolchain
 #
 # Tags: a push to dev publishes :dev and :<sha>, a push to main :latest and
 # :<sha>, a tag vX.Y.Z :X.Y.Z and :X.Y. Pull requests (forks included) and
@@ -26,6 +27,7 @@ on:
       - ".github/workflows/agent-images.yml"
       - "scripts/smoke_agent_image.sh"
       - "backend/Dockerfile.isolated"
+      - "backend/Dockerfile.isolated-office"
       - "backend/pyproject.toml"
       - "backend/src/**"
       - "capas/claude_code_runtime/**"
@@ -157,6 +159,97 @@ jobs:
         with:
           context: backend
           file: backend/Dockerfile.isolated
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.refs.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=${{ env.DESCRIPTION }}
+            org.opencontainers.image.licenses=LGPL-3.0-or-later
+            org.opencontainers.image.revision=${{ github.sha }}
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.description=${{ env.DESCRIPTION }}
+            index:org.opencontainers.image.licenses=LGPL-3.0-or-later
+            index:org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ env.IMAGE }}
+
+  isolated-office:
+    needs: tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: agent-isolated-office
+      DESCRIPTION: oc8 isolated agent runtime with an office toolchain (linux/amd64 and linux/arm64)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build for the smoke test (linux/amd64)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: backend
+          file: backend/Dockerfile.isolated-office
+          platforms: linux/amd64
+          load: true
+          tags: smoke/${{ env.IMAGE }}:amd64
+          cache-from: type=gha,scope=${{ env.IMAGE }}
+          cache-to: type=gha,mode=max,scope=${{ env.IMAGE }}
+
+      - name: Smoke-test (linux/amd64)
+        run: scripts/smoke_agent_image.sh smoke/$IMAGE:amd64 linux/amd64 isolated-office
+
+      - name: Build for the smoke test (linux/arm64)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: backend
+          file: backend/Dockerfile.isolated-office
+          platforms: linux/arm64
+          load: true
+          tags: smoke/${{ env.IMAGE }}:arm64
+          cache-from: type=gha,scope=${{ env.IMAGE }}
+          cache-to: type=gha,mode=max,scope=${{ env.IMAGE }}
+
+      - name: Smoke-test (linux/arm64)
+        run: scripts/smoke_agent_image.sh smoke/$IMAGE:arm64 linux/arm64 isolated-office
+
+      - name: Tags
+        if: needs.tags.outputs.publish == 'true'
+        id: refs
+        env:
+          SUFFIXES: ${{ needs.tags.outputs.suffixes }}
+        run: |
+          {
+            echo "tags<<EOF"
+            for s in $SUFFIXES; do echo "$REGISTRY/${{ github.repository_owner }}/$IMAGE:$s"; done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: needs.tags.outputs.publish == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        if: needs.tags.outputs.publish == 'true'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: backend
+          file: backend/Dockerfile.isolated-office
           platforms: ${{ env.PLATFORMS }}
           push: true
           tags: ${{ steps.refs.outputs.tags }}

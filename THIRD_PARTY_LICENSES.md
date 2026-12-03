@@ -236,3 +236,21 @@ Vendored by `frontend/scripts/vendor-pyodide.mjs` into `frontend/public/pyodide/
 **MIT-CMU** (1): pillow@11.3.0
 
 **Python Software Foundation License** (1): matplotlib@3.8.4 (the matplotlib licence, PSF-based; its bundled fonts carry their own licence files in the wheel)
+
+## Office image `agent-isolated-office` (`backend/Dockerfile.isolated-office`)
+
+An optional sandbox image, built on `agent-isolated`; it is not part of the `backend/` or `frontend/` audit above. It adds the following, installed from Debian packages, PyPI and npm. LibreOffice and poppler run as separate programs started from the agent's shell, are never linked into oc8, and their copyright files are shipped in the image at `/usr/share/doc/oc8-third-party/`.
+
+**MPL-2.0** (1): LibreOffice (`libreoffice-core`, `-writer`, `-calc`, `-impress`; Debian package licences and bundled components are in `/usr/share/doc/oc8-third-party/libreoffice-copyright`)
+
+**GPL-2.0** (1): poppler-utils (`pdftoppm`, `pdftotext`, ...; run as a separate program, see `/usr/share/doc/oc8-third-party/poppler-copyright`)
+
+**MIT** (7): pptxgenjs, docx (npm, installed globally), python-pptx, python-docx, openpyxl, pdfplumber, markitdown
+
+**BSD-3-Clause** (2): pypdf, lxml
+
+**PSF-2.0** (1): defusedxml
+
+**MIT-CMU** (1): pillow
+
+**Fonts**: fonts-liberation (SIL OFL-1.1), fonts-dejavu (Bitstream Vera / public domain), fonts-noto-core (SIL OFL-1.1)

@@ -78,11 +78,37 @@ chosen the app's tools and a login for them in the Tools step.
 ## Web search
 
 Under **Configuration**, **Web search** decides whether the agent may search
-the web. It is on by default. On, the agent can search on every run — when you
-chat with it, on a schedule or trigger, and on a task Copilot or a team lead
-hands to it — without anyone switching anything on for that run. Its chat has
-no **Web** switch: a message cannot turn the search on or off, the agent's
-setting decides.
+the web. It is on by default. On, the agent is offered web search on every
+run — when you chat with it, on a schedule or trigger, and on a task Copilot
+or a team lead hands to it. Its chat has no **Web** switch: a message cannot
+turn the search on or off, the agent's setting decides.
+
+Searching and reading web pages ask a person first, for every agent whatever
+its autonomy: the first search of a run, and the first page from each web
+host (`example.com`), wait for an approval. Once approved, later searches and
+pages from that host pass for the rest of that run. A host is exact
+(`example.com` does not cover `sub.example.com`); a page that redirects
+between `example.com` and `www.example.com` counts as the same host. A page
+that redirects to another host is not read: the agent has to ask for that
+host itself.
+
+- In your own chat with the agent, the card comes to **you** first, in the
+  chat; once you approve, the approvers of the agent's department decide
+  too, and the agent goes on only after both. A host you wrote in your
+  message yourself does not ask at all. On your card **Always allow
+  example.com** (or **Always allow web search**) answers your part for that
+  host from then on; the department is still asked each time. Your own
+  personal agent asks only you: there is no department step, so the rule
+  answers its card entirely. Review and revoke these rules under
+  **Profile → Always-allowed tools**. If you have connected a messenger,
+  the card also reaches your phone, and only yours, where you can approve or
+  reject it once.
+- On a schedule, a trigger or a handed-on task nobody is chatting, so the
+  card goes to the agent's department approvers, and the run waits until one
+  of them answers. Such cards offer no "always allow": an agent that searches
+  unattended needs an approval on each run.
+- A search or page the agent could not get anyway (its web search switched
+  off, a restricted run, the limits below) is refused without a card.
 
 - Like the other settings on this tab it takes effect when you publish the
   agent's version. Whoever may edit the agent's configuration can change it.
@@ -103,8 +129,9 @@ setting decides.
 - Agents on the nanoclaw, Claude Code, Codex and OpenCode runtimes have no
   web search.
 
-Copilot is different: it searches only for a message you sent with **Web** on
-(see [Copilot — Web search](copilot.md#web-search)).
+Copilot is different: it searches only for a message you sent with **Web** on,
+and that switch is your approval for its searches on that message (see
+[Copilot — Web search](copilot.md#web-search)).
 
 ## What you do here
 

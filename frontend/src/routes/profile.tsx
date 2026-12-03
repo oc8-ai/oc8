@@ -14,6 +14,7 @@ import {
 import { BackupCodesReveal } from "@/components/totp-backup-codes";
 import { EmailEnroll, PasskeyEnroll } from "@/components/second-factor";
 import { TotpEnroll } from "@/components/totp-enroll";
+import { allowRuleLabel } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
 import { removePasskey, removeSecondFactor, renamePasskey, type TwoFactorMethod } from "@/lib/totp";
 import { methodLabel } from "@/lib/two-factor";
@@ -1004,7 +1005,7 @@ function ToolAllowRulesPanel() {
             className="flex items-center justify-between gap-2 rounded-md border border-border bg-background/30 px-2.5 py-1.5 text-xs"
           >
             <span className="min-w-0 truncate">
-              <span className="font-medium text-foreground">{rule.toolKey}</span>
+              <span className="font-medium text-foreground">{allowRuleLabel(rule, t)}</span>
               <span className="text-muted-foreground">
                 {" · "}
                 {rule.agentName}

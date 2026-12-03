@@ -316,4 +316,64 @@ describe("ApprovalsWidget", () => {
     const titles = screen.getAllByText("Approvals").filter((el) => !el.closest("button"));
     expect(titles).toHaveLength(1);
   });
+
+  it("offers to always allow one web host or web search when the card is scoped", async () => {
+    const base = {
+      id: "a1",
+      title: "Open a web page",
+      agentId: "agent-1",
+      agentName: "Agent One",
+      departmentId: "dept-1",
+      departmentName: "Sales",
+      amount: null,
+      createdAt: new Date().toISOString(),
+      toolArguments: {},
+      options: [],
+      recommendation: null,
+      actionType: "tool_send",
+      detail: null,
+      taskTitle: null,
+      toolName: "fetch_url",
+      alwaysAllowOffered: true,
+      scope: "example.com",
+    };
+    const mutateAsync = vi.fn().mockResolvedValue({ resumed: true });
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({ data: [base], isPending: false } as never);
+    vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
+    vi.spyOn(hooks, "useStanding").mockReturnValue({
+      seats: [{ departmentId: "dept-1", seatRole: "dept_approver" }],
+      decidesEverywhere: false,
+      unrestricted: false,
+      unassigned: false,
+      pending: false,
+    } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({
+      isPending: false,
+      mutateAsync,
+    } as never);
+    vi.spyOn(hooks, "useAnswerClarification").mockReturnValue({ isPending: false } as never);
+
+    const { unmount } = render(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />, {
+      wrapper,
+    });
+    fireEvent.click(screen.getByText("Open a web page"));
+    const button = await screen.findByRole("button", { name: "Always allow example.com" });
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Yes, approve" }));
+    await waitFor(() =>
+      expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ alwaysAllow: true })),
+    );
+    unmount();
+
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [{ ...base, scope: "search:web" }],
+      isPending: false,
+    } as never);
+    render(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
+    fireEvent.click(screen.getByText("Open a web page"));
+    expect(
+      await screen.findByRole("button", { name: "Always allow web search" }),
+    ).toBeInTheDocument();
+  });
 });

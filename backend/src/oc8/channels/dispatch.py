@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,8 +46,58 @@ logger = logging.getLogger(__name__)
 REFUSED = "this sender may not decide anything here"
 
 
+def _web_card_detail(approval: m.ApprovalRequest) -> str:
+    """What a person's own web card says on a phone, built from its scope
+    alone (`approvals.repo.is_member_web_card`). Never the card's own
+    `detail` -- the gate's preview, which for a search is the query the agent
+    wrote from the chat -- and never a URL's query string or fragment, which
+    can carry the same: a search is "web search", a page is its host and
+    `scheme://host/path`."""
+    from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE, normalize_host
+    from oc8.runtime.fencing import one_line
+
+    payload = approval.payload if isinstance(approval.payload, dict) else {}
+    info = payload.get("direct_access")
+    scope = str(info.get("web_scope") or "") if isinstance(info, dict) else ""
+    if scope == WEB_SEARCH_SCOPE:
+        return "web search"
+    host = one_line(scope, 120)
+    arguments = payload.get("arguments")
+    url = str(arguments.get("url") or "") if isinstance(arguments, dict) else ""
+    try:
+        parts = urlsplit(url.strip())
+        same_host = normalize_host(url) == scope
+    except ValueError:
+        return host
+    if not same_host:
+        return host
+    # The host as approved (lowercase, IDNA, default port dropped).
+    trimmed = f"{parts.scheme.lower()}://{scope}{parts.path}"
+    return f"{host} — {one_line(trimmed, 200)}"
+
+
 def notice_for(approval: m.ApprovalRequest) -> ApprovalNotice:
-    """The neutral description of one request. Nothing messenger-shaped here."""
+    """The neutral description of one request. Nothing messenger-shaped here.
+
+    A person's own web card (`is_member_web_card`) says only its agent, host
+    and trimmed URL (`_web_card_detail`): what the person asked in their chat
+    stays in oc8."""
+    from oc8.approvals.repo import is_member_web_card
+
+    if is_member_web_card(approval):
+        return ApprovalNotice(
+            approval_id=approval.id,
+            tenant_id=approval.tenant_id,
+            # `web_hold`'s title: the agent's name and the host (or "search
+            # the web"), never a query.
+            title=approval.title or "Eine Entscheidung wartet",
+            detail=_web_card_detail(approval),
+            amount_text="",
+            options=(),
+            expires_at=approval.expires_at,
+            classification=_classification_of(approval),
+            record_url="",
+        )
     labels = option_labels(approval) if approval.action_type == "decision" else {}
     return ApprovalNotice(
         approval_id=approval.id,
@@ -78,6 +129,26 @@ def _classification_of(approval: m.ApprovalRequest) -> str:
     return value if isinstance(value, str) and value else "internal"
 
 
+def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
+    """Whether this card may be on a messenger at all, and the one member it
+    goes to when it is a person's own: `(allowed, only_member)`.
+
+    A member-owned card (`approvals.repo.is_member_owned`) is its person's
+    alone. Only their web card (`is_member_web_card`: agent, host, URL, no
+    chat text) may reach a phone, and then that person's own phone only; every
+    other one carries their private purpose and reaches none -- announced or
+    withdrawn. A member-owned card whose member cannot be read reaches nobody
+    (fail closed). Every other card: the department decides (`None`)."""
+    from oc8.approvals.repo import direct_access_owner, is_member_owned, is_member_web_card
+
+    if not is_member_owned(approval):
+        return True, None
+    owner = direct_access_owner(approval)
+    if owner is None or not is_member_web_card(approval):
+        return False, None
+    return True, owner
+
+
 async def announce(
     db: AsyncSession,
     approval: m.ApprovalRequest,
@@ -94,6 +165,9 @@ async def announce(
     Never raises. A caller is in the middle of parking an agent's run; nothing
     about a chat bot is allowed to interfere with that.
     """
+    allowed, only_member = _audience(approval)
+    if not allowed:
+        return {}
     notice = notice_for(approval)
     handles: dict[str, dict[str, str]] = {}
     for channel_id, channel in channels.items():
@@ -122,6 +196,8 @@ async def announce(
                 # anything.
                 department_id=approval.department_id,
                 action_type=approval.action_type,
+                # A person's own web card: their phone, nobody else's.
+                only_member=only_member,
             )
             sent: dict[str, str] = {}
             for person in people:
@@ -166,6 +242,11 @@ async def close_out(
     the request sits in the other chats looking open, and the next person to
     answer is told they were too late by a system that could have said so.
     """
+    allowed, only_member = _audience(approval)
+    if not allowed:
+        # Never announced, so nothing to withdraw -- and a "decided" post to
+        # a phone that never had the question would carry the person's title.
+        return
     notice = notice_for(approval)
     by_channel = handles or {}
     for channel_id, channel in channels.items():
@@ -190,6 +271,7 @@ async def close_out(
                 channel=channel_id,
                 department_id=approval.department_id,
                 action_type=approval.action_type,
+                only_member=only_member,
             )
             known = by_channel.get(channel_id) or {}
             for person in people:
@@ -259,7 +341,18 @@ async def decision_from(
     # answer. Checked here rather than left to `decide_approval` because the
     # funnel's refusal is a different exception with a different message, and at
     # this door every refusal has to read the same.
-    if not scope.may_decide(approval.department_id):
+    allowed, only_member = _audience(approval)
+    if not allowed:
+        # A person's card that was never sent here (a direct-access offer, a
+        # direct write's person stage): decided in oc8 only, even by them.
+        raise PermissionError(REFUSED)
+    if only_member is not None:
+        # A person's own web card: no department decides it, so `may_decide`
+        # (None = tenant-wide) is not its question. Its owner alone, the same
+        # check `load_for_actor` made and `decide_approval` makes again.
+        if member.id != only_member:
+            raise PermissionError(REFUSED)
+    elif not scope.may_decide(approval.department_id):
         raise PermissionError(REFUSED)
 
     try:

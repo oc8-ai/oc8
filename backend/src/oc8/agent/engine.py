@@ -41,6 +41,8 @@ from oc8.agent.control_tools import (
     has_readable_context,
     has_released_knowledge,
     offered_tools,
+    person_web_consent,
+    web_call_refusal,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.harness import GateVerdict, Harness, resolve_caps
@@ -91,6 +93,8 @@ from oc8.agent.harness.stages.b_usage_limit import (
     usage_full,
     usage_limit_reason,
 )
+from oc8.agent.harness.stages.b_web_access import RUN_CONTEXT_KEY as WEB_SCOPES_CONTEXT_KEY
+from oc8.agent.harness.stages.b_web_access import WEB_TOOLS
 from oc8.agent.harness.stages.c_errors import ToolError, classify_exception
 from oc8.agent.harness.stages.c_ledger import (
     ledger_fingerprint,
@@ -1484,6 +1488,14 @@ async def run_agent(
             )
             if startup_unavailable:
                 harness.state.unavailable_connections = list(startup_unavailable)
+            # Web scopes recorded on an earlier leg of this run (an approval
+            # resumes it as a new run_agent call), and the ones the person
+            # approved themselves on this turn (b_web_access).
+            run_ctx = run_row.context if run_row is not None else None
+            harness.state.web_scopes = {
+                str(scope) for scope in (run_ctx or {}).get(WEB_SCOPES_CONTEXT_KEY) or []
+            }
+            web_consent = person_web_consent(run_ctx)
             definition = agent.definition if isinstance(agent.definition, dict) else {}
             autonomy = autonomy_of(definition)
             raw_b5_grants = definition.get("b5_grants")
@@ -1525,6 +1537,9 @@ async def run_agent(
                 # tiered as the connection's tool it is, not by the core tier.
                 tier = _call_tier(tc, scopes=scopes, config=config, advertised=advertised)
                 identity = record_identity(tc.name, tc.arguments, spec)
+                # Only the core fetch_url / web_search reach the web through
+                # oc8: a connection's tool of the same name is not asked about.
+                web_core = is_core_call(tc.name, routed=(advertised or tc.name) != tc.name)
                 return harness.gate(
                     tc,
                     tier=tier,
@@ -1539,6 +1554,21 @@ async def run_agent(
                     # A Copilot call through a grant: every write asks the
                     # person, whatever the autonomy (§1).
                     always_ask_writes=direct,
+                    web_consent=web_consent,
+                    web_core=web_core,
+                    web_refusal=(
+                        web_call_refusal(
+                            agent,
+                            tc.name,
+                            tc.arguments,
+                            source=run_row.source if run_row is not None else None,
+                            context=run_row.context if run_row is not None else None,
+                            definition=pinned["definition"],
+                            skill_texts=[s.definition.instruction for s in active_skills],
+                        )
+                        if web_core and tc.name in WEB_TOOLS
+                        else None
+                    ),
                 )
 
             async def _direct_hold_terms(
@@ -3428,7 +3458,11 @@ async def run_agent(
                             )  # never dispatched: the approval is free again
                             continue
                         gate_verdict = None
-                        if decision.effect is Effect.ALLOW:
+                        # A reading core tool that runs under the routine frame
+                        # denial still reaches the web: it asks per host too.
+                        if decision.effect is Effect.ALLOW or (
+                            ran_despite_denial and auth_tc.name in WEB_TOOLS
+                        ):
                             gate_verdict = _gate(
                                 auth_tc,
                                 scopes=call_scopes,
@@ -3561,6 +3595,21 @@ async def run_agent(
                                     if direct_call
                                     else None
                                 )
+                                if (
+                                    hold_terms is None
+                                    and gate_verdict is not None
+                                    and gate_verdict.scope is not None
+                                    and (own_turn := await _direct.own_chat_turn(db, run_row))
+                                    is not None
+                                ):
+                                    # A web host (or search) asked on the
+                                    # member's own chat turn: their card.
+                                    hold_terms = await _direct.web_hold(
+                                        db,
+                                        direct=own_turn,
+                                        agent=agent,
+                                        scope=gate_verdict.scope,
+                                    )
                                 # Did read-before-write pass for this call as it
                                 # stands? The B gate answered "ask" (it ran, so it
                                 # passed), or the PEP held the call before the gate
@@ -3621,11 +3670,24 @@ async def run_agent(
                                         # connection is unresolved (never a
                                         # rule: it would share a core tool's
                                         # key).
-                                        "risk_tier": _call_tier(
-                                            auth_tc,
-                                            scopes=call_scopes,
-                                            config=call_config,
-                                            advertised=tc.name,
+                                        "risk_tier": (
+                                            gate_verdict.tier
+                                            if gate_verdict is not None
+                                            and gate_verdict.scope is not None
+                                            else _call_tier(
+                                                auth_tc,
+                                                scopes=call_scopes,
+                                                config=call_config,
+                                                advertised=tc.name,
+                                            )
+                                        ),
+                                        # A web-access ask: the host (or
+                                        # `web_search`) it is about.
+                                        **(
+                                            {"scope": gate_verdict.scope}
+                                            if gate_verdict is not None
+                                            and gate_verdict.scope is not None
+                                            else {}
                                         ),
                                         **_card_connection(
                                             owner,
@@ -4276,6 +4338,21 @@ async def run_agent(
                         before_sat = _satisfied_map(procs, harness)
                         if succeeded:
                             record_tool(harness.state.ledger, tc.name)
+                            # The host (or search) a person approved, once
+                            # reached: later calls to it this run pass.
+                            if (
+                                harness.note_web_access(
+                                    auth_tc,
+                                    core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                                )
+                                and run_row is not None
+                            ):
+                                # Kept on the run, so a resumed leg passes too.
+                                await merge_context(
+                                    db,
+                                    run_row,
+                                    {WEB_SCOPES_CONTEXT_KEY: sorted(harness.state.web_scopes)},
+                                )
                             if access_identity is not None:
                                 # Under the connection the call RAN on -- the
                                 # key the gate reads it back under -- not the

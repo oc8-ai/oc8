@@ -159,6 +159,11 @@ class Settings(BaseSettings):
     # this default only bites a bare `uvicorn`/pytest run with no env at all;
     # it must fail toward the safe network, not the reachable one.
     agent_runtime_network: str = "oc8_agents"
+    # Resource limits of each isolated run container. Raise them for heavier
+    # work (e.g. converting office documents needs more than 512m).
+    agent_runtime_mem_limit: str = "512m"
+    agent_runtime_cpu_limit: float = 1.0
+    agent_runtime_pids_limit: int = 256
 
     # Which deployment owns the containers this process creates, stamped as the
     # `oc8.namespace` label (see oc8.sandbox.docker_driver). Two oc8 stacks

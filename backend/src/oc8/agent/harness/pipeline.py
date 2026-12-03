@@ -28,6 +28,7 @@ from oc8.agent.harness.prompts import format_step_stamp, resolve_timezone
 from oc8.agent.harness.stages.b_approval import posture, render_preview
 from oc8.agent.harness.stages.b_read_before_write import read_before_write_denial
 from oc8.agent.harness.stages.b_risk_tier import CONTROL_TOOL_TIERS
+from oc8.agent.harness.stages.b_web_access import web_access_scope, web_access_verdict
 from oc8.agent.harness.stages.c_errors import ToolError, render_error
 from oc8.agent.harness.stages.c_provenance import fence_external
 from oc8.agent.harness.stages.c_reminders import (
@@ -83,6 +84,9 @@ class GateVerdict:
     preview: str = ""
     justification: str = ""
     tier: str = "write"
+    #: What a web-access ask is about (`b_web_access`): the host, or
+    #: `web_search`. Stored on the approval as `payload["scope"]`.
+    scope: str | None = None
 
 
 class Harness:
@@ -115,7 +119,19 @@ class Harness:
         identity: tuple[str, str] | None,
         procedures: Sequence[tuple[str, str, tuple[Step, ...]]] | None = None,
         always_ask_writes: bool = False,
+        web_consent: frozenset[str] = frozenset(),
+        web_core: bool = True,
+        web_refusal: str | None = None,
     ) -> GateVerdict:
+        """`web_consent`: web scopes the person approved themselves on this
+        turn (`control_tools.person_web_consent`), on top of the run's
+        recorded ones. `web_core`: the call is the core tool of its name
+        (`is_core_call`) -- only the core `fetch_url` / `web_search` reach
+        the web through oc8, so a connection's own tool of the same name is
+        never asked about here. `web_refusal`: the tool's own refusal of this
+        call (`control_tools.web_call_refusal`), denied with before anybody
+        is asked -- a card for a call that would only be refused leads
+        nowhere."""
         if procedures is not None:
             hit = procedure_denial(
                 tool=tc.name,
@@ -156,6 +172,20 @@ class Harness:
                 tier=tier,
             )
 
+        # Web access asks per host, for every agent whatever its autonomy.
+        web = (
+            web_access_verdict(
+                tc.name,
+                tc.arguments,
+                approved=frozenset(self.state.web_scopes) | web_consent,
+                refusal=web_refusal,
+            )
+            if web_core
+            else None
+        )
+        if web is not None:
+            return web
+
         if posture(tier, autonomy, granted=granted, always_ask_writes=always_ask_writes) == "ask":
             cfg = config or {}
             templates = cfg.get("approval_templates")
@@ -173,6 +203,20 @@ class Harness:
             )
 
         return GateVerdict(effect="allow", tier=tier)
+
+    def note_web_access(self, tc: ToolCall, *, core: bool) -> bool:
+        """Record the web scope a call reached once it ran, so later calls to
+        the same host (or later searches) this run pass the gate. True when
+        the scope is new (the in-process engine then persists the set).
+        `core`: the call was the core tool of its name (`is_core_call`); a
+        connection's own `fetch_url` reached nothing the gate approved."""
+        if not core:
+            return False
+        scope = web_access_scope(tc.name, tc.arguments)
+        if scope is None or scope in self.state.web_scopes:
+            return False
+        self.state.web_scopes.add(scope)
+        return True
 
     # ----------------------------------------------------------------- phase C
 

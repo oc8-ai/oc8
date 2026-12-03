@@ -102,6 +102,26 @@ def direct_access_owner(approval: ApprovalRequest) -> uuid.UUID | None:
         return None
 
 
+def is_member_web_card(approval: ApprovalRequest) -> bool:
+    """A member-owned card that asks for a web host or a web search on the
+    person's own chat turn (`connections.direct_access.web_hold`, which sets
+    `direct_access.web_scope`). The one member-owned card that may reach the
+    person's own messenger: it names the agent, the host and the URL, never
+    the chat's text. Every other member-owned card (a direct-access offer,
+    the person's stage of a direct write) carries the person's private
+    purpose and stays off the messenger."""
+    info = (approval.payload or {}).get("direct_access")
+    if (
+        approval.action_type != "tool_send"
+        or not isinstance(info, dict)
+        or info.get("decider") != "member"
+        or info.get("tool_key")
+    ):
+        return False
+    scope = info.get("web_scope")
+    return isinstance(scope, str) and bool(scope)
+
+
 def department_after_person(approval: ApprovalRequest) -> uuid.UUID | None:
     """The department whose approvers decide a held direct write AFTER its
     person approved it, or None. A department's own policy only adds a gate

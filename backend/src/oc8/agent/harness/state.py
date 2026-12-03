@@ -116,9 +116,14 @@ class HarnessState:
     unavailable_connections: list[dict[str, Any]] = field(default_factory=list)
     #: True after the once-per-run B4 missing-fact check has fired.
     clarification_done: bool = False
+    #: Web scopes a person approved and the run reached (`b_web_access`):
+    #: hosts, and `web_search`. Stored as a sorted list.
+    web_scopes: set[str] = field(default_factory=set)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        raw = asdict(self)
+        raw["web_scopes"] = sorted(self.web_scopes)
+        return raw
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> HarnessState:
@@ -199,6 +204,7 @@ class HarnessState:
                 if isinstance(item, dict)
             ],
             clarification_done=bool(raw.get("clarification_done", False)),
+            web_scopes={str(scope) for scope in raw.get("web_scopes") or []},
             masked={
                 key: MaskRef(
                     step=int(value["step"]),

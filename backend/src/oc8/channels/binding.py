@@ -227,6 +227,7 @@ async def recipients(
     channel: str,
     department_id: uuid.UUID | None,
     action_type: str,
+    only_member: uuid.UUID | None,
 ) -> list[m.ApprovalChannelBinding]:
     """Everyone bound to this channel who may be told about THIS department's
     approval.
@@ -265,6 +266,14 @@ async def recipients(
     `action_type` but `ADMIN_KEPT_ACTIONS`, ruling R2) reaches its owner and
     nobody else -- not `all_departments` (spec A4). `action_type` is required
     for the same forcing reason as `department_id`.
+
+    `only_member` names the ONE person a member-owned card goes to
+    (`approvals.repo.is_member_web_card`): that member's live binding on this
+    channel and nobody else's, the department ignored. Required, with no
+    default, for the same forcing reason: None states "the department decides
+    who is told", and no caller reaches the narrow audience -- or leaves it --
+    by forgetting an argument. A member with no live binding here, or who has
+    left, is told nothing.
     """
     seat = (
         select(OrgMemberDepartment.id)
@@ -282,7 +291,9 @@ async def recipients(
     )
     kind, owner_member_id = await card_department(db, department_id)
     covers: ColumnElement[bool]
-    if is_personal_card(action_type, department_kind=kind):
+    if only_member is not None:
+        covers = OrgMember.id == only_member
+    elif is_personal_card(action_type, department_kind=kind):
         # The owner's own seat, nothing else; a department with no owner
         # reaches nobody (fail closed). A departed owner is dropped by
         # `deleted_at IS NULL` below.

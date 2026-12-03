@@ -66,9 +66,13 @@ def pack_files(
     gid: int = 0,
     file_mode: int = 0o600,
     dir_mode: int = 0o700,
+    mode_for: Callable[[str, bool], int | None] | None = None,
 ) -> bytes:
     """A plain tar of ``files`` (relative name to content), each under
     ``prefix``, owned by ``uid``:``gid``.
+
+    ``mode_for(name, is_dir)`` may give one entry (by its name in the tar)
+    its own mode; ``None`` from it means ``file_mode`` / ``dir_mode``.
 
     Directory entries are emitted for the prefix's LAST component and
     everything below it, before the files in them and with the same owner, so
@@ -97,7 +101,9 @@ def pack_files(
             seen.add(path)
             info = tarfile.TarInfo(path)
             info.type = tarfile.DIRTYPE
-            info.mode, info.uid, info.gid, info.mtime = dir_mode, uid, gid, now
+            mode = mode_for(path, True) if mode_for is not None else None
+            info.mode = dir_mode if mode is None else mode
+            info.uid, info.gid, info.mtime = uid, gid, now
             tar.addfile(info)
 
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -113,7 +119,9 @@ def pack_files(
             data = files[rel]
             info = tarfile.TarInfo(name)
             info.size = len(data)
-            info.mode, info.uid, info.gid, info.mtime = file_mode, uid, gid, now
+            mode = mode_for(name, False) if mode_for is not None else None
+            info.mode = file_mode if mode is None else mode
+            info.uid, info.gid, info.mtime = uid, gid, now
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 

@@ -392,6 +392,7 @@ async def test_personal_approval_is_announced_to_the_owner_only(
             channel=_CHANNEL,
             department_id=w.personal,
             action_type="tool_send",
+            only_member=None,
         )
         assert [p.external_id for p in people] == ["phone-owner"]
         # R2: the budget incident of a personal department is still the admins'.
@@ -401,6 +402,7 @@ async def test_personal_approval_is_announced_to_the_owner_only(
             channel=_CHANNEL,
             department_id=w.personal,
             action_type="budget_incident",
+            only_member=None,
         )
         assert {p.external_id for p in budget} == {"phone-owner", "phone-everywhere"}
 

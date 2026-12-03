@@ -282,6 +282,9 @@ class ApprovalDTO(CamelModel):
     #: The person's own write-tier card: it may offer "always allow for me"
     #: (`approvals.allow_rules.rule_eligible`).
     always_allow_offered: bool = False
+    #: What the held call is scoped to (a web host, or "search:web"): the
+    #: "always allow" offer then covers only that.
+    scope: str | None = None
 
 
 class ToolAllowRuleDTO(CamelModel):
@@ -293,6 +296,9 @@ class ToolAllowRuleDTO(CamelModel):
     #: None for a core tool, and once the connection is gone.
     connection_name: str | None = None
     tool_key: str
+    #: The web host (or "search:web") the rule is limited to; None for the
+    #: whole tool.
+    scope: str | None = None
     created_at: str
 
 

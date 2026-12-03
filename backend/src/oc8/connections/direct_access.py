@@ -64,6 +64,40 @@ def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun
     return DirectAccessRun(member_id=member_id, session_id=session_id)
 
 
+async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAccessRun | None:
+    """The member whose own chat turn this run answers, with their
+    conversation -- for any agent, the Copilot included -- or None.
+
+    The turn must be the member's own words at the composer
+    (`runtime.person.written_by_its_member`), in a conversation of theirs:
+    the sender (`originating_operator`) is the session's live member. Never a
+    scheduled, triggered or delegated run, nor a follow-up or a messenger
+    turn. A card such a turn raises for a decision only that person can make
+    (a web host they reach, `web_hold`) is theirs alone."""
+    from oc8.runtime.person import written_by_its_member
+
+    if run is None or run.source != "chat":
+        return None
+    ctx = run.context if isinstance(run.context, dict) else {}
+    if not written_by_its_member(ctx) or ctx.get("trigger_id") or ctx.get("parent_task_id"):
+        return None
+    session_id = uuid_or_none(ctx.get("chat_session_id"))
+    if session_id is None:
+        return None
+    session = await db.get(m.ChatSession, session_id)
+    if session is None or session.tenant_id != run.tenant_id:
+        return None
+    member = await db.get(m.OrgMember, session.member_id)
+    if (
+        member is None
+        or member.deleted_at is not None
+        or member.tenant_id != run.tenant_id
+        or member.subject != ctx.get("originating_operator")
+    ):
+        return None
+    return DirectAccessRun(member_id=member.id, session_id=session.id)
+
+
 async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.DirectAccessGrant]:
     return list(
         (
@@ -319,3 +353,70 @@ async def direct_hold(
             "department_id": str(holding) if holding is not None else None,
         },
     )
+
+
+async def web_hold(
+    db: AsyncSession, *, direct: DirectAccessRun, agent: m.Agent, scope: str
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """A web-access ask (`b_web_access`) raised on a member's own chat turn
+    (`own_chat_turn`), as that person's card: (title, payload additions,
+    `raise_approval` kwargs). The direct-access card's shape (`direct_hold`):
+    the person decides first, filed in no department and announced to them
+    -- which is what lets them "always allow" the host
+    (`approvals.allow_rules`).
+
+    An agent that works in a department keeps that department's stage, as
+    `direct_hold` keeps a holding department's: once the person approved
+    (themselves or by a rule, which only ever answers the person's card),
+    the agent's department approvers are asked
+    (`approvals.repo.department_after_person`). No second stage for the
+    Copilot (the tenant assistant), which acts for the person alone, nor for
+    a personal agent in its owner's chat, whose department's card only that
+    same owner would decide."""
+    from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE
+    from oc8.runtime.fencing import one_line
+
+    member = await db.get(m.OrgMember, direct.member_id)
+    name = (member.display_name or member.subject) if member is not None else ""
+    who = one_line(agent.name, 120)
+    if scope == WEB_SEARCH_SCOPE:
+        label = "web search"
+        title, title_de = f"{who} wants to search the web", f"{who} möchte im Web suchen"
+    else:
+        label = one_line(scope, 120)
+        title, title_de = f"{who} wants to open {label}", f"{who} möchte {label} öffnen"
+    holding = None if agent.is_tenant_assistant else agent.department_id
+    if holding is not None:
+        from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+
+        department = await db.get(m.Department, holding)
+        if (
+            department is not None
+            and department.kind == DEPARTMENT_KIND_PERSONAL
+            and department.owner_member_id == direct.member_id
+        ):
+            # A personal agent in its owner's own chat: the department's stage
+            # would ask the same person again (only its owner decides a
+            # personal department's card), and no rule could ever answer it.
+            holding = None
+    extra: dict[str, Any] = {
+        "direct_access": {
+            "member_id": str(direct.member_id),
+            "member_name": name,
+            "session_id": str(direct.session_id),
+            "tool_key": "",
+            "label": label,
+            "account": None,
+            # The person's card, always; the agent's department decides
+            # after them (none for the Copilot).
+            "decider": "member",
+            "department_id": str(holding) if holding is not None else None,
+            # What makes this the person's WEB card (`approvals.repo.
+            # is_member_web_card`): it names an agent, a host and a URL and
+            # no chat text, so it may reach the person's own messenger.
+            "web_scope": scope,
+        },
+        "i18n": {"de": {"title": title_de}},
+    }
+    kwargs: dict[str, Any] = {"department_id": None, "announce_to_member": direct.member_id}
+    return title, extra, kwargs

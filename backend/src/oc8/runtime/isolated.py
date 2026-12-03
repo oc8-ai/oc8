@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +38,8 @@ from oc8.sandbox import get_sandbox_driver
 from oc8.sandbox.naming import container_name
 from oc8.sandbox.reaper import RUN_LABEL, TENANT_LABEL
 from oc8.sandbox.types import SandboxError, SandboxHandle, SandboxSpec, ScratchDir
+from oc8.skills.files import SKILL_FILES_KEY, SkillFileError, skill_dir_name, skill_files
+from oc8.skills.runtime import load_assigned_skills
 
 if TYPE_CHECKING:
     from oc8.runtime.approval_resume import Decisions
@@ -45,6 +48,12 @@ logger = logging.getLogger(__name__)
 
 #: Size of the run's `/workspace` scratch dir.
 WORKSPACE_SCRATCH_MB = 4096
+#: Size of the run's `/skills` scratch dir, which holds the assigned skills'
+#: own files (references/, assets/, scripts/), read-only.
+SKILLS_SCRATCH_MB: Final = 64
+#: The most one skill's files may take; a bigger skill is left out of
+#: `/skills` (its files stay readable through read_reference_file).
+MAX_SKILL_BUNDLE_BYTES: Final = 16 * 1024 * 1024
 #: Sandbox lifetime on top of the step budget (last output pass, workspace
 #: save, provisioning and teardown).
 LIFETIME_SLACK_S = 300
@@ -63,6 +72,71 @@ def _owner_gid() -> int:
         return 0
     uid, _, gid = user.partition(":")
     return int(gid or uid)
+
+
+async def _skill_tree(
+    db: AsyncSession, *, agent: m.Agent, tenant_id: uuid.UUID
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    """The assigned skills' own files, keyed ``<dir>/<path in the skill>``,
+    and where each seeded skill landed (version id -> ``/skills/<dir>``).
+
+    A skill whose files cannot be read, or that is over
+    `MAX_SKILL_BUNDLE_BYTES` or would overfill the scratch dir, is left out
+    with a warning: it must not fail a run that is otherwise fine."""
+    tree: dict[str, bytes] = {}
+    paths: dict[str, str] = {}
+    total = 0
+    for skill in await load_assigned_skills(db, agent=agent, tenant_id=tenant_id):
+        try:
+            files = await skill_files(db, tenant_id=tenant_id, skill=skill)
+        except (SkillFileError, OSError) as exc:
+            logger.warning("skill %s: its files are left out of the run: %s", skill.name, exc)
+            continue
+        if not files:
+            continue
+        size = sum(len(content) for content in files.values())
+        if size > MAX_SKILL_BUNDLE_BYTES or total + size > SKILLS_SCRATCH_MB * 1024 * 1024:
+            logger.warning(
+                "skill %s: its files (%d bytes) are too big for the run and are left out",
+                skill.name,
+                size,
+            )
+            continue
+        base = skill_dir_name(skill)
+        name, suffix = base, 2
+        while any(path == f"/skills/{name}" for path in paths.values()):
+            name, suffix = f"{base}_{suffix}", suffix + 1
+        tree.update({f"{name}/{rel}": content for rel, content in files.items()})
+        paths[str(skill.skill_version_id)] = f"/skills/{name}"
+        total += size
+    return tree, paths
+
+
+def _seed_mode(name: str, is_dir: bool) -> int | None:
+    """Skill files are read-only, their scripts runnable; everything else
+    (the workspace) keeps `pack_files`' own modes."""
+    parts = name.split("/")
+    if parts[0] != "skills":
+        return None
+    if is_dir or (len(parts) > 2 and parts[2] == "scripts"):
+        return 0o555
+    return 0o444
+
+
+def _seed(
+    workspace_files: Mapping[str, bytes] | None, skill_tree: Mapping[str, bytes]
+) -> bytes | None:
+    """One tar for the sandbox's seed: the workspace the previous leg left,
+    and the skills' files under `/skills`."""
+    if not skill_tree:
+        return (
+            pack_files(workspace_files, prefix="workspace", uid=_owner_uid(), gid=_owner_gid())
+            if workspace_files
+            else None
+        )
+    files = {f"workspace/{rel}": content for rel, content in (workspace_files or {}).items()}
+    files.update({f"skills/{rel}": content for rel, content in skill_tree.items()})
+    return pack_files(files, uid=_owner_uid(), gid=_owner_gid(), mode_for=_seed_mode)
 
 
 # The shell's verdict -> the state its task lands in. Anything unknown is a
@@ -162,9 +236,15 @@ class DockerIsolatedRuntime:
                 message=f"{agent.name} is approaching its token budget",
             )
 
+        skill_tree, skill_paths = await _skill_tree(db, agent=agent, tenant_id=tenant_id)
         if run_row is not None:
             run_row.task_id = task_id
             ctx = dict(run_row.context)
+            # Per leg: what THIS leg's container holds.
+            if skill_paths:
+                ctx[SKILL_FILES_KEY] = skill_paths
+            else:
+                ctx.pop(SKILL_FILES_KEY, None)
             # The container reads its instruction from the run context, so the
             # task_text the executor handed us has to land there -- on a resume
             # leg that text is the approval's focused resume instruction, not the
@@ -247,12 +327,13 @@ class DockerIsolatedRuntime:
             command=["/opt/venv/bin/python", "-m", "oc8.isolated_shell"],
             network=settings.agent_runtime_network,
             network_disabled=False,  # must reach the control-plane internal API
-            mem_limit="512m",
-            pids_limit=256,
-            cpu_limit=1.0,
-            # Unrestricted, as before this field existed: the shell must reach
-            # the control plane's internal API, wherever that runs.
-            egress="open",
+            mem_limit=settings.agent_runtime_mem_limit,
+            pids_limit=settings.agent_runtime_pids_limit,
+            cpu_limit=settings.agent_runtime_cpu_limit,
+            # The shell may reach the control plane's internal API
+            # (settings.internal_base_url) and nothing else the driver can
+            # fence off; web access goes through the approved web tools.
+            egress="restricted",
             # `/workspace` is a scratch dir the driver provides, with no host
             # directory behind it, so the sandbox runs the same on any node.
             # Anything written under /workspace/output/ is read out of the
@@ -260,12 +341,13 @@ class DockerIsolatedRuntime:
             # (oc8.runtime.workspace.run_output_sandbox), and stored as
             # FileAttachment rows. No seed: the shell's only credential is the
             # run token in its env.
-            scratch=(ScratchDir("/workspace", WORKSPACE_SCRATCH_MB),),
-            seed=(
-                pack_files(workspace_files, prefix="workspace", uid=_owner_uid(), gid=_owner_gid())
-                if workspace_files
-                else None
+            # `/skills` holds the assigned skills' own files, read-only, so
+            # the shell can run a skill's scripts; only when there are any.
+            scratch=(
+                ScratchDir("/workspace", WORKSPACE_SCRATCH_MB),
+                *((ScratchDir("/skills", SKILLS_SCRATCH_MB),) if skill_tree else ()),
             ),
+            seed=_seed(workspace_files, skill_tree),
             # The step budget the wait below allows, plus slack for the last
             # output pass and the workspace save: past it the sandbox may be
             # reaped whatever the run says.

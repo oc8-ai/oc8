@@ -601,4 +601,31 @@ describe("Profile page — always-allowed tools", () => {
     fireEvent.click(within(first).getByRole("button", { name: "Revoke" }));
     expect(allowRules.revoke).toHaveBeenCalledWith("rule-1", expect.anything());
   });
+
+  it("names the web host or web search a rule is limited to", () => {
+    allowRules.data = [
+      {
+        id: "rule-3",
+        agentId: "nora",
+        agentName: "Nora",
+        connectionName: null,
+        toolKey: "fetch_url",
+        scope: "example.com",
+        createdAt: "2026-12-02T10:00:00Z",
+      },
+      {
+        id: "rule-4",
+        agentId: "nora",
+        agentName: "Nora",
+        connectionName: null,
+        toolKey: "web_search",
+        scope: "search:web",
+        createdAt: "2026-12-02T11:00:00Z",
+      },
+    ];
+    renderPage();
+    const panel = screen.getByText("Always-allowed tools").closest("div")!;
+    expect(within(panel).getByText("fetch_url · example.com")).toBeInTheDocument();
+    expect(within(panel).getByText("web_search · web search")).toBeInTheDocument();
+  });
 });
