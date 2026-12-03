@@ -109,6 +109,39 @@ _EMPTY_CONNECTIONS = (
     b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     b'<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>'
 )
+_NO_RELATIONSHIPS = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'
+)
+#: A query table with no connection behind it (connection 0 does not exist).
+_IDLE_QUERY_TABLE = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+    b'name="%s" connectionId="0"/>'
+)
+#: Largest uncompressed member, and largest uncompressed package, recalc.py reads.
+MAX_PART_BYTES = 50_000_000
+MAX_PACKAGE_BYTES = 200_000_000
+
+
+class PackageTooLarge(ValueError):
+    pass
+
+
+def _members(archive):
+    """archive.infolist(), after checking no member, and not the package as a
+    whole, unpacks to more than recalc.py is willing to read."""
+    items = archive.infolist()
+    total = 0
+    for item in items:
+        if item.file_size > MAX_PART_BYTES:
+            raise PackageTooLarge(
+                f"{item.filename} unpacks to {item.file_size} bytes, more than {MAX_PART_BYTES}"
+            )
+        total += item.file_size
+    if total > MAX_PACKAGE_BYTES:
+        raise PackageTooLarge(f"the package unpacks to {total} bytes, more than {MAX_PACKAGE_BYTES}")
+    return items
 
 
 def _part_text(data):
@@ -129,7 +162,7 @@ def _char(m):
 def _ambiguity(path):
     """Why the package could be read two ways, or None."""
     with zipfile.ZipFile(path) as archive:
-        names = [item.filename for item in archive.infolist()]
+        names = [item.filename for item in _members(archive)]
         folded = [name.replace("\\", "/").casefold() for name in names]
         if len(set(folded)) != len(folded):
             return "two members of the package have the same name"
@@ -158,9 +191,9 @@ def _ambiguity(path):
 def _fetching_parts(path):
     found = []
     with zipfile.ZipFile(path) as archive:
-        for item in archive.infolist():
-            if not item.filename.lower().endswith((".xml", ".rels", ".vml")):
-                continue
+        # Every member, whatever its name: a part's extension says nothing
+        # about what LibreOffice will read it as.
+        for item in _members(archive):
             if _FETCHING_RE.search(_part_text(archive.read(item))):
                 found.append(item.filename)
     return found
@@ -169,7 +202,8 @@ def _fetching_parts(path):
 def _cut_external_targets(path):
     cut = {}
     with zipfile.ZipFile(path) as archive:
-        for item in archive.infolist():
+        members = _members(archive)
+        for item in members:
             if not item.filename.lower().endswith(".rels"):
                 continue
             data = archive.read(item)
@@ -184,9 +218,17 @@ def _cut_external_targets(path):
                 cut[item.filename] = new
         # Data connections (web queries, databases) go: LibreOffice's copy
         # needs none of them to compute formulas.
-        for item in archive.infolist():
-            if posixpath.basename(item.filename).lower() == "connections.xml":
+        # Query tables lose their connection and their own relationships.
+        for item in members:
+            lowered = item.filename.lower()
+            if posixpath.basename(lowered) == "connections.xml":
                 cut[item.filename] = _EMPTY_CONNECTIONS
+            elif "/querytables/" in f"/{lowered}":
+                if lowered.endswith(".rels"):
+                    cut[item.filename] = _NO_RELATIONSHIPS
+                elif lowered.endswith(".xml"):
+                    name = re.search(rb"""\bname\s*=\s*["']([^"'<>&]{1,255})["']""", archive.read(item))
+                    cut[item.filename] = _IDLE_QUERY_TABLE % (name[1] if name else b"Query")
     if cut:
         _replace_parts(path, cut)
     return len(cut)
@@ -261,6 +303,19 @@ def recalc(filename, timeout=30, force=False):
 
     abs_path = os.path.realpath(filename)
 
+    try:
+        with zipfile.ZipFile(abs_path) as archive:
+            _members(archive)
+    except PackageTooLarge as e:
+        return {
+            "error": (
+                f"package too large: {e}. recalc.py does not unpack it; {filename} is unchanged. "
+                "Tell the user."
+            )
+        }
+    except (OSError, zipfile.BadZipFile):
+        pass  # _is_workbook says why
+
     if not _is_workbook(abs_path):
         return {"error": f"{filename} is not an .xlsx or .xlsm workbook; recalc.py cannot read it"}
 
@@ -317,7 +372,7 @@ def recalc(filename, timeout=30, force=False):
             shutil.copyfile(abs_path, copy)
             profile_dir.mkdir()
             _cut_external_targets(copy)
-        except (OSError, zipfile.BadZipFile) as e:
+        except (OSError, zipfile.BadZipFile, ValueError) as e:
             return {"error": f"Could not copy {filename} for LibreOffice to work on: {e}"}
         return _recalc_with_profile(filename, abs_path, copy, timeout, profile_dir)
 

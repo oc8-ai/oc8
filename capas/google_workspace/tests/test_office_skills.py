@@ -152,9 +152,11 @@ def test_every_skill_keeps_its_license_and_notice() -> None:
         assert PINNED in notice
 
 
-#: A command line that starts LibreOffice itself, not through the hardened
-#: scripts/office/soffice.py wrapper.
-_BARE_SOFFICE = re.compile(r"(?<![\w./-])soffice\s+-")
+#: `soffice` used as a command word -- at the start of a line or code span,
+#: or after a shell separator or prompt -- with something after it. A path
+#: or wrapper in front (`scripts/office/soffice.py`) does not count, and
+#: neither does prose such as `command -v soffice`.
+_BARE_SOFFICE = re.compile(r"(?:^|[`;&|(]|\$)\s*(?:\w+=\S*\s+)*soffice(?:\s+[^\s`]|$)")
 
 
 def test_no_skill_text_starts_libreoffice_without_the_wrapper() -> None:
