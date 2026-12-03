@@ -1,0 +1,22 @@
+This skill is derived from the "pptx" skill in anthropics/skills
+(https://github.com/anthropics/skills), commit
+6e83444ffacecd38b93d1be8381967de84a427f6, licensed under the Apache License,
+Version 2.0 (see LICENSE.txt in this folder).
+
+Adapted for oc8 (https://github.com/oc8-ai/oc8). Changes from upstream:
+
+- Modified: SKILL.md -- oc8 name and frontmatter, absolute /skills/pptx paths,
+  the oc8 file layout, no installs or icon libraries, pack.py instead of zip,
+  visual QA through render_check.py.
+- Removed: scripts/office/schemas/ (XSD files; not redistributed).
+- Modified: scripts/office/validate.py -- the folder-entry hint names pack.py.
+- Modified: scripts/office/validators/base.py -- schema validation is skipped
+  with one printed line when the schema files are absent; every other check runs.
+- Added: scripts/office/pack.py -- packs an unpacked folder (or rewrites a
+  package) without ZIP folder entries; the oc8 runtime has no zip command.
+- Added: scripts/render_check.py -- renders the deck and reports overflow,
+  cut-off text and shapes past the slide edge as text.
+- Modified: scripts/office/soffice.py -- every LibreOffice profile it uses is
+  hardened first (a proxy that goes nowhere, links never updated, active
+  content off, untrusted referer links blocked); outside targets other than
+  web/mail hyperlinks are removed from the input for every conversion.

@@ -254,3 +254,9 @@ An optional sandbox image, built on `agent-isolated`; it is not part of the `bac
 **MIT-CMU** (1): pillow
 
 **Fonts**: fonts-liberation (SIL OFL-1.1), fonts-dejavu (Bitstream Vera / public domain), fonts-noto-core (SIL OFL-1.1)
+
+## Office document skills (`office-skills/`, copied into `capas/microsoft365/skills/` and `capas/google_workspace/skills/`)
+
+The Word, Excel, PowerPoint and PDF skills are adapted from the `docx`, `xlsx`, `pptx` and `pdf` skills of [anthropics/skills](https://github.com/anthropics/skills) at commit `6e83444ffacecd38b93d1be8381967de84a427f6`.
+
+**Apache-2.0** (4 skills): each skill folder keeps the upstream `LICENSE.txt` and carries a `NOTICE` naming the source commit and every file oc8 changed, added, moved or removed. The upstream OOXML schema files (`scripts/office/schemas/`) are not redistributed; the validator skips schema checks without them.

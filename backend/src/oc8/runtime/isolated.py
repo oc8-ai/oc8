@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,13 @@ from oc8.config import get_settings
 from oc8.metering import check_budget, trigger_budget_hard_stop
 from oc8.observability import record_budget_exceeded
 from oc8.realtime.emit import record_activity
+from oc8.runtime.input_files import (
+    INPUT_SEEDED_KEY,
+    INPUT_SUBDIR,
+    InputFiles,
+    input_note,
+    run_input_files,
+)
 from oc8.runtime.run_state import pack_files
 from oc8.runtime.start_phase import (
     PROVISIONING,
@@ -75,7 +82,11 @@ def _owner_gid() -> int:
 
 
 async def _skill_tree(
-    db: AsyncSession, *, agent: m.Agent, tenant_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    tenant_id: uuid.UUID,
+    pinned: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """The assigned skills' own files, keyed ``<dir>/<path in the skill>``,
     and where each seeded skill landed (version id -> ``/skills/<dir>``).
@@ -86,7 +97,9 @@ async def _skill_tree(
     tree: dict[str, bytes] = {}
     paths: dict[str, str] = {}
     total = 0
-    for skill in await load_assigned_skills(db, agent=agent, tenant_id=tenant_id):
+    # `pinned`: the run's version, as /step's own load reads it -- so the
+    # skills seeded here are the ones the prompt names.
+    for skill in await load_assigned_skills(db, agent=agent, tenant_id=tenant_id, pinned=pinned):
         try:
             files = await skill_files(db, tenant_id=tenant_id, skill=skill)
         except (SkillFileError, OSError) as exc:
@@ -113,14 +126,20 @@ async def _skill_tree(
 
 
 def _seed_mode(name: str, is_dir: bool) -> int | None:
-    """Skill files are read-only, their scripts runnable; everything else
-    (the workspace) keeps `pack_files`' own modes."""
+    """Skill files are read-only, their scripts runnable. The workspace keeps
+    `pack_files`' own modes when it is owned by the shell's user
+    (``settings.sandbox_user``); with no such user it is owned by root, and
+    the image's own (non-root) user must still use it -- so it is open to
+    every user: dirs 1777 (sticky, like /tmp), files 0666. The container is
+    the run's own, so there is no one else to keep out."""
     parts = name.split("/")
-    if parts[0] != "skills":
-        return None
-    if is_dir or (len(parts) > 2 and parts[2] == "scripts"):
-        return 0o555
-    return 0o444
+    if parts[0] == "skills":
+        if is_dir or (len(parts) > 2 and parts[2] == "scripts"):
+            return 0o555
+        return 0o444
+    if not get_settings().sandbox_user:
+        return 0o1777 if is_dir else 0o666
+    return None
 
 
 def _seed(
@@ -130,7 +149,13 @@ def _seed(
     and the skills' files under `/skills`."""
     if not skill_tree:
         return (
-            pack_files(workspace_files, prefix="workspace", uid=_owner_uid(), gid=_owner_gid())
+            pack_files(
+                workspace_files,
+                prefix="workspace",
+                uid=_owner_uid(),
+                gid=_owner_gid(),
+                mode_for=_seed_mode,
+            )
             if workspace_files
             else None
         )
@@ -193,7 +218,8 @@ class DockerIsolatedRuntime:
         run_row = await db.get(m.AgentRun, run_id)
         # The step budget the container is bounded by is the one of the version
         # this run is pinned to -- the same one /step enforces.
-        pinned_definition = (await resolve_version(db, run_row, agent))["definition"]
+        pinned = await resolve_version(db, run_row, agent)
+        pinned_definition = pinned["definition"]
         task = await open_run_task(
             db,
             agent=agent,
@@ -236,7 +262,15 @@ class DockerIsolatedRuntime:
                 message=f"{agent.name} is approaching its token budget",
             )
 
-        skill_tree, skill_paths = await _skill_tree(db, agent=agent, tenant_id=tenant_id)
+        skill_tree, skill_paths = await _skill_tree(
+            db, agent=agent, tenant_id=tenant_id, pinned=pinned
+        )
+        # The conversation's files, on the run's first leg only: a later leg
+        # finds them in the workspace the leg before saved. Marked in the run
+        # context, not read off a saved workspace -- a first leg may save none.
+        inputs = InputFiles()
+        if run_row is not None and not run_row.context.get(INPUT_SEEDED_KEY):
+            inputs = await run_input_files(db, run=run_row)
         if run_row is not None:
             run_row.task_id = task_id
             ctx = dict(run_row.context)
@@ -250,6 +284,11 @@ class DockerIsolatedRuntime:
             # leg that text is the approval's focused resume instruction, not the
             # original task.
             ctx["task"] = task_text
+            if not ctx.get(INPUT_SEEDED_KEY):
+                ctx[INPUT_SEEDED_KEY] = True
+                note = input_note(inputs)
+                if note:
+                    ctx["task"] = f"{task_text}\n\n{note}"
             # That text is already flattened (`chat.turn_context`): a later leg
             # of this run -- after an answered question or an offer -- must
             # take it as it is, not prepend the transcript to it a second time.
@@ -311,6 +350,11 @@ class DockerIsolatedRuntime:
         # Whatever the previous leg left in /workspace (without output/): a
         # resume leg starts a fresh conversation, not a fresh workspace.
         workspace_files = await load_workspace(tenant_id=tenant_id, run_id=run_id)
+        if inputs.files:
+            workspace_files = {
+                **(workspace_files or {}),
+                **{f"{INPUT_SUBDIR}/{name}": raw for name, raw in inputs.files.items()},
+            }
         step_budget_s = _max_steps(pinned_definition) * 60
         spec = SandboxSpec(
             image=settings.agent_runtime_image,

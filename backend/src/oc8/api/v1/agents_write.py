@@ -50,6 +50,7 @@ from oc8.api.v1._serializers import agent_to_dto, agent_version_to_dto
 from oc8.api.v1.agents import _agent_detail_dto
 from oc8.api.v1.files import _attachment_dto, _store_upload
 from oc8.audit import append_event
+from oc8.auth import Principal
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.pdp import ToolPolicy, effective_tool_policies, missing_skill_requirements
 from oc8.authz.permissions import AGENT_VERSION_PUBLISH, KNOWLEDGE, MANAGE, perm
@@ -72,6 +73,7 @@ from oc8.departments.owner_confirmation import (
     CORE,
     SKILLS,
     TOOLS,
+    OwnersChange,
     owners_change_begins,
     owners_change_done,
 )
@@ -1338,6 +1340,8 @@ async def assign_skill(
     version = await db.get(m.SkillVersion, body.skill_version_id)
     if version is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "unknown skill version")
+    if not body.enabled:
+        return await _switch_skill_off(db, agent, version, principal, change)
     dept = await db.get(m.Department, agent.department_id)
     frame = dept.frame if dept else {}
     requires = version.definition.get("requires", {})
@@ -1415,6 +1419,56 @@ async def assign_skill(
     )
     await owners_change_done(db, change)
     return {"status": "assigned"}
+
+
+async def _switch_skill_off(
+    db: DbSession,
+    agent: m.Agent,
+    version: m.SkillVersion,
+    principal: Principal,
+    change: OwnersChange | None,
+) -> dict[str, str]:
+    """An agent-scope assignment with `enabled = false`: it keeps the skill
+    away from this agent even where it would reach it by itself
+    (`skills.runtime.auto_assigned_skills`); deleting it switches the skill
+    on again. Takes nothing the agent holds, so no requirement is checked.
+    The agent's own assignment of the same version is switched off in place."""
+    existing = (
+        await db.execute(
+            select(m.SkillAssignment).where(
+                m.SkillAssignment.tenant_id == principal.tenant_id,
+                m.SkillAssignment.agent_id == agent.id,
+                m.SkillAssignment.skill_version_id == version.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None and not existing.enabled:
+        await owners_change_done(db, change)
+        return {"status": "already_disabled"}
+    if existing is not None:
+        existing.enabled = False
+    else:
+        db.add(
+            m.SkillAssignment(
+                tenant_id=principal.tenant_id,
+                agent_id=agent.id,
+                skill_version_id=version.id,
+                enabled=False,
+            )
+        )
+    await db.flush()
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="skill.disabled",
+        resource={"agent_id": str(agent.id), "skill_version_id": str(version.id)},
+        principal=principal,
+    )
+    await owners_change_done(db, change)
+    return {"status": "disabled"}
 
 
 async def _publish_or_refuse(

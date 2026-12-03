@@ -263,12 +263,16 @@ async def chat_has_files(db: AsyncSession, context: Mapping[str, Any] | None) ->
 
 
 async def chat_files_on_path(
-    db: AsyncSession, *, session: m.ChatSession, anchor_id: uuid.UUID | None
+    db: AsyncSession,
+    *,
+    session: m.ChatSession,
+    anchor_id: uuid.UUID | None,
+    images: bool = False,
 ) -> list[m.FileAttachment]:
-    """The (non-image) files of the messages from the chat's root to
-    `anchor_id`, the turn a run answers (`chat.tree.path_to`); the person's
-    visible path when there is no anchor. A file on another branch, one not
-    sent yet, or one of another chat is not among them."""
+    """The (non-image, unless `images`) files of the messages from the chat's
+    root to `anchor_id`, the turn a run answers (`chat.tree.path_to`); the
+    person's visible path when there is no anchor. A file on another branch,
+    one not sent yet, or one of another chat is not among them."""
     path = (
         await path_to(db, session=session, message_id=anchor_id)
         if anchor_id is not None
@@ -285,7 +289,7 @@ async def chat_files_on_path(
                     m.FileAttachment.tenant_id == session.tenant_id,
                     m.FileAttachment.owner_type == "chat_message",
                     m.FileAttachment.owner_id.in_(message_ids),
-                    m.FileAttachment.is_image.is_(False),
+                    *(() if images else (m.FileAttachment.is_image.is_(False),)),
                 )
                 .order_by(m.FileAttachment.id)
             )

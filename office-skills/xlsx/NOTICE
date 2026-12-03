@@ -1,0 +1,27 @@
+This skill is derived from the "xlsx" skill in anthropics/skills
+(https://github.com/anthropics/skills), commit
+6e83444ffacecd38b93d1be8381967de84a427f6, licensed under the Apache License,
+Version 2.0 (see LICENSE.txt in this folder).
+
+Adapted for oc8 (https://github.com/oc8-ai/oc8). Changes from upstream:
+
+- Modified: SKILL.md -- oc8 name and frontmatter, absolute /skills/xlsx paths,
+  the oc8 file layout, no installs, openpyxl instead of pandas/markitdown.
+- Removed: scripts/office/schemas/ (XSD files; not redistributed).
+- Modified: scripts/office/validate.py -- the folder-entry hint names pack.py.
+- Modified: scripts/office/validators/base.py -- schema validation is skipped
+  with one printed line when the schema files are absent; every other check runs.
+- Added: scripts/office/pack.py -- packs an unpacked folder (or rewrites a
+  package) without ZIP folder entries; the oc8 runtime has no zip command.
+- Modified: scripts/recalc.py -- runs LibreOffice with the hardened profile
+  (see soffice.py); refuses an ambiguous package (duplicate member names or
+  relationship Ids, a sheet that is not a worksheet or chart sheet) and any
+  workbook whose parts call WEBSERVICE, FILTERXML or DDE or carry DDE/OLE
+  links; LibreOffice's working copy has its outside relationship targets
+  pointed at about:blank, its data connections removed and its query tables
+  disconnected; refuses a package that unpacks to more than 50 MB per member
+  or 200 MB in all, and scans every member, whatever its extension.
+- Modified: scripts/office/soffice.py -- every LibreOffice profile it uses is
+  hardened first (a proxy that goes nowhere, links never updated, active
+  content off, untrusted referer links blocked); outside targets other than
+  web/mail hyperlinks are removed from the input for every conversion.

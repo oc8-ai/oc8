@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Annotated
 from urllib.parse import urlparse
 
-from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -164,6 +165,14 @@ class Settings(BaseSettings):
     agent_runtime_mem_limit: str = "512m"
     agent_runtime_cpu_limit: float = 1.0
     agent_runtime_pids_limit: int = 256
+    # What the isolated runtime's image can do beyond the base shell, as short
+    # lowercase tokens (comma-separated in OC8_AGENT_RUNTIME_FEATURES), e.g.
+    # `office` for the office image (LibreOffice, Poppler, python-docx, ...).
+    # A capa skill that reaches agents by itself (`auto_assign`) and names
+    # `requires_runtime` applies only where every token it names is listed
+    # here. Empty: no such skill applies -- the operator opts in once the
+    # image is deployed. An explicit assignment is never gated by it.
+    agent_runtime_features: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # Which deployment owns the containers this process creates, stamped as the
     # `oc8.namespace` label (see oc8.sandbox.docker_driver). Two oc8 stacks
@@ -315,6 +324,12 @@ class Settings(BaseSettings):
     """Largest ``/workspace`` (without ``output/``) kept between legs of a run
     whose sandbox has no host directory. A larger one is dropped with a
     warning, and the next leg starts with an empty workspace."""
+    run_input_max_bytes: int = 100 * 1024 * 1024
+    """Most bytes of the conversation's files an isolated run's first leg puts
+    into ``/workspace/input/`` (``oc8.runtime.input_files``). Newest files
+    first; what does not fit is left out and named to the agent."""
+    run_input_max_files: int = 20
+    """Most files put into ``/workspace/input/``, with the same rule."""
     run_state_max_files: int = 20000
     """Most archive members (files and directories) one saved run state may
     hold. More than that and the save is refused."""
@@ -462,6 +477,15 @@ class Settings(BaseSettings):
     otel_service_name: str = "oc8"
     otel_metrics_enabled: bool = True
     otel_traces_enabled: bool = True
+
+    @field_validator("agent_runtime_features", mode="before")
+    @classmethod
+    def _split_runtime_features(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [t.strip().lower() for t in value.split(",") if t.strip()]
+        if isinstance(value, list):
+            return [str(t).strip().lower() for t in value if str(t).strip()]
+        return value
 
     @model_validator(mode="after")
     def _validate_sandbox_user(self) -> Settings:

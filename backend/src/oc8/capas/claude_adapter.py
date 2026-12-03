@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from oc8.capas.manifest import (
+    RUNTIME_FEATURE_RE,
+    SOURCE_ID_PATTERN,
     ClaudeHookAction,
     ClaudeHookMatcher,
     ClaudeHooksSpec,
@@ -51,9 +53,7 @@ def is_claude_plugin(folder: Path) -> bool:
         return True
     if (folder / HOOKS_DEFAULT).is_file():
         return True
-    if (folder / SKILLS_DIR).is_dir() and any(
-        (folder / SKILLS_DIR).glob("*/SKILL.md")
-    ):
+    if (folder / SKILLS_DIR).is_dir() and any((folder / SKILLS_DIR).glob("*/SKILL.md")):
         return True
     if (folder / AGENTS_DIR).is_dir() and any((folder / AGENTS_DIR).glob("*.md")):
         return True
@@ -168,10 +168,16 @@ def skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemp
 
 #: oc8's own skill fields a SKILL.md may carry in its frontmatter, beside
 #: Claude's `name` and `description`: a word for `category`, a list
-#: (`- item` lines) for the others. Claude ignores keys it does not know, so
-#: the same file still works as a Claude skill.
-_OC8_TEXT_FIELDS = ("category",)
-_OC8_LIST_FIELDS = ("guardrails", "requires_tools", "requires_kbs", "previous_names")
+#: (`- item` lines) for the others, and `auto_assign: true|false`. Claude
+#: ignores keys it does not know, so the same file still works as a Claude skill.
+_OC8_TEXT_FIELDS = ("category", "source_id")
+_OC8_LIST_FIELDS = (
+    "guardrails",
+    "requires_tools",
+    "requires_kbs",
+    "previous_names",
+    "requires_runtime",
+)
 
 
 def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemplateSpec:
@@ -195,6 +201,22 @@ def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTem
         if not isinstance(value, list):
             raise ManifestError(f"{path}: {key} is a list of '- item' lines")
         extra[key] = [str(item) for item in value if str(item).strip()]
+    auto_assign = meta.get("auto_assign")
+    if auto_assign is not None:
+        if auto_assign not in ("true", "false"):
+            raise ManifestError(f"{path}: auto_assign is true or false")
+        extra["auto_assign"] = auto_assign == "true"
+        if extra["auto_assign"] and not extra.get("requires_tools"):
+            # A skill that needs no tool would reach every agent with a shell.
+            raise ManifestError(f"{path}: auto_assign needs requires_tools")
+    source_id = extra.get("source_id")
+    if source_id is not None and not re.fullmatch(SOURCE_ID_PATTERN, source_id):
+        raise ManifestError(f"{path}: source_id {source_id!r} is not a valid id")
+    for token in extra.get("requires_runtime", []):
+        if not RUNTIME_FEATURE_RE.fullmatch(token):
+            raise ManifestError(
+                f"{path}: requires_runtime entry {token!r} is not a short lowercase token"
+            )
     return SkillTemplateSpec(
         name=candidate.name,
         description=candidate.description,
@@ -238,11 +260,7 @@ def _collect_skills(folder: Path, manifest: dict[str, Any]) -> list[SkillTemplat
                 continue
             direct = skills_root / "SKILL.md"
             if direct.is_file():
-                add(
-                    _skill_from_md(
-                        direct, reference_root=str(skills_root.relative_to(folder))
-                    )
-                )
+                add(_skill_from_md(direct, reference_root=str(skills_root.relative_to(folder))))
                 continue
             for sub in sorted(skills_root.iterdir()):
                 skill_md = sub / "SKILL.md"
@@ -270,7 +288,11 @@ def _collect_skills(folder: Path, manifest: dict[str, Any]) -> list[SkillTemplat
                 text = md.read_text(encoding="utf-8")
                 candidate = parse_skill(text, path=str(md), budget_tokens=0)
                 if candidate is None:
-                    add(SkillTemplateSpec(name=md.stem.replace("_", " ").title(), instruction=text.strip()))
+                    add(
+                        SkillTemplateSpec(
+                            name=md.stem.replace("_", " ").title(), instruction=text.strip()
+                        )
+                    )
                 else:
                     add(
                         SkillTemplateSpec(
@@ -286,7 +308,9 @@ def _collect_agents(folder: Path, manifest: dict[str, Any]) -> list[TemplateAgen
     agents: list[TemplateAgent] = []
     for agents_root in _resolve_paths(folder, manifest.get("agents"), folder / AGENTS_DIR):
         if agents_root.is_file() and agents_root.suffix == ".md":
-            agents.append(_parse_agent_md(agents_root.read_text(encoding="utf-8"), path=str(agents_root)))
+            agents.append(
+                _parse_agent_md(agents_root.read_text(encoding="utf-8"), path=str(agents_root))
+            )
         elif agents_root.is_dir():
             for md in sorted(agents_root.glob("*.md")):
                 agents.append(_parse_agent_md(md.read_text(encoding="utf-8"), path=str(md)))
@@ -440,7 +464,7 @@ def _infer_type(
 def _unsupported_warnings(manifest: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
     for key in _UNSUPPORTED_COMPONENTS:
-        if key in manifest and manifest[key]:
+        if manifest.get(key):
             warnings.append(f"Claude component {key!r} is not supported in oc8 v1")
     return warnings
 
@@ -450,9 +474,7 @@ def adapt_claude_plugin(folder: Path, *, plugin_id: str) -> tuple[dict[str, Any]
     manifest_json = _read_plugin_json(folder)
     name = str(manifest_json.get("name") or plugin_id).strip()
     if name != plugin_id:
-        raise ManifestError(
-            f"folder name {plugin_id!r} does not match Claude plugin name {name!r}"
-        )
+        raise ManifestError(f"folder name {plugin_id!r} does not match Claude plugin name {name!r}")
 
     warnings = _unsupported_warnings(manifest_json)
     skills = _collect_skills(folder, manifest_json)
@@ -552,7 +574,7 @@ def merge_claude_and_oc8(
         "depends",
         "provides",
     ):
-        if key in oc8_table and oc8_table[key]:
+        if oc8_table.get(key):
             merged[key] = oc8_table[key]
 
     if oc8_table.get("type"):
@@ -607,10 +629,25 @@ def merge_claude_and_oc8(
         merged["claude_hooks"] = claude_table["claude_hooks"]
 
     # Permissions: union
-    perms = list(dict.fromkeys(list(merged.get("permissions") or []) + claude_hook_permissions(
-        ClaudeHooksSpec.model_validate(merged["claude_hooks"]) if merged.get("claude_hooks") else None
-    )))
+    perms = list(
+        dict.fromkeys(
+            list(merged.get("permissions") or [])
+            + claude_hook_permissions(
+                ClaudeHooksSpec.model_validate(merged["claude_hooks"])
+                if merged.get("claude_hooks")
+                else None
+            )
+        )
+    )
     if perms:
         merged["permissions"] = perms
+
+    # Every other oc8 key the Claude half does not set (event triggers,
+    # deferred permissions, personal settings, ...) is the capa's own and is
+    # kept: adding skills/<slug>/SKILL.md to a capa must not drop them.
+    for key, value in oc8_table.items():
+        if key in ("skill_template", "skill_pack") or key in merged or key in claude_table:
+            continue
+        merged[key] = value
 
     return merged

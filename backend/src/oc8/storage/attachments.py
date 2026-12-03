@@ -38,10 +38,23 @@ INLINE_ATTACHMENT_CHARS = 20_000
 #: The `index_status` values under which a chat file's full text is stored
 #: beside it and the turn gets a note instead of the text.
 INDEXED_STATUSES = ("queued", "indexed")
+DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+PPTX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+#: Office documents by extension: `mimetypes` knows them only from the host's
+#: mime tables, which a slim image does not have -- a deck an agent wrote
+#: would otherwise be stored as `application/octet-stream` and skipped.
+OFFICE_CONTENT_TYPES_BY_EXTENSION = {
+    ".pdf": "application/pdf",
+    ".docx": DOCX_CONTENT_TYPE,
+    ".xlsx": XLSX_CONTENT_TYPE,
+    ".pptx": PPTX_CONTENT_TYPE,
+}
 ALLOWED_CONTENT_TYPES = {
     "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    DOCX_CONTENT_TYPE,
+    XLSX_CONTENT_TYPE,
+    PPTX_CONTENT_TYPE,
     "text/csv",
     "text/plain",
     "text/markdown",
@@ -100,15 +113,16 @@ ALLOWED_CONTENT_TYPES |= SOURCE_CONTENT_TYPES
 IMAGE_CONTENT_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 _BINARY_EXTRACT_TYPES = {
     "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    DOCX_CONTENT_TYPE,
+    XLSX_CONTENT_TYPE,
+    PPTX_CONTENT_TYPE,
 }
 
 
 def content_type_for(filename: str) -> str:
     """The content type a file is stored under, from its name alone."""
     ext = posixpath.splitext(filename)[1].lower()
-    known = SOURCE_CONTENT_TYPES_BY_EXTENSION.get(ext)
+    known = SOURCE_CONTENT_TYPES_BY_EXTENSION.get(ext) or OFFICE_CONTENT_TYPES_BY_EXTENSION.get(ext)
     if known is not None:
         return known
     return mimetypes.guess_type(filename)[0] or "application/octet-stream"

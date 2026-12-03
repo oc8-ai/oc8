@@ -125,6 +125,14 @@ async def _materialise_one_skill(
             else None
         ),
     }
+    if spec.auto_assign:
+        # Only when set: a key every shipped skill gained would read as new
+        # content and give each of them a new version on the next enable.
+        definition["auto_assign"] = True
+    if spec.source_id:
+        definition["source_id"] = spec.source_id
+    if spec.requires_runtime:
+        definition["requires_runtime"] = list(spec.requires_runtime)
     try:
         parse_definition(definition)
     except SkillDefinitionError as exc:

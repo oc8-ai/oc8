@@ -145,6 +145,24 @@ def extract_text(*, content: str, content_type: str) -> str:
         except Exception as exc:
             raise IngestionError(f"failed to parse XLSX: {exc}") from exc
         return "\n".join(lines).strip()
+    if content_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        import pptx
+
+        try:
+            raw = base64.b64decode(content)
+            deck = pptx.Presentation(io.BytesIO(raw))
+            slides = []
+            for number, slide in enumerate(deck.slides, start=1):
+                texts = [
+                    shape.text_frame.text
+                    for shape in slide.shapes
+                    if shape.has_text_frame and shape.text_frame.text.strip()
+                ]
+                if texts:
+                    slides.append(f"Slide {number}:\n" + "\n".join(texts))
+        except Exception as exc:  # python-pptx raises assorted zip/xml errors on garbage input
+            raise IngestionError(f"failed to parse PPTX: {exc}") from exc
+        return "\n\n".join(slides).strip()
     if content_type == "text/csv":
         import csv as csv_module
 

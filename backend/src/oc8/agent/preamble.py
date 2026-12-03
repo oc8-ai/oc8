@@ -825,7 +825,9 @@ async def build_run_preamble(
     if boards_text is not None:
         messages.append(NeutralMessage(role="system", content=boards_text))
 
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=tenant_id, pinned=pinned
+    )
     if copilot_member is not None:
         # The Copilot in a person's own chat: their skill set on top of what
         # it offers everyone (`oc8.copilot.member_skills`). Nobody else's
