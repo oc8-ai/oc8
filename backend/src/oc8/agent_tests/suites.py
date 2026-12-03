@@ -5,7 +5,7 @@ judge as its run ends.
 A suite moves on in two ways: the executor grades a rehearsal as soon as it
 ends (`schedule_grading`), and housekeeping (`sweep_all_suites`) grades any
 ended run nobody graded -- a worker can die in between -- and fails a suite
-still running after `SUITE_TIMEOUT`, so none stays `running` for ever.
+that made no progress for `SUITE_TIMEOUT`, so none stays `running` for ever.
 
 Several functions here COMMIT the session they are given: starting a case is
 `enqueue_run`, which commits. They re-bind the tenant afterwards, so the
@@ -35,10 +35,13 @@ logger = logging.getLogger(__name__)
 
 #: Cases of one suite running at the same time.
 MAX_PARALLEL = 3
-#: A suite still running after this long is failed by housekeeping.
+#: An open suite where no case started or was graded for this long is failed
+#: by housekeeping.
 SUITE_TIMEOUT = dt.timedelta(minutes=30)
 SUITE_EVENT = "agent_test.suite"
 TIMED_OUT = "Timed out"
+#: The cancellation kind of a rehearsal stopped because its suite timed out.
+TIMED_OUT_KIND = "agent_test_timed_out"
 
 _OPEN_STATES = ("queued", "running")
 _TERMINAL_STATES = tuple(state.value for state in TERMINAL)
@@ -239,6 +242,7 @@ async def _verdict(
         case=case,
         answer=output if isinstance(output, str) else "",
         tool_calls=list(ctx.get("toolCalls") or []),
+        run=run,
         contains_restricted=bool(ctx.get("contains_restricted")),
     )
 
@@ -323,8 +327,10 @@ async def _advance(db: AsyncSession, suite: m.AgentTestSuiteRun) -> None:
 
 async def sweep_suites(db: AsyncSession) -> None:
     """One housekeeping pass over the session's tenant: grade every ended
-    rehearsal still pending, then fail suites running past `SUITE_TIMEOUT`.
-    Commits."""
+    rehearsal still pending, then fail open suites with no progress for
+    `SUITE_TIMEOUT`. One run or suite that fails is logged and skipped; the
+    rest of the pass goes on. Commits."""
+    tenant_id = uuid.UUID(str(await db.scalar(text("SELECT current_setting('app.tenant_id')"))))
     ended = (
         (
             await db.execute(
@@ -345,47 +351,109 @@ async def sweep_suites(db: AsyncSession) -> None:
         .all()
     )
     for run_id in ended:
-        await grade_finished(db, run_id)
+        try:
+            await grade_finished(db, run_id)
+        except Exception:
+            logger.exception("agent tests: grading run %s failed in the sweep", run_id)
+            await db.rollback()
+            await _rebind(db, tenant_id)
 
+    for suite_id in await _stalled_suites(db):
+        try:
+            await _time_out(db, suite_id)
+        except Exception:
+            logger.exception("agent tests: timing out suite %s failed", suite_id)
+            await db.rollback()
+            await _rebind(db, tenant_id)
+
+
+async def _stalled_suites(db: AsyncSession) -> list[uuid.UUID]:
+    """Open suites where nothing moved for `SUITE_TIMEOUT`: no case started
+    or graded. A result's `updated_at` moves on both (its run is stamped on
+    start, its verdict on grading), so the newest one is the suite's last
+    progress. Not the suite's age: an agent runs one run at a time
+    (`take_run_slot`), so a big suite may rightly take longer."""
+    last_progress = (
+        select(func.max(m.AgentTestResult.updated_at))
+        .where(m.AgentTestResult.suite_run_id == m.AgentTestSuiteRun.id)
+        .scalar_subquery()
+    )
     cutoff = dt.datetime.now(dt.UTC) - SUITE_TIMEOUT
-    stale = (
+    return list(
         (
             await db.execute(
                 select(m.AgentTestSuiteRun.id).where(
                     m.AgentTestSuiteRun.state.in_(_OPEN_STATES),
-                    m.AgentTestSuiteRun.started_at < cutoff,
+                    func.coalesce(last_progress, m.AgentTestSuiteRun.started_at) < cutoff,
                 )
             )
         )
         .scalars()
         .all()
     )
-    for suite_id in stale:
-        suite = await db.get(
-            m.AgentTestSuiteRun, suite_id, with_for_update=True, populate_existing=True
+
+
+async def _time_out(db: AsyncSession, suite_id: uuid.UUID) -> None:
+    """Fail a stalled suite: its pending cases become errors and its open
+    rehearsals are cancelled, so they stop spending tokens."""
+    from oc8.runtime.cancellation import record_operator_cancel
+
+    suite = await db.get(
+        m.AgentTestSuiteRun, suite_id, with_for_update=True, populate_existing=True
+    )
+    if suite is None or suite.state not in _OPEN_STATES:
+        return
+    pending = (
+        (
+            await db.execute(
+                select(m.AgentTestResult)
+                .where(
+                    m.AgentTestResult.suite_run_id == suite.id,
+                    m.AgentTestResult.verdict == "pending",
+                )
+                .with_for_update()
+            )
         )
-        if suite is None or suite.state not in _OPEN_STATES:
-            continue
-        pending = (
-            (
-                await db.execute(
-                    select(m.AgentTestResult)
-                    .where(
-                        m.AgentTestResult.suite_run_id == suite.id,
-                        m.AgentTestResult.verdict == "pending",
-                    )
-                    .with_for_update()
+        .scalars()
+        .all()
+    )
+    for result in pending:
+        result.verdict = "error"
+        result.reason = TIMED_OUT
+    suite.errored += len(pending)
+    # By the suite named in the run's context, not `agent_run_id`: a run
+    # enqueued just before a crash may not carry its result's stamp.
+    open_runs = (
+        (
+            await db.execute(
+                select(m.AgentRun).where(
+                    m.AgentRun.agent_id == suite.agent_id,
+                    m.AgentRun.source == REHEARSAL_SOURCE,
+                    m.AgentRun.context["rehearsal"]["suite_run_id"].astext == str(suite.id),
+                    m.AgentRun.state.notin_(_TERMINAL_STATES),
                 )
             )
-            .scalars()
-            .all()
         )
-        for result in pending:
-            result.verdict = "error"
-            result.reason = TIMED_OUT
-        suite.errored += len(pending)
-        logger.warning("agent test suite %s timed out with %d cases left", suite.id, len(pending))
-        await _finish(db, suite, "failed")
+        .scalars()
+        .all()
+    )
+    for run in open_runs:
+        await record_operator_cancel(
+            db,
+            run=run,
+            principal=None,
+            actor_id=None,
+            resource_extra={"reason": TIMED_OUT_KIND, "agent_test_suite_id": str(suite.id)},
+            cancellation_kind=TIMED_OUT_KIND,
+            actor_type="system",
+        )
+    logger.warning(
+        "agent test suite %s timed out: %d cases left, %d runs cancelled",
+        suite.id,
+        len(pending),
+        len(open_runs),
+    )
+    await _finish(db, suite, "failed")
 
 
 async def sweep_all_suites() -> None:

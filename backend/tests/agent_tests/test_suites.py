@@ -277,15 +277,36 @@ async def test_no_suite_without_cases(app_session: AppSessionFactory) -> None:
         await _start(app_session, agent, member_id)
 
 
-async def test_a_stuck_suite_is_failed_after_30_minutes(app_session: AppSessionFactory) -> None:
-    agent, member_id = await _agent_with_cases(app_session, 4)
-    suite_id = await _start(app_session, agent, member_id)
+async def _age(
+    app_session: AppSessionFactory,
+    agent: m.Agent,
+    suite_id: uuid.UUID,
+    *,
+    started: int,
+    progressed: int,
+) -> None:
+    """Start the suite `started` minutes ago; its last case started or graded
+    `progressed` minutes ago."""
+    now = dt.datetime.now(dt.UTC)
     async with app_session(agent.tenant_id) as db:
         await db.execute(
             update(m.AgentTestSuiteRun)
             .where(m.AgentTestSuiteRun.id == suite_id)
-            .values(started_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=31))
+            .values(started_at=now - dt.timedelta(minutes=started))
         )
+        await db.execute(
+            update(m.AgentTestResult)
+            .where(m.AgentTestResult.suite_run_id == suite_id)
+            .values(updated_at=now - dt.timedelta(minutes=progressed))
+        )
+
+
+async def test_a_stuck_suite_is_failed_after_30_minutes(app_session: AppSessionFactory) -> None:
+    """No case started or graded for 30 minutes: the suite fails, its pending
+    cases are errors and its open rehearsals are cancelled."""
+    agent, member_id = await _agent_with_cases(app_session, 4)
+    suite_id = await _start(app_session, agent, member_id)
+    await _age(app_session, agent, suite_id, started=45, progressed=31)
     async with app_session(agent.tenant_id) as db:
         await sweep_suites(db)
 
@@ -295,6 +316,76 @@ async def test_a_stuck_suite_is_failed_after_30_minutes(app_session: AppSessionF
     assert [r.verdict for r in results] == ["error"] * 4
     assert {r.reason for r in results} == {"Timed out"}
     assert suite.errored == 4
+    runs = await _rehearsals(app_session, agent.tenant_id)
+    assert len(runs) == 3
+    async with app_session(agent.tenant_id) as db:
+        cancels = (
+            (
+                await db.execute(
+                    select(m.RunCancellation).where(
+                        m.RunCancellation.run_id.in_([run.id for run in runs])
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(cancels) == 3
+    assert {c.cancellation_kind for c in cancels} == {suites.TIMED_OUT_KIND}
+
+
+async def test_an_old_suite_that_still_progresses_is_not_failed(
+    app_session: AppSessionFactory,
+) -> None:
+    """An agent runs one run at a time, so a big suite may take longer than
+    30 minutes: only a suite that stopped moving is failed."""
+    agent, member_id = await _agent_with_cases(app_session, 4)
+    suite_id = await _start(app_session, agent, member_id)
+    await _age(app_session, agent, suite_id, started=90, progressed=5)
+    async with app_session(agent.tenant_id) as db:
+        await sweep_suites(db)
+
+    suite, results = await _suite(app_session, agent, suite_id)
+    assert suite.state == "running"
+    assert {r.verdict for r in results} == {"pending"}
+    async with app_session(agent.tenant_id) as db:
+        assert (await db.execute(select(m.RunCancellation))).scalars().all() == []
+
+
+async def test_a_failing_grade_does_not_stop_the_sweep(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One run whose grading raises is logged and skipped: another suite of
+    the tenant is still timed out in the same pass."""
+    graded, _graded_member = await _agent_with_cases(app_session, 1)
+    suite_a = await _start(app_session, graded, _graded_member)
+    (run,) = await _rehearsals(app_session, graded.tenant_id)
+    await _finish(app_session, run, grade=False)
+    stuck = await _make_agent(app_session, tenant_id=graded.tenant_id, name="Stuck")
+    async with app_session(graded.tenant_id) as db:
+        db.add(
+            m.AgentTestCase(
+                tenant_id=graded.tenant_id,
+                agent_id=stuck.id,
+                title="t",
+                input="q",
+                expectation="e",
+            )
+        )
+    suite_b = await _start(app_session, stuck, _graded_member)
+    await _age(app_session, stuck, suite_b, started=40, progressed=40)
+
+    async def boom(_db: Any, _run_id: uuid.UUID) -> None:
+        raise RuntimeError("judge exploded")
+
+    monkeypatch.setattr(suites, "grade_finished", boom)
+    async with app_session(graded.tenant_id) as db:
+        await sweep_suites(db)
+
+    still, _results = await _suite(app_session, graded, suite_a)
+    timed_out, _results = await _suite(app_session, stuck, suite_b)
+    assert still.state == "running"
+    assert timed_out.state == "failed"
 
 
 async def test_the_sweep_grades_a_finished_run_nobody_graded(
