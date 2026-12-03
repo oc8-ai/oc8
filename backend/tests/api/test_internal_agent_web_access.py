@@ -145,7 +145,7 @@ async def test_an_unclear_host_is_refused_on_a_copilot_chat_and_never_fetched(
 
 
 async def _member_chat_run(
-    db: Any, tenant: uuid.UUID, *, assistant: bool = False
+    db: Any, tenant: uuid.UUID, *, assistant: bool = False, personal: bool = False
 ) -> tuple[m.Agent, m.AgentRun, m.OrgMember]:
     """An isolated agent's chat turn its conversation's own member wrote; the
     member holds a seat in the agent's department."""
@@ -156,6 +156,14 @@ async def _member_chat_run(
     )
     db.add(member)
     await db.flush()
+    if personal:
+        # The member's own personal department (closed frame, owned by them).
+        department = await db.get(m.Department, agent.department_id)
+        assert department is not None
+        department.kind = "personal"
+        department.owner_member_id = member.id
+        department.frame = {**(department.frame or {}), "closed": True}
+        await db.flush()
     db.add(
         m.OrgMemberDepartment(
             tenant_id=tenant,
@@ -307,6 +315,84 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
     assert person[0].payload["scope"] == "a.example"
     assert [c.status for c in stages] == ["pending"]
     assert stages[0].department_id == dept_id
+
+
+async def test_a_personal_agents_web_card_asks_its_owner_once(
+    app_session: AppSessionFactory, fetched: list[str], redis_url: str
+) -> None:
+    """A personal agent in its owner's chat: one card, the owner's, with no
+    personal-department stage after it; always allow then clears the next
+    turn's card."""
+    from oc8.approvals import decide_approval
+    from oc8.approvals.allow_rules import (
+        auto_decide_by_rules,
+        create_rule_from_approval,
+        rule_eligible,
+    )
+    from oc8.approvals.repo import department_after_person
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_principal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, member = await _member_chat_run(db, tenant, personal=True)
+        agent_id, run_id, member_id = agent.id, run.id, member.id
+    code, body = await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": _URL})
+    assert code == 200, body
+    (card,) = await _cards(tenant, app_session)
+    assert card.payload["direct_access"]["decider"] == "member"
+    assert card.payload["direct_access"]["department_id"] is None
+    assert department_after_person(card) is None
+    assert rule_eligible(card)
+
+    async with app_session(tenant) as db:
+        card = await db.get(m.ApprovalRequest, card.id)
+        assert card is not None
+        stored = await db.get(m.AgentRun, run_id)
+        assert stored is not None
+        stored.state = "waiting_for_approval"
+        await db.flush()
+        principal = Principal(subject="anna", tenant_id=tenant, role="member")
+        seated, scope = await scope_for_principal(db, principal, upsert=True)
+        assert seated is not None
+        decided = await decide_approval(
+            db,
+            card,
+            decision="approve",
+            tenant_id=tenant,
+            actor=HumanActor(principal=principal, member=seated, scope=scope),
+        )
+        assert decided.resumed_run_id == run_id
+        assert await _department_stages(db, tenant) == []
+        await create_rule_from_approval(db, approval=card, member_id=member_id)
+        later = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent_id,
+            task_id=stored.task_id,
+            state="running",
+            source="chat",
+            context={
+                k: v for k, v in stored.context.items() if k not in ("harness", "isolated_result")
+            }
+            | {"turn_message": "Und jetzt?"},
+        )
+        stored.state = "done"
+        db.add(later)
+        await db.flush()
+        later_id = later.id
+    code, body = await _post_tool(
+        tenant, agent_id, later_id, "fetch_url", {"url": "https://a.example/y"}, call_id="c2"
+    )
+    assert code == 200, body
+    assert body["status"] == "waiting_for_approval", body
+    async with app_session(tenant) as db:
+        later = await db.get(m.AgentRun, later_id)
+        assert later is not None
+        later.state = "waiting_for_approval"
+        await db.flush()
+        assert await auto_decide_by_rules(db, run=later) == [later_id]
+        assert await _department_stages(db, tenant) == []
+    assert all(c.status == "approved" for c in await _cards(tenant, app_session))
 
 
 async def _department_stages(db: Any, tenant: uuid.UUID) -> list[m.ApprovalRequest]:

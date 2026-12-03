@@ -97,8 +97,10 @@ host itself.
   too, and the agent goes on only after both. A host you wrote in your
   message yourself does not ask at all. On your card **Always allow
   example.com** (or **Always allow web search**) answers your part for that
-  host from then on; the department is still asked each time. Review and
-  revoke these rules under **Profile → Always-allowed tools**.
+  host from then on; the department is still asked each time. Your own
+  personal agent asks only you: there is no department step, so the rule
+  answers its card entirely. Review and revoke these rules under
+  **Profile → Always-allowed tools**.
 - On a schedule, a trigger or a handed-on task nobody is chatting, so the
   card goes to the agent's department approvers, and the run waits until one
   of them answers. Such cards offer no "always allow": an agent that searches

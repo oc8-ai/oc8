@@ -236,7 +236,7 @@ async def test_an_unclear_host_is_refused_on_the_routine_path_and_never_fetched(
 
 
 async def _member_chat(
-    db: Any, tenant: uuid.UUID, said: str, *, assistant: bool, **turn: Any
+    db: Any, tenant: uuid.UUID, said: str, *, assistant: bool, personal: bool = False, **turn: Any
 ) -> tuple[m.Agent, m.AgentRun, m.OrgMember]:
     """A chat turn the conversation's own member wrote at the composer, for
     the Copilot or for an ordinary agent; the member holds a seat in the
@@ -250,6 +250,14 @@ async def _member_chat(
     )
     db.add(member)
     await db.flush()
+    if personal:
+        # The member's own personal department (closed frame, owned by them).
+        department = await db.get(m.Department, agent.department_id)
+        assert department is not None
+        department.kind = "personal"
+        department.owner_member_id = member.id
+        department.frame = {**(department.frame or {}), "closed": True}
+        await db.flush()
     db.add(
         m.OrgMemberDepartment(
             tenant_id=tenant,
@@ -421,6 +429,81 @@ async def test_a_web_card_on_the_members_own_chat_turn_is_theirs_and_always_allo
             assert await auto_decide_by_rules(db, run=later) == []
         # Nothing ran here: the resumed legs are the executor's.
         assert fetched == []
+
+
+async def test_a_personal_agents_web_card_asks_its_owner_once(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    fetched: list[str],
+    redis_url: str,
+) -> None:
+    """A personal agent in its owner's chat: one card, the owner's, with no
+    personal-department stage after it (only that owner would decide it);
+    always allow then clears the next turn's card."""
+    from oc8.agent.engine import run_agent
+    from oc8.approvals import decide_approval
+    from oc8.approvals.allow_rules import (
+        auto_decide_by_rules,
+        create_rule_from_approval,
+        rule_eligible,
+    )
+    from oc8.approvals.repo import department_after_person
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_principal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        monkeypatch.setattr(
+            "oc8.agent.engine.stream_completion_with_fallback",
+            _ScriptedStream([_turn("", _fetch("c1", "https://other.example/x")), _turn("x")]),
+        )
+        agent, run, member = await _member_chat(
+            db, tenant, "Vergleich das mit named.example/a", assistant=False, personal=True
+        )
+        first = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert first.status == "waiting_for_approval", first
+        (card,) = await _approvals(db, tenant)
+        assert card.payload["direct_access"]["decider"] == "member"
+        assert card.payload["direct_access"]["department_id"] is None
+        assert department_after_person(card) is None
+        assert rule_eligible(card)
+
+        run.state = "waiting_for_approval"
+        await db.flush()
+        principal = Principal(subject="anna", tenant_id=tenant, role="member")
+        seated, scope = await scope_for_principal(db, principal, upsert=True)
+        assert seated is not None and seated.id == member.id
+        decided = await decide_approval(
+            db,
+            card,
+            decision="approve",
+            tenant_id=tenant,
+            actor=HumanActor(principal=principal, member=seated, scope=scope),
+        )
+        assert decided.resumed_run_id == run.id
+        assert await _department_stages(db, tenant) == []
+        await create_rule_from_approval(db, approval=card, member_id=member.id)
+        run.state = "done"
+        await db.flush()
+
+        session = await db.get(m.ChatSession, uuid.UUID(run.context["chat_session_id"]))
+        assert session is not None
+        later = await _turn_run(db, tenant, agent, session, member, "Und named.example/b?")
+        monkeypatch.setattr(
+            "oc8.agent.engine.stream_completion_with_fallback",
+            _ScriptedStream([_turn("", _fetch("c2", "https://other.example/y")), _turn("x")]),
+        )
+        second = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=later.id
+        )
+        assert second.status == "waiting_for_approval", second
+        later.state = "waiting_for_approval"
+        await db.flush()
+        assert await auto_decide_by_rules(db, run=later) == [later.id]
+        assert await _department_stages(db, tenant) == []
+        assert all(c.status == "approved" for c in await _approvals(db, tenant))
 
 
 async def _department_stages(db: Any, tenant: uuid.UUID) -> list[m.ApprovalRequest]:

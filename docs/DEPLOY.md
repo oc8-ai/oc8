@@ -763,9 +763,10 @@ connections themselves.
   upgrade. Once approved, later fetches to that host (or later searches)
   pass for the rest of that run. A host is exact (`example.com` does not
   cover `sub.example.com`). A redirect may move between `example.com` and
-  `www.example.com` under one approval; a redirect to any other host is
-  not followed -- the fetch ends with an error naming that host, and the
-  agent has to call `fetch_url` on it directly, which then asks. Nothing asks when the person in a chat approved it themselves:
+  `www.example.com` under one approval; a redirect to a host nobody
+  approved is not followed -- the fetch ends with an error naming that
+  host, and the agent has to call `fetch_url` on it directly, which then
+  asks. Nothing asks when the person in a chat approved it themselves:
   a host they wrote in their own message, or a search on a Copilot message
   they sent with **Web** on. A call the tool would refuse anyway (the
   agent's web search switched off, a restricted run, the per-run search or
@@ -777,12 +778,13 @@ connections themselves.
   search), for that agent and person. For an agent that works in a
   department, that department's approvers are asked next, once the person
   approved, exactly as for a direct write a department's policy holds; a
-  rule answers only the person's card, never that department stage. Only
-  the Copilot's web cards are the person's alone. Cards on every other run
-  stay with the agent's department approvers and offer no rule, so a
-  scheduled agent's web cards need approving on each run. Migration 0152 adds the
-  nullable column `tool_allow_rule.scope` and widens the live-rule unique
-  index by it; existing rules keep their meaning (the whole tool). A
+  rule answers only the person's card, never that department stage. The
+  Copilot's web cards, and a personal agent's in its owner's own chat, are
+  the person's alone. Cards on every other run stay with the agent's
+  department approvers and offer no rule, so a scheduled agent's web
+  cards need approving on each run. Migration 0152 adds the nullable
+  column `tool_allow_rule.scope` and widens the live-rule unique index by
+  it; existing rules keep their meaning (the whole tool). A
   downgrade deletes every rule that has a scope (all "always allow <host>"
   and "always allow web search" rules) before it drops the column. On
   Kubernetes the isolated runtime now asks the provisioner for

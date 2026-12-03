@@ -369,9 +369,10 @@ async def web_hold(
     `direct_hold` keeps a holding department's: once the person approved
     (themselves or by a rule, which only ever answers the person's card),
     the agent's department approvers are asked
-    (`approvals.repo.department_after_person`). Only the Copilot (the
-    tenant assistant), which acts for the person alone, has no second
-    stage."""
+    (`approvals.repo.department_after_person`). No second stage for the
+    Copilot (the tenant assistant), which acts for the person alone, nor for
+    a personal agent in its owner's chat, whose department's card only that
+    same owner would decide."""
     from oc8.agent.harness.stages.b_web_access import WEB_SEARCH_SCOPE
     from oc8.runtime.fencing import one_line
 
@@ -385,6 +386,19 @@ async def web_hold(
         label = one_line(scope, 120)
         title, title_de = f"{who} wants to open {label}", f"{who} möchte {label} öffnen"
     holding = None if agent.is_tenant_assistant else agent.department_id
+    if holding is not None:
+        from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+
+        department = await db.get(m.Department, holding)
+        if (
+            department is not None
+            and department.kind == DEPARTMENT_KIND_PERSONAL
+            and department.owner_member_id == direct.member_id
+        ):
+            # A personal agent in its owner's own chat: the department's stage
+            # would ask the same person again (only its owner decides a
+            # personal department's card), and no rule could ever answer it.
+            holding = None
     extra: dict[str, Any] = {
         "direct_access": {
             "member_id": str(direct.member_id),
