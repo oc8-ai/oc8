@@ -71,14 +71,22 @@ def main():
     slide_w, slide_h = Emu(prs.slide_width).pt, Emu(prs.slide_height).pt
     problems = []
     with tempfile.TemporaryDirectory() as tmp:
-        run_soffice(["--headless", "--convert-to", "pdf", "--outdir", tmp, str(deck)],
-                    capture_output=True, timeout=180)
+        try:
+            run_soffice(["--headless", "--convert-to", "pdf", "--outdir", tmp, str(deck)],
+                        capture_output=True, timeout=180)
+        except subprocess.TimeoutExpired:
+            print(f"Error: LibreOffice did not render {deck} within 180s; could not check")
+            return 2
         pdf = Path(tmp) / (deck.stem + ".pdf")
         if not pdf.is_file():
             print(f"Error: LibreOffice did not render {deck}")
             return 2
-        html = subprocess.run(["pdftotext", "-bbox", str(pdf), "-"], capture_output=True,
-                              text=True, check=False).stdout
+        try:
+            html = subprocess.run(["pdftotext", "-bbox", str(pdf), "-"], capture_output=True,
+                                  text=True, check=False, timeout=120).stdout
+        except subprocess.TimeoutExpired:
+            print(f"Error: pdftotext did not read the render of {deck} within 120s; could not check")
+            return 2
     pages = _PAGE.findall(html)
     slides = list(prs.slides)
     if len(pages) != len(slides):

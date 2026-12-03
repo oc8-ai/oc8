@@ -6,7 +6,7 @@ every capa discovery root (a folder with a root SKILL.md would otherwise be
 discovered as a capa of its own). This script writes
 ``capas/<capa>/skills/<slug>/`` for every capa in ``CAPAS``, replacing the one
 per-capa value ``{{REQUIRES_TOOL}}`` in each SKILL.md, and removes files the
-source no longer has.
+source no longer has. File contents and the executable bit must match.
 
     python scripts/sync_office_skills.py           # write the copies
     python scripts/sync_office_skills.py --check   # list differences, exit 1 if any
@@ -33,6 +33,11 @@ def _source_files(skill_dir: Path) -> dict[str, Path]:
         for path in sorted(skill_dir.rglob("*"))
         if path.is_file() and not _IGNORED & set(path.relative_to(skill_dir).parts)
     }
+
+
+def _executable(path: Path) -> bool:
+    """The one mode bit git keeps."""
+    return bool(path.stat().st_mode & 0o111)
 
 
 def _content(path: Path, rel: str, requires_tool: str) -> bytes:
@@ -71,7 +76,11 @@ def sync(repo_root: Path, *, check: bool) -> list[str]:
         expected = _expected(source, requires_tool)
         for rel, (data, origin) in expected.items():
             target = skills_dir / rel
-            if target.is_file() and target.read_bytes() == data:
+            if (
+                target.is_file()
+                and target.read_bytes() == data
+                and _executable(target) == _executable(origin)
+            ):
                 continue
             differences.append(f"capas/{capa}/skills/{rel}")
             if not check:

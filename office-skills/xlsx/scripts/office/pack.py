@@ -7,15 +7,39 @@ Usage:
     python pack.py <unpacked_dir> <out.docx|.pptx|.xlsx>
     python pack.py <packed_file> <out_file>     # same file twice rewrites it in place
 
-[Content_Types].xml goes first; nothing outside the folder is followed.
+[Content_Types].xml goes first. Symbolic links in the folder are skipped (and
+named), so nothing outside it is packed; a packed input may contain none.
 """
 
+import os
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
 from helpers import OOXML_FAMILY, rezip, safe_extract
+
+
+def _without_links(source: Path, scratch: Path) -> list[str]:
+    """Copy `source` into `scratch` leaving out every symbolic link; returns
+    the links left out."""
+    skipped = []
+    for folder, dirs, files in os.walk(source, followlinks=False):
+        here = Path(folder)
+        for name in list(dirs):
+            if (here / name).is_symlink():
+                skipped.append((here / name).relative_to(source).as_posix())
+                dirs.remove(name)
+        for name in files:
+            path = here / name
+            rel = path.relative_to(source)
+            if path.is_symlink():
+                skipped.append(rel.as_posix())
+                continue
+            target = scratch / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(path.read_bytes())
+    return skipped
 
 
 def main() -> int:
@@ -33,7 +57,11 @@ def main() -> int:
         if not (source / "[Content_Types].xml").is_file():
             print(f"Error: {source} has no [Content_Types].xml; is it an unpacked Office file?", file=sys.stderr)
             return 1
-        rezip(source, out)
+        with tempfile.TemporaryDirectory() as scratch:
+            skipped = _without_links(source, Path(scratch))
+            if skipped:
+                print(f"Skipped symbolic link(s), not packed: {', '.join(sorted(skipped))}")
+            rezip(Path(scratch), out)
     elif source.is_file() and zipfile.is_zipfile(source):
         with tempfile.TemporaryDirectory() as scratch:
             try:
