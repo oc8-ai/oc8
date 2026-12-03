@@ -33,6 +33,7 @@ from oc8.api.deps import (
     require_permission,
 )
 from oc8.api.v1._serializers import skill_to_dto
+from oc8.audit import append_event
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.pdp import missing_skill_requirements
 from oc8.authz.permissions import AGENT, MANAGE, SKILL, VIEW, perm
@@ -44,6 +45,7 @@ from oc8.runtime.registry import check_runtime_capabilities, resolve_runtime_plu
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import SkillDTO
 from oc8.skills.importer import DEFAULT_BUDGET_TOKENS, discover
+from oc8.skills.runtime import auto_skill_candidates, reaches_agent
 from oc8.skills.schema import SkillDefinitionError, parse_definition
 from oc8.skills.shipped import (
     artifact_hash,
@@ -97,13 +99,20 @@ class DuplicateSkillRequest(CamelModel):
 
 
 class SkillAssignmentDTO(CamelModel):
-    id: str
+    #: None for a skill the agent has by itself, with no assignment behind it.
+    id: str | None
     agent_id: str
     skill_id: str
     skill_name: str
     skill_version_id: str
     semver: str
     enabled: bool
+    #: The skill reaches this agent by itself (`skills.runtime.
+    #: auto_skill_candidates`): `enabled` False is the assignment that switches
+    #: it off here, and deleting that assignment switches it on again.
+    auto: bool = False
+    #: The capa that ships an `auto` skill.
+    capa: str | None = None
 
 
 def _definition(
@@ -855,7 +864,33 @@ async def list_agent_skills(
             .order_by(m.SkillAssignment.created_at)
         )
     ).all()
-    return [
+    auto = {c.skill.id: c for c in await auto_skill_candidates(db, agent=agent)}
+    # Every assignment of an automatic skill that reaches this agent, from any
+    # scope: one beside the agent's own switch-off means the switch is not the
+    # whole story, so the skill is not shown as automatic.
+    reaching: dict[uuid.UUID, list[m.SkillAssignment]] = {}
+    if auto:
+        found = await db.execute(
+            select(m.SkillAssignment, m.SkillVersion.skill_id)
+            .join(m.SkillVersion, m.SkillVersion.id == m.SkillAssignment.skill_version_id)
+            .where(
+                m.SkillAssignment.tenant_id == principal.tenant_id,
+                m.SkillAssignment.deleted_at.is_(None),
+                m.SkillVersion.skill_id.in_(list(auto)),
+                reaches_agent(agent),
+            )
+        )
+        for row, skill_id in found.tuples():
+            reaching.setdefault(skill_id, []).append(row)
+
+    def _switch_off(assignment: m.SkillAssignment, skill_id: uuid.UUID) -> bool:
+        return (
+            skill_id in auto
+            and not assignment.enabled
+            and [r.id for r in reaching.get(skill_id, [])] == [assignment.id]
+        )
+
+    out = [
         SkillAssignmentDTO(
             id=str(assignment.id),
             agent_id=str(assignment.agent_id),
@@ -864,9 +899,27 @@ async def list_agent_skills(
             skill_version_id=str(version.id),
             semver=version.semver,
             enabled=assignment.enabled,
+            auto=_switch_off(assignment, skill.id),
+            capa=auto[skill.id].capa if _switch_off(assignment, skill.id) else None,
         )
         for assignment, version, skill in rows
     ]
+    out.extend(
+        SkillAssignmentDTO(
+            id=None,
+            agent_id=str(agent.id),
+            skill_id=str(skill_id),
+            skill_name=candidate.skill.name,
+            skill_version_id=str(candidate.version.id),
+            semver=candidate.version.semver,
+            enabled=True,
+            auto=True,
+            capa=candidate.capa,
+        )
+        for skill_id, candidate in auto.items()
+        if not reaching.get(skill_id)
+    )
+    return out
 
 
 @router.delete(
@@ -897,8 +950,25 @@ async def unassign_skill(
         or assignment.agent_id != agent_id
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "assignment not found")
+    resource = {
+        "agent_id": str(agent_id),
+        "skill_version_id": str(assignment.skill_version_id),
+        # Deleting a switched-off assignment switches the skill on again, for
+        # one the agent has by itself (`skills.runtime.auto_assigned_skills`).
+        "enabled": assignment.enabled,
+    }
     await db.delete(assignment)
     await db.flush()
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="skill.unassigned",
+        resource=resource,
+        principal=principal,
+    )
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

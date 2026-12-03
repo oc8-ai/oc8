@@ -2,6 +2,7 @@
 name: PowerPoint decks
 description: Use any time a .pptx or .potx file is involved in any way - as input, output, or both. Covers creating slide decks, pitch decks and presentations; reading or extracting text from a deck (even if the text is used elsewhere, like in a mail or summary); editing or updating existing presentations; combining or splitting slide files; templates, layouts, speaker notes and comments. Trigger whenever the person mentions a deck, slides, a presentation or a .pptx file. German requests count too: "mach mir eine Präsentation aus dem Bericht", "erstell Folien zum Quartalsergebnis", "überarbeite die PowerPoint", "fass die Präsentation zusammen", "füg eine Folie mit den Zahlen hinzu", "bau das in unsere Vorlage ein".
 category: documents
+auto_assign: true
 requires_tools:
   - google_workspace
 guardrails:

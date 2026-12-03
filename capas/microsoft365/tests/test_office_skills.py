@@ -88,6 +88,7 @@ def test_the_capa_ships_the_four_document_skills() -> None:
     for slug, skill in skills.items():
         assert skill.category == "documents"
         assert skill.requires_tools == [CAPA]
+        assert skill.auto_assign
         assert skill.guardrails
         assert skill.reference_root == f"skills/{slug}"
         assert 0 < len(skill.description) <= 1024

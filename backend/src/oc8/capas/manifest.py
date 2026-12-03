@@ -312,6 +312,10 @@ class SkillTemplateSpec(BaseModel):
     #: native skill, or an inline command). None is exactly the case with
     #: nothing for `read_reference_file` (agent/control_tools.py) to serve.
     reference_root: str | None = None
+    #: Applied by itself to every agent that can use it -- the capa enabled,
+    #: the tools in `requires_tools` granted, a runtime with a shell -- without
+    #: an assignment (`oc8.skills.runtime.auto_assigned_skills`).
+    auto_assign: bool = False
 
 
 class SkillPackSpec(BaseModel):

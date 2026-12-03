@@ -76,6 +76,7 @@ import {
   type RunDTO,
   type RunSummaryDTO,
   type RunTodoDTO,
+  type SkillAssignment,
   type TriggerDTO,
   useMyPersonalDepartment,
 } from "@/lib/hooks";
@@ -1126,9 +1127,46 @@ export function AgentSkillsTab({
       },
     );
   };
+  // A skill the agent has by itself through its capa: switching it off is an
+  // assignment with enabled=false, switching it on again deletes that one.
+  const switchAuto = (s: Skill, assignment: SkillAssignment) => {
+    if (assignment.enabled) {
+      assignSkill.mutate(
+        { agentId, skillVersionId: assignment.skillVersionId, enabled: false },
+        {
+          onSuccess: () =>
+            toast(t("Skill turned off for this agent", "Skill für diesen Agenten ausgeschaltet"), {
+              description: s.name,
+            }),
+          onError: () =>
+            toast.error(
+              t("Couldn't turn the skill off", "Skill konnte nicht ausgeschaltet werden"),
+              {
+                description: s.name,
+              },
+            ),
+        },
+      );
+      return;
+    }
+    if (!assignment.id) return;
+    unassignSkill.mutate(
+      { agentId, assignmentId: assignment.id },
+      {
+        onSuccess: () =>
+          toast(t("Skill turned on for this agent", "Skill für diesen Agenten eingeschaltet"), {
+            description: s.name,
+          }),
+        onError: () =>
+          toast.error(t("Couldn't turn the skill on", "Skill konnte nicht eingeschaltet werden"), {
+            description: s.name,
+          }),
+      },
+    );
+  };
   const remove = (s: Skill) => {
     const assignment = assigned.find((a) => a.skillId === s.id);
-    if (!assignment) return;
+    if (!assignment?.id) return;
     unassignSkill.mutate(
       { agentId, assignmentId: assignment.id },
       {
@@ -1178,40 +1216,72 @@ export function AgentSkillsTab({
       )}
 
       <div className="grid gap-3 md:grid-cols-2">
-        {assignedSkills.map((s) => (
-          <Panel key={s.id} className="p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-primary" />
-                  <h4 className="truncate font-medium">{s.name}</h4>
-                  <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
-                    v{s.version}
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground line-clamp-2">{s.description}</p>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {s.tools.slice(0, 4).map((tool) => (
-                    <span
-                      key={tool}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-background/50 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                    >
-                      <Wrench className="h-2.5 w-2.5" /> {tool}
+        {assignedSkills.map((s) => {
+          const assignment = assigned.find((a) => a.skillId === s.id);
+          const auto = assignment?.auto ? assignment : undefined;
+          return (
+            <Panel key={s.id} className={cn("p-4", auto && !auto.enabled && "opacity-70")}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-primary" />
+                    <h4 className="truncate font-medium">{s.name}</h4>
+                    <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+                      v{s.version}
                     </span>
-                  ))}
+                  </div>
+                  {auto && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full border border-primary/40 bg-primary/5 px-1.5 py-0.5 text-[10px] text-primary">
+                        {t(
+                          `Automatic via ${auto.capa ?? ""}`,
+                          `Automatisch über ${auto.capa ?? ""}`,
+                        )}
+                      </span>
+                      {!auto.enabled && (
+                        <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          {t("Off for this agent", "Für diesen Agenten aus")}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <p className="mt-1 text-xs text-muted-foreground line-clamp-2">{s.description}</p>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {s.tools.slice(0, 4).map((tool) => (
+                      <span
+                        key={tool}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-background/50 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                      >
+                        <Wrench className="h-2.5 w-2.5" /> {tool}
+                      </span>
+                    ))}
+                  </div>
                 </div>
+                {auto ? (
+                  <button
+                    type="button"
+                    onClick={() => switchAuto(s, auto)}
+                    disabled={!mayManage}
+                    className="shrink-0 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground transition hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {auto.enabled
+                      ? t("Turn off for this agent", "Für diesen Agenten ausschalten")
+                      : t("Turn on for this agent", "Für diesen Agenten einschalten")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => remove(s)}
+                    aria-label={t("Remove", "Entfernen")}
+                    className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border text-muted-foreground transition hover:border-[color:var(--status-error)] hover:text-[color:var(--status-error)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => remove(s)}
-                aria-label={t("Remove", "Entfernen")}
-                className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border text-muted-foreground transition hover:border-[color:var(--status-error)] hover:text-[color:var(--status-error)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </Panel>
-        ))}
+            </Panel>
+          );
+        })}
       </div>
 
       {pickerOpen && (

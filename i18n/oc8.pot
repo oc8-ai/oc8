@@ -2066,6 +2066,12 @@ msgstr ""
 msgid "Couldn't start run"
 msgstr ""
 
+msgid "Couldn't turn the skill off"
+msgstr ""
+
+msgid "Couldn't turn the skill on"
+msgstr ""
+
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr ""
 
@@ -4673,6 +4679,9 @@ msgstr ""
 msgid "Off"
 msgstr ""
 
+msgid "Off for this agent"
+msgstr ""
+
 msgid "Office"
 msgstr ""
 
@@ -6218,6 +6227,12 @@ msgstr ""
 msgid "Skill restored"
 msgstr ""
 
+msgid "Skill turned off for this agent"
+msgstr ""
+
+msgid "Skill turned on for this agent"
+msgstr ""
+
 msgid "Skill updated"
 msgstr ""
 
@@ -7475,7 +7490,13 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
+msgid "Turn off for this agent"
+msgstr ""
+
 msgid "Turn on"
+msgstr ""
+
+msgid "Turn on for this agent"
 msgstr ""
 
 msgid "Turned off for this department: the agent can use it once the department turns it on."

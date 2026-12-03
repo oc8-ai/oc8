@@ -209,7 +209,7 @@ from oc8.runtime.ended import (
     STEP_LIMIT_OUTPUT,
     WRAP_UP_ANSWER_KEY,
 )
-from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
+from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.step_record import call_state_for, step_timing_dto
@@ -1842,9 +1842,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # offer write_output_file -- and, for the same reason, run_shell -- for
     # the builtin isolated shell, which has none of its own (using the run's
     # PINNED runtime_ref, not the live row). run_program rides the same shell
-    # gate and additionally requires caps.code_mode.
+    # gate and additionally requires caps.code_mode. run_shell asks
+    # `runs_shell_work`, the rule that also decides which skills reach an
+    # agent by themselves (`skills.runtime.auto_assigned_skills`).
     runtime_ref = pinned["runtime_ref"]
     offer_write_output_file = not runtime_ref or runtime_ref == BUILTIN_ISOLATED_RUNTIME_REF
+    offer_run_shell = runs_shell_work(agent, runtime_ref=runtime_ref)
     from oc8.agent.harness.caps import caps_for_active_skills
 
     caps = caps_for_active_skills(
@@ -1872,7 +1875,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         has_chat_files=bool(ctx.get("has_chat_files", False)),
         offer_web_search=bool(ctx.get("has_web_search", False)),
         offer_write_output_file=offer_write_output_file,
-        offer_run_shell=offer_write_output_file,
+        offer_run_shell=offer_run_shell,
         offer_run_program=caps.code_mode,
         chat_mode=mode_from_context(ctx),
         copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,

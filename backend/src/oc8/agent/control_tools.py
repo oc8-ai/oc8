@@ -1814,6 +1814,9 @@ def offered_tools(
     # Never the tenant Assistant's, on any runtime: its remit is read-only +
     # delegate_task + propose_change + decide_approval (assistant.py), and an
     # unoffered local tool is refused by the shell gate (`_local_refusal`).
+    # The caller decides `offer_run_shell` with `runtime.registry.
+    # runs_shell_work`, which already says no for the Assistant; this check
+    # stays so a caller that passes True without asking cannot widen it.
     if offer_run_shell and not agent.is_tenant_assistant:
         offered.append(RUN_SHELL)
         if offer_run_program:

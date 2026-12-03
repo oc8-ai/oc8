@@ -166,8 +166,8 @@ def skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemp
 
 #: oc8's own skill fields a SKILL.md may carry in its frontmatter, beside
 #: Claude's `name` and `description`: a word for `category`, a list
-#: (`- item` lines) for the others. Claude ignores keys it does not know, so
-#: the same file still works as a Claude skill.
+#: (`- item` lines) for the others, and `auto_assign: true|false`. Claude
+#: ignores keys it does not know, so the same file still works as a Claude skill.
 _OC8_TEXT_FIELDS = ("category",)
 _OC8_LIST_FIELDS = ("guardrails", "requires_tools", "requires_kbs", "previous_names")
 
@@ -193,6 +193,11 @@ def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTem
         if not isinstance(value, list):
             raise ManifestError(f"{path}: {key} is a list of '- item' lines")
         extra[key] = [str(item) for item in value if str(item).strip()]
+    auto_assign = meta.get("auto_assign")
+    if auto_assign is not None:
+        if auto_assign not in ("true", "false"):
+            raise ManifestError(f"{path}: auto_assign is true or false")
+        extra["auto_assign"] = auto_assign == "true"
     return SkillTemplateSpec(
         name=candidate.name,
         description=candidate.description,

@@ -143,3 +143,43 @@ async def test_materialise_no_reference_root_stays_none(
             await db.execute(select(m.SkillVersion).where(m.SkillVersion.tenant_id == tenant))
         ).scalar_one()
         assert version.definition["reference_root"] is None
+
+
+def test_discovered_skill_carries_auto_assign(tmp_path: Path) -> None:
+    folder = tmp_path / "docs_plugin"
+    skills_dir = folder / "skills" / "docx"
+    skills_dir.mkdir(parents=True)
+    _write_plugin_toml(folder)
+    (skills_dir / "SKILL.md").write_text(
+        "---\nname: Word documents\nauto_assign: true\n---\n\nMake the document."
+    )
+
+    discovered = _read(folder)
+    assert discovered.valid, discovered.error
+    assert discovered.manifest is not None
+    assert discovered.manifest["skill_pack"]["skills"][0]["auto_assign"] is True
+
+
+@pytest.mark.asyncio
+async def test_materialise_carries_auto_assign_only_when_set(
+    app_session: AppSessionFactory,
+) -> None:
+    """Only when set: a key every shipped skill gained would read as changed
+    content and give each of them a new version."""
+    tenant = uuid.uuid4()
+    manifest = Manifest(name="docs_plugin", version="1.0.0")
+    async with app_session(tenant) as db:
+        for name, auto in (("Word documents", True), ("Plain", False)):
+            spec = SkillTemplateSpec(name=name, instruction="Do it.", auto_assign=auto)
+            await _materialise_one_skill(db, tenant_id=tenant, manifest=manifest, spec=spec)
+        await db.flush()
+        rows = (
+            await db.execute(
+                select(m.Skill.name, m.SkillVersion.definition)
+                .join(m.SkillVersion, m.SkillVersion.skill_id == m.Skill.id)
+                .where(m.Skill.tenant_id == tenant)
+            )
+        ).all()
+        definitions = {name: definition for name, definition in rows}
+        assert definitions["Word documents"]["auto_assign"] is True
+        assert "auto_assign" not in definitions["Plain"]

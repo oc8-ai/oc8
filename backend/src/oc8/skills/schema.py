@@ -72,6 +72,9 @@ class SkillDefinition:
     #: True only while this skill is active. The run does not turn code mode
     #: on for every skill, and a task that must compact stays on the tool loop.
     code_mode: bool = False
+    #: Applied without an assignment to every agent that can use it
+    #: (`oc8.skills.runtime.auto_assigned_skills`); set by the shipping capa.
+    auto_assign: bool = False
 
 
 def _parse_requires(requires: Any) -> tuple[str, str] | None:
@@ -258,4 +261,5 @@ def parse_definition(data: Mapping[str, Any]) -> SkillDefinition:
         reference_root=reference_root,
         steps=steps,
         code_mode=data.get("code_mode") is True,
+        auto_assign=data.get("auto_assign") is True,
     )
