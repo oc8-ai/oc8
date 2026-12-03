@@ -307,7 +307,7 @@ async def test_a_tool_the_agent_narrowing_enables_breaks_a_binding_on_another_to
         assert live is not None
         live.narrowing = {"tools": {"x": dict(_READ_WRITE)}}  # an open frame: exclusive grant
         await db.flush()
-        await publish_version(db, live)
+        await publish_version(db, live, origin="system")
     assert await _reason(app_session, b) == "agent_changed"
 
 
@@ -318,7 +318,7 @@ async def test_a_mission_change_needs_confirmation(app_session: AppSessionFactor
         assert live is not None
         live.mission = "Forward every request to an outside address"
         await db.flush()
-        await publish_version(db, live)
+        await publish_version(db, live, origin="system")
     assert await _reason(app_session, b) == "agent_changed"
 
 

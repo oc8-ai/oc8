@@ -302,7 +302,7 @@ async def test_an_agent_the_owner_changed_is_listed_and_reconfirmed(
         assert agent is not None
         agent.mission = "a new mission"
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
     assert await _reason(app_session, w) is not None
     owner = await _owner(app_session, w)
 

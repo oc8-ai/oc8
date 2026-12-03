@@ -461,8 +461,8 @@ async def test_a_cascade_is_published_so_the_next_run_actually_gets_the_tool(
         )
         db.add_all([clean, mid_edit])
         await db.flush()
-        await publish_version(db, clean, note="v1")
-        await publish_version(db, mid_edit, note="v1")
+        await publish_version(db, clean, note="v1", origin="system")
+        await publish_version(db, mid_edit, note="v1", origin="system")
         mid_edit.mission = "an unfinished edit"
         await db.flush()
         dept_id, clean_id, mid_edit_id = dept.id, clean.id, mid_edit.id
@@ -593,8 +593,8 @@ async def test_a_cascade_publishes_nothing_over_a_pending_hire(
         )
         db.add_all([ready, pending])
         await db.flush()
-        await publish_version(db, ready, note="v1")
-        await publish_version(db, pending, note="v1", at_hire=True)
+        await publish_version(db, ready, note="v1", origin="system")
+        await publish_version(db, pending, note="v1", at_hire=True, origin="system")
         dept_id, ready_id, pending_id = dept.id, ready.id, pending.id
 
     app = create_app()
@@ -648,8 +648,8 @@ async def test_the_cascade_publishes_a_ready_agent_but_not_one_awaiting_hire_app
         )
         db.add_all([ready, pending])
         await db.flush()
-        await publish_version(db, ready, note="v1")
-        await publish_version(db, pending, note="v1", at_hire=True)
+        await publish_version(db, ready, note="v1", origin="system")
+        await publish_version(db, pending, note="v1", at_hire=True, origin="system")
         dept_id, ready_id, pending_id = dept.id, ready.id, pending.id
 
     app = create_app()

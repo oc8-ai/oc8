@@ -244,7 +244,7 @@ async def cascade_department_tools_change(
             )
             continue
         try:
-            await publish_version(db, agent, note="department tool access changed")
+            await publish_version(db, agent, note="department tool access changed", origin="system")
         except AwaitingHireApproval:
             # An agent still awaiting its hire approval is not live: the
             # approver approves the hire's v1, and the change waits in the

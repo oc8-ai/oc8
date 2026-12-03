@@ -92,7 +92,7 @@ async def _pinned_run(
     agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Coder", **agent_fields)
     db.add(agent)
     await db.flush()
-    await publish_version(db, agent)
+    await publish_version(db, agent, origin="system")
     run = m.AgentRun(
         tenant_id=tenant,
         agent_id=agent.id,
@@ -122,7 +122,7 @@ async def test_inprocess_run_uses_pinned_narrowing_after_midrun_publish(
         agent, run = await _pinned_run(db, tenant, frame=CODING_FRAME, narrowing={})
         # Published after the run was pinned: it must not reach this run.
         agent.narrowing = CODING_READ_ONLY
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
 
         result = await run_agent(
             db,
@@ -149,7 +149,7 @@ async def test_inprocess_run_uses_pinned_mission_in_its_system_prompt(
     async with app_session(tenant) as db:
         agent, run = await _pinned_run(db, tenant, frame=CODING_FRAME, mission="original mission")
         agent.mission = "changed mid-run"
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
 
         await run_agent(
             db,
@@ -250,7 +250,7 @@ async def test_isolated_load_uses_pinned_config_not_live_row(
     async with app_session(tenant) as db:
         agent, run = await _pinned_run(db, tenant, frame={}, mission="original")
         agent.mission = "changed mid-run"
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
 
         _agent, _dept, _conn, cfg = await _load(db, run)
     assert cfg["mission"] == "original"
@@ -279,7 +279,7 @@ async def test_llm_gateway_uses_the_pinned_model_config(
             db, tenant, frame={}, status="running", model_config_id=first.id
         )
         agent.model_config_id = second.id
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent_id, run_id = agent.id, run.id
 
     seen: dict[str, Any] = {}

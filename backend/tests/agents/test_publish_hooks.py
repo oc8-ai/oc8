@@ -121,7 +121,7 @@ async def test_a_raising_hook_fails_the_publish_and_no_version_lands(
     async with app_session(tenant) as db:
         agent = await _make_agent(db, tenant)
         agent_id = agent.id
-        before = await publish_version(db, agent, note="v1")
+        before = await publish_version(db, agent, note="v1", origin="system")
         assert before.version_no == 1
 
     # Registered only now: the hook must block v2, not the v1 publish that
@@ -133,7 +133,7 @@ async def test_a_raising_hook_fails_the_publish_and_no_version_lands(
         assert reloaded is not None
         reloaded.mission = "changed"
         with pytest.raises(PublishHookFailed) as caught:
-            await publish_version(db, reloaded, note="v2")
+            await publish_version(db, reloaded, note="v2", origin="system")
         assert caught.value.hook_name == "refuse"
         assert "policy says no" in str(caught.value)
         await db.rollback()

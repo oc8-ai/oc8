@@ -677,7 +677,13 @@ AWAITING_PUBLISH_KEY = "oc8.copilot.awaiting_publish"
 
 
 async def _publish_copilot_change(
-    db: AsyncSession, agent: m.Agent, *, had_no_draft: bool, what: str, publish: bool = True
+    db: AsyncSession,
+    agent: m.Agent,
+    *,
+    had_no_draft: bool,
+    what: str,
+    published_by: uuid.UUID | None,
+    publish: bool = True,
 ) -> None:
     """Make an operator-approved Copilot change to a versioned agent field
     actually take effect: runs execute the PUBLISHED version, so a write to the
@@ -712,7 +718,10 @@ async def _publish_copilot_change(
             awaiting.append(agent.id)
         return
     try:
-        await publish_version(db, agent, note=f"Copilot: {what}")
+        # A person's publish: the member who applied the change chose it.
+        await publish_version(
+            db, agent, note=f"Copilot: {what}", published_by=published_by, origin="person"
+        )
     except AwaitingHireApproval:
         # Held in the working copy: the approver approves the hire's v1.
         logger.info("copilot change held for a pending hire: agent=%s what=%s", agent.id, what)
@@ -757,7 +766,12 @@ async def apply_operation(
         agent.mission = operation.mission
         await db.flush()
         await _publish_copilot_change(
-            db, agent, had_no_draft=had_no_draft, what="mission", publish=publish
+            db,
+            agent,
+            had_no_draft=had_no_draft,
+            what="mission",
+            published_by=actor_member_id,
+            publish=publish,
         )
         return None
     if isinstance(operation, TriggerCreate):
@@ -978,7 +992,9 @@ async def apply_operation(
         # path (api/v1/agents_write.py::create_agent): runs are pinned to a
         # version, and an agent without one would run off its live row.
         if publish:
-            await publish_version(db, agent, note="created by the Copilot", at_hire=True)
+            await publish_version(
+                db, agent, note="created by the Copilot", at_hire=True, origin="person"
+            )
         return agent.id
     if isinstance(operation, AgentRename):
         agent = await db.get(m.Agent, operation.agentId)
@@ -1071,7 +1087,12 @@ async def apply_operation(
         agent.narrowing = narrowing
         await db.flush()
         await _publish_copilot_change(
-            db, agent, had_no_draft=had_no_draft, what="tool access", publish=publish
+            db,
+            agent,
+            had_no_draft=had_no_draft,
+            what="tool access",
+            published_by=actor_member_id,
+            publish=publish,
         )
         return None
     if isinstance(operation, AgentNarrowingReset):
@@ -1092,7 +1113,12 @@ async def apply_operation(
         agent.narrowing_overridden_keys = sorted(overridden)
         await db.flush()
         await _publish_copilot_change(
-            db, agent, had_no_draft=had_no_draft, what="tool access reset", publish=publish
+            db,
+            agent,
+            had_no_draft=had_no_draft,
+            what="tool access reset",
+            published_by=actor_member_id,
+            publish=publish,
         )
         return None
     if isinstance(operation, AgentRuntimeAssign):
@@ -1113,7 +1139,12 @@ async def apply_operation(
             raise InvalidOperation() from exc
         await db.flush()
         await _publish_copilot_change(
-            db, agent, had_no_draft=had_no_draft, what="runtime", publish=publish
+            db,
+            agent,
+            had_no_draft=had_no_draft,
+            what="runtime",
+            published_by=actor_member_id,
+            publish=publish,
         )
         return None
     if isinstance(operation, AgentModelSwitch):
@@ -1133,7 +1164,12 @@ async def apply_operation(
         show_model(agent, mc)
         await db.flush()
         await _publish_copilot_change(
-            db, agent, had_no_draft=had_no_draft, what="model", publish=publish
+            db,
+            agent,
+            had_no_draft=had_no_draft,
+            what="model",
+            published_by=actor_member_id,
+            publish=publish,
         )
         return None
     if isinstance(operation, AgentSkillAssign):
@@ -1202,7 +1238,13 @@ async def apply_operation(
         await db.flush()
         return None
     if isinstance(operation, GuardrailSet):
-        await _apply_guardrail_set(db, tenant_id=tenant_id, operation=operation, publish=publish)
+        await _apply_guardrail_set(
+            db,
+            tenant_id=tenant_id,
+            operation=operation,
+            actor_member_id=actor_member_id,
+            publish=publish,
+        )
         return None
     if isinstance(operation, BoardCreate):
         return await _apply_board_create(
@@ -1380,7 +1422,12 @@ def _connection_guardrail_attributes(conn: m.McpConnection) -> list[GuardrailAtt
 
 
 async def _apply_guardrail_set(
-    db: AsyncSession, *, tenant_id: uuid.UUID, operation: GuardrailSet, publish: bool = True
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    operation: GuardrailSet,
+    actor_member_id: uuid.UUID | None,
+    publish: bool = True,
 ) -> None:
     """The one Copilot capability that touches real authorization: translates
     a single (connection, function, decision) triple into the same
@@ -1556,5 +1603,10 @@ async def _apply_guardrail_set(
     agent.narrowing_overridden_keys = overridden
     await db.flush()
     await _publish_copilot_change(
-        db, agent, had_no_draft=had_no_draft, what="guardrail", publish=publish
+        db,
+        agent,
+        had_no_draft=had_no_draft,
+        what="guardrail",
+        published_by=actor_member_id,
+        publish=publish,
     )

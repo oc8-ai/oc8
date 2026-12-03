@@ -44,5 +44,5 @@ async def _make_agent(app_session: AppSessionFactory, **overrides: Any) -> m.Age
         db.add(agent)
         await db.flush()
 
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
     return agent

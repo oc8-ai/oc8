@@ -76,7 +76,7 @@ async def test_a_later_publish_does_not_move_an_already_queued_run(
         a = await db.get(m.Agent, agent.id)
         assert a is not None
         a.mission = "second"
-        v2 = await publish_version(db, a)
+        v2 = await publish_version(db, a, origin="system")
     assert v2.id != v1
 
     async with app_session(agent.tenant_id) as db:

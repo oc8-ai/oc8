@@ -857,7 +857,12 @@ async def _publish_new_agent(
         raise InvalidOperation()
     try:
         await publish_version(
-            db, agent, note="created by the Copilot", published_by=published_by, at_hire=True
+            db,
+            agent,
+            note="created by the Copilot",
+            published_by=published_by,
+            at_hire=True,
+            origin="person",
         )
     except NoChangesToPublish:
         pass

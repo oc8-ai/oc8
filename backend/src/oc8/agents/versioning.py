@@ -20,8 +20,9 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -324,10 +325,27 @@ def draft_diff(published: dict[str, Any], working: dict[str, Any]) -> list[dict[
     return diff_payloads(_draft_view(published), _draft_view(working))
 
 
+#: Who a publish comes from. `person`: somebody chose to publish this draft
+#: (the publish route, a Copilot change a member applied). `system`: oc8 keeps
+#: an agent in step with something else (department tool cascade, Assistant
+#: sync, capa install). `rollback`: back to a version that was live before.
+#: Publish hooks read it (`current_publish_origin`) -- the test gate checks
+#: only a person's publish.
+PublishOrigin = Literal["person", "system", "rollback"]
+
+_publish_origin: ContextVar[PublishOrigin] = ContextVar("publish_origin", default="system")
+
+
+def current_publish_origin() -> PublishOrigin:
+    """The origin of the publish whose hooks are running."""
+    return _publish_origin.get()
+
+
 async def publish_version(
     db: AsyncSession,
     agent: m.Agent,
     *,
+    origin: PublishOrigin,
     note: str | None = None,
     published_by: uuid.UUID | None = None,
     meta: dict[str, Any] | None = None,
@@ -347,6 +365,8 @@ async def publish_version(
     Raises `AwaitingHireApproval` for an agent whose hire awaits approval,
     unless `at_hire` -- the v1 published as the agent is created, the one
     the approver decides on.
+
+    `origin` is required so every caller says who publishes (`PublishOrigin`).
     """
     if agent.status == "pending_approval" and not at_hire:
         raise AwaitingHireApproval(f"agent {agent.id} awaits hire approval")
@@ -400,7 +420,11 @@ async def publish_version(
     # rollback endpoint -- which is what makes a rollback "re-enter the publish
     # gate" (spec §2.7) rather than quietly skip it the way a `current_version_
     # id` repoint would have.
-    await run_publish_hooks(db, version)
+    token = _publish_origin.set(origin)
+    try:
+        await run_publish_hooks(db, version)
+    finally:
+        _publish_origin.reset(token)
     return version
 
 

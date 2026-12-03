@@ -328,7 +328,7 @@ async def test_a_login_swapped_during_the_confirmation_rolls_it_back(
         assert agent is not None
         agent.mission = "a new mission"
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
     seen = await _needed(app_session, world)
     assert seen.needed
     async with app_session(world.tenant) as db:

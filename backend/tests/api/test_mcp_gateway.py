@@ -688,10 +688,10 @@ async def _pin_then_tighten_narrowing(
     agent = await db.get(m.Agent, agent_id)
     run = await db.get(m.AgentRun, run_id)
     assert agent is not None and run is not None
-    await publish_version(db, agent)
+    await publish_version(db, agent, origin="system")
     run.agent_version_id = agent.current_version_id
     agent.narrowing = {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
-    await publish_version(db, agent)
+    await publish_version(db, agent, origin="system")
     await db.flush()
 
 

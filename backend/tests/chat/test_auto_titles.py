@@ -376,7 +376,7 @@ async def test_the_cheapest_auto_tier_is_used(app_session: AppSessionFactory) ->
         agent.model_config_id = auto.id
         await db.flush()
         # Runs read the published version, not the draft row: so does the title.
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         fast_id = fast.id
     complete = _FakeComplete(_result("Tiny"))
     with patch("oc8.chat.titles.complete_with_fallback", complete):

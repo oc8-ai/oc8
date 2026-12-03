@@ -111,7 +111,7 @@ async def _copilot(
         # Runs execute the published version: pin the narrowing there.
         agent.narrowing = narrowing
         await db.flush()
-        await publish_version(db, agent, note="narrowed")
+        await publish_version(db, agent, note="narrowed", origin="system")
     return agent
 
 

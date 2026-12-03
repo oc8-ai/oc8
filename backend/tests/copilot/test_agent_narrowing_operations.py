@@ -149,7 +149,7 @@ async def test_narrowing_set_on_a_published_agent_is_published(app_session, acme
         agent = m.Agent(tenant_id=acme_tenant, department_id=dept.id, name="Petra", definition={})
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         narrowing = {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
         proposal = await create_proposal(
             db,
@@ -323,7 +323,7 @@ async def test_a_copilot_change_to_a_pending_hire_is_held_as_a_draft(
         )
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent, at_hire=True)
+        await publish_version(db, agent, at_hire=True, origin="system")
         narrowing = {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
         proposal = await create_proposal(
             db,

@@ -159,7 +159,7 @@ async def _publish_new_mission(app_session: AppSessionFactory, owned: OwnedPolle
         assert agent is not None
         agent.mission = f"a new mission {uuid.uuid4().hex[:6]}"
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
 
 
 # --- creating it -----------------------------------------------------------------------
