@@ -9,7 +9,14 @@ Writes to cases and starting a suite are agent writes (`require_agent_write`
 and `authorize_agent_write`, first in the body). Switching the gate is the
 publish shape (`agents_write._authorize_publish`) with its own right,
 `agent_test_gate:manage`: whoever publishes must not by that alone be able to
-turn off the check that may refuse the publish.
+turn off the check that may refuse the publish. While the gate blocks, editing
+or archiving a case needs that right too -- otherwise an editor slips past the
+gate by archiving the failing case. Adding a case only tightens it.
+
+A rehearsal reads live systems, so its answer, its tool calls and the judge's
+reason (which may quote the answer) are a run's transcript: shown only to a
+caller with run reach over the agent (`run:view`, as `list_agent_runs` asks
+it). Anybody else gets verdicts and a cut-down tool list (`details_hidden`).
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent_tests import cases as test_cases
 from oc8.agent_tests import suites
+from oc8.agents.repo import resolve_run_reach, run_reachable_agent
 from oc8.api.deps import (
     DbSession,
     authorize_agent_write,
@@ -35,7 +43,7 @@ from oc8.api.v1.agents_write import _load_agent
 from oc8.api.v1.run import run_to_dto
 from oc8.audit import append_event
 from oc8.authz.authority import authority_for_principal
-from oc8.authz.permissions import AGENT_TEST_GATE_MANAGE, AGENT_VERSION, VIEW, perm
+from oc8.authz.permissions import AGENT_TEST_GATE_MANAGE, AGENT_VERSION, RUN, VIEW, perm
 from oc8.authz.scope import HumanActor, holds_in_department
 from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.schemas.dto import (
@@ -54,20 +62,49 @@ router = APIRouter()
 
 _AGENT_NOT_FOUND = "agent not found"
 
+#: What of a tool call a caller without run reach sees: that it happened and
+#: how it ended, never what it sent or got back.
+_HIDDEN_CALL_KEYS = ("tool", "state", "step", "simulated", "wouldAsk")
+
+
+async def _sees_runs(request: Request, db: AsyncSession, actor: HumanActor, agent: m.Agent) -> bool:
+    """May the caller read this agent's runs? The question `list_agent_runs`
+    asks, answered the same way."""
+    reach = await resolve_run_reach(request, db, actor, perm(RUN, VIEW))
+    reachable = await run_reachable_agent(
+        db, reach=reach, tenant_id=actor.principal.tenant_id, agent_id=agent.id
+    )
+    return reachable is not None
+
 
 def _result_dto(
     result: m.AgentTestResult,
     case: m.AgentTestCase,
     run: m.AgentRun | None = None,
+    *,
+    sees_runs: bool,
 ) -> AgentTestResultDTO:
     """`run` given (a suite's detail): its answer and tool calls, read as the
-    run detail reads them (`run.run_to_dto`)."""
+    run detail reads them (`run.run_to_dto`). Without `sees_runs` the answer
+    and the reason are dropped and each call is cut to `_HIDDEN_CALL_KEYS`."""
     answer: str | None = None
     tool_calls: list[dict[str, object]] = []
     if run is not None:
         detail = run_to_dto(run)
         answer = detail.output if isinstance(detail.output, str) else None
         tool_calls = [call for call in detail.tool_calls if isinstance(call, dict)]
+    if not sees_runs:
+        return AgentTestResultDTO(
+            suite_id=str(result.suite_run_id),
+            case_id=str(case.id),
+            title=case.title,
+            verdict=result.verdict,
+            run_id=str(result.agent_run_id) if result.agent_run_id is not None else None,
+            tool_calls=[
+                {key: call[key] for key in _HIDDEN_CALL_KEYS if key in call} for call in tool_calls
+            ],
+            details_hidden=True,
+        )
     return AgentTestResultDTO(
         suite_id=str(result.suite_run_id),
         case_id=str(case.id),
@@ -81,7 +118,10 @@ def _result_dto(
 
 
 def _case_dto(
-    case: m.AgentTestCase, last_result: m.AgentTestResult | None = None
+    case: m.AgentTestCase,
+    last_result: m.AgentTestResult | None = None,
+    *,
+    sees_runs: bool,
 ) -> AgentTestCaseDTO:
     return AgentTestCaseDTO(
         id=str(case.id),
@@ -89,7 +129,9 @@ def _case_dto(
         input=case.input,
         expectation=case.expectation,
         source=case.source,
-        last_result=_result_dto(last_result, case) if last_result is not None else None,
+        last_result=(
+            _result_dto(last_result, case, sees_runs=sees_runs) if last_result is not None else None
+        ),
     )
 
 
@@ -117,9 +159,12 @@ def _suite_dto(
     )
 
 
-async def _case_dto_with_result(db: AsyncSession, case: m.AgentTestCase) -> AgentTestCaseDTO:
+async def _case_dto_with_result(
+    request: Request, db: AsyncSession, actor: HumanActor, agent: m.Agent, case: m.AgentTestCase
+) -> AgentTestCaseDTO:
     last = await test_cases.last_results(db, [case.id])
-    return _case_dto(case, last.get(case.id))
+    sees_runs = await _sees_runs(request, db, actor, agent)
+    return _case_dto(case, last.get(case.id), sees_runs=sees_runs)
 
 
 async def _tests_dto(
@@ -132,13 +177,14 @@ async def _tests_dto(
     draft = await suites.draft_suite(db, agent)
     counts = await suites.case_counts(db, [s.id for s in (latest, draft) if s is not None])
     authority = await authority_for_principal(request, db, actor.principal)
+    sees_runs = await _sees_runs(request, db, actor, agent)
     return AgentTestsDTO(
         available=await runtime_supports_rehearsal(db, agent),
         gate=agent.test_gate,
         may_change_gate=holds_in_department(
             authority, actor.scope, AGENT_TEST_GATE_MANAGE, agent.department_id
         ),
-        cases=[_case_dto(case, last.get(case.id)) for case in rows],
+        cases=[_case_dto(case, last.get(case.id), sees_runs=sees_runs) for case in rows],
         latest_suite=_suite_dto(latest, total=counts.get(latest.id, 0)) if latest else None,
         draft_suite=_suite_dto(draft, total=counts.get(draft.id, 0)) if draft else None,
     )
@@ -163,6 +209,23 @@ async def _case_or_404(db: AsyncSession, agent: m.Agent, case_id: uuid.UUID) -> 
     if case is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "test case not found")
     return case
+
+
+async def _refuse_unless_gate_manager(
+    request: Request, db: AsyncSession, actor: HumanActor, agent: m.Agent
+) -> None:
+    """While the gate blocks, changing or archiving a case is changing the
+    gate: it needs `agent_test_gate:manage` in the agent's department. The
+    caller already passed `authorize_agent_write`, so the department is one
+    they may see and a 403 confirms nothing new."""
+    if agent.test_gate != "block":
+        return
+    authority = await authority_for_principal(request, db, actor.principal)
+    if not holds_in_department(authority, actor.scope, AGENT_TEST_GATE_MANAGE, agent.department_id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {"error": "gate_manage_required", "permission": AGENT_TEST_GATE_MANAGE},
+        )
 
 
 async def _audit(
@@ -227,7 +290,7 @@ async def create_agent_test_case(
         "agent_test.case_created",
         {"agent_id": str(agent.id), "case_id": str(case.id), "title": case.title},
     )
-    return _case_dto(case)
+    return _case_dto(case, sees_runs=False)
 
 
 @router.patch("/agents/{agent_id}/tests/{case_id}", response_model=AgentTestCaseDTO)
@@ -241,6 +304,7 @@ async def update_agent_test_case(
 ) -> AgentTestCaseDTO:
     agent = await _writable_agent(request, db, actor, agent_id)
     case = await _case_or_404(db, agent, case_id)
+    await _refuse_unless_gate_manager(request, db, actor, agent)
     changed = body.model_dump(exclude_none=True)
     for field, value in changed.items():
         setattr(case, field, value)
@@ -252,7 +316,7 @@ async def update_agent_test_case(
             "agent_test.case_updated",
             {"agent_id": str(agent.id), "case_id": str(case.id), "fields": sorted(changed)},
         )
-    return await _case_dto_with_result(db, case)
+    return await _case_dto_with_result(request, db, actor, agent, case)
 
 
 @router.delete(
@@ -268,6 +332,7 @@ async def archive_agent_test_case(
 ) -> Response:
     agent = await _writable_agent(request, db, actor, agent_id)
     case = await _case_or_404(db, agent, case_id)
+    await _refuse_unless_gate_manager(request, db, actor, agent)
     await test_cases.archive_case(db, case)
     await _audit(
         db,
@@ -331,10 +396,11 @@ async def get_agent_test_suite(
     if suite is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "test suite not found")
     rows = await suites.suite_results(db, suite.id)
+    sees_runs = await _sees_runs(request, db, actor, agent)
     return _suite_dto(
         suite,
         total=len(rows),
-        results=[_result_dto(result, case, run) for result, case, run in rows],
+        results=[_result_dto(result, case, run, sees_runs=sees_runs) for result, case, run in rows],
     )
 
 

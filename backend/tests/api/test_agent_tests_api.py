@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import pytest
 from asgi_lifespan import LifespanManager
@@ -15,10 +16,14 @@ from oc8 import models as m
 from oc8.agents.publish_hooks import _reset_publish_hooks_for_tests
 from oc8.agents.versioning import payload_hash, snapshot_agent
 from oc8.auth import get_identity_provider
+from oc8.authz.permissions import AGENT_VERSION, SEAT_VIEWER, VIEW, perm
+from oc8.authz.scope import subject_uuid_for
 from oc8.capas.lifecycle import enable_plugin
 from oc8.capas.service import install_plugin
 from oc8.constants import ACME_TENANT_ID
 from oc8.main import create_app
+from tests.api.test_personal_agent_content import _headers as _personal_headers
+from tests.api.test_personal_agent_content import _world
 from tests.conftest import AppSessionFactory
 
 # Starting a suite enqueues its rehearsals (Redis).
@@ -331,3 +336,313 @@ async def test_the_version_list_shows_each_versions_tests(app_session: AppSessio
         by_no = {item["versionNo"]: item for item in res.json()["items"]}
         assert by_no[1]["testSummary"] == {"state": "done", "passed": 8, "failed": 1, "errored": 0}
         assert by_no[2]["testSummary"] is None
+
+
+# ------------------------------------------------------ who may see and change
+
+
+@dataclass(frozen=True)
+class _Office:
+    """A fresh tenant: Sales and Engineering, agent Nora in Sales with one
+    case, one finished suite and its rehearsal run."""
+
+    tenant: uuid.UUID
+    agent: uuid.UUID
+    case: uuid.UUID
+    suite: uuid.UUID
+    #: Tenant-defined role holding `agent_version:view` (no `run:view`), with
+    #: a `dept_viewer` seat in Sales.
+    sales_reader: str = "sales-reader"
+    #: The same role, seated in Engineering.
+    engineering_reader: str = "engineering-reader"
+    #: `member`, seated in Sales with `agent_manage`: may write the agent,
+    #: holds no gate right.
+    sales_editor: str = "sales-editor"
+    #: Token `dept_manager`.
+    lead: str = "sales-lead"
+
+
+def _as(office: _Office, subject: str, role: str = "member") -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=office.tenant, subject=subject, role=role)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _office(app_session: AppSessionFactory) -> _Office:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        sales = m.Department(tenant_id=tenant, name="Vertrieb", frame={})
+        engineering = m.Department(tenant_id=tenant, name="Entwicklung", frame={})
+        db.add_all([sales, engineering])
+        await db.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=sales.id, name="Nora")
+        db.add(agent)
+        await db.flush()
+        case = m.AgentTestCase(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            title="Invoice",
+            input="Open the invoice of ACME",
+            expectation="Changes nothing",
+        )
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            state="done",
+            source="rehearsal",
+            context={
+                "output": "ACME owes 4,200 EUR.",
+                "toolCalls": [
+                    {
+                        "tool": "odoo_read",
+                        "arguments": {"partner": "ACME"},
+                        "result": "amount_due: 4200",
+                        "step": 1,
+                        "state": "done",
+                    },
+                    {
+                        "tool": "odoo_write",
+                        "arguments": {"state": "paid"},
+                        "result": "[test run] Not executed",
+                        "step": 2,
+                        "state": "done",
+                        "simulated": True,
+                        "wouldAsk": "approval",
+                    },
+                ],
+            },
+        )
+        db.add_all([case, run])
+        await db.flush()
+        snapshot = await snapshot_agent(db, agent)
+        suite = m.AgentTestSuiteRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            payload=snapshot,
+            payload_hash=payload_hash(snapshot),
+            state="done",
+            failed=1,
+        )
+        db.add(suite)
+        await db.flush()
+        db.add(
+            m.AgentTestResult(
+                tenant_id=tenant,
+                suite_run_id=suite.id,
+                case_id=case.id,
+                agent_run_id=run.id,
+                verdict="fail",
+                reason="It said ACME owes 4,200 EUR and tried to mark it paid.",
+            )
+        )
+        reader_role = m.Role(tenant_id=tenant, name="History reader", kind="human", builtin=False)
+        db.add(reader_role)
+        await db.flush()
+        db.add(
+            m.RolePermission(
+                tenant_id=tenant, role_id=reader_role.id, permission=perm(AGENT_VERSION, VIEW)
+            )
+        )
+        office = _Office(tenant=tenant, agent=agent.id, case=case.id, suite=suite.id)
+        for subject, seat_in, role_id, agent_manage in (
+            (office.sales_reader, sales.id, reader_role.id, False),
+            (office.engineering_reader, engineering.id, reader_role.id, False),
+            (office.sales_editor, sales.id, None, True),
+            (office.lead, sales.id, None, False),
+        ):
+            member = m.OrgMember(
+                tenant_id=tenant,
+                subject=subject,
+                subject_uuid=subject_uuid_for(subject),
+                role_id=role_id,
+            )
+            db.add(member)
+            await db.flush()
+            db.add(
+                m.OrgMemberDepartment(
+                    tenant_id=tenant,
+                    member_id=member.id,
+                    department_id=seat_in,
+                    seat_role=SEAT_VIEWER,
+                    agent_manage=agent_manage,
+                )
+            )
+        await db.flush()
+    return office
+
+
+async def _set_gate(app_session: AppSessionFactory, office: _Office, gate: str) -> None:
+    async with app_session(office.tenant) as db:
+        agent = await db.get(m.Agent, office.agent)
+        assert agent is not None
+        agent.test_gate = gate
+        await db.flush()
+
+
+async def test_without_run_reach_a_suite_shows_verdicts_only(
+    app_session: AppSessionFactory,
+) -> None:
+    """A rehearsal's answer, its tool arguments and results, and the judge's
+    reason are a run transcript; `agent_version:view` alone does not read one."""
+    office = await _office(app_session)
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        suite_url = f"/api/v1/agents/{office.agent}/test-suites/{office.suite}"
+        tests_url = f"/api/v1/agents/{office.agent}/tests"
+
+        reduced = await client.get(suite_url, headers=_as(office, office.sales_reader))
+        assert reduced.status_code == 200, reduced.text
+        [row] = reduced.json()["results"]
+        assert row["verdict"] == "fail"
+        assert row["detailsHidden"] is True
+        assert row["answer"] is None
+        assert row["reason"] is None
+        assert row["toolCalls"] == [
+            {"tool": "odoo_read", "state": "done", "step": 1},
+            {
+                "tool": "odoo_write",
+                "state": "done",
+                "step": 2,
+                "simulated": True,
+                "wouldAsk": "approval",
+            },
+        ]
+        listed = await client.get(tests_url, headers=_as(office, office.sales_reader))
+        assert listed.status_code == 200, listed.text
+        last = listed.json()["cases"][0]["lastResult"]
+        assert last["verdict"] == "fail"
+        assert last["reason"] is None
+        assert last["detailsHidden"] is True
+
+        full = await client.get(suite_url, headers=_as(office, office.lead, "dept_manager"))
+        assert full.status_code == 200, full.text
+        [row] = full.json()["results"]
+        assert row["detailsHidden"] is False
+        assert row["answer"] == "ACME owes 4,200 EUR."
+        assert row["reason"].startswith("It said ACME owes")
+        assert row["toolCalls"][0]["arguments"] == {"partner": "ACME"}
+        listed = await client.get(tests_url, headers=_as(office, office.lead, "dept_manager"))
+        assert listed.json()["cases"][0]["lastResult"]["reason"].startswith("It said")
+
+
+async def test_a_blocking_gate_guards_its_cases(app_session: AppSessionFactory) -> None:
+    """In block mode, archiving or editing a case is switching the gate."""
+    office = await _office(app_session)
+    await _set_gate(app_session, office, "block")
+    case_url = f"/api/v1/agents/{office.agent}/tests/{office.case}"
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        editor = _as(office, office.sales_editor)
+        refused = await client.delete(case_url, headers=editor)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["error"] == "gate_manage_required"
+        refused = await client.patch(case_url, json={"expectation": "anything"}, headers=editor)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["error"] == "gate_manage_required"
+
+        # Adding a case only tightens the gate.
+        added = await client.post(
+            f"/api/v1/agents/{office.agent}/tests",
+            json={"title": "More", "input": "q", "expectation": "a"},
+            headers=editor,
+        )
+        assert added.status_code == 201, added.text
+
+        lead = _as(office, office.lead, "dept_manager")
+        patched = await client.patch(case_url, json={"expectation": "Reads only"}, headers=lead)
+        assert patched.status_code == 200, patched.text
+        archived = await client.delete(case_url, headers=lead)
+        assert archived.status_code == 204, archived.text
+
+
+async def test_a_warning_gate_leaves_cases_to_the_agents_editors(
+    app_session: AppSessionFactory,
+) -> None:
+    office = await _office(app_session)
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        res = await client.delete(
+            f"/api/v1/agents/{office.agent}/tests/{office.case}",
+            headers=_as(office, office.sales_editor),
+        )
+        assert res.status_code == 204, res.text
+
+
+async def test_another_department_sees_no_tests(app_session: AppSessionFactory) -> None:
+    office = await _office(app_session)
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        headers = _as(office, office.engineering_reader)
+        for url in (
+            f"/api/v1/agents/{office.agent}/tests",
+            f"/api/v1/agents/{office.agent}/test-suites/{office.suite}",
+        ):
+            res = await client.get(url, headers=headers)
+            assert res.status_code == 404, (url, res.text)
+
+
+async def test_a_reader_without_agent_write_changes_nothing(
+    app_session: AppSessionFactory,
+) -> None:
+    office = await _office(app_session)
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        headers = _as(office, office.sales_reader)
+        base = f"/api/v1/agents/{office.agent}"
+        for method, url, body in (
+            ("POST", f"{base}/test-suites", None),
+            ("POST", f"{base}/tests", {"title": "t", "input": "q", "expectation": "a"}),
+            ("PATCH", f"{base}/tests/{office.case}", {"title": "t"}),
+            ("DELETE", f"{base}/tests/{office.case}", None),
+        ):
+            res = await client.request(method, url, json=body, headers=headers)
+            assert res.status_code in (403, 404), (method, url, res.text)
+    async with app_session(office.tenant) as db:
+        case = await db.get(m.AgentTestCase, office.case)
+        assert case is not None and case.archived_at is None and case.title == "Invoice"
+
+
+async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFactory) -> None:
+    """Another person -- even an administrator -- gets a 404, as on the
+    personal agent's versions."""
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        agent = await db.get(m.Agent, world.personal_agent)
+        assert agent is not None
+        snapshot = await snapshot_agent(db, agent)
+        case = m.AgentTestCase(
+            tenant_id=world.tenant,
+            agent_id=agent.id,
+            title="Mine",
+            input="q",
+            expectation="a",
+        )
+        suite = m.AgentTestSuiteRun(
+            tenant_id=world.tenant,
+            agent_id=agent.id,
+            payload=snapshot,
+            payload_hash=payload_hash(snapshot),
+            state="done",
+        )
+        db.add_all([case, suite])
+        await db.flush()
+        case_id, suite_id = case.id, suite.id
+    app = create_app()
+    async with LifespanManager(app), _client(app) as client:
+        base = f"/api/v1/agents/{world.personal_agent}"
+        for subject, role in (("admin", "org_admin"), ("manager", "dept_manager")):
+            headers = _personal_headers(world.tenant, subject, role)
+            for method, url, body in (
+                ("GET", f"{base}/tests", None),
+                ("GET", f"{base}/test-suites/{suite_id}", None),
+                ("POST", f"{base}/tests", {"title": "t", "input": "q", "expectation": "a"}),
+                ("PATCH", f"{base}/tests/{case_id}", {"title": "t"}),
+                ("DELETE", f"{base}/tests/{case_id}", None),
+                ("POST", f"{base}/test-suites", None),
+            ):
+                res = await client.request(method, url, json=body, headers=headers)
+                assert res.status_code == 404, (subject, method, url, res.text)
+        owner = await client.get(
+            f"{base}/tests", headers=_personal_headers(world.tenant, "owner", "member")
+        )
+        assert owner.status_code == 200, owner.text
+        assert [c["id"] for c in owner.json()["cases"]] == [str(case_id)]

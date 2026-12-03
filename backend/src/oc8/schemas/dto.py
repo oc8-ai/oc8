@@ -1029,7 +1029,8 @@ class AgentVersionDTO(AgentVersionSummaryDTO):
 class AgentTestResultDTO(CamelModel):
     """One case's outcome in one suite. `answer` and `tool_calls` are read
     off the rehearsal run the way the run detail reads them, and are filled
-    in a suite's detail only; a case's `last_result` leaves them empty."""
+    in a suite's detail only; a case's `last_result` leaves them empty.
+    Without run reach, see `details_hidden`."""
 
     suite_id: str
     case_id: str
@@ -1040,8 +1041,14 @@ class AgentTestResultDTO(CamelModel):
     run_id: str | None = None
     answer: str | None = None
     #: The run's tool calls verbatim, simulated ones marked `simulated` and,
-    #: for a human wait, `wouldAsk`.
+    #: for a human wait, `wouldAsk`. With `details_hidden`, each call is cut
+    #: to `{tool, state, step, simulated, wouldAsk}` (the keys it has).
     tool_calls: list[dict[str, object]] = []
+    #: True when the caller may not read this agent's runs (`run:view` where
+    #: the agent is): `answer` and `reason` are null and the tool calls carry
+    #: no arguments or results -- a rehearsal reads live systems, and its
+    #: transcript is a run's transcript.
+    details_hidden: bool = False
 
 
 class AgentTestCaseDTO(CamelModel):
