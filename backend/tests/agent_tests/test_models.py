@@ -33,7 +33,7 @@ async def test_one_result_per_case_and_suite(app_session: AppSessionFactory) -> 
             title="t",
             input="hi",
             expectation="greets",
-            content_by=uuid.uuid4(),
+            input_by=uuid.uuid4(),
         )
         suite = m.AgentTestSuiteRun(
             tenant_id=tenant, agent_id=agent.id, payload={}, payload_hash=b"x"
@@ -68,7 +68,7 @@ async def test_tables_are_tenant_isolated(app_session: AppSessionFactory) -> Non
                 title="t",
                 input="hi",
                 expectation="greets",
-                content_by=uuid.uuid4(),
+                input_by=uuid.uuid4(),
             )
         )
     async with app_session(agent.tenant_id) as db:

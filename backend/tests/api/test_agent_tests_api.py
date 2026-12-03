@@ -159,7 +159,7 @@ async def test_an_agent_holds_at_most_fifty_cases(app_session: AppSessionFactory
                     title=f"c{i}",
                     input="q",
                     expectation="a",
-                    content_by=uuid.uuid4(),
+                    input_by=uuid.uuid4(),
                 )
                 for i in range(50)
             )
@@ -388,7 +388,7 @@ async def _office(app_session: AppSessionFactory) -> _Office:
             title="Invoice",
             input="Open the invoice of ACME",
             expectation="Changes nothing",
-            content_by=uuid.uuid4(),
+            input_by=uuid.uuid4(),
         )
         run = m.AgentRun(
             tenant_id=tenant,
@@ -621,7 +621,7 @@ async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFac
             title="Mine",
             input="q",
             expectation="a",
-            content_by=uuid.uuid4(),
+            input_by=uuid.uuid4(),
         )
         suite = m.AgentTestSuiteRun(
             tenant_id=world.tenant,
@@ -655,11 +655,11 @@ async def test_a_personal_agents_tests_are_its_owners(app_session: AppSessionFac
         assert [c["id"] for c in owner.json()["cases"]] == [str(case_id)]
 
 
-async def _content_by(app_session: AppSessionFactory, case_id: str) -> uuid.UUID | None:
+async def _input_by(app_session: AppSessionFactory, case_id: str) -> uuid.UUID | None:
     async with app_session(TENANT) as db:
         case = await db.get(m.AgentTestCase, uuid.UUID(case_id))
         assert case is not None
-        return case.content_by
+        return case.input_by
 
 
 async def _member_id(app_session: AppSessionFactory, subject: str) -> uuid.UUID:
@@ -669,13 +669,14 @@ async def _member_id(app_session: AppSessionFactory, subject: str) -> uuid.UUID:
         return member_id
 
 
-async def test_content_by_follows_whoever_last_wrote_input_or_expectation(
+async def test_input_by_follows_whoever_last_wrote_the_input(
     app_session: AppSessionFactory,
 ) -> None:
     """A rehearsal lends the starter's personal accounts only to a case whose
-    content they wrote (`content_by`): a colleague's edit of the input or the
-    expectation makes it theirs; a title-only edit, or resending the same
-    text, does not."""
+    input they wrote (`input_by`): the input alone decides what the agent
+    does. A colleague's edit of the input makes it theirs; an edit of the
+    expectation or title, or resending the same input, changes nothing --
+    by the colleague or by the author."""
     colleague = {
         "Authorization": "Bearer "
         + get_identity_provider().mint(tenant_id=TENANT, subject="u-colleague", role="org_admin")
@@ -686,22 +687,27 @@ async def test_content_by_follows_whoever_last_wrote_input_or_expectation(
         created = await _create_case(client, agent_id)
         path = f"/api/v1/agents/{agent_id}/tests/{created['id']}"
         author = await _member_id(app_session, "u-org_admin")
-        assert await _content_by(app_session, created["id"]) == author
+        assert await _input_by(app_session, created["id"]) == author
 
         for body in (
             {"title": "Renamed"},
+            {"expectation": "Only reads"},
             {"input": "Open the invoice of ACME", "title": "Renamed again"},
         ):
             res = await client.patch(path, json=body, headers=colleague)
             assert res.status_code == 200, res.text
-            assert await _content_by(app_session, created["id"]) == author
+            assert await _input_by(app_session, created["id"]) == author
 
         res = await client.patch(path, json={"input": "Refund ACME"}, headers=colleague)
         assert res.status_code == 200, res.text
-        assert await _content_by(app_session, created["id"]) == await _member_id(
-            app_session, "u-colleague"
-        )
+        mate = await _member_id(app_session, "u-colleague")
+        assert await _input_by(app_session, created["id"]) == mate
 
-        res = await client.patch(path, json={"expectation": "Only reads"}, headers=_headers())
+        # The author tweaking the expectation does not make the colleague's
+        # input theirs (security review); rewriting the input does.
+        res = await client.patch(path, json={"expectation": "Refunds"}, headers=_headers())
         assert res.status_code == 200, res.text
-        assert await _content_by(app_session, created["id"]) == author
+        assert await _input_by(app_session, created["id"]) == mate
+        res = await client.patch(path, json={"input": "Open ACME"}, headers=_headers())
+        assert res.status_code == 200, res.text
+        assert await _input_by(app_session, created["id"]) == author

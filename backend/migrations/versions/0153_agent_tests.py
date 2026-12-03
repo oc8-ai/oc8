@@ -2,7 +2,7 @@
 `rehearsal` run source.
 
 An owner keeps test cases for an agent (`agent_test_case`, with who last
-wrote its content in `content_by`); a suite run
+wrote its input in `input_by`); a suite run
 (`agent_test_suite_run`) replays them against one agent configuration and
 holds one verdict per case (`agent_test_result`). `agent.test_gate` says what
 a failing suite does at publish ("warn" or "block"). A rehearsal run, the
@@ -44,7 +44,7 @@ def upgrade() -> None:
             source text NOT NULL DEFAULT 'manual',
             source_message_id uuid,
             created_by uuid,
-            content_by uuid,
+            input_by uuid,
             archived_at timestamptz,
             created_at timestamptz NOT NULL DEFAULT now(),
             updated_at timestamptz NOT NULL DEFAULT now(),
@@ -90,13 +90,13 @@ def upgrade() -> None:
                 CHECK (verdict IN ('pending','pass','fail','error'))
         )
     """)
-    # Who last wrote the case's input or expectation: a rehearsal lends the
-    # suite starter's personal accounts only to a case whose content is theirs.
+    # Who last wrote the case's input: a rehearsal lends the suite starter's
+    # personal accounts only to a case whose input is theirs.
     # Filled from `created_by` for a table made by an earlier draft of this
     # revision, then required.
-    op.execute("ALTER TABLE agent_test_case ADD COLUMN IF NOT EXISTS content_by uuid")
-    op.execute("UPDATE agent_test_case SET content_by = created_by WHERE content_by IS NULL")
-    op.execute("ALTER TABLE agent_test_case ALTER COLUMN content_by SET NOT NULL")
+    op.execute("ALTER TABLE agent_test_case ADD COLUMN IF NOT EXISTS input_by uuid")
+    op.execute("UPDATE agent_test_case SET input_by = created_by WHERE input_by IS NULL")
+    op.execute("ALTER TABLE agent_test_case ALTER COLUMN input_by SET NOT NULL")
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_agent_test_case_agent_id ON agent_test_case (agent_id)"
     )

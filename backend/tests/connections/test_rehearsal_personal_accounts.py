@@ -37,11 +37,12 @@ async def _rehearse(
     *,
     starter: uuid.UUID,
     author: uuid.UUID | None,
-    content_by: uuid.UUID | None = None,
-) -> None:
-    """Make `run` the rehearsal of a case `author` created and `content_by`
-    (default: the author) last wrote, in a suite `starter` started, acting as
-    the starter (as the executor stamps it)."""
+    input_by: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Make `run` the rehearsal of a case `author` created and whose input
+    `input_by` (default: the author) last wrote, in a suite `starter`
+    started, acting as the starter (as the executor stamps it). Returns the
+    case's id."""
     suite = m.AgentTestSuiteRun(
         tenant_id=run.tenant_id,
         agent_id=run.agent_id,
@@ -56,7 +57,7 @@ async def _rehearse(
         input="What is open?",
         expectation="Says what is open.",
         created_by=author,
-        content_by=content_by or author,
+        input_by=input_by or author,
     )
     db.add_all([suite, case])
     await db.flush()
@@ -75,6 +76,7 @@ async def _rehearse(
         "on_behalf_of": str(starter),
     }
     await db.flush()
+    return case.id
 
 
 async def _oauth_world(
@@ -174,15 +176,18 @@ async def test_a_shared_login_is_unaffected_for_a_colleagues_case(
 
 
 async def _isolated_world(
-    app_session: AppSessionFactory, *, starters_case: bool, rewritten_by_colleague: bool = False
-) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    app_session: AppSessionFactory, *, author: str, input_by: str
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
     """An agent whose odoo tool acts through the acting person's own login
-    (access mode "user"); Anna has one, Bob does not need one."""
+    (access mode "user"); Anna (who starts the suite) has one. `author` and
+    `input_by` name "anna" or "bob". Returns tenant, agent, run and case."""
     tenant = uuid.uuid4()
-    anna = await member(app_session, tenant, "anna@acme.test")
-    bob = await member(app_session, tenant, "bob@acme.test")
+    people = {
+        "anna": await member(app_session, tenant, "anna@acme.test"),
+        "bob": await member(app_session, tenant, "bob@acme.test"),
+    }
     await enable_plugin_row(app_session, tenant, str(ODOO_CFG["_plugin_name"]))
-    login = await credential_row(app_session, tenant, owner=anna)
+    login = await credential_row(app_session, tenant, owner=people["anna"])
     async with app_session(tenant) as db:
         await store_secret(
             db, tenant_id=tenant, name=f"credential/{login}/password", value="pw", kind="credential"
@@ -194,14 +199,25 @@ async def _isolated_world(
         db.add(m.AgentToolAccess(tenant_id=tenant, agent_id=agent_id, tool_key="odoo", mode="user"))
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        await _rehearse(
-            db,
-            run,
-            starter=anna,
-            author=anna if starters_case else bob,
-            content_by=bob if rewritten_by_colleague else None,
+        case_id = await _rehearse(
+            db, run, starter=people["anna"], author=people[author], input_by=people[input_by]
         )
-    return tenant, agent_id, run_id
+    return tenant, agent_id, run_id, case_id
+
+
+async def _starter_edits_the_expectation(
+    tenant: uuid.UUID, agent_id: uuid.UUID, case_id: uuid.UUID
+) -> None:
+    """Anna changes only the case's expectation, through the API."""
+    from tests.connections.helpers import api, headers
+
+    async with api() as client:
+        res = await client.patch(
+            f"/api/v1/agents/{agent_id}/tests/{case_id}",
+            json={"expectation": "Lists the leads, changes nothing."},
+            headers=headers(tenant, "anna@acme.test", role="org_admin"),
+        )
+        assert res.status_code == 200, res.text
 
 
 async def _context(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID) -> Any:
@@ -212,19 +228,32 @@ async def _context(app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uu
 
 
 @pytest.mark.parametrize(
-    ("starters_case", "rewritten_by_colleague"),
-    [(True, False), (False, False), (True, True)],
-    ids=["starter's case", "colleague's", "starter's case a colleague rewrote"],
+    ("author", "input_by", "starter_edits_expectation", "lends"),
+    [
+        ("anna", "anna", False, True),
+        ("bob", "bob", False, False),
+        ("anna", "bob", False, False),
+        ("bob", "bob", True, False),
+    ],
+    ids=[
+        "starter's case",
+        "colleague's case",
+        "starter's case whose input a colleague rewrote",
+        "colleague's case whose expectation the starter edited",
+    ],
 )
-async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_case(
+async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_input(
     app_session: AppSessionFactory,
     monkeypatch: pytest.MonkeyPatch,
-    starters_case: bool,
-    rewritten_by_colleague: bool,
+    author: str,
+    input_by: str,
+    starter_edits_expectation: bool,
+    lends: bool,
 ) -> None:
-    """Whose case it is: who last wrote its input or expectation
-    (`content_by`), not who created it -- a colleague's edit of the starter's
-    case must not run with the starter's login."""
+    """Whose case it is: who last wrote its input (`input_by`), which alone
+    decides what the agent does -- not who created it, and not who touched
+    the expectation. A colleague's input must never run with the starter's
+    login, even after the starter edited the expectation."""
     called: list[tuple[str, str | None]] = []
 
     async def fake_call(_connection_id: uuid.UUID, *, tool: str = "", **kw: Any) -> str:
@@ -232,9 +261,11 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
         return f"ok:{tool}"
 
     monkeypatch.setattr("oc8.api.v1.internal_agent.mcp_pool.call", fake_call)
-    tenant, agent_id, run_id = await _isolated_world(
-        app_session, starters_case=starters_case, rewritten_by_colleague=rewritten_by_colleague
+    tenant, agent_id, run_id, case_id = await _isolated_world(
+        app_session, author=author, input_by=input_by
     )
+    if starter_edits_expectation:
+        await _starter_edits_the_expectation(tenant, agent_id, case_id)
 
     code, body = await _post_tools(
         tenant,
@@ -246,7 +277,7 @@ async def test_isolated_rehearsal_lends_the_personal_login_only_to_the_starters_
     assert code == 200, body
     (result,) = body["results"]
     record = (await _context(app_session, tenant, run_id))["toolCalls"][-1]
-    if starters_case and not rewritten_by_colleague:
+    if lends:
         assert called == [("search_records", "anna")]
         assert not result.get("simulated")
         assert "wouldAsk" not in record

@@ -128,10 +128,12 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
 
     A rehearsal acts as the member who started its suite, but a case may be
     written by a colleague: their case must not read the starter's mailbox.
-    So the starter's own accounts are lent only to a case whose content the
-    starter wrote last (`AgentTestCase.content_by ==
-    AgentTestSuiteRun.started_by`) -- not merely created: a colleague's edit
-    of the input or expectation makes the case theirs. The case is
+    So the starter's own accounts are lent only to a case whose INPUT the
+    starter wrote last (`AgentTestCase.input_by ==
+    AgentTestSuiteRun.started_by`) -- not merely created: the input alone
+    decides what the agent does, so a colleague's edit of it makes the case
+    theirs, and the starter's edit of the expectation or title does not make
+    a colleague's input theirs. The case is
     found through its result row (`agent_run_id`), never from the run's
     context alone. Fails closed: anything that cannot be traced withholds.
     Any other run withholds nothing here."""
@@ -139,7 +141,7 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
         return False
     row = (
         await db.execute(
-            select(m.AgentTestCase.content_by, m.AgentTestSuiteRun.started_by)
+            select(m.AgentTestCase.input_by, m.AgentTestSuiteRun.started_by)
             .select_from(m.AgentTestResult)
             .join(m.AgentTestCase, m.AgentTestCase.id == m.AgentTestResult.case_id)
             .join(m.AgentTestSuiteRun, m.AgentTestSuiteRun.id == m.AgentTestResult.suite_run_id)

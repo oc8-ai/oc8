@@ -43,10 +43,11 @@ A rehearsal is safe by design:
 
 A rehearsal runs as the person who started it. Your **personal** connections
 (your own sign-in or login for a system) are used only for the cases whose
-input and expectation **you wrote last**. If a colleague changes the input or
-expectation of your case, it counts as theirs until you edit it again; a new
-title alone changes nothing. In a case a colleague wrote, a tool that needs
-your personal account does not run: the test records that it would have needed a connected account,
+**input you wrote last** — the input alone decides what the agent does. If a
+colleague changes the input of your case, it counts as theirs until you write
+the input again; changing only the title or the expectation changes nothing,
+by anyone. In a case whose input a colleague wrote, a tool that needs your
+personal account does not run: the test records that it would have needed a connected account,
 and the agent carries on. This way a colleague's case cannot read your mailbox
 or act through your login. Connections the agent uses through a shared or
 service account work in every case.
