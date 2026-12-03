@@ -23,6 +23,9 @@ const SRC = join(process.cwd(), "src");
  *  - the two widgets mount the shared timeline,
  *  - routes/agents.$id.tsx is the OPERATOR run drawer, a different surface
  *    with a different audience (see the spec's non-goals),
+ *  - components/agent-tests-tab.tsx and lib/agent-tests.ts are the operator's
+ *    Tests tab: a rehearsal result's tool calls in its details drawer, the same
+ *    operator audience as the run drawer,
  *  - lib/live/apply-event.ts patches the cache,
  *  - lib/hooks*.ts and lib/conversation-api.ts declare the DTO field,
  *  - components/conversation/step-list.tsx is the one chat's inline steps,
@@ -33,6 +36,8 @@ const SRC = join(process.cwd(), "src");
  *    it renders no step, and the line is gone once the answer starts. */
 const ALLOWED = new Set([
   "lib/run-steps.ts",
+  "lib/agent-tests.ts",
+  "components/agent-tests-tab.tsx",
   "lib/hooks.ts",
   "lib/hooks-chat.ts",
   "lib/conversation-api.ts",
