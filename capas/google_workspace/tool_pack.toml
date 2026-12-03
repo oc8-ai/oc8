@@ -12,7 +12,7 @@ server_url = ""
 read = [
     "gmail_search", "gmail_get", "gmail_get_attachment", "gmail_list_labels",
     "calendar_list_events", "calendar_get_event", "calendar_check_free_busy",
-    "drive_list", "drive_get_content", "drive_search",
+    "drive_list", "drive_get_content", "drive_download", "drive_search",
     "docs_get_text", "sheets_read_range", "sheets_list_worksheets",
     "slides_get_text",
 ]

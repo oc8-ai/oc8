@@ -9,10 +9,13 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import quote
 
 from mcp.types import Tool
 
+from .. import files as bridge_files
 from .. import google_api
+from ..files import FileContent, media_type_of, safe_name
 
 # Drive's upload endpoint lives at a different path prefix than every other
 # Drive call (`/upload/drive/v3/...` vs `/drive/v3/...`) -- computed once here
@@ -58,6 +61,105 @@ async def drive_get_content(args: dict[str, Any]) -> Any:
         params={"alt": "media", "supportsAllDrives": "true"},
     )
     return raw.decode(errors="replace")
+
+
+#: What a Google-native file is exported as on `drive_download`: the Office
+#: format the office skills edit (a Drawing has none; it comes as PDF). The
+#: knowledge connector's own `EXPORT_AS` is for reading text, a different job.
+NATIVE_EXPORTS: dict[str, tuple[str, str, str]] = {
+    "application/vnd.google-apps.document": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".docx",
+        "Google Docs",
+    ),
+    "application/vnd.google-apps.spreadsheet": (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xlsx",
+        "Google Sheets",
+    ),
+    "application/vnd.google-apps.presentation": (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".pptx",
+        "Google Slides",
+    ),
+    "application/vnd.google-apps.drawing": ("application/pdf", ".pdf", "Google Drawings"),
+}
+_NATIVE_PREFIX = "application/vnd.google-apps."
+
+
+async def drive_download(args: dict[str, Any]) -> FileContent:
+    """The file itself, as a file of the run -- never as text for the model.
+
+    Core keeps the bytes as a run file and, in an isolated run, writes them
+    into the run's `/workspace/input/`. A Google-native Doc, Sheet or Slides
+    file is exported as .docx, .xlsx or .pptx (a Drawing as .pdf), and the
+    details say so with the original type. A binary file's size is checked
+    against its metadata first; every download is also capped as it streams
+    (an export's size is only known once it arrives)."""
+    file_id = args.get("fileId")
+    if not isinstance(file_id, str) or not file_id:
+        raise RuntimeError("`fileId` is required.")
+    segment = quote(file_id, safe="")
+    token = google_api.self_token()
+    meta = await google_api.get_json(
+        google_api.API_DRIVE,
+        f"/files/{segment}",
+        token=token,
+        params={
+            "supportsAllDrives": "true",
+            "fields": "id,name,mimeType,size,modifiedTime,version,webViewLink,driveId",
+        },
+    )
+    native = str(meta.get("mimeType") or "")
+    limit = bridge_files.MAX_ATTACHMENT_BYTES
+    limit_mb = limit // (1024 * 1024)
+    details: dict[str, Any] = {
+        "id": meta.get("id"),
+        "driveId": meta.get("driveId"),
+        "webViewLink": meta.get("webViewLink"),
+        "modifiedTime": meta.get("modifiedTime"),
+        "version": meta.get("version"),
+    }
+    export = NATIVE_EXPORTS.get(native)
+    if export is not None:
+        mime, suffix, label = export
+        title = safe_name(meta.get("name"))
+        name = title if title.lower().endswith(suffix) else f"{title}{suffix}"
+        data = await google_api.get_bytes(
+            google_api.API_DRIVE,
+            f"/files/{segment}/export",
+            token=token,
+            params={"mimeType": mime},
+            max_bytes=limit,
+        )
+        details["exportedFrom"] = native
+        details["note"] = (
+            f"Exported from a native {label} file as {suffix}; the original stays a "
+            f"{label} file."
+        )
+    elif native.startswith(_NATIVE_PREFIX):
+        raise RuntimeError(
+            f"{meta.get('name')!r} is a {native} file, which cannot be downloaded as a "
+            "file; only Google Docs, Sheets, Slides and Drawings are exported."
+        )
+    else:
+        size = meta.get("size")
+        if isinstance(size, str) and size.isdigit() and int(size) > limit:
+            raise RuntimeError(
+                f"{meta.get('name')!r} is {size} bytes; a file can be downloaded up to "
+                f"{limit_mb} MB."
+            )
+        name = safe_name(meta.get("name"))
+        mime = media_type_of(name, native)
+        data = await google_api.get_bytes(
+            google_api.API_DRIVE,
+            f"/files/{segment}",
+            token=token,
+            params={"alt": "media", "supportsAllDrives": "true"},
+            max_bytes=limit,
+        )
+    details.update({"name": name, "mimeType": mime, "size": len(data)})
+    return FileContent(name=name, mime_type=mime, data=data, details=details)
 
 
 async def drive_search(args: dict[str, Any]) -> Any:
@@ -164,6 +266,21 @@ TOOLS: list[Tool] = [
         },
     ),
     Tool(
+        name="drive_download",
+        description=(
+            "Fetch a file (any file up to 25 MB) as a file of this run, to edit or convert "
+            "it. A Google Doc, Sheet or Slides file comes as .docx, .xlsx or .pptx (a "
+            "Drawing as .pdf). In a run with a workspace it is written to /workspace/input/; "
+            "the result names its path and file id. You never see the bytes. To read a "
+            "document's text, use docs_get_text, sheets_read_range or slides_get_text."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {"fileId": {"type": "string"}},
+            "required": ["fileId"],
+        },
+    ),
+    Tool(
         name="drive_search",
         description="Search filenames within a Shared Drive.",
         inputSchema={
@@ -208,6 +325,7 @@ TOOLS: list[Tool] = [
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "drive_list": drive_list,
     "drive_get_content": drive_get_content,
+    "drive_download": drive_download,
     "drive_search": drive_search,
     "drive_upload": drive_upload,
     "drive_update_content": drive_update_content,

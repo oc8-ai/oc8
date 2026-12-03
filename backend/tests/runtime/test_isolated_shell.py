@@ -9,6 +9,7 @@ where nobody can re-run the call to find out.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -17,12 +18,15 @@ import httpx
 import pytest
 
 from oc8.isolated_shell import (
+    InputFileRefused,
+    _input_listing,
     _mirror_spill,
     _preview,
     _run_program_locally,
     _run_shell_locally,
     check_response,
     main,
+    write_input_file,
 )
 
 STEP = "http://oc8:8000/api/v1/internal/agent/1234/step"
@@ -649,11 +653,7 @@ def _shell_step_handler(
             tools_bodies.append(json.loads(request.content))
             return httpx.Response(
                 200,
-                json={
-                    "results": [
-                        {"status": "denied", "output": "ERROR: not executed locally"}
-                    ]
-                },
+                json={"results": [{"status": "denied", "output": "ERROR: not executed locally"}]},
             )
         if request.url.path.endswith("/finish"):
             return httpx.Response(200, json={})
@@ -745,3 +745,154 @@ def test_main_runs_no_call_whose_id_another_call_shares(
     assert _run_main(monkeypatch, _shell_step_handler(step_extra, tools_bodies)) == 0
 
     assert executed == []
+
+
+# --- files a tool fetched, written into /workspace/input --------------------------
+
+
+def _placed(path: str, data: bytes = b"PK\x03\x04deck") -> dict[str, object]:
+    return {
+        "path": path,
+        "file_id": "00000000-0000-0000-0000-000000000001",
+        "content_b64": base64.b64encode(data).decode(),
+        "size": len(data),
+        "mime_type": "application/pdf",
+    }
+
+
+def test_write_input_file_writes_the_bytes_at_the_path(tmp_path: Path) -> None:
+    written = write_input_file(_placed("/workspace/input/Q3 review.pptx"), root=str(tmp_path))
+    target = tmp_path / "input" / "Q3 review.pptx"
+    assert written == str(target)
+    assert target.read_bytes() == b"PK\x03\x04deck"
+    # Nothing half-written is left beside it.
+    assert [p.name for p in (tmp_path / "input").iterdir()] == ["Q3 review.pptx"]
+
+
+def test_write_input_file_writes_an_empty_file(tmp_path: Path) -> None:
+    write_input_file(_placed("/workspace/input/empty.txt", b""), root=str(tmp_path))
+    assert (tmp_path / "input" / "empty.txt").read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/workspace/input/../oc8_tools.py",
+        "/workspace/input/..",
+        "/workspace/input/.",
+        "/workspace/input/",
+        "/workspace/input/sub/x.pdf",
+        "/workspace/input/a\\..\\b.pdf",
+        "/workspace/output/x.pdf",
+        "/etc/passwd",
+        "x.pdf",
+        "/workspace/input/x\x00.pdf",
+    ],
+)
+def test_write_input_file_refuses_a_path_outside_the_input_directory(
+    tmp_path: Path, path: str
+) -> None:
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed(path), root=str(tmp_path))
+    assert not (tmp_path / "oc8_tools.py").exists()
+    assert not (tmp_path / "output").exists()
+
+
+def test_write_input_file_refuses_a_symlinked_input_directory(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "input").symlink_to(elsewhere)
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed("/workspace/input/x.pdf"), root=str(workspace))
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_write_input_file_refuses_to_write_through_a_symlink(tmp_path: Path) -> None:
+    (tmp_path / "input").mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    (tmp_path / "input" / "x.pdf").symlink_to(victim)
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed("/workspace/input/x.pdf"), root=str(tmp_path))
+    assert victim.read_text() == "keep me"
+
+
+def test_write_input_file_never_overwrites_a_file_already_there(tmp_path: Path) -> None:
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "x.pdf").write_bytes(b"mine")
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed("/workspace/input/x.pdf"), root=str(tmp_path))
+    assert (tmp_path / "input" / "x.pdf").read_bytes() == b"mine"
+    assert [p.name for p in (tmp_path / "input").iterdir()] == ["x.pdf"]
+
+
+def test_write_input_file_refuses_bytes_that_do_not_match_the_size(tmp_path: Path) -> None:
+    entry = _placed("/workspace/input/x.pdf")
+    entry["size"] = 3
+    with pytest.raises(InputFileRefused):
+        write_input_file(entry, root=str(tmp_path))
+    assert not (tmp_path / "input" / "x.pdf").exists()
+
+
+def test_input_listing_names_what_is_there(tmp_path: Path) -> None:
+    assert _input_listing(str(tmp_path)) == []
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "b.pdf").write_bytes(b"")
+    (tmp_path / "input" / "a.pdf").write_bytes(b"")
+    assert _input_listing(str(tmp_path)) == ["a.pdf", "b.pdf"]
+
+
+def test_main_writes_a_fetched_file_and_reports_what_input_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "brief.docx").write_bytes(b"seeded")
+    bodies: list[dict[str, object]] = []
+    calls = {"step": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/step"):
+            calls["step"] += 1
+            if calls["step"] == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "done": False,
+                        "text": "",
+                        "tool_calls": [{"id": "c1", "name": "files_download", "arguments": {}}],
+                    },
+                )
+            return httpx.Response(200, json={"done": True, "text": "ok", "tool_calls": []})
+        if request.url.path.endswith("/tools"):
+            bodies.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "status": "ok",
+                            "output": "fetched",
+                            "files": [
+                                _placed("/workspace/input/deck.pptx"),
+                                _placed("/workspace/input/../escape.pptx"),
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.url.path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(request.url.path)
+
+    assert _run_main(monkeypatch, handler) == 0
+    assert bodies[0]["workspace_input"] == ["brief.docx"]
+    assert (tmp_path / "input" / "deck.pptx").read_bytes() == b"PK\x03\x04deck"
+    assert not (tmp_path / "escape.pptx").exists()
+    err = capsys.readouterr().err
+    assert "wrote /workspace/input/deck.pptx" in err
+    assert "refused" in err
+    # The bytes never reach the log.
+    assert base64.b64encode(b"PK\x03\x04deck").decode() not in err

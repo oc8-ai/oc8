@@ -120,6 +120,13 @@ class RunFiles:
 
     async def keep(self, *, name: str, content_type: str, raw: bytes) -> str:
         """Store `raw` as a file of this run; the reference the model reads."""
+        reference, _file_id = await self.keep_file(name=name, content_type=content_type, raw=raw)
+        return reference
+
+    async def keep_file(
+        self, *, name: str, content_type: str, raw: bytes
+    ) -> tuple[str, uuid.UUID | None]:
+        """`keep`, and the kept file's id (None when it was not kept)."""
         try:
             async with self.open_session(self.tenant_id) as db:
                 row = await store_attachment_bytes(
@@ -133,14 +140,14 @@ class RunFiles:
                 )
                 file_id = row.id
         except AttachmentRejected as exc:
-            return _not_kept(name, content_type, len(raw), str(exc))
+            return _not_kept(name, content_type, len(raw), str(exc)), None
         except Exception:
             logger.exception("run %s: could not keep tool file %r", self.run_id, name)
-            return _not_kept(name, content_type, len(raw), "storing it failed")
+            return _not_kept(name, content_type, len(raw), "storing it failed"), None
         return (
             f'[File kept for this run: "{name}" ({content_type}, {_size(len(raw))}), '
             f"file id {file_id}. Pass this id where a tool takes a file.]"
-        )
+        ), file_id
 
     async def resolve_many(self, refs: list[str]) -> list[dict[str, Any]]:
         """The files `refs` name, in order, as a tool receives them. Each
@@ -274,7 +281,18 @@ class RunFiles:
         return named[0] if named else None
 
 
+@dataclass(frozen=True)
+class KeptFile:
+    """A file a tool result kept, as `collect_kept_files` reports it."""
+
+    file_id: uuid.UUID
+    name: str
+    mime_type: str
+    raw: bytes = field(repr=False)
+
+
 _CURRENT: ContextVar[RunFiles | None] = ContextVar("oc8_run_files", default=None)
+_KEPT: ContextVar[list[KeptFile] | None] = ContextVar("oc8_kept_files", default=None)
 
 
 @contextmanager
@@ -289,6 +307,23 @@ def bind_run_files(files: RunFiles | None) -> Iterator[None]:
 
 def current_run_files() -> RunFiles | None:
     return _CURRENT.get()
+
+
+@contextmanager
+def collect_kept_files() -> Iterator[list[KeptFile]]:
+    """The files tool results kept inside this block, bytes included.
+
+    For a caller that hands the kept bytes on somewhere other than the model
+    -- an isolated run's shell writes them into its workspace -- without
+    reading them back from storage. Bind it around ONE call: calls running
+    concurrently each need their own (a task copies the binding, not the
+    list)."""
+    kept: list[KeptFile] = []
+    token = _KEPT.set(kept)
+    try:
+        yield kept
+    finally:
+        _KEPT.reset(token)
 
 
 # --- schemas -------------------------------------------------------------------
@@ -554,7 +589,11 @@ async def render_content(blocks: list[Any]) -> str:
         else:
             kept_files += 1
             kept_bytes += len(raw)
-            parts.append(await files.keep(name=name, content_type=mime, raw=raw))
+            reference, file_id = await files.keep_file(name=name, content_type=mime, raw=raw)
+            parts.append(reference)
+            sink = _KEPT.get()
+            if sink is not None and file_id is not None:
+                sink.append(KeptFile(file_id=file_id, name=name, mime_type=mime, raw=raw))
     return "\n".join(parts)
 
 

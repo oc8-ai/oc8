@@ -7,4 +7,4 @@ read = true
 modify = false
 approval_actions = []
 approval_eur = ""
-only = ["files_list", "files_get_content", "files_search", "sites_list"]
+only = ["files_list", "files_get_content", "files_download", "files_search", "sites_list"]

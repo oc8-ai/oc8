@@ -7,4 +7,4 @@ read = true
 modify = false
 approval_actions = []
 approval_eur = ""
-only = ["drive_list", "drive_get_content", "drive_search"]
+only = ["drive_list", "drive_get_content", "drive_download", "drive_search"]

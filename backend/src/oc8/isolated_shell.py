@@ -12,6 +12,8 @@ the container is a genuinely thin execution shell.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import subprocess
@@ -184,6 +186,114 @@ def _mirror_spill(spill: dict[str, Any] | None, *, root: str) -> None:
         fh.write(str(spill.get("content") or ""))
 
 
+#: Where a file a tool fetched is written, as the control plane names it.
+#: Mirrors `oc8.runtime.input_files.INPUT_PATH` (this module imports nothing
+#: of oc8's, see the module docstring).
+INPUT_PATH = "/workspace/input/"
+#: The most names of the input directory sent with one /tools request.
+MAX_INPUT_NAMES = 10_000
+
+
+class InputFileRefused(Exception):
+    """A file the control plane sent that this shell will not write."""
+
+
+def _input_listing(root: str) -> list[str]:
+    """The names in `root`/input (none when it is not a plain directory):
+    sent with every /tools request, so a file the control plane names for
+    it never takes the name of one already there."""
+    path = os.path.join(root, "input")
+    if os.path.islink(path) or not os.path.isdir(path):
+        return []
+    try:
+        return sorted(os.listdir(path))[:MAX_INPUT_NAMES]
+    except OSError:
+        return []
+
+
+def _input_name(path: str) -> str:
+    """The one file name `path` gives directly under the input directory."""
+    if not path.startswith(INPUT_PATH):
+        raise InputFileRefused(f"{path!r} is not under {INPUT_PATH}")
+    name = path[len(INPUT_PATH) :]
+    if not name or name in {".", ".."} or any(sep in name for sep in ("/", "\\", "\x00")):
+        raise InputFileRefused(f"{path!r} does not name a file directly in {INPUT_PATH}")
+    return name
+
+
+def write_input_file(entry: dict[str, Any], *, root: str) -> str:
+    """Write one file a tool result carried into `root`/input; its path.
+
+    Only a single name directly under the input directory is taken; the
+    directory must not be a symlink, and is opened without following one.
+    The bytes go to a temporary file first and are linked into place, which
+    fails rather than replacing anything already there -- a file there is
+    never overwritten, a symlink never followed, and a reader never sees a
+    half-written file."""
+    name = _input_name(str(entry.get("path") or ""))
+    try:
+        data = base64.b64decode(str(entry.get("content_b64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise InputFileRefused(f"the content for {name!r} is not base64") from None
+    size = entry.get("size")
+    if isinstance(size, int) and size != len(data):
+        raise InputFileRefused(f"{name!r} is {len(data)} bytes, not the {size} announced")
+    input_dir = os.path.join(root, "input")
+    if os.path.islink(input_dir):
+        raise InputFileRefused(f"{INPUT_PATH} is a symlink")
+    os.makedirs(input_dir, exist_ok=True)
+    if os.path.realpath(input_dir) != os.path.join(os.path.realpath(root), "input"):
+        raise InputFileRefused(f"{INPUT_PATH} leads outside the workspace")
+    try:
+        dir_fd = os.open(input_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise InputFileRefused(f"{INPUT_PATH} cannot be opened: {exc}") from None
+    try:
+        tmp = f".oc8-incoming-{os.getpid()}-{os.urandom(6).hex()}"
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=dir_fd,
+        )
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                os.link(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            except FileExistsError:
+                raise InputFileRefused(
+                    f"{INPUT_PATH}{name} already exists; it is left as it is"
+                ) from None
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(dir_fd)
+    return os.path.join(input_dir, name)
+
+
+def _write_input_files(files: object, *, root: str, log: Any) -> None:
+    """Every file of one result, each on its own: one refused or failing
+    file is logged and leaves the others written."""
+    for entry in files if isinstance(files, list) else []:
+        path = str(entry.get("path") if isinstance(entry, dict) else "")
+        try:
+            if not isinstance(entry, dict):
+                raise InputFileRefused("not a file entry")
+            write_input_file(entry, root=root)
+        except InputFileRefused as exc:
+            log(f"refused to write {path!r}: {exc}")
+        except OSError as exc:
+            log(f"could not write {path!r}: {exc}")
+        else:
+            log(f"wrote {path} ({entry.get('size')} bytes, file id {entry.get('file_id')})")
+
+
 def main() -> int:
     base = os.environ["OC8_INTERNAL_URL"].rstrip("/")
     token = os.environ["OC8_AGENT_TOKEN"]
@@ -280,7 +390,10 @@ def main() -> int:
                     """POST the pending batch. True when the run suspended."""
                     if not batch:
                         return False
-                    tr = c.post(f"{api}/tools", json={"calls": batch})
+                    tr = c.post(
+                        f"{api}/tools",
+                        json={"calls": batch, "workspace_input": _input_listing(workspace)},
+                    )
                     check_response(tr)
                     results = list(tr.json().get("results") or [])
                     for i, result in enumerate(results):
@@ -290,6 +403,7 @@ def main() -> int:
                             f"output={_preview(str(result.get('output', '')))!r}"
                         )
                         _mirror_spill(result.get("spill"), root=workspace)
+                        _write_input_files(result.get("files"), root=workspace, log=log)
                         if result.get("status") in ("waiting_for_approval", "waiting_for_input"):
                             log(f"run suspended: {result.get('status')}")
                             batch.clear()

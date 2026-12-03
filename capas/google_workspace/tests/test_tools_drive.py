@@ -266,3 +266,152 @@ async def test_drive_list_and_search_request_the_web_view_link(
     await tools_drive.drive_search({"driveId": "d1", "query": "x"})
     assert len(seen) == 2
     assert all("webViewLink" in fields for fields in seen)
+
+
+_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _drive_mock(
+    monkeypatch: pytest.MonkeyPatch, meta: dict[str, Any], body: bytes = b"PK\x03\x04data"
+) -> list[httpx.Request]:
+    """Drive answering metadata for `files/{id}` and `body` for media/export."""
+    from mcp_bridge import google_api
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/export") or request.url.params.get("alt") == "media":
+            return httpx.Response(200, content=body)
+        return httpx.Response(200, json=meta)
+
+    monkeypatch.setattr(
+        google_api, "get_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(google_api, "self_token", lambda: "tok")
+    return seen
+
+
+async def test_drive_download_fetches_a_binary_file_with_alt_media(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.files import FileContent
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _drive_mock(
+        monkeypatch,
+        {"id": "f1", "name": "Q3.pptx", "mimeType": _PPTX, "size": "9", "driveId": "sd1"},
+    )
+    result = await tools_drive.drive_download({"fileId": "f1"})
+
+    assert isinstance(result, FileContent)
+    assert result.data == b"PK\x03\x04data"
+    assert result.name == "Q3.pptx"
+    assert result.mime_type == _PPTX
+    assert result.details["id"] == "f1"
+    assert "exportedFrom" not in result.details
+    meta_req, media_req = seen
+    assert meta_req.url.params["supportsAllDrives"] == "true"
+    assert media_req.url.path == "/drive/v3/files/f1"
+    assert media_req.url.params["alt"] == "media"
+    assert media_req.url.params["supportsAllDrives"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("native", "exported", "suffix"),
+    [
+        ("application/vnd.google-apps.document", _DOCX, ".docx"),
+        ("application/vnd.google-apps.spreadsheet", _XLSX, ".xlsx"),
+        ("application/vnd.google-apps.presentation", _PPTX, ".pptx"),
+        ("application/vnd.google-apps.drawing", "application/pdf", ".pdf"),
+    ],
+)
+async def test_drive_download_exports_a_native_file(
+    monkeypatch: pytest.MonkeyPatch, native: str, exported: str, suffix: str
+) -> None:
+    from mcp_bridge.files import FileContent
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _drive_mock(monkeypatch, {"id": "g1", "name": "Plan 2027", "mimeType": native})
+    result = await tools_drive.drive_download({"fileId": "g1"})
+
+    assert isinstance(result, FileContent)
+    assert result.name == f"Plan 2027{suffix}"
+    assert result.mime_type == exported
+    assert result.details["exportedFrom"] == native
+    assert "native" in str(result.details["note"]).lower()
+    export = seen[-1]
+    assert export.url.path == "/drive/v3/files/g1/export"
+    assert export.url.params["mimeType"] == exported
+
+
+async def test_drive_download_refuses_a_native_type_it_cannot_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _drive_mock(
+        monkeypatch, {"id": "x1", "name": "Survey", "mimeType": "application/vnd.google-apps.form"}
+    )
+    with pytest.raises(RuntimeError) as exc:
+        await tools_drive.drive_download({"fileId": "x1"})
+    assert "application/vnd.google-apps.form" in str(exc.value)
+    assert "cannot" in str(exc.value)
+    assert len(seen) == 1
+
+
+async def test_drive_download_refuses_a_file_over_25_mib_before_fetching_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    seen = _drive_mock(
+        monkeypatch,
+        {"id": "f1", "name": "big.pptx", "mimeType": _PPTX, "size": str(30 * 1024 * 1024)},
+    )
+    with pytest.raises(RuntimeError) as exc:
+        await tools_drive.drive_download({"fileId": "f1"})
+    assert "25 MB" in str(exc.value)
+    assert len(seen) == 1
+
+
+async def test_drive_download_refuses_an_export_that_comes_back_over_25_mib(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge import files
+    from mcp_bridge.tools import drive as tools_drive
+
+    monkeypatch.setattr(files, "MAX_ATTACHMENT_BYTES", 8)
+    _drive_mock(
+        monkeypatch,
+        {"id": "g1", "name": "Deck", "mimeType": "application/vnd.google-apps.presentation"},
+        body=b"x" * 9,
+    )
+    with pytest.raises(RuntimeError) as exc:
+        await tools_drive.drive_download({"fileId": "g1"})
+    assert "too large" in str(exc.value)
+
+
+async def test_drive_download_keeps_an_empty_file_and_a_name_of_only_a_slash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge.files import FileContent
+    from mcp_bridge.tools import drive as tools_drive
+
+    _drive_mock(
+        monkeypatch, {"id": "f1", "name": "/", "mimeType": "text/plain", "size": "0"}, body=b""
+    )
+    result = await tools_drive.drive_download({"fileId": "f1"})
+    assert isinstance(result, FileContent)
+    assert result.data == b""
+    assert result.name and "/" not in result.name
+
+
+def test_drive_download_is_declared() -> None:
+    from mcp_bridge.tools import drive as tools_drive
+
+    names = {t.name for t in tools_drive.TOOLS}
+    assert "drive_download" in names
+    assert "drive_download" in tools_drive.CALL_HANDLERS

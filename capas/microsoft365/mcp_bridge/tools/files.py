@@ -2,10 +2,19 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import quote
 
 from mcp.types import Tool
 
 from .. import graph
+from ..files import FileContent, media_type_of, safe_name
+
+
+def _segment(value: object, label: str) -> str:
+    """A Graph id as one path segment, whatever characters it carries."""
+    if not isinstance(value, str) or not value:
+        raise RuntimeError(f"`{label}` is required.")
+    return quote(value, safe="")
 
 
 async def files_list(args: dict[str, Any]) -> Any:
@@ -32,6 +41,56 @@ async def files_get_content(args: dict[str, Any]) -> Any:
     # get_text, not get: /content answers with the file itself (after a 302 to
     # a pre-authenticated download host), never with JSON.
     return await graph.get_text(f"/drives/{args['driveId']}/items/{args['itemId']}/content")
+
+
+async def files_download(args: dict[str, Any]) -> FileContent:
+    """The file itself, as a file of the run -- never as text for the model.
+
+    Core keeps the bytes as a run file and, in an isolated run, writes them
+    into the run's `/workspace/input/`, where the agent's office skills edit
+    them. The model reads only the details below and the reference core adds.
+    The size is checked against the item's metadata first, so a file over the
+    cap is refused before a byte of it is fetched."""
+    drive = _segment(args.get("driveId"), "driveId")
+    item = _segment(args.get("itemId"), "itemId")
+    meta = await graph.get(
+        f"/drives/{drive}/items/{item}",
+        params={
+            "$select": "id,name,size,file,folder,package,webUrl,eTag,cTag,lastModifiedDateTime"
+        },
+    )
+    if "folder" in meta or "package" in meta or "file" not in meta:
+        raise RuntimeError(
+            f"{meta.get('name') or args['itemId']!r} is a folder, not a file; "
+            "list it with files_list and download one of its files."
+        )
+    limit = graph.MAX_DOWNLOAD_BYTES
+    size = meta.get("size")
+    if isinstance(size, int) and size > limit:
+        raise RuntimeError(
+            f"{meta.get('name')!r} is {size} bytes; a file can be downloaded up to "
+            f"{limit // (1024 * 1024)} MB."
+        )
+    data = await graph.get_bytes(f"/drives/{drive}/items/{item}/content", max_bytes=limit)
+    name = safe_name(meta.get("name"))
+    file_meta = meta.get("file")
+    declared = file_meta.get("mimeType") if isinstance(file_meta, dict) else ""
+    mime = media_type_of(name, declared)
+    return FileContent(
+        name=name,
+        mime_type=mime,
+        data=data,
+        details={
+            "id": meta.get("id"),
+            "driveId": args["driveId"],
+            "name": name,
+            "mimeType": mime,
+            "size": len(data),
+            "webUrl": meta.get("webUrl"),
+            "eTag": meta.get("eTag"),
+            "lastModifiedDateTime": meta.get("lastModifiedDateTime"),
+        },
+    )
 
 
 async def files_upload(args: dict[str, Any]) -> Any:
@@ -83,6 +142,21 @@ TOOLS: list[Tool] = [
             "Get a text file's content (plain text, Markdown, CSV, JSON, HTML). "
             "For Word/PowerPoint/Excel use word_get_text, powerpoint_get_text or "
             "excel_read_range instead — this returns their raw bytes as text."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {"driveId": {"type": "string"}, "itemId": {"type": "string"}},
+            "required": ["driveId", "itemId"],
+        },
+    ),
+    Tool(
+        name="files_download",
+        description=(
+            "Fetch a file (Word, Excel, PowerPoint, PDF, any file up to 25 MB) as a file of "
+            "this run, to edit or convert it. In a run with a workspace it is written to "
+            "/workspace/input/; the result names its path and file id. You never see the "
+            "bytes. To read a document's text, use word_get_text, powerpoint_get_text or "
+            "excel_read_range instead."
         ),
         inputSchema={
             "type": "object",
@@ -144,6 +218,7 @@ TOOLS: list[Tool] = [
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "files_list": files_list,
     "files_get_content": files_get_content,
+    "files_download": files_download,
     "files_upload": files_upload,
     "files_update_content": files_update_content,
     "files_delete": files_delete,

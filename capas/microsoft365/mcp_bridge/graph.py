@@ -42,6 +42,12 @@ _FOLLOW_DOWNLOAD_REDIRECT = True
 #: context (the connector skips such a file; here we say so out loud instead,
 #: because a tool call asked for this specific item by id).
 _MAX_BYTES = 5 * 1024 * 1024
+#: A file fetched whole (`files_download`) never reaches the model: core keeps
+#: it as a run file and puts it in the run's workspace. So its cap is the one
+#: every run file has (oc8 core's `MAX_ATTACHMENT_BYTES`), not the text cap.
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
+#: A 25 MB download may take longer than a JSON call.
+_DOWNLOAD_TIMEOUT_S = 120.0
 
 
 def _headers() -> dict[str, str]:
@@ -57,15 +63,30 @@ async def get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]
     return _unwrap(resp)
 
 
-async def get_bytes(path: str) -> bytes:
-    """A file's raw bytes. Only ever called for `/content`, hence the redirect."""
+async def get_bytes(path: str, *, max_bytes: int = _MAX_BYTES) -> bytes:
+    """A file's raw bytes. Only ever called for `/content`, hence the redirect.
+
+    Streamed, and refused the moment it goes over `max_bytes` (or announces
+    it will): a file too large is never held in memory whole first. The text
+    tools keep the default; `files_download` passes `MAX_DOWNLOAD_BYTES`."""
+    what = f"GET {path}"
+    timeout = 30.0 if max_bytes <= _MAX_BYTES else _DOWNLOAD_TIMEOUT_S
     async with httpx.AsyncClient(
-        timeout=30.0, follow_redirects=_FOLLOW_DOWNLOAD_REDIRECT
+        timeout=timeout, follow_redirects=_FOLLOW_DOWNLOAD_REDIRECT
     ) as client:
-        resp = await client.get(f"{API}{path}", headers=_headers())
-    _raise_for_status(resp, f"GET {path}")
-    _raise_if_too_large(resp, f"GET {path}")
-    return resp.content
+        async with client.stream("GET", f"{API}{path}", headers=_headers()) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+                _raise_for_status(resp, what)
+            declared = resp.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise _too_large(int(declared), max_bytes, what)
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise _too_large(len(body), max_bytes, what, at_least=True)
+    return bytes(body)
 
 
 async def get_text(path: str) -> str:
@@ -145,9 +166,15 @@ def _raise_if_too_large(resp: httpx.Response, what: str) -> None:
     """
     size = len(resp.content)
     if size > _MAX_BYTES:
-        raise RuntimeError(
-            f"File is too large to read ({size} bytes, limit {_MAX_BYTES}) [{what}]"
-        )
+        raise _too_large(size, _MAX_BYTES, what)
+
+
+def _too_large(size: int, limit: int, what: str, *, at_least: bool = False) -> RuntimeError:
+    over = "more than " if at_least else ""
+    return RuntimeError(
+        f"File is too large to read ({over}{size} bytes, limit {limit} bytes = "
+        f"{limit // (1024 * 1024)} MB) [{what}]"
+    )
 
 
 def _unwrap(resp: httpx.Response) -> dict[str, Any]:

@@ -146,3 +146,35 @@ async def test_a_404_names_the_ids_rather_than_dumping_the_body(
     with pytest.raises(RuntimeError) as exc:
         await graph.get_bytes("/drives/d1/items/nope/content")
     assert "not found" in str(exc.value)
+
+
+async def test_get_bytes_refuses_a_download_over_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A download (`files_download`) may be up to 25 MB, the size of any run
+    file; one byte more is a clear error, never a truncated file."""
+    assert graph.MAX_DOWNLOAD_BYTES == 25 * 1024 * 1024
+    _install(monkeypatch, _content_redirect(b"x" * (graph.MAX_DOWNLOAD_BYTES + 1)))
+    with pytest.raises(RuntimeError) as exc:
+        await graph.get_bytes(
+            "/drives/d1/items/f1/content", max_bytes=graph.MAX_DOWNLOAD_BYTES
+        )
+    assert "too large" in str(exc.value)
+    assert "25 MB" in str(exc.value)
+
+
+async def test_get_bytes_takes_a_download_of_exactly_its_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, _content_redirect(b"x" * 1024))
+    raw = await graph.get_bytes("/drives/d1/items/f1/content", max_bytes=1024)
+    assert len(raw) == 1024
+
+
+async def test_get_bytes_keeps_the_text_tools_at_their_smaller_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The parsing tools (`word_get_text`, `powerpoint_get_text`) put text
+    into the model's context: they keep the 5 MB cap."""
+    _install(monkeypatch, _content_redirect(b"x" * (graph._MAX_BYTES + 1)))
+    with pytest.raises(RuntimeError) as exc:
+        await graph.get_bytes("/drives/d1/items/f1/content")
+    assert "too large" in str(exc.value)

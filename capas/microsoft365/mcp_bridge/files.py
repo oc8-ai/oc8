@@ -31,6 +31,33 @@ _MEDIA_TYPE = re.compile(
 _UNSAFE_NAME = re.compile(r"[\x00-\x1f\x7f/\\]+")
 
 
+#: Office documents by extension: `mimetypes` knows them only from the
+#: host's mime tables, which a slim bridge image may not have.
+_OFFICE_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+
+def safe_name(name: object, fallback: str = "file") -> str:
+    """A file name with no path in it: separators and control characters
+    become `_`, and a name that leaves nothing usable gets `fallback`."""
+    cleaned = _UNSAFE_NAME.sub("_", str(name or "")).strip()
+    return fallback if cleaned.strip("._ ") == "" else cleaned
+
+
+def media_type_of(name: str, declared: object = "") -> str:
+    """The type a downloaded file is kept as: the one the far side declared
+    when it is a real media type, else the one its extension names."""
+    mime = str(declared or "").split(";", 1)[0].strip().lower()
+    if mime and mime != "application/octet-stream" and _MEDIA_TYPE.fullmatch(mime):
+        return mime
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    return _OFFICE_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 @dataclass(frozen=True)
 class FileContent:
     """A tool result that is a file; the model reads `details` and core's

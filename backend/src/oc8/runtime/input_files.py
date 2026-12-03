@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -73,6 +74,14 @@ def _unique(name: str, taken: set[str]) -> str:
     while f"{stem} ({n}){ext}" in taken:
         n += 1
     return f"{stem} ({n}){ext}"
+
+
+def unique_input_name(filename: str, taken: Iterable[str]) -> str:
+    """The name a file gets in ``/workspace/input/``: safe (`_safe_name`, so
+    it can only land directly in that directory) and unique among `taken`
+    (``report (2).pptx``) -- the same naming the seeded files get, for a file
+    a tool fetches into a run that is already going."""
+    return _unique(_safe_name(filename), set(taken))
 
 
 async def _candidates(db: AsyncSession, *, run: m.AgentRun) -> list[m.FileAttachment]:

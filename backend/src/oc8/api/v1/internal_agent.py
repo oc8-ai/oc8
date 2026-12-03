@@ -128,7 +128,7 @@ from oc8.agent.mcp_pool import never_reached_the_tool
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
-from oc8.agent.run_files import RunFiles
+from oc8.agent.run_files import KeptFile, RunFiles, collect_kept_files
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
@@ -209,6 +209,7 @@ from oc8.runtime.ended import (
     STEP_LIMIT_OUTPUT,
     WRAP_UP_ANSWER_KEY,
 )
+from oc8.runtime.input_files import INPUT_PATH, unique_input_name
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
@@ -2619,14 +2620,38 @@ class ToolBody(BaseModel):
     local_result: dict[str, Any] | None = None
 
 
+class WorkspaceFile(BaseModel):
+    """A file a tool result kept, for the shell to write into the run's
+    workspace. The bytes travel here, beside the result -- never in `output`,
+    which the model reads."""
+
+    path: str  # /workspace/input/<safe, unique name>
+    file_id: str
+    content_b64: str
+    size: int
+    mime_type: str
+
+
 class ToolResult(BaseModel):
     status: str  # ok | denied | waiting_for_approval | waiting_for_input
     output: str = ""
     spill: dict[str, str] | None = None  # {filename, content} for the shell mirror
+    #: Only for a /tools call that sent `workspace_input`: the shell that will
+    #: write them.
+    files: list[WorkspaceFile] = []
+
+
+#: The most names of /workspace/input a shell's listing is read for.
+_MAX_INPUT_NAMES = 10_000
 
 
 class ToolsBody(BaseModel):
     calls: list[ToolBody]
+    #: The names already in the run's /workspace/input, listed by the shell
+    #: just before this POST. Sent only by a shell that writes the files a
+    #: result carries (`ToolResult.files`); without it, no bytes come back and
+    #: the model is told the file id only.
+    workspace_input: list[str] | None = None
 
 
 class ToolsResult(BaseModel):
@@ -2645,7 +2670,7 @@ async def _precompute_leading_reads(
     pinned: Mapping[str, Any],
     db: DbSession,
     calls: list[ToolBody],
-) -> dict[str, tuple[str, ToolError | None, int]]:
+) -> dict[str, tuple[str, ToolError | None, int, list[KeptFile]]]:
     """MCP results for a leading run of read-tier calls, keyed by call id.
 
     Same eligibility as the in-process engine: caps allow it, B0 ALLOW, tier
@@ -2769,25 +2794,28 @@ async def _precompute_leading_reads(
 
     async def _one(
         call: ToolBody, arguments: dict[str, Any]
-    ) -> tuple[str, str, ToolError | None, int]:
+    ) -> tuple[str, str, ToolError | None, int, list[KeptFile]]:
         async with sem:
             started = dt.datetime.now(dt.UTC)
+            # Each call its own collector: the calls run as concurrent tasks.
+            kept: list[KeptFile] = []
             try:
-                text = await mcp_pool.call(
-                    conn.id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    tool=call.name,
-                    arguments=arguments,
-                    transport=conn.transport,
-                    server_url=conn.server_url or "",
-                    headers=headers,
-                    http_tools=list(cfg.get("http_tools", [])),
-                    login=resolve_http_login(cfg, env),
-                    reusable=launch.reusable,
-                    files=RunFiles.of(run),
-                )
+                with collect_kept_files() as kept:
+                    text = await mcp_pool.call(
+                        conn.id,
+                        command=command,
+                        args=args,
+                        env=env,
+                        tool=call.name,
+                        arguments=arguments,
+                        transport=conn.transport,
+                        server_url=conn.server_url or "",
+                        headers=headers,
+                        http_tools=list(cfg.get("http_tools", [])),
+                        login=resolve_http_login(cfg, env),
+                        reusable=launch.reusable,
+                        files=RunFiles.of(run),
+                    )
                 error = None
             except ElicitationNeeded:
                 raise
@@ -2798,10 +2826,13 @@ async def _precompute_leading_reads(
                 )
                 text = f"ERROR: {exc}"
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
-            return call.id, text, error, duration_ms
+            return call.id, text, error, duration_ms, kept
 
     rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in batch))
-    return {call_id: (text, error, duration_ms) for call_id, text, error, duration_ms in rows}
+    return {
+        call_id: (text, error, duration_ms, kept)
+        for call_id, text, error, duration_ms, kept in rows
+    }
 
 
 @router.post(
@@ -2854,6 +2885,13 @@ async def tools(
         )
     except ElicitationNeeded:
         prepared = {}
+    # The names /workspace/input holds, and those this batch hands out: a
+    # fetched file never takes the name of one already there.
+    input_names = (
+        {str(name) for name in body.workspace_input[:_MAX_INPUT_NAMES]}
+        if body.workspace_input is not None
+        else None
+    )
     results: list[ToolResult] = []
     for call in body.calls:
         # Reload run/context after each dispatch so ledger/transcript commits
@@ -2876,6 +2914,7 @@ async def tools(
             db=db,
             principal=principal,
             precomputed=prepared.pop(call.id, None),
+            input_names=input_names,
         )
         results.append(result)
         if result.status in ("waiting_for_approval", "waiting_for_input"):
@@ -2893,7 +2932,8 @@ async def _dispatch_one_tool(
     body: ToolBody,
     db: DbSession,
     principal: CurrentPrincipal,
-    precomputed: tuple[str, ToolError | None, int] | None = None,
+    precomputed: tuple[str, ToolError | None, int, list[KeptFile]] | None = None,
+    input_names: set[str] | None = None,
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
 
@@ -3405,6 +3445,8 @@ async def _dispatch_one_tool(
     #: the model's sentence instead).
     denial_record_reason: str | None = None
     precomputed_duration_ms: int | None = None
+    #: The files this call's result kept (oc8.agent.run_files), bytes included.
+    kept_files: list[KeptFile] = []
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
     access_identity = record_identity(tc.name, tc.arguments, focus_spec)
@@ -3653,7 +3695,7 @@ async def _dispatch_one_tool(
             # environment or session could not be set up) gives its count back.
             reached_tool = precomputed is not None
             if precomputed is not None:
-                output, tool_error, precomputed_duration_ms = precomputed
+                output, tool_error, precomputed_duration_ms, kept_files = precomputed
             else:
                 try:
                     # Resolved here, inside the guard and after the replay check:
@@ -3668,21 +3710,22 @@ async def _dispatch_one_tool(
                         cfg.get("command", ""), cfg.get("args", []), cfg
                     )
                     reached_tool = True
-                    output = await mcp_pool.call(
-                        conn.id,
-                        command=command,
-                        args=args,
-                        env=env,
-                        tool=tc.name,
-                        arguments=tc.arguments,
-                        transport=conn.transport,
-                        server_url=conn.server_url or "",
-                        headers=headers,
-                        http_tools=list(cfg.get("http_tools", [])),
-                        login=resolve_http_login(cfg, env),
-                        reusable=launch.reusable,
-                        files=RunFiles.of(run),
-                    )
+                    with collect_kept_files() as kept_files:
+                        output = await mcp_pool.call(
+                            conn.id,
+                            command=command,
+                            args=args,
+                            env=env,
+                            tool=tc.name,
+                            arguments=tc.arguments,
+                            transport=conn.transport,
+                            server_url=conn.server_url or "",
+                            headers=headers,
+                            http_tools=list(cfg.get("http_tools", [])),
+                            login=resolve_http_login(cfg, env),
+                            reusable=launch.reusable,
+                            files=RunFiles.of(run),
+                        )
                 except ElicitationNeeded as exc:
                     output = exc.message
                     suspend = "waiting_for_input"
@@ -3753,6 +3796,13 @@ async def _dispatch_one_tool(
                 )
 
     succeeded = suspend is None and tool_error is None and not output.startswith("ERROR:")
+    # A file the call fetched goes to the shell, for /workspace/input; the
+    # model reads where it is, never its bytes. Ahead of the rest of the
+    # output, so a spilled long result still shows the path in its preview.
+    workspace_files: list[WorkspaceFile] = []
+    if succeeded and kept_files and input_names is not None:
+        workspace_files = _workspace_files(kept_files, input_names)
+        output = "\n".join(_workspace_line(f) for f in workspace_files) + "\n" + output
     # harness.shape() below prepends a "[step N/max · ...]" stamp to EVERY
     # shaped result, so the reassigned `output` no longer starts with a
     # literal "ERROR:" even for a genuine dispatched failure. call_state_for
@@ -3948,6 +3998,35 @@ async def _dispatch_one_tool(
         status=("denied" if decision.effect is Effect.DENY and not ran_despite_denial else "ok"),
         output=output,
         spill=spill_payload,
+        files=workspace_files,
+    )
+
+
+def _workspace_files(kept: list[KeptFile], taken: set[str]) -> list[WorkspaceFile]:
+    """`kept` as the shell writes them into /workspace/input, each under a
+    safe name none of `taken` has; the names given are added to `taken`."""
+    out: list[WorkspaceFile] = []
+    for file in kept:
+        name = unique_input_name(file.name, taken)
+        taken.add(name)
+        out.append(
+            WorkspaceFile(
+                path=f"{INPUT_PATH}{name}",
+                file_id=str(file.file_id),
+                content_b64=base64.b64encode(file.raw).decode(),
+                size=len(file.raw),
+                mime_type=file.mime_type,
+            )
+        )
+    return out
+
+
+def _workspace_line(file: WorkspaceFile) -> str:
+    """What the model reads about a file put in the workspace: path, file id,
+    type and size -- the bytes never."""
+    return (
+        f"[File written to {file.path} ({file.mime_type}, {file.size} bytes), "
+        f"file id {file.file_id}.]"
     )
 
 
