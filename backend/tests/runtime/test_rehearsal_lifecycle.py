@@ -109,10 +109,14 @@ class _Runtime:
 
 
 async def _queued_rehearsal(
-    app_session: AppSessionFactory, *, foreign_suite: bool = False
+    app_session: AppSessionFactory,
+    *,
+    foreign_suite: bool = False,
+    frozen_runtime_ref: str | None = None,
 ) -> tuple[m.Agent, uuid.UUID, m.OrgMember]:
     """A queued rehearsal run whose suite a member started -- for the run's own
-    agent, or (`foreign_suite`) for another agent of the same organisation."""
+    agent, or (`foreign_suite`) for another agent of the same organisation.
+    `frozen_runtime_ref` sets the runtime the suite's frozen payload pins."""
     agent = await _make_agent(app_session, status="idle")
     async with app_session(agent.tenant_id) as db:
         row = await db.get(m.Agent, agent.id)
@@ -123,7 +127,10 @@ async def _queued_rehearsal(
             owner = m.Agent(tenant_id=row.tenant_id, department_id=row.department_id, name="Ida")
             db.add(owner)
             await db.flush()
-        suite = await _suite(db, owner, await snapshot_agent(db, row), started_by=member.id)
+        frozen = await snapshot_agent(db, row)
+        if frozen_runtime_ref is not None:
+            frozen["runtime_ref"] = frozen_runtime_ref
+        suite = await _suite(db, owner, frozen, started_by=member.id)
         run = m.AgentRun(
             tenant_id=agent.tenant_id,
             agent_id=agent.id,
@@ -502,6 +509,28 @@ async def test_a_rehearsal_whose_suite_is_another_agents_fails(
         assert run is not None
         assert run.state == RunState.FAILED.value
         assert run.context["error"] == "rehearsal suite not found"
+        assert "on_behalf_of" not in run.context
+
+
+async def test_a_rehearsal_whose_frozen_runtime_cannot_rehearse_fails_and_never_runs(
+    app_session: AppSessionFactory,
+) -> None:
+    """Checked again at execution, against the runtime the suite froze: a
+    runtime that cannot simulate side effects must never get the run, even
+    when the suite started on one that could."""
+    agent, run_id, _member_row = await _queued_rehearsal(
+        app_session, frozen_runtime_ref=str(uuid.uuid4())
+    )
+    runtime = _Runtime()
+    runtime.release.set()
+    await execute_run(_message(run_id, agent.tenant_id), runtime=runtime)
+    assert runtime.thinking.is_set() is False
+    assert await _status(app_session, agent) == "idle"
+    async with app_session(agent.tenant_id) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.state == RunState.FAILED.value
+        assert run.context["error"] == "runtime cannot rehearse"
         assert "on_behalf_of" not in run.context
 
 

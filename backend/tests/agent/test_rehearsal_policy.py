@@ -86,3 +86,35 @@ async def test_a_runtime_that_is_not_installed_does_not_support_rehearsal(
         db.add(agent)
         await db.flush()
         assert await runtime_supports_rehearsal(db, agent) is False
+
+
+async def test_a_plugin_runtime_declaring_rehearsal_is_still_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    # The spec allows only the two built-ins: a plugin's manifest saying
+    # "rehearsal" is a self-declaration nobody has verified.
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        plugin_id = await _install_stub_runtime(db, tenant, capabilities=["rehearsal"])
+        agent = m.Agent(
+            tenant_id=tenant, department_id=uuid.uuid4(), name="A", runtime_ref=str(plugin_id)
+        )
+        db.add(agent)
+        await db.flush()
+        assert await runtime_supports_rehearsal(db, agent) is False
+
+
+async def test_a_pinned_runtime_ref_overrides_the_live_row(app_session: AppSessionFactory) -> None:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        plugin_id = await _install_stub_runtime(db, tenant, capabilities=["skills"])
+        agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="A", runtime_ref=None)
+        db.add(agent)
+        await db.flush()
+        assert await runtime_supports_rehearsal(db, agent) is True
+        assert await runtime_supports_rehearsal(db, agent, runtime_ref=str(plugin_id)) is False
+        agent.runtime_ref = str(plugin_id)
+        assert (
+            await runtime_supports_rehearsal(db, agent, runtime_ref=BUILTIN_ISOLATED_RUNTIME_REF)
+            is True
+        )

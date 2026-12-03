@@ -227,20 +227,25 @@ async def resolve_runtime_plugin(
     return resolved
 
 
-async def runtime_supports_rehearsal(db: AsyncSession, agent: m.Agent) -> bool:
+async def runtime_supports_rehearsal(
+    db: AsyncSession,
+    agent: m.Agent,
+    *,
+    runtime_ref: _LiveRow | str | None = LIVE_ROW,
+) -> bool:
     """Whether the agent's runtime honours rehearsal runs (simulating every
-    call that is not provably read-only). Built-ins do; a plugin runtime must
-    declare `rehearsal` -- one that does not would execute real side effects."""
-    try:
-        resolved = await resolve_runtime_plugin(db, tenant_id=agent.tenant_id, agent=agent)
-    except RuntimeResolutionError:
-        # A pinned runtime that is not installed cannot run anything; it
-        # certainly cannot be trusted to simulate side effects.
-        return False
-    if resolved is None:
-        return True
-    _, version = resolved
-    return RUNTIME_CAPABILITY_REHEARSAL in (version.capabilities or [])
+    call that is not provably read-only). Only the two built-ins do: a plugin
+    runtime is refused even when its manifest declares `rehearsal`, because
+    that is a self-declaration nothing verifies, and a runtime that does not
+    actually simulate would execute real side effects.
+
+    `runtime_ref` overrides the live row's value -- the executor passes the
+    ref pinned in the suite's frozen payload, so a runtime switched after the
+    suite started cannot slip in. `db` stays in the signature so callers do
+    not change when a verified plugin contract exists."""
+    del db
+    ref = agent.runtime_ref if isinstance(runtime_ref, _LiveRow) else runtime_ref
+    return not ref or ref in _BUILTIN_RUNTIME_REFS
 
 
 async def resolve_runtime(

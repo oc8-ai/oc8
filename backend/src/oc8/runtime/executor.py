@@ -53,7 +53,7 @@ from oc8.runtime.intake import publish_run
 from oc8.runtime.person import FOR_PERSON, SEVERAL_PEOPLE, person_behind
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
-from oc8.runtime.registry import resolve_runtime
+from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
 from oc8.runtime.run_inputs import has_pending_run_inputs, lock_run_inputs
@@ -620,14 +620,22 @@ async def _person_of_task_runs(
     return people.pop() if len(people) == 1 else SEVERAL_PEOPLE
 
 
-async def _act_as_rehearsing_member(db: AsyncSession, run: m.AgentRun) -> str | None:
+async def _act_as_rehearsing_member(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent
+) -> str | None:
     """A rehearsal runs as the member who started its suite, exactly as a
     member's own chat turn does: `originating_operator` (their subject) and
     `on_behalf_of` (their member id, so their personal connections resolve).
 
     Who that is comes from the suite row (`started_by`), never from the run's
     context. Returns why the run cannot go on -- no such suite for this agent,
-    or nobody to act as -- or None once the person is stamped."""
+    a frozen runtime that cannot rehearse, or nobody to act as -- or None once
+    the person is stamped.
+
+    The runtime is checked here again, against the ref the suite froze (what
+    `resolve_version` will hand the run), before any runtime is resolved: the
+    check at suite start saw the draft of that moment, and only a runtime that
+    simulates side effects may ever get a rehearsal."""
     raw = ((run.context or {}).get("rehearsal") or {}).get("suite_run_id")
     try:
         suite_id = uuid.UUID(str(raw))
@@ -636,6 +644,11 @@ async def _act_as_rehearsing_member(db: AsyncSession, run: m.AgentRun) -> str | 
     suite = await db.get(m.AgentTestSuiteRun, suite_id)
     if suite is None or suite.tenant_id != run.tenant_id or suite.agent_id != run.agent_id:
         return "rehearsal suite not found"
+    # Same gap-filling as `resolve_version`: a payload without the key runs
+    # on the live row's runtime.
+    frozen_ref = (suite.payload or {}).get("runtime_ref", agent.runtime_ref)
+    if not await runtime_supports_rehearsal(db, agent, runtime_ref=frozen_ref):
+        return "runtime cannot rehearse"
     member = await db.get(m.OrgMember, suite.started_by) if suite.started_by else None
     if member is None or member.tenant_id != run.tenant_id:
         return "rehearsal suite has no member to run as"
@@ -1176,7 +1189,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 # is. It runs as the member who started the suite -- or not at
                 # all: never unattributed.
                 leave_status_alone(db, agent)
-                unattributed = await _act_as_rehearsing_member(db, run)
+                unattributed = await _act_as_rehearsing_member(db, run, agent)
                 if unattributed is not None:
                     await merge_context(db, run, {"error": unattributed})
                     await _end_queued_inputs(db, run, carry_over=False)
