@@ -175,8 +175,10 @@ class RunFiles:
                         f"{ref.strip()!r} was not handed over as a file of this run: it does "
                         "not exist, is not a plain file in the workspace, is over "
                         f"{_size(MAX_ATTACHMENT_BYTES)}, or is of a type oc8 does not keep "
-                        "(office documents, PDF, text, images). A run without a workspace "
-                        "passes a file id instead."
+                        "(office documents, PDF, text, images). Only a call the agent makes "
+                        "directly hands a workspace file over: from run_program, or in a run "
+                        "without a workspace, pass the file id instead (write_output_file "
+                        "gives one)."
                     )
                 if row is None:
                     raise FileReferenceError(
@@ -461,16 +463,43 @@ def file_paths(schema: Mapping[str, Any]) -> list[FilePath]:
     return sorted(out, key=repr)
 
 
-def plain_file_paths(paths: list[FilePath]) -> tuple[tuple[str | int, ...], ...]:
-    """`paths` a caller outside core can follow: property names, "*" and
-    indexes only. A path through a map's other values (`AnyKey`) is left out;
-    a file there is still resolved by id, only never handed over by path."""
-    out: list[tuple[str | int, ...]] = []
-    for path in paths:
-        plain = tuple(step for step in path if isinstance(step, str | int))
-        if len(plain) == len(path):
-            out.append(plain)
-    return tuple(out)
+#: How a step into a map's other values (`AnyKey`) is written outside core.
+_OTHER_THAN = "other_than"
+
+
+def encode_file_paths(paths: list[FilePath]) -> tuple[tuple[Any, ...], ...]:
+    """`paths` as plain JSON a caller outside core can follow and store: a
+    property name, "*", an index, or `{"other_than": [declared names]}` for
+    every value of an object but the names its schema declares."""
+    return tuple(
+        tuple(
+            {_OTHER_THAN: sorted(step.declared)} if isinstance(step, AnyKey) else step
+            for step in path
+        )
+        for path in paths
+    )
+
+
+def decode_file_paths(raw: Any) -> list[FilePath]:
+    """`encode_file_paths`' output back as paths; anything else in it is
+    dropped (a path it cannot read is never followed)."""
+    out: list[FilePath] = []
+    for path in raw if isinstance(raw, list | tuple) else []:
+        if not isinstance(path, list | tuple) or not path:
+            continue
+        steps: list[PathStep] = []
+        for step in path:
+            if isinstance(step, bool):
+                break
+            if isinstance(step, str | int):
+                steps.append(step)
+            elif isinstance(step, Mapping) and isinstance(step.get(_OTHER_THAN), list):
+                steps.append(AnyKey(frozenset(str(n) for n in step[_OTHER_THAN])))
+            else:
+                break
+        else:
+            out.append(tuple(steps))
+    return out
 
 
 def model_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
@@ -512,6 +541,70 @@ async def resolve_file_arguments(
     if not paths:
         return arguments
     resolved = copy.deepcopy(arguments)
+    references = _references(resolved, paths)
+    if not references:
+        return arguments
+    if files is None:
+        raise FileReferenceError(
+            "This tool takes a file, and files only exist within an agent run."
+        )
+    refs: list[str] = []
+    for _, _, value in references:
+        if not isinstance(value, str):
+            raise FileReferenceError("Pass a file as its file id (text).")
+        refs.append(value)
+    for (parent, key, _), file in zip(references, await files.resolve_many(refs), strict=True):
+        parent[key] = file
+    return resolved
+
+
+async def pin_file_arguments(
+    arguments: dict[str, Any], paths: list[FilePath], files: RunFiles | None
+) -> dict[str, Any]:
+    """`arguments` with every file named by its name at `paths` replaced by
+    that file's id -- before the call is authorised or held, so the call, its
+    approval and the transcript name exactly one file: a newer file of the
+    same name, written after the person approved, is another id.
+
+    An id (`<uuid>`, `file:<uuid>`) and a workspace path (handed over by the
+    container's shell, or refused at the call) are left as they are. A name
+    no file or several files of the run carry is refused here, with the same
+    words the call itself would refuse it with (`FileReferenceError`)."""
+    if not paths:
+        return arguments
+    pinned = copy.deepcopy(arguments)
+    named = [
+        (parent, key, value)
+        for parent, key, value in _references(pinned, paths)
+        if isinstance(value, str)
+        and _file_id(value) is None
+        and not value.strip().startswith(WORKSPACE_PATH)
+    ]
+    if not named:
+        return arguments
+    if files is None:
+        raise FileReferenceError(
+            "This tool takes a file, and files only exist within an agent run."
+        )
+    if len(named) > MAX_FILE_REFERENCES:
+        raise FileReferenceError(
+            f"A tool call may name at most {MAX_FILE_REFERENCES} files; this one names "
+            f"{len(named)}."
+        )
+    async with files.open_session(files.tenant_id) as db:
+        for parent, key, value in named:
+            row = await files._find_by_name(db, value.strip())
+            if row is None:
+                raise FileReferenceError(
+                    f"There is no file {value!r} this run can use. Pass the file id a "
+                    "tool result or write_output_file gave you."
+                )
+            parent[key] = str(row.id)
+    return pinned
+
+
+def _references(arguments: Any, paths: list[FilePath]) -> list[tuple[Any, str | int, Any]]:
+    """`(container, key, value)` of every non-empty value `paths` reach."""
     references: list[tuple[Any, str | int, Any]] = []
 
     def collect(node: Any, path: FilePath, parent: Any, key: str | int) -> None:
@@ -536,21 +629,8 @@ async def resolve_file_arguments(
             collect(node[head], rest, node, head)
 
     for path in paths:
-        collect(resolved, path, None, "")
-    if not references:
-        return arguments
-    if files is None:
-        raise FileReferenceError(
-            "This tool takes a file, and files only exist within an agent run."
-        )
-    refs: list[str] = []
-    for _, _, value in references:
-        if not isinstance(value, str):
-            raise FileReferenceError("Pass a file as its file id (text).")
-        refs.append(value)
-    for (parent, key, _), file in zip(references, await files.resolve_many(refs), strict=True):
-        parent[key] = file
-    return resolved
+        collect(arguments, path, None, "")
+    return references
 
 
 # --- tool results ----------------------------------------------------------------
@@ -651,6 +731,12 @@ def _mime(obj: Any) -> str:
 #: override turns "fdp.exe" into what reads as "exe.pdf"), line breaks.
 _NAME_PUNCTUATION = frozenset("/\\\"'`()[]{}<>")
 _NAME_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+
+
+def safe_name(name: str) -> str:
+    """`name` as a kept file's name: no path separators, quotes, brackets,
+    invisible or line-breaking characters, at most 200 characters."""
+    return _safe_name(name)
 
 
 def _safe_name(name: str) -> str:

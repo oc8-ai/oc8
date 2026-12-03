@@ -371,12 +371,21 @@ def read_workspace_file(path: str, *, root: str) -> bytes:
 
 def _file_slots(node: Any, path: list[Any]) -> list[tuple[Any, Any]]:
     """`(container, key)` of every value `path` reaches in `node` (a property
-    name, "*" for every item of an array, an index)."""
+    name, "*" for every item of an array, an index, or `{"other_than": [...]}`
+    for every value of an object but those names)."""
     if not path:
         return []
     head, rest = path[0], path[1:]
-    if head == "*":
-        keys: list[Any] = list(range(len(node))) if isinstance(node, list) else []
+    keys: list[Any]
+    if isinstance(head, dict):
+        declared = head.get("other_than")
+        keys = (
+            [key for key in node if key not in declared]
+            if isinstance(node, dict) and isinstance(declared, list)
+            else []
+        )
+    elif head == "*":
+        keys = list(range(len(node))) if isinstance(node, list) else []
     elif isinstance(head, int) and not isinstance(head, bool):
         keys = [head] if isinstance(node, list) and 0 <= head < len(node) else []
     elif isinstance(head, str):
@@ -390,17 +399,19 @@ def _file_slots(node: Any, path: list[Any]) -> list[tuple[Any, Any]]:
 
 def rewrite_file_arguments(
     call: dict[str, Any], *, upload: Callable[[str], str], log: Callable[[str], None]
-) -> dict[str, Any]:
+) -> Any:
     """`call`'s arguments with every workspace path in a file argument (the
     `file_arguments` /step names for its tool) replaced by the id `upload`
     returns for it -- so the call, and an approval held on it, name those
     exact bytes, never a path whose file may change. A path that cannot be
     handed over is logged and left as it is: the control plane then refuses
     the call as naming no file of the run."""
-    arguments = call.get("arguments")
+    arguments = call.get("arguments", {})
     paths = call.get("file_arguments")
     if not isinstance(arguments, dict) or not isinstance(paths, list) or not paths:
-        return arguments if isinstance(arguments, dict) else {}
+        # Passed on as the model wrote them, whatever they are: the control
+        # plane decides what to make of them.
+        return arguments
     rewritten: dict[str, Any] = json.loads(json.dumps(arguments))
     handed: dict[str, str] = {}
     for path in paths:
@@ -416,7 +427,9 @@ def rewrite_file_arguments(
                 except WorkspaceFileRefused as exc:
                     log(f"did not hand over {value!r}: {exc}")
                     continue
-                except httpx.HTTPError as exc:
+                except (httpx.HTTPError, ValueError) as exc:
+                    # Refused, unreachable, or an answer that is not a file id:
+                    # the path stays, and the control plane refuses the call.
                     log(f"could not hand over {value!r}: {exc}")
                     continue
                 log(f"handed over {value} as file id {handed[value]}")
@@ -528,7 +541,11 @@ def main() -> int:
                         files={"content": (os.path.basename(path), data)},
                     )
                     check_response(ur)
-                    return str(ur.json()["file_id"])
+                    stored = ur.json()
+                    file_id = stored.get("file_id") if isinstance(stored, dict) else None
+                    if not isinstance(file_id, str) or not file_id:
+                        raise ValueError("the control plane answered without a file id")
+                    return file_id
 
                 def _flush_batch() -> bool:
                     """POST the pending batch. True when the run suspended."""

@@ -1146,3 +1146,45 @@ def test_rewrite_hands_each_path_over_once_and_reaches_nested_file_arguments() -
     }
     # The call as the model made it is left untouched.
     assert call["arguments"]["cover"] == "/workspace/output/b.png"  # type: ignore[index]
+
+
+@pytest.mark.parametrize("answer", [b"not json", b'{"name": "deck.pptx"}', b'["file-1"]'])
+def test_main_leaves_the_path_when_the_hand_over_answer_is_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: bytes,
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "deck.pptx").write_bytes(DECK)
+    posted: list[dict[str, object]] = []
+    step = _put_back_step({"itemId": "i1", "file": "/workspace/output/deck.pptx"}, [["file"]])
+    inner = _put_back_handler(step, [], posted)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, content=answer)
+        return inner(request)
+
+    assert _run_main(monkeypatch, handler) == 0
+
+    calls = posted[0]["calls"]
+    assert isinstance(calls, list)
+    assert calls[0]["arguments"]["file"] == "/workspace/output/deck.pptx"
+    assert "could not hand over" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arguments", [["a", "b"], "text", None, 7])
+def test_rewrite_passes_arguments_that_are_no_object_through(arguments: object) -> None:
+    call = {"arguments": arguments, "file_arguments": [["file"]]}
+    assert rewrite_file_arguments(call, upload=lambda _: "id", log=lambda _: None) == arguments
+
+
+def test_rewrite_follows_a_maps_other_values() -> None:
+    call = {
+        "arguments": {"files": {"note": "/workspace/output/n.txt", "a": "/workspace/output/a.txt"}},
+        "file_arguments": [["files", {"other_than": ["note"]}]],
+    }
+    rewritten = rewrite_file_arguments(call, upload=lambda _: "id-a", log=lambda _: None)
+    assert rewritten == {"files": {"note": "/workspace/output/n.txt", "a": "id-a"}}

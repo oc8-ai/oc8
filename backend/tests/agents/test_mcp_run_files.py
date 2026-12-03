@@ -255,13 +255,19 @@ def test_tool_notes_keep_the_file_arguments() -> None:
     assert noted.file_arguments == (("cover",),)
 
 
-def test_a_path_through_a_maps_other_values_is_not_handed_to_the_shell() -> None:
-    from oc8.agent.run_files import AnyKey, plain_file_paths
+def test_file_paths_round_trip_as_plain_json() -> None:
+    from oc8.agent.run_files import AnyKey, decode_file_paths, encode_file_paths
 
-    assert plain_file_paths([("file",), ("items", "*", "file"), ("m", AnyKey(), "file")]) == (
-        ("file",),
-        ("items", "*", "file"),
-    )
+    paths: list[Any] = [("file",), ("items", "*", "file"), ("m", AnyKey(frozenset({"a"})), 0)]
+    encoded = encode_file_paths(paths)
+    assert json.loads(json.dumps(encoded)) == [
+        ["file"],
+        ["items", "*", "file"],
+        ["m", {"other_than": ["a"]}, 0],
+    ]
+    assert decode_file_paths(json.loads(json.dumps(encoded))) == paths
+    # What it cannot read is dropped, never followed.
+    assert decode_file_paths([["a", True], ["b", {"x": 1}], "c", [], ["ok"]]) == [("ok",)]
 
 
 async def test_a_workspace_path_that_was_not_handed_over_says_so(
@@ -271,8 +277,9 @@ async def test_a_workspace_path_that_was_not_handed_over_says_so(
     command, args = _server(tmp_path)
     async with McpSession(command, args) as session:
         with bind_run_files(_files(app_session, tenant, agent, run)):
-            with pytest.raises(McpToolError, match="not handed over"):
+            with pytest.raises(McpToolError, match="not handed over") as caught:
                 await session.call("send", {"cover": "/workspace/output/cover.exe"})
+    assert "run_program" in str(caught.value) and "file id" in str(caught.value)
 
 
 async def test_a_file_reference_reaches_the_tool_as_the_files_content(
@@ -1021,3 +1028,33 @@ async def test_arguments_under_a_pattern_pass_unresolved() -> None:
     schema = {"type": "object", "patternProperties": {"^(a+)+$": _MARKED}}
     arguments = {"a" * 40 + "!": "x"}
     assert await resolve_file_arguments(arguments, file_paths(schema), None) == arguments
+
+
+async def test_a_name_is_pinned_to_its_id_and_ids_and_paths_are_left(
+    app_session: Any, minio_url: str
+) -> None:
+    from oc8.agent.run_files import pin_file_arguments
+
+    tenant, agent, run = await _setup(app_session)
+    row = await _stored(app_session, tenant, "agent_run", run.id, "deck.pdf")
+    other = str(uuid.uuid4())
+    arguments = {
+        "cover": "deck.pdf",
+        "attachments": [{"file": f"file:{other}"}, {"file": "/workspace/output/x.pdf"}],
+    }
+    paths: list[Any] = [("cover",), ("attachments", "*", "file")]
+
+    pinned = await pin_file_arguments(arguments, paths, _files(app_session, tenant, agent, run))
+
+    assert pinned == {
+        "cover": str(row.id),
+        "attachments": [{"file": f"file:{other}"}, {"file": "/workspace/output/x.pdf"}],
+    }
+    assert arguments["cover"] == "deck.pdf"
+    with pytest.raises(FileReferenceError, match="no file"):
+        await pin_file_arguments(
+            {"cover": "nothing.pdf"}, paths, _files(app_session, tenant, agent, run)
+        )
+    await _stored(app_session, tenant, "agent_run", run.id, "deck.pdf")
+    with pytest.raises(FileReferenceError, match="Several"):
+        await pin_file_arguments(arguments, paths, _files(app_session, tenant, agent, run))

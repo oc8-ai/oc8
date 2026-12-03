@@ -26,9 +26,9 @@ from oc8.agent.run_files import (
     FilePath,
     FileReferenceError,
     current_run_files,
+    encode_file_paths,
     file_paths,
     model_schema,
-    plain_file_paths,
     render_content,
     resolve_file_arguments,
 )
@@ -504,7 +504,7 @@ class McpSession:
                 description=t.description or "",
                 parameters=model_schema(_schema_of(t)),
                 annotations=_annotations_of(t),
-                file_arguments=plain_file_paths(self._file_paths.get(t.name, [])),
+                file_arguments=encode_file_paths(self._file_paths.get(t.name, [])),
             )
             for t in listed.tools
         ]

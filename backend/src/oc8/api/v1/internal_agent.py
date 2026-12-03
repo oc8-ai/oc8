@@ -19,6 +19,7 @@ import asyncio
 import base64
 import copy
 import datetime as dt
+import hashlib
 import json
 import logging
 import posixpath
@@ -28,9 +29,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy import text
+from python_multipart.multipart import MultipartParser, parse_options_header
+from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
 
 from oc8 import models as m
@@ -129,7 +131,16 @@ from oc8.agent.mcp_pool import never_reached_the_tool
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
-from oc8.agent.run_files import KeptFile, RunFiles, collect_kept_files
+from oc8.agent.run_files import (
+    FilePath,
+    FileReferenceError,
+    KeptFile,
+    RunFiles,
+    collect_kept_files,
+    decode_file_paths,
+    pin_file_arguments,
+    safe_name,
+)
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
@@ -212,7 +223,7 @@ from oc8.runtime.ended import (
 )
 from oc8.runtime.input_files import INPUT_PATH, unique_input_name
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
-from oc8.runtime.run_context import append_tool_call, write_back_context
+from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import call_state_for, step_timing_dto
@@ -2467,6 +2478,11 @@ async def _step(
         # turn, earlier in the run, or by a claimed approval -- is renamed,
         # here and in what the model sees.
         unique_call_ids(result.tool_calls, _taken_call_ids(transcript, ctx))
+        # A file named by its name is pinned to its id before the call is
+        # recorded, handed to the shell or decided (`/tools` pins again, and
+        # refuses a name it cannot pin).
+        for t in result.tool_calls:
+            t.arguments, _ = await _pin_call_files(run, ctx, t.name, t.arguments)
         transcript.append(
             _from_message(
                 NeutralMessage(
@@ -2969,6 +2985,10 @@ async def tools(
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, pinned = await _load(db, run)
+    # Files named by name pinned before the leading reads run; a call whose
+    # name names no file is left as it is and refused by its own dispatch.
+    for call in body.calls:
+        call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
     try:
         prepared = await _precompute_leading_reads(
             run=run, agent=agent, dept=dept, conn=conn, pinned=pinned, db=db, calls=body.calls
@@ -3022,26 +3042,106 @@ class StoredWorkspaceFile(BaseModel):
 #: Where the files a shell hands over live in its container.
 _WORKSPACE_PATH = "/workspace/"
 _MAX_NAME_CHARS = 255
+#: The multipart envelope around a handed-back file: boundaries, headers and
+#: the `path` field.
+_MAX_UPLOAD_ENVELOPE_BYTES = 64 * 1024
+_MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + _MAX_UPLOAD_ENVELOPE_BYTES
 
 
 def _workspace_file_name(path: str) -> str:
-    """The name a file at `path` is kept under: its last part, for a path
-    that stays inside the workspace and names a file."""
+    """The name a file at `path` is kept under: its last part, cleaned as a
+    kept file's name is (`run_files.safe_name`), for a path that stays inside
+    the workspace and names a file."""
     normalized = posixpath.normpath(path)
     if not path.startswith(_WORKSPACE_PATH) or not normalized.startswith(_WORKSPACE_PATH):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, f"{path!r} is not a file under {_WORKSPACE_PATH}"
         )
-    name = posixpath.basename(normalized)
-    if (
-        not name
-        or name in {".", ".."}
-        or len(name) > _MAX_NAME_CHARS
-        or "\\" in name
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
-    ):
+    name = safe_name(posixpath.basename(normalized))[:_MAX_NAME_CHARS]
+    if not name.strip("._ "):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{path!r} names no file")
     return name
+
+
+def _upload_too_large() -> HTTPException:
+    return HTTPException(
+        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        f"file exceeds the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit",
+    )
+
+
+async def _workspace_upload(request: Request) -> tuple[str, bytes]:
+    """`(path, content)` of a handed-back file, parsed from its
+    `multipart/form-data` body as it arrives (the pattern of
+    `chat_audio._form_parts`). Refused (413) as soon as it passes the cap: the
+    declared length before a byte is read, the bytes read while reading."""
+    kind, options = parse_options_header(request.headers.get("content-type", ""))
+    boundary = options.get(b"boundary")
+    if kind != b"multipart/form-data" or not boundary:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "expected multipart/form-data with a file"
+        )
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > _MAX_UPLOAD_BODY_BYTES:
+        raise _upload_too_large()
+    parts: list[tuple[dict[bytes, bytes], bytearray]] = []
+    header_field = bytearray()
+    header_value = bytearray()
+
+    def on_part_begin() -> None:
+        parts.append(({}, bytearray()))
+
+    def on_part_data(data: bytes, start: int, end: int) -> None:
+        body = parts[-1][1]
+        body.extend(data[start:end])
+        if len(body) > MAX_ATTACHMENT_BYTES:
+            raise _upload_too_large()
+
+    def on_header_field(data: bytes, start: int, end: int) -> None:
+        header_field.extend(data[start:end])
+
+    def on_header_value(data: bytes, start: int, end: int) -> None:
+        header_value.extend(data[start:end])
+
+    def on_header_end() -> None:
+        parts[-1][0][bytes(header_field).lower()] = bytes(header_value)
+        header_field.clear()
+        header_value.clear()
+
+    parser = MultipartParser(
+        boundary,
+        {
+            "on_part_begin": on_part_begin,
+            "on_part_data": on_part_data,
+            "on_header_field": on_header_field,
+            "on_header_value": on_header_value,
+            "on_header_end": on_header_end,
+        },
+    )
+    read = 0
+    try:
+        async for chunk in request.stream():
+            read += len(chunk)
+            if read > _MAX_UPLOAD_BODY_BYTES:
+                raise _upload_too_large()
+            parser.write(chunk)
+        parser.finalize()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "the upload is not valid multipart/form-data"
+        ) from exc
+    named: dict[str, bytearray] = {}
+    for headers, body in parts:
+        _disposition, params = parse_options_header(headers.get(b"content-disposition", b""))
+        named.setdefault(params.get(b"name", b"").decode("utf-8", "replace"), body)
+    path, content = named.get("path"), named.get("content")
+    if path is None or content is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "`path` and `content` are required"
+        )
+    return path.decode("utf-8", "replace").strip(), bytes(content)
 
 
 @router.post(
@@ -3051,27 +3151,69 @@ def _workspace_file_name(path: str) -> str:
 )
 async def put_workspace_file(
     run_id: uuid.UUID,
+    request: Request,
     db: DbSession,
     principal: CurrentPrincipal,
-    path: str = Form(...),
-    content: UploadFile = File(...),
-    mime_type: str | None = Form(None),
 ) -> StoredWorkspaceFile:
     """Keep a file of the run's workspace as a file of the run.
 
-    The shell posts it before a tool call that names its path in a file
-    argument and passes the returned id instead, so the call -- and an
-    approval held on it -- names exactly these bytes: a newer file written
-    under the same name later is another file with another id. The same size
-    cap and type allowlist as every other run file."""
+    The shell posts it (multipart: `path`, `content`) before a tool call that
+    names its path in a file argument and passes the returned id instead, so
+    the call -- and an approval held on it -- names exactly these bytes: a
+    newer file written under the same name later is another file with
+    another id. The same bytes under the same name come back as the file
+    already kept. The type is the one the name gives (`content_type_for`),
+    under the same size cap and type allowlist as every other run file; and
+    one run hands back at most `run_workspace_files_max_count` files and
+    `run_workspace_files_max_bytes` bytes this way."""
     run = await _run_for_token(run_id, db, principal)
     if RunState(run.state) in TERMINAL:
         raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
+    path, raw = await _workspace_upload(request)
     name = _workspace_file_name(path)
-    raw = await content.read(MAX_ATTACHMENT_BYTES + 1)
-    declared = (mime_type or "").split(";", 1)[0].strip().lower()
+    content_type = content_type_for(name)
+    digest = hashlib.sha256(raw).hexdigest()
+    # The run's row, locked: two hand-backs at once are counted (and matched)
+    # one after the other.
+    context = (
+        await db.execute(
+            select(m.AgentRun.context).where(m.AgentRun.id == run.id).with_for_update()
+        )
+    ).scalar_one()
+    handed = [
+        entry for entry in ((context or {}).get("workspace_files") or []) if isinstance(entry, dict)
+    ]
+    for entry in handed:
+        if entry.get("sha256") == digest and entry.get("name") == name:
+            kept = await db.get(m.FileAttachment, uuid.UUID(str(entry.get("file_id"))))
+            if (
+                kept is not None
+                and kept.owner_type == "agent_run"
+                and kept.owner_id == run.id
+                and kept.tenant_id == run.tenant_id
+            ):
+                return StoredWorkspaceFile(
+                    file_id=str(kept.id),
+                    name=kept.filename,
+                    size=kept.size_bytes,
+                    mime_type=kept.content_type,
+                )
+    settings = get_settings()
+    total = sum(int(entry.get("size") or 0) for entry in handed)
+    if len(handed) >= settings.run_workspace_files_max_count:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"this run has handed back {len(handed)} files, the most one run may; pass the "
+            "file id of a file already handed back",
+        )
+    if total + len(raw) > settings.run_workspace_files_max_bytes:
+        limit_mb = settings.run_workspace_files_max_bytes // (1024 * 1024)
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"this run may hand back at most {limit_mb} MB of files; this one goes over",
+        )
     try:
         row = await store_attachment_bytes(
             db,
@@ -3080,17 +3222,43 @@ async def put_workspace_file(
             owner_id=run.id,
             filename=name,
             raw=raw,
-            content_type=declared or content_type_for(name),
+            content_type=content_type,
         )
     except AttachmentTooLarge as exc:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
     except UnsupportedContentType as exc:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from exc
+    await append_workspace_file(
+        db, run, {"sha256": digest, "name": name, "file_id": str(row.id), "size": len(raw)}
+    )
     stored = StoredWorkspaceFile(
         file_id=str(row.id), name=row.filename, size=row.size_bytes, mime_type=row.content_type
     )
     await db.commit()
     return stored
+
+
+def _call_file_paths(ctx: Mapping[str, Any], advertised: str) -> list[FilePath]:
+    """Where the tool the model called as `advertised` takes a run file."""
+    for raw in ctx.get("tool_schemas", []) or []:
+        if isinstance(raw, dict) and raw.get("name") == advertised:
+            return decode_file_paths(raw.get("file_arguments"))
+    return []
+
+
+async def _pin_call_files(
+    run: m.AgentRun, ctx: Mapping[str, Any], advertised: str, arguments: dict[str, Any]
+) -> tuple[dict[str, Any], str | None]:
+    """`arguments` with every file named by its name pinned to its id
+    (`pin_file_arguments`), and the refusal when a name names no file or
+    several; the arguments are then left as they were."""
+    paths = _call_file_paths(ctx, advertised)
+    if not paths:
+        return arguments, None
+    try:
+        return await pin_file_arguments(arguments, paths, RunFiles.of(run)), None
+    except FileReferenceError as exc:
+        return arguments, str(exc)
 
 
 async def _dispatch_one_tool(
@@ -3182,6 +3350,12 @@ async def _dispatch_one_tool(
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     skill_thresholds, call_value_spec = _skill_guard(active_skills, value_spec)
 
+    # A file argument naming a file by its name is pinned to that file's id
+    # before anything is decided: the decision, a held approval and the
+    # transcript name one file, never "whatever carries this name later".
+    pinned_arguments, file_refusal = await _pin_call_files(run, ctx, body.name, tc.arguments)
+    tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
+
     decision = _authorize(
         agent,
         tc,
@@ -3205,6 +3379,10 @@ async def _dispatch_one_tool(
         edition_offer=edition,
         routed=renamed,
     )
+    if file_refusal is not None:
+        # Refused before it is held: an approval of a call that cannot run
+        # would only ask a person for nothing.
+        decision = Decision(Effect.DENY, file_refusal)
     stripped, justification = strip_justification(tc.arguments)
     tc.arguments = stripped
     transcript = list(ctx.get("transcript", []))

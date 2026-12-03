@@ -205,6 +205,7 @@ class RoutedToolset:
                         name=advertised_of[(conn_name, tool.name)],
                         description=tool.description,
                         parameters=tool.parameters,
+                        file_arguments=tool.file_arguments,
                     )
                 )
         self.tools = advertised

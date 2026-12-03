@@ -38,7 +38,7 @@ async def _post_file(
     data: bytes,
     *,
     token_run: uuid.UUID | None = None,
-    mime_type: str | None = None,
+    form_extra: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     from asgi_lifespan import LifespanManager
     from httpx import ASGITransport, AsyncClient
@@ -46,7 +46,7 @@ async def _post_file(
     from oc8.main import create_app
 
     token = _agent_token(tenant, agent_id, token_run or run_id)
-    form = {"path": path, **({"mime_type": mime_type} if mime_type else {})}
+    form = {"path": path, **(form_extra or {})}
     app = create_app()
     async with LifespanManager(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
@@ -136,8 +136,14 @@ async def test_a_type_outside_the_allowlist_is_refused(app_session: Any, minio_u
     tenant, agent_id, run_id = await _run(app_session)
     code, _ = await _post_file(tenant, agent_id, run_id, "/workspace/output/tool.exe", b"MZ")
     assert code == 415
+    # A declared type is no way around it: the name decides the type.
     code, _ = await _post_file(
-        tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK, mime_type="text/x-msdos"
+        tenant,
+        agent_id,
+        run_id,
+        "/workspace/output/tool.exe",
+        b"MZ",
+        form_extra={"mime_type": "text/plain"},
     )
     assert code == 415
     assert await _run_files(app_session, tenant, run_id) == []
@@ -160,6 +166,134 @@ async def test_a_path_that_names_no_workspace_file_is_refused(
     tenant, agent_id, run_id = await _run(app_session)
     code, _ = await _post_file(tenant, agent_id, run_id, path, b"text")
     assert code == 422
+    assert await _run_files(app_session, tenant, run_id) == []
+
+
+async def test_a_name_loses_what_could_mislead_the_reader(app_session: Any, minio_url: str) -> None:
+    tenant, agent_id, run_id = await _run(app_session)
+    code, body = await _post_file(
+        tenant, agent_id, run_id, '/workspace/output/in"voice\u202efdp.txt', b"text"
+    )
+    assert code == 200, body
+    assert body["name"] == "in_voice_fdp.txt"
+
+
+async def test_the_same_bytes_under_the_same_name_come_back_as_the_same_file(
+    app_session: Any, minio_url: str
+) -> None:
+    tenant, agent_id, run_id = await _run(app_session)
+    _, first = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    _, again = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    _, other = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", NEWER)
+
+    assert again["file_id"] == first["file_id"]
+    assert other["file_id"] != first["file_id"]
+    assert len(await _run_files(app_session, tenant, run_id)) == 2
+
+
+async def test_a_run_hands_back_at_most_so_many_files(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "run_workspace_files_max_count", 2)
+    tenant, agent_id, run_id = await _run(app_session)
+    for n in range(2):
+        code, _ = await _post_file(tenant, agent_id, run_id, f"/workspace/o/{n}.txt", b"%d" % n)
+        assert code == 200
+    code, body = await _post_file(tenant, agent_id, run_id, "/workspace/o/2.txt", b"2")
+    assert code == 413
+    assert "most one run may" in body["detail"]
+    # A file already handed back still comes back.
+    code, _ = await _post_file(tenant, agent_id, run_id, "/workspace/o/0.txt", b"0")
+    assert code == 200
+    assert len(await _run_files(app_session, tenant, run_id)) == 2
+
+
+async def test_a_run_hands_back_at_most_so_many_bytes(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "run_workspace_files_max_bytes", len(DECK) + 10)
+    tenant, agent_id, run_id = await _run(app_session)
+    code, _ = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    assert code == 200
+    code, body = await _post_file(tenant, agent_id, run_id, "/workspace/output/b.pptx", NEWER)
+    assert code == 413
+    assert "MB of files" in body["detail"]
+
+
+async def test_a_declared_length_over_the_cap_is_refused_unread(
+    app_session: Any, minio_url: str
+) -> None:
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.main import create_app
+
+    tenant, agent_id, run_id = await _run(app_session)
+    read: list[int] = []
+
+    async def body() -> Any:
+        for _ in range(4):
+            read.append(1)
+            yield b"x" * 1024
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/internal/agent/{run_id}/files",
+                content=body(),
+                headers={
+                    "Authorization": f"Bearer {_agent_token(tenant, agent_id, run_id)}",
+                    "Content-Type": "multipart/form-data; boundary=b",
+                    "Content-Length": str(MAX_ATTACHMENT_BYTES * 2),
+                },
+            )
+    assert r.status_code == 413, r.text
+    assert len(read) < 4
+
+
+async def test_a_body_streaming_past_the_cap_is_refused_before_it_ends(
+    app_session: Any, minio_url: str
+) -> None:
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.main import create_app
+
+    tenant, agent_id, run_id = await _run(app_session)
+    chunk = b"\0" * (1024 * 1024)
+    chunks = MAX_ATTACHMENT_BYTES // len(chunk) + 20
+    sent: list[int] = []
+
+    async def body() -> Any:
+        yield (
+            b'--b\r\nContent-Disposition: form-data; name="path"\r\n\r\n'
+            b"/workspace/output/big.pptx\r\n"
+            b'--b\r\nContent-Disposition: form-data; name="content"; filename="big.pptx"\r\n'
+            b"\r\n"
+        )
+        for _ in range(chunks):
+            sent.append(1)
+            yield chunk
+        yield b"\r\n--b--\r\n"
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/internal/agent/{run_id}/files",
+                content=body(),
+                headers={
+                    "Authorization": f"Bearer {_agent_token(tenant, agent_id, run_id)}",
+                    "Content-Type": "multipart/form-data; boundary=b",
+                },
+            )
+    assert r.status_code == 413, r.text
+    assert len(sent) < chunks
     assert await _run_files(app_session, tenant, run_id) == []
 
 
@@ -346,3 +480,153 @@ def base64_decode(text: str) -> bytes:
     import base64
 
     return base64.b64decode(text)
+
+
+# --- a file named by its name is pinned before it is held ------------------------------
+
+_UPDATE_SCHEMA = {
+    "name": "files_update_content",
+    "description": "Replace a file's content.",
+    "parameters": {"type": "object", "properties": {"file": {"type": "string"}}},
+    "file_arguments": [["file"]],
+}
+
+
+async def _held_by_name_run(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    from tests.api.test_internal_agent import _EmptySchemaSession
+
+    class _Bridge(_EmptySchemaSession):
+        async def call(self, name: str, arguments: dict[str, Any]) -> str:
+            sent.append(await resolve_file_arguments(arguments, [("file",)], current_run_files()))
+            return '{"id": "item-1"}'
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Bridge)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id = await _mcp_backed_run(
+            db,
+            tenant,
+            destructive_tools=["files_update_content"],
+            approval_templates={"files_update_content": "Replace {itemId}?"},
+        )
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {**run.context, "tool_schemas": [_UPDATE_SCHEMA]}
+    return tenant, agent_id, run_id
+
+
+async def test_a_call_naming_a_file_by_name_is_held_with_its_id(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": "deck.pptx"}
+    )
+
+    assert (code, body["status"]) == (200, "waiting_for_approval"), body
+    async with app_session(tenant) as db:
+        approval = (
+            await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.tenant_id == tenant))
+        ).scalar_one()
+    pinned_args = {"itemId": "i1", "file": held["file_id"]}
+    assert approval.payload["arguments"] == pinned_args
+
+    # A newer file of the same name, then the approval of the call as held.
+    await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", NEWER)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "resolved_tool_approvals": [
+                {
+                    "sig": _sig(pinned_args),
+                    "tool": "files_update_content",
+                    "arguments": pinned_args,
+                    "decision": "approve",
+                    "approval_id": "a1",
+                }
+            ],
+        }
+        run.state = "running"
+    code, body = await _post_tool(tenant, agent_id, run_id, "files_update_content", pinned_args)
+
+    assert (code, body["status"]) == (200, "ok"), body
+    (call,) = sent
+    assert base64_decode(call["file"]["content_base64"]) == DECK
+
+
+async def test_a_name_several_files_carry_is_refused_before_it_is_held(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", NEWER)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": "deck.pptx"}
+    )
+
+    assert code == 200
+    assert body["status"] != "waiting_for_approval", body
+    assert "Several files are named" in body["output"]
+    assert sent == []
+    async with app_session(tenant) as db:
+        approvals = (
+            (
+                await db.execute(
+                    select(m.ApprovalRequest).where(m.ApprovalRequest.tenant_id == tenant)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert approvals == []
+
+
+async def test_step_pins_a_file_named_by_its_name(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model's call is recorded, and handed to the shell, with the id."""
+    from oc8.modelrouter.types import CompletionResult, Usage
+    from tests.api.test_internal_agent import _as_stream, _post_step
+
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+
+    async def fake_complete(*args: object, **kw: object) -> CompletionResult:
+        return CompletionResult(
+            text="",
+            tool_calls=[
+                ToolCall(
+                    id="c1",
+                    name="files_update_content",
+                    arguments={"itemId": "i1", "file": "deck.pptx"},
+                )
+            ],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use",
+            provider="fake",
+            model="fake",
+        )
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(fake_complete)
+    )
+    body = await _post_step(tenant, agent_id, run_id)
+
+    (call,) = body["tool_calls"]
+    assert call["arguments"]["file"] == held["file_id"]
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        transcript = str(run.context["transcript"])
+    assert held["file_id"] in transcript
+    assert "'deck.pptx'" not in transcript

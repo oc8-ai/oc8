@@ -190,9 +190,10 @@ TOOLS: list[Tool] = [
     Tool(
         name="files_upload",
         description=(
-            "Upload a new file at the given path (folders/name.ext). Pass `file` for a file "
-            "of this run, such as one you wrote to /workspace/output/ (any type, up to 25 MB), "
-            "or `content` for text."
+            "Upload a file at the given path (folders/name.ext). A file already at that path "
+            "is replaced; to make a new version of a file you know, use files_update_content "
+            "with its itemId. Pass `file` for a file of this run, such as one you wrote to "
+            "/workspace/output/ (any type, up to 25 MB), or `content` for text."
         ),
         inputSchema={
             "type": "object",

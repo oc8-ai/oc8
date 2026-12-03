@@ -140,7 +140,14 @@ from oc8.agent.offering import (
 )
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import Resume, build_run_preamble
-from oc8.agent.run_files import RunFiles, bind_run_files
+from oc8.agent.run_files import (
+    FileReferenceError,
+    RunFiles,
+    bind_run_files,
+    current_run_files,
+    decode_file_paths,
+    pin_file_arguments,
+)
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import RoutedToolset
@@ -2847,6 +2854,27 @@ async def run_agent(
                 # Before anything is booked against a call id: a reused one is
                 # renamed, here and in what the model sees.
                 unique_call_ids(result.tool_calls, seen_call_ids)
+                # A file named by its name is pinned to its id before the call
+                # is decided or held: its approval names one file, never
+                # whatever carries the name when it runs. A name naming no file
+                # (or several) is refused below, before anything is held.
+                file_refusals: dict[str, str] = {}
+                if result.tool_calls:
+                    offered_files = {
+                        t.name: decode_file_paths(list(t.file_arguments))
+                        for t in _offered()
+                        if t.file_arguments
+                    }
+                    for _file_tc in result.tool_calls:
+                        _paths = offered_files.get(_file_tc.name)
+                        if not _paths:
+                            continue
+                        try:
+                            _file_tc.arguments = await pin_file_arguments(
+                                _file_tc.arguments, _paths, current_run_files()
+                            )
+                        except FileReferenceError as exc:
+                            file_refusals[_file_tc.id] = str(exc)
 
                 if not result.tool_calls:
                     await _finish_step_timing(step_rec, 0)
@@ -3068,6 +3096,8 @@ async def run_agent(
                     for _pre_tc in result.tool_calls:
                         if _pre_tc.name in CONTROL_TOOL_NAMES or edition.claims(_pre_tc.name):
                             break
+                        if _pre_tc.id in file_refusals:
+                            break
                         pre_decision = _authorize(
                             agent,
                             _pre_tc,
@@ -3270,6 +3300,8 @@ async def run_agent(
                         # A temporary chat keeps no notes -- refused here, before
                         # a company write could park the run for an approval.
                         decision = Decision(Effect.DENY, NO_MEMORY_REFUSAL)
+                    if tc.id in file_refusals:
+                        decision = Decision(Effect.DENY, file_refusals[tc.id])
                     if direct_call and decision.effect is not Effect.DENY:
                         decision = await _direct_right_check(
                             decision,

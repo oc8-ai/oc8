@@ -151,7 +151,7 @@ async def upload_bytes(
     if not isinstance(upload_url, str) or not upload_url.startswith("https://"):
         raise RuntimeError("Microsoft Graph opened no upload session [createUploadSession]")
     total = len(content)
-    result: dict[str, Any] = {}
+    result: dict[str, Any] | None = None
     async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT_S) as client:
         try:
             for start in range(0, total, UPLOAD_CHUNK_BYTES):
@@ -168,13 +168,15 @@ async def upload_bytes(
                 _raise_for_status(resp, f"upload session bytes {start}-{end}/{total}")
                 if resp.status_code in (200, 201):
                     result = resp.json() if resp.content else {}
+            if result is None:
+                raise RuntimeError("Microsoft Graph did not confirm the upload [upload session]")
         except BaseException:
             try:
                 await client.delete(upload_url)
             except httpx.HTTPError:
                 pass
             raise
-    return result
+    return result if result is not None else {}
 
 
 async def delete(path: str) -> None:

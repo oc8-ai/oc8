@@ -196,6 +196,21 @@ NATIVE_IMPORTS: dict[str, str] = {
 _FILE_SUFFIX_TYPES = {suffix: office for office, suffix, _ in NATIVE_EXPORTS.values()}
 
 
+#: How often in a row a resumable upload may get no further before it fails.
+_MAX_STALLS = 3
+
+
+def _received(header: str | None, total: int) -> int:
+    """How many bytes a resumable upload holds, from a 308's `Range` header
+    (`bytes=0-N`; none: nothing yet)."""
+    if not header or not header.startswith("bytes=0-"):
+        return 0
+    last = header.removeprefix("bytes=0-")
+    if not last.isdigit() or int(last) >= total:
+        raise RuntimeError(f"Google Drive reported an impossible upload range: {header!r}")
+    return int(last) + 1
+
+
 def _api_error(resp: httpx.Response) -> RuntimeError:
     return RuntimeError(f"Google API error (HTTP {resp.status_code}): {resp.text[:200]}")
 
@@ -296,9 +311,10 @@ async def _resumable(
         # own upload endpoint, never to wherever a response points.
         if not session.startswith(f"{API_DRIVE_UPLOAD}/"):
             raise RuntimeError("Google Drive opened no resumable upload session.")
-        result: dict[str, Any] = {}
+        result: dict[str, Any] | None = None
         try:
-            for start in range(0, total, UPLOAD_CHUNK_BYTES):
+            start, stalls = 0, 0
+            while start < total and result is None:
                 chunk = data[start : start + UPLOAD_CHUNK_BYTES]
                 end = start + len(chunk) - 1
                 resp = await client.put(
@@ -306,18 +322,28 @@ async def _resumable(
                     headers={**auth, "Content-Range": f"bytes {start}-{end}/{total}"},
                     content=chunk,
                 )
-                if resp.status_code == 308:
-                    continue
-                if resp.status_code >= 400:
+                if resp.status_code in (200, 201):
+                    result = resp.json() if resp.content else {}
+                elif resp.status_code == 308:
+                    # Drive says how much it has (`Range: bytes=0-N`); the next
+                    # chunk starts right after it, which may be before the end
+                    # of the one just sent.
+                    received = _received(resp.headers.get("range"), total)
+                    stalls = stalls + 1 if received <= start else 0
+                    if stalls > _MAX_STALLS:
+                        raise RuntimeError("Google Drive stopped taking the upload.")
+                    start = received
+                else:
                     raise _api_error(resp)
-                result = resp.json() if resp.content else {}
+            if result is None:
+                raise RuntimeError("Google Drive did not confirm the upload.")
         except BaseException:
             try:
                 await client.delete(session, headers=auth)
             except httpx.HTTPError:
                 pass
             raise
-    return result
+    return result if result is not None else {}
 
 
 async def drive_upload(args: dict[str, Any]) -> Any:

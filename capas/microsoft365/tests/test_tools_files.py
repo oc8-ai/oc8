@@ -338,3 +338,28 @@ async def test_a_failed_range_cancels_the_session(monkeypatch: pytest.MonkeyPatc
     method, url, headers, _ = seen[-1]
     assert (method, url) == ("DELETE", "https://contoso.sharepoint.com/upload?tempauth=t")
     assert "authorization" not in headers
+
+
+async def test_an_upload_session_never_confirmed_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/createUploadSession"):
+            return httpx.Response(
+                200, json={"uploadUrl": "https://contoso.sharepoint.com/upload?tempauth=t"}
+            )
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(202, json={"nextExpectedRanges": []})
+
+    seen = _route(monkeypatch, handler)
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        await CALL_HANDLERS["files_update_content"](
+            {"driveId": "d1", "itemId": "i1", "file": _run_file(b"\x02" * (6 * 1024 * 1024))}
+        )
+    assert seen[-1] == "https://contoso.sharepoint.com/upload?tempauth=t"
+
+
+async def test_files_upload_says_it_replaces_what_is_at_the_path() -> None:
+    (upload,) = [t for t in TOOLS if t.name == "files_upload"]
+    assert "replaced" in (upload.description or "")
+    assert "files_update_content" in (upload.description or "")

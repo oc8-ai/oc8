@@ -335,6 +335,12 @@ class Settings(BaseSettings):
     batch, or the ``/step`` that finishes a held call) hands the shell to
     write into ``/workspace/input/``. A file past it is still kept as a run
     file; the agent is told to fetch it again on its own."""
+    run_workspace_files_max_bytes: int = 200 * 1024 * 1024
+    """Most bytes an isolated run's shell may hand back from its workspace as
+    files of the run (``POST /internal/agent/{run_id}/files``), all together.
+    The same bytes handed back again under the same name count once."""
+    run_workspace_files_max_count: int = 100
+    """Most files an isolated run's shell may hand back that way."""
     run_state_max_files: int = 20000
     """Most archive members (files and directories) one saved run state may
     hold. More than that and the save is refused."""

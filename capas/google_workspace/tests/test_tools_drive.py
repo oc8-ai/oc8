@@ -610,3 +610,101 @@ async def test_a_session_somewhere_else_never_gets_the_token(
             {"driveId": "d1", "file": _run_file(b"\x00" * (6 * 1024 * 1024))}
         )
     assert not any("evil.example" in url for url in seen)
+
+
+async def test_a_resumable_upload_resends_from_what_drive_says_it_has(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 308 whose `Range` stops short of the chunk sent: the next request
+    starts right after the last byte Drive holds."""
+    from mcp_bridge import google_api
+    from mcp_bridge.tools import drive as tools_drive
+
+    deck = bytes(range(256)) * (6 * 1024 * 4)  # 6 MiB
+    chunk = 20 * 256 * 1024
+    held = {"bytes": b""}
+    ranges: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        if request.method == "PUT":
+            span = request.headers["content-range"]
+            ranges.append(span)
+            start = int(span.removeprefix("bytes ").split("-")[0])
+            assert start == len(held["bytes"])
+            # Takes only half of the first chunk, all of the rest.
+            take = chunk // 2 if not held["bytes"] else len(request.content)
+            held["bytes"] += request.content[:take]
+            if len(held["bytes"]) < len(deck):
+                return httpx.Response(308, headers={"Range": f"bytes=0-{len(held['bytes']) - 1}"})
+            return httpx.Response(200, json={"id": "new-file"})
+        return httpx.Response(200, headers={"Location": _SESSION})
+
+    monkeypatch.setattr(
+        google_api, "get_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(google_api, "self_token", lambda: "tok")
+
+    result = await tools_drive.drive_upload({"driveId": "d1", "file": _run_file(deck)})
+
+    assert result == {"id": "new-file"}
+    assert held["bytes"] == deck
+    assert ranges[1].startswith(f"bytes {chunk // 2}-")
+
+
+async def test_a_resumable_upload_never_confirmed_fails_and_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge import google_api
+    from mcp_bridge.tools import drive as tools_drive
+
+    methods: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        if request.method == "PUT":
+            span = request.headers["content-range"]
+            end = int(span.split("-")[1].split("/")[0])
+            return httpx.Response(308, headers={"Range": f"bytes=0-{end}"})
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(200, headers={"Location": _SESSION})
+
+    monkeypatch.setattr(
+        google_api, "get_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(google_api, "self_token", lambda: "tok")
+
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        await tools_drive.drive_upload(
+            {"driveId": "d1", "file": _run_file(b"\x01" * (6 * 1024 * 1024))}
+        )
+    assert methods[-1] == "DELETE"
+
+
+async def test_a_resumable_upload_that_makes_no_progress_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp_bridge import google_api
+    from mcp_bridge.tools import drive as tools_drive
+
+    puts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            puts.append(request.headers["content-range"])
+            return httpx.Response(308)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        return httpx.Response(200, headers={"Location": _SESSION})
+
+    monkeypatch.setattr(
+        google_api, "get_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(google_api, "self_token", lambda: "tok")
+
+    with pytest.raises(RuntimeError, match="stopped taking"):
+        await tools_drive.drive_upload(
+            {"driveId": "d1", "file": _run_file(b"\x01" * (6 * 1024 * 1024))}
+        )
+    assert len(puts) <= 5
