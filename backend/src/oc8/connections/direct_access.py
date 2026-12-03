@@ -411,6 +411,10 @@ async def web_hold(
             # after them (none for the Copilot).
             "decider": "member",
             "department_id": str(holding) if holding is not None else None,
+            # What makes this the person's WEB card (`approvals.repo.
+            # is_member_web_card`): it names an agent, a host and a URL and
+            # no chat text, so it may reach the person's own messenger.
+            "web_scope": scope,
         },
         "i18n": {"de": {"title": title_de}},
     }

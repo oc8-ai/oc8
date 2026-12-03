@@ -780,7 +780,10 @@ connections themselves.
   approved, exactly as for a direct write a department's policy holds; a
   rule answers only the person's card, never that department stage. The
   Copilot's web cards, and a personal agent's in its owner's own chat, are
-  the person's alone. Cards on every other run stay with the agent's
+  the person's alone. A person's own web card also reaches their own bound
+  messenger, and nobody else's, where only they can approve or reject it
+  once (no **Always allow** there); their other cards never go to a
+  messenger. Cards on every other run stay with the agent's
   department approvers and offer no rule, so a scheduled agent's web
   cards need approving on each run. Migration 0152 adds the nullable
   column `tool_allow_rule.scope` and widens the live-rule unique index by

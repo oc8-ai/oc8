@@ -32,6 +32,7 @@ from oc8.approvals.repo import (
     department_after_person,
     direct_access_owner,
     is_member_owned,
+    is_member_web_card,
     is_personal_card,
     personal_owner_of,
     private_card,
@@ -353,7 +354,9 @@ async def raise_approval(
     reason.
 
     `announce_to_member` makes the announcement that member's alone (see the
-    branch below); None is every other approval's behaviour.
+    branch below); None is every other approval's behaviour. Such a card stays
+    off the messenger unless it is the member's web card
+    (`approvals.repo.is_member_web_card`), which goes to their own phone.
 
     `department_id` defaults to `DERIVE`, which reads it off the agent. It is
     pinned here, at the moment the question is asked, rather than joined through
@@ -422,7 +425,8 @@ async def raise_approval(
         # A member-owned card (copilot direct access): its title and detail name
         # the person and their private purpose. Neither the tenant-wide event,
         # a push to every subscriber nor the department's messenger fan-out may
-        # carry it -- only that member's own sockets hear of it.
+        # carry it -- only that member's own sockets hear of it (and, for their
+        # web card alone, their own phone: below).
         from oc8.realtime.bus import get_event_bus
 
         await get_event_bus().publish_member_event(
@@ -445,12 +449,15 @@ async def raise_approval(
             source=f"oc8/approval/{approval.id}",
             push=False,
         )
-    # The messenger: never for a member-owned card; for a personal one only
-    # while its owner is present, and then to the owner's phone alone.
+    # The messenger: for a personal card only while its owner is present, and
+    # then to the owner's phone alone; for a member-owned card only when it is
+    # their web card (agent, host, URL -- no chat text), to their own phone
+    # alone (`channels.dispatch._audience`); never for any other member-owned
+    # card.
     if personal:
         if announce_to_member is not None:
             await _announce(db, approval)
-    elif announce_to_member is None:
+    elif announce_to_member is None or is_member_web_card(approval):
         await _announce(db, approval)
     return approval
 

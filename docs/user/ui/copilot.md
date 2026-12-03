@@ -291,7 +291,9 @@ example.com" — that only you decide; until you approve it, Copilot waits.
 Once approved, further pages from that site pass for the rest of that
 answer. On the card, **Always allow example.com** lets Copilot read that
 site for you from then on without asking; review and revoke these rules
-under **Profile → Always-allowed tools**. A page that redirects between
+under **Profile → Always-allowed tools**. If you have connected a messenger,
+the card also reaches your phone, and only yours, where you can approve or
+reject it once. A page that redirects between
 `example.com` and `www.example.com` counts as the same site; one that
 redirects anywhere else is not read until Copilot asks for it.
 

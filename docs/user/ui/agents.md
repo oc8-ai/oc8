@@ -100,7 +100,9 @@ host itself.
   host from then on; the department is still asked each time. Your own
   personal agent asks only you: there is no department step, so the rule
   answers its card entirely. Review and revoke these rules under
-  **Profile → Always-allowed tools**.
+  **Profile → Always-allowed tools**. If you have connected a messenger,
+  the card also reaches your phone, and only yours, where you can approve or
+  reject it once.
 - On a schedule, a trigger or a handed-on task nobody is chatting, so the
   card goes to the agent's department approvers, and the run waits until one
   of them answers. Such cards offer no "always allow": an agent that searches

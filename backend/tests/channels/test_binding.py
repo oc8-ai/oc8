@@ -149,7 +149,12 @@ async def test_a_revoked_binding_can_no_longer_decide_and_is_still_on_record(
         # is -- so an empty answer here is the strongest form of this assertion.
         assert (
             await recipients(
-                db, tenant_id=tenant, channel=CHANNEL, department_id=None, action_type="tool_send"
+                db,
+                tenant_id=tenant,
+                channel=CHANNEL,
+                department_id=None,
+                action_type="tool_send",
+                only_member=None,
             )
             == []
         )
@@ -189,7 +194,12 @@ async def test_a_binding_that_names_nobody_is_skipped_out_loud(
 
         with caplog.at_level(logging.WARNING, logger="oc8.channels.binding"):
             told = await recipients(
-                db, tenant_id=tenant, channel=CHANNEL, department_id=None, action_type="tool_send"
+                db,
+                tenant_id=tenant,
+                channel=CHANNEL,
+                department_id=None,
+                action_type="tool_send",
+                only_member=None,
             )
 
     assert told == [], "a binding nobody stands behind was told about an approval"
@@ -233,7 +243,12 @@ async def test_a_healthy_fan_out_says_nothing(
 
         with caplog.at_level(logging.WARNING, logger="oc8.channels.binding"):
             told = await recipients(
-                db, tenant_id=tenant, channel=CHANNEL, department_id=None, action_type="tool_send"
+                db,
+                tenant_id=tenant,
+                channel=CHANNEL,
+                department_id=None,
+                action_type="tool_send",
+                only_member=None,
             )
 
     assert [b.external_id for b in told] == ["chat-boss"]
