@@ -1,0 +1,17 @@
+This skill is derived from the "pdf" skill in anthropics/skills
+(https://github.com/anthropics/skills), commit
+6e83444ffacecd38b93d1be8381967de84a427f6, licensed under the Apache License,
+Version 2.0 (see LICENSE.txt in this folder).
+
+Adapted for oc8 (https://github.com/oc8-ai/oc8). Changes from upstream:
+
+- Modified: SKILL.md -- oc8 name and frontmatter, absolute /skills/pdf paths,
+  the oc8 file layout, only the libraries the oc8 runtime ships (no reportlab,
+  qpdf, pdftk, pandas or OCR); PDFs are created through LibreOffice.
+- Moved: FORMS.md and REFERENCE.md to references/ (only references/,
+  assets/ and scripts/ reach the oc8 run container).
+- Modified: references/FORMS.md -- absolute paths; field purposes and
+  output checks from extracted text, as oc8 agents cannot view images.
+- Modified: references/REFERENCE.md -- a note on what the runtime provides.
+- Modified: scripts/convert_pdf_to_images.py -- renders with pypdfium2
+  instead of pdf2image.

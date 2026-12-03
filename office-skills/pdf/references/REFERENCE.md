@@ -1,5 +1,7 @@
 # PDF Processing Advanced Reference
 
+> **In oc8:** the runtime has `pypdf`, `pdfplumber`, `pypdfium2`, `Pillow` and Poppler, and no internet. The JavaScript libraries (pdf-lib, pdfjs-dist), `qpdf`, `reportlab`, `pandas` and OCR described below are **not** installed and cannot be installed: use the Python and Poppler sections, and for new PDFs convert a document with LibreOffice (see the skill).
+
 This document contains advanced PDF processing features, detailed examples, and additional libraries not covered in the main skill instructions.
 
 ## pypdfium2 Library (Apache/BSD License)

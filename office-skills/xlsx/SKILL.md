@@ -1,21 +1,40 @@
 ---
-name: xlsx
-description: "Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas, formatting, charting, cleaning messy data); create a new spreadsheet from scratch or from other data sources; or convert between tabular file formats. Trigger especially when the user references a spreadsheet file by name or path — even casually (like \"the xlsx in my downloads\") — and wants something done to it or produced from it. Also trigger for cleaning or restructuring messy tabular data files (malformed rows, misplaced headers, junk data) into proper spreadsheets. The deliverable must be a spreadsheet file. Do NOT trigger when the primary deliverable is a Word document, HTML report, standalone Python script, database pipeline, or Google Sheets API integration, even if tabular data is involved."
+name: Excel workbooks
+description: Use any time a spreadsheet file is the primary input or output - open, read, check, edit or fix an existing .xlsx, .xlsm, .xltx, .csv or .tsv (adding columns, formulas, formatting, charts, cleaning messy data), create a new workbook from scratch or from other data, or convert between tabular formats. Trigger when the person names or attaches a spreadsheet, even casually, and wants something done to it or produced from it; also for financial models, budgets, price lists and forms to fill in. German requests count too: "prüf die Excel", "mach mir eine Tabelle mit Formeln", "erstell eine Kalkulation als Excel", "bereinige die CSV und mach eine Excel-Datei daraus", "rechne die Mappe nach und finde die Fehler", "füg eine Spalte mit der Summe hinzu". The deliverable must be a spreadsheet file. Not when the deliverable is a Word document, a slide deck, a script or an online Google Sheets edit, even if tabular data is involved.
+category: documents
+requires_tools:
+  - {{REQUIRES_TOOL}}
+guardrails:
+  - Never overwrite a file the person attached in place; work on a copy and deliver the result as a new file.
+  - Write deliverables only under /workspace/output/; scratch work goes to /workspace/tmp/.
+  - When a check fails and you cannot fix it, say so plainly instead of delivering a broken workbook.
+  - Never deliver a workbook while recalc.py reports errors you introduced.
 license: Complete terms in LICENSE.txt
 ---
 
 # XLSX creation, editing, and analysis
 
+## In this runtime
+
+- **Before you start:** `command -v soffice`. If it prints nothing, tell the person that spreadsheet work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop: without it formulas cannot be checked.
+- **Files:** what the person attached is under `/workspace/input/`. Write the deliverable to `/workspace/output/<descriptive name>.xlsx` (that is how the person receives it); scripts and intermediate files go to `/workspace/tmp/`.
+- **Tools:** write Python to `/workspace/tmp/*.py` and run it with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
+- **Scripts** are read-only under `/skills/xlsx/scripts/`; run them by absolute path.
+- **Nothing to install, no internet.** `openpyxl`, `lxml`, `defusedxml` and LibreOffice are preinstalled. There is no `pandas`, and `markitdown` cannot read `.xlsx` here: use `openpyxl` and Python's `csv` module.
+
+## Working loop
+
+1. **Open:** read the input with two `load_workbook` passes (formulas, then cached values) — see gotchas.
+2. **Change** it with `openpyxl`, saving to `/workspace/output/<name>.xlsx` (never back onto the input).
+3. **Check:** `python /skills/xlsx/scripts/recalc.py /workspace/output/<name>.xlsx` and fix every error it reports; run it again until `status` is `success` (or only inherited, explained errors remain).
+4. **Deliver:** tell the person what changed, and name anything under `not_computed` or any error you could not fix.
+
 | Task | Approach |
 |---|---|
 | **Create** or **edit** with formulas/formatting | `openpyxl` — see gotchas below |
-| **Bulk data** in or out | `pandas` (`read_excel`, `to_excel`) |
-| **Quick look** at a sheet | `markitdown file.xlsx` — `## SheetName` per sheet; reads `.xlsm` too. No cell coordinates, so don't plan edits from it |
+| **Bulk data** in or out | `openpyxl` (`read_only=True` / `write_only=True` for big files) and `csv` |
+| **Quick look** at a sheet | a short `openpyxl` script printing `ws.dimensions` and the first rows with coordinates |
 | **Read** a model (formulas *and* values) | two `load_workbook` passes — see gotchas |
-
-> `openpyxl`, `pandas`, and `markitdown` are preinstalled — do not run `pip install` first; write the script and import directly. Only if an import fails (or the `markitdown` command is missing): `pip install` the missing package.
-
-> Script paths below are relative to this skill's directory.
 
 ## Requirements for every output
 
@@ -30,13 +49,14 @@ license: Complete terms in LICENSE.txt
 ## Recalculate (mandatory whenever the file contains formulas)
 
 openpyxl writes formulas as strings with **no cached values**. Until you recalculate, every
-formula cell reads back as `None` to anything reading cached values — `pandas`,
-`load_workbook(data_only=True)`, and most previewers.
+formula cell reads back as `None` to anything reading cached values — `load_workbook(data_only=True)`
+and most previewers.
 
 ```bash
-python scripts/recalc.py output.xlsx [timeout_seconds]   # default 30
+python /skills/xlsx/scripts/recalc.py /workspace/output/model.xlsx [timeout_seconds]   # default 30
 ```
 
+`recalc.py` **writes the computed values into the file you pass**, so pass your copy in `/workspace/output/`, never the attached original.
 LibreOffice computes the formulas **on a copy**, only their values go into your file, and you get JSON:
 `status` (`success` | `errors_found`), `total_formulas`, `total_errors`, and an
 `error_summary` naming up to 100 cells per error type (`locations_truncated` says how many it
@@ -44,6 +64,8 @@ withheld — trust `total_errors`, not the length of the list). Fix what it name
 again. **JSON with an `error` key instead of a `status` means nothing was recalculated**, and
 only that case exits non-zero — `errors_found` exits 0, so never treat a clean exit as a clean
 workbook.
+
+**Nothing outside the workbook is reached.** A workbook whose formulas call `WEBSERVICE`, `FILTERXML` or `DDE` is refused (an `error`, with the cells under `network_formulas`): tell the person, and to check the rest, replace those formulas with their values in a copy. Links to other workbooks are never updated; their formulas are listed under `not_computed`.
 
 **A green recalc proves your formulas *evaluate*, not that they are *right*.** An off-by-one
 range or a reference to the wrong row yields a clean, error-free file with wrong numbers.
@@ -65,6 +87,7 @@ until Excel opens the file.
 - **Prefer Excel-2007-era functions** — `SUMIFS`, `INDEX`, `MATCH`, `IFERROR`, `SUMPRODUCT` — which need no prefix.
 - **Six post-2007 functions work, but only with an `_xlfn.` prefix**, because openpyxl writes your formula into the XML verbatim and Excel stores post-2007 names prefixed (its UI hides the prefix): `_xlfn.TEXTJOIN`, `_xlfn.CONCAT`, `_xlfn.IFS`, `_xlfn.SWITCH`, `_xlfn.MAXIFS`, `_xlfn.MINIFS`. Written bare, each yields `#NAME?`.
 - **Never use `XLOOKUP`, `XMATCH`, `SORT`, `FILTER`, `UNIQUE`, or `SEQUENCE`.** The runtime's LibreOffice cannot evaluate them, and one that can fills only the top-left cell of their result, since an openpyxl-written file has no spill metadata. Use `INDEX`/`MATCH` for lookups, and sort, filter, and de-duplicate in Python before writing the cells.
+- **Formulas are written in English with commas** (`=SUMIFS(C:C,A:A,"x")`), whatever language the person's Excel shows (`SUMMEWENN`, `;`).
 - A missing `)` is reported as `unbalanced brackets`. Too few arguments (`=ROUND(A1)`) is not: LibreOffice returns a value, and Excel may offer to repair the file.
 
 ## openpyxl gotchas
@@ -90,8 +113,8 @@ Unless the user says otherwise, or the existing file already does something else
 green (`0,128,0`) for links to another sheet · red (`255,0,0`) for links to another file ·
 yellow fill (`255,255,0`) for key assumptions and cells the user should fill in.
 
-**Numbers:** currency `$#,##0`, with the unit named in the header (`Revenue ($mm)`) · zeros
-render as `-`, including in percentages (`$#,##0;($#,##0);-`) · negatives in parentheses ·
+**Numbers:** currency in the person's currency (`#,##0 €` or `$#,##0`), with the unit named in the header (`Umsatz (T€)`, `Revenue ($mm)`) · zeros
+render as `-`, including in percentages (`#,##0;(#,##0);-`) · negatives in parentheses ·
 percentages `0.0%`, **stored as fractions** (`0.15` renders `15.0%`; storing `15` renders
 `1500.0%`) · valuation multiples `0.0x` · years as text (`"2024"`, never `2,024`).
 
@@ -101,4 +124,4 @@ lone edited cell mid-row is the commonest silent error · guard denominators tha
 
 ## Dependencies
 
-`openpyxl`, `pandas`, `markitdown` (pip, preinstalled — install only if an import fails or the command is missing) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`)
+All preinstalled: `openpyxl`, `lxml`, `defusedxml` · LibreOffice (`soffice`, through `/skills/xlsx/scripts/office/soffice.py`)

@@ -1,11 +1,13 @@
 **CRITICAL: You MUST complete these steps in order. Do not skip ahead to writing code.**
 
-If you need to fill out a PDF form, first check to see if the PDF has fillable form fields. Run this script from this file's directory:
- `python scripts/check_fillable_fields.py <file.pdf>`, and depending on the result go to either the "Fillable fields" or "Non-fillable fields" and follow those instructions.
+> **In oc8:** you cannot see images, so every step that says to look at page images is done from text instead: the field names and types in `field_info.json`, and the labels with their coordinates from `extract_form_structure.py`. Approach B (visual estimation) is not possible here: if a form has neither fillable fields nor text labels (a scan), tell the person instead of guessing positions. Work in `/workspace/tmp/` and write the filled form to `/workspace/output/`.
+
+If you need to fill out a PDF form, first check to see if the PDF has fillable form fields. Run:
+ `python /skills/pdf/scripts/check_fillable_fields.py <file.pdf>`, and depending on the result go to either the "Fillable fields" or "Non-fillable fields" and follow those instructions.
 
 # Fillable fields
 If the PDF has fillable form fields:
-- Run this script from this file's directory: `python scripts/extract_form_field_info.py <input.pdf> <field_info.json>`. It will create a JSON file with a list of fields in this format:
+- Run: `python /skills/pdf/scripts/extract_form_field_info.py <input.pdf> <field_info.json>`. It will create a JSON file with a list of fields in this format:
 ```
 [
   {
@@ -50,9 +52,9 @@ If the PDF has fillable form fields:
   }
 ]
 ```
-- Convert the PDF to PNGs (one image for each page) with this script (run from this file's directory):
-`python scripts/convert_pdf_to_images.py <file.pdf> <output_directory>`
-Then analyze the images to determine the purpose of each form field (make sure to convert the bounding box PDF coordinates to image coordinates).
+- Convert the PDF to PNGs (one image for each page) with this script:
+`python /skills/pdf/scripts/convert_pdf_to_images.py <file.pdf> <output_directory>`
+Then work out the purpose of each form field from its `field_id` and from the text printed next to its `rect`: `python /skills/pdf/scripts/extract_form_structure.py <file.pdf> form_structure.json` lists every label with its coordinates (`top` there counts from the top of the page; `rect` here from the bottom). In oc8 you cannot view the PNGs, so skip the image step.
 - Create a `field_values.json` file in this format with the values to be entered for each field:
 ```
 [
@@ -71,8 +73,8 @@ Then analyze the images to determine the purpose of each form field (make sure t
   // more fields
 ]
 ```
-- Run the `fill_fillable_fields.py` script from this file's directory to create a filled-in PDF:
-`python scripts/fill_fillable_fields.py <input pdf> <field_values.json> <output pdf>`
+- Run the `fill_fillable_fields.py` script to create a filled-in PDF:
+`python /skills/pdf/scripts/fill_fillable_fields.py <input pdf> <field_values.json> <output pdf>`
 This script will verify that the field IDs and values you provide are valid; if it prints error messages, correct the appropriate fields and try again.
 
 # Non-fillable fields
@@ -81,7 +83,7 @@ If the PDF doesn't have fillable form fields, you'll add text annotations. First
 ## Step 1: Try Structure Extraction First
 
 Run this script to extract text labels, lines, and checkboxes with their exact PDF coordinates:
-`python scripts/extract_form_structure.py <input.pdf> form_structure.json`
+`python /skills/pdf/scripts/extract_form_structure.py <input.pdf> form_structure.json`
 
 This creates a JSON file containing:
 - **labels**: Every text element with exact coordinates (x0, top, x1, bottom in PDF points)
@@ -115,7 +117,7 @@ The structure extraction may not detect all form elements. Common cases:
 - **Complex graphics**: Decorative elements or non-standard form controls
 - **Faded or light-colored elements**: May not be extracted
 
-If you see form fields in the PDF images that aren't in form_structure.json, you'll need to use **visual analysis** for those specific fields (see "Hybrid Approach" below).
+If the form has fields that aren't in form_structure.json, they need **visual analysis** (see "Hybrid Approach" below), which is not possible in oc8: leave them empty and name them to the person.
 
 ### A.3: Create fields.json with PDF Coordinates
 
@@ -163,7 +165,7 @@ Create fields.json using `pdf_width` and `pdf_height` (signals PDF coordinates):
 ### A.4: Validate Bounding Boxes
 
 Before filling, check your bounding boxes for errors:
-`python scripts/check_bounding_boxes.py fields.json`
+`python /skills/pdf/scripts/check_bounding_boxes.py fields.json`
 
 This checks for intersecting bounding boxes and entry boxes that are too small for the font size. Fix any reported errors before filling.
 
@@ -175,7 +177,7 @@ Use this when the PDF is scanned/image-based and structure extraction found no u
 
 ### B.1: Convert PDF to Images
 
-`python scripts/convert_pdf_to_images.py <input.pdf> <images_dir/>`
+`python /skills/pdf/scripts/convert_pdf_to_images.py <input.pdf> <images_dir/>`
 
 ### B.2: Initial Field Identification
 
@@ -247,7 +249,7 @@ Create fields.json using `image_width` and `image_height` (signals image coordin
 ### B.5: Validate Bounding Boxes
 
 Before filling, check your bounding boxes for errors:
-`python scripts/check_bounding_boxes.py fields.json`
+`python /skills/pdf/scripts/check_bounding_boxes.py fields.json`
 
 This checks for intersecting bounding boxes and entry boxes that are too small for the font size. Fix any reported errors before filling.
 
@@ -270,7 +272,7 @@ Use this when structure extraction works for most fields but misses some element
 ## Step 2: Validate Before Filling
 
 **Always validate bounding boxes before filling:**
-`python scripts/check_bounding_boxes.py fields.json`
+`python /skills/pdf/scripts/check_bounding_boxes.py fields.json`
 
 This checks for:
 - Intersecting bounding boxes (which would cause overlapping text)
@@ -281,12 +283,14 @@ Fix any reported errors in fields.json before proceeding.
 ## Step 3: Fill the Form
 
 The fill script auto-detects the coordinate system and handles conversion:
-`python scripts/fill_pdf_form_with_annotations.py <input.pdf> fields.json <output.pdf>`
+`python /skills/pdf/scripts/fill_pdf_form_with_annotations.py <input.pdf> fields.json <output.pdf>`
 
 ## Step 4: Verify Output
 
-Convert the filled PDF to images and verify text placement:
-`python scripts/convert_pdf_to_images.py <output.pdf> <verify_images/>`
+In oc8, verify from text: every value must come back at its place —
+`python3 -c "import pdfplumber,sys; p=pdfplumber.open(sys.argv[1]); [print(i+1, w['text'], round(w['x0']), round(w['top'])) for i,pg in enumerate(p.pages) for w in pg.extract_words()]" <output.pdf> | grep -i "<a value you entered>"`
+(for fillable forms: `PdfReader(<output.pdf>).get_fields()` shows each field's value). Where a tool can view images, convert the filled PDF to images and check text placement:
+`python /skills/pdf/scripts/convert_pdf_to_images.py <output.pdf> <verify_images/>`
 
 If text is mispositioned:
 - **Approach A**: Check that you're using PDF coordinates from form_structure.json with `pdf_width`/`pdf_height`

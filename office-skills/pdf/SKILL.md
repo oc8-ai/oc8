@@ -1,14 +1,34 @@
 ---
-name: pdf
-description: Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple PDFs into one, splitting PDFs apart, rotating pages, adding watermarks, creating new PDFs, filling PDF forms, encrypting/decrypting PDFs, extracting images, and OCR on scanned PDFs to make them searchable. If the user mentions a .pdf file or asks to produce one, use this skill.
+name: PDF files
+description: Use whenever the person wants anything done with PDF files - reading or extracting text and tables, merging several PDFs into one, splitting one apart, rotating or cropping pages, adding a watermark, creating a new PDF, filling in a PDF form, encrypting or decrypting, extracting images. If a .pdf is attached or a PDF is asked for, use this skill. German requests count too: "füll das PDF-Formular aus", "führ die PDFs zusammen", "teil das PDF in einzelne Seiten", "zieh die Tabelle aus dem PDF in eine Excel", "was steht in dem angehängten PDF", "mach daraus ein PDF", "dreh die Seiten im PDF". For a Word, Excel or PowerPoint deliverable use that skill; it can also export a PDF.
+category: documents
+requires_tools:
+  - {{REQUIRES_TOOL}}
+guardrails:
+  - Never overwrite a file the person attached in place; work on a copy and deliver the result as a new file.
+  - Write deliverables only under /workspace/output/; scratch work goes to /workspace/tmp/.
+  - When a check fails and you cannot fix it, say so plainly instead of delivering a broken PDF.
+  - Never remove a password or protection from a PDF unless the person gave you the password for that purpose.
 license: Complete terms in LICENSE.txt
 ---
 
 # PDF Processing Guide
 
-## Overview
+## In this runtime
 
-This guide covers essential PDF processing operations using Python libraries and command-line tools. For advanced features, JavaScript libraries, and detailed examples, see REFERENCE.md. If you need to fill out a PDF form, read FORMS.md and follow its instructions.
+- **Before you start:** `command -v pdftotext`. If it prints nothing, tell the person that PDF work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop.
+- **Files:** what the person attached is under `/workspace/input/`. Write the deliverable to `/workspace/output/<descriptive name>.pdf` (that is how the person receives it); scripts, page images and intermediate files go to `/workspace/tmp/`.
+- **Tools:** write Python to `/workspace/tmp/*.py` and run it with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
+- **Scripts** are read-only under `/skills/pdf/scripts/`; run them by absolute path. Read the guides with `cat /skills/pdf/references/FORMS.md` (form filling) and `/skills/pdf/references/REFERENCE.md` (advanced use).
+- **Nothing to install, no internet.** Preinstalled: `pypdf`, `pdfplumber`, `pypdfium2`, `Pillow`, `openpyxl`, Poppler (`pdftotext`, `pdfinfo`, `pdfimages`, `pdftoppm`, `pdfunite`, `pdfseparate`) and LibreOffice. **Not** available: `reportlab`, `qpdf`, `pdftk`, `pandas`, OCR (`tesseract`), JavaScript PDF libraries. A scanned PDF without a text layer cannot be read here: say so.
+- **You cannot see images here.** Work from extracted text, coordinates and form-field data.
+
+## Working loop
+
+1. **Open:** copy the input to `/workspace/tmp/`; `pdfinfo` it and extract its text.
+2. **Change** it with `pypdf` or the scripts below (forms: follow FORMS.md step by step).
+3. **Check:** re-open the result with `pypdf`, compare the page count, extract the text (`pdftotext -layout out.pdf - | head`), and for forms read back every field value (`PdfReader(out).get_fields()`).
+4. **Deliver** to `/workspace/output/` and say what you did.
 
 ## Quick Start
 
@@ -16,7 +36,7 @@ This guide covers essential PDF processing operations using Python libraries and
 from pypdf import PdfReader, PdfWriter
 
 # Read a PDF
-reader = PdfReader("document.pdf")
+reader = PdfReader("/workspace/input/document.pdf")
 print(f"Pages: {len(reader.pages)}")
 
 # Extract text
@@ -39,7 +59,7 @@ for pdf_file in ["doc1.pdf", "doc2.pdf", "doc3.pdf"]:
     for page in reader.pages:
         writer.add_page(page)
 
-with open("merged.pdf", "wb") as output:
+with open("/workspace/output/merged.pdf", "wb") as output:
     writer.write(output)
 ```
 
@@ -49,7 +69,7 @@ reader = PdfReader("input.pdf")
 for i, page in enumerate(reader.pages):
     writer = PdfWriter()
     writer.add_page(page)
-    with open(f"page_{i+1}.pdf", "wb") as output:
+    with open(f"/workspace/output/page_{i+1}.pdf", "wb") as output:
         writer.write(output)
 ```
 
@@ -72,7 +92,7 @@ page = reader.pages[0]
 page.rotate(90)  # Rotate 90 degrees clockwise
 writer.add_page(page)
 
-with open("rotated.pdf", "wb") as output:
+with open("/workspace/output/rotated.pdf", "wb") as output:
     writer.write(output)
 ```
 
@@ -99,92 +119,36 @@ with pdfplumber.open("document.pdf") as pdf:
                 print(row)
 ```
 
-#### Advanced Table Extraction
+#### Tables into an Excel workbook
 ```python
-import pandas as pd
+import pdfplumber
+from openpyxl import Workbook
 
+wb = Workbook()
+ws = wb.active
 with pdfplumber.open("document.pdf") as pdf:
-    all_tables = []
     for page in pdf.pages:
-        tables = page.extract_tables()
-        for table in tables:
-            if table:  # Check if table is not empty
-                df = pd.DataFrame(table[1:], columns=table[0])
-                all_tables.append(df)
-
-# Combine all tables
-if all_tables:
-    combined_df = pd.concat(all_tables, ignore_index=True)
-    combined_df.to_excel("extracted_tables.xlsx", index=False)
+        for table in page.extract_tables():
+            for row in table:
+                if row:  # skip empty rows
+                    ws.append(row)
+            ws.append([])  # a blank row between tables
+wb.save("/workspace/output/extracted_tables.xlsx")
 ```
 
-### reportlab - Create PDFs
+Header rows repeat on every page of a long table: drop the repeats, and turn number strings (`"1.234,50"`) into numbers before you write them. For formulas and formatting, follow the Excel workbooks skill.
 
-#### Basic PDF Creation
-```python
-from reportlab.lib.pagesizes import letter
-from reportlab.pdfgen import canvas
+## Creating PDFs
 
-c = canvas.Canvas("hello.pdf", pagesize=letter)
-width, height = letter
+There is no PDF-drawing library here. Write the content as a Word document (the Word documents skill: docx-js or `python-docx`), or as simple HTML, and convert it with LibreOffice:
 
-# Add text
-c.drawString(100, height - 100, "Hello World!")
-c.drawString(100, height - 120, "This is a PDF created with reportlab")
-
-# Add a line
-c.line(100, height - 140, 400, height - 140)
-
-# Save
-c.save()
+```bash
+cd /workspace/tmp
+soffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf --outdir /workspace/output report.docx
+soffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf:writer_web_pdf_Export --outdir /workspace/output report.html
 ```
 
-#### Create PDF with Multiple Pages
-```python
-from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
-from reportlab.lib.styles import getSampleStyleSheet
-
-doc = SimpleDocTemplate("report.pdf", pagesize=letter)
-styles = getSampleStyleSheet()
-story = []
-
-# Add content
-title = Paragraph("Report Title", styles['Title'])
-story.append(title)
-story.append(Spacer(1, 12))
-
-body = Paragraph("This is the body of the report. " * 20, styles['Normal'])
-story.append(body)
-story.append(PageBreak())
-
-# Page 2
-story.append(Paragraph("Page 2", styles['Heading1']))
-story.append(Paragraph("Content for page 2", styles['Normal']))
-
-# Build PDF
-doc.build(story)
-```
-
-#### Subscripts and Superscripts
-
-**IMPORTANT**: Never use Unicode subscript/superscript characters (₀₁₂₃₄₅₆₇₈₉, ⁰¹²³⁴⁵⁶⁷⁸⁹) in ReportLab PDFs. The built-in fonts do not include these glyphs, causing them to render as solid black boxes.
-
-Instead, use ReportLab's XML markup tags in Paragraph objects:
-```python
-from reportlab.platypus import Paragraph
-from reportlab.lib.styles import getSampleStyleSheet
-
-styles = getSampleStyleSheet()
-
-# Subscripts: use <sub> tag
-chemical = Paragraph("H<sub>2</sub>O", styles['Normal'])
-
-# Superscripts: use <super> tag
-squared = Paragraph("x<super>2</super> + y<super>2</super>", styles['Normal'])
-```
-
-For canvas-drawn text (not Paragraph objects), manually adjust font the size and position rather than using Unicode subscripts/superscripts.
+HTML for conversion must reference only local files (images under `/workspace/`); never point it at a URL. Check the result: `pdfinfo` for the page count and `pdftotext -layout` for the text.
 
 ## Command-Line Tools
 
@@ -200,54 +164,24 @@ pdftotext -layout input.pdf output.txt
 pdftotext -f 1 -l 5 input.pdf output.txt  # Pages 1-5
 ```
 
-### qpdf
+### pdfunite / pdfseparate (poppler-utils)
 ```bash
 # Merge PDFs
-qpdf --empty --pages file1.pdf file2.pdf -- merged.pdf
+pdfunite file1.pdf file2.pdf /workspace/output/merged.pdf
 
-# Split pages
-qpdf input.pdf --pages . 1-5 -- pages1-5.pdf
-qpdf input.pdf --pages . 6-10 -- pages6-10.pdf
+# Split into single pages
+pdfseparate input.pdf /workspace/tmp/page-%d.pdf
 
-# Rotate pages
-qpdf input.pdf output.pdf --rotate=+90:1  # Rotate page 1 by 90 degrees
-
-# Remove password
-qpdf --password=mypassword --decrypt encrypted.pdf decrypted.pdf
+# Extract pages 1-5 as single files
+pdfseparate -f 1 -l 5 input.pdf /workspace/tmp/page-%d.pdf
 ```
 
-### pdftk (if available)
-```bash
-# Merge
-pdftk file1.pdf file2.pdf cat output merged.pdf
-
-# Split
-pdftk input.pdf burst
-
-# Rotate
-pdftk input.pdf rotate 1east output rotated.pdf
-```
+Page ranges into one file, page rotation and passwords: use `pypdf` (above and below).
 
 ## Common Tasks
 
-### Extract Text from Scanned PDFs
-```python
-# Requires: pip install pytesseract pdf2image
-import pytesseract
-from pdf2image import convert_from_path
-
-# Convert PDF to images
-images = convert_from_path('scanned.pdf')
-
-# OCR each page
-text = ""
-for i, image in enumerate(images):
-    text += f"Page {i+1}:\n"
-    text += pytesseract.image_to_string(image)
-    text += "\n\n"
-
-print(text)
-```
+### Scanned PDFs
+OCR is not available here. If `pdftotext` returns no text, the PDF is a scan: tell the person, and do not guess its content.
 
 ### Add Watermark
 ```python
@@ -264,16 +198,18 @@ for page in reader.pages:
     page.merge_page(watermark)
     writer.add_page(page)
 
-with open("watermarked.pdf", "wb") as output:
+with open("/workspace/output/watermarked.pdf", "wb") as output:
     writer.write(output)
 ```
+
+A watermark PDF can be made like any other PDF (see Creating PDFs), for example a one-page document with a large light-gray word.
 
 ### Extract Images
 ```bash
 # Using pdfimages (poppler-utils)
-pdfimages -j input.pdf output_prefix
+pdfimages -j input.pdf /workspace/tmp/img
 
-# This extracts all images as output_prefix-000.jpg, output_prefix-001.jpg, etc.
+# This extracts all images as img-000.jpg, img-001.jpg, etc.
 ```
 
 ### Password Protection
@@ -289,7 +225,7 @@ for page in reader.pages:
 # Add password
 writer.encrypt("userpassword", "ownerpassword")
 
-with open("encrypted.pdf", "wb") as output:
+with open("/workspace/output/encrypted.pdf", "wb") as output:
     writer.write(output)
 ```
 
@@ -297,18 +233,15 @@ with open("encrypted.pdf", "wb") as output:
 
 | Task | Best Tool | Command/Code |
 |------|-----------|--------------|
-| Merge PDFs | pypdf | `writer.add_page(page)` |
-| Split PDFs | pypdf | One page per file |
-| Extract text | pdfplumber | `page.extract_text()` |
+| Merge PDFs | pypdf or pdfunite | `writer.add_page(page)` |
+| Split PDFs | pypdf or pdfseparate | One page per file |
+| Extract text | pdfplumber / pdftotext | `page.extract_text()` |
 | Extract tables | pdfplumber | `page.extract_tables()` |
-| Create PDFs | reportlab | Canvas or Platypus |
-| Command line merge | qpdf | `qpdf --empty --pages ...` |
-| OCR scanned PDFs | pytesseract | Convert to image first |
-| Fill PDF forms | pdf-lib or pypdf (see FORMS.md) | See FORMS.md |
+| Create PDFs | LibreOffice | `.docx` or `.html` → `--convert-to pdf` |
+| Fill PDF forms | pypdf (see FORMS.md) | `/skills/pdf/scripts/fill_fillable_fields.py` |
+| Render pages to PNG | pypdfium2 / pdftoppm | `/skills/pdf/scripts/convert_pdf_to_images.py` |
 
 ## Next Steps
 
-- For advanced pypdfium2 usage, see REFERENCE.md
-- For JavaScript libraries (pdf-lib), see REFERENCE.md
-- If you need to fill out a PDF form, follow the instructions in FORMS.md
-- For troubleshooting guides, see REFERENCE.md
+- If you need to fill out a PDF form, read `/skills/pdf/references/FORMS.md` and follow its instructions in order
+- For advanced pypdfium2 and pdfplumber usage and troubleshooting, see `/skills/pdf/references/REFERENCE.md` (its JavaScript, `qpdf` and `reportlab` sections do not apply here)

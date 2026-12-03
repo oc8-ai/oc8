@@ -193,7 +193,8 @@ def main():
     elif folders:
         print(
             f"Note: {_count(folders)} in the ZIP. Such files have failed to open or co-edit "
-            f"through a cloud service. Remove them: zip -dq {_as_argument(packed_file)} '*/'"
+            f"through a cloud service. Remove them: python {_as_argument(Path(__file__).parent / 'pack.py')} "
+            f"{_as_argument(packed_file)} {_as_argument(packed_file)}"
         )
 
     success = all([v.validate() for v in validators])

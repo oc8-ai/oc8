@@ -22,6 +22,9 @@ def _load_schema(schema_path: str):
         )
     return lxml.etree.XMLSchema(xsd_doc)
 
+XSD_SKIPPED = "XSD schemas not available; ran structural checks only"
+
+
 class BaseSchemaValidator:
 
     IGNORED_VALIDATION_ERRORS = [
@@ -110,6 +113,10 @@ class BaseSchemaValidator:
         self.verbose = verbose
 
         self.schemas_dir = Path(__file__).parent.parent / "schemas"
+        # oc8 does not ship the XSD files (their redistribution terms are
+        # unchecked): without them the schema checks are skipped and every
+        # other check still runs.
+        self.schemas_available = self.schemas_dir.is_dir()
 
         patterns = ["*.xml", "*.rels"]
         self.xml_files = [
@@ -672,6 +679,9 @@ class BaseSchemaValidator:
             return True, set()
 
     def validate_against_xsd(self):
+        if not self.schemas_available:
+            print(XSD_SKIPPED)
+            return True
         new_errors = []
         original_error_count = 0
         valid_count = 0
@@ -790,7 +800,7 @@ class BaseSchemaValidator:
 
     def _validate_single_file_xsd(self, xml_file, base_path, schema_path=None):
         schema_path = schema_path or self._get_schema_path(xml_file)
-        if not schema_path:
+        if not schema_path or not self.schemas_available:
             return None, None  
 
         try:

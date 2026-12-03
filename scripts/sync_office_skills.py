@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Copy the shared office document skills into the capas that ship them.
+
+The source lives in ``office-skills/<slug>/`` at the repository root, outside
+every capa discovery root (a folder with a root SKILL.md would otherwise be
+discovered as a capa of its own). This script writes
+``capas/<capa>/skills/<slug>/`` for every capa in ``CAPAS``, replacing the one
+per-capa value ``{{REQUIRES_TOOL}}`` in each SKILL.md, and removes files the
+source no longer has.
+
+    python scripts/sync_office_skills.py           # write the copies
+    python scripts/sync_office_skills.py --check   # list differences, exit 1 if any
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+#: capa -> the value its SKILL.md files get for ``{{REQUIRES_TOOL}}`` (the
+#: capa's tool-pack connection name).
+CAPAS = {"microsoft365": "microsoft365", "google_workspace": "google_workspace"}
+SLUGS = ("docx", "pptx", "xlsx", "pdf")
+PLACEHOLDER = "{{REQUIRES_TOOL}}"
+_IGNORED = {"__pycache__", ".DS_Store"}
+
+
+def _source_files(skill_dir: Path) -> dict[str, Path]:
+    return {
+        path.relative_to(skill_dir).as_posix(): path
+        for path in sorted(skill_dir.rglob("*"))
+        if path.is_file() and not _IGNORED & set(path.relative_to(skill_dir).parts)
+    }
+
+
+def _content(path: Path, rel: str, requires_tool: str) -> bytes:
+    data = path.read_bytes()
+    if rel == "SKILL.md":
+        return data.replace(PLACEHOLDER.encode(), requires_tool.encode())
+    return data
+
+
+def _expected(source: Path, requires_tool: str) -> dict[str, tuple[bytes, Path]]:
+    """``<slug>/<path>`` -> (bytes, source file) for one capa."""
+    out: dict[str, tuple[bytes, Path]] = {}
+    for slug in SLUGS:
+        files = _source_files(source / slug)
+        if "SKILL.md" not in files:
+            raise SystemExit(f"{source / slug}: no SKILL.md")
+        for rel, path in files.items():
+            out[f"{slug}/{rel}"] = (_content(path, rel, requires_tool), path)
+    return out
+
+
+def _present(skills_dir: Path) -> set[str]:
+    found: set[str] = set()
+    for slug in SLUGS:
+        found |= {f"{slug}/{rel}" for rel in _source_files(skills_dir / slug)}
+    return found
+
+
+def sync(repo_root: Path, *, check: bool) -> list[str]:
+    """Write (or with ``check`` only compare) every capa's copy; returns the
+    repository-relative paths that differ(ed)."""
+    source = repo_root / "office-skills"
+    differences: list[str] = []
+    for capa, requires_tool in CAPAS.items():
+        skills_dir = repo_root / "capas" / capa / "skills"
+        expected = _expected(source, requires_tool)
+        for rel, (data, origin) in expected.items():
+            target = skills_dir / rel
+            if target.is_file() and target.read_bytes() == data:
+                continue
+            differences.append(f"capas/{capa}/skills/{rel}")
+            if not check:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                shutil.copymode(origin, target)
+        for rel in sorted(_present(skills_dir) - set(expected)):
+            differences.append(f"capas/{capa}/skills/{rel}")
+            if not check:
+                (skills_dir / rel).unlink()
+        if not check:
+            for slug in SLUGS:
+                for folder in sorted((skills_dir / slug).rglob("*"), reverse=True):
+                    if folder.is_dir() and not any(folder.iterdir()):
+                        folder.rmdir()
+    return differences
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="compare only; exit 1 on drift")
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help=argparse.SUPPRESS,
+    )
+    args = parser.parse_args(argv)
+    differences = sync(args.repo_root, check=args.check)
+    if args.check:
+        if differences:
+            print("Out of date with office-skills/ (run scripts/sync_office_skills.py):")
+            print("\n".join(f"  {path}" for path in differences))
+            return 1
+        print("All office skill copies match office-skills/.")
+        return 0
+    print(f"Wrote {len(differences)} file(s)." if differences else "Nothing to change.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

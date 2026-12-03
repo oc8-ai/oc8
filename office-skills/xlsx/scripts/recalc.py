@@ -81,7 +81,72 @@ def setup_libreoffice_macro(profile_dir: Path, timeout=30):
     except OSError as e:
         return None, f"Could not install the recalculation macro: {e}"
 
+    try:
+        _never_update_links(profile_dir)
+    except (OSError, ValueError) as e:
+        return None, f"Could not turn off link updates in LibreOffice's profile: {e}"
+
     return url, None
+
+
+# oc8: the recalculation must not reach anything outside the workbook. Its
+# sandbox has no internet but can reach its own control plane, so a link or a
+# fetching formula would be a request from inside. Three layers: a workbook
+# whose formulas call a fetching function is refused before LibreOffice starts
+# (_network_formulas); LibreOffice's copy has every external relationship
+# pointed at about:blank (_cut_external_targets); and its profile never
+# updates links and runs no DDE or OLE content (_never_update_links).
+NETWORK_FUNCTIONS = frozenset({"WEBSERVICE", "FILTERXML", "DDE"})
+_REGISTRY_ITEMS = """<item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableActiveContent" oor:op="fuse"><value>true</value></prop></item>
+"""
+
+
+def _never_update_links(profile_dir: Path):
+    registry = profile_dir / "user" / "registrymodifications.xcu"
+    text = registry.read_text(encoding="utf-8")
+    if "</oor:items>" not in text:
+        raise ValueError(f"{registry.name} has no <oor:items>")
+    registry.write_text(text.replace("</oor:items>", _REGISTRY_ITEMS + "</oor:items>", 1), encoding="utf-8")
+
+
+def _cut_external_targets(path):
+    cut = {}
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if not item.filename.lower().endswith(".rels"):
+                continue
+            data = archive.read(item)
+            new = re.sub(
+                rb"""(<(?:\w+:)?Relationship\b[^>]*?\bTarget\s*=\s*)("[^"]*"|'[^']*')([^>]*>)""",
+                lambda m: m[0]
+                if not re.search(rb"""(?i)\bTargetMode\s*=\s*["']External["']""", m[0])
+                else m[1] + b'"about:blank"' + m[3],
+                data,
+            )
+            if new != data:
+                cut[item.filename] = new
+    if cut:
+        _replace_parts(path, cut)
+    return len(cut)
+
+
+def _network_formulas(path):
+    found = []
+    with zipfile.ZipFile(path) as archive:
+        for name in _workbook_xml(archive).iter(f"{_MAIN_NS}definedName"):
+            if _fetches(name.text or ""):
+                found.append(f"defined name {name.get('name', '')}")
+        for sheet_name, part_name in _worksheets(archive):
+            for row, column, m in _cells(_sheet_xml(archive, part_name)):
+                f = _F_RE.search(m[4] or b"")
+                if f is not None and f[2] and _fetches(_text(f[2])):
+                    found.append(f"{sheet_name}!{_coordinate(row, column)}")
+    return found
+
+
+def _fetches(formula):
+    return any(_PREFIX_RE.sub("", name).upper() in NETWORK_FUNCTIONS for name in _called(formula))
 
 
 def _existing_cells(ws):
@@ -153,6 +218,21 @@ def recalc(filename, timeout=30, force=False):
         }
 
     try:
+        fetching = _network_formulas(abs_path)
+    except Exception as e:  
+        return {"error": f"Could not read the formulas of {filename}, which is unchanged: {e}"}
+    if fetching:
+        return {
+            "error": (
+                f"{len(fetching)} formula(s) call {'/'.join(sorted(NETWORK_FUNCTIONS))}, which fetch "
+                "data from outside the workbook. recalc.py does not let LibreOffice run them, so "
+                f"nothing was recalculated and {filename} is unchanged. Tell the user; to check the "
+                "other formulas, replace these with their values in a copy and run recalc.py on it."
+            ),
+            "network_formulas": fetching[:MAX_LOCATIONS],
+        }
+
+    try:
         get_soffice_env()
     except Exception as e:  
         return {"error": f"Could not prepare the LibreOffice environment: {e}"}
@@ -164,7 +244,8 @@ def recalc(filename, timeout=30, force=False):
             os.mkdir(os.path.dirname(copy))
             shutil.copyfile(abs_path, copy)
             profile_dir.mkdir()
-        except OSError as e:
+            _cut_external_targets(copy)
+        except (OSError, zipfile.BadZipFile) as e:
             return {"error": f"Could not copy {filename} for LibreOffice to work on: {e}"}
         return _recalc_with_profile(filename, abs_path, copy, timeout, profile_dir)
 
@@ -882,7 +963,9 @@ def main():
         print("    it lacks, or a link to another workbook. Those cells are left as they were, and")
         print("    Excel computes them when it opens a file openpyxl saved. A sound formula that")
         print("    depends on one of them reports #NAME? too")
-        print("\nOn any failure the JSON has an 'error' key and no 'status'.")
+        print("\nOn any failure the JSON has an 'error' key and no 'status'. A workbook whose formulas")
+        print("fetch data (WEBSERVICE, FILTERXML, DDE) is refused that way, its cells listed under")
+        print("'network_formulas'; links to other files are never updated.")
         print("--force is accepted and ignored.")
         sys.exit(1)
 
