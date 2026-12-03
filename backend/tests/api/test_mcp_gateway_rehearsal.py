@@ -91,3 +91,57 @@ async def test_gateway_rehearsal_never_raises_an_approval(
         assert run is not None
         assert "isolated_result" not in run.context
         assert (await db.execute(select(m.ApprovalRequest))).scalars().all() == []
+
+
+async def test_gateway_rehearsal_never_parks_an_unroutable_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two connections a name no route resolves has no connection. Should
+    the policy ask for an approval anyway (forced here: today the frame denies
+    a call without a connection first), a rehearsal must not raise it."""
+    from oc8.authz.pdp import Decision, Effect
+    from tests.api.test_mcp_gateway import _second_connection
+
+    monkeypatch.setattr(
+        "oc8.api.mcp_gateway._authorize",
+        lambda *a, **kw: Decision(Effect.REQUIRE_APPROVAL, "over the threshold"),
+    )
+
+    _FakeMcp.by_command = {}
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    _FakeMcp.calls = []
+    tenant = uuid.uuid4()
+    frame = {
+        "tools": {
+            "odoo": {"enabled": True, "read": True, "modify": True, "approval_eur": 3000},
+            "gitea": {"enabled": True, "read": True, "modify": True},
+        },
+        "approval_eur": 3000,
+    }
+    token, run_id = await _rehearsal_run(app_session, tenant, frame=frame)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        agent = await db.get(m.Agent, run.agent_id)
+        assert agent is not None
+        await _second_connection(
+            db,
+            tenant,
+            agent.department_id,
+            name="gitea",
+            command="gitea",
+            tools=["list_issues", "create_issue"],
+        )
+        # Both systems, from the department: no single pinned connection.
+        run.context = {k: v for k, v in run.context.items() if k != "mcp_connection_id"}
+
+    result = await _call(token, "nowhere_tool", {"amount_total": 9000})
+
+    assert _FakeMcp.calls == []
+    assert result["isError"] is False
+    assert result["content"][0]["text"].startswith("[test run]")
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert "isolated_result" not in run.context
+        assert (await db.execute(select(m.ApprovalRequest))).scalars().all() == []

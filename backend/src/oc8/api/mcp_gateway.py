@@ -1272,9 +1272,10 @@ async def _call_tool(
             is_error=True,
         )
 
+    # Also without a connection: a policy may still ask for an approval, and
+    # with no scopes the call tiers as a side effect and is simulated.
     if (
-        conn is not None
-        and decision.effect is not Effect.DENY
+        decision.effect is not Effect.DENY
         and (
             sim := _rehearse(
                 tier=lambda: classify_tier(
@@ -1481,6 +1482,9 @@ async def _call_tool(
     if approved_call:
         if await claim_approval(db, run, decisions, _call_sig(tc)) is None:
             await usage_hold.settle(succeeded=False)
+            if rehearsal:
+                # A rehearsal never asks a person: the lost approval is simulated.
+                return _tool_result(human_wait("approval").output)
             return await _ask(held_decision)
         await db.commit()
         await _rebind_tenant(db, run.tenant_id)
