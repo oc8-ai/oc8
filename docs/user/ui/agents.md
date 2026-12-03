@@ -166,9 +166,13 @@ report" or "check the Excel for errors".
 - **Results come back as files.** What the agent produces appears under its
   answer as a downloadable file (`.docx`, `.xlsx`, `.pptx`, `.pdf`). Your
   original is never changed in place.
-- **It needs the office runtime.** Your administrator must run isolated agents
-  on the office image (see the deployment guide). Without it the agent says
-  so instead of handing over a half-finished file.
+- **It needs the office runtime.** The skills appear by themselves only once
+  your administrator runs isolated agents on the office image and declares it
+  (`OC8_AGENT_RUNTIME_FEATURES=office`, see the deployment guide); until then
+  nothing changes for your agents. A document skill an admin assigns by hand
+  on an image without the office tools still answers questions about an
+  attached document from its text, but says so instead of handing over a
+  half-finished file.
 - An admin can switch a document skill off for one agent on its **Skills**
   tab; it does not come back on its own.
 

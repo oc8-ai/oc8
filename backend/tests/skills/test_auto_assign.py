@@ -39,7 +39,9 @@ _CAPAS_ROOT = Path(__file__).resolve().parents[3] / "capas"
 _RW: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
 
 
-def _definition(*, auto: bool, slug: str = "docx") -> dict[str, Any]:
+def _definition(
+    *, auto: bool, slug: str = "docx", runtime: list[str] | None = None
+) -> dict[str, Any]:
     definition: dict[str, Any] = {
         "schema_version": 1,
         "slug": slug,
@@ -52,6 +54,8 @@ def _definition(*, auto: bool, slug: str = "docx") -> dict[str, Any]:
     }
     if auto:
         definition["auto_assign"] = True
+    if runtime is not None:
+        definition["requires_runtime"] = runtime
     return definition
 
 
@@ -72,6 +76,7 @@ async def _capa_and_skill(
     capa_status: str = "enabled",
     name: str = "Word documents",
     slug: str = "docx",
+    runtime: list[str] | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     capa = await db.scalar(select(m.Capa).where(m.Capa.tenant_id == tenant, m.Capa.name == CAPA))
     if capa is None:
@@ -111,7 +116,7 @@ async def _capa_and_skill(
         tenant_id=tenant,
         skill_id=skill.id,
         semver="1.4.0",
-        definition=_definition(auto=auto, slug=slug),
+        definition=_definition(auto=auto, slug=slug, runtime=runtime),
         artifact_hash=b"x" * 32,
     )
     db.add(version)
@@ -130,6 +135,7 @@ async def _world(
     assistant: bool = False,
     auto: bool = True,
     capa_status: str = "enabled",
+    runtime: list[str] | None = None,
 ) -> World:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -153,7 +159,9 @@ async def _world(
         )
         db.add(agent)
         await db.flush()
-        skill_id, version_id = await _capa_and_skill(db, tenant, auto=auto, capa_status=capa_status)
+        skill_id, version_id = await _capa_and_skill(
+            db, tenant, auto=auto, capa_status=capa_status, runtime=runtime
+        )
         return World(tenant, dept.id, agent.id, skill_id, version_id)
 
 
@@ -190,6 +198,9 @@ def _isolation_on(monkeypatch: pytest.MonkeyPatch) -> None:
     from oc8.config import get_settings
 
     monkeypatch.setattr(get_settings(), "agent_isolation", True, raising=False)
+    # The office image's feature, as a deployment running it declares it: the
+    # real office capas' skills require it (`requires_runtime`).
+    monkeypatch.setattr(get_settings(), "agent_runtime_features", ["office"])
 
 
 async def test_an_isolated_agent_holding_the_tools_gets_the_auto_skill(
@@ -273,6 +284,88 @@ async def test_an_explicit_assignment_is_not_duplicated(app_session: AppSessionF
 async def test_a_skill_without_auto_assign_is_never_added(app_session: AppSessionFactory) -> None:
     w = await _world(app_session, auto=False)
     assert await _loaded(app_session, w) == []
+
+
+async def test_a_runtime_requirement_gates_the_auto_skill(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A skill naming `requires_runtime` applies by itself only where the
+    operator declared every feature it names (OC8_AGENT_RUNTIME_FEATURES);
+    with none declared -- the default -- nothing changes for any agent."""
+    from oc8.config import get_settings
+
+    settings = get_settings()
+    w = await _world(app_session, runtime=["office"])
+
+    monkeypatch.setattr(settings, "agent_runtime_features", [])
+    assert await _loaded(app_session, w) == []
+    monkeypatch.setattr(settings, "agent_runtime_features", ["gpu"])
+    assert await _loaded(app_session, w) == []
+
+    monkeypatch.setattr(settings, "agent_runtime_features", ["gpu", "office"])
+    assert [s.name for s in await _loaded(app_session, w)] == ["Word documents"]
+
+    # A skill that names none applies without any declared feature.
+    monkeypatch.setattr(settings, "agent_runtime_features", [])
+    plain = await _world(app_session)
+    assert [s.name for s in await _loaded(app_session, plain)] == ["Word documents"]
+
+
+async def test_an_explicit_assignment_is_not_gated_by_the_runtime(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin chose the skill: it reaches the agent whatever the runtime
+    declares."""
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "agent_runtime_features", [])
+    w = await _world(app_session, runtime=["office"])
+    await _assign(app_session, w, enabled=True)
+    assert [s.skill_version_id for s in await _loaded(app_session, w)] == [w.version_id]
+
+
+def test_requires_runtime_frontmatter_is_a_list_of_short_tokens(tmp_path: Path) -> None:
+    def md(block: str) -> Path:
+        path = tmp_path / "SKILL.md"
+        path.write_text(
+            "---\nname: Word documents\ndescription: Word work.\n"
+            f"requires_tools:\n  - {TOOL}\nauto_assign: true\n{block}---\n\nBody.\n"
+        )
+        return path
+
+    assert skill_from_md(md("requires_runtime:\n  - office\n")).requires_runtime == ["office"]
+    assert skill_from_md(md("")).requires_runtime == []
+    with pytest.raises(ManifestError, match="requires_runtime is a list"):
+        skill_from_md(md("requires_runtime: office\n"))
+    for bad in ("Office", "of fice", "x" * 40, "-office"):
+        with pytest.raises(ManifestError, match="requires_runtime"):
+            skill_from_md(md(f"requires_runtime:\n  - {bad}\n"))
+    with pytest.raises(ValueError, match="requires_runtime"):
+        SkillTemplateSpec(name="A", requires_runtime=["Office"])
+
+
+def test_the_real_office_skills_require_the_office_runtime() -> None:
+    for capa in ("microsoft365", "google_workspace"):
+        for slug in ("docx", "pdf", "pptx", "xlsx"):
+            spec = skill_from_md(_CAPAS_ROOT / capa / "skills" / slug / "SKILL.md")
+            assert spec.requires_runtime == ["office"], (capa, slug)
+
+
+def test_source_id_must_be_a_short_path_like_id(tmp_path: Path) -> None:
+    def md(value: str) -> Path:
+        path = tmp_path / "SKILL.md"
+        path.write_text(
+            f"---\nname: Word documents\ndescription: d\nsource_id: {value}\n---\n\nBody.\n"
+        )
+        return path
+
+    assert skill_from_md(md("office-skills/xlsx")).source_id == "office-skills/xlsx"
+    for bad in ("Office/xlsx", "/abs", "a b", "x" * 129, "ä"):
+        with pytest.raises(ManifestError, match="source_id"):
+            skill_from_md(md(bad))
+        with pytest.raises(ValueError, match="source_id"):
+            SkillTemplateSpec(name="A", source_id=bad)
+    assert SkillTemplateSpec(name="A", source_id="").source_id == ""
 
 
 async def test_auto_skills_skip_the_owner_hold(app_session: AppSessionFactory) -> None:

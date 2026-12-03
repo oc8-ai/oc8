@@ -131,6 +131,8 @@ async def _materialise_one_skill(
         definition["auto_assign"] = True
     if spec.source_id:
         definition["source_id"] = spec.source_id
+    if spec.requires_runtime:
+        definition["requires_runtime"] = list(spec.requires_runtime)
     try:
         parse_definition(definition)
     except SkillDefinitionError as exc:

@@ -6,6 +6,8 @@ auto_assign: true
 source_id: office-skills/pptx
 requires_tools:
   - {{REQUIRES_TOOL}}
+requires_runtime:
+  - office
 guardrails:
   - Never overwrite a file the person attached in place; work on a copy and deliver the result as a new file.
   - Write deliverables only under /workspace/output/; scratch work goes to /workspace/tmp/.
@@ -17,7 +19,7 @@ license: Complete terms in LICENSE.txt
 
 ## In this runtime
 
-- **Before you start:** `command -v soffice`. If it prints nothing, tell the person that deck work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop; do not hand over an unchecked deck.
+- **Before you start:** `command -v soffice`. If it prints nothing and the request only asks you to read, check or summarise a deck, answer from the text oc8 already extracted from the attachment (in the conversation, or through `read_chat_file`) and say that the file itself could not be opened here. If the task needs a file created or changed, tell the person that deck work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop; do not hand over an unchecked deck.
 - **Files:** what the person attached is under `/workspace/input/`. Write the deliverable to `/workspace/output/<descriptive name>.pptx` (that is how the person receives it); generator scripts, unpacked folders and renders go to `/workspace/tmp/`.
 - **Tools:** run commands and your own scripts with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/pptx/scripts/`; run them by absolute path and write their output elsewhere.

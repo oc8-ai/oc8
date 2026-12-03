@@ -6,6 +6,8 @@ auto_assign: true
 source_id: office-skills/docx
 requires_tools:
   - microsoft365
+requires_runtime:
+  - office
 guardrails:
   - Never overwrite a file the person attached in place; work on a copy and deliver the result as a new file.
   - Write deliverables only under /workspace/output/; scratch work goes to /workspace/tmp/.
@@ -18,7 +20,7 @@ license: Complete terms in LICENSE.txt
 
 ## In this runtime
 
-- **Before you start:** `command -v soffice`. If it prints nothing, tell the person that document work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop; do not hand over an unchecked file.
+- **Before you start:** `command -v soffice`. If it prints nothing and the request only asks you to read, check or summarise a document, answer from the text oc8 already extracted from the attachment (in the conversation, or through `read_chat_file`) and say that the file itself could not be opened here. If the task needs a file created or changed, tell the person that document work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop; do not hand over an unchecked file.
 - **Files:** what the person attached is under `/workspace/input/`. Write the deliverable to `/workspace/output/<descriptive name>.docx` (that is how the person receives it); everything else (scripts, unpacked folders, renders) goes to `/workspace/tmp/`.
 - **Tools:** run commands and your own scripts with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/docx/scripts/`; run them by absolute path and write their output elsewhere.

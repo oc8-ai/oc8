@@ -155,6 +155,7 @@ async def test_recalc_runs_on_an_attached_workbook_and_the_copy_comes_back(
     # The shipped default: no sandbox_user. The seed is then root's, and the
     # image's own user (uid 1000) must still enter /workspace and write to it.
     monkeypatch.setattr(settings, "sandbox_user", "")
+    monkeypatch.setattr(settings, "agent_runtime_features", ["office"])
     driver = _OneShellCall()
     monkeypatch.setattr("oc8.runtime.isolated.get_sandbox_driver", lambda: driver)
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -290,6 +290,13 @@ class DepartmentTemplateSpec(BaseModel):
         return self
 
 
+#: `SkillTemplateSpec.source_id`: a path-like id of the shared source, e.g.
+#: ``office-skills/xlsx``.
+SOURCE_ID_PATTERN: Final = r"^([a-z0-9][a-z0-9_./-]{0,127})?$"
+#: One `SkillTemplateSpec.requires_runtime` token, e.g. ``office``.
+RUNTIME_FEATURE_RE: Final = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
 class SkillTemplateSpec(BaseModel):
     """A skill a plugin ships. Data only -- no code loading involved."""
 
@@ -320,7 +327,20 @@ class SkillTemplateSpec(BaseModel):
     #: The shared source this skill is a copy of, when several capas ship the
     #: same skill (each with its own name and `requires_tools`): an agent that
     #: could use more than one copy gets ONE of them by itself.
-    source_id: str = ""
+    source_id: str = Field(default="", pattern=SOURCE_ID_PATTERN)
+    #: What the agent runtime's image must offer for this skill to reach an
+    #: agent by itself (`auto_assign`): short lowercase tokens, each one in
+    #: `Settings.agent_runtime_features` (e.g. `office`). An explicit
+    #: assignment is not gated by it -- an admin chose that skill.
+    requires_runtime: list[str] = []
+
+    @field_validator("requires_runtime")
+    @classmethod
+    def _runtime_tokens(cls, value: list[str]) -> list[str]:
+        for token in value:
+            if not RUNTIME_FEATURE_RE.fullmatch(token):
+                raise ValueError(f"requires_runtime entry {token!r} is not a short lowercase token")
+        return value
 
     @model_validator(mode="after")
     def _auto_assign_needs_tools(self) -> SkillTemplateSpec:

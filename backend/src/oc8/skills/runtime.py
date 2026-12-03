@@ -25,6 +25,7 @@ from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.agent.harness.procedures import checklist
+from oc8.config import get_settings
 from oc8.modelrouter import NeutralTool
 from oc8.skills.schema import SkillDefinition, SkillDefinitionError, parse_definition
 
@@ -252,6 +253,18 @@ def _shipped_skill_names(manifest: Any) -> set[str]:
     return names
 
 
+def runtime_offers(definition: Any, features: Collection[str]) -> bool:
+    """Whether a runtime offering `features` (`Settings.
+    agent_runtime_features`) has everything a definition's
+    `requires_runtime` names. A malformed value fails closed."""
+    wanted = definition.get("requires_runtime") if isinstance(definition, Mapping) else None
+    if wanted is None:
+        return True
+    if not isinstance(wanted, list):
+        return False
+    return all(isinstance(token, str) and token in features for token in wanted)
+
+
 def _requires_tools(definition: Any) -> list[Any] | None:
     """`requires.tools` of a definition, or None when it names no tool."""
     requires = definition.get("requires") if isinstance(definition, Mapping) else None
@@ -274,7 +287,8 @@ async def auto_skill_candidates(
     assignment, as before. The shipped version must name the tools it needs,
     all of them granted to the agent (`authz.pdp.missing_skill_requirements`),
     and the agent's runtime must offer a shell (`runtime.registry.
-    runs_shell_work`) -- never the tenant Assistant, never in-process.
+    runs_shell_work`) -- never the tenant Assistant, never in-process -- and
+    whatever the skill's `requires_runtime` names (`runtime_offers`).
 
     `pinned` is the run's resolved version (`agents.versioning.
     resolve_version`): its runtime and narrowing decide, not the draft on the
@@ -286,6 +300,7 @@ async def auto_skill_candidates(
     from oc8.runtime.registry import LIVE_ROW, runs_shell_work
 
     runtime_ref = pinned.get("runtime_ref") if pinned is not None else LIVE_ROW
+    features = frozenset(get_settings().agent_runtime_features)
     if not runs_shell_work(agent, runtime_ref=runtime_ref):
         return []
     narrowing = (pinned.get("narrowing") if pinned is not None else agent.narrowing) or {}
@@ -319,6 +334,10 @@ async def auto_skill_candidates(
         if skill.name not in _shipped_skill_names(manifest):
             continue
         if _requires_tools(version.definition) is None:
+            continue
+        # The image must offer what the skill's text relies on (LibreOffice,
+        # say): the operator declares it, nothing is guessed.
+        if not runtime_offers(version.definition, features):
             continue
         label = manifest.get("label") if isinstance(manifest, Mapping) else None
         source_id = (version.definition or {}).get("source_id")

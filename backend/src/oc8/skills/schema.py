@@ -78,6 +78,9 @@ class SkillDefinition:
     #: The shared source this skill is a copy of (`capas.manifest.
     #: SkillTemplateSpec.source_id`), "" for none.
     source_id: str = ""
+    #: What the agent runtime must offer for this skill to apply by itself
+    #: (`capas.manifest.SkillTemplateSpec.requires_runtime`), () for nothing.
+    requires_runtime: tuple[str, ...] = ()
 
 
 def _parse_requires(requires: Any) -> tuple[str, str] | None:
@@ -266,4 +269,11 @@ def parse_definition(data: Mapping[str, Any]) -> SkillDefinition:
         code_mode=data.get("code_mode") is True,
         auto_assign=data.get("auto_assign") is True,
         source_id=data["source_id"] if isinstance(data.get("source_id"), str) else "",
+        requires_runtime=_runtime_tokens(data.get("requires_runtime")),
     )
+
+
+def _runtime_tokens(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, str):
+        return ()
+    return tuple(str(token) for token in value if isinstance(token, str) and token)

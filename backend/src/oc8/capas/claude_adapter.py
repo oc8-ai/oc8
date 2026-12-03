@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from oc8.capas.manifest import (
+    RUNTIME_FEATURE_RE,
+    SOURCE_ID_PATTERN,
     ClaudeHookAction,
     ClaudeHookMatcher,
     ClaudeHooksSpec,
@@ -169,7 +171,13 @@ def skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemp
 #: (`- item` lines) for the others, and `auto_assign: true|false`. Claude
 #: ignores keys it does not know, so the same file still works as a Claude skill.
 _OC8_TEXT_FIELDS = ("category", "source_id")
-_OC8_LIST_FIELDS = ("guardrails", "requires_tools", "requires_kbs", "previous_names")
+_OC8_LIST_FIELDS = (
+    "guardrails",
+    "requires_tools",
+    "requires_kbs",
+    "previous_names",
+    "requires_runtime",
+)
 
 
 def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTemplateSpec:
@@ -201,6 +209,14 @@ def _skill_from_md(path: Path, *, reference_root: str | None = None) -> SkillTem
         if extra["auto_assign"] and not extra.get("requires_tools"):
             # A skill that needs no tool would reach every agent with a shell.
             raise ManifestError(f"{path}: auto_assign needs requires_tools")
+    source_id = extra.get("source_id")
+    if source_id is not None and not re.fullmatch(SOURCE_ID_PATTERN, source_id):
+        raise ManifestError(f"{path}: source_id {source_id!r} is not a valid id")
+    for token in extra.get("requires_runtime", []):
+        if not RUNTIME_FEATURE_RE.fullmatch(token):
+            raise ManifestError(
+                f"{path}: requires_runtime entry {token!r} is not a short lowercase token"
+            )
     return SkillTemplateSpec(
         name=candidate.name,
         description=candidate.description,

@@ -6,6 +6,8 @@ auto_assign: true
 source_id: office-skills/pdf
 requires_tools:
   - microsoft365
+requires_runtime:
+  - office
 guardrails:
   - Never overwrite a file the person attached in place; work on a copy and deliver the result as a new file.
   - Write deliverables only under /workspace/output/; scratch work goes to /workspace/tmp/.
@@ -18,7 +20,7 @@ license: Complete terms in LICENSE.txt
 
 ## In this runtime
 
-- **Before you start:** `command -v pdftotext`. If it prints nothing, tell the person that PDF work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop.
+- **Before you start:** `command -v pdftotext`. If it prints nothing and the request only asks you to read, check or summarise a PDF, answer from the text oc8 already extracted from the attachment (in the conversation, or through `read_chat_file`) and say that the file itself could not be opened here. If the task needs a file created or changed, tell the person that PDF work needs the office runtime image (`OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`) and stop.
 - **Files:** what the person attached is under `/workspace/input/`. Write the deliverable to `/workspace/output/<descriptive name>.pdf` (that is how the person receives it); scripts, page images and intermediate files go to `/workspace/tmp/`.
 - **Tools:** write Python to `/workspace/tmp/*.py` and run it with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/pdf/scripts/`; run them by absolute path. Read the guides with `cat /skills/pdf/references/FORMS.md` (form filling) and `/skills/pdf/references/REFERENCE.md` (advanced use).

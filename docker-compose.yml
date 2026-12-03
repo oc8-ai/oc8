@@ -122,6 +122,10 @@ x-backend-env: &backend-env
   OC8_AGENT_RUNTIME_MEM_LIMIT: ${OC8_AGENT_RUNTIME_MEM_LIMIT:-512m}
   OC8_AGENT_RUNTIME_CPU_LIMIT: ${OC8_AGENT_RUNTIME_CPU_LIMIT:-1}
   OC8_AGENT_RUNTIME_PIDS_LIMIT: ${OC8_AGENT_RUNTIME_PIDS_LIMIT:-256}
+  # What the runtime image offers beyond the base shell (comma-separated):
+  # `office` with ghcr.io/oc8-ai/agent-isolated-office. Capa skills that need
+  # it reach agents by themselves only when it is listed (docs/DEPLOY.md).
+  OC8_AGENT_RUNTIME_FEATURES: ${OC8_AGENT_RUNTIME_FEATURES:-}
   # uid:gid the sandbox/agent containers run as (see oc8.config.Settings.sandbox_user).
   # Empty by default -- the right value is a property of the deployment (the
   # uid that owns OC8_RUNTIME_SESSION_ROOT on the host), not of this compose file.
