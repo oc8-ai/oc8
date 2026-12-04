@@ -75,11 +75,12 @@ def _cache_put(key: Any, value: frozenset[str]) -> None:
         _cache.popitem(last=False)
 
 
-async def _own_object_id(
+async def own_connection(
     db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, tid: str
-) -> str | None:
-    """The Entra object id of the member's own active Microsoft sign-in in
-    directory `tid`, newest first; None when they have none there."""
+) -> tuple[m.OAuthConnection, str] | None:
+    """The member's own active Microsoft sign-in in directory `tid` and the
+    Entra object id it names, newest first; None when they have none there.
+    Shared, organisation and other members' sign-ins never count."""
     rows = await db.scalars(
         select(m.OAuthConnection)
         .where(
@@ -97,8 +98,16 @@ async def _own_object_id(
             continue
         sub_tid, _, oid = subject.partition(":")
         if sub_tid.lower() == tid and _GUID.match(oid):
-            return oid
+            return conn, oid
     return None
+
+
+async def _own_object_id(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, tid: str
+) -> str | None:
+    """The Entra object id of `own_connection`, or None."""
+    own = await own_connection(db, tenant_id=tenant_id, member_id=member_id, tid=tid)
+    return own[1] if own is not None else None
 
 
 class _Unreadable(Exception):

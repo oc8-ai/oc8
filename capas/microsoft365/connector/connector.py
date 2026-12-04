@@ -57,8 +57,9 @@ from oc8.knowledge.connectors.base import (
 )
 from oc8.oauth.http import get_client
 
-from .access import AccessRun, GraphSession
+from .access import AccessRun, GraphSession, _file_uri, _parse_file_uri
 from .principals import MicrosoftPrincipalResolver
+from .verify import MicrosoftAccessVerifier
 
 # Pinned to an explicit name, NOT `__name__`: after the package restructure this
 # module's `__name__` is the generic `connector.connector`, which every other
@@ -149,24 +150,6 @@ async def _auth_header(auth: AuthContext | None) -> dict[str, str]:
             "microsoft365 requires an Azure AD app registration connection"
         )
     return {"Authorization": f"Bearer {await auth.token()}"}
-
-
-def _file_uri(drive_id: str, item_id: str) -> str:
-    """One function, listing and fetch must agree byte-for-byte -- same
-    discipline as gdrive_source's own `_file_uri` (its docstring explains why
-    a mismatch here silently wipes a source)."""
-    return f"{API}/drives/{drive_id}/items/{item_id}"
-
-
-def _parse_file_uri(uri: str) -> tuple[str, str] | None:
-    """(drive id, item id) of a `_file_uri`, or None for any other string."""
-    prefix = f"{API}/drives/"
-    if not uri.startswith(prefix):
-        return None
-    parts = uri[len(prefix) :].split("/")
-    if len(parts) != 3 or parts[1] != "items" or not parts[0] or not parts[2]:
-        return None
-    return parts[0], parts[2]
 
 
 async def _list_drive_children(
@@ -619,3 +602,5 @@ def register(contrib: Any) -> None:
     contrib.add_connector(Microsoft365FilesConnector())
     # Who a person is for these sources: their Entra user, groups and tenant.
     contrib.add_principal_resolver(MicrosoftPrincipalResolver())
+    # Whether a person can still open a file, asked live with their own login.
+    contrib.add_access_verifier(MicrosoftAccessVerifier())

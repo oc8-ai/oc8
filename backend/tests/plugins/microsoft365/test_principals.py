@@ -10,6 +10,7 @@ connection lookup runs against the real database.
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import sys
 import uuid
@@ -93,6 +94,8 @@ class _Graph:
         self.users: dict[str, dict[str, Any]] = {}
         self.member_of: dict[str, list[list[dict[str, Any]]]] = {}
         self.fail: int | None = None
+        #: When set, the first membership page links here instead of page 1.
+        self.next_link: str | None = None
         self.requests: list[httpx.Request] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -113,7 +116,9 @@ class _Graph:
         pages = self.member_of.get(oid, [[]])
         page = int(url.params.get("page", "0"))
         body: dict[str, Any] = {"value": pages[page]}
-        if page + 1 < len(pages):
+        if self.next_link is not None and page == 0:
+            body["@odata.nextLink"] = self.next_link
+        elif page + 1 < len(pages):
             body["@odata.nextLink"] = (
                 f"{GRAPH}/users/{oid}/transitiveMemberOf?$select=id&page={page + 1}"
             )
@@ -471,6 +476,28 @@ async def test_a_graph_error_gives_nothing(
     assert again == {f"ms:user:{ALICE}", f"ms:tenant:{TID}"}
 
 
+async def test_an_off_graph_next_link_gives_nothing_and_is_never_followed(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    # The app token must never leave Graph, whatever a page links to.
+    graph.users[ALICE] = {"id": ALICE, "userType": "Member"}
+    graph.member_of[ALICE] = [[_group(G1)]]
+    graph.next_link = f"https://evil.test/v1.0/users/{ALICE}/transitiveMemberOf?page=1"
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
+
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+
+    assert got == frozenset()
+    assert graph.requests
+    assert all(r.url.host == "graph.microsoft.com" for r in graph.requests)
+
+
 async def test_a_deleted_directory_user_gives_nothing(
     app_session: AppSessionFactory, graph: _Graph
 ) -> None:
@@ -490,8 +517,6 @@ async def test_a_deleted_directory_user_gives_nothing(
 async def test_an_offboarded_member_gets_nothing(
     app_session: AppSessionFactory, graph: _Graph
 ) -> None:
-    import datetime as dt
-
     graph.users[ALICE] = {"id": ALICE, "userType": "Member"}
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -596,6 +621,8 @@ def test_the_plugin_registers_the_resolver() -> None:
 
         def add_principal_resolver(self, resolver: Any) -> None:
             self.resolvers.append(resolver)
+
+        def add_access_verifier(self, verifier: Any) -> None: ...
 
     contrib = _Contrib()
     connector_module.register(contrib)

@@ -74,6 +74,24 @@ def tenant_of_token(token: str) -> str | None:
     return tid if isinstance(tid, str) and _GUID.match(tid) else None
 
 
+def _file_uri(drive_id: str, item_id: str) -> str:
+    """One function, listing and fetch must agree byte-for-byte -- same
+    discipline as gdrive_source's own `_file_uri` (its docstring explains why
+    a mismatch here silently wipes a source)."""
+    return f"{API}/drives/{drive_id}/items/{item_id}"
+
+
+def _parse_file_uri(uri: str) -> tuple[str, str] | None:
+    """(drive id, item id) of a `_file_uri`, or None for any other string."""
+    prefix = f"{API}/drives/"
+    if not uri.startswith(prefix):
+        return None
+    parts = uri[len(prefix) :].split("/")
+    if len(parts) != 3 or parts[1] != "items" or not parts[0] or not parts[2]:
+        return None
+    return parts[0], parts[2]
+
+
 #: Throttled (429) or busy (503) answers a retrying session waits out: at most
 #: this many attempts per request, each wait capped, all waits together capped.
 RETRY_STATUSES = frozenset({429, 503})
