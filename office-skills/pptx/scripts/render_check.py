@@ -108,7 +108,8 @@ def main():
             if shape.has_text_frame:
                 expected |= _words(shape.text_frame.text)
             rect = _rect(shape)
-            if rect and (rect[0] < -0.5 or rect[1] < -0.5 or rect[2] > slide_w + 0.5 or rect[3] > slide_h + 0.5):
+            # A shape named decor-bleed-* is meant to run off the slide (a background motif).
+            if rect and not shape.name.startswith("decor-bleed") and (rect[0] < -0.5 or rect[1] < -0.5 or rect[2] > slide_w + 0.5 or rect[3] > slide_h + 0.5):
                 problems.append(f"slide {number}: shape {shape.name!r} reaches past the slide's edge")
         missing = sorted(expected - drawn)
         if missing:
