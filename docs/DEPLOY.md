@@ -799,6 +799,11 @@ connections themselves.
       fails with "Auto model router misconfigured: ...".
     - An Auto config with at least one vision tier now also gets the task's
       own images (chat attachments) on isolated runs.
+  - **Isolated runs now take a model's locality from its *Locality* setting**,
+    as in-process runs already did, not from the provider name. A local
+    model (an Ollama config, for example) left at the default *cloud* label
+    no longer gets restricted knowledge in its context on isolated runs:
+    set its locality to *local* in the model catalog.
   - **Rebuild or re-pull the isolated runtime images.** The shell that
     reads the images and enforces their limits is baked into the image; an
     older image cannot serve `view_images`.
