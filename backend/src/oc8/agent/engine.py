@@ -140,7 +140,14 @@ from oc8.agent.offering import (
 )
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import Resume, build_run_preamble
-from oc8.agent.run_files import RunFiles, bind_run_files
+from oc8.agent.run_files import (
+    FileReferenceError,
+    RunFiles,
+    bind_run_files,
+    current_run_files,
+    decode_file_paths,
+    pin_and_check_file_arguments,
+)
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import RoutedToolset
@@ -225,6 +232,7 @@ from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, with_prompt_cache_key
 from oc8.observability import get_tracer, record_budget_exceeded, record_tool_call
+from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
     note_focus,
     publish_run_content,
@@ -1479,6 +1487,22 @@ async def run_agent(
                     ),
                 )
 
+            async def _held_file_terms(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+                # The card of a held call that takes a file names that file,
+                # where it goes and, rendered once the card is committed, a
+                # preview of it (`oc8.previews.card`).
+                paths = next(
+                    (
+                        decode_file_paths(list(t.file_arguments))
+                        for t in _offered()
+                        if t.name == name and t.file_arguments
+                    ),
+                    [],
+                )
+                return await held_file_terms(
+                    db, files=current_run_files(), arguments=arguments, paths=paths
+                )
+
             # Per-run harness state (spec §3.3): the repeat-call tracker and the
             # tool-output budget, in memory for the lifetime of this loop -- a
             # fresh run_agent call (including a resumed/forked run) starts from
@@ -2030,6 +2054,7 @@ async def run_agent(
                                     "justification": "",
                                     "preview": why,
                                     **({"run_id": str(run_id)} if run_id is not None else {}),
+                                    **(await _held_file_terms(tool_name, arguments)),
                                     **(
                                         {
                                             "read_before_write_ok": True,
@@ -2847,6 +2872,29 @@ async def run_agent(
                 # Before anything is booked against a call id: a reused one is
                 # renamed, here and in what the model sees.
                 unique_call_ids(result.tool_calls, seen_call_ids)
+                # A file named by its name is pinned to its id before the call
+                # is decided or held: its approval names one file, never
+                # whatever carries the name when it runs. A name naming no file
+                # (or several), and any reference that does not resolve to a
+                # file this run may use (a workspace path, another run's id),
+                # is refused below, before anything is held.
+                file_refusals: dict[str, str] = {}
+                if result.tool_calls:
+                    offered_files = {
+                        t.name: decode_file_paths(list(t.file_arguments))
+                        for t in _offered()
+                        if t.file_arguments
+                    }
+                    for _file_tc in result.tool_calls:
+                        _paths = offered_files.get(_file_tc.name)
+                        if not _paths:
+                            continue
+                        try:
+                            _file_tc.arguments = await pin_and_check_file_arguments(
+                                _file_tc.arguments, _paths, current_run_files()
+                            )
+                        except FileReferenceError as exc:
+                            file_refusals[_file_tc.id] = str(exc)
 
                 if not result.tool_calls:
                     await _finish_step_timing(step_rec, 0)
@@ -3068,6 +3116,8 @@ async def run_agent(
                     for _pre_tc in result.tool_calls:
                         if _pre_tc.name in CONTROL_TOOL_NAMES or edition.claims(_pre_tc.name):
                             break
+                        if _pre_tc.id in file_refusals:
+                            break
                         pre_decision = _authorize(
                             agent,
                             _pre_tc,
@@ -3270,6 +3320,8 @@ async def run_agent(
                         # A temporary chat keeps no notes -- refused here, before
                         # a company write could park the run for an approval.
                         decision = Decision(Effect.DENY, NO_MEMORY_REFUSAL)
+                    if tc.id in file_refusals:
+                        decision = Decision(Effect.DENY, file_refusals[tc.id])
                     if direct_call and decision.effect is not Effect.DENY:
                         decision = await _direct_right_check(
                             decision,
@@ -3697,6 +3749,7 @@ async def run_agent(
                                         ),
                                         **({"record_url": link} if link else {}),
                                         **(hold_terms[1] if hold_terms is not None else {}),
+                                        **(await _held_file_terms(tc.name, tc.arguments)),
                                     },
                                     reason_code=decision.reason_code,
                                     reason_context=decision.context,

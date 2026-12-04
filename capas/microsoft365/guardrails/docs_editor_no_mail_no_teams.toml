@@ -8,7 +8,7 @@ modify = true
 approval_actions = []
 approval_eur = ""
 only = [
-    "files_list", "files_get_content", "files_search", "sites_list", "files_upload", "files_update_content",
+    "files_list", "files_get_content", "files_download", "files_search", "sites_list", "files_upload", "files_update_content",
     "word_get_text", "word_replace_text", "excel_read_range", "excel_write_range", "excel_append_row",
     "excel_list_worksheets", "powerpoint_get_text", "powerpoint_replace_file",
 ]

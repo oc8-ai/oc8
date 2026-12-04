@@ -162,16 +162,45 @@ async def delete(
 
 
 async def get_bytes(
-    api: str, path: str, *, token: str, params: dict[str, Any] | None = None
+    api: str,
+    path: str,
+    *,
+    token: str,
+    params: dict[str, Any] | None = None,
+    max_bytes: int | None = None,
 ) -> bytes:
     """Drive's `alt=media` (and the export endpoint) return the bytes/text
     directly with a plain 200 -- confirmed against `gdrive_source`'s own
     production use of this exact call, no redirect (unlike Microsoft Graph's
-    `/content`, see design doc §9). No `follow_redirects` needed here."""
+    `/content`, see design doc §9). No `follow_redirects` needed here.
+
+    With `max_bytes`, the body is streamed and refused the moment it goes over
+    (or announces it will): a file too large is never held whole first."""
     async with get_client() as client:
-        resp = await client.get(f"{api}{path}", headers=_headers(token), params=params)
-    if resp.status_code >= 400:
-        raise RuntimeError(
-            f"Google API error (HTTP {resp.status_code}): {resp.text[:200]}"
-        )
-    return resp.content
+        async with client.stream(
+            "GET", f"{api}{path}", headers=_headers(token), params=params
+        ) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+                raise RuntimeError(
+                    f"Google API error (HTTP {resp.status_code}): {resp.text[:200]}"
+                )
+            if max_bytes is None:
+                return await resp.aread()
+            declared = resp.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise _too_large(int(declared), max_bytes)
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise _too_large(len(body), max_bytes, at_least=True)
+    return bytes(body)
+
+
+def _too_large(size: int, limit: int, *, at_least: bool = False) -> RuntimeError:
+    over = "more than " if at_least else ""
+    return RuntimeError(
+        f"File is too large to download ({over}{size} bytes, limit {limit} bytes = "
+        f"{limit // (1024 * 1024)} MB)."
+    )

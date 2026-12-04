@@ -42,6 +42,12 @@ _FOLLOW_DOWNLOAD_REDIRECT = True
 #: context (the connector skips such a file; here we say so out loud instead,
 #: because a tool call asked for this specific item by id).
 _MAX_BYTES = 5 * 1024 * 1024
+#: A file fetched whole (`files_download`) never reaches the model: core keeps
+#: it as a run file and puts it in the run's workspace. So its cap is the one
+#: every run file has (oc8 core's `MAX_ATTACHMENT_BYTES`), not the text cap.
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
+#: A 25 MB download may take longer than a JSON call.
+_DOWNLOAD_TIMEOUT_S = 120.0
 
 
 def _headers() -> dict[str, str]:
@@ -57,15 +63,30 @@ async def get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]
     return _unwrap(resp)
 
 
-async def get_bytes(path: str) -> bytes:
-    """A file's raw bytes. Only ever called for `/content`, hence the redirect."""
+async def get_bytes(path: str, *, max_bytes: int = _MAX_BYTES) -> bytes:
+    """A file's raw bytes. Only ever called for `/content`, hence the redirect.
+
+    Streamed, and refused the moment it goes over `max_bytes` (or announces
+    it will): a file too large is never held in memory whole first. The text
+    tools keep the default; `files_download` passes `MAX_DOWNLOAD_BYTES`."""
+    what = f"GET {path}"
+    timeout = 30.0 if max_bytes <= _MAX_BYTES else _DOWNLOAD_TIMEOUT_S
     async with httpx.AsyncClient(
-        timeout=30.0, follow_redirects=_FOLLOW_DOWNLOAD_REDIRECT
+        timeout=timeout, follow_redirects=_FOLLOW_DOWNLOAD_REDIRECT
     ) as client:
-        resp = await client.get(f"{API}{path}", headers=_headers())
-    _raise_for_status(resp, f"GET {path}")
-    _raise_if_too_large(resp, f"GET {path}")
-    return resp.content
+        async with client.stream("GET", f"{API}{path}", headers=_headers()) as resp:
+            if resp.status_code >= 400:
+                await resp.aread()
+                _raise_for_status(resp, what)
+            declared = resp.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise _too_large(int(declared), max_bytes, what)
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body.extend(chunk)
+                if len(body) > max_bytes:
+                    raise _too_large(len(body), max_bytes, what, at_least=True)
+    return bytes(body)
 
 
 async def get_text(path: str) -> str:
@@ -102,6 +123,60 @@ async def put_bytes(path: str, content: bytes) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.put(f"{API}{path}", headers=headers, content=content)
     return _unwrap(resp)
+
+
+#: Graph takes a file in one PUT up to 4 MiB; a larger one goes through an
+#: upload session (`upload_bytes`).
+SIMPLE_UPLOAD_MAX_BYTES = 4 * 1024 * 1024
+#: An upload session takes its file in ranges that are multiples of 320 KiB
+#: (all but the last); ten of them is 3.125 MiB a request.
+UPLOAD_CHUNK_UNIT = 320 * 1024
+UPLOAD_CHUNK_BYTES = 10 * UPLOAD_CHUNK_UNIT
+
+
+async def upload_bytes(
+    content_path: str, session_path: str, content: bytes, *, session_body: dict[str, Any]
+) -> dict[str, Any]:
+    """Put `content` as a file's bytes: one PUT to `content_path` up to
+    `SIMPLE_UPLOAD_MAX_BYTES`, otherwise an upload session opened at
+    `session_path` (`.../createUploadSession`) and filled range by range.
+
+    The session's `uploadUrl` is pre-authenticated: it never gets the Graph
+    token, and it is cancelled when a range fails, so no half-written upload
+    is left open."""
+    if len(content) <= SIMPLE_UPLOAD_MAX_BYTES:
+        return await put_bytes(content_path, content)
+    session = await post(session_path, json=session_body)
+    upload_url = session.get("uploadUrl")
+    if not isinstance(upload_url, str) or not upload_url.startswith("https://"):
+        raise RuntimeError("Microsoft Graph opened no upload session [createUploadSession]")
+    total = len(content)
+    result: dict[str, Any] | None = None
+    async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT_S) as client:
+        try:
+            for start in range(0, total, UPLOAD_CHUNK_BYTES):
+                chunk = content[start : start + UPLOAD_CHUNK_BYTES]
+                end = start + len(chunk) - 1
+                resp = await client.put(
+                    upload_url,
+                    headers={
+                        "Content-Length": str(len(chunk)),
+                        "Content-Range": f"bytes {start}-{end}/{total}",
+                    },
+                    content=chunk,
+                )
+                _raise_for_status(resp, f"upload session bytes {start}-{end}/{total}")
+                if resp.status_code in (200, 201):
+                    result = resp.json() if resp.content else {}
+            if result is None:
+                raise RuntimeError("Microsoft Graph did not confirm the upload [upload session]")
+        except BaseException:
+            try:
+                await client.delete(upload_url)
+            except httpx.HTTPError:
+                pass
+            raise
+    return result if result is not None else {}
 
 
 async def delete(path: str) -> None:
@@ -145,9 +220,15 @@ def _raise_if_too_large(resp: httpx.Response, what: str) -> None:
     """
     size = len(resp.content)
     if size > _MAX_BYTES:
-        raise RuntimeError(
-            f"File is too large to read ({size} bytes, limit {_MAX_BYTES}) [{what}]"
-        )
+        raise _too_large(size, _MAX_BYTES, what)
+
+
+def _too_large(size: int, limit: int, what: str, *, at_least: bool = False) -> RuntimeError:
+    over = "more than " if at_least else ""
+    return RuntimeError(
+        f"File is too large to read ({over}{size} bytes, limit {limit} bytes = "
+        f"{limit // (1024 * 1024)} MB) [{what}]"
+    )
 
 
 def _unwrap(resp: httpx.Response) -> dict[str, Any]:

@@ -26,6 +26,7 @@ from oc8.agent.run_files import (
     FilePath,
     FileReferenceError,
     current_run_files,
+    encode_file_paths,
     file_paths,
     model_schema,
     render_content,
@@ -494,18 +495,19 @@ class McpSession:
             if reason and isinstance(exc, Exception):
                 raise McpServerStartupError(f"{exc or type(exc).__name__}: {reason}") from exc
             raise
+        self._file_paths = {
+            t.name: paths for t in listed.tools if (paths := file_paths(_schema_of(t)))
+        }
         self.tools = [
             NeutralTool(
                 name=t.name,
                 description=t.description or "",
                 parameters=model_schema(_schema_of(t)),
                 annotations=_annotations_of(t),
+                file_arguments=encode_file_paths(self._file_paths.get(t.name, [])),
             )
             for t in listed.tools
         ]
-        self._file_paths = {
-            t.name: paths for t in listed.tools if (paths := file_paths(_schema_of(t)))
-        }
         self.resources = await _list_resources(self._session)
         self.prompt_names = await _list_prompt_names(self._session)
         return self

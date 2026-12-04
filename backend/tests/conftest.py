@@ -201,6 +201,8 @@ def _no_background_chat_titles(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("oc8.chat.titles._spawn", lambda job: None)
     # The same for a long chat's background checkpoint (`oc8.chat.checkpoint`).
     monkeypatch.setattr("oc8.chat.checkpoint._spawn", lambda job: None)
+    # And a held upload's preview render (`oc8.previews.card`).
+    monkeypatch.setattr("oc8.previews.card._spawn", lambda job: None)
 
 
 class _NoRunStateStorage:

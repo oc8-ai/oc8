@@ -184,6 +184,24 @@ export interface Approval {
   // What a held web call is about: a host ("example.com") or "search:web".
   // The "always allow" offer then covers only that.
   scope?: string | null;
+  // Every file a held upload sends, in order, unresolved references
+  // included, and where they go (from the call's other arguments).
+  heldFiles?: HeldFile[];
+  heldTarget?: string;
+}
+
+export interface HeldFile {
+  // False for a reference that names no file of the run: only `reference`.
+  resolved: boolean;
+  fileId: string | null;
+  reference: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  // Page images oc8 rendered (ids for GET /files/{id}/preview). null while
+  // the render runs; empty when there is none (`previewNote` says why).
+  previews: string[] | null;
+  previewNote: string | null;
 }
 
 /** A question an agent parked mid-run. The other half of the workspace queue. */

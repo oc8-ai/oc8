@@ -63,7 +63,11 @@ from oc8.runtime.person import (
     whose_run,
 )
 from oc8.storage import s3
-from oc8.storage.attachments import AttachmentRejected, store_attachment_bytes
+from oc8.storage.attachments import (
+    MAX_ATTACHMENT_BYTES,
+    AttachmentRejected,
+    store_attachment_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +76,14 @@ FILE_MARKER = "x-oc8-file"
 
 #: Appended to a marked parameter's description in the model's copy.
 _FILE_HINT = (
-    "A file id (from a tool result that kept a file, or write_output_file); "
-    "oc8 hands the tool the file itself."
+    "A file id (from a tool result that kept a file, or write_output_file), or, in a run "
+    "with a workspace, the file's path under /workspace/; oc8 hands the tool the file itself."
 )
+
+#: Where a run's container keeps its files. A file argument naming a path
+#: there is turned into a file id by the container's shell before the call
+#: leaves it; one that still names a path here was not handed over.
+WORKSPACE_PATH = "/workspace/"
 
 #: At most this many file references in one tool call (repeats count), and at
 #: most this many bytes of distinct files behind them: one call must not be
@@ -120,6 +129,13 @@ class RunFiles:
 
     async def keep(self, *, name: str, content_type: str, raw: bytes) -> str:
         """Store `raw` as a file of this run; the reference the model reads."""
+        reference, _file_id = await self.keep_file(name=name, content_type=content_type, raw=raw)
+        return reference
+
+    async def keep_file(
+        self, *, name: str, content_type: str, raw: bytes
+    ) -> tuple[str, uuid.UUID | None]:
+        """`keep`, and the kept file's id (None when it was not kept)."""
         try:
             async with self.open_session(self.tenant_id) as db:
                 row = await store_attachment_bytes(
@@ -133,14 +149,14 @@ class RunFiles:
                 )
                 file_id = row.id
         except AttachmentRejected as exc:
-            return _not_kept(name, content_type, len(raw), str(exc))
+            return _not_kept(name, content_type, len(raw), str(exc)), None
         except Exception:
             logger.exception("run %s: could not keep tool file %r", self.run_id, name)
-            return _not_kept(name, content_type, len(raw), "storing it failed")
+            return _not_kept(name, content_type, len(raw), "storing it failed"), None
         return (
             f'[File kept for this run: "{name}" ({content_type}, {_size(len(raw))}), '
             f"file id {file_id}. Pass this id where a tool takes a file.]"
-        )
+        ), file_id
 
     async def resolve_many(self, refs: list[str]) -> list[dict[str, Any]]:
         """The files `refs` name, in order, as a tool receives them. Each
@@ -155,10 +171,7 @@ class RunFiles:
             for ref in refs:
                 row = await self._find(db, ref)
                 if row is None:
-                    raise FileReferenceError(
-                        f"There is no file {ref!r} this run can use. Pass the file id a "
-                        "tool result or write_output_file gave you."
-                    )
+                    raise FileReferenceError(unresolved_file_message(ref))
                 rows.append(row)
         distinct = {row.id: row for row in rows}
         total = sum(row.size_bytes for row in distinct.values())
@@ -178,6 +191,14 @@ class RunFiles:
                 "content_base64": base64.b64encode(data).decode(),
             }
         return [loaded[row.id] for row in rows]
+
+    async def find_by_id(self, db: AsyncSession, ref: str) -> m.FileAttachment | None:
+        """The file `ref` names by its id (`<uuid>`, `file:<uuid>`) when this
+        run may use it -- the rule a call resolves it under. None for a name,
+        a workspace path, or a file out of the run's reach."""
+        if _file_id(ref) is None:
+            return None
+        return await self._find(db, ref)
 
     async def _runs_alike(self, db: AsyncSession) -> Any:
         """The runs whose files this run may use: itself, and the agent's other
@@ -274,7 +295,18 @@ class RunFiles:
         return named[0] if named else None
 
 
+@dataclass(frozen=True)
+class KeptFile:
+    """A file a tool result kept, as `collect_kept_files` reports it."""
+
+    file_id: uuid.UUID
+    name: str
+    mime_type: str
+    raw: bytes = field(repr=False)
+
+
 _CURRENT: ContextVar[RunFiles | None] = ContextVar("oc8_run_files", default=None)
+_KEPT: ContextVar[list[KeptFile] | None] = ContextVar("oc8_kept_files", default=None)
 
 
 @contextmanager
@@ -289,6 +321,23 @@ def bind_run_files(files: RunFiles | None) -> Iterator[None]:
 
 def current_run_files() -> RunFiles | None:
     return _CURRENT.get()
+
+
+@contextmanager
+def collect_kept_files() -> Iterator[list[KeptFile]]:
+    """The files tool results kept inside this block, bytes included.
+
+    For a caller that hands the kept bytes on somewhere other than the model
+    -- an isolated run's shell writes them into its workspace -- without
+    reading them back from storage. Bind it around ONE call: calls running
+    concurrently each need their own (a task copies the binding, not the
+    list)."""
+    kept: list[KeptFile] = []
+    token = _KEPT.set(kept)
+    try:
+        yield kept
+    finally:
+        _KEPT.reset(token)
 
 
 # --- schemas -------------------------------------------------------------------
@@ -409,6 +458,45 @@ def file_paths(schema: Mapping[str, Any]) -> list[FilePath]:
     return sorted(out, key=repr)
 
 
+#: How a step into a map's other values (`AnyKey`) is written outside core.
+_OTHER_THAN = "other_than"
+
+
+def encode_file_paths(paths: list[FilePath]) -> tuple[tuple[Any, ...], ...]:
+    """`paths` as plain JSON a caller outside core can follow and store: a
+    property name, "*", an index, or `{"other_than": [declared names]}` for
+    every value of an object but the names its schema declares."""
+    return tuple(
+        tuple(
+            {_OTHER_THAN: sorted(step.declared)} if isinstance(step, AnyKey) else step
+            for step in path
+        )
+        for path in paths
+    )
+
+
+def decode_file_paths(raw: Any) -> list[FilePath]:
+    """`encode_file_paths`' output back as paths; anything else in it is
+    dropped (a path it cannot read is never followed)."""
+    out: list[FilePath] = []
+    for path in raw if isinstance(raw, list | tuple) else []:
+        if not isinstance(path, list | tuple) or not path:
+            continue
+        steps: list[PathStep] = []
+        for step in path:
+            if isinstance(step, bool):
+                break
+            if isinstance(step, str | int):
+                steps.append(step)
+            elif isinstance(step, Mapping) and isinstance(step.get(_OTHER_THAN), list):
+                steps.append(AnyKey(frozenset(str(n) for n in step[_OTHER_THAN])))
+            else:
+                break
+        else:
+            out.append(tuple(steps))
+    return out
+
+
 def model_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
     """`schema` as the model sees it: no marker anywhere, a hint in its place.
 
@@ -448,6 +536,137 @@ async def resolve_file_arguments(
     if not paths:
         return arguments
     resolved = copy.deepcopy(arguments)
+    references = _references(resolved, paths)
+    if not references:
+        return arguments
+    if files is None:
+        raise FileReferenceError(
+            "This tool takes a file, and files only exist within an agent run."
+        )
+    refs: list[str] = []
+    for _, _, value in references:
+        if not isinstance(value, str):
+            raise FileReferenceError("Pass a file as its file id (text).")
+        refs.append(value)
+    for (parent, key, _), file in zip(references, await files.resolve_many(refs), strict=True):
+        parent[key] = file
+    return resolved
+
+
+async def pin_file_arguments(
+    arguments: dict[str, Any], paths: list[FilePath], files: RunFiles | None
+) -> dict[str, Any]:
+    """`arguments` with every file named by its name at `paths` replaced by
+    that file's id -- before the call is authorised or held, so the call, its
+    approval and the transcript name exactly one file: a newer file of the
+    same name, written after the person approved, is another id.
+
+    An id (`<uuid>`, `file:<uuid>`) and a workspace path (handed over by the
+    container's shell, or refused at the call) are left as they are. A name
+    no file or several files of the run carry is refused here, with the same
+    words the call itself would refuse it with (`FileReferenceError`)."""
+    if not paths:
+        return arguments
+    pinned = copy.deepcopy(arguments)
+    named = [
+        (parent, key, value)
+        for parent, key, value in _references(pinned, paths)
+        if isinstance(value, str)
+        and _file_id(value) is None
+        and not value.strip().startswith(WORKSPACE_PATH)
+    ]
+    if not named:
+        return arguments
+    if files is None:
+        raise FileReferenceError(
+            "This tool takes a file, and files only exist within an agent run."
+        )
+    if len(named) > MAX_FILE_REFERENCES:
+        raise FileReferenceError(
+            f"A tool call may name at most {MAX_FILE_REFERENCES} files; this one names "
+            f"{len(named)}."
+        )
+    async with files.open_session(files.tenant_id) as db:
+        for parent, key, value in named:
+            row = await files._find_by_name(db, value.strip())
+            if row is None:
+                raise FileReferenceError(unresolved_file_message(value))
+            parent[key] = str(row.id)
+    return pinned
+
+
+#: Added to a refusal before a call is held: a resumed leg starts without
+#: the workspace files of the leg that was held, so a path written then no
+#: longer resolves -- the approval names the file by its id.
+APPROVED_FILE_HINT = "If this file was already approved, pass the file id from the approval."
+
+
+def unresolved_file_message(ref: str) -> str:
+    """What the model reads for a file reference this run cannot use."""
+    if ref.strip().startswith(WORKSPACE_PATH):
+        return (
+            f"{ref.strip()!r} was not handed over as a file of this run: it does "
+            "not exist, is not a plain file in the workspace, is over "
+            f"{_size(MAX_ATTACHMENT_BYTES)}, or is of a type oc8 does not keep "
+            "(office documents, PDF, text, images). Only a call the agent makes "
+            "directly hands a workspace file over: from run_program, or in a run "
+            "without a workspace, pass the file id instead (write_output_file "
+            "gives one)."
+        )
+    return (
+        f"There is no file {ref!r} this run can use. Pass the file id a "
+        "tool result or write_output_file gave you."
+    )
+
+
+async def refuse_unresolved_files(
+    arguments: dict[str, Any], paths: list[FilePath], files: RunFiles | None
+) -> None:
+    """Refuse (`FileReferenceError`) a call whose file arguments, once pinned
+    (`pin_file_arguments`), name anything but a file this run may use by its
+    id (`RunFiles.find_by_id`): a workspace path the shell did not hand
+    over, another run's or another tenant's id, a value that is not text.
+    Asked before a call is authorised or held, so no person is asked to
+    approve a call that cannot run."""
+    references = file_references(arguments, paths)
+    if not references:
+        return
+    if files is None:
+        raise FileReferenceError(
+            "This tool takes a file, and files only exist within an agent run."
+        )
+    if len(references) > MAX_FILE_REFERENCES:
+        raise FileReferenceError(
+            f"A tool call may name at most {MAX_FILE_REFERENCES} files; this one names "
+            f"{len(references)}."
+        )
+    async with files.open_session(files.tenant_id) as db:
+        for value in references:
+            if not isinstance(value, str):
+                raise FileReferenceError("Pass a file as its file id (text).")
+            if await files.find_by_id(db, value) is None:
+                raise FileReferenceError(f"{unresolved_file_message(value)} {APPROVED_FILE_HINT}")
+
+
+async def pin_and_check_file_arguments(
+    arguments: dict[str, Any], paths: list[FilePath], files: RunFiles | None
+) -> dict[str, Any]:
+    """`pin_file_arguments`, then `refuse_unresolved_files`: the arguments a
+    call is decided and held with, every file named by an id it resolves."""
+    pinned = await pin_file_arguments(arguments, paths, files)
+    await refuse_unresolved_files(pinned, paths, files)
+    return pinned
+
+
+def file_references(arguments: Any, paths: list[FilePath]) -> list[Any]:
+    """Every non-empty value at `paths` in `arguments`: the files a call
+    names, in the order its file arguments list them -- ids, names, paths,
+    and whatever else the call put there."""
+    return [value for _, _, value in _references(arguments, paths)]
+
+
+def _references(arguments: Any, paths: list[FilePath]) -> list[tuple[Any, str | int, Any]]:
+    """`(container, key, value)` of every non-empty value `paths` reach."""
     references: list[tuple[Any, str | int, Any]] = []
 
     def collect(node: Any, path: FilePath, parent: Any, key: str | int) -> None:
@@ -472,21 +691,8 @@ async def resolve_file_arguments(
             collect(node[head], rest, node, head)
 
     for path in paths:
-        collect(resolved, path, None, "")
-    if not references:
-        return arguments
-    if files is None:
-        raise FileReferenceError(
-            "This tool takes a file, and files only exist within an agent run."
-        )
-    refs: list[str] = []
-    for _, _, value in references:
-        if not isinstance(value, str):
-            raise FileReferenceError("Pass a file as its file id (text).")
-        refs.append(value)
-    for (parent, key, _), file in zip(references, await files.resolve_many(refs), strict=True):
-        parent[key] = file
-    return resolved
+        collect(arguments, path, None, "")
+    return references
 
 
 # --- tool results ----------------------------------------------------------------
@@ -554,7 +760,11 @@ async def render_content(blocks: list[Any]) -> str:
         else:
             kept_files += 1
             kept_bytes += len(raw)
-            parts.append(await files.keep(name=name, content_type=mime, raw=raw))
+            reference, file_id = await files.keep_file(name=name, content_type=mime, raw=raw)
+            parts.append(reference)
+            sink = _KEPT.get()
+            if sink is not None and file_id is not None:
+                sink.append(KeptFile(file_id=file_id, name=name, mime_type=mime, raw=raw))
     return "\n".join(parts)
 
 
@@ -585,12 +795,30 @@ _NAME_PUNCTUATION = frozenset("/\\\"'`()[]{}<>")
 _NAME_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
+#: The longest name a kept file gets, and the longest extension a cut keeps.
+_MAX_NAME = 200
+_MAX_EXTENSION = 16
+
+
+def safe_name(name: str) -> str:
+    """`name` as a kept file's name: no path separators, quotes, brackets,
+    invisible or line-breaking characters, at most 200 characters. A longer
+    name loses the end of its stem, never its extension -- the type a file
+    is kept as is read from it."""
+    return _safe_name(name)
+
+
 def _safe_name(name: str) -> str:
     cleaned = "".join(
         "_" if ch in _NAME_PUNCTUATION or unicodedata.category(ch) in _NAME_CATEGORIES else ch
         for ch in name
-    )
-    return cleaned.strip()[:200]
+    ).strip()
+    if len(cleaned) <= _MAX_NAME:
+        return cleaned
+    stem, dot, extension = cleaned.rpartition(".")
+    if dot and stem and 0 < len(extension) <= _MAX_EXTENSION and " " not in extension:
+        return f"{stem[: _MAX_NAME - len(extension) - 1].rstrip()}.{extension}"
+    return cleaned[:_MAX_NAME].rstrip()
 
 
 def _name_from_uri(uri: str) -> str:

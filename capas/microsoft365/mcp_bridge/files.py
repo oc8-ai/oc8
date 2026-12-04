@@ -31,6 +31,33 @@ _MEDIA_TYPE = re.compile(
 _UNSAFE_NAME = re.compile(r"[\x00-\x1f\x7f/\\]+")
 
 
+#: Office documents by extension: `mimetypes` knows them only from the
+#: host's mime tables, which a slim bridge image may not have.
+_OFFICE_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+
+def safe_name(name: object, fallback: str = "file") -> str:
+    """A file name with no path in it: separators and control characters
+    become `_`, and a name that leaves nothing usable gets `fallback`."""
+    cleaned = _UNSAFE_NAME.sub("_", str(name or "")).strip()
+    return fallback if cleaned.strip("._ ") == "" else cleaned
+
+
+def media_type_of(name: str, declared: object = "") -> str:
+    """The type a downloaded file is kept as: the one the far side declared
+    when it is a real media type, else the one its extension names."""
+    mime = str(declared or "").split(";", 1)[0].strip().lower()
+    if mime and mime != "application/octet-stream" and _MEDIA_TYPE.fullmatch(mime):
+        return mime
+    ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+    return _OFFICE_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 @dataclass(frozen=True)
 class FileContent:
     """A tool result that is a file; the model reads `details` and core's
@@ -93,3 +120,45 @@ def attachment_files(items: Sequence[Any] | None) -> list[tuple[str, str, bytes]
         mime = mime or mimetypes.guess_type(name)[0] or "application/octet-stream"
         out.append((name, mime, data))
     return out
+
+
+#: The `file` parameter of a tool that puts a file's bytes somewhere.
+UPLOAD_FILE_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": (
+        "The file to upload: its path in the run's workspace (for example "
+        "/workspace/output/report.pptx) or the id of a file of this run. Use this or "
+        "`content`, not both."
+    ),
+    "x-oc8-file": True,
+}
+
+
+def upload_bytes_of(args: dict[str, Any]) -> tuple[bytes, str | None, str | None]:
+    """`(bytes, name, media type)` to upload: from `file`, a run file core
+    resolved (name and type are the file's), or from `content`, text (neither
+    is known). Exactly one of the two."""
+    file, content = args.get("file"), args.get("content")
+    # An empty `content` beside a `file` is no second source: a model fills
+    # every parameter it sees, and "" is how it leaves one blank.
+    if file not in (None, "") and content not in (None, ""):
+        raise RuntimeError("Pass either `file` or `content`, not both.")
+    if file in (None, ""):
+        if content is None:
+            raise RuntimeError(
+                "Pass `file` (a workspace path or a run file id) or `content` (text)."
+            )
+        if not isinstance(content, str):
+            raise RuntimeError("`content` is text; pass a binary file as `file`.")
+        return content.encode(), None, None
+    if not isinstance(file, dict):
+        raise RuntimeError(
+            "`file` is a workspace path or a run file id that oc8 turns into the file; "
+            "this one reached the tool unresolved."
+        )
+    try:
+        data = base64.b64decode(str(file.get("content_base64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise RuntimeError("The file's content is not valid base64.") from None
+    name = safe_name(file.get("name"))
+    return data, name, media_type_of(name, file.get("mime_type"))

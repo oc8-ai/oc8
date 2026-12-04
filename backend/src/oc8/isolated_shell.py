@@ -12,10 +12,15 @@ the container is a genuinely thin execution shell.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import errno
 import json
 import os
+import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -184,6 +189,254 @@ def _mirror_spill(spill: dict[str, Any] | None, *, root: str) -> None:
         fh.write(str(spill.get("content") or ""))
 
 
+#: Where a file a tool fetched is written, as the control plane names it.
+#: Mirrors `oc8.runtime.input_files.INPUT_PATH` (this module imports nothing
+#: of oc8's, see the module docstring).
+INPUT_PATH = "/workspace/input/"
+#: The most names of the input directory sent with one /tools request.
+MAX_INPUT_NAMES = 10_000
+
+
+class InputFileRefused(Exception):
+    """A file the control plane sent that this shell will not write."""
+
+
+def _input_listing(root: str) -> list[str]:
+    """The names in `root`/input (none when it is not a plain directory):
+    sent with every /tools request, so a file the control plane names for
+    it never takes the name of one already there."""
+    path = os.path.join(root, "input")
+    if os.path.islink(path) or not os.path.isdir(path):
+        return []
+    try:
+        return sorted(os.listdir(path))[:MAX_INPUT_NAMES]
+    except OSError:
+        return []
+
+
+def _input_name(path: str) -> str:
+    """The one file name `path` gives directly under the input directory."""
+    if not path.startswith(INPUT_PATH):
+        raise InputFileRefused(f"{path!r} is not under {INPUT_PATH}")
+    name = path[len(INPUT_PATH) :]
+    if not name or name in {".", ".."} or any(sep in name for sep in ("/", "\\", "\x00")):
+        raise InputFileRefused(f"{path!r} does not name a file directly in {INPUT_PATH}")
+    return name
+
+
+def write_input_file(entry: dict[str, Any], *, root: str) -> str:
+    """Write one file a tool result carried into `root`/input; its path.
+
+    Only a single name directly under the input directory is taken; the
+    directory must not be a symlink, and is opened without following one.
+    The bytes go to a temporary file first and are linked into place, which
+    fails rather than replacing anything already there -- a file there is
+    never overwritten, a symlink never followed, and a reader never sees a
+    half-written file."""
+    name = _input_name(str(entry.get("path") or ""))
+    try:
+        data = base64.b64decode(str(entry.get("content_b64") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        raise InputFileRefused(f"the content for {name!r} is not base64") from None
+    size = entry.get("size")
+    if isinstance(size, int) and size != len(data):
+        raise InputFileRefused(f"{name!r} is {len(data)} bytes, not the {size} announced")
+    input_dir = os.path.join(root, "input")
+    if os.path.islink(input_dir):
+        raise InputFileRefused(f"{INPUT_PATH} is a symlink")
+    os.makedirs(input_dir, exist_ok=True)
+    if os.path.realpath(input_dir) != os.path.join(os.path.realpath(root), "input"):
+        raise InputFileRefused(f"{INPUT_PATH} leads outside the workspace")
+    try:
+        dir_fd = os.open(input_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise InputFileRefused(f"{INPUT_PATH} cannot be opened: {exc}") from None
+    try:
+        tmp = f".oc8-incoming-{os.getpid()}-{os.urandom(6).hex()}"
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o644,
+            dir_fd=dir_fd,
+        )
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            _place(tmp, name, dir_fd=dir_fd)
+        finally:
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(dir_fd)
+    return os.path.join(input_dir, name)
+
+
+#: `link` errors that mean the filesystem has no hard links, not a conflict.
+_NO_HARD_LINKS = frozenset(
+    {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS}
+)
+
+
+def _place(tmp: str, name: str, *, dir_fd: int) -> None:
+    """Move the written `tmp` to `name`, never replacing anything there.
+
+    A hard link fails atomically when `name` exists. Where the filesystem has
+    none, a rename after an existence check (`lstat`, so a symlink counts as
+    there): the check and the rename are not one step, but nothing else
+    writes into the input directory while the shell does."""
+    taken = f"{INPUT_PATH}{name} already exists; it is left as it is"
+    try:
+        os.link(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return
+    except FileExistsError:
+        raise InputFileRefused(taken) from None
+    except OSError as exc:
+        if exc.errno not in _NO_HARD_LINKS:
+            raise
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return
+    raise InputFileRefused(taken)
+
+
+def _write_input_files(files: object, *, root: str, log: Any) -> None:
+    """Every file of one result, each on its own: one refused or failing
+    file is logged and leaves the others written."""
+    for entry in files if isinstance(files, list) else []:
+        path = str(entry.get("path") if isinstance(entry, dict) else "")
+        try:
+            if not isinstance(entry, dict):
+                raise InputFileRefused("not a file entry")
+            write_input_file(entry, root=root)
+        except InputFileRefused as exc:
+            log(f"refused to write {path!r}: {exc}")
+        except OSError as exc:
+            log(f"could not write {path!r}: {exc}")
+        else:
+            log(f"wrote {path} ({entry.get('size')} bytes, file id {entry.get('file_id')})")
+
+
+#: Where a file argument names a workspace file, as the model writes it.
+#: Mirrors `oc8.agent.run_files.WORKSPACE_PATH`.
+WORKSPACE_PATH = "/workspace/"
+#: The most bytes a workspace file handed over may have: the control plane's
+#: cap for every run file (`MAX_ATTACHMENT_BYTES`). A larger file is refused
+#: here, before it is read.
+MAX_WORKSPACE_FILE_BYTES = 25 * 1024 * 1024
+
+
+class WorkspaceFileRefused(Exception):
+    """A file argument's workspace path this shell will not hand over."""
+
+
+def read_workspace_file(path: str, *, root: str) -> bytes:
+    """The bytes of the plain file `path` (`/workspace/...`) names under `root`.
+
+    The path must stay inside the workspace once every symlink and `..` is
+    resolved, and name a regular file no larger than the run-file cap."""
+    if not path.startswith(WORKSPACE_PATH) or "\x00" in path:
+        raise WorkspaceFileRefused(f"{path!r} is not under {WORKSPACE_PATH}")
+    workspace = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(workspace, path[len(WORKSPACE_PATH) :]))
+    if os.path.commonpath([workspace, real]) != workspace or real == workspace:
+        raise WorkspaceFileRefused(f"{path!r} leads outside the workspace")
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise WorkspaceFileRefused(f"{path!r} cannot be opened: {exc.strerror}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceFileRefused(f"{path!r} is not a plain file")
+        if info.st_size > MAX_WORKSPACE_FILE_BYTES:
+            raise WorkspaceFileRefused(
+                f"{path!r} is {info.st_size} bytes; a file can be handed over up to "
+                f"{MAX_WORKSPACE_FILE_BYTES // (1024 * 1024)} MB"
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_WORKSPACE_FILE_BYTES + 1)
+    if len(data) > MAX_WORKSPACE_FILE_BYTES:
+        raise WorkspaceFileRefused(f"{path!r} grew past the cap while it was read")
+    return data
+
+
+def _file_slots(node: Any, path: list[Any]) -> list[tuple[Any, Any]]:
+    """`(container, key)` of every value `path` reaches in `node` (a property
+    name, "*" for every item of an array, an index, or `{"other_than": [...]}`
+    for every value of an object but those names)."""
+    if not path:
+        return []
+    head, rest = path[0], path[1:]
+    keys: list[Any]
+    if isinstance(head, dict):
+        declared = head.get("other_than")
+        keys = (
+            [key for key in node if key not in declared]
+            if isinstance(node, dict) and isinstance(declared, list)
+            else []
+        )
+    elif head == "*":
+        keys = list(range(len(node))) if isinstance(node, list) else []
+    elif isinstance(head, int) and not isinstance(head, bool):
+        keys = [head] if isinstance(node, list) and 0 <= head < len(node) else []
+    elif isinstance(head, str):
+        keys = [head] if isinstance(node, dict) and head in node else []
+    else:
+        keys = []
+    if not rest:
+        return [(node, key) for key in keys]
+    return [slot for key in keys for slot in _file_slots(node[key], rest)]
+
+
+def rewrite_file_arguments(
+    call: dict[str, Any], *, upload: Callable[[str], str], log: Callable[[str], None]
+) -> Any:
+    """`call`'s arguments with every workspace path in a file argument (the
+    `file_arguments` /step names for its tool) replaced by the id `upload`
+    returns for it -- so the call, and an approval held on it, name those
+    exact bytes, never a path whose file may change. A path that cannot be
+    handed over is logged and left as it is: the control plane then refuses
+    the call as naming no file of the run."""
+    arguments = call.get("arguments", {})
+    paths = call.get("file_arguments")
+    if not isinstance(arguments, dict) or not isinstance(paths, list) or not paths:
+        # Passed on as the model wrote them, whatever they are: the control
+        # plane decides what to make of them.
+        return arguments
+    rewritten: dict[str, Any] = json.loads(json.dumps(arguments))
+    handed: dict[str, str] = {}
+    for path in paths:
+        if not isinstance(path, list):
+            continue
+        for container, key in _file_slots(rewritten, path):
+            value = container[key]
+            if not isinstance(value, str) or not value.startswith(WORKSPACE_PATH):
+                continue
+            if value not in handed:
+                try:
+                    handed[value] = upload(value)
+                except WorkspaceFileRefused as exc:
+                    log(f"did not hand over {value!r}: {exc}")
+                    continue
+                except (httpx.HTTPError, ValueError) as exc:
+                    # Refused, unreachable, or an answer that is not a file id:
+                    # the path stays, and the control plane refuses the call.
+                    log(f"could not hand over {value!r}: {exc}")
+                    continue
+                log(f"handed over {value} as file id {handed[value]}")
+            container[key] = handed[value]
+    return rewritten
+
+
 def main() -> int:
     base = os.environ["OC8_INTERNAL_URL"].rstrip("/")
     token = os.environ["OC8_AGENT_TOKEN"]
@@ -217,9 +470,12 @@ def main() -> int:
         # (agent_max_steps * 60s, config.py) stays the real backstop.
         with httpx.Client(timeout=300.0, headers=headers) as c:
             for step_no in range(1, MAX_ITERS + 1):
-                r = c.post(f"{api}/step")
+                r = c.post(f"{api}/step", json={"workspace_input": _input_listing(workspace)})
                 check_response(r)
                 step = r.json()
+                # A held call this step finished may have fetched a file:
+                # written before anything the model asks for next runs.
+                _write_input_files(step.get("files"), root=workspace, log=log)
                 output = step.get("text") or output
                 calls = step.get("tool_calls") or []
                 # The control plane's go-ahead for running a local tool at all.
@@ -276,11 +532,29 @@ def main() -> int:
                 # later run_shell / run_program mutating /workspace unused.
                 batch: list[dict[str, Any]] = []
 
+                def _upload(path: str) -> str:
+                    """Hand the workspace file at `path` over; its file id."""
+                    data = read_workspace_file(path, root=workspace)
+                    ur = c.post(
+                        f"{api}/files",
+                        data={"path": path},
+                        files={"content": (os.path.basename(path), data)},
+                    )
+                    check_response(ur)
+                    stored = ur.json()
+                    file_id = stored.get("file_id") if isinstance(stored, dict) else None
+                    if not isinstance(file_id, str) or not file_id:
+                        raise ValueError("the control plane answered without a file id")
+                    return file_id
+
                 def _flush_batch() -> bool:
                     """POST the pending batch. True when the run suspended."""
                     if not batch:
                         return False
-                    tr = c.post(f"{api}/tools", json={"calls": batch})
+                    tr = c.post(
+                        f"{api}/tools",
+                        json={"calls": batch, "workspace_input": _input_listing(workspace)},
+                    )
                     check_response(tr)
                     results = list(tr.json().get("results") or [])
                     for i, result in enumerate(results):
@@ -290,6 +564,7 @@ def main() -> int:
                             f"output={_preview(str(result.get('output', '')))!r}"
                         )
                         _mirror_spill(result.get("spill"), root=workspace)
+                        _write_input_files(result.get("files"), root=workspace, log=log)
                         if result.get("status") in ("waiting_for_approval", "waiting_for_input"):
                             log(f"run suspended: {result.get('status')}")
                             batch.clear()
@@ -336,7 +611,7 @@ def main() -> int:
                             {
                                 "id": tc["id"],
                                 "name": name,
-                                "arguments": tc.get("arguments", {}),
+                                "arguments": rewrite_file_arguments(tc, upload=_upload, log=log),
                             }
                         )
                 if _flush_batch():

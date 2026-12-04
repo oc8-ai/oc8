@@ -388,6 +388,12 @@ async def raise_approval(
     )
     db.add(approval)
     await db.flush()
+    # A held call that names a file: its preview is rendered once the card is
+    # committed, in the background (`oc8.previews.card`) -- the card never
+    # waits for it.
+    from oc8.previews.card import schedule_previews
+
+    schedule_previews(db, approval)
     personal = False
     #: An admin-kept card its personal department's owner decides too
     #: (`OWNER_DECIDES_TOO`): announced tenant-wide like any admin-kept card,
@@ -527,6 +533,54 @@ async def publish_created(
             await _publish()
         except Exception:
             logger.warning("could not announce approval %s", approval_id, exc_info=True)
+
+    publish_after_commit(db, _publish_quietly)
+
+
+async def publish_updated(
+    db: AsyncSession, approval: m.ApprovalRequest, *, after_commit: bool = False
+) -> None:
+    """`approval.updated`: what a pending card shows changed (its file's
+    preview arrived, `oc8.previews.card`). Ids only, so a screen refetches
+    the card under its own rules. Heard by whoever hears of the card: its
+    member for a member-owned card, the owner for a personal department's,
+    and otherwise the tenant, as `approval.created`. Never a push."""
+    from oc8.realtime.bus import get_event_bus
+
+    tenant_id = approval.tenant_id
+    data = {"approval_id": str(approval.id)}
+    source = f"oc8/approval/{approval.id}"
+    audience: list[uuid.UUID] | None = None
+    if is_member_owned(approval):
+        owner = direct_access_owner(approval)
+        if owner is None:
+            return
+        audience = [owner]
+    else:
+        kind, owner_member_id = await card_department(db, approval.department_id)
+        if is_personal_card(approval.action_type, department_kind=kind):
+            if owner_member_id is None:
+                return
+            audience = [owner_member_id]
+
+    async def _publish() -> None:
+        bus = get_event_bus()
+        if audience is None:
+            await bus.publish_event(tenant_id, "approval.updated", data, source=source)
+        else:
+            await bus.publish_member_event(
+                tenant_id, audience, "approval.updated", data, source=source, push=False
+            )
+
+    if not after_commit:
+        await _publish()
+        return
+
+    async def _publish_quietly() -> None:
+        try:
+            await _publish()
+        except Exception:
+            logger.warning("could not announce the update of approval %s", approval.id)
 
     publish_after_commit(db, _publish_quietly)
 
@@ -897,7 +951,11 @@ async def decide_approval(
     # approval at once serialise here, and the second one reads the first one's
     # answer instead of applying the effect a second time. Only after both
     # checks above, so the lock answers nothing about a row the actor may not see.
-    await db.refresh(approval, attribute_names=["status", "decided_at"], with_for_update=True)
+    # The payload too: a preview written onto the card meanwhile
+    # (`oc8.previews.card`) must survive an edit written back below.
+    await db.refresh(
+        approval, attribute_names=["status", "decided_at", "payload"], with_for_update=True
+    )
     if approval.status != "pending":
         raise AlreadyDecided(approval.status, approval.decided_at)
 

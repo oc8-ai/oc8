@@ -10,6 +10,10 @@ connection, and ``{{CAPA_LABEL}}``, its display label -- a skill is found by its
 name, so two capas shipping one name would collide), and removes files the
 source no longer has. File contents and the executable bit must match.
 
+Only the shared slugs (``SLUGS``) are compared, written and cleaned: a capa's
+own skill folders beside them (``capas/<capa>/skills/<other>/``) are its own
+and never reported as stale.
+
     python scripts/sync_office_skills.py           # write the copies
     python scripts/sync_office_skills.py --check   # list differences, exit 1 if any
 """

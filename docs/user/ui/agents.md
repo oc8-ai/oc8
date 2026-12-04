@@ -176,6 +176,37 @@ report" or "check the Excel for errors".
 - An admin can switch a document skill off for one agent on its **Skills**
   tab; it does not come back on its own.
 
+### Office documents: fetch and put back
+
+The file does not have to be attached: the agent can work on one that lives
+in OneDrive, a SharePoint library or Google Drive -- "update the price list
+in SharePoint", "überarbeite die Folien im Drive und leg sie wieder ab". A
+fifth skill, **Work on a OneDrive or SharePoint file** or **Work on a Drive
+file**, reaches the same agents automatically and walks it through the steps:
+
+1. **Find** the file with the drive's search and list tools.
+2. **Fetch** it into the workspace (`/workspace/input/`). A Google Doc, Sheet
+   or Slides file arrives as `.docx`, `.xlsx` or `.pptx`. Fetching needs only
+   the **read** right on the capa's tools.
+3. **Work** on it with the matching document skill; the result goes to
+   `/workspace/output/`.
+4. **Put it back**, usually as a new version of the same file (the drive's
+   version history keeps the old one), or as a new file when you ask for a
+   copy or another format. A Google file stays a Google file.
+   Putting back needs the **modify** right.
+
+The file itself never passes through the model: it sees only names, ids,
+paths and sizes. Files are limited to 25 MB each.
+
+**What the approver sees.** When the agent's rights say an upload needs
+approval, the card shows the file's name and size and where it goes (the
+drive, folder or file it replaces), and -- once rendered -- a preview of its
+first pages, drawn by oc8 from the exact bytes that will be uploaded, not from
+anything the agent made. Approving uploads exactly those bytes: if the agent
+changes the file afterwards, the approved call still uploads the version you
+saw, or fails. The preview may be missing (no office runtime, an unusual file,
+or the render took too long); the card can still be decided without it.
+
 ## Isolation note
 
 When isolation is on, each run can execute in a **sandbox container**. Details:

@@ -9,20 +9,29 @@ where nobody can re-run the call to find out.
 
 from __future__ import annotations
 
+import base64
+import errno
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import httpx
 import pytest
 
 from oc8.isolated_shell import (
+    InputFileRefused,
+    WorkspaceFileRefused,
+    _input_listing,
     _mirror_spill,
     _preview,
     _run_program_locally,
     _run_shell_locally,
     check_response,
     main,
+    read_workspace_file,
+    rewrite_file_arguments,
+    write_input_file,
 )
 
 STEP = "http://oc8:8000/api/v1/internal/agent/1234/step"
@@ -649,11 +658,7 @@ def _shell_step_handler(
             tools_bodies.append(json.loads(request.content))
             return httpx.Response(
                 200,
-                json={
-                    "results": [
-                        {"status": "denied", "output": "ERROR: not executed locally"}
-                    ]
-                },
+                json={"results": [{"status": "denied", "output": "ERROR: not executed locally"}]},
             )
         if request.url.path.endswith("/finish"):
             return httpx.Response(200, json={})
@@ -745,3 +750,441 @@ def test_main_runs_no_call_whose_id_another_call_shares(
     assert _run_main(monkeypatch, _shell_step_handler(step_extra, tools_bodies)) == 0
 
     assert executed == []
+
+
+# --- files a tool fetched, written into /workspace/input --------------------------
+
+
+def _placed(path: str, data: bytes = b"PK\x03\x04deck") -> dict[str, object]:
+    return {
+        "path": path,
+        "file_id": "00000000-0000-0000-0000-000000000001",
+        "content_b64": base64.b64encode(data).decode(),
+        "size": len(data),
+        "mime_type": "application/pdf",
+    }
+
+
+def test_write_input_file_writes_the_bytes_at_the_path(tmp_path: Path) -> None:
+    written = write_input_file(_placed("/workspace/input/Q3 review.pptx"), root=str(tmp_path))
+    target = tmp_path / "input" / "Q3 review.pptx"
+    assert written == str(target)
+    assert target.read_bytes() == b"PK\x03\x04deck"
+    # Nothing half-written is left beside it.
+    assert [p.name for p in (tmp_path / "input").iterdir()] == ["Q3 review.pptx"]
+
+
+def test_write_input_file_writes_an_empty_file(tmp_path: Path) -> None:
+    write_input_file(_placed("/workspace/input/empty.txt", b""), root=str(tmp_path))
+    assert (tmp_path / "input" / "empty.txt").read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/workspace/input/../oc8_tools.py",
+        "/workspace/input/..",
+        "/workspace/input/.",
+        "/workspace/input/",
+        "/workspace/input/sub/x.pdf",
+        "/workspace/input/a\\..\\b.pdf",
+        "/workspace/output/x.pdf",
+        "/etc/passwd",
+        "x.pdf",
+        "/workspace/input/x\x00.pdf",
+    ],
+)
+def test_write_input_file_refuses_a_path_outside_the_input_directory(
+    tmp_path: Path, path: str
+) -> None:
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed(path), root=str(tmp_path))
+    assert not (tmp_path / "oc8_tools.py").exists()
+    assert not (tmp_path / "output").exists()
+
+
+def test_write_input_file_refuses_a_symlinked_input_directory(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "input").symlink_to(elsewhere)
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed("/workspace/input/x.pdf"), root=str(workspace))
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_write_input_file_refuses_to_write_through_a_symlink(tmp_path: Path) -> None:
+    (tmp_path / "input").mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    (tmp_path / "input" / "x.pdf").symlink_to(victim)
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed("/workspace/input/x.pdf"), root=str(tmp_path))
+    assert victim.read_text() == "keep me"
+
+
+def test_write_input_file_never_overwrites_a_file_already_there(tmp_path: Path) -> None:
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "x.pdf").write_bytes(b"mine")
+    with pytest.raises(InputFileRefused):
+        write_input_file(_placed("/workspace/input/x.pdf"), root=str(tmp_path))
+    assert (tmp_path / "input" / "x.pdf").read_bytes() == b"mine"
+    assert [p.name for p in (tmp_path / "input").iterdir()] == ["x.pdf"]
+
+
+def test_write_input_file_refuses_bytes_that_do_not_match_the_size(tmp_path: Path) -> None:
+    entry = _placed("/workspace/input/x.pdf")
+    entry["size"] = 3
+    with pytest.raises(InputFileRefused):
+        write_input_file(entry, root=str(tmp_path))
+    assert not (tmp_path / "input" / "x.pdf").exists()
+
+
+def test_input_listing_names_what_is_there(tmp_path: Path) -> None:
+    assert _input_listing(str(tmp_path)) == []
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "b.pdf").write_bytes(b"")
+    (tmp_path / "input" / "a.pdf").write_bytes(b"")
+    assert _input_listing(str(tmp_path)) == ["a.pdf", "b.pdf"]
+
+
+def test_main_writes_a_fetched_file_and_reports_what_input_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "brief.docx").write_bytes(b"seeded")
+    bodies: list[dict[str, object]] = []
+    calls = {"step": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/step"):
+            calls["step"] += 1
+            if calls["step"] == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "done": False,
+                        "text": "",
+                        "tool_calls": [{"id": "c1", "name": "files_download", "arguments": {}}],
+                    },
+                )
+            return httpx.Response(200, json={"done": True, "text": "ok", "tool_calls": []})
+        if request.url.path.endswith("/tools"):
+            bodies.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "status": "ok",
+                            "output": "fetched",
+                            "files": [
+                                _placed("/workspace/input/deck.pptx"),
+                                _placed("/workspace/input/../escape.pptx"),
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.url.path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(request.url.path)
+
+    assert _run_main(monkeypatch, handler) == 0
+    assert bodies[0]["workspace_input"] == ["brief.docx"]
+    assert (tmp_path / "input" / "deck.pptx").read_bytes() == b"PK\x03\x04deck"
+    assert not (tmp_path / "escape.pptx").exists()
+    err = capsys.readouterr().err
+    assert "wrote /workspace/input/deck.pptx" in err
+    assert "refused" in err
+    # The bytes never reach the log.
+    assert base64.b64encode(b"PK\x03\x04deck").decode() not in err
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EXDEV, errno.ENOTSUP])
+def test_write_input_file_falls_back_to_a_rename_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "link", no_links)
+    write_input_file(_placed("/workspace/input/deck.pptx"), root=str(tmp_path))
+    assert (tmp_path / "input" / "deck.pptx").read_bytes() == b"PK\x03\x04deck"
+    assert [p.name for p in (tmp_path / "input").iterdir()] == ["deck.pptx"]
+
+
+def test_the_rename_fallback_still_never_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.EPERM, "no links")
+
+    monkeypatch.setattr(os, "link", no_links)
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "x.pdf").write_bytes(b"mine")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    (tmp_path / "input" / "y.pdf").symlink_to(victim)
+    for name in ("x.pdf", "y.pdf"):
+        with pytest.raises(InputFileRefused):
+            write_input_file(_placed(f"/workspace/input/{name}"), root=str(tmp_path))
+    assert (tmp_path / "input" / "x.pdf").read_bytes() == b"mine"
+    assert victim.read_text() == "keep me"
+    assert sorted(p.name for p in (tmp_path / "input").iterdir()) == ["x.pdf", "y.pdf"]
+
+
+def test_main_writes_the_files_a_step_hands_back_and_sends_its_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / "brief.docx").write_bytes(b"seeded")
+    step_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/step"):
+            step_bodies.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "done": True,
+                    "text": "ok",
+                    "tool_calls": [],
+                    "files": [_placed("/workspace/input/held.pptx")],
+                },
+            )
+        if request.url.path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(request.url.path)
+
+    assert _run_main(monkeypatch, handler) == 0
+    assert step_bodies[0]["workspace_input"] == ["brief.docx"]
+    assert (tmp_path / "input" / "held.pptx").read_bytes() == b"PK\x03\x04deck"
+
+
+# --- putting a workspace file back by reference -------------------------------
+
+DECK = b"PK\x03\x04 the deck the person approves \x00\x01" * 50
+
+
+def _put_back_step(arguments: Mapping[str, object], file_arguments: object) -> dict[str, object]:
+    call: dict[str, object] = {
+        "id": "c1",
+        "name": "files_update_content",
+        "arguments": dict(arguments),
+    }
+    if file_arguments is not None:
+        call["file_arguments"] = file_arguments
+    return {"done": False, "text": "", "tool_calls": [call]}
+
+
+def _put_back_handler(
+    step: dict[str, object], uploads: list[bytes], posted: list[dict[str, object]]
+) -> Callable[[httpx.Request], httpx.Response]:
+    steps = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/step"):
+            steps["n"] += 1
+            if steps["n"] == 1:
+                return httpx.Response(200, json=step)
+            return httpx.Response(200, json={"done": True, "text": "ok", "tool_calls": []})
+        if path.endswith("/files"):
+            uploads.append(request.read())
+            return httpx.Response(
+                200,
+                json={
+                    "file_id": f"file-{len(uploads)}",
+                    "name": "deck.pptx",
+                    "size": len(DECK),
+                    "mime_type": "application/octet-stream",
+                },
+            )
+        if path.endswith("/tools"):
+            posted.append(json.loads(request.content))
+            return httpx.Response(200, json={"results": [{"status": "ok", "output": "done"}]})
+        if path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(path)
+
+    return handler
+
+
+def test_main_hands_a_workspace_file_over_and_posts_its_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The call that reaches the control plane -- and an approval held on it
+    -- names the file by the id the upload returned, never by its path."""
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "deck.pptx").write_bytes(DECK)
+    uploads: list[bytes] = []
+    posted: list[dict[str, object]] = []
+    step = _put_back_step(
+        {"driveId": "d1", "itemId": "i1", "file": "/workspace/output/deck.pptx"}, [["file"]]
+    )
+
+    assert _run_main(monkeypatch, _put_back_handler(step, uploads, posted)) == 0
+
+    (upload,) = uploads
+    assert DECK in upload
+    assert b'name="path"' in upload and b"/workspace/output/deck.pptx" in upload
+    (body,) = posted
+    calls = body["calls"]
+    assert isinstance(calls, list)
+    assert calls[0]["arguments"] == {"driveId": "d1", "itemId": "i1", "file": "file-1"}
+
+
+def test_main_leaves_a_call_without_file_arguments_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only an argument /step names as a file argument is a file: a text
+    that happens to look like a workspace path stays text."""
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "deck.pptx").write_bytes(DECK)
+    uploads: list[bytes] = []
+    posted: list[dict[str, object]] = []
+    arguments = {"driveId": "d1", "content": "/workspace/output/deck.pptx"}
+    step = _put_back_step(arguments, None)
+
+    assert _run_main(monkeypatch, _put_back_handler(step, uploads, posted)) == 0
+
+    assert uploads == []
+    calls = posted[0]["calls"]
+    assert isinstance(calls, list)
+    assert calls[0]["arguments"] == arguments
+
+
+def test_main_refuses_a_path_outside_the_workspace_and_uploads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path / "workspace"))
+    (tmp_path / "workspace").mkdir()
+    (tmp_path / "secret.pptx").write_bytes(b"not the agent's")
+    uploads: list[bytes] = []
+    posted: list[dict[str, object]] = []
+    step = _put_back_step(
+        {"driveId": "d1", "itemId": "i1", "file": "/workspace/../secret.pptx"}, [["file"]]
+    )
+
+    assert _run_main(monkeypatch, _put_back_handler(step, uploads, posted)) == 0
+
+    assert uploads == []
+    calls = posted[0]["calls"]
+    assert isinstance(calls, list)
+    # Left as written: the control plane refuses it as naming no file.
+    assert calls[0]["arguments"]["file"] == "/workspace/../secret.pptx"
+    assert "did not hand over" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "path", ["/etc/passwd", "/workspace/../secret.pptx", "/workspace/", "/workspace/link.pptx"]
+)
+def test_read_workspace_file_refuses_what_is_not_a_workspace_file(
+    tmp_path: Path, path: str
+) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (tmp_path / "secret.pptx").write_bytes(b"secret")
+    (root / "link.pptx").symlink_to(tmp_path / "secret.pptx")
+    with pytest.raises(WorkspaceFileRefused):
+        read_workspace_file(path, root=str(root))
+
+
+def test_read_workspace_file_refuses_a_directory_and_a_file_over_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "big.pptx").write_bytes(b"x" * 11)
+    monkeypatch.setattr("oc8.isolated_shell.MAX_WORKSPACE_FILE_BYTES", 10)
+    with pytest.raises(WorkspaceFileRefused):
+        read_workspace_file("/workspace/output", root=str(tmp_path))
+    with pytest.raises(WorkspaceFileRefused, match="MB"):
+        read_workspace_file("/workspace/output/big.pptx", root=str(tmp_path))
+
+
+def test_read_workspace_file_reads_an_empty_file(tmp_path: Path) -> None:
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "empty.txt").write_bytes(b"")
+    assert read_workspace_file("/workspace/output/empty.txt", root=str(tmp_path)) == b""
+
+
+def test_rewrite_hands_each_path_over_once_and_reaches_nested_file_arguments() -> None:
+    uploaded: list[str] = []
+
+    def upload(path: str) -> str:
+        uploaded.append(path)
+        return f"id-{len(uploaded)}"
+
+    call = {
+        "arguments": {
+            "attachments": [
+                {"file": "/workspace/output/a.pdf"},
+                {"file": "/workspace/output/a.pdf"},
+                {"file": "0f4c2a51-0000-4000-8000-000000000000"},
+            ],
+            "cover": "/workspace/output/b.png",
+        },
+        "file_arguments": [["attachments", "*", "file"], ["cover"]],
+    }
+
+    rewritten = rewrite_file_arguments(call, upload=upload, log=lambda _: None)
+
+    assert uploaded == ["/workspace/output/a.pdf", "/workspace/output/b.png"]
+    assert rewritten == {
+        "attachments": [
+            {"file": "id-1"},
+            {"file": "id-1"},
+            {"file": "0f4c2a51-0000-4000-8000-000000000000"},
+        ],
+        "cover": "id-2",
+    }
+    # The call as the model made it is left untouched.
+    assert call["arguments"]["cover"] == "/workspace/output/b.png"  # type: ignore[index]
+
+
+@pytest.mark.parametrize("answer", [b"not json", b'{"name": "deck.pptx"}', b'["file-1"]'])
+def test_main_leaves_the_path_when_the_hand_over_answer_is_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: bytes,
+) -> None:
+    monkeypatch.setenv("OC8_WORKSPACE", str(tmp_path))
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "deck.pptx").write_bytes(DECK)
+    posted: list[dict[str, object]] = []
+    step = _put_back_step({"itemId": "i1", "file": "/workspace/output/deck.pptx"}, [["file"]])
+    inner = _put_back_handler(step, [], posted)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, content=answer)
+        return inner(request)
+
+    assert _run_main(monkeypatch, handler) == 0
+
+    calls = posted[0]["calls"]
+    assert isinstance(calls, list)
+    assert calls[0]["arguments"]["file"] == "/workspace/output/deck.pptx"
+    assert "could not hand over" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arguments", [["a", "b"], "text", None, 7])
+def test_rewrite_passes_arguments_that_are_no_object_through(arguments: object) -> None:
+    call = {"arguments": arguments, "file_arguments": [["file"]]}
+    assert rewrite_file_arguments(call, upload=lambda _: "id", log=lambda _: None) == arguments
+
+
+def test_rewrite_follows_a_maps_other_values() -> None:
+    call = {
+        "arguments": {"files": {"note": "/workspace/output/n.txt", "a": "/workspace/output/a.txt"}},
+        "file_arguments": [["files", {"other_than": ["note"]}]],
+    }
+    rewritten = rewrite_file_arguments(call, upload=lambda _: "id-a", log=lambda _: None)
+    assert rewritten == {"files": {"note": "/workspace/output/n.txt", "a": "id-a"}}

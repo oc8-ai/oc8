@@ -27,6 +27,7 @@ import {
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
+import { HeldFilePreview } from "@/components/conversation/held-file-preview";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   useAnswerClarification,
@@ -844,6 +845,7 @@ export function ApprovalPane({
                 )}
               </div>
             )}
+            <HeldFilePreview approval={approval} />
 
             {options.length > 0 && (
               <div className={cn("space-y-2", approval.toolName && "mt-3")}>

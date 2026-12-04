@@ -16,6 +16,8 @@ import { useMay } from "@/lib/governance-hooks";
 import { mayActOn, useApprovals, useDecideApproval, useStanding, type Approval } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 
+import { HeldFilePreview } from "./held-file-preview";
+
 /** The arguments that carry a message's text, in the order looked for. */
 const BODY_KEYS = ["body", "text", "message", "content", "body_text", "body_html", "comment"];
 const SUBJECT_KEYS = ["subject", "title"];
@@ -245,6 +247,8 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
           </dl>
         )
       )}
+
+      <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (
         <RecordLink href={approval.recordUrl}>

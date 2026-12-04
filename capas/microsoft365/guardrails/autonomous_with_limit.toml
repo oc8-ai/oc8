@@ -12,7 +12,7 @@ only = [
     "mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment", "mail_send", "mail_reply", "mail_create_draft",
     "calendar_list_events", "calendar_get_event", "calendar_check_free_busy", "calendar_create_event",
     "calendar_update_event", "calendar_respond_to_invite",
-    "files_list", "files_get_content", "files_search", "sites_list", "files_upload", "files_update_content",
+    "files_list", "files_get_content", "files_download", "files_search", "sites_list", "files_upload", "files_update_content",
     "word_get_text", "word_replace_text", "excel_read_range", "excel_write_range", "excel_append_row",
     "excel_list_worksheets", "teams_list_channels", "teams_list_chats",
     "contacts_search", "contacts_get", "powerpoint_get_text", "powerpoint_replace_file",

@@ -173,6 +173,17 @@ class Settings(BaseSettings):
     # here. Empty: no such skill applies -- the operator opts in once the
     # image is deployed. An explicit assignment is never gated by it.
     agent_runtime_features: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # The preview on the card of a held upload (`oc8.previews`): page images
+    # oc8 renders from the exact file the call names, in a sandbox of
+    # `agent_runtime_image` with no network and the limits above. Only when
+    # `office` is in `agent_runtime_features` (the image can render) and this
+    # is on; the card never waits for it, and a render that takes longer than
+    # the timeout leaves the card without a preview.
+    preview_render_enabled: bool = True
+    preview_render_timeout_s: int = 60
+    # How many renders run at once in one process; the others wait their turn
+    # (their timeout counts from when they start).
+    preview_render_concurrency: int = 2
 
     # Which deployment owns the containers this process creates, stamped as the
     # `oc8.namespace` label (see oc8.sandbox.docker_driver). Two oc8 stacks
@@ -330,6 +341,17 @@ class Settings(BaseSettings):
     first; what does not fit is left out and named to the agent."""
     run_input_max_files: int = 20
     """Most files put into ``/workspace/input/``, with the same rule."""
+    run_tool_files_max_bytes: int = 25 * 1024 * 1024
+    """Most bytes of fetched files one isolated-run response (a ``/tools``
+    batch, or the ``/step`` that finishes a held call) hands the shell to
+    write into ``/workspace/input/``. A file past it is still kept as a run
+    file; the agent is told to fetch it again on its own."""
+    run_workspace_files_max_bytes: int = 200 * 1024 * 1024
+    """Most bytes an isolated run's shell may hand back from its workspace as
+    files of the run (``POST /internal/agent/{run_id}/files``), all together.
+    The same bytes handed back again under the same name count once."""
+    run_workspace_files_max_count: int = 100
+    """Most files an isolated run's shell may hand back that way."""
     run_state_max_files: int = 20000
     """Most archive members (files and directories) one saved run state may
     hold. More than that and the save is refused."""

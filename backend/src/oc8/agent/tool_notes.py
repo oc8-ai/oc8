@@ -31,6 +31,7 @@ def apply_tool_notes(tools: list[NeutralTool], cfg: dict[str, Any]) -> list[Neut
             name=t.name,
             description=f"{t.description}\n\n{notes[t.name]}" if t.name in notes else t.description,
             parameters=t.parameters,
+            file_arguments=t.file_arguments,
         )
         for t in tools
     ]

@@ -16,6 +16,7 @@ from fastapi.responses import Response
 from oc8 import models as m
 from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1.chat import _owned_session
+from oc8.approvals.repo import lists_preview
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, VIEW, perm
 from oc8.authz.scope import HumanActor
@@ -166,6 +167,48 @@ async def download_file(
             # capas.py).
             "Content-Disposition": "attachment",
             "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+async def _is_card_preview(db: DbSession, row: m.FileAttachment) -> bool:
+    """Whether oc8 rendered this image as the preview of a held call's file
+    (`oc8.previews.card`): a PNG of a run, listed in `payload.previews` of a
+    card that run raised. The cards are the ledger -- an image the agent
+    wrote, whatever its name, is listed on none."""
+    if row.owner_type != "agent_run" or row.content_type != "image/png":
+        return False
+    return await lists_preview(db, tenant_id=row.tenant_id, run_id=row.owner_id, file_id=row.id)
+
+
+@router.get("/files/{attachment_id}/preview")
+async def preview_image(
+    attachment_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_departmental(perm(AGENT, VIEW)))],
+) -> Response:
+    """A page image of a held call's file, inline, for its card. Only the
+    images oc8's preview made (`_is_card_preview`), under the download's own
+    access rule; anything else is the same 404 as a file this caller may not
+    see."""
+    row = await _owned_attachment(request, db, actor, attachment_id)
+    if not await _is_card_preview(db, row):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    raw = await s3.get_object(row.bucket_key)
+    if not raw.startswith(_PNG_MAGIC):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    return Response(
+        content=raw,
+        media_type="image/png",
+        headers={
+            "Content-Disposition": "inline",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "private, max-age=300",
         },
     )
 

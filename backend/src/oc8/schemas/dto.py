@@ -188,6 +188,24 @@ class DirectAccessGrantDTO(CamelModel):
     granted_at: str
 
 
+class HeldFileDTO(CamelModel):
+    """One file a held call would send (`payload.files`). A reference that
+    did not resolve to a file of the run is listed too, `resolved` false,
+    with only `reference` set."""
+
+    resolved: bool
+    file_id: str | None = None
+    #: What the call said, for a reference that did not resolve.
+    reference: str = ""
+    name: str = ""
+    size: int = 0
+    mime_type: str = ""
+    #: Page image ids for `GET /files/{id}/preview`, in page order. None
+    #: while the render runs; empty when there is none (`preview_note`).
+    previews: list[str] | None = None
+    preview_note: str | None = None
+
+
 class ApprovalDTO(CamelModel):
     id: str
     agent_id: str
@@ -285,6 +303,12 @@ class ApprovalDTO(CamelModel):
     #: What the held call is scoped to (a web host, or "search:web"): the
     #: "always allow" offer then covers only that.
     scope: str | None = None
+    #: Every file a held call would send (an upload), in the order its
+    #: arguments name them, unresolved references included
+    #: (`oc8.previews.card`). Empty for a call that takes no file.
+    held_files: list[HeldFileDTO] = []
+    #: Where they go, from the call's other arguments, in neutral words.
+    held_target: str = ""
 
 
 class ToolAllowRuleDTO(CamelModel):
