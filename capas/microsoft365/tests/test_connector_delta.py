@@ -306,3 +306,41 @@ async def test_fetch_is_recursive_and_carries_access_and_the_same_hash(graph: An
     # A version the cursor already holds is not downloaded again.
     skipped = [d async for d in c.fetch({"driveIds": ["d1"]}, {"hashes": ["qx:qx-f1"]}, FakeAuth())]
     assert skipped == []
+
+
+async def test_removing_a_drive_requires_a_resync(graph: Any) -> None:
+    """Only a full pass, whose listing no longer holds the drive, removes the
+    documents of a drive that left the source."""
+    calls = graph(_serve({}))
+    with pytest.raises(ResyncRequired):
+        await _drain(
+            Microsoft365FilesConnector(),
+            {"driveIds": ["d1"]},
+            {"sync": {"deltaLinks": {"d1": DELTA_LINK, "d2": f"{GRAPH}/drives/d2/root/delta?t=1"}}},
+        )
+    assert calls == []
+
+
+async def test_an_added_drive_starts_from_the_beginning_without_a_resync(graph: Any) -> None:
+    d2_link = f"{GRAPH}/drives/d2/root/delta?token=d2-1"
+    calls = graph(
+        _serve(
+            {
+                DELTA_LINK: {"value": [], "@odata.deltaLink": DELTA_LINK},
+                f"{GRAPH}/drives/d2/root/delta": {
+                    "value": [_file("f1", "new.txt", drive="d2")],
+                    "@odata.deltaLink": d2_link,
+                },
+            }
+        )
+    )
+    items = await _drain(
+        Microsoft365FilesConnector(),
+        {"driveIds": ["d1", "d2"]},
+        {"sync": {"deltaLinks": {"d1": DELTA_LINK}}},
+    )
+    assert [i.source_uri for i in items if isinstance(i, SourceChange)] == [
+        f"{GRAPH}/drives/d2/items/f1"
+    ]
+    assert items[-1] == SyncToken({"deltaLinks": {"d1": DELTA_LINK, "d2": d2_link}})
+    assert calls[:2] == [DELTA_LINK, f"{GRAPH}/drives/d2/root/delta"]

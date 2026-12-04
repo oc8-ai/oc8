@@ -11,7 +11,8 @@ A grant this module cannot turn into one of them is *unresolved*. Unresolved
 grants never widen access: they only make the list incomplete (and so the
 document hidden), unless another grant already opens it to the whole tenant.
 
-Sharing links of scope ``organization`` and ``anonymous`` are ignored. SharePoint
+Grants to an application or a device are ignored too: they give no person
+access. Sharing links of scope ``organization`` and ``anonymous`` are ignored. SharePoint
 does not show them to people who do not hold the link, so they are not
 organisation-wide visibility, and an anonymous link is no right of any person.
 
@@ -51,6 +52,7 @@ _ALL_USERS = "c:0-.f|rolemanager|spo-grid-all-users/"
 _EVERYONE = "c:0(.s|true"
 _M365_GROUP = "c:0o.c|federateddirectoryclaimprovider|"
 _SECURITY_GROUP = "c:0t.c|tenant|"
+_OWNERS_SUFFIX = "_o"
 # SharePoint REST `PrincipalType` of a SharePoint group nested in another.
 _SP_GROUP_PRINCIPAL = 8
 
@@ -155,6 +157,7 @@ class SiteGroupResolver:
         self._site_urls: dict[str, str | None] = {}
         self._members: dict[tuple[str, str], tuple[frozenset[str], bool]] = {}
         self._user_ids: dict[str, str | None] = {}
+        self._owners: dict[str, frozenset[str] | None] = {}
 
     async def site_url(self, drive_id: str) -> str | None:
         if drive_id not in self._site_urls:
@@ -185,6 +188,47 @@ class SiteGroupResolver:
                 logger.warning("microsoft365: user lookup failed", exc_info=True)
             self._user_ids[upn] = oid
         return self._user_ids[upn]
+
+    async def group_owners(self, group_id: str) -> frozenset[str] | None:
+        """`ms:user:<id>` for each owner of an Entra group (every page), or None
+        when they cannot be read in full. Owners that are not users (a service
+        principal) grant no person anything and are left out."""
+        if group_id not in self._owners:
+            owners: set[str] | None = set()
+            url: str | None = f"{API}/groups/{group_id}/owners?$select=id"
+            try:
+                while url and owners is not None:
+                    if not url.startswith(f"{API}/"):
+                        owners = None
+                        break
+                    resp = await self._graph.get(url)
+                    if resp.status_code != 200:
+                        logger.warning(
+                            "microsoft365: owners of group %s unreadable (HTTP %s)",
+                            group_id,
+                            resp.status_code,
+                        )
+                        owners = None
+                        break
+                    payload = resp.json()
+                    for owner in payload.get("value") or []:
+                        oid = owner.get("id") if isinstance(owner, dict) else None
+                        kind = owner.get("@odata.type") if isinstance(owner, dict) else None
+                        if kind not in (None, "#microsoft.graph.user"):
+                            continue
+                        if not isinstance(oid, str) or not _GUID.match(oid):
+                            owners = None
+                            break
+                        owners.add(f"ms:user:{oid}")
+                    next_link = payload.get("@odata.nextLink")
+                    url = next_link if isinstance(next_link, str) else None
+            except (httpx.HTTPError, ValueError, AttributeError):
+                logger.warning(
+                    "microsoft365: owners of group %s unreadable", group_id, exc_info=True
+                )
+                owners = None
+            self._owners[group_id] = frozenset(owners) if owners is not None else None
+        return self._owners[group_id]
 
     async def members(self, drive_id: str, group_id: str) -> tuple[frozenset[str], bool]:
         """(principals, every member resolved). Unresolvable as a whole when the
@@ -229,7 +273,7 @@ class SiteGroupResolver:
                     if mapped is None:
                         complete = False
                     else:
-                        principals.add(mapped)
+                        principals.update(mapped)
                 next_link = payload.get("odata.nextLink") or payload.get("@odata.nextLink")
                 url = next_link if isinstance(next_link, str) else None
         except Exception:
@@ -240,24 +284,32 @@ class SiteGroupResolver:
         return frozenset(principals), complete
 
 
-async def _map_login(login: str, tenant_id: str | None, users: SiteGroupResolver) -> str | None:
-    """A SharePoint claims login as a principal, or None when unresolved."""
+async def _map_login(
+    login: str, tenant_id: str | None, users: SiteGroupResolver
+) -> frozenset[str] | None:
+    """A SharePoint claims login as principals, or None when unresolved."""
     if login == _EVERYONE:
-        return f"ms:tenant:{tenant_id}" if tenant_id else None
+        return frozenset({f"ms:tenant:{tenant_id}"}) if tenant_id else None
     if login.startswith(_ALL_USERS):
         tid = login[len(_ALL_USERS) :]
-        return f"ms:tenant:{tid}" if tenant_id and tid.lower() == tenant_id.lower() else None
+        if tenant_id and tid.lower() == tenant_id.lower():
+            return frozenset({f"ms:tenant:{tid}"})
+        return None
     if login.startswith(_MEMBERSHIP):
         upn = login[len(_MEMBERSHIP) :]
         if not upn:
             return None
         oid = await users.user_id(upn)
-        return f"ms:user:{oid}" if oid else None
+        return frozenset({f"ms:user:{oid}"}) if oid else None
+    if login.startswith(_M365_GROUP) and login.endswith(_OWNERS_SUFFIX):
+        # `<id>_o` is the group's OWNERS, never the group: every team site's
+        # Owners site group holds it, so it is expanded to those people.
+        gid = login[len(_M365_GROUP) : -len(_OWNERS_SUFFIX)]
+        return await users.group_owners(gid) if _GUID.match(gid) else None
     for prefix in (_M365_GROUP, _SECURITY_GROUP):
         if login.startswith(prefix):
             gid = login[len(prefix) :]
-            # A plain id only: `<id>_o` is the group's OWNERS, never the group.
-            return f"ms:group:{gid}" if _GUID.match(gid) else None
+            return frozenset({f"ms:group:{gid}"}) if _GUID.match(gid) else None
     return None
 
 
@@ -285,12 +337,16 @@ async def _identity(
         if mapped is None:
             reasons.add(SITE_USER_WITHOUT_ID)
         else:
-            principals.add(mapped)
+            principals.update(mapped)
     elif isinstance(site_group, dict):
         members, complete = await site_groups.members(drive_id, str(site_group.get("id") or ""))
         principals.update(members)
         if not complete:
             reasons.add(SITE_GROUP)
+    elif "application" in identity or "device" in identity:
+        # An app or a device is no person: it neither widens access nor
+        # leaves the list incomplete.
+        return
     else:
         reasons.add(OTHER)
 

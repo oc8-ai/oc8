@@ -428,6 +428,12 @@ class Microsoft365FilesConnector:
             raise ResyncRequired("sync token has no delta links")
         stored = stored or {}
         drive_ids = await self._resolve_drive_ids(headers, config)
+        if set(stored) - set(drive_ids):
+            # A drive left the source: only a full pass, whose listing no
+            # longer holds it, removes its documents. A drive that was added
+            # just starts without a link -- the base holds nothing of it yet,
+            # so there is nothing a listing could remove.
+            raise ResyncRequired("a drive left the source")
         links: dict[str, str] = {}
         for drive_id in drive_ids:
             start = stored.get(drive_id)

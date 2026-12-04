@@ -256,23 +256,103 @@ async def test_a_specific_people_link_grants_its_people(graph: Any) -> None:
     )
 
 
-async def test_site_user_by_sign_in_name_and_owner_claims(graph: Any) -> None:
+async def test_site_user_by_sign_in_name(graph: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).startswith(f"{GRAPH}/users/bob@contoso.com"):
+            return httpx.Response(200, json={"id": BOB})
+        if str(request.url).endswith("/permissions"):
+            return _permissions(_site_user("i:0#.f|membership|bob@contoso.com"))
+        return httpx.Response(404)
+
+    graph(handler)
+    access, _ = await _access()
+    assert access == DocumentAccess(frozenset({f"ms:user:{BOB}"}), complete=True)
+
+
+async def test_group_owners_claim_becomes_its_owners(graph: Any) -> None:
+    """Every team site's Owners group holds `<group id>_o`: the group's owners,
+    never the group. They are read from Graph (every page), once per run."""
+    owners_page2 = f"{GRAPH}/groups/{TEAM}/owners?$select=id&$skiptoken=2"
+
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url.endswith("/permissions"):
             return _permissions(
-                _site_user("i:0#.f|membership|bob@contoso.com"),
-                # `<id>_o` names the group's owners, not the group.
                 _site_user(f"c:0o.c|federateddirectoryclaimprovider|{TEAM}_o"),
             )
-        if url.startswith(f"{GRAPH}/users/bob@contoso.com"):
-            return httpx.Response(200, json={"id": BOB})
+        if url == owners_page2:
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {"@odata.type": "#microsoft.graph.user", "id": BOB},
+                        # An app owning the group is no person.
+                        {"@odata.type": "#microsoft.graph.servicePrincipal", "id": SEC},
+                    ]
+                },
+            )
+        if url.startswith(f"{GRAPH}/groups/{TEAM}/owners"):
+            return httpx.Response(
+                200,
+                json={
+                    "value": [{"@odata.type": "#microsoft.graph.user", "id": ALICE}],
+                    "@odata.nextLink": owners_page2,
+                },
+            )
         return httpx.Response(404)
+
+    calls = graph(handler)
+    run = AccessRun(FakeAuth())
+    for item in ("i1", "i2"):
+        access = await run.access(
+            drive_id="d1", item_id=item, source_uri=f"{GRAPH}/drives/d1/items/{item}"
+        )
+        assert access == DocumentAccess(
+            frozenset({f"ms:user:{ALICE}", f"ms:user:{BOB}"}), complete=True
+        )
+    assert sum("/owners" in c for c in calls) == 2  # two pages, read once
+
+
+async def test_group_owners_that_cannot_be_read_stay_unresolved(graph: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/permissions"):
+            return _permissions(
+                {"grantedToV2": {"group": {"id": TEAM}}},
+                _site_user(f"c:0o.c|federateddirectoryclaimprovider|{TEAM}_o"),
+            )
+        return httpx.Response(403, json={"error": {"code": "Authorization_RequestDenied"}})
 
     graph(handler)
     access, run = await _access()
-    assert access == DocumentAccess(frozenset({f"ms:user:{BOB}"}), complete=False)
+    assert access == DocumentAccess(frozenset({f"ms:group:{TEAM}"}), complete=False)
     assert run.report() == {SITE_USER_WITHOUT_ID: 1}
+
+
+async def test_application_and_device_grants_are_ignored(graph: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _permissions(
+            {"grantedToV2": {"user": {"id": ALICE}}},
+            {"grantedToV2": {"application": {"id": "app-1", "displayName": "Backup"}}},
+            {"grantedToV2": {"device": {"id": "dev-1"}}},
+        )
+
+    graph(handler)
+    access, run = await _access()
+    assert access == DocumentAccess(frozenset({f"ms:user:{ALICE}"}), complete=True)
+    assert run.report() == {}
+
+
+async def test_an_unknown_link_scope_stays_unresolved(graph: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _permissions(
+            {"grantedToV2": {"user": {"id": ALICE}}},
+            {"link": {"scope": "somethingNew", "type": "view"}},
+        )
+
+    graph(handler)
+    access, run = await _access()
+    assert access == DocumentAccess(frozenset({f"ms:user:{ALICE}"}), complete=False)
+    assert run.report() == {"other": 1}
 
 
 async def test_unresolved_grant_makes_a_document_incomplete_unless_tenant_wide(
