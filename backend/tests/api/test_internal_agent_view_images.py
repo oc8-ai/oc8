@@ -444,3 +444,37 @@ async def test_thirty_views_keep_the_stored_transcript_bounded(
         if isinstance(p, ImagePart)
     ]
     assert len(sent) == 4
+
+
+# ------------------------------------------------------- Auto on every step
+
+
+@pytest.mark.asyncio
+async def test_an_auto_config_is_routed_to_a_tier_on_a_step_without_images(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        await step()
+    primary = model.seen[0]["primary"]
+    # A concrete tier, never the Auto config itself.
+    assert primary.provider != "auto"
+    assert primary.model in {"small", "eyes"}
+    assert model.seen[0]["needs_vision"] is False
+    latch = (await _context(app_session, tenant, run_id))["auto_router"]
+    assert latch["tier"] in {"fast", "strong"}
+
+
+@pytest.mark.asyncio
+async def test_a_plain_config_is_sent_as_is_on_a_step_without_images(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=False)
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        await step()
+    assert model.seen[0]["primary"].model == "llava"
+    assert "auto_router" not in await _context(app_session, tenant, run_id)

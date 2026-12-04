@@ -1675,7 +1675,7 @@ async def step(
 _NO_VISION = "this run's model cannot see images."
 
 
-async def _route_for_images(
+async def _route_step(
     db: DbSession,
     run: m.AgentRun,
     agent: m.Agent,
@@ -1685,14 +1685,18 @@ async def _route_for_images(
     *,
     contains_restricted: bool,
 ) -> m.ModelConfig | None:
-    """The model a step whose transcript holds an image is sent to: an Auto
-    config's tier that sees images (`needs_vision`), or None to keep the
-    run's own. When there is none, every image the agent viewed is replaced,
-    in `transcript`, by a note saying why -- an error the model reads, never
-    a silent drop -- and the step goes to the tier the router picks without
-    images, so the note reaches a model that can answer. A task's own images
-    are left alone: the preamble attaches them only for a model that sees
-    them.
+    """The model a step is sent to: for an Auto config, the tier the router
+    picks for it -- on every step, as the in-process engine does -- or None
+    to keep the run's own config.
+
+    A step whose transcript holds an image needs a tier that sees images
+    (`needs_vision`). When there is none, every image the agent viewed is
+    replaced, in `transcript`, by a note saying why -- an error the model
+    reads, never a silent drop -- and the step goes to the tier the router
+    picks without images, so the note reaches a model that can answer. A
+    task's own images are left alone: the preamble attaches them only for a
+    model that sees them. A config that is not Auto and cannot see images
+    gets the same note.
 
     The router keeps its choice on `run.context["auto_router"]` (the latch);
     it is copied into `ctx`, which /step writes back whole."""
@@ -1718,18 +1722,19 @@ async def _route_for_images(
                 ctx["auto_router"] = latch
             return concrete
 
-        try:
-            return await _resolve(True)
-        except AutoRouterError:
-            drop_viewed_images(transcript, "no model that can see images is available.")
         if holds_images(transcript):
-            # The task's own images are still there: no tier sees them either.
-            return None
+            try:
+                return await _resolve(True)
+            except AutoRouterError:
+                drop_viewed_images(transcript, "no model that can see images is available.")
+            if holds_images(transcript):
+                # The task's own images are still there: no tier sees them either.
+                return None
         try:
             return await _resolve(False)
         except AutoRouterError:
             return None
-    if not config_sees_images(model_config):
+    if holds_images(transcript) and not config_sees_images(model_config):
         drop_viewed_images(transcript, _NO_VISION)
     return None
 
@@ -2159,21 +2164,20 @@ async def _step(
     )
     harness.state.tool_catalog = catalog
     harness.state.unavailable_connections = list(ctx.get("unavailable_connections") or [])
-    # A step whose transcript holds an image must reach a model that sees it.
+    # An Auto config is routed to a tier on every step; a step whose
+    # transcript holds an image must reach a model that sees it.
+    routed = await _route_step(
+        db,
+        run,
+        agent,
+        ctx,
+        transcript,
+        model_config,
+        contains_restricted=contains_restricted,
+    )
+    if routed is not None:
+        model_config, provider, model = routed, routed.provider, routed.model
     needs_vision = holds_images(transcript)
-    if needs_vision:
-        routed = await _route_for_images(
-            db,
-            run,
-            agent,
-            ctx,
-            transcript,
-            model_config,
-            contains_restricted=contains_restricted,
-        )
-        if routed is not None:
-            model_config, provider, model = routed, routed.provider, routed.model
-        needs_vision = holds_images(transcript)
     # Shared with the in-process engine so sampling cannot drift between the
     # two runtimes -- see oc8.modelrouter.sampling.
     resolved_params = resolve_params(model_config, agent=agent, definition=pinned["definition"])
