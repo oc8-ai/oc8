@@ -127,6 +127,7 @@ def test_admin_chunk_routes_pass_the_caller_to_the_access_filter() -> None:
     filter is this: each calls its reader with the caller's access."""
     tree = ast.parse((SRC / "api" / "v1" / "knowledge.py").read_text())
     wanted = {
+        "list_kb_documents": ("list_documents", "access"),
         "list_kb_chunks": ("list_chunks", "access"),
         "get_similar_chunks": ("similar_chunks", "viewer"),
     }
@@ -143,7 +144,50 @@ def test_admin_chunk_routes_pass_the_caller_to_the_access_filter() -> None:
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == reader
         ]
         assert calls, f"{name} no longer calls {reader}"
-        assert all(keyword in {k.arg for k in c.keywords} for c in calls), (
-            f"{name} calls {reader} without `{keyword}=`: it would show chunks the caller "
-            "may not open at the source"
-        )
+        for c in calls:
+            given = {k.arg: k.value for k in c.keywords}
+            assert keyword in given, (
+                f"{name} calls {reader} without `{keyword}=`: it would show chunks the caller "
+                "may not open at the source"
+            )
+            value = given[keyword]
+            assert not (isinstance(value, ast.Constant) and value.value is None), (
+                f"{name} passes `{keyword}=None` to {reader}: that filters nothing"
+            )
+
+
+#: Every module that starts a read from `live_chunks()`. Each was checked:
+#: `retrieval.py` applies the viewer's access filter; the others never hand
+#: chunk text to a person (ingest embeds it, scope_prune and tombstone only
+#: select ids and counts to prune or erase).
+LIVE_CHUNKS_USERS = {
+    "knowledge/chunks.py",
+    "knowledge/retrieval.py",
+    "knowledge/ingest.py",
+    "knowledge/scope_prune.py",
+    "knowledge/tombstone.py",
+}
+
+
+def _references_live_chunks(path: Path) -> bool:
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Name) and node.id == "live_chunks":
+            return True
+        if isinstance(node, ast.Attribute) and node.attr == "live_chunks":
+            return True
+        if isinstance(node, ast.alias) and node.name == "live_chunks":
+            return True
+    return False
+
+
+def test_live_chunks_is_only_used_by_listed_modules() -> None:
+    """`live_chunks()` is the one door to chunk rows, so a new module going
+    through it is a new reader: it must be listed on purpose."""
+    users = sorted(
+        str(path.relative_to(SRC)) for path in SRC.rglob("*.py") if _references_live_chunks(path)
+    )
+    assert set(users) <= LIVE_CHUNKS_USERS, (
+        f"{sorted(set(users) - LIVE_CHUNKS_USERS)} uses live_chunks(). If it returns chunk "
+        "text to a person, filter with oc8.knowledge.retrieval.source_access_condition; then "
+        "add the module to LIVE_CHUNKS_USERS and say why in the diff."
+    )

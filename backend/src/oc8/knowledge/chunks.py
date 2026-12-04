@@ -77,6 +77,7 @@ async def list_documents(
     include_deleted: bool = False,
     limit: int = 200,
     offset: int = 0,
+    access: ColumnElement[bool] | None = None,
 ) -> list[DocumentSummary]:
     """What a knowledge base holds, one row per document.
 
@@ -99,6 +100,10 @@ async def list_documents(
     had never gone anywhere. A group with a live chunk in it is a live document:
     it reports its live chunk count and no deletion at all, and the tombstone
     columns describe only groups where nothing answers any more.
+
+    `access` is what the caller may open at the source
+    (`retrieval.source_access_condition`): a hidden document's path is hidden
+    too, deleted generations included. None filters nothing.
     """
     live = func.count().filter(m.KbChunk.deleted_at.is_(None)).label("live_chunks")
     grouped = (
@@ -120,6 +125,8 @@ async def list_documents(
         .limit(limit)
         .offset(offset)
     )
+    if access is not None:
+        grouped = grouped.where(access)
     if not include_deleted:
         grouped = grouped.where(m.KbChunk.deleted_at.is_(None))
 

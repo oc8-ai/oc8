@@ -24,6 +24,7 @@ from oc8.api.v1._serializers import (
     knowledge_document_to_dto,
     similar_chunk_to_dto,
 )
+from oc8.auth.principal import Principal
 from oc8.auth.totp_gate import member_id_for_principal
 from oc8.authz.permissions import KNOWLEDGE, MANAGE, VIEW, perm
 from oc8.caching.department_cache import purge_tenant
@@ -959,6 +960,15 @@ async def sync_source(
 # refused to guess, and the response reports the blast radius.
 
 
+async def _caller_viewer(db: DbSession, principal: Principal) -> Viewer:
+    """Who is asking, for what a source hides: only an operator is a member.
+    An agent or plugin principal may carry a member's subject without being
+    that person, so it sees what the whole organisation may."""
+    if principal.kind != "operator":
+        return Viewer(member_id=None)
+    return Viewer(member_id=await member_id_for_principal(db, principal))
+
+
 @router.get(
     "/knowledge/bases/{kb_id}/documents",
     response_model=list[KnowledgeDocumentDTO],
@@ -980,6 +990,12 @@ async def list_kb_documents(
     by nobody.
     """
     await _live_base(db, kb_id)
+    access = await source_access_condition(
+        db,
+        tenant_id=principal.tenant_id,
+        kb_ids={kb_id},
+        viewer=await _caller_viewer(db, principal),
+    )
     docs = await list_documents(
         db,
         tenant_id=principal.tenant_id,
@@ -987,6 +1003,7 @@ async def list_kb_documents(
         include_deleted=include_deleted,
         limit=limit,
         offset=offset,
+        access=access,
     )
     return [knowledge_document_to_dto(d) for d in docs]
 
@@ -1007,9 +1024,11 @@ async def list_kb_chunks(
 ) -> KbChunkPageDTO:
     """What a base actually knows, chunk by chunk. Gated at MANAGE, not VIEW --
     see this plan's Global Constraints for why no per-chunk classification
-    filter exists yet."""
+    filter exists yet. Chunks of a source that follows access are listed only
+    if the caller may open the document at the source; `hiddenBySourceAccess`
+    counts the rest."""
     await _live_base(db, kb_id)
-    viewer = Viewer(member_id=await member_id_for_principal(db, principal))
+    viewer = await _caller_viewer(db, principal)
     rows, total, hidden = await list_chunks(
         db,
         tenant_id=principal.tenant_id,
@@ -1046,7 +1065,7 @@ async def get_similar_chunks(
         tenant_id=principal.tenant_id,
         kb_id=kb_id,
         chunk_id=chunk_id,
-        viewer=Viewer(member_id=await member_id_for_principal(db, principal)),
+        viewer=await _caller_viewer(db, principal),
     )
     if rows is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "chunk not found")

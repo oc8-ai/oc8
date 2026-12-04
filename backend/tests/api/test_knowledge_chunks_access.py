@@ -36,8 +36,13 @@ def resolver(monkeypatch: pytest.MonkeyPatch) -> _Resolver:
     return r
 
 
-def _headers(tenant: uuid.UUID) -> dict[str, str]:
-    token = get_identity_provider().mint(tenant_id=tenant, subject=SUBJECT, role="org_admin")
+def _headers(tenant: uuid.UUID, subject: str = SUBJECT, kind: str | None = None) -> dict[str, str]:
+    token = get_identity_provider().mint(
+        tenant_id=tenant,
+        subject=subject,
+        role="org_admin",
+        kind=kind or "operator",  # type: ignore[arg-type]
+    )
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -118,3 +123,79 @@ async def test_similar_chunks_never_returns_a_hidden_document(
     assert near.status_code == 200, near.text
     assert [i["content"] for i in near.json()] == ["company wide handbook"]
     assert from_hidden.status_code == 404
+
+
+async def _seed_mixed(db: object, tenant: uuid.UUID) -> uuid.UUID:
+    w = await _world(db, tenant)
+    await w.doc("admin own memo", source=w.following, principals=["user:op"])
+    await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
+    await w.doc("bob private note", source=w.following, principals=["user:bob"])
+    await w.doc("unmapped file", source=w.following)
+    await w.doc("plain source note", source=w.plain)
+    return w.kb.id
+
+
+async def _get(tenant: uuid.UUID, path: str, **headers: object) -> dict | list:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.get(path, headers=_headers(tenant, **headers))  # type: ignore[arg-type]
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_admin_without_a_member_row_sees_only_tenant_wide_documents(
+    app_session: AppSessionFactory, resolver: _Resolver
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb_id = await _seed_mixed(db, tenant)
+    body = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/chunks")
+    assert {i["content"] for i in body["items"]} == {  # type: ignore[index]
+        "company wide handbook",
+        "plain source note",
+    }
+    # Every chunk of a following source that is not tenant-wide: own memo,
+    # bob's note and the file without an access row.
+    assert body["hiddenBySourceAccess"] == 3  # type: ignore[index]
+    docs = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/documents")
+    assert sorted(d["sourceUri"] for d in docs) == [  # type: ignore[union-attr]
+        "doc://company-wide-handbook",
+        "doc://plain-source-note",
+    ]
+
+
+async def test_a_plugin_principal_with_a_members_subject_is_not_that_member(
+    app_session: AppSessionFactory, resolver: _Resolver
+) -> None:
+    tenant = uuid.uuid4()
+    admin = await member(app_session, tenant, SUBJECT)
+    resolver.by_member[admin] = {"user:op"}
+    async with app_session(tenant) as db:
+        kb_id = await _seed_mixed(db, tenant)
+    as_operator = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/chunks")
+    assert "admin own memo" in {i["content"] for i in as_operator["items"]}  # type: ignore[index]
+    # A plugin cannot reach the chunk routes at all (MANAGE); the document
+    # list is where its subject could have been mistaken for the member.
+    body = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/documents", kind="plugin")
+    assert sorted(d["sourceUri"] for d in body) == [  # type: ignore[union-attr]
+        "doc://company-wide-handbook",
+        "doc://plain-source-note",
+    ]
+
+
+async def test_a_hidden_document_is_not_in_the_document_list(
+    app_session: AppSessionFactory, resolver: _Resolver
+) -> None:
+    tenant = uuid.uuid4()
+    admin = await member(app_session, tenant, SUBJECT)
+    resolver.by_member[admin] = {"user:op"}
+    async with app_session(tenant) as db:
+        kb_id = await _seed_mixed(db, tenant)
+    docs = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/documents?includeDeleted=true")
+    uris = {d["sourceUri"] for d in docs}  # type: ignore[union-attr]
+    assert uris == {
+        "doc://admin-own-memo",
+        "doc://company-wide-handbook",
+        "doc://plain-source-note",
+    }
