@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select
 from tests.agent.test_engine_parallel_reads import _fixture, _ScriptedStream, _turn
+from tests.agent.test_rehearsal_policy import capa_scopes
 from tests.conftest import AppSessionFactory
 
 from oc8 import models as m
@@ -33,11 +34,12 @@ class _Session:
 
     calls: list[str] = []
     asks: set[str] = set()
+    names: tuple[str, ...] = ("read_a", "write_a")
 
     def __init__(self, *_a: Any, **_k: Any) -> None:
         self.tools = [
             NeutralTool(name=n, description=n, parameters={"type": "object", "properties": {}})
-            for n in ("read_a", "write_a")
+            for n in _Session.names
         ]
 
     async def __aenter__(self) -> _Session:
@@ -63,9 +65,13 @@ async def _run(
     asks: tuple[str, ...] = (),
     hook: bool = False,
     pre_tool_use_matcher: str | None = None,
+    scopes: dict[str, list[str]] | None = None,
 ) -> RunResult:
     _Session.calls = []
     _Session.asks = set(asks)
+    _Session.names = (
+        tuple(n for names in scopes.values() for n in names) if scopes else ("read_a", "write_a")
+    )
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Session)
     monkeypatch.setattr(
         "oc8.agent.engine.stream_completion_with_fallback",
@@ -121,7 +127,7 @@ async def _run(
         )
     async with app_session(tenant) as db:
         agent, conn = await _fixture(
-            db, tenant, tool_scopes=_SCOPES, approval_actions=approval_actions
+            db, tenant, tool_scopes=scopes or _SCOPES, approval_actions=approval_actions
         )
         run = m.AgentRun(
             tenant_id=tenant,
@@ -317,3 +323,26 @@ async def test_a_rehearsal_does_not_run_a_call_a_hook_could_block(
         assert _Session.calls == []
         assert entry["simulated"] is True
         assert "wouldAsk" not in entry
+
+
+async def test_a_rehearsal_simulates_putting_an_office_file_back(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With microsoft365's real scopes: the download runs, the upload of the
+    edited file is recorded as simulated and never reaches the tool server."""
+    result = await _run(
+        app_session,
+        monkeypatch,
+        ToolCall(id="c1", name="files_download", arguments={"item_id": "01ABC"}),
+        ToolCall(
+            id="c2",
+            name="files_upload",
+            arguments={"folder": "Reports", "name": "q3.pptx", "file": "q3.pptx"},
+        ),
+        scopes=capa_scopes("microsoft365"),
+    )
+    assert result.status == "done", result.output
+    assert _Session.calls == ["files_download"]
+    assert "simulated" not in result.tool_calls[0]
+    assert result.tool_calls[1]["simulated"] is True
+    assert "wouldAsk" not in result.tool_calls[1]

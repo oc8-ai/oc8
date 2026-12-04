@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import tomllib
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from tests.conftest import AppSessionFactory
 from tests.runtime.test_registry import _install_stub_runtime
 
 from oc8 import models as m
 from oc8.agent.control_tools import BUILDER_TOOL_NAMES, CONTROL_TOOL_NAMES, COPILOT_TOOL_NAMES
+from oc8.agent.harness.stages.b_risk_tier import classify_tier
 from oc8.agent.rehearsal import (
     SAFE_CONTROL_TOOLS,
     SIMULATED_CONTROL_TOOLS,
@@ -45,6 +49,42 @@ def test_reads_run_and_everything_else_is_simulated() -> None:
     assert decide("ask_user", tier="read", is_control=True).would_ask == "user"
     assert decide("web_search", tier="read", is_control=True).would_ask == "web_access"
     assert decide("fetch_url", tier="read", is_control=True).would_ask == "web_access"
+
+
+# tests/agent/<this> -> tests -> backend -> repo root, where capas/ lives.
+_CAPAS = Path(__file__).resolve().parents[3] / "capas"
+
+#: The office-file-by-reference tools (#252): fetching a file into the run is
+#: a read; putting one back (a `file` argument) changes the far system.
+_OFFICE_FILE_TOOLS = {
+    "microsoft365": {
+        "files_download": True,
+        "files_upload": False,
+        "files_update_content": False,
+        "powerpoint_replace_file": False,
+    },
+    "google_workspace": {
+        "drive_download": True,
+        "drive_upload": False,
+        "drive_update_content": False,
+    },
+}
+
+
+def capa_scopes(capa: str) -> dict[str, list[str]]:
+    pack = tomllib.loads((_CAPAS / capa / "tool_pack.toml").read_text())
+    return dict(pack["connections"][0]["scopes"])
+
+
+@pytest.mark.parametrize("capa", sorted(_OFFICE_FILE_TOOLS))
+def test_office_file_tools_are_classified_for_rehearsals(capa: str) -> None:
+    """Read from the REAL manifests: only the download tools execute in a
+    rehearsal; every tool that puts a file back is simulated."""
+    scopes = capa_scopes(capa)
+    for tool, runs in _OFFICE_FILE_TOOLS[capa].items():
+        tier = classify_tier(tool, scopes=scopes, config=None, annotations=None, core=False)
+        sim = decide(tool, tier=tier, is_control=False)
+        assert (sim is None) is runs, (tool, tier)
 
 
 def test_helpers() -> None:
