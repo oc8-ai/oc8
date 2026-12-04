@@ -479,6 +479,23 @@ def test_template_deck_refuses_a_table_too_large_for_a_slide(tmp_path: Path) -> 
     assert "the table has 9 columns; at most 8 fit. Split the table" in done.stderr
 
 
+def test_template_deck_refuses_a_table_row_that_is_not_a_list(tmp_path: Path) -> None:
+    import json
+
+    _template(tmp_path)
+    table = {"header": ["Region", "Umsatz"], "rows": [["Nord", "1"], "Süd, 2"]}
+    spec = {"slides": [{"layout": "Nur Titel", "title": "T", "table": table}]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    done = _run(
+        tmp_path,
+        "python /skills/pptx/scripts/template_deck.py vorlage.potx spec.json -o out.pptx",
+    )
+    assert done.returncode == 1
+    assert "table row 2 must be a list of cells" in done.stderr
+    assert "Traceback" not in done.stderr
+    assert not (tmp_path / "out.pptx").exists()
+
+
 def test_template_deck_names_the_layouts_when_one_does_not_exist(tmp_path: Path) -> None:
     import json
 

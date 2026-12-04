@@ -86,7 +86,7 @@ Slide types: `title`, `agenda`, `section`, `points` (numbered points + optional 
 
 ## Changing a template's slides (unpack → edit XML → pack)
 
-Pick layouts first: `python /skills/pptx/scripts/thumbnail.py template.pptx template-thumbs` writes a labeled grid of every slide and prints the file(s) it created — `template-thumbs.jpg`, split into `template-thumbs-N.jpg` past 12 slides. **Always pass that second argument, named after the deck.** It defaults to `thumbnails`, so two decks thumbnailed in one directory silently overwrite each other's grids — the first deck's are simply gone (you cannot look at the grid here, so map layouts from `slide_text.py` and `template_deck.py template.potx --list-layouts`, which names the slides using each layout). Use them to map each content section onto a template slide, and vary the layouts — don't put every section on the same title-and-bullets slide.
+Pick layouts first: `python /skills/pptx/scripts/thumbnail.py template.pptx template-thumbs` writes a labeled grid of every slide and prints the file(s) it created — `template-thumbs.jpg`, split into `template-thumbs-N.jpg` past 12 slides. **Always pass that second argument, named after the deck.** It defaults to `thumbnails`, so two decks thumbnailed in one directory silently overwrite each other's grids — the first deck's are simply gone (when `view_images` is in your tools, view the grid; otherwise you cannot see it, so map layouts from `slide_text.py` and `template_deck.py template.potx --list-layouts`, which names the slides using each layout). Use them to map each content section onto a template slide, and vary the layouts — don't put every section on the same title-and-bullets slide.
 
 ```bash
 cd /workspace/tmp

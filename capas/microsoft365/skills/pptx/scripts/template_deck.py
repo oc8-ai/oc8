@@ -186,6 +186,11 @@ def _table_shape(spec, n):
     if not isinstance(spec, dict) or not (spec.get("header") or spec.get("rows")):
         sys.exit(f"Error: slide {n}: table needs {{header: [...], rows: [[...], ...]}}")
     header, rows = spec.get("header") or [], spec.get("rows") or []
+    if not isinstance(header, list) or not isinstance(rows, list):
+        sys.exit(f"Error: slide {n}: table header must be a list and rows a list of lists")
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, list):
+            sys.exit(f"Error: slide {n}: table row {i} must be a list of cells, not {row!r:.60}")
     cols = max(len(r) for r in ([header] if header else []) + rows)
     if len(rows) > MAX_TABLE_ROWS:
         sys.exit(
