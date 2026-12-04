@@ -286,6 +286,50 @@ async def test_a_clarification_resume_starts_clean_on_the_answered_task(
     assert result.status == "done"
 
 
+async def test_a_resume_leg_drops_images_queued_for_the_old_conversation(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """view_images queues its images for the next /step. A leg that starts a
+    fresh conversation must not flush them into it, after no call of it."""
+    tenant = uuid.uuid4()
+    parked = {
+        "task": "build the deck",
+        "steps": 2,
+        "transcript": [{"role": "user", "content": "build the deck"}],
+        "pending_images": [
+            {"path": "/workspace/tmp/s1.png", "content_type": "image/png", "data_b64": "iVBO"}
+        ],
+        "isolated_result": {"status": "waiting_for_input", "output": "Which logo?"},
+    }
+    agent_id, run_id = await _agent_and_run(app_session, tenant, context=parked)
+
+    seen: dict[str, Any] = {}
+
+    async def shell() -> None:
+        async with app_session(tenant) as db:
+            run = await db.get(m.AgentRun, run_id)
+            assert run is not None
+            seen["transcript"] = run.context.get("transcript")
+            seen["pending"] = run.context.get("pending_images", "absent")
+            run.context = {**run.context, "isolated_result": {"status": "done", "output": "ok"}}
+
+    monkeypatch.setattr("oc8.runtime.isolated.get_sandbox_driver", lambda: _FakeDriver(shell))
+
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await DockerIsolatedRuntime().execute(
+            db,
+            agent=agent,
+            task_text="build the deck\n\nClarifications:\nthe blue one",
+            tenant_id=tenant,
+            run_id=run_id,
+        )
+
+    assert seen["transcript"] == []
+    assert seen["pending"] == "absent"
+
+
 async def test_an_elicitation_resume_keeps_the_transcript(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

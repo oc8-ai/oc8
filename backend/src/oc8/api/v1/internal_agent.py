@@ -1679,7 +1679,7 @@ async def _route_for_images(
     db: DbSession,
     run: m.AgentRun,
     agent: m.Agent,
-    ctx: Mapping[str, Any],
+    ctx: dict[str, Any],
     transcript: list[dict[str, Any]],
     model_config: m.ModelConfig | None,
     *,
@@ -1689,12 +1689,18 @@ async def _route_for_images(
     config's tier that sees images (`needs_vision`), or None to keep the
     run's own. When there is none, every image the agent viewed is replaced,
     in `transcript`, by a note saying why -- an error the model reads, never
-    a silent drop. A task's own images are left alone: the preamble attaches
-    them only for a model that sees them."""
+    a silent drop -- and the step goes to the tier the router picks without
+    images, so the note reaches a model that can answer. A task's own images
+    are left alone: the preamble attaches them only for a model that sees
+    them.
+
+    The router keeps its choice on `run.context["auto_router"]` (the latch);
+    it is copied into `ctx`, which /step writes back whole."""
     from oc8.modelrouter.auto_router import AutoRouterError, is_auto_config, resolve_auto_config
 
     if model_config is not None and is_auto_config(model_config):
-        try:
+
+        async def _resolve(needs_vision: bool) -> m.ModelConfig:
             concrete, _decision = await resolve_auto_config(
                 db,
                 model_config,
@@ -1704,13 +1710,25 @@ async def _route_for_images(
                 agent=agent,
                 messages=_to_messages(transcript),
                 turn_text=str(ctx.get("task", "")),
-                needs_vision=True,
+                needs_vision=needs_vision,
                 contains_restricted=contains_restricted,
             )
+            latch = (run.context or {}).get("auto_router")
+            if isinstance(latch, dict):
+                ctx["auto_router"] = latch
+            return concrete
+
+        try:
+            return await _resolve(True)
         except AutoRouterError:
             drop_viewed_images(transcript, "no model that can see images is available.")
+        if holds_images(transcript):
+            # The task's own images are still there: no tier sees them either.
             return None
-        return concrete
+        try:
+            return await _resolve(False)
+        except AutoRouterError:
+            return None
     if not config_sees_images(model_config):
         drop_viewed_images(transcript, _NO_VISION)
     return None

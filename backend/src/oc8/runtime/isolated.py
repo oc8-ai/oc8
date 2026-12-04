@@ -312,6 +312,9 @@ class DockerIsolatedRuntime:
                 ctx["transcript"] = []
                 ctx["steps"] = 0
                 ctx.pop("isolated_result", None)
+                # Images view_images queued for the old conversation would be
+                # flushed into the new one, after no call of it.
+                ctx.pop("pending_images", None)
                 # And a fresh steps-left warning and same-tool streak, as the
                 # in-process engine's new Harness has on every leg: the leg
                 # before may have used both up.

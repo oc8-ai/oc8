@@ -211,8 +211,11 @@ async def test_an_auto_config_sees_images_when_one_tier_does_and_routes_there(
         )
         await step()
     assert "view_images" in _offered(model.seen[0])
-    # The step that shows the image goes to the tier that sees it.
+    # The step that shows the image goes to the tier that sees it, and the
+    # router's choice (its latch) is kept on the run.
     assert model.seen[1]["primary"].model == "eyes"
+    latch = (await _context(app_session, tenant, run_id))["auto_router"]
+    assert latch["tier"] == "strong"
     assert model.seen[1]["needs_vision"] is True
     assert any(isinstance(p, ImagePart) for p in model.seen[1]["messages"][-1].content)
 
@@ -251,6 +254,10 @@ async def test_a_routed_step_with_no_vision_tier_left_tells_the_model(
         in texts
     )
     assert model.seen[1]["needs_vision"] is False
+    # The note goes to the tier the router picks without images -- a model it
+    # can reach -- never to the raw Auto config.
+    assert model.seen[1]["primary"].model == "small"
+    assert (await _context(app_session, tenant, run_id))["auto_router"]["tier"] == "fast"
 
 
 @pytest.mark.asyncio
@@ -269,8 +276,9 @@ async def test_tools_refuses_to_queue_images_for_a_run_without_vision(
                 "local_result": _shown(("/workspace/tmp/s1.png", _png(1))),
             }
         )
-    assert "ERROR from oc8 (view_images): view_images needs a model that can see images" in (
-        result["output"]
+    assert (
+        "ERROR from oc8 (view_images): view_images needs a model that can see images"
+        in (result["output"])
     )
     assert "pending_images" not in await _context(app_session, tenant, run_id)
 
