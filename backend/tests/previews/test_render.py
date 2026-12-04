@@ -4,9 +4,11 @@ sandbox, what comes back out, and that every failure is a note."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import tarfile
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -123,6 +125,7 @@ async def test_the_sandbox_has_no_network_and_no_credential(office: None) -> Non
     assert spec is not None
     assert spec.network_disabled is True
     assert spec.network is None
+    assert spec.egress == "none"
     assert spec.mounts == []
     assert set(spec.env) == {"HOME", "TMPDIR", "SAL_USE_VCLPLUGIN"}
     assert spec.cap_drop == ["ALL"]
@@ -233,8 +236,9 @@ async def _deck_of_a_run(app_session: AppSessionFactory) -> tuple[uuid.UUID, uui
 async def _preview(
     app_session: AppSessionFactory, tenant: uuid.UUID, file_id: uuid.UUID, driver: Any
 ) -> PreviewResult:
-    async with app_session(tenant) as db:
-        return await render_previews(db, tenant_id=tenant, attachment_id=file_id, driver=driver)
+    return await render_previews(
+        tenant_id=tenant, attachment_id=file_id, driver=driver, open_session=app_session
+    )
 
 
 async def test_the_pages_are_kept_as_files_of_the_run(
@@ -312,13 +316,12 @@ async def test_without_the_office_feature_nothing_is_rendered(
     driver = FakeDriver()
     tenant = uuid.uuid4()
 
-    async with app_session(tenant) as db:
-        result = await render_previews(
-            db,
-            tenant_id=tenant,
-            attachment_id=uuid.uuid4(),
-            driver=driver,  # type: ignore[arg-type]
-        )
+    result = await render_previews(
+        tenant_id=tenant,
+        attachment_id=uuid.uuid4(),
+        driver=driver,  # type: ignore[arg-type]
+        open_session=app_session,
+    )
 
     assert result.previews == []
     assert result.note == "This deployment's runtime image cannot render documents."
@@ -332,13 +335,12 @@ async def test_switched_off_nothing_is_rendered(
     driver = FakeDriver()
     tenant = uuid.uuid4()
 
-    async with app_session(tenant) as db:
-        result = await render_previews(
-            db,
-            tenant_id=tenant,
-            attachment_id=uuid.uuid4(),
-            driver=driver,  # type: ignore[arg-type]
-        )
+    result = await render_previews(
+        tenant_id=tenant,
+        attachment_id=uuid.uuid4(),
+        driver=driver,  # type: ignore[arg-type]
+        open_session=app_session,
+    )
 
     assert result.note == "Previews are switched off."
     assert driver.spec is None
@@ -364,3 +366,63 @@ async def test_a_type_without_a_preview_is_not_rendered(
 
     assert result.note == "There is no preview for this type of file."
     assert driver.spec is None
+
+
+async def test_no_database_session_is_open_while_the_sandbox_runs(
+    app_session: AppSessionFactory, minio_url: str, office: None
+) -> None:
+    tenant, _run_id, deck_id = await _deck_of_a_run(app_session)
+    open_now = 0
+    seen: list[int] = []
+
+    @contextlib.asynccontextmanager
+    async def _counted(tid: uuid.UUID) -> AsyncIterator[Any]:
+        nonlocal open_now
+        open_now += 1
+        try:
+            async with app_session(tid) as db:
+                yield db
+        finally:
+            open_now -= 1
+
+    class _Watching(FakeDriver):
+        async def wait(self, handle: SandboxHandle, timeout_s: float = 600.0) -> int:
+            seen.append(open_now)
+            return await super().wait(handle, timeout_s)
+
+    result = await render_previews(
+        tenant_id=tenant,
+        attachment_id=deck_id,
+        driver=_Watching(),  # type: ignore[arg-type]
+        open_session=_counted,
+    )
+
+    assert len(result.previews) == 3
+    assert seen == [0]
+
+
+async def test_a_third_render_waits_for_a_free_slot(
+    office: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "preview_render_concurrency", 2)
+    release = asyncio.Event()
+    running: list[int] = []
+
+    class _Gated(FakeDriver):
+        async def wait(self, handle: SandboxHandle, timeout_s: float = 600.0) -> int:
+            running.append(1)
+            await release.wait()
+            return 0
+
+    drivers = [_Gated() for _ in range(3)]
+    tasks = [asyncio.create_task(_render(d)) for d in drivers]
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert len(running) == 2
+    assert sum(d.spec is not None for d in drivers) == 2
+
+    release.set()
+    results = await asyncio.gather(*tasks)
+
+    assert len(running) == 3
+    assert all(len(pages) == 3 for pages in results)

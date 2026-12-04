@@ -1,10 +1,11 @@
-"""The file on the card of a held upload, and its preview.
+"""The files on the card of a held upload, and their previews.
 
-A held `files_update_content(file=...)` card names the file it would send
-(`payload.file`) the moment it is raised; the preview is rendered after
-the card is committed, in the background, and written onto the card only
-while it is still pending. `GET /files/{id}/preview` serves those images,
-and nothing else, to the people who may see the run."""
+A held `files_update_content(file=...)` card names every file it would send
+(`payload.files`) the moment it is raised, unresolved references included;
+the previews are rendered after the card is committed, in the background,
+and written onto the card only while it is still pending.
+`GET /files/{id}/preview` serves those images, and nothing else, to the
+people who may see the run."""
 
 from __future__ import annotations
 
@@ -16,12 +17,11 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
-from oc8.previews import PreviewResult
 from oc8.previews import card as preview_card
 from oc8.storage.attachments import store_attachment_bytes
 from tests.api.test_internal_agent import _post_tool
@@ -31,6 +31,7 @@ from tests.conftest import AppSessionFactory
 pytestmark = pytest.mark.asyncio
 
 PNG = b"\x89PNG\r\n\x1a\n page"
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 Job = Callable[[], Coroutine[Any, Any, None]]
 
 
@@ -47,6 +48,18 @@ def jobs(monkeypatch: pytest.MonkeyPatch) -> list[Job]:
     return spawned
 
 
+def _renders(monkeypatch: pytest.MonkeyPatch, result: list[bytes] | str) -> list[uuid.UUID]:
+    """Stand in for the sandbox: every render gives `result`."""
+    asked: list[uuid.UUID] = []
+
+    async def _render(source: Any, *, tenant_id: uuid.UUID, attachment_id: uuid.UUID) -> Any:
+        asked.append(attachment_id)
+        return result
+
+    monkeypatch.setattr(preview_card, "render_source", _render)
+    return asked
+
+
 async def _approval(app_session: AppSessionFactory, tenant: uuid.UUID) -> m.ApprovalRequest:
     async with app_session(tenant) as db:
         return (
@@ -54,22 +67,58 @@ async def _approval(app_session: AppSessionFactory, tenant: uuid.UUID) -> m.Appr
         ).scalar_one()
 
 
+async def _pngs(app_session: AppSessionFactory, tenant: uuid.UUID) -> int:
+    async with app_session(tenant) as db:
+        return int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(m.FileAttachment)
+                    .where(
+                        m.FileAttachment.tenant_id == tenant,
+                        m.FileAttachment.content_type == "image/png",
+                    )
+                )
+            ).scalar_one()
+        )
+
+
 async def _held_upload(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    file_arguments: list[list[str]] | None = None,
+    arguments: dict[str, Any] | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID, str]:
-    """A run whose `files_update_content(itemId, file)` is held, with the
-    deck it names. Returns (tenant, run, file id)."""
+    """A run whose `files_update_content(itemId, file, ...)` is held, with
+    the deck it names. Returns (tenant, run, deck file id)."""
     tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, [])
+    if file_arguments is not None:
+        async with app_session(tenant) as db:
+            run = await db.get(m.AgentRun, run_id)
+            assert run is not None
+            schema = {**run.context["tool_schemas"][0], "file_arguments": file_arguments}
+            run.context = {**run.context, "tool_schemas": [schema]}
     _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
     code, body = await _post_tool(
         tenant,
         agent_id,
         run_id,
         "files_update_content",
-        {"itemId": "01ABC", "file": "deck.pptx"},
+        arguments or {"itemId": "01ABC", "file": "deck.pptx"},
     )
     assert (code, body["status"]) == (200, "waiting_for_approval"), body
     return tenant, run_id, held["file_id"]
+
+
+def _deck_entry(file_id: str) -> dict[str, Any]:
+    return {
+        "file_id": file_id,
+        "name": "deck.pptx",
+        "size": len(DECK),
+        "mime_type": PPTX,
+        "resolved": True,
+    }
 
 
 async def test_a_held_upload_names_its_file_and_gets_its_preview_later(
@@ -79,46 +128,25 @@ async def test_a_held_upload_names_its_file_and_gets_its_preview_later(
     office: None,
     jobs: list[Job],
 ) -> None:
-    tenant, run_id, file_id = await _held_upload(app_session, monkeypatch)
+    tenant, _run_id, file_id = await _held_upload(app_session, monkeypatch)
 
     approval = await _approval(app_session, tenant)
-    assert approval.payload["file"] == {
-        "file_id": file_id,
-        "name": "deck.pptx",
-        "size": len(DECK),
-        "mime_type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "target": "itemId: 01ABC",
-    }
+    assert approval.payload["files"] == [_deck_entry(file_id)]
+    assert approval.payload["file_target"] == "itemId: 01ABC"
     # Raised without waiting: the preview is not there yet.
     assert "previews" not in approval.payload
     assert len(jobs) == 1
 
-    rendered: list[dict[str, Any]] = []
-
-    async def _render(db: Any, **kwargs: Any) -> PreviewResult:
-        rendered.append(kwargs)
-        page = await store_attachment_bytes(
-            db,
-            tenant_id=kwargs["tenant_id"],
-            owner_type="agent_run",
-            owner_id=kwargs["run_id"],
-            filename="preview-1.png",
-            raw=PNG,
-            content_type="image/png",
-        )
-        return PreviewResult(previews=[page.id])
-
-    monkeypatch.setattr(preview_card, "render_previews", _render)
+    asked = _renders(monkeypatch, [PNG, PNG])
     await jobs[0]()
 
-    assert rendered == [
-        {"tenant_id": tenant, "attachment_id": uuid.UUID(file_id), "run_id": run_id}
-    ]
+    assert asked == [uuid.UUID(file_id)]
     approval = await _approval(app_session, tenant)
-    assert len(approval.payload["previews"]) == 1
-    assert "preview_note" not in approval.payload
+    assert len(approval.payload["previews"][file_id]) == 2
+    assert approval.payload["preview_notes"] == {}
     # Everything else on the card is as it was raised.
     assert approval.payload["arguments"] == {"itemId": "01ABC", "file": file_id}
+    assert approval.payload["files"] == [_deck_entry(file_id)]
     assert approval.status == "pending"
 
 
@@ -129,20 +157,17 @@ async def test_a_failed_render_leaves_a_note(
     office: None,
     jobs: list[Job],
 ) -> None:
-    tenant, _run_id, _file_id = await _held_upload(app_session, monkeypatch)
+    tenant, _run_id, file_id = await _held_upload(app_session, monkeypatch)
+    _renders(monkeypatch, "The file could not be rendered.")
 
-    async def _render(db: Any, **kwargs: Any) -> PreviewResult:
-        return PreviewResult(note="The file could not be rendered.")
-
-    monkeypatch.setattr(preview_card, "render_previews", _render)
     await jobs[0]()
 
     approval = await _approval(app_session, tenant)
-    assert approval.payload["previews"] == []
-    assert approval.payload["preview_note"] == "The file could not be rendered."
+    assert approval.payload["previews"] == {file_id: []}
+    assert approval.payload["preview_notes"] == {file_id: "The file could not be rendered."}
 
 
-async def test_a_card_decided_while_rendering_stays_as_decided(
+async def test_a_card_decided_while_rendering_stays_as_decided_and_keeps_no_pages(
     app_session: AppSessionFactory,
     minio_url: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -152,21 +177,22 @@ async def test_a_card_decided_while_rendering_stays_as_decided(
     tenant, _run_id, _file_id = await _held_upload(app_session, monkeypatch)
     approval = await _approval(app_session, tenant)
 
-    async def _render(db: Any, **kwargs: Any) -> PreviewResult:
+    async def _render(source: Any, **kwargs: Any) -> list[bytes]:
         # Somebody rejects the card while it renders.
         async with app_session(tenant) as other:
             row = await other.get(m.ApprovalRequest, approval.id)
             assert row is not None
             row.status = "rejected"
             row.decided_at = dt.datetime.now(tz=dt.UTC)
-        return PreviewResult(previews=[uuid.uuid4()])
+        return [PNG]
 
-    monkeypatch.setattr(preview_card, "render_previews", _render)
+    monkeypatch.setattr(preview_card, "render_source", _render)
     await jobs[0]()
 
     after = await _approval(app_session, tenant)
     assert after.status == "rejected"
     assert after.payload == approval.payload
+    assert await _pngs(app_session, tenant) == 0
 
 
 async def test_a_raiser_never_waits_for_a_render_that_hangs(
@@ -181,13 +207,13 @@ async def test_a_raiser_never_waits_for_a_render_that_hangs(
 
     started = asyncio.Event()
 
-    async def _render(db: Any, **kwargs: Any) -> PreviewResult:
+    async def _render(source: Any, **kwargs: Any) -> list[bytes]:
         started.set()
         await asyncio.sleep(3600)
         raise AssertionError("unreachable")
 
     monkeypatch.setattr(preview_card, "_spawn", preview_card._spawn_task)
-    monkeypatch.setattr(preview_card, "render_previews", _render)
+    monkeypatch.setattr(preview_card, "render_source", _render)
 
     tenant, _run_id, _file_id = await asyncio.wait_for(
         _held_upload(app_session, monkeypatch), timeout=60
@@ -209,19 +235,44 @@ async def test_without_the_office_feature_the_card_says_so_at_once(
 
     tenant, _run_id, file_id = await _held_upload(app_session, monkeypatch)
 
-    approval = await _approval(app_session, tenant)
-    assert approval.payload["file"]["file_id"] == file_id
-    assert approval.payload["previews"] == []
-    assert approval.payload["preview_note"] == (
-        "This deployment's runtime image cannot render documents."
-    )
+    (entry,) = (await _approval(app_session, tenant)).payload["files"]
+    assert entry["file_id"] == file_id
+    assert entry["previews"] == []
+    assert entry["preview_note"] == "This deployment's runtime image cannot render documents."
     assert jobs == []
+
+
+async def test_every_file_of_a_call_is_on_its_card(
+    app_session: AppSessionFactory,
+    minio_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    office: None,
+    jobs: list[Job],
+) -> None:
+    """Two files, one of them a reference that does not resolve to a file
+    of the run: both are on the card, the second as not resolved."""
+    foreign = str(uuid.uuid4())
+    tenant, _run_id, file_id = await _held_upload(
+        app_session,
+        monkeypatch,
+        file_arguments=[["file"], ["extra"]],
+        arguments={"itemId": "01ABC", "file": "deck.pptx", "extra": foreign},
+    )
+
+    payload = (await _approval(app_session, tenant)).payload
+    assert payload["files"] == [
+        _deck_entry(file_id),
+        {"reference": foreign, "resolved": False},
+    ]
+    asked = _renders(monkeypatch, [PNG])
+    await jobs[0]()
+    assert asked == [uuid.UUID(file_id)]
 
 
 # --- the card, read -----------------------------------------------------------------
 
 
-async def test_the_card_dto_carries_the_file_and_its_previews(
+async def test_the_card_dto_carries_the_files_and_their_previews(
     app_session: AppSessionFactory,
     minio_url: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -233,26 +284,49 @@ async def test_the_card_dto_carries_the_file_and_its_previews(
     tenant, _run_id, file_id = await _held_upload(app_session, monkeypatch)
 
     pending = approval_to_dto(await _approval(app_session, tenant)).model_dump(by_alias=True)
-    assert pending["heldFile"] == {
-        "fileId": file_id,
-        "name": "deck.pptx",
-        "size": len(DECK),
-        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "target": "itemId: 01ABC",
-    }
-    assert pending["previews"] is None
+    assert pending["heldFiles"] == [
+        {
+            "resolved": True,
+            "fileId": file_id,
+            "reference": "",
+            "name": "deck.pptx",
+            "size": len(DECK),
+            "mimeType": PPTX,
+            "previews": None,
+            "previewNote": None,
+        }
+    ]
+    assert pending["heldTarget"] == "itemId: 01ABC"
 
-    page = uuid.uuid4()
-
-    async def _render(db: Any, **kwargs: Any) -> PreviewResult:
-        return PreviewResult(previews=[page])
-
-    monkeypatch.setattr(preview_card, "render_previews", _render)
+    _renders(monkeypatch, [PNG])
     await jobs[0]()
 
     done = approval_to_dto(await _approval(app_session, tenant)).model_dump(by_alias=True)
-    assert done["previews"] == [str(page)]
-    assert done["previewNote"] is None
+    (shown,) = done["heldFiles"]
+    assert len(shown["previews"]) == 1
+    assert shown["previewNote"] is None
+
+
+async def test_a_preview_that_never_came_is_reported_as_not_finished(
+    app_session: AppSessionFactory,
+    minio_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    office: None,
+    jobs: list[Job],
+) -> None:
+    """A restart or a lost task: the card does not say "preparing" for ever."""
+    from oc8.api.v1._serializers import approval_to_dto
+
+    tenant, _run_id, _file_id = await _held_upload(app_session, monkeypatch)
+    approval = await _approval(app_session, tenant)
+
+    fresh = approval_to_dto(approval).model_dump(by_alias=True)["heldFiles"][0]
+    assert (fresh["previews"], fresh["previewNote"]) == (None, None)
+
+    late = get_settings().preview_render_timeout_s + 121
+    approval.created_at = dt.datetime.now(tz=dt.UTC) - dt.timedelta(seconds=late)
+    stale = approval_to_dto(approval).model_dump(by_alias=True)["heldFiles"][0]
+    assert (stale["previews"], stale["previewNote"]) == ([], "The preview was not finished.")
 
 
 # --- GET /files/{id}/preview --------------------------------------------------------
@@ -302,7 +376,7 @@ async def _card_with_preview(
                 agent_id=agent_id,
                 action_type="tool_send",
                 title="t",
-                payload={"run_id": str(run_id), "previews": [str(preview.id)]},
+                payload={"run_id": str(run_id), "previews": {str(uuid.uuid4()): [str(preview.id)]}},
                 status="pending",
             )
         )
@@ -324,7 +398,7 @@ async def test_the_preview_route_serves_only_preview_images_inline(
             owner_id=run_id,
             filename="deck.pptx",
             raw=DECK,
-            content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            content_type=PPTX,
         )
     preview_id, own_id = await _card_with_preview(app_session, tenant, run_id, agent_id)
 
@@ -434,7 +508,7 @@ async def test_the_in_process_engine_puts_the_file_on_its_card(
             owner_id=run.id,
             filename="deck.pptx",
             raw=DECK,
-            content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            content_type=PPTX,
         )
         agent_id, conn_id, run_id = agent.id, conn.id, run.id
     async with app_session(tenant) as db:
@@ -452,11 +526,6 @@ async def test_the_in_process_engine_puts_the_file_on_its_card(
 
     assert result.status == "waiting_for_approval"
     approval = await _approval(app_session, tenant)
-    assert approval.payload["file"] == {
-        "file_id": str(kept.id),
-        "name": "deck.pptx",
-        "size": len(DECK),
-        "mime_type": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "target": "itemId: 01ABC",
-    }
+    assert approval.payload["files"] == [_deck_entry(str(kept.id))]
+    assert approval.payload["file_target"] == "itemId: 01ABC"
     assert len(jobs) == 1

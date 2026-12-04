@@ -68,10 +68,6 @@ ALLOWED: dict[str, str] = {
     # model what was declined). Nothing is shown to a person from it.
     "copilot/direct_access.py": "finds the offers of the Copilot's own conversation; no human here",
     "copilot/builder.py": "closes the approval its own expired proposal names; nothing is shown",
-    # The preview render writes its page images onto the card it was started
-    # for, only while that card is pending, and re-reads it to announce the
-    # change. No person reads it here -- nothing about it is returned.
-    "previews/card.py": "writes the rendered preview onto its own pending card; nothing is shown",
 }
 
 

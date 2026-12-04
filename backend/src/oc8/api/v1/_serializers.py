@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -474,29 +475,36 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         result_url=safe_url(a.result_url),
         always_allow_offered=a.status == "pending" and rule_eligible(a),
         scope=payload["scope"] if isinstance(payload.get("scope"), str) else None,
-        held_file=_held_file_dto(payload.get("file")),
-        previews=(
-            [str(p) for p in payload["previews"] if isinstance(p, str)]
-            if isinstance(payload.get("previews"), list)
-            else None
-        ),
-        preview_note=(
-            payload["preview_note"] if isinstance(payload.get("preview_note"), str) else None
-        ),
+        held_files=_held_files(payload, created_at=a.created_at),
+        held_target=(payload["file_target"] if isinstance(payload.get("file_target"), str) else ""),
     )
 
 
-def _held_file_dto(raw: Any) -> HeldFileDTO | None:
-    if not isinstance(raw, dict) or not raw.get("file_id"):
-        return None
-    size = raw.get("size")
-    return HeldFileDTO(
-        file_id=str(raw["file_id"]),
-        name=str(raw.get("name") or ""),
-        size=size if isinstance(size, int) and not isinstance(size, bool) else 0,
-        mime_type=str(raw.get("mime_type") or ""),
-        target=str(raw.get("target") or ""),
-    )
+def _held_files(payload: dict[str, Any], *, created_at: dt.datetime | None) -> list[HeldFileDTO]:
+    from oc8.previews.card import file_previews
+
+    raw = payload.get("files")
+    out: list[HeldFileDTO] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        if not entry.get("resolved") or not entry.get("file_id"):
+            out.append(HeldFileDTO(resolved=False, reference=str(entry.get("reference") or "")))
+            continue
+        size = entry.get("size")
+        previews, note = file_previews(payload, entry, created_at=created_at)
+        out.append(
+            HeldFileDTO(
+                resolved=True,
+                file_id=str(entry["file_id"]),
+                name=str(entry.get("name") or ""),
+                size=size if isinstance(size, int) and not isinstance(size, bool) else 0,
+                mime_type=str(entry.get("mime_type") or ""),
+                previews=previews,
+                preview_note=note,
+            )
+        )
+    return out
 
 
 def question_dtos(raw: Any) -> list[QuestionDTO]:

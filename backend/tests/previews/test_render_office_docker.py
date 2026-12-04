@@ -229,10 +229,12 @@ async def test_a_deck_is_rendered_and_kept_as_files_of_its_run(
         )
         run_id, deck_id = run.id, deck.id
 
-    async with app_session(tenant) as db:
-        result = await render_previews(
-            db, tenant_id=tenant, attachment_id=deck_id, driver=DockerSandboxDriver()
-        )
+    result = await render_previews(
+        tenant_id=tenant,
+        attachment_id=deck_id,
+        driver=DockerSandboxDriver(),
+        open_session=app_session,
+    )
 
     assert result.note is None, result.note
     assert len(result.previews) == 3

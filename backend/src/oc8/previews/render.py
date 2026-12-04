@@ -24,6 +24,8 @@ import logging
 import posixpath
 import re
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -31,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.db.session import tenant_session
 from oc8.previews.profile import registry_modifications
 from oc8.runtime.run_state import pack_files
 from oc8.sandbox import SandboxDriver, SandboxSpec, ScratchDir, sandbox_session
@@ -48,8 +51,12 @@ from oc8.storage.attachments import (
 
 logger = logging.getLogger(__name__)
 
-#: The most pages a card shows.
+SessionOpener = Callable[[uuid.UUID], AbstractAsyncContextManager[AsyncSession]]
+
+#: The most pages a card shows of one file.
 MAX_PREVIEW_PAGES = 3
+#: The note of a file whose type has no preview.
+NO_PREVIEW_FOR_TYPE = "There is no preview for this type of file."
 #: The runtime feature that says the image can render (LibreOffice, Poppler).
 OFFICE_FEATURE = "office"
 #: What a document is rendered as, by its stored type: the name it gets in
@@ -155,7 +162,10 @@ def render_spec(
         # No network at all: not the agents' network, not the default bridge.
         network_disabled=True,
         network=None,
-        egress="restricted",
+        egress="none",
+        # Not `read_only`: the drivers refuse it with a seed or a scratch dir,
+        # and the render needs both. HOME and TMPDIR point into the scratch
+        # dir; the rest of the root is the throwaway container's own.
         mem_limit=settings.agent_runtime_mem_limit,
         pids_limit=settings.agent_runtime_pids_limit,
         cpu_limit=settings.agent_runtime_cpu_limit,
@@ -182,6 +192,23 @@ def _pages(files: dict[str, bytes], max_pages: int) -> list[bytes]:
     return [data for _, data in sorted(numbered)[:max_pages]]
 
 
+#: Renders running at once in this process, at most
+#: `preview_render_concurrency`. One per event loop: an asyncio semaphore
+#: belongs to the loop it first waits on.
+_slots: dict[int, tuple[int, asyncio.Semaphore]] = {}
+
+
+def _render_slots() -> asyncio.Semaphore:
+    size = max(1, int(get_settings().preview_render_concurrency))
+    key = id(asyncio.get_running_loop())
+    held = _slots.get(key)
+    if held is None or held[0] != size:
+        held = (size, asyncio.Semaphore(size))
+        _slots.clear()
+        _slots[key] = held
+    return held[1]
+
+
 async def render_pages(
     raw: bytes,
     ext: str,
@@ -191,39 +218,48 @@ async def render_pages(
     run_id: uuid.UUID | None,
     driver: SandboxDriver | None = None,
 ) -> list[bytes]:
-    """The first pages of the document `raw` as PNG bytes. Raises
-    `TimeoutError` past `preview_render_timeout_s`, `SandboxError` when the
-    render fails."""
+    """The first pages of the document `raw` as PNG bytes. Waits for one of
+    `preview_render_concurrency` slots first; the timeout counts from when
+    the render starts. Raises `TimeoutError` past
+    `preview_render_timeout_s`, `SandboxError` when the render fails."""
     timeout_s = get_settings().preview_render_timeout_s
     spec = render_spec(raw, ext, max_pages=max_pages, tenant_id=tenant_id, run_id=run_id)
     cap = max_pages * _MAX_PAGE_BYTES
-    async with asyncio.timeout(timeout_s):
-        async with sandbox_session(spec, driver=driver) as (drv, handle):
-            code = await drv.wait(handle, timeout_s=timeout_s)
-            if code != 0:
-                raise SandboxError(f"the render exited with {code}")
-            archive = await drv.get_archive(handle, f"{RENDER_ROOT}/out", max_bytes=cap + 65536)
+    async with _render_slots():
+        async with asyncio.timeout(timeout_s):
+            async with sandbox_session(spec, driver=driver) as (drv, handle):
+                code = await drv.wait(handle, timeout_s=timeout_s)
+                if code != 0:
+                    raise SandboxError(f"the render exited with {code}")
+                archive = await drv.get_archive(handle, f"{RENDER_ROOT}/out", max_bytes=cap + 65536)
     files = safe_extract_to_memory(
         archive, max_members=max_pages + 8, max_total_bytes=cap, on_link="skip"
     )
     return _pages(files, max_pages)
 
 
-async def render_previews(
+@dataclass(frozen=True)
+class Source:
+    """What a render needs of a stored file, read in one short session."""
+
+    raw: bytes = field(repr=False)
+    ext: str
+    owner: uuid.UUID
+
+
+async def load_source(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     attachment_id: uuid.UUID,
-    max_pages: int = MAX_PREVIEW_PAGES,
     run_id: uuid.UUID | None = None,
-    driver: SandboxDriver | None = None,
-) -> PreviewResult:
-    """Render the first pages of the attachment and keep them as files of
-    the run (`run_id`; by default the run that owns the attachment). Never
-    raises: anything that goes wrong is a `note`."""
+) -> Source | str:
+    """The file's bytes, its render type and the run its pages belong to
+    (`run_id`; by default the run that owns the file), or the note saying
+    why there is nothing to render."""
     note = unavailable_reason()
     if note is not None:
-        return PreviewResult(note=note)
+        return note
     row = (
         await db.execute(
             select(m.FileAttachment).where(
@@ -232,42 +268,95 @@ async def render_previews(
         )
     ).scalar_one_or_none()
     if row is None:
-        return PreviewResult(note="The file is no longer there.")
+        return "The file is no longer there."
     ext = RENDERABLE.get(row.content_type)
     if ext is None:
-        return PreviewResult(note="There is no preview for this type of file.")
+        return NO_PREVIEW_FOR_TYPE
     owner = run_id or (row.owner_id if row.owner_type == "agent_run" else None)
     if owner is None:
-        return PreviewResult(note="The file belongs to no run.")
+        return "The file belongs to no run."
+    return Source(raw=await s3.get_object(row.bucket_key), ext=ext, owner=owner)
+
+
+async def render_source(
+    source: Source,
+    *,
+    tenant_id: uuid.UUID,
+    attachment_id: uuid.UUID,
+    max_pages: int = MAX_PREVIEW_PAGES,
+    driver: SandboxDriver | None = None,
+) -> list[bytes] | str:
+    """The page images of `source`, or the note saying why there are none.
+    Opens no database session: a render can take a minute. Never raises."""
     pages = max(1, min(int(max_pages), MAX_PREVIEW_PAGES))
     try:
-        raw = await s3.get_object(row.bucket_key)
         images = await render_pages(
-            raw, ext, max_pages=pages, tenant_id=tenant_id, run_id=owner, driver=driver
+            source.raw,
+            source.ext,
+            max_pages=pages,
+            tenant_id=tenant_id,
+            run_id=source.owner,
+            driver=driver,
         )
     except TimeoutError:
         logger.warning("preview of file %s: the render timed out", attachment_id)
-        return PreviewResult(
-            note=f"Rendering took longer than {get_settings().preview_render_timeout_s} s."
-        )
+        return f"Rendering took longer than {get_settings().preview_render_timeout_s} s."
     except Exception:
         logger.warning("preview of file %s: the render failed", attachment_id, exc_info=True)
-        return PreviewResult(note="The file could not be rendered.")
-    if not images:
-        return PreviewResult(note="The render produced no page.")
+        return "The file could not be rendered."
+    return images or "The render produced no page."
+
+
+async def store_pages(
+    db: AsyncSession, *, tenant_id: uuid.UUID, owner: uuid.UUID, images: list[bytes]
+) -> list[uuid.UUID]:
+    """Keep the page images as files of the run `owner`, in page order."""
     kept: list[uuid.UUID] = []
+    for number, image in enumerate(images, start=1):
+        stored = await store_attachment_bytes(
+            db,
+            tenant_id=tenant_id,
+            owner_type="agent_run",
+            owner_id=owner,
+            filename=f"preview-{number}.png",
+            raw=image,
+            content_type="image/png",
+        )
+        kept.append(stored.id)
+    return kept
+
+
+async def render_previews(
+    *,
+    tenant_id: uuid.UUID,
+    attachment_id: uuid.UUID,
+    max_pages: int = MAX_PREVIEW_PAGES,
+    run_id: uuid.UUID | None = None,
+    driver: SandboxDriver | None = None,
+    open_session: SessionOpener = tenant_session,
+) -> PreviewResult:
+    """Render the first pages of the attachment and keep them as files of
+    the run. The file is read in one short session and the pages stored in
+    another; none is open while the sandbox runs. Never raises: anything
+    that goes wrong is a `note`."""
     try:
-        for number, image in enumerate(images, start=1):
-            stored = await store_attachment_bytes(
-                db,
-                tenant_id=tenant_id,
-                owner_type="agent_run",
-                owner_id=owner,
-                filename=f"preview-{number}.png",
-                raw=image,
-                content_type="image/png",
+        async with open_session(tenant_id) as db:
+            source = await load_source(
+                db, tenant_id=tenant_id, attachment_id=attachment_id, run_id=run_id
             )
-            kept.append(stored.id)
+    except Exception:
+        logger.warning("preview of file %s: reading it failed", attachment_id, exc_info=True)
+        return PreviewResult(note="The file could not be read.")
+    if isinstance(source, str):
+        return PreviewResult(note=source)
+    images = await render_source(
+        source, tenant_id=tenant_id, attachment_id=attachment_id, max_pages=max_pages, driver=driver
+    )
+    if isinstance(images, str):
+        return PreviewResult(note=images)
+    try:
+        async with open_session(tenant_id) as db:
+            kept = await store_pages(db, tenant_id=tenant_id, owner=source.owner, images=images)
     except Exception:
         logger.warning("preview of file %s: storing a page failed", attachment_id, exc_info=True)
         return PreviewResult(note="The preview could not be stored.")

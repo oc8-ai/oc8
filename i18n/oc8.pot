@@ -2984,7 +2984,7 @@ msgstr ""
 msgid "File is too large"
 msgstr ""
 
-msgid "File to upload"
+msgid "File not resolved"
 msgstr ""
 
 msgid "File truncated for display."
@@ -2994,6 +2994,9 @@ msgid "Files"
 msgstr ""
 
 msgid "Files can be attached once the question is answered."
+msgstr ""
+
+msgid "Files to upload"
 msgstr ""
 
 msgid "Fill in provider, model pattern, and valid prices."
@@ -4742,6 +4745,9 @@ msgstr ""
 msgid "Only the beginning of the answer is shown."
 msgstr ""
 
+msgid "Only the first 3 files get a preview."
+msgstr ""
+
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
@@ -5129,6 +5135,9 @@ msgstr ""
 msgid "Preview unavailable"
 msgstr ""
 
+msgid "Previews are switched off."
+msgstr ""
+
 msgid "Previous"
 msgstr ""
 
@@ -5514,6 +5523,9 @@ msgid "Rename department"
 msgstr ""
 
 msgid "Rename this chat…"
+msgstr ""
+
+msgid "Rendering took too long."
 msgstr ""
 
 msgid "Repeat your password"
@@ -6800,6 +6812,9 @@ msgstr ""
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
 
+msgid "The file could not be rendered."
+msgstr ""
+
 msgid "The folder could not be loaded. Try again."
 msgstr ""
 
@@ -6882,6 +6897,9 @@ msgid "The permissions were not granted. Please sign in again and allow access."
 msgstr ""
 
 msgid "The preview tried to open another page and was stopped."
+msgstr ""
+
+msgid "The preview was not finished."
 msgstr ""
 
 msgid "The project could not be saved. Check the name and try again."
@@ -6984,6 +7002,9 @@ msgid "The usual choice"
 msgstr ""
 
 msgid "their own login"
+msgstr ""
+
+msgid "There is no preview for this type of file."
 msgstr ""
 
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
@@ -7167,6 +7188,9 @@ msgid "This folder is empty."
 msgstr ""
 
 msgid "This function is read-only in the plugin's manifest; it has no modify action."
+msgstr ""
+
+msgid "This installation cannot render documents."
 msgstr ""
 
 msgid "This integration is not available yet."

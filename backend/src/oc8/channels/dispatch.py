@@ -98,16 +98,16 @@ def notice_for(approval: m.ApprovalRequest) -> ApprovalNotice:
             classification=_classification_of(approval),
             record_url="",
         )
-    from oc8.previews.card import file_line
+    from oc8.previews.card import file_lines
 
     labels = option_labels(approval) if approval.action_type == "decision" else {}
-    # A held upload names its file as text -- name, size, where it goes; the
+    # A held upload names its files as text -- name, size, where they go; the
     # preview images stay in oc8.
     detail = "\n".join(
         part
         for part in (
             approval.detail or "",
-            file_line(approval.payload if isinstance(approval.payload, dict) else {}),
+            *file_lines(approval.payload if isinstance(approval.payload, dict) else {}),
         )
         if part
     )

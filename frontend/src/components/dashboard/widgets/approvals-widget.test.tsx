@@ -84,15 +84,19 @@ describe("ApprovalsWidget", () => {
       detail: null,
       taskTitle: null,
       toolName: "files_update_content",
-      heldFile: {
-        fileId: "f-1",
-        name: "deck.pptx",
-        size: 4096,
-        mimeType: "application/pdf",
-        target: "itemId: 01ABC",
-      },
-      previews: [],
-      previewNote: "Previews are switched off.",
+      heldFiles: [
+        {
+          resolved: true,
+          fileId: "f-1",
+          reference: "",
+          name: "deck.pptx",
+          size: 4096,
+          mimeType: "application/pdf",
+          previews: [],
+          previewNote: "Previews are switched off.",
+        },
+      ],
+      heldTarget: "itemId: 01ABC",
     };
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
       data: [approval],
@@ -114,7 +118,9 @@ describe("ApprovalsWidget", () => {
     await waitFor(() => expect(screen.getByText("deck.pptx")).toBeInTheDocument());
     expect(screen.getByText("4.0 KB")).toBeInTheDocument();
     expect(screen.getByText("Target: itemId: 01ABC")).toBeInTheDocument();
-    expect(screen.getByText("Preview not available")).toBeInTheDocument();
+    expect(
+      screen.getByText("Preview not available — Previews are switched off."),
+    ).toBeInTheDocument();
   });
 
   it("opens a row in place of the list when inline, and goes back", async () => {

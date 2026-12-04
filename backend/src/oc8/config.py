@@ -181,6 +181,9 @@ class Settings(BaseSettings):
     # the timeout leaves the card without a preview.
     preview_render_enabled: bool = True
     preview_render_timeout_s: int = 60
+    # How many renders run at once in one process; the others wait their turn
+    # (their timeout counts from when they start).
+    preview_render_concurrency: int = 2
 
     # Which deployment owns the containers this process creates, stamped as the
     # `oc8.namespace` label (see oc8.sandbox.docker_driver). Two oc8 stacks

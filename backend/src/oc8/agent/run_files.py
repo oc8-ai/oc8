@@ -611,10 +611,11 @@ async def pin_file_arguments(
     return pinned
 
 
-def file_references(arguments: Any, paths: list[FilePath]) -> list[str]:
-    """The text values at `paths` in `arguments`: the files a call names, in
-    the order its file arguments list them."""
-    return [value for _, _, value in _references(arguments, paths) if isinstance(value, str)]
+def file_references(arguments: Any, paths: list[FilePath]) -> list[Any]:
+    """Every non-empty value at `paths` in `arguments`: the files a call
+    names, in the order its file arguments list them -- ids, names, paths,
+    and whatever else the call put there."""
+    return [value for _, _, value in _references(arguments, paths)]
 
 
 def _references(arguments: Any, paths: list[FilePath]) -> list[tuple[Any, str | int, Any]]:

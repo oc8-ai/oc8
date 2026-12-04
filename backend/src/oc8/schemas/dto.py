@@ -189,14 +189,21 @@ class DirectAccessGrantDTO(CamelModel):
 
 
 class HeldFileDTO(CamelModel):
-    """The file on the card of a held call (`payload.file`)."""
+    """One file a held call would send (`payload.files`). A reference that
+    did not resolve to a file of the run is listed too, `resolved` false,
+    with only `reference` set."""
 
-    file_id: str
-    name: str
-    size: int
-    mime_type: str
-    #: Where it goes, from the call's other arguments, in neutral words.
-    target: str = ""
+    resolved: bool
+    file_id: str | None = None
+    #: What the call said, for a reference that did not resolve.
+    reference: str = ""
+    name: str = ""
+    size: int = 0
+    mime_type: str = ""
+    #: Page image ids for `GET /files/{id}/preview`, in page order. None
+    #: while the render runs; empty when there is none (`preview_note`).
+    previews: list[str] | None = None
+    preview_note: str | None = None
 
 
 class ApprovalDTO(CamelModel):
@@ -296,14 +303,12 @@ class ApprovalDTO(CamelModel):
     #: What the held call is scoped to (a web host, or "search:web"): the
     #: "always allow" offer then covers only that.
     scope: str | None = None
-    #: The file a held call takes (an upload): its name, size, type and where
-    #: it goes (`oc8.previews.card`). None for a call that takes no file.
-    held_file: HeldFileDTO | None = None
-    #: The ids of page images oc8 rendered from that file, for
-    #: `GET /files/{id}/preview`, in page order. None while the render is
-    #: still running; empty when there is no preview (`preview_note` says why).
-    previews: list[str] | None = None
-    preview_note: str | None = None
+    #: Every file a held call would send (an upload), in the order its
+    #: arguments name them, unresolved references included
+    #: (`oc8.previews.card`). Empty for a call that takes no file.
+    held_files: list[HeldFileDTO] = []
+    #: Where they go, from the call's other arguments, in neutral words.
+    held_target: str = ""
 
 
 class ToolAllowRuleDTO(CamelModel):

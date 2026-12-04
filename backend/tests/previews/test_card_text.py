@@ -1,12 +1,12 @@
-"""The file on a held call's card as plain text: where it goes, and the
-line a messenger shows (name, size, target; never the images)."""
+"""The files on a held call's card as plain text: where they go, and the
+lines a messenger shows (name, size, target; never the images)."""
 
 from __future__ import annotations
 
 import uuid
 
 from oc8 import models as m
-from oc8.previews.card import file_line, target_of
+from oc8.previews.card import file_lines, plain, target_of
 
 
 def test_the_target_is_the_other_arguments_in_plain_words() -> None:
@@ -20,22 +20,43 @@ def test_the_target_is_the_other_arguments_in_plain_words() -> None:
     assert target_of({"file": "id", "meta": {"a": 1}}, [("file",)]) == ""
 
 
-def test_a_messenger_reads_the_file_as_text() -> None:
+def test_free_text_is_left_out_of_the_target_not_cut() -> None:
+    long = "Please upload this to the shared folder " * 4
+    assert target_of({"folder": "Reports", "note": long, "file": "x"}, [("file",)]) == (
+        "folder: Reports"
+    )
+
+
+def test_invisible_and_bidi_characters_never_reach_the_card() -> None:
+    # U+202E turns "gpj.exe" around on screen; U+200B hides between letters.
+    assert plain("invoice‮gpj.exe", 200) == "invoice gpj.exe"
+    assert plain("de​ck.pptx", 200) == "de ck.pptx"
+    assert target_of({"path": "/a‮/b", "file": "x"}, [("file",)]) == "path: /a /b"
+
+
+def test_a_messenger_reads_every_file_as_text() -> None:
     payload = {
-        "file": {
-            "file_id": str(uuid.uuid4()),
-            "name": "deck.pptx",
-            "size": 2_500_000,
-            "mime_type": "x",
-            "target": "itemId: 01ABC",
-        },
-        "previews": [str(uuid.uuid4())],
+        "files": [
+            {
+                "file_id": str(uuid.uuid4()),
+                "name": "deck.pptx",
+                "size": 2_500_000,
+                "mime_type": "x",
+                "resolved": True,
+            },
+            {"reference": "/workspace/output/gone.pptx", "resolved": False},
+        ],
+        "file_target": "itemId: 01ABC",
     }
-    assert file_line(payload) == "File: deck.pptx (2.4 MB) → itemId: 01ABC"
-    assert file_line({}) == ""
+    assert file_lines(payload) == [
+        "File: deck.pptx (2.4 MB)",
+        "File not resolved: /workspace/output/gone.pptx",
+        "Target: itemId: 01ABC",
+    ]
+    assert file_lines({}) == []
 
 
-def test_the_messenger_notice_carries_the_file_line() -> None:
+def test_the_messenger_notice_carries_the_file_lines() -> None:
     from oc8.channels.dispatch import notice_for
 
     approval = m.ApprovalRequest(
@@ -47,12 +68,13 @@ def test_the_messenger_notice_carries_the_file_line() -> None:
         detail="Replace 01ABC?",
         payload={
             "tool": "files_update_content",
-            "file": {"file_id": "f", "name": "deck.pptx", "size": 900, "target": "itemId: 01"},
+            "files": [{"file_id": "f", "name": "deck.pptx", "size": 900, "resolved": True}],
+            "file_target": "itemId: 01",
         },
         status="pending",
     )
 
     notice = notice_for(approval)
 
-    assert notice.detail == "Replace 01ABC?\nFile: deck.pptx (900 bytes) → itemId: 01"
+    assert notice.detail == "Replace 01ABC?\nFile: deck.pptx (900 bytes)\nTarget: itemId: 01"
     assert notice.redacted().detail == ""
