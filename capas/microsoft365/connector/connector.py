@@ -58,6 +58,7 @@ from oc8.knowledge.connectors.base import (
 from oc8.oauth.http import get_client
 
 from .access import AccessRun, GraphSession
+from .principals import MicrosoftPrincipalResolver
 
 # Pinned to an explicit name, NOT `__name__`: after the package restructure this
 # module's `__name__` is the generic `connector.connector`, which every other
@@ -616,3 +617,5 @@ class Microsoft365FilesConnector:
 
 def register(contrib: Any) -> None:
     contrib.add_connector(Microsoft365FilesConnector())
+    # Who a person is for these sources: their Entra user, groups and tenant.
+    contrib.add_principal_resolver(MicrosoftPrincipalResolver())
