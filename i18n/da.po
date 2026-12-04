@@ -3508,6 +3508,11 @@ msgstr "Kunne ikke tilføje kilde."
 msgid "File is too large"
 msgstr "Filen er for stor"
 
+#, fuzzy
+#| msgid "Agent restored"
+msgid "File not resolved"
+msgstr "Agent gendannet"
+
 msgid "File truncated for display."
 msgstr "Fil afkortet til visning."
 
@@ -3516,6 +3521,11 @@ msgstr "Filer"
 
 msgid "Files can be attached once the question is answered."
 msgstr ""
+
+#, fuzzy
+#| msgid "File is too large"
+msgid "Files to upload"
+msgstr "Filen er for stor"
 
 msgid "Fill in provider, model pattern, and valid prices."
 msgstr "Udfyld udbyder, modelmønster og gyldige priser."
@@ -5535,6 +5545,9 @@ msgstr "Kun on-prem-modeller tilbydes: denne installation leder hvert embedding 
 msgid "Only the beginning of the answer is shown."
 msgstr ""
 
+msgid "Only the first 3 files get a preview."
+msgstr ""
+
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
@@ -5744,6 +5757,11 @@ msgstr ""
 
 msgid "Owner"
 msgstr ""
+
+#, fuzzy
+#| msgid "Page "
+msgid "Page"
+msgstr "Side "
 
 msgid "Page "
 msgstr "Side "
@@ -5955,6 +5973,11 @@ msgstr "Plugin-opsætning mislykkedes."
 msgid "Preference router"
 msgstr ""
 
+#, fuzzy
+#| msgid "Building preview…"
+msgid "Preparing a preview …"
+msgstr "Bygger forhåndsvisning…"
+
 msgid "Preparing a proposal"
 msgstr ""
 
@@ -5974,12 +5997,22 @@ msgid "Preview"
 msgstr "Forhåndsvisning"
 
 #, fuzzy
+#| msgid "Not available: "
+msgid "Preview not available"
+msgstr "Ikke tilgængelig: "
+
+#, fuzzy
 #| msgid "Preset saved"
 msgid "Preview setting saved"
 msgstr "Preset gemt"
 
 msgid "Preview unavailable"
 msgstr ""
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Previews are switched off."
+msgstr "Preset gemt"
 
 msgid "Previous"
 msgstr "Forrige"
@@ -6442,6 +6475,9 @@ msgid "Rename department"
 msgstr "Omdøb afdeling"
 
 msgid "Rename this chat…"
+msgstr ""
+
+msgid "Rendering took too long."
 msgstr ""
 
 msgid "Repeat your password"
@@ -7936,6 +7972,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
+msgid "The file could not be rendered."
+msgstr "Rollelisten kunne ikke indlæses."
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
 msgid "The folder could not be loaded. Try again."
 msgstr "Rollelisten kunne ikke indlæses."
 
@@ -8035,6 +8076,11 @@ msgstr ""
 
 msgid "The preview tried to open another page and was stopped."
 msgstr ""
+
+#, fuzzy
+#| msgid "No Capas installed yet."
+msgid "The preview was not finished."
+msgstr "Endnu ingen Capas installeret."
 
 msgid "The project could not be saved. Check the name and try again."
 msgstr ""
@@ -8149,6 +8195,11 @@ msgstr ""
 
 msgid "their own login"
 msgstr ""
+
+#, fuzzy
+#| msgid "No inline preview for this file type -- download it instead."
+msgid "There is no preview for this type of file."
+msgstr "Ingen inline-forhåndsvisning for denne filtype -- download den i stedet."
 
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
 msgstr "Disse beskriver, hvad en AGENT må i Deres systemer. De gives aldrig til et menneske, og de kan altid kun trække fra: hvad en agent faktisk gør, er denne mængde skåret med rammerne fra dens afdeling og dens egen indsnævring."
@@ -8366,6 +8417,9 @@ msgstr ""
 
 msgid "This function is read-only in the plugin's manifest; it has no modify action."
 msgstr "Denne funktion er skrivebeskyttet i pluginnets manifest; den har ingen ændringshandling."
+
+msgid "This installation cannot render documents."
+msgstr ""
 
 #, fuzzy
 #| msgid "This runtime is no longer available."

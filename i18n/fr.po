@@ -3882,6 +3882,10 @@ msgid "File is too large"
 msgstr "Le fichier est trop volumineux"
 
 #, fuzzy
+msgid "File not resolved"
+msgstr "Agent restauré"
+
+#, fuzzy
 msgid "File truncated for display."
 msgstr "Fichier tronqué pour l'affichage."
 
@@ -3892,6 +3896,10 @@ msgstr "Fichiers"
 #, fuzzy
 msgid "Files can be attached once the question is answered."
 msgstr "Des fichiers peuvent être joints une fois la question traitée."
+
+#, fuzzy
+msgid "Files to upload"
+msgstr "Le fichier est trop volumineux"
 
 #, fuzzy
 msgid "Fill in provider, model pattern, and valid prices."
@@ -6160,6 +6168,9 @@ msgstr "Seuls les modèles sur site sont proposés : le déploiement fait passe
 msgid "Only the beginning of the answer is shown."
 msgstr "Seul le début de la réponse est affiché."
 
+msgid "Only the first 3 files get a preview."
+msgstr ""
+
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
@@ -6371,6 +6382,10 @@ msgstr ""
 
 msgid "Owner"
 msgstr ""
+
+#, fuzzy
+msgid "Page"
+msgstr "Page "
 
 #, fuzzy
 msgid "Page "
@@ -6609,6 +6624,10 @@ msgid "Preference router"
 msgstr "Routeur de préférences"
 
 #, fuzzy
+msgid "Preparing a preview …"
+msgstr "Création de l'aperçu…"
+
+#, fuzzy
 msgid "Preparing a proposal"
 msgstr "Préparation de la proposition"
 
@@ -6633,12 +6652,20 @@ msgid "Preview"
 msgstr "Aperçu"
 
 #, fuzzy
+msgid "Preview not available"
+msgstr "Aperçu indisponible"
+
+#, fuzzy
 msgid "Preview setting saved"
 msgstr "Préréglage enregistré"
 
 #, fuzzy
 msgid "Preview unavailable"
 msgstr "Aperçu indisponible"
+
+#, fuzzy
+msgid "Previews are switched off."
+msgstr "Préréglage enregistré"
 
 #, fuzzy
 msgid "Previous"
@@ -7141,6 +7168,9 @@ msgstr "Renommer le département"
 #, fuzzy
 msgid "Rename this chat…"
 msgstr "Renommer ce chat…"
+
+msgid "Rendering took too long."
+msgstr ""
 
 #, fuzzy
 msgid "Repeat your password"
@@ -8803,6 +8833,10 @@ msgid "The event listens on the agent's own login for its system, and the agent 
 msgstr ""
 
 #, fuzzy
+msgid "The file could not be rendered."
+msgstr "L'appel n'a pas pu être effectué."
+
+#, fuzzy
 msgid "The folder could not be loaded. Try again."
 msgstr "Le dossier n'a pas pu être chargé. Réessayez."
 
@@ -8910,6 +8944,10 @@ msgstr "Les autorisations n'ont pas été accordées. Reconnectez-vous et autori
 
 msgid "The preview tried to open another page and was stopped."
 msgstr ""
+
+#, fuzzy
+msgid "The preview was not finished."
+msgstr "L'exécution est déjà terminée."
 
 #, fuzzy
 msgid "The project could not be saved. Check the name and try again."
@@ -9045,6 +9083,10 @@ msgstr "Le choix habituel"
 #, fuzzy
 msgid "their own login"
 msgstr "Sans connexion"
+
+#, fuzzy
+msgid "There is no preview for this type of file."
+msgstr "Aucun aperçu intégré pour ce type de fichier : téléchargez-le plutôt."
 
 #, fuzzy
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
@@ -9281,6 +9323,9 @@ msgstr "Ce dossier est vide."
 #, fuzzy
 msgid "This function is read-only in the plugin's manifest; it has no modify action."
 msgstr "Cette fonction est en lecture seule dans le manifeste du plugin ; aucune action de modification."
+
+msgid "This installation cannot render documents."
+msgstr ""
 
 #, fuzzy
 msgid "This integration is not available yet."

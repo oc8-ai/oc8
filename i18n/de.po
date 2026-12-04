@@ -3276,6 +3276,11 @@ msgstr "Datei aus einer Quelle"
 msgid "File is too large"
 msgstr "Datei ist zu groß"
 
+#, fuzzy
+#| msgid "Agent restored"
+msgid "File not resolved"
+msgstr "Agent wiederhergestellt"
+
 msgid "File truncated for display."
 msgstr "Datei für die Anzeige gekürzt."
 
@@ -3284,6 +3289,11 @@ msgstr "Dateien"
 
 msgid "Files can be attached once the question is answered."
 msgstr "Dateien kannst du anhängen, sobald die Frage beantwortet ist."
+
+#, fuzzy
+#| msgid "File is too large"
+msgid "Files to upload"
+msgstr "Datei ist zu groß"
 
 msgid "Fill in provider, model pattern, and valid prices."
 msgstr "Anbieter, Modell-Muster und gültige Preise eingeben."
@@ -5209,6 +5219,9 @@ msgstr "Es werden nur On-Prem-Modelle angeboten: dieses Deployment leitet jedes 
 msgid "Only the beginning of the answer is shown."
 msgstr "Es wird nur der Anfang der Antwort gezeigt."
 
+msgid "Only the first 3 files get a preview."
+msgstr ""
+
 msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
@@ -5402,6 +5415,11 @@ msgstr ""
 
 msgid "Owner"
 msgstr ""
+
+#, fuzzy
+#| msgid "Page "
+msgid "Page"
+msgstr "Seite "
 
 msgid "Page "
 msgstr "Seite "
@@ -5607,6 +5625,11 @@ msgstr "Tool-Einrichtung fehlgeschlagen."
 msgid "Preference router"
 msgstr "Preference-Router"
 
+#, fuzzy
+#| msgid "Building preview…"
+msgid "Preparing a preview …"
+msgstr "Vorschau wird erstellt…"
+
 msgid "Preparing a proposal"
 msgstr "Bereitet einen Vorschlag vor"
 
@@ -5626,12 +5649,22 @@ msgid "Preview"
 msgstr "Vorschau"
 
 #, fuzzy
+#| msgid "Preview unavailable"
+msgid "Preview not available"
+msgstr "Vorschau nicht verfügbar"
+
+#, fuzzy
 #| msgid "Preset saved"
 msgid "Preview setting saved"
 msgstr "Preset gespeichert"
 
 msgid "Preview unavailable"
 msgstr "Vorschau nicht verfügbar"
+
+#, fuzzy
+#| msgid "Preset saved"
+msgid "Previews are switched off."
+msgstr "Preset gespeichert"
 
 msgid "Previous"
 msgstr "Zurück"
@@ -6055,6 +6088,9 @@ msgstr "Abteilung umbenennen"
 
 msgid "Rename this chat…"
 msgstr "Diesen Chat umbenennen …"
+
+msgid "Rendering took too long."
+msgstr ""
 
 msgid "Repeat your password"
 msgstr "Wiederhole dein Passwort"
@@ -7474,6 +7510,11 @@ msgstr "Die Endpunkte sind gespeichert."
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
 
+#, fuzzy
+#| msgid "The call could not be made."
+msgid "The file could not be rendered."
+msgstr "Der Aufruf war nicht möglich."
+
 msgid "The folder could not be loaded. Try again."
 msgstr "Der Ordner konnte nicht geladen werden. Versuch es noch einmal."
 
@@ -7563,6 +7604,11 @@ msgstr "Die Berechtigungen wurden nicht erteilt. Bitte melde dich erneut an und 
 
 msgid "The preview tried to open another page and was stopped."
 msgstr ""
+
+#, fuzzy
+#| msgid "The run has already finished."
+msgid "The preview was not finished."
+msgstr "Der Lauf ist schon fertig."
 
 msgid "The project could not be saved. Check the name and try again."
 msgstr "Das Projekt konnte nicht gespeichert werden. Prüf den Namen und versuch es noch einmal."
@@ -7669,6 +7715,11 @@ msgstr "Der Normalfall"
 #| msgid "No login"
 msgid "their own login"
 msgstr "Keine Anmeldung"
+
+#, fuzzy
+#| msgid "No inline preview for this file type -- download it instead."
+msgid "There is no preview for this type of file."
+msgstr "Keine Inline-Vorschau für diesen Dateityp — lade die Datei herunter."
 
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
 msgstr "Diese beschreiben, was ein AGENT in deinen Systemen tun darf. Sie werden nie an einen Menschen vergeben und können immer nur einschränken: Was ein Agent tatsächlich tut, ist diese Menge, geschnitten mit dem Rahmen seiner Abteilung und seiner eigenen Einschränkung."
@@ -7876,6 +7927,9 @@ msgstr "Dieser Ordner ist leer."
 
 msgid "This function is read-only in the plugin's manifest; it has no modify action."
 msgstr "Diese Funktion ist laut Plugin-Manifest nur lesend; es gibt keine Verändern-Aktion dafür."
+
+msgid "This installation cannot render documents."
+msgstr ""
 
 msgid "This integration is not available yet."
 msgstr "Diese Integration ist noch nicht verfügbar."
