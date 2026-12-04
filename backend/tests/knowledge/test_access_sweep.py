@@ -9,12 +9,14 @@ read. It never deletes: deletion belongs to the change stream and reconcile.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, func, select, text, update
+from sqlalchemy.engine import Engine
 
 from oc8 import models as m
 from oc8.knowledge.connectors import registry
@@ -24,6 +26,7 @@ from oc8.knowledge.ingest import (
     hold_source_access,
     ingest_raw_document,
     run_access_sweep,
+    write_document_access,
 )
 from oc8.knowledge.worker import ingest_job
 from oc8.models.knowledge import EMBED_DIM
@@ -145,6 +148,23 @@ async def _rows(db: Any, ds: Any) -> dict[tuple[uuid.UUID, str], tuple[list[str]
     return {(r.kb_id, r.source_uri): (sorted(r.principals), r.complete) for r in res.scalars()}
 
 
+async def _age(db: Any, ds: m.DataSource) -> None:
+    """Date the source's stored lists an hour back, before any sweep to come."""
+    await db.execute(
+        update(m.KbDocumentAccess)
+        .where(m.KbDocumentAccess.data_source_id == ds.id)
+        .values(updated_at=func.now() - dt.timedelta(hours=1))
+    )
+
+
+async def _sweep(db: Any, tenant: uuid.UUID, ds: m.DataSource) -> Any:
+    """Commit what the test wrote, so the sweep's read phase -- a session of its
+    own -- sees it, re-bind the tenant (the GUC is transaction-local) and sweep."""
+    await db.commit()
+    await db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)})
+    return await run_access_sweep(db, ds)
+
+
 @pytest.fixture(autouse=True)
 def _router(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("oc8.knowledge.ingest.get_model_router", lambda: _FakeEmbedRouter())
@@ -161,7 +181,7 @@ async def test_sweep_applies_a_revoked_grant(
         stub = _SweepStub({"doc://a": (_access("p:alice"), _hash("alpha"))})
         monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
 
-        report = await run_access_sweep(db, ds)
+        report = await _sweep(db, tenant, ds)
 
         assert (await _rows(db, ds))[(kb.id, "doc://a")] == (["p:alice"], True)
         assert report.swept == 1
@@ -183,7 +203,7 @@ async def test_sweep_hides_a_document_it_could_not_read(
         stub = _SweepStub({"doc://a": (_access("p:alice"), _hash("alpha"))})
         monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
 
-        report = await run_access_sweep(db, ds)
+        report = await _sweep(db, tenant, ds)
 
         rows = await _rows(db, ds)
         for base in (kb, kb2):
@@ -209,20 +229,22 @@ async def test_sweep_widens_only_the_held_version(
         # A wider list read for a NEWER version the base does not hold yet.
         newer = _SweepStub({"doc://a": (_access("p:alice", "p:bob"), _hash("alpha v2"))})
         monkeypatch.setitem(registry._CONNECTORS, STUB, newer)
-        report = await run_access_sweep(db, ds)
+        report = await _sweep(db, tenant, ds)
         assert (await _rows(db, ds))[(kb.id, "doc://a")] == (["p:alice"], True)
         assert report.widened == 0
 
         # No version at all: narrowing only, too.
         unknown = _SweepStub({"doc://a": (_access("p:alice", "p:bob"), None)})
         monkeypatch.setitem(registry._CONNECTORS, STUB, unknown)
-        await run_access_sweep(db, ds)
+        await _sweep(db, tenant, ds)
         assert (await _rows(db, ds))[(kb.id, "doc://a")] == (["p:alice"], True)
 
-        # The version the base holds: the list applies in full.
+        # The version the base holds: the list applies in full -- to a list
+        # written before the sweep started.
+        await _age(db, ds)
         held = _SweepStub({"doc://a": (_access("p:alice", "p:bob"), _hash("alpha"))})
         monkeypatch.setitem(registry._CONNECTORS, STUB, held)
-        report = await run_access_sweep(db, ds)
+        report = await _sweep(db, tenant, ds)
         assert (await _rows(db, ds))[(kb.id, "doc://a")] == (["p:alice", "p:bob"], True)
         assert report.widened == 1
 
@@ -249,7 +271,7 @@ async def test_sweep_asks_for_every_live_document_and_gives_a_row_to_one_without
         )
         monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
 
-        await run_access_sweep(db, ds)
+        await _sweep(db, tenant, ds)
 
         assert sorted(stub.asked[0]) == ["doc://old", "doc://other"]
         rows = await _rows(db, ds)
@@ -274,7 +296,7 @@ async def test_a_failed_sweep_keeps_what_it_applied_and_hides_nothing(
         )
         monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
 
-        report = await run_access_sweep(db, ds)
+        report = await _sweep(db, tenant, ds)
 
         rows = await _rows(db, ds)
         first, second = sorted(stub.asked[0])
@@ -379,3 +401,101 @@ async def test_worker_fails_a_sweep_job_whose_connector_failed(
         assert "graph down" in done.stats["error"]
         # A failed sweep hides nothing it did not read.
         assert (await _rows(db, ds))[(kb.id, "doc://a")] == (["p:alice"], True)
+
+
+class _NarrowedMidSweep(_SweepStub):
+    """Reads a wide list, then -- before handing it over -- a sync in another
+    session narrows the same version's stored list and commits."""
+
+    def __init__(self, app_session: AppSessionFactory, tenant: uuid.UUID, ds_id: uuid.UUID) -> None:
+        super().__init__({})
+        self.app_session = app_session
+        self.tenant = tenant
+        self.ds_id = ds_id
+
+    async def sweep_access(self, config: dict[str, Any], auth: Any, uris: list[str]) -> Any:
+        stale = _access("p:alice", "p:bob")
+        async with self.app_session(self.tenant) as other:
+            source = await other.get(m.DataSource, self.ds_id)
+            for base in await other.scalars(
+                select(m.KbDocumentAccess.kb_id).where(
+                    m.KbDocumentAccess.data_source_id == self.ds_id
+                )
+            ):
+                await write_document_access(
+                    other,
+                    data_source=source,
+                    kb_id=base,
+                    source_uri="doc://a",
+                    access=_access("p:alice"),
+                )
+        yield "doc://a", stale, _hash("alpha")
+
+
+async def test_a_list_narrowed_mid_sweep_is_not_widened_again(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        (kb,), ds = await _setup(db, tenant)
+        await _ingest(db, tenant, ds, kb, "doc://a", "alpha", _access("p:alice", "p:bob"))
+        await _age(db, ds)
+    monkeypatch.setitem(registry._CONNECTORS, STUB, _NarrowedMidSweep(app_session, tenant, ds.id))
+
+    async with app_session(tenant) as db:
+        source = await db.get(m.DataSource, ds.id)
+        report = await run_access_sweep(db, source)
+
+    async with app_session(tenant) as db:
+        assert (await _rows(db, ds))[(kb.id, "doc://a")] == (["p:alice"], True)
+    assert report.widened == 0
+
+
+class _TokenRefreshing(_SweepStub):
+    """Does what a token refresh does in the read phase: locks the source's
+    `oauth_connection` row through the session the auth context was given."""
+
+    async def sweep_access(self, config: dict[str, Any], auth: Any, uris: list[str]) -> Any:
+        await auth._db.execute(text("SELECT 1 FROM oauth_connection WHERE false FOR UPDATE"))
+        async for item in super().sweep_access(config, auth, uris):
+            yield item
+
+
+async def test_no_oauth_lock_is_held_while_the_source_lock_is_requested(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        (kb,), ds = await _setup(db, tenant)
+        await _ingest(db, tenant, ds, kb, "doc://a", "alpha", _access("p:alice", "p:bob"))
+    stub = _TokenRefreshing({"doc://a": (_access("p:alice"), _hash("alpha"))})
+    monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+
+    open_oauth: set[int] = set()
+    seen: list[str] = []
+    held_at_request: list[bool] = []
+
+    def before(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        if "oauth_connection" in statement and "FOR UPDATE" in statement:
+            open_oauth.add(id(conn.connection.dbapi_connection))
+            seen.append("oauth")
+        if "knowledge_source_access" in statement and "_shared" not in statement:
+            held_at_request.append(bool(open_oauth))
+
+    def ended(conn: Any) -> None:
+        open_oauth.discard(id(conn.connection.dbapi_connection))
+
+    event.listen(Engine, "before_cursor_execute", before)
+    event.listen(Engine, "commit", ended)
+    event.listen(Engine, "rollback", ended)
+    try:
+        async with app_session(tenant) as db:
+            source = await db.get(m.DataSource, ds.id)
+            await run_access_sweep(db, source)
+    finally:
+        event.remove(Engine, "before_cursor_execute", before)
+        event.remove(Engine, "commit", ended)
+        event.remove(Engine, "rollback", ended)
+
+    assert seen == ["oauth"]  # not vacuous: the read phase did lock it
+    assert held_at_request == [False]

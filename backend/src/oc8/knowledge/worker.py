@@ -33,8 +33,9 @@ from oc8.knowledge.connectors.base import RawDocument
 from oc8.knowledge.ingest import (
     ACCESS_SWEEP_JOB,
     IngestionError,
+    apply_access_sweep,
     ingest_raw_document,
-    run_access_sweep,
+    read_source_access,
     run_source_sync,
 )
 from oc8.runtime.queue import RunMessage, RunQueue
@@ -200,6 +201,8 @@ async def ingest_access_sweep(message: RunMessage) -> None:
 
     Claimed in a short transaction of its own first, for the reason `ingest_job`
     gives; it names no base, since a sweep covers every base the source feeds.
+    Then the connector is read in a transaction of its own, and the lists are
+    applied in a third.
     The sweep's counts land in the job's stats; a connector failure fails it."""
     job_id = uuid.UUID(message["run_id"])
     tenant_id = uuid.UUID(message["tenant_id"])
@@ -219,18 +222,22 @@ async def ingest_access_sweep(message: RunMessage) -> None:
             job.stats = {**(job.stats or {}), "error": error}
             return  # tenant_session commits the failed job
         job.status = "running"
+        source_id = job.data_source_id
 
     try:
+        # The read in a transaction of its own, ended before the apply below
+        # takes the source lock (`ingest.read_source_access`).
+        read = await read_source_access(tenant_id, source_id)
         async with tenant_session(tenant_id) as db:
             job = await db.get(m.IngestionJob, job_id)
             if job is None or job.status != "running":
                 return  # a reclaimer failed it meanwhile
-            ds = await db.get(m.DataSource, job.data_source_id)
+            ds = await db.get(m.DataSource, source_id)
             if ds is None or ds.deleted_at is not None:
                 job.status = "failed"
                 job.stats = {**(job.stats or {}), "error": "data source no longer exists"}
                 return
-            report = await run_access_sweep(db, ds)
+            report = await apply_access_sweep(db, ds, read)
             job.stats = {"kind": ACCESS_SWEEP_JOB, **report.stats()}
             job.status = "failed" if report.error is not None else "succeeded"
     except Exception:

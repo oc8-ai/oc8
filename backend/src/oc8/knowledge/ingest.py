@@ -13,8 +13,9 @@ import hashlib
 import io
 import logging
 import uuid
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from collections.abc import Collection
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
 
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.db.session import tenant_session
 from oc8.knowledge.chunks import live_chunks, live_source_uris
 from oc8.knowledge.connectors.base import (
     AuthContext,
@@ -560,6 +562,7 @@ async def _apply_versioned_access(
     access: DocumentAccess | None,
     content_hash: str | None,
     held: dict[uuid.UUID, set[str | None]],
+    narrow_only: Collection[uuid.UUID] = (),
 ) -> bool:
     """Apply a list that belongs to one content version, to every base holding
     the document.
@@ -570,13 +573,14 @@ async def _apply_versioned_access(
     what that base serves. Every other base, and every base when the version is
     unknown (`None`), only narrows (`_narrow_access`): a wider list for another
     version would show old content to people the source never showed it to. A
-    base without live chunks of the document gets no row. Returns whether any
-    base holds it.
+    base without live chunks of the document gets no row. A base in
+    `narrow_only` only narrows whatever it holds (a list written there after
+    this one was read). Returns whether any base holds it.
     """
     if not data_source.follow_source_access:
         return False
     for base, versions in held.items():
-        if content_hash is not None and versions == {content_hash}:
+        if content_hash is not None and versions == {content_hash} and base not in narrow_only:
             await write_document_access(
                 db, data_source=data_source, kb_id=base, source_uri=source_uri, access=access
             )
@@ -1213,11 +1217,38 @@ class SweepReport:
         return out
 
 
+#: Subtracted from the database clock when a sweep starts: access rows are
+#: stamped with the worker's clock (`write_document_access`), which may run a
+#: little behind the database's. Too large costs only a widening deferred to
+#: the next sweep; too small could re-widen a list narrowed mid-sweep.
+_SWEEP_CLOCK_MARGIN = timedelta(minutes=2)
+
+
+@dataclass
+class AccessRead:
+    """What the read phase of a sweep learned, before anything is applied.
+
+    `started` is when it began, from the database clock less a margin: a stored
+    list written at or after it may be newer than what the connector read, and
+    only narrows. `answered` maps each URI the connector answered for to its
+    list and content version; `error` is set when the connector failed."""
+
+    started: datetime
+    uris: list[str]
+    answered: dict[str, tuple[DocumentAccess | None, str | None]] = field(default_factory=dict)
+    error: str | None = None
+
+
 async def _stored_lists(
     db: AsyncSession, *, data_source: m.DataSource, source_uri: str
-) -> dict[uuid.UUID, tuple[frozenset[str], bool]]:
+) -> dict[uuid.UUID, tuple[frozenset[str], bool, datetime]]:
     rows = await db.execute(
-        select(m.KbDocumentAccess.kb_id, m.KbDocumentAccess.principals, m.KbDocumentAccess.complete)
+        select(
+            m.KbDocumentAccess.kb_id,
+            m.KbDocumentAccess.principals,
+            m.KbDocumentAccess.complete,
+            m.KbDocumentAccess.updated_at,
+        )
         .where(
             m.KbDocumentAccess.tenant_id == data_source.tenant_id,
             m.KbDocumentAccess.data_source_id == data_source.id,
@@ -1225,7 +1256,10 @@ async def _stored_lists(
         )
         .execution_options(populate_existing=True)
     )
-    return {base: (frozenset(who), bool(complete)) for base, who, complete in rows.all()}
+    return {
+        base: (frozenset(who), bool(complete), stamped)
+        for base, who, complete, stamped in rows.all()
+    }
 
 
 async def _sweep_one(
@@ -1235,10 +1269,13 @@ async def _sweep_one(
     source_uri: str,
     access: DocumentAccess | None,
     content_hash: str | None,
+    started: datetime,
     report: SweepReport,
 ) -> bool:
     """Apply one swept list to every base holding the document, counting what
-    changed. Returns whether any base holds it."""
+    changed. A base whose stored list was written since the sweep started only
+    narrows: that list may be newer than the one read. Returns whether any base
+    holds the document."""
     held = await _held_versions(
         db, tenant_id=data_source.tenant_id, data_source=data_source, source_uri=source_uri
     )
@@ -1252,15 +1289,94 @@ async def _sweep_one(
         access=access,
         content_hash=content_hash,
         held=held,
+        narrow_only={base for base, (_, _, stamped) in before.items() if stamped >= started},
     )
     after = await _stored_lists(db, data_source=data_source, source_uri=source_uri)
-    for base, (who, complete) in after.items():
-        was, was_complete = before.get(base, (frozenset(), False))
+    for base, (who, complete, _) in after.items():
+        was, was_complete, _ = before.get(base, (frozenset(), False, started))
         if who - was or (complete and not was_complete):
             report.widened += 1
         if was - who or (was_complete and not complete):
             report.narrowed += 1
     return True
+
+
+async def read_source_access(tenant_id: uuid.UUID, data_source_id: uuid.UUID) -> AccessRead:
+    """The read phase of an access sweep, in a transaction of its own.
+
+    It ends before the apply phase takes the source's access lock, so nothing
+    it locked -- a token refresh locks its `oauth_connection` row -- is held
+    while that lock is waited for, and no transaction stays open for the
+    connector's network reads beyond this one, which takes no lock of the
+    knowledge tables."""
+    async with tenant_session(tenant_id) as db:
+        clock = await db.scalar(select(func.clock_timestamp()))
+        read = AccessRead(started=clock - _SWEEP_CLOCK_MARGIN, uris=[])
+        ds = await db.get(m.DataSource, data_source_id)
+        if ds is None or ds.deleted_at is not None or not ds.follow_source_access:
+            return read
+        read.uris = await live_source_uris(db, tenant_id=tenant_id, data_source_id=ds.id)
+        wanted = set(read.uris)
+        try:
+            connector = await resolve_connector(db, tenant_id=tenant_id, type_id=ds.connector_type)
+            sweep = getattr(connector, "sweep_access", None)
+            if not callable(sweep):
+                raise ConnectorError("this source's connector cannot read access lists again")
+            if read.uris:
+                auth = SourceAuthContext(
+                    db, tenant_id=tenant_id, connection_id=ds.oauth_connection_id
+                )
+                async for uri, access, content_hash in sweep(ds.config, auth, list(read.uris)):
+                    if uri in wanted:
+                        read.answered[uri] = (access, content_hash)
+        except Exception as exc:
+            read.error = str(exc) or type(exc).__name__
+            logger.warning("knowledge: access sweep of source %s failed: %s", ds.id, exc)
+    return read
+
+
+async def apply_access_sweep(
+    db: AsyncSession, data_source: m.DataSource, read: AccessRead
+) -> SweepReport:
+    """The apply phase: every list read, then every URI left unanswered hidden
+    (only after a read that did not fail). Under the source's exclusive access
+    lock (`hold_source_access`), so it waits for any sync of the source in
+    flight and measures against what that sync committed. Flush-only."""
+    report = SweepReport()
+    if read.error is not None:
+        report.errors += 1
+        report.error = read.error
+    if not data_source.follow_source_access:
+        return report
+    await hold_source_access(db, data_source.id, exclusive=True)
+    for uri, (access, content_hash) in read.answered.items():
+        if await _sweep_one(
+            db,
+            data_source=data_source,
+            source_uri=uri,
+            access=access,
+            content_hash=content_hash,
+            started=read.started,
+            report=report,
+        ):
+            report.swept += 1
+    if read.error is None:
+        for uri in read.uris:
+            if uri in read.answered:
+                continue
+            # Narrowed to nothing, so it cannot widen anything either.
+            if await _sweep_one(
+                db,
+                data_source=data_source,
+                source_uri=uri,
+                access=None,
+                content_hash=None,
+                started=read.started,
+                report=report,
+            ):
+                report.hidden_missing += 1
+    await db.flush()
+    return report
 
 
 async def run_access_sweep(db: AsyncSession, data_source: m.DataSource) -> SweepReport:
@@ -1272,68 +1388,18 @@ async def run_access_sweep(db: AsyncSession, data_source: m.DataSource) -> Sweep
     list gets one. The connector's `sweep_access` (`AccessSweepingConnector`)
     answers each with the list and the content version it was read against, and
     each is applied like a streamed access change (`_apply_versioned_access`):
-    in full only where a base holds exactly that version, else narrowing. A URI
-    it does not answer for is hidden in every base, never deleted.
+    in full only where a base holds exactly that version and its stored list
+    was not written since the sweep started, else narrowing. A URI it does not
+    answer for is hidden in every base, never deleted.
 
-    The connector is read first, holding no lock; the lists are applied under
-    the source's exclusive access lock (`hold_source_access`), so they wait for
-    any sync of the source in flight and are measured against what it
-    committed. A connector failure fails the sweep: what was read before it is
-    still applied (true facts), and nothing is hidden. Flush-only.
+    Two phases: `read_source_access` in a transaction of its own that has ended
+    before `apply_access_sweep` takes the source lock in `db`. `db` must hold
+    no lock when this is called (the worker calls the two phases itself, in
+    fresh sessions). A connector failure fails the sweep: what was read before
+    it is still applied (true facts), and nothing is hidden.
     """
-    report = SweepReport()
-    if not data_source.follow_source_access:
-        return report
-    tenant_id = data_source.tenant_id
-    uris = await live_source_uris(db, tenant_id=tenant_id, data_source_id=data_source.id)
-    wanted = set(uris)
-    answered: dict[str, tuple[DocumentAccess | None, str | None]] = {}
-    try:
-        connector = await resolve_connector(
-            db, tenant_id=tenant_id, type_id=data_source.connector_type
-        )
-        sweep = getattr(connector, "sweep_access", None)
-        if not callable(sweep):
-            raise ConnectorError("this source's connector cannot read access lists again")
-        if uris:
-            auth = SourceAuthContext(
-                db, tenant_id=tenant_id, connection_id=data_source.oauth_connection_id
-            )
-            async for uri, access, content_hash in sweep(data_source.config, auth, list(uris)):
-                if uri in wanted:
-                    answered[uri] = (access, content_hash)
-    except Exception as exc:
-        report.errors += 1
-        report.error = str(exc) or type(exc).__name__
-        logger.warning("knowledge: access sweep of source %s failed: %s", data_source.id, exc)
-
-    await hold_source_access(db, data_source.id, exclusive=True)
-    for uri, (access, content_hash) in answered.items():
-        if await _sweep_one(
-            db,
-            data_source=data_source,
-            source_uri=uri,
-            access=access,
-            content_hash=content_hash,
-            report=report,
-        ):
-            report.swept += 1
-    if report.error is None:
-        for uri in uris:
-            if uri in answered:
-                continue
-            # Narrowed to nothing, so it cannot widen anything either.
-            if await _sweep_one(
-                db,
-                data_source=data_source,
-                source_uri=uri,
-                access=None,
-                content_hash=None,
-                report=report,
-            ):
-                report.hidden_missing += 1
-    await db.flush()
-    return report
+    read = await read_source_access(data_source.tenant_id, data_source.id)
+    return await apply_access_sweep(db, data_source, read)
 
 
 def check_embedding_fits(embedding: list[float] | None, *, model: str) -> list[float] | None:

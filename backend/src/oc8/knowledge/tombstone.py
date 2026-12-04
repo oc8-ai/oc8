@@ -26,7 +26,9 @@ tombstoned now and reduced by the sweep only after a grace window, during which
         ->  the tenant audit lock
 
 The source access lock (`ingest.hold_source_access`) is taken only by a sync
-and the access sweep, before anything else.
+and the access sweep, before anything else. The sweep reads its connector --
+token refreshes, which lock `oauth_connection`, included -- in a transaction
+that has ended before it asks for that lock.
 
 Every path that removes knowledge takes these in that order, and each object only
 counts the FIRST time it is acquired. `recompute_freshness` is where the middle
