@@ -277,7 +277,10 @@ async def write_document_access(
         "source_uri": source_uri,
         "principals": principals,
         "complete": complete,
-        "updated_at": datetime.now(tz=UTC),
+        # The database clock at the moment of the write (not `now()`, the
+        # transaction's start): an access sweep compares it with its own start,
+        # read from the same clock (`AccessRead.started`).
+        "updated_at": func.clock_timestamp(),
     }
     stmt = pg_insert(m.KbDocumentAccess).values(id=uuid.uuid4(), **values)
     await db.execute(
@@ -1217,21 +1220,22 @@ class SweepReport:
         return out
 
 
-#: Subtracted from the database clock when a sweep starts: access rows are
-#: stamped with the worker's clock (`write_document_access`), which may run a
-#: little behind the database's. Too large costs only a widening deferred to
-#: the next sweep; too small could re-widen a list narrowed mid-sweep.
-_SWEEP_CLOCK_MARGIN = timedelta(minutes=2)
+#: Subtracted from the database clock when a sweep starts. Stored lists are
+#: stamped with the same clock at write time (`write_document_access`), so no
+#: skew needs covering; a second absorbs statement timing at the boundary.
+#: Too large only defers a widening to the next sweep.
+_SWEEP_CLOCK_MARGIN = timedelta(seconds=1)
 
 
 @dataclass
 class AccessRead:
     """What the read phase of a sweep learned, before anything is applied.
 
-    `started` is when it began, from the database clock less a margin: a stored
-    list written at or after it may be newer than what the connector read, and
-    only narrows. `answered` maps each URI the connector answered for to its
-    list and content version; `error` is set when the connector failed."""
+    `started` is when it began, from the database clock less a second: a stored
+    list written at or after it (stamped with the same clock) may be newer than
+    what the connector read, and only narrows. `answered` maps each URI the
+    connector answered for to its list and content version; `error` is set
+    when the connector failed."""
 
     started: datetime
     uris: list[str]

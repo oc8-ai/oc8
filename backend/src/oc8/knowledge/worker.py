@@ -95,7 +95,7 @@ async def ingest_job(message: RunMessage) -> None:
         return
 
     async with tenant_session(tenant_id) as db:
-        job = await db.get(m.IngestionJob, job_id)
+        job = await _claimable(db, job_id)
         if job is None or job.status != "queued":
             # already handled, or a redelivery of a finished job -- no-op
             return
@@ -208,7 +208,7 @@ async def ingest_access_sweep(message: RunMessage) -> None:
     tenant_id = uuid.UUID(message["tenant_id"])
 
     async with tenant_session(tenant_id) as db:
-        job = await db.get(m.IngestionJob, job_id)
+        job = await _claimable(db, job_id)
         if job is None or job.status != "queued":
             return
         error: str | None = None
@@ -243,6 +243,13 @@ async def ingest_access_sweep(message: RunMessage) -> None:
     except Exception:
         logger.exception("access sweep job %s failed", job_id)
         await _fail_job(tenant_id, job_id, "access sweep failed")
+
+
+async def _claimable(db: AsyncSession, job_id: uuid.UUID) -> m.IngestionJob | None:
+    """The job, row-locked until this claim transaction ends, so a claim and
+    the scheduler failing a stale queued job (`knowledge.schedule`) cannot both
+    win: whichever comes second sees the other's committed status."""
+    return await db.get(m.IngestionJob, job_id, with_for_update=True)
 
 
 def _is_chat_file_job(job: m.IngestionJob) -> bool:
@@ -290,7 +297,7 @@ async def ingest_chat_file(message: RunMessage) -> None:
     tenant_id = uuid.UUID(message["tenant_id"])
 
     async with tenant_session(tenant_id) as db:
-        job = await db.get(m.IngestionJob, job_id)
+        job = await _claimable(db, job_id)
         if job is None or job.status != "queued":
             return
         attachment_id = uuid.UUID(job.stats["attachment_id"])

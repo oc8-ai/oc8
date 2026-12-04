@@ -41,7 +41,7 @@ import uuid
 from typing import Any
 
 from croniter import croniter
-from sqlalchemy import select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -104,13 +104,34 @@ async def _active_kinds(
     )
     out: list[tuple[m.IngestionJob, str | None]] = []
     for job in rows.scalars().all():
-        if job.status == "queued" and job.created_at <= now - STALE_QUEUED:
-            job.status = "failed"
-            job.stats = {**(job.stats or {}), "error": STALE_QUEUED_REASON}
+        if (
+            job.status == "queued"
+            and job.created_at <= now - STALE_QUEUED
+            and await fail_stale_job(db, job.id)
+        ):
             logger.warning("knowledge: ingestion job %s never started; failed", job.id)
             continue
         out.append((job, (job.stats or {}).get("kind")))
     return out
+
+
+async def fail_stale_job(db: AsyncSession, job_id: uuid.UUID) -> bool:
+    """Fail a queued job nothing started, only if it is STILL queued: one
+    conditional UPDATE, so it and a worker's claim (which row-locks the job,
+    `worker._claimable`) cannot both win. True when this call failed it."""
+    failed = await db.scalar(
+        update(m.IngestionJob)
+        .where(m.IngestionJob.id == job_id, m.IngestionJob.status == "queued")
+        .values(
+            status="failed",
+            stats=func.coalesce(m.IngestionJob.stats, text("'{}'::jsonb")).op("||")(
+                func.jsonb_build_object("error", STALE_QUEUED_REASON)
+            ),
+        )
+        .returning(m.IngestionJob.id)
+        .execution_options(synchronize_session=False)
+    )
+    return failed is not None
 
 
 async def _live_internal_bases(db: AsyncSession, ds: m.DataSource) -> list[uuid.UUID]:

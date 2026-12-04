@@ -7,6 +7,7 @@ beside one still queued or running.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from typing import Any
@@ -15,11 +16,14 @@ import pytest
 from sqlalchemy import func, select
 
 from oc8 import models as m
+from oc8.chat.files_kb import CHAT_FILE_JOB
 from oc8.knowledge import schedule
 from oc8.knowledge.connectors import registry
 from oc8.knowledge.connectors.base import RawDocument, ValidationResult
 from oc8.knowledge.ingest import ACCESS_SWEEP_JOB, ingest_raw_document
+from oc8.knowledge.worker import ingest_job
 from oc8.models.knowledge import EMBED_DIM
+from oc8.runtime.queue import RunMessage
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -390,3 +394,74 @@ async def test_one_failed_enqueue_does_not_stop_the_other_sources(
     assert {j.data_source_id for j in jobs} == {first_id, second_id}
     assert count == 1
     assert len(flaky.enqueued) == 1
+
+
+async def _queued_job(app_session: AppSessionFactory, kind: str | None) -> tuple[Any, Any]:
+    tenant, ds_id, (kb,) = await _setup(app_session, connector=PLAIN)
+    stats: dict[str, Any] = {}
+    if kind is not None:
+        stats["kind"] = kind
+    if kind == CHAT_FILE_JOB:
+        stats["attachment_id"] = str(uuid.uuid4())
+    async with app_session(tenant) as db:
+        job = m.IngestionJob(
+            tenant_id=tenant,
+            data_source_id=ds_id,
+            kb_id=None if kind == ACCESS_SWEEP_JOB else kb,
+            status="queued",
+            stats=stats,
+        )
+        db.add(job)
+        await db.flush()
+        return tenant, job.id
+
+
+@pytest.mark.parametrize("kind", [None, ACCESS_SWEEP_JOB, CHAT_FILE_JOB])
+async def test_a_stale_fail_before_a_claim_leaves_the_claim_nothing(
+    app_session: AppSessionFactory, kind: str | None
+) -> None:
+    tenant, job_id = await _queued_job(app_session, kind)
+    message = RunMessage(
+        run_id=str(job_id), tenant_id=str(tenant), entry_id="1-0", redelivered=False
+    )
+
+    async with app_session(tenant) as scheduler:
+        assert await schedule.fail_stale_job(scheduler, job_id)
+        # The worker's claim arrives while the fail is not committed yet: it
+        # must wait for it rather than read the old `queued`.
+        claim = asyncio.create_task(ingest_job(message))
+        await asyncio.sleep(0.5)
+        assert not claim.done()
+    await claim
+
+    async with app_session(tenant) as db:
+        job = await db.get(m.IngestionJob, job_id)
+        assert job is not None
+        assert job.status == "failed"
+        assert job.stats["error"] == schedule.STALE_QUEUED_REASON
+
+
+async def test_a_claim_before_a_stale_fail_leaves_the_fail_nothing(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, job_id = await _queued_job(app_session, None)
+
+    async with app_session(tenant) as worker:
+        # What every claim path does (`worker._claimable`), held open.
+        job = await worker.get(m.IngestionJob, job_id, with_for_update=True)
+        assert job is not None and job.status == "queued"
+        job.status = "running"
+        await worker.flush()
+
+        async def fail() -> bool:
+            async with app_session(tenant) as scheduler:
+                return await schedule.fail_stale_job(scheduler, job_id)
+
+        stale = asyncio.create_task(fail())
+        await asyncio.sleep(0.5)
+        assert not stale.done()
+    assert await stale is False
+
+    async with app_session(tenant) as db:
+        job = await db.get(m.IngestionJob, job_id)
+        assert job is not None and job.status == "running"
