@@ -16,7 +16,8 @@ spec.json:
     ], "keep_template_slides": false}
 
 Each slide fills its layout's title, subtitle, body, table and picture placeholders. A
-table goes into a table or content placeholder, an image into a picture placeholder;
+table (at most 12 rows, 8 columns) goes into a table or content placeholder, an image
+into a picture placeholder, shown whole ("image_fit": "fill" crops it to fill instead);
 without one they are placed in the layout's body area. Placeholders left unused are
 removed, so no "Click to add text" shows. The template's own sample slides are dropped
 unless "keep_template_slides" is true. The output is always a .pptx; the template is
@@ -32,9 +33,11 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from lxml.etree import SubElement
 from PIL import Image
 from pptx import Presentation
 from pptx.enum.shapes import PP_PLACEHOLDER
+from pptx.oxml.ns import qn
 from pptx.shapes.placeholder import TablePlaceholder
 from pptx.util import Emu, Pt
 
@@ -43,7 +46,10 @@ SUBTITLE = {PP_PLACEHOLDER.SUBTITLE}
 BODY = {PP_PLACEHOLDER.BODY, PP_PLACEHOLDER.OBJECT}
 TABLE = {PP_PLACEHOLDER.TABLE}
 PICTURE = {PP_PLACEHOLDER.PICTURE}
-SLIDE_KEYS = {"layout", "title", "subtitle", "bullets", "table", "image", "notes"}
+SLIDE_KEYS = {"layout", "title", "subtitle", "bullets", "table", "image", "image_fit", "notes"}
+MAX_TABLE_ROWS, MAX_TABLE_COLS = 12, 8
+P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
+P14_SECTIONS, P14_SLD_ID_LST, P14_SLD_ID = P14 + "sectionLst", P14 + "sldIdLst", P14 + "sldId"
 TEMPLATE_CT = b"application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
 PRESENTATION_CT = (
     b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -109,6 +115,13 @@ def _find_layout(prs, name: str):
 
 
 def _drop_template_slides(prs) -> int:
+    """Remove the template's slides with everything that points at them."""
+    pres = prs.part._element
+    for show_list in pres.findall(qn("p:custShowLst")):  # custom shows name the old slides
+        pres.remove(show_list)
+    for sections in pres.iter(P14_SECTIONS):  # so do sections; drop the whole extension
+        ext = sections.getparent()
+        ext.getparent().remove(ext)
     ids = prs.slides._sldIdLst
     dropped = 0
     for sld_id in list(ids):
@@ -116,6 +129,20 @@ def _drop_template_slides(prs) -> int:
         prs.part.drop_rel(sld_id.rId)
         dropped += 1
     return dropped
+
+
+def _add_new_slides_to_sections(prs) -> None:
+    """A kept template with sections: the new slides join its last section."""
+    for sections in prs.part._element.iter(P14_SECTIONS):
+        listed = {el.get("id") for el in sections.iter(P14_SLD_ID)}
+        if not len(sections):
+            continue
+        last = sections[-1].find(P14_SLD_ID_LST)
+        if last is None:
+            last = SubElement(sections[-1], P14_SLD_ID_LST)
+        for sld_id in prs.slides._sldIdLst:
+            if str(sld_id.id) not in listed:
+                SubElement(last, P14_SLD_ID, id=str(sld_id.id))
 
 
 def _default_area(slide, prs):
@@ -156,10 +183,20 @@ def _fill_table(frame, spec) -> None:
 
 
 def _table_shape(spec, n):
-    header, rows = spec.get("header") or [], spec.get("rows") or []
-    if not isinstance(spec, dict) or not (header or rows):
+    if not isinstance(spec, dict) or not (spec.get("header") or spec.get("rows")):
         sys.exit(f"Error: slide {n}: table needs {{header: [...], rows: [[...], ...]}}")
+    header, rows = spec.get("header") or [], spec.get("rows") or []
     cols = max(len(r) for r in ([header] if header else []) + rows)
+    if len(rows) > MAX_TABLE_ROWS:
+        sys.exit(
+            f"Error: slide {n}: the table has {len(rows)} rows; at most {MAX_TABLE_ROWS} fit."
+            " Split the table across slides."
+        )
+    if cols > MAX_TABLE_COLS:
+        sys.exit(
+            f"Error: slide {n}: the table has {cols} columns; at most {MAX_TABLE_COLS} fit."
+            " Split the table or drop columns."
+        )
     return len(rows) + bool(header), cols
 
 
@@ -230,9 +267,16 @@ def _build_slide(prs, spec: dict, n: int) -> str:
         image = Path(str(spec["image"]))
         if not image.is_file():
             sys.exit(f"Error: slide {n}: image {image} does not exist")
+        fit = spec.get("image_fit", "fit")
+        if fit not in ("fit", "fill"):
+            sys.exit(f'Error: slide {n}: image_fit must be "fit" (whole image) or "fill" (crop)')
         ph = take(PICTURE)
         if ph is not None:
-            ph.insert_picture(str(image))
+            box = ph.left, ph.top, ph.width, ph.height
+            pic = ph.insert_picture(str(image))
+            if fit == "fit":  # python-pptx crops to fill; show the whole image instead
+                pic.crop_left = pic.crop_right = pic.crop_top = pic.crop_bottom = 0.0
+                pic.left, pic.top, pic.width, pic.height = _fit(image, box)
         else:
             slide.shapes.add_picture(str(image), *_fit(image, free_area("an image")))
     # Remove every placeholder nothing filled (it would show the layout's prompt text).
@@ -279,6 +323,7 @@ def main() -> None:
             sys.exit('Error: the spec needs {"slides": [ {...}, ... ]}')
         dropped = 0 if spec.get("keep_template_slides") else _drop_template_slides(prs)
         names = [_build_slide(prs, s, n) for n, s in enumerate(slides, 1)]
+        _add_new_slides_to_sections(prs)
         out.parent.mkdir(parents=True, exist_ok=True)
         prs.save(str(out))
     print(f"Built {len(names)} slide(s) on {template.name} -> {out}")

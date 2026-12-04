@@ -8,8 +8,9 @@ Prints JSON: {"theme": {...}, "logo": "<path>" | null[, "fontNote": "..."]}. Pas
     const deck = createDeck({ title: "…", theme: brand.theme, logo: brand.logo || undefined });
 
 Colors come from the template's theme (accent1-4, dk1/dk2, lt1/lt2), fonts from its
-major (headings) and minor (body) Latin fonts. The logo is the largest picture on the
-slide master, else on the first layout; without --logo-out it is written to
+major (headings) and minor (body) Latin fonts. The logo is the largest small picture
+(not a background) on the slide master, else on the first layout, preferring the top or
+bottom band; without --logo-out it is written to
 /workspace/tmp/<template>-logo.<ext>. The template is only read, never changed.
 """
 
@@ -87,7 +88,8 @@ def _color(scheme, name: str) -> str | None:
         return srgb.get("val", "").upper() or None
     sys_clr = slot.find("a:sysClr", NS)
     if sys_clr is not None:
-        return sys_clr.get("lastClr", "").upper() or None
+        last = sys_clr.get("lastClr", "").upper()
+        return last or {"windowText": "000000", "window": "FFFFFF"}.get(sys_clr.get("val", ""))
     return None
 
 
@@ -144,31 +146,49 @@ def _theme(z: zipfile.ZipFile, master: str) -> tuple[dict[str, str], list[str]]:
     return theme, notes
 
 
-def _pictures(z: zipfile.ZipFile, part: str) -> list[tuple[int, str]]:
-    """(area, image part) for every picture on a part, largest first."""
+def _slide_size(z: zipfile.ZipFile) -> tuple[int, int]:
+    size = _xml(z, "ppt/presentation.xml").find("p:sldSz", NS)
+    if size is None:
+        return 12192000, 6858000  # 16:9 default
+    return int(size.get("cx", 12192000)), int(size.get("cy", 6858000))
+
+
+def _pictures(z: zipfile.ZipFile, part: str, slide: tuple[int, int]) -> list[str]:
+    """Image parts of a part's logo-like pictures, best first.
+
+    A logo is small (at most 40% of the slide; a background or photo is not) and sits
+    in the top or bottom band, which wins over a larger picture mid-slide.
+    """
     rels = _rels(z, part)
+    width, height = slide
     found = []
     for pic in _xml(z, part).iter(f"{{{NS['p']}}}pic"):
         blip = pic.find(".//a:blip", NS)
+        off = pic.find("p:spPr/a:xfrm/a:off", NS)
         ext = pic.find("p:spPr/a:xfrm/a:ext", NS)
-        if blip is None or blip.get(R_EMBED) not in rels:
-            continue
+        if blip is None or blip.get(R_EMBED) not in rels or off is None or ext is None:
+            continue  # no extent of its own: cannot tell a logo from a background
         target = rels[blip.get(R_EMBED)][1]
         if Path(target).suffix.lower() not in RASTER or target not in z.namelist():
             continue  # EMF/SVG-only art: deck_kit cannot place it
-        area = int(ext.get("cx", 0)) * int(ext.get("cy", 0)) if ext is not None else 0
-        found.append((area, target))
-    return sorted(found, reverse=True)
+        cx, cy = int(ext.get("cx", 0)), int(ext.get("cy", 0))
+        if not cx or not cy or cx * cy > 0.4 * width * height:
+            continue
+        middle = int(off.get("y", 0)) + cy / 2
+        in_band = middle < height * 0.25 or middle > height * 0.75
+        found.append((in_band, cx * cy, target))
+    return [target for *_, target in sorted(found, reverse=True)]
 
 
 def _logo(z: zipfile.ZipFile, master: str, template: Path, out: str | None) -> str | None:
-    candidates = _pictures(z, master)
+    slide = _slide_size(z)
+    candidates = _pictures(z, master, slide)
     if not candidates:
         first_layout = _first_of(_rels(z, master), "slideLayout")
-        candidates = _pictures(z, first_layout) if first_layout else []
+        candidates = _pictures(z, first_layout, slide) if first_layout else []
     if not candidates:
         return None
-    image = candidates[0][1]
+    image = candidates[0]
     ext = RASTER[Path(image).suffix.lower()]
     if out:
         dest = Path(out)

@@ -205,8 +205,35 @@ def _png(path: Path, size: tuple[int, int], color: str) -> Path:
     return path
 
 
-def _template(tmp_path: Path, name: str = "vorlage.potx") -> Path:
-    """A company template: own theme colors and fonts, a logo on the master, German layouts."""
+P14_NS = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+SECTIONS = (
+    '<p:extLst><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}">'
+    f'<p14:sectionLst xmlns:p14="{P14_NS}">'
+    '<p14:section name="Einleitung" id="{6A1B9F43-5A0B-4C38-9F0E-2B7D3C1E4A11}">'
+    '<p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p14:section>'
+    "</p14:sectionLst></p:ext></p:extLst>"
+)
+CUSTOM_SHOW = (
+    '<p:custShowLst><p:custShow name="Kurz" id="0">'
+    '<p:sldLst><p:sld r:id="rId7"/></p:sldLst></p:custShow></p:custShowLst>'
+)
+
+
+def _sha(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _template(
+    tmp_path: Path,
+    name: str = "vorlage.potx",
+    *,
+    sections: bool = False,
+    system_colors: bool = False,
+) -> Path:
+    """A company template: own theme colors and fonts, a full-slide background picture and
+    a logo on the master, German layouts, one sample slide."""
     import re
 
     from pptx import Presentation
@@ -217,13 +244,22 @@ def _template(tmp_path: Path, name: str = "vorlage.potx") -> Path:
     master = prs.slide_master
     small = _png(tmp_path / "small.png", (40, 40), "#cccccc")
     logo = _png(tmp_path / "logo-src.png", (300, 100), "#c8102e")
+    background = _png(tmp_path / "background.png", (1000, 750), "#f4f4f4")
     tree = master.shapes._spTree
-    for n, (img, x, w, h) in enumerate(((small, 0.2, 0.3, 0.3), (logo, 8.0, 1.5, 0.5)), start=1):
+    pictures = (
+        (background, 0, 0, 10, 7.5),
+        (small, 0.2, 0.2, 0.3, 0.3),
+        (logo, 8.0, 0.2, 1.5, 0.5),
+    )
+    for n, (img, x, y, w, h) in enumerate(pictures, start=1):
         _, rid = master.part.get_or_add_image_part(str(img))
         pic = CT_Picture.new_pic(
-            100 + n, f"Logo {n}", "", rid, Inches(x), Inches(0.2), Inches(w), Inches(h)
+            100 + n, f"Bild {n}", "", rid, Inches(x), Inches(y), Inches(w), Inches(h)
         )
-        tree.append(pic)
+        if n == 1:
+            tree.insert(2, pic)  # the background goes behind everything
+        else:
+            tree.append(pic)
     for layout, german in zip(master.slide_layouts, GERMAN_LAYOUTS, strict=True):
         layout._element.cSld.set("name", german)
     sample = prs.slides.add_slide(master.slide_layouts[1])
@@ -232,8 +268,8 @@ def _template(tmp_path: Path, name: str = "vorlage.potx") -> Path:
     prs.save(str(pptx_path))
 
     colors = {
-        "dk1": "1A1A1A",
-        "lt1": "FFFFFF",
+        "dk1": '<a:sysClr val="windowText"/>' if system_colors else "1A1A1A",
+        "lt1": '<a:sysClr val="window"/>' if system_colors else "FFFFFF",
         "dk2": "002B49",
         "lt2": "EEF1F4",
         "accent1": "C8102E",
@@ -248,15 +284,20 @@ def _template(tmp_path: Path, name: str = "vorlage.potx") -> Path:
             if item.filename == "ppt/theme/theme1.xml":
                 text = data.decode()
                 for slot, value in colors.items():
+                    color = value if value.startswith("<") else f'<a:srgbClr val="{value}"/>'
                     text = re.sub(
                         rf"<a:{slot}>.*?</a:{slot}>",
-                        f'<a:{slot}><a:srgbClr val="{value}"/></a:{slot}>',
+                        f"<a:{slot}>{color}</a:{slot}>",
                         text,
                         flags=re.S,
                     )
                 text = re.sub(r'(<a:majorFont><a:latin typeface=")[^"]*', r"\1Georgia", text)
                 text = re.sub(r'(<a:minorFont><a:latin typeface=")[^"]*', r"\1Arial", text)
                 data = text.encode()
+            if item.filename == "ppt/presentation.xml" and sections:
+                text = data.decode()
+                text = re.sub(r"(<p:notesSz [^>]*/>)", lambda m: m.group(1) + CUSTOM_SHOW, text)
+                data = text.replace("</p:presentation>", SECTIONS + "</p:presentation>").encode()
             if item.filename == "[Content_Types].xml" and name.endswith(".potx"):
                 data = data.replace(PRESENTATION_CT.encode(), TEMPLATE_CT.encode())
             dst.writestr(item, data)
@@ -266,11 +307,13 @@ def _template(tmp_path: Path, name: str = "vorlage.potx") -> Path:
 def test_brand_from_template_reads_colors_fonts_and_the_logo(tmp_path: Path) -> None:
     import json
 
-    _template(tmp_path)
+    template = _template(tmp_path)
+    before = _sha(template)
     done = _run(
         tmp_path,
         "python /skills/pptx/scripts/brand_from_template.py vorlage.potx --logo-out brand/logo.png",
     )
+    assert _sha(template) == before
     assert done.returncode == 0, done.stderr
     brand = json.loads(done.stdout)
     theme = brand["theme"]
@@ -287,7 +330,18 @@ def test_brand_from_template_reads_colors_fonts_and_the_logo(tmp_path: Path) -> 
     from PIL import Image
 
     with Image.open(tmp_path / "brand" / "logo.png") as im:
-        assert im.size == (300, 100)  # the largest picture, not the small one
+        assert im.size == (300, 100)  # not the full-slide background, not the small one
+
+
+def test_brand_from_template_reads_system_colors_without_last_color(tmp_path: Path) -> None:
+    import json
+
+    _template(tmp_path, system_colors=True)
+    done = _run(tmp_path, "python /skills/pptx/scripts/brand_from_template.py vorlage.potx")
+    assert done.returncode == 0, done.stderr
+    theme = json.loads(done.stdout)["theme"]
+    assert theme["text"] == "000000"
+    assert theme["dark"] == "002B49"
 
 
 def test_brand_from_template_without_a_logo_gives_null(tmp_path: Path) -> None:
@@ -308,7 +362,8 @@ def test_template_deck_builds_on_the_template_s_layouts(tmp_path: Path) -> None:
 
     from pptx import Presentation
 
-    _template(tmp_path, "vorlage.pptx")
+    template = _template(tmp_path, "vorlage.pptx", sections=True)
+    before = _sha(template)
     spec = {
         "slides": [
             {"layout": "Titelfolie", "title": "Quartalsbericht", "subtitle": "Q1 2027"},
@@ -348,17 +403,30 @@ def test_template_deck_builds_on_the_template_s_layouts(tmp_path: Path) -> None:
     assert deck.slides[1].notes_slide.notes_text_frame.text == "Kurz halten"
     with zipfile.ZipFile(tmp_path / "out.pptx") as z:
         assert sum(n.startswith("ppt/slides/slide") for n in z.namelist()) == 3
+        pres = z.read("ppt/presentation.xml").decode()
+    # The sample slide's section and custom show went with it.
+    assert "sectionLst" not in pres and "custShowLst" not in pres
+    assert _sha(template) == before
 
 
-def test_template_deck_takes_a_potx_and_fills_a_picture_placeholder(tmp_path: Path) -> None:
+def test_template_deck_takes_a_potx_and_shows_a_placeholder_image_whole(tmp_path: Path) -> None:
     import json
+    import re
 
-    _template(tmp_path)
-    _png(tmp_path / "foto.png", (800, 600), "#00857c")
+    from pptx import Presentation
+
+    _template(tmp_path, sections=True)
+    _png(tmp_path / "logo-wide.png", (600, 100), "#00857c")
     spec = {
         "keep_template_slides": True,
         "slides": [
-            {"layout": "Bild mit Überschrift", "title": "Neues Büro", "image": "foto.png"},
+            {"layout": "Bild mit Überschrift", "title": "Partner", "image": "logo-wide.png"},
+            {
+                "layout": "Bild mit Überschrift",
+                "title": "Gefüllt",
+                "image": "logo-wide.png",
+                "image_fit": "fill",
+            },
         ],
     }
     (tmp_path / "spec.json").write_text(json.dumps(spec))
@@ -369,12 +437,46 @@ def test_template_deck_takes_a_potx_and_fills_a_picture_placeholder(tmp_path: Pa
         " && python /skills/pptx/scripts/render_check.py out.pptx",
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "2 slide(s) rendered" in done.stdout
+    assert "3 slide(s) rendered" in done.stdout
     with zipfile.ZipFile(tmp_path / "out.pptx") as z:
         types = z.read("[Content_Types].xml").decode()
         assert PRESENTATION_CT in types and TEMPLATE_CT not in types
-        last = z.read("ppt/slides/slide2.xml").decode()
-        assert "<p:pic>" in last and 'type="pic"' in last
+        pres = z.read("ppt/presentation.xml").decode()
+    slide_ids = set(re.findall(r'<p:sldId id="(\d+)"', pres))
+    section_ids = set(re.findall(r'<p14:sldId id="(\d+)"', pres))
+    assert len(slide_ids) == 3 and section_ids == slide_ids  # new slides joined the section
+
+    deck = Presentation(str(tmp_path / "out.pptx"))
+    whole, filled = (
+        next(s for s in deck.slides[n].shapes if s._element.tag.endswith("}pic")) for n in (1, 2)
+    )
+    box = deck.slides[1].slide_layout.placeholders[1]
+    assert (whole.crop_left, whole.crop_right, whole.crop_top, whole.crop_bottom) == (0, 0, 0, 0)
+    assert abs(whole.width / whole.height - 6) < 0.01
+    assert whole.width == box.width and whole.height < box.height
+    assert whole.top > box.top  # centred in the box
+    assert filled.crop_left > 0 and filled.width == box.width and filled.height == box.height
+
+
+def test_template_deck_refuses_a_table_too_large_for_a_slide(tmp_path: Path) -> None:
+    import json
+
+    _template(tmp_path)
+    tall = {"header": ["A"], "rows": [[str(i)] for i in range(13)]}
+    wide = {"header": [str(i) for i in range(9)], "rows": [["x"] * 9]}
+    for n, table in enumerate((tall, wide)):
+        spec = {"slides": [{"layout": "Nur Titel", "title": "T", "table": table}]}
+        (tmp_path / f"spec{n}.json").write_text(json.dumps(spec))
+    done = _run(
+        tmp_path,
+        "python /skills/pptx/scripts/template_deck.py vorlage.potx spec0.json -o a.pptx;"
+        " echo rc=$?;"
+        " python /skills/pptx/scripts/template_deck.py vorlage.potx spec1.json -o b.pptx;"
+        " echo rc=$?",
+    )
+    assert done.stdout.split() == ["rc=1", "rc=1"]
+    assert "the table has 13 rows; at most 12 fit. Split the table" in done.stderr
+    assert "the table has 9 columns; at most 8 fit. Split the table" in done.stderr
 
 
 def test_template_deck_names_the_layouts_when_one_does_not_exist(tmp_path: Path) -> None:
