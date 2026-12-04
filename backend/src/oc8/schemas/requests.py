@@ -401,7 +401,11 @@ class UpdateSourceRequest(CamelModel):
 
     name: str | None = None
     classification: str | None = None
+    #: A cron expression, read in the organisation's timezone; "" clears it.
     schedule_cron: str | None = None
+    #: When a source that follows access has its lists swept; "" clears it
+    #: (nightly at 03:00 then).
+    access_schedule_cron: str | None = None
     # Deliberately narrower than a full config replace: when present, this is
     # MERGED onto the existing config (never overwrites keys the caller didn't
     # send), so a client can change just e.g. `credential` without knowing or

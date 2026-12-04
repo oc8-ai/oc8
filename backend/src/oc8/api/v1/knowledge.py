@@ -52,6 +52,7 @@ from oc8.knowledge.ingest import (
     reembed_knowledge_base,
 )
 from oc8.knowledge.retrieval import similar_chunks, source_access_condition
+from oc8.knowledge.schedule import valid_cron
 from oc8.knowledge.scope_prune import FLAG as SCOPE_FLAG
 from oc8.knowledge.scope_prune import picker_changes, record_scope_change, scope_flag
 from oc8.knowledge.sources import SourceRejected, validate_source_config
@@ -823,6 +824,17 @@ async def update_source(
     with who made it; the next sync then drops whatever the new selection
     leaves out (oc8/knowledge/scope_prune.py)."""
     ds = await _live_source(db, source_id, principal.tenant_id)
+    # Both schedules are read before anything is applied, like `config` below:
+    # an expression the scheduler cannot read would never fire, silently.
+    for label, expression in (
+        ("scheduleCron", body.schedule_cron),
+        ("accessScheduleCron", body.access_schedule_cron),
+    ):
+        if expression:
+            try:
+                valid_cron(expression)
+            except ValueError as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{label}: {exc}") from exc
     if body.config is not None:
         # Validated BEFORE anything is applied, so a refusal leaves the row
         # exactly as it was: the edit drawer must not be able to save a config
@@ -855,7 +867,9 @@ async def update_source(
     if body.classification is not None:
         ds.classification = body.classification
     if body.schedule_cron is not None:
-        ds.schedule_cron = body.schedule_cron
+        ds.schedule_cron = body.schedule_cron or None
+    if body.access_schedule_cron is not None:
+        ds.access_schedule_cron = body.access_schedule_cron or None
     await db.flush()
     # Build the DTO from the in-memory object, not a post-commit re-fetch: a
     # commit here unbinds the tenant GUC that RLS relies on (see create_source,

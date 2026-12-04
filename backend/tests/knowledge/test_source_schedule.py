@@ -12,7 +12,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.knowledge import schedule
@@ -250,3 +250,143 @@ async def test_a_deleted_source_or_a_bad_expression_queues_nothing(
     for tenant in (gone, bad):
         await schedule.schedule_tenant_sources(tenant, now=_at(5, 12))
         assert await _jobs(app_session, tenant) == []
+
+
+async def test_a_schedule_never_fired_counts_from_its_first_tick(
+    app_session: AppSessionFactory,
+) -> None:
+    """A deploy must not fire every scheduled source at once."""
+    tenant, ds_id, _ = await _setup(
+        app_session, schedule_cron="*/15 * * * *", follow_source_access=True
+    )
+
+    await schedule.schedule_tenant_sources(tenant, now=_at(1, 12, 5))
+    assert await _jobs(app_session, tenant) == []
+    async with app_session(tenant) as db:
+        ds = await db.get(m.DataSource, ds_id)
+        assert ds is not None
+        assert ds.last_scheduled_sync_at == _at(1, 12, 5)
+        assert ds.last_access_sweep_at == _at(1, 12, 5)
+
+    await schedule.schedule_tenant_sources(tenant, now=_at(1, 12, 15))
+    assert [j.stats.get("kind") for j in await _jobs(app_session, tenant)] == [None]
+    await schedule.schedule_tenant_sources(tenant, now=_at(2, 3))
+    assert ACCESS_SWEEP_JOB in [j.stats.get("kind") for j in await _jobs(app_session, tenant)]
+
+
+class _NeedsOAuth(_Sweeping):
+    type_id = "test_source_schedule_oauth"
+    requires_oauth: str | None = "someone"
+
+
+async def test_a_source_without_its_oauth_connection_is_not_scheduled(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(registry._CONNECTORS, _NeedsOAuth.type_id, _NeedsOAuth())
+    tenant, _, _ = await _setup(
+        app_session,
+        connector=_NeedsOAuth.type_id,
+        schedule_cron="*/15 * * * *",
+        last_scheduled_sync_at=_at(1, 1),
+        follow_source_access=True,
+        last_access_sweep_at=_at(1, 1),
+    )
+
+    await schedule.schedule_tenant_sources(tenant, now=_at(5, 12))
+
+    assert await _jobs(app_session, tenant) == []
+
+
+async def test_a_job_queued_long_ago_and_never_started_is_replaced(
+    app_session: AppSessionFactory, _wiring: _Queue
+) -> None:
+    """Its queue entry was lost: left alone it would hold the schedule for ever."""
+    tenant, ds_id, (kb,) = await _setup(
+        app_session,
+        connector=PLAIN,
+        schedule_cron="*/15 * * * *",
+        last_scheduled_sync_at=_at(1, 9),
+    )
+    async with app_session(tenant) as db:
+        lost = m.IngestionJob(tenant_id=tenant, data_source_id=ds_id, kb_id=kb, status="queued")
+        fresh_running = m.IngestionJob(
+            tenant_id=tenant, data_source_id=ds_id, kb_id=kb, status="queued"
+        )
+        db.add_all([lost, fresh_running])
+        await db.flush()
+        lost_id, fresh_id = lost.id, fresh_running.id
+        now = await db.scalar(select(func.now()))
+        lost.created_at = now - dt.timedelta(minutes=16)
+
+    # A fresh queued job still holds the fire.
+    await schedule.schedule_tenant_sources(tenant, now=now)
+    assert _wiring.enqueued == []
+    async with app_session(tenant) as db:
+        assert (await db.get(m.IngestionJob, lost_id)).status == "failed"
+        held = await db.get(m.IngestionJob, fresh_id)
+        held.created_at = now - dt.timedelta(minutes=20)
+        source = await db.get(m.DataSource, ds_id)
+        source.last_scheduled_sync_at = now - dt.timedelta(hours=1)
+
+    # Once it is stale too, the fire replaces it.
+    await schedule.schedule_tenant_sources(tenant, now=now)
+    async with app_session(tenant) as db:
+        old = await db.get(m.IngestionJob, fresh_id)
+        assert old.status == "failed"
+        assert "queue entry" in old.stats["error"]
+    queued = [j for j in await _jobs(app_session, tenant) if j.status == "queued"]
+    assert [j.id for j in queued] == _wiring.enqueued
+
+
+async def test_one_failed_enqueue_does_not_stop_the_other_sources(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, first_id, _ = await _setup(
+        app_session,
+        connector=PLAIN,
+        schedule_cron="*/15 * * * *",
+        last_scheduled_sync_at=_at(1, 9),
+    )
+    async with app_session(tenant) as db:
+        kb = (await db.execute(select(m.KnowledgeBase))).scalars().first()
+        second = m.DataSource(
+            tenant_id=tenant,
+            connector_type=PLAIN,
+            name="second",
+            config={},
+            schedule_cron="*/15 * * * *",
+            last_scheduled_sync_at=_at(1, 9),
+        )
+        db.add(second)
+        await db.flush()
+        await ingest_raw_document(
+            db,
+            tenant_id=tenant,
+            data_source=second,
+            kb_id=kb.id,
+            raw=RawDocument(
+                source_uri="doc://b",
+                title="b",
+                content="beta",
+                content_type="text/plain",
+                content_hash="h-b",
+            ),
+        )
+        second_id = second.id
+
+    class _Flaky(_Queue):
+        async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
+            if not self.enqueued and not getattr(self, "failed", False):
+                self.failed = True
+                raise ConnectionError("redis down")
+            return await super().enqueue(run_id=run_id, tenant_id=tenant_id)
+
+    flaky = _Flaky()
+    monkeypatch.setattr(schedule, "get_ingestion_queue", lambda: flaky)
+
+    count = await schedule.schedule_tenant_sources(tenant, now=_at(1, 12))
+
+    jobs = await _jobs(app_session, tenant)
+    assert {j.data_source_id for j in jobs} == {first_id, second_id}
+    assert count == 1
+    assert len(flaky.enqueued) == 1

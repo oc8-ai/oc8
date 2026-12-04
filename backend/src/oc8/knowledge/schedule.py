@@ -14,12 +14,23 @@ run background work and per live source:
 
 A schedule is read in the organisation's timezone, as an agent trigger with
 none named is (`triggers.zones`). It is due when its next fire after the last
-one (`last_scheduled_sync_at` / `last_access_sweep_at`, else the source's
-creation) has passed; firing stamps the tick's time, so a worker back from
-downtime fires once, not once per missed slot. A fire whose job is still queued
-or running is folded onto it: the schedule moves on and no second job is
-queued. The source row is locked (`SKIP LOCKED`) while deciding, so two workers
-ticking at once cannot both queue.
+one (`last_scheduled_sync_at` / `last_access_sweep_at`) has passed; firing
+stamps the tick's time, so a worker back from downtime fires once, not once per
+missed slot. A schedule never fired before (a source set up before this
+existed, or just now) is stamped on its first tick and counts from then, so a
+deploy does not fire every scheduled source at once.
+
+A fire whose job is still queued or running is folded onto it: the schedule
+moves on and no second job is queued. A job still `queued` after
+`STALE_QUEUED` most likely lost its queue entry (a publish that failed, a Redis
+flush) and nothing would ever start it, so it would hold the schedule for ever:
+it is failed, saying so, and the fire queues a new one. Failed rather than
+published again: if its entry was only slow, a second entry would let two
+workers claim one job; a failed job's late entry is a no-op.
+
+A source whose connector needs an OAuth connection it does not have is not
+scheduled. The source row is locked (`SKIP LOCKED`) while deciding, so two
+workers ticking at once cannot both queue.
 """
 
 from __future__ import annotations
@@ -29,6 +40,7 @@ import logging
 import uuid
 from typing import Any
 
+from croniter import croniter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,30 +60,57 @@ logger = logging.getLogger(__name__)
 #: `access_schedule_cron`: every night at 03:00, organisation time.
 DEFAULT_ACCESS_SCHEDULE = "0 3 * * *"
 
+#: A job queued this long ago that no worker has claimed is taken as lost.
+STALE_QUEUED = dt.timedelta(minutes=15)
+STALE_QUEUED_REASON = (
+    "not started within 15 minutes, so its queue entry was most likely lost; "
+    "a new scheduled job replaces it"
+)
+
 _ACTIVE = ("queued", "running")
 
 
-def _due(
-    cron: str, *, timezone: str, last: dt.datetime | None, created: dt.datetime, now: dt.datetime
-) -> bool:
-    """Has a fire passed since `last` (else `created`)? False for an
-    expression or zone that cannot be read: it is logged, never fired."""
+def valid_cron(expression: str) -> str:
+    """`expression` when croniter can read it; ValueError, in words, otherwise."""
+    if not croniter.is_valid(expression):
+        raise ValueError(
+            f"{expression!r} is not a cron expression -- use five fields, "
+            "like '*/15 * * * *' (every 15 minutes) or '0 3 * * *' (03:00 every day)"
+        )
+    return expression
+
+
+def _due(cron: str, *, timezone: str, last: dt.datetime, now: dt.datetime) -> bool:
+    """Has a fire passed since `last`? False for an expression or zone that
+    cannot be read: it is logged, never fired."""
     try:
-        return next_fire_utc(cron, timezone=timezone, after=last or created) <= now
+        return next_fire_utc(cron, timezone=timezone, after=last) <= now
     except Exception:
         logger.warning("knowledge: unreadable schedule %r; not fired", cron, exc_info=True)
         return False
 
 
-async def _active_kinds(db: AsyncSession, ds: m.DataSource) -> list[tuple[uuid.UUID | None, Any]]:
+async def _active_kinds(
+    db: AsyncSession, ds: m.DataSource, *, now: dt.datetime
+) -> list[tuple[m.IngestionJob, str | None]]:
+    """The source's queued and running jobs with their kind, each queued one
+    that has gone stale (`STALE_QUEUED`) failed and left out."""
     rows = await db.execute(
-        select(m.IngestionJob.kb_id, m.IngestionJob.stats["kind"].astext).where(
+        select(m.IngestionJob).where(
             m.IngestionJob.tenant_id == ds.tenant_id,
             m.IngestionJob.data_source_id == ds.id,
             m.IngestionJob.status.in_(_ACTIVE),
         )
     )
-    return [(kb, kind) for kb, kind in rows.all()]
+    out: list[tuple[m.IngestionJob, str | None]] = []
+    for job in rows.scalars().all():
+        if job.status == "queued" and job.created_at <= now - STALE_QUEUED:
+            job.status = "failed"
+            job.stats = {**(job.stats or {}), "error": STALE_QUEUED_REASON}
+            logger.warning("knowledge: ingestion job %s never started; failed", job.id)
+            continue
+        out.append((job, (job.stats or {}).get("kind")))
+    return out
 
 
 async def _live_internal_bases(db: AsyncSession, ds: m.DataSource) -> list[uuid.UUID]:
@@ -89,12 +128,17 @@ async def _live_internal_bases(db: AsyncSession, ds: m.DataSource) -> list[uuid.
     return sorted(rows.scalars().all())
 
 
-async def _can_sweep(db: AsyncSession, ds: m.DataSource) -> bool:
+async def _connector(db: AsyncSession, ds: m.DataSource) -> Any | None:
+    """The source's connector when it can run now, else None: not resolvable
+    (a plugin this tenant no longer has), or needing an OAuth connection the
+    source does not have -- every job would only fail."""
     try:
         connector = await resolve_connector(db, tenant_id=ds.tenant_id, type_id=ds.connector_type)
     except Exception:
-        return False
-    return callable(getattr(connector, "sweep_access", None))
+        return None
+    if getattr(connector, "requires_oauth", None) and ds.oauth_connection_id is None:
+        return None
+    return connector
 
 
 async def _schedule_source(
@@ -113,48 +157,46 @@ async def _schedule_source(
         ).scalar_one_or_none()
         if ds is None:
             return []
-        active = await _active_kinds(db, ds)
+        connector = await _connector(db, ds)
+        if connector is None:
+            return []
         jobs: list[m.IngestionJob] = []
 
-        if ds.schedule_cron and _due(
-            ds.schedule_cron,
-            timezone=timezone,
-            last=ds.last_scheduled_sync_at,
-            created=ds.created_at,
-            now=now,
-        ):
-            ds.last_scheduled_sync_at = now
-            busy = {kb for kb, kind in active if kind is None}
-            for kb_id in await _live_internal_bases(db, ds):
-                if kb_id not in busy:
+        if ds.schedule_cron:
+            if ds.last_scheduled_sync_at is None:
+                ds.last_scheduled_sync_at = now  # counts from here; fires nothing
+            elif _due(ds.schedule_cron, timezone=timezone, last=ds.last_scheduled_sync_at, now=now):
+                ds.last_scheduled_sync_at = now
+                active = await _active_kinds(db, ds, now=now)
+                busy = {job.kb_id for job, kind in active if kind is None}
+                for kb_id in await _live_internal_bases(db, ds):
+                    if kb_id not in busy:
+                        jobs.append(
+                            m.IngestionJob(
+                                tenant_id=tenant_id,
+                                data_source_id=ds.id,
+                                kb_id=kb_id,
+                                status="queued",
+                            )
+                        )
+
+        if ds.follow_source_access and callable(getattr(connector, "sweep_access", None)):
+            cron = ds.access_schedule_cron or DEFAULT_ACCESS_SCHEDULE
+            if ds.last_access_sweep_at is None:
+                ds.last_access_sweep_at = now  # counts from here; fires nothing
+            elif _due(cron, timezone=timezone, last=ds.last_access_sweep_at, now=now):
+                ds.last_access_sweep_at = now
+                active = await _active_kinds(db, ds, now=now)
+                if not any(kind == ACCESS_SWEEP_JOB for _, kind in active):
                     jobs.append(
                         m.IngestionJob(
-                            tenant_id=tenant_id, data_source_id=ds.id, kb_id=kb_id, status="queued"
+                            tenant_id=tenant_id,
+                            data_source_id=ds.id,
+                            kb_id=None,
+                            status="queued",
+                            stats={"kind": ACCESS_SWEEP_JOB},
                         )
                     )
-
-        if (
-            ds.follow_source_access
-            and _due(
-                ds.access_schedule_cron or DEFAULT_ACCESS_SCHEDULE,
-                timezone=timezone,
-                last=ds.last_access_sweep_at,
-                created=ds.created_at,
-                now=now,
-            )
-            and await _can_sweep(db, ds)
-        ):
-            ds.last_access_sweep_at = now
-            if not any(kind == ACCESS_SWEEP_JOB for _, kind in active):
-                jobs.append(
-                    m.IngestionJob(
-                        tenant_id=tenant_id,
-                        data_source_id=ds.id,
-                        kb_id=None,
-                        status="queued",
-                        stats={"kind": ACCESS_SWEEP_JOB},
-                    )
-                )
 
         db.add_all(jobs)
         await db.flush()
@@ -187,9 +229,13 @@ async def schedule_tenant_sources(tenant_id: uuid.UUID, *, now: dt.datetime | No
             logger.warning("knowledge: scheduling source %s failed", source_id, exc_info=True)
             continue
         for job_id in jobs:
-            # A lost publish leaves the job queued; the fold above then keeps
-            # the schedule from piling more on it, and a manual sync still runs.
-            await get_ingestion_queue().enqueue(run_id=job_id, tenant_id=tenant_id)
+            try:
+                await get_ingestion_queue().enqueue(run_id=job_id, tenant_id=tenant_id)
+            except Exception:
+                # The job stays queued; once stale, a later fire fails and
+                # replaces it (`STALE_QUEUED`). The other sources go on.
+                logger.warning("knowledge: could not enqueue job %s", job_id, exc_info=True)
+                continue
             count += 1
     return count
 
