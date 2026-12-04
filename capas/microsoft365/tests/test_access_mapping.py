@@ -109,7 +109,9 @@ def _site_user(login: str) -> dict[str, Any]:
 
 
 async def _access(auth: FakeAuth | None = None) -> tuple[DocumentAccess, AccessRun]:
-    run = AccessRun(auth or FakeAuth())
+    # The run holds its auth weakly: the caller keeps it alive, as core does.
+    auth = auth or FakeAuth()
+    run = AccessRun(auth)
     access = await run.access(drive_id="d1", item_id="i1", source_uri=URI)
     return access, run
 
@@ -212,6 +214,79 @@ async def test_everyone_except_external_maps_to_tenant(graph: Any) -> None:
     assert access == DocumentAccess(frozenset({f"ms:tenant:{TID}"}), complete=True)
 
 
+async def test_the_tenant_principal_is_lowercase(graph: Any) -> None:
+    upper = TID.upper().replace("1", "A")
+
+    class UpperAuth(FakeAuth):
+        async def token(self, scope: str | None = None) -> str:
+            return _jwt({"tid": upper}) if scope is None else f"token-for:{scope}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _permissions(
+            _site_user(f"c:0-.f|rolemanager|spo-grid-all-users/{upper.lower()}"),
+            _site_user("c:0(.s|true"),
+        )
+
+    graph(handler)
+    access, _ = await _access(UpperAuth())
+    assert access == DocumentAccess(frozenset({f"ms:tenant:{upper.lower()}"}), complete=True)
+
+
+async def test_the_system_account_is_no_person(graph: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _permissions(
+            {"grantedToV2": {"user": {"id": ALICE}}},
+            _site_user("SHAREPOINT\\system"),
+        )
+
+    graph(handler)
+    access, run = await _access()
+    assert access == DocumentAccess(frozenset({f"ms:user:{ALICE}"}), complete=True)
+    assert run.report() == {}
+
+
+async def test_an_app_beside_an_unmappable_person_still_counts_the_person(graph: Any) -> None:
+    """The app/device branch applies only to an identity with no person key."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _permissions(
+            {"grantedToV2": {"user": {"id": ALICE}}},
+            {"grantedToV2": {"user": {"displayName": "no id"}, "application": {"id": "app"}}},
+        )
+
+    graph(handler)
+    access, run = await _access()
+    assert access == DocumentAccess(frozenset({f"ms:user:{ALICE}"}), complete=False)
+    assert run.report() == {"other": 1}
+
+
+async def test_a_site_group_next_link_must_stay_https_on_its_host(graph: Any) -> None:
+    in_the_clear: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/permissions"):
+            return _permissions({"grantedToV2": {"siteGroup": {"id": "3"}}})
+        if url.startswith(f"{GRAPH}/drives/d1?"):
+            return httpx.Response(200, json={"sharePointIds": {"siteUrl": SITE}})
+        if url.startswith("http://"):
+            in_the_clear.append(url)
+            return httpx.Response(200, json={"value": []})
+        return httpx.Response(
+            200,
+            json={
+                "value": [{"PrincipalType": 4, "LoginName": f"c:0t.c|tenant|{SEC}"}],
+                "odata.nextLink": "http://contoso.sharepoint.com/sites/team/_api/next",
+            },
+        )
+
+    graph(handler)
+    access, run = await _access()
+    assert in_the_clear == []
+    assert access == DocumentAccess(frozenset(), complete=False)
+    assert run.report() == {SITE_GROUP: 1}
+
+
 async def test_everyone_of_another_tenant_is_not_ours(graph: Any) -> None:
     other = "22222222-2222-2222-2222-222222222222"
 
@@ -302,7 +377,8 @@ async def test_group_owners_claim_becomes_its_owners(graph: Any) -> None:
         return httpx.Response(404)
 
     calls = graph(handler)
-    run = AccessRun(FakeAuth())
+    auth = FakeAuth()
+    run = AccessRun(auth)
     for item in ("i1", "i2"):
         access = await run.access(
             drive_id="d1", item_id=item, source_uri=f"{GRAPH}/drives/d1/items/{item}"
@@ -360,7 +436,8 @@ async def test_unresolved_grant_makes_a_document_incomplete_unless_tenant_wide(
 ) -> None:
     perms: list[dict[str, Any]] = [
         {"grantedToV2": {"group": {"id": TEAM}}},
-        _site_user("SHAREPOINT\\system"),
+        # A Windows-claims login has no Entra id to map to.
+        _site_user("i:0#.w|contoso\\legacy"),
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -384,7 +461,8 @@ async def test_a_failed_permission_read_hides_the_document_and_is_counted(graph:
         return httpx.Response(503, json={"error": {"code": "serviceNotAvailable"}})
 
     graph(handler)
-    run = AccessRun(FakeAuth())
+    auth = FakeAuth()
+    run = AccessRun(auth)
     for item in ("i1", "i1", "i2"):
         access = await run.access(
             drive_id="d1", item_id=item, source_uri=f"{GRAPH}/drives/d1/items/{item}"

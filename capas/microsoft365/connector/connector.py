@@ -401,8 +401,10 @@ class Microsoft365FilesConnector:
                     digest = _content_hash(meta)
                     if digest is not None and digest in seen:
                         continue
+                    # Unreadable or empty still comes, as no text: core keeps
+                    # the held version but narrows its access to this one's.
                     doc = await self._document(run, drive_id, meta, digest)
-                    if doc is None or not doc.content.strip() or doc.content_hash in seen:
+                    if doc is None or doc.content_hash in seen:
                         continue
                     yielded += 1
                     yield doc
@@ -451,7 +453,7 @@ class Microsoft365FilesConnector:
                     if not _is_file(item):
                         continue
                     doc = await self._document(
-                        run, drive_id, item, _content_hash(item), keep_empty=True
+                        run, drive_id, item, _content_hash(item)
                     )
                     if doc is not None:
                         yield SourceChange(kind="content", source_uri=uri, document=doc)
@@ -465,23 +467,16 @@ class Microsoft365FilesConnector:
         drive_id: str,
         meta: dict[str, Any],
         digest: str | None,
-        *,
-        keep_empty: bool = False,
     ) -> RawDocument | None:
         """The file as a RawDocument with its access list, or None when its
-        type is never ingested. Unreadable or too large: None, or with
-        `keep_empty` an empty document (no text) of that version."""
+        type is never ingested. Unreadable, undownloadable or too large: an
+        empty document (no text) of that version, so its access still reaches
+        what the base holds."""
         mime = str(meta.get("file", {}).get("mimeType", ""))
         if mime not in DOWNLOAD_AS_TEXT and mime not in _OFFICE_MIME_TYPES:
             return None
         result = await self._read_text(run.graph, drive_id, meta)
-        if result is None:
-            if not keep_empty:
-                return None
-            result = ("", mime)
-        text, content_type = result
-        if not keep_empty and not text.strip():
-            return None
+        text, content_type = result if result is not None else ("", mime)
         uri = _file_uri(drive_id, str(meta["id"]))
         return RawDocument(
             source_uri=uri,
@@ -518,6 +513,18 @@ class Microsoft365FilesConnector:
             f"{API}/drives/{drive_id}/items/{item_id}/content", follow_redirects=True
         )
         if resp.status_code != 200:
+            if 400 <= resp.status_code < 500 and resp.status_code not in (401, 429):
+                # This one file cannot be downloaded (gone, refused, too
+                # large): unreadable, like a corrupt one, and the sync goes on.
+                # One such file must not hold the whole stream. An expired
+                # token, throttling and server errors may pass: they abort.
+                logger.warning(
+                    "microsoft365: skipping undownloadable file in drive %s (item %s, HTTP %s)",
+                    drive_id,
+                    item_id,
+                    resp.status_code,
+                )
+                return None
             raise _api_error(resp.status_code, resp.text)
         if len(resp.content) > _MAX_BYTES:
             return None

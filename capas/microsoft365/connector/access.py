@@ -27,13 +27,14 @@ import base64
 import json
 import logging
 import re
+import weakref
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 
-from oc8.knowledge.connectors.base import AuthContext, DocumentAccess
+from oc8.knowledge.connectors.base import AuthContext, ConnectorError, DocumentAccess
 from oc8.oauth.http import get_client
 
 logger = logging.getLogger("oc8.plugin.microsoft365.connector")
@@ -53,6 +54,7 @@ _EVERYONE = "c:0(.s|true"
 _M365_GROUP = "c:0o.c|federateddirectoryclaimprovider|"
 _SECURITY_GROUP = "c:0t.c|tenant|"
 _OWNERS_SUFFIX = "_o"
+_SYSTEM_ACCOUNT = "sharepoint\\system"
 # SharePoint REST `PrincipalType` of a SharePoint group nested in another.
 _SP_GROUP_PRINCIPAL = 8
 
@@ -78,7 +80,17 @@ class GraphSession:
     only, a SharePoint token to the SharePoint host it was minted for."""
 
     def __init__(self, auth: AuthContext) -> None:
-        self._auth = auth
+        # Weak: the connector keys each run on its `auth` in a
+        # WeakKeyDictionary, and a value holding its own key strongly would
+        # never let the entry go.
+        self._auth_ref = weakref.ref(auth)
+
+    @property
+    def auth(self) -> AuthContext:
+        auth = self._auth_ref()
+        if auth is None:
+            raise ConnectorError("the sync this request belongs to has ended")
+        return auth
 
     async def get(
         self,
@@ -88,7 +100,8 @@ class GraphSession:
         accept: str | None = None,
         follow_redirects: bool = False,
     ) -> httpx.Response:
-        token = await self._auth.token(scope=scope) if scope else await self._auth.token()
+        auth = self.auth
+        token = await auth.token(scope=scope) if scope else await auth.token()
         headers = {"Authorization": f"Bearer {token}"}
         if accept:
             headers["Accept"] = accept
@@ -106,7 +119,6 @@ class AccessRun:
 
     def __init__(self, auth: AuthContext) -> None:
         self.graph = GraphSession(auth)
-        self._auth = auth
         self._site_groups: SiteGroupResolver | None = None
         self._gaps: dict[str, set[str]] = {}
 
@@ -114,7 +126,7 @@ class AccessRun:
         """The run's resolver, made on first use with the tenant id read from
         the app token. Without one, organisation-wide grants stay unresolved."""
         if self._site_groups is None:
-            tenant_id = tenant_of_token(await self._auth.token())
+            tenant_id = tenant_of_token(await self.graph.auth.token())
             if tenant_id is None:
                 logger.warning(
                     "microsoft365: the app token carries no tenant id; "
@@ -249,8 +261,10 @@ class SiteGroupResolver:
         complete = True
         try:
             while url:
-                if urlsplit(url).netloc != host:
-                    # The SharePoint token never leaves the host it is for.
+                parts = urlsplit(url)
+                if parts.scheme != "https" or parts.netloc != host:
+                    # The SharePoint token never leaves the host it is for,
+                    # nor travels in the clear.
                     return frozenset(), False
                 resp = await self._graph.get(
                     url, scope=scope, accept="application/json;odata=nometadata"
@@ -288,12 +302,16 @@ async def _map_login(
     login: str, tenant_id: str | None, users: SiteGroupResolver
 ) -> frozenset[str] | None:
     """A SharePoint claims login as principals, or None when unresolved."""
+    if login.lower() == _SYSTEM_ACCOUNT:
+        # SharePoint's own system account is no person: it neither widens
+        # access nor leaves the list incomplete.
+        return frozenset()
     if login == _EVERYONE:
-        return frozenset({f"ms:tenant:{tenant_id}"}) if tenant_id else None
+        return frozenset({f"ms:tenant:{tenant_id.lower()}"}) if tenant_id else None
     if login.startswith(_ALL_USERS):
         tid = login[len(_ALL_USERS) :]
         if tenant_id and tid.lower() == tenant_id.lower():
-            return frozenset({f"ms:tenant:{tid}"})
+            return frozenset({f"ms:tenant:{tenant_id.lower()}"})
         return None
     if login.startswith(_MEMBERSHIP):
         upn = login[len(_MEMBERSHIP) :]
@@ -328,6 +346,12 @@ async def _identity(
     group = identity.get("group")
     site_user = identity.get("siteUser")
     site_group = identity.get("siteGroup")
+    if not any(k in identity for k in ("user", "group", "siteUser", "siteGroup")) and (
+        "application" in identity or "device" in identity
+    ):
+        # Only an app or a device: no person, so it neither widens access nor
+        # leaves the list incomplete.
+        return
     if isinstance(user, dict) and _GUID.match(str(user.get("id") or "")):
         principals.add(f"ms:user:{user['id']}")
     elif isinstance(group, dict) and _GUID.match(str(group.get("id") or "")):
@@ -343,10 +367,6 @@ async def _identity(
         principals.update(members)
         if not complete:
             reasons.add(SITE_GROUP)
-    elif "application" in identity or "device" in identity:
-        # An app or a device is no person: it neither widens access nor
-        # leaves the list incomplete.
-        return
     else:
         reasons.add(OTHER)
 

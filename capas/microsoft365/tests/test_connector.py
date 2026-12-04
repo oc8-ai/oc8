@@ -336,8 +336,11 @@ async def test_fetch_follows_the_302_graph_answers_a_content_download_with() -> 
     assert followed[0][1] is None, "the Graph bearer token leaked to the redirect target"
 
 
-async def test_fetch_skips_an_unreadable_office_file_instead_of_aborting_the_sync() -> None:
+async def test_fetch_keeps_an_unreadable_office_file_as_no_text_instead_of_aborting() -> None:
     """One corrupt .docx used to take the whole sync down with it.
+
+    It now comes as a version with no text: core keeps what the base holds but
+    narrows its access to this version's.
 
     The connector's own stated policy is skip-and-count; a password-protected
     or truncated Office file is exactly the case that policy is for, and it is
@@ -370,7 +373,7 @@ async def test_fetch_skips_an_unreadable_office_file_instead_of_aborting_the_syn
     finally:
         oauth_http.set_transport_override(None)
 
-    assert [d.title for d in docs] == ["a.txt"]
+    assert [(d.title, d.content) for d in docs] == [("broken.docx", ""), ("a.txt", "readable text")]
 
 
 async def test_fetch_extracts_text_from_a_powerpoint_deck(tmp_path: Path) -> None:

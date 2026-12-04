@@ -8,6 +8,7 @@ follow Graph's documented `driveItem` delta answers: folders and the root carry
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import sys
 from collections.abc import Callable, Iterator
@@ -18,6 +19,7 @@ import httpx
 import pytest
 
 from oc8.knowledge.connectors.base import (
+    ConnectorError,
     DocumentAccess,
     RawDocument,
     ResyncRequired,
@@ -43,6 +45,7 @@ def _evict() -> None:
 _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
+import connector.connector as connector_module  # noqa: E402
 from connector.connector import Microsoft365FilesConnector  # noqa: E402
 
 sys.path.remove(str(PLUGIN_ROOT))
@@ -344,3 +347,70 @@ async def test_an_added_drive_starts_from_the_beginning_without_a_resync(graph: 
     ]
     assert items[-1] == SyncToken({"deltaLinks": {"d1": DELTA_LINK, "d2": d2_link}})
     assert calls[:2] == [DELTA_LINK, f"{GRAPH}/drives/d2/root/delta"]
+
+
+async def test_a_run_is_forgotten_with_its_auth(graph: Any) -> None:
+    graph(
+        _serve(
+            {
+                f"{GRAPH}/drives/d1/root/delta": {
+                    "value": [_file("f1", "a.txt")],
+                    "@odata.deltaLink": DELTA_LINK,
+                }
+            }
+        )
+    )
+    c = Microsoft365FilesConnector()
+    auth = FakeAuth()
+    items = [i async for i in c.changes({"driveIds": ["d1"]}, None, auth)]
+    assert items and auth in connector_module._RUNS
+    before = len(connector_module._RUNS)
+    del auth, items
+    gc.collect()
+    assert len(connector_module._RUNS) == before - 1
+
+
+async def test_an_undownloadable_file_does_not_hold_the_stream(graph: Any) -> None:
+    pages = {
+        f"{GRAPH}/drives/d1/root/delta": {
+            "value": [_file("gone", "gone.txt", qx="qx-gone"), _file("f2", "b.txt", qx="qx-f2")],
+            "@odata.deltaLink": DELTA_LINK,
+        }
+    }
+    serve = _serve(pages)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/items/gone/content"):
+            return httpx.Response(404, json={"error": {"code": "itemNotFound"}})
+        return serve(request)
+
+    graph(handler)
+    items = await _drain(Microsoft365FilesConnector(), {"driveIds": ["d1"]}, None)
+    docs = [i.document for i in items if isinstance(i, SourceChange)]
+    assert [(d.source_uri, d.content, d.content_hash) for d in docs if d] == [
+        (f"{GRAPH}/drives/d1/items/gone", "", "qx:qx-gone"),
+        (f"{GRAPH}/drives/d1/items/f2", "text of f2", "qx:qx-f2"),
+    ]
+    assert all(d is not None and d.access is not None for d in docs)
+    assert items[-1] == SyncToken({"deltaLinks": {"d1": DELTA_LINK}})
+
+
+@pytest.mark.parametrize("status", [401, 429, 500, 503])
+async def test_a_transient_download_failure_aborts_the_stream(graph: Any, status: int) -> None:
+    serve = _serve(
+        {
+            f"{GRAPH}/drives/d1/root/delta": {
+                "value": [_file("f1", "a.txt")],
+                "@odata.deltaLink": DELTA_LINK,
+            }
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/content"):
+            return httpx.Response(status, json={"error": {"code": "x"}})
+        return serve(request)
+
+    graph(handler)
+    with pytest.raises(ConnectorError):
+        await _drain(Microsoft365FilesConnector(), {"driveIds": ["d1"]}, None)
