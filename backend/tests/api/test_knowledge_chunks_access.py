@@ -10,7 +10,9 @@ import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 
+from oc8.api.v1.knowledge import _caller_viewer
 from oc8.auth import get_identity_provider
+from oc8.auth.principal import Principal
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
@@ -165,7 +167,7 @@ async def test_admin_without_a_member_row_sees_only_tenant_wide_documents(
     ]
 
 
-async def test_a_plugin_principal_with_a_members_subject_is_not_that_member(
+async def test_only_an_operator_maps_to_a_member(
     app_session: AppSessionFactory, resolver: _Resolver
 ) -> None:
     tenant = uuid.uuid4()
@@ -175,13 +177,17 @@ async def test_a_plugin_principal_with_a_members_subject_is_not_that_member(
         kb_id = await _seed_mixed(db, tenant)
     as_operator = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/chunks")
     assert "admin own memo" in {i["content"] for i in as_operator["items"]}  # type: ignore[index]
-    # A plugin cannot reach the chunk routes at all (MANAGE); the document
-    # list is where its subject could have been mistaken for the member.
-    body = await _get(tenant, f"/api/v1/knowledge/bases/{kb_id}/documents", kind="plugin")
-    assert sorted(d["sourceUri"] for d in body) == [  # type: ignore[union-attr]
-        "doc://company-wide-handbook",
-        "doc://plain-source-note",
-    ]
+    # No role gate lets a plugin reach these routes today, so the helper that
+    # every route uses is what must not map its subject onto the member.
+    async with app_session(tenant) as db:
+        for kind, expected in (("operator", admin), ("plugin", None), ("agent", None)):
+            principal = Principal(
+                subject=SUBJECT,
+                tenant_id=tenant,
+                role="org_admin",
+                kind=kind,  # type: ignore[arg-type]
+            )
+            assert (await _caller_viewer(db, principal)).member_id == expected
 
 
 async def test_a_hidden_document_is_not_in_the_document_list(
