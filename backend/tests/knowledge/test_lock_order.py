@@ -393,9 +393,7 @@ async def test_every_path_takes_data_source_then_knowledge_base_then_the_audit_l
         _assert_ordered(label, order)
     # Not vacuous: the two paths the reproduction paired must really have taken
     # both row locks, or "they agree" would only mean "neither did anything".
-    assert orders["sync"][:3] == ["SOURCE_ACCESS", "data_source", "knowledge_base"], orders[
-        "sync"
-    ]
+    assert orders["sync"][:3] == ["SOURCE_ACCESS", "data_source", "knowledge_base"], orders["sync"]
     assert orders["operator document delete"][:2] == ["data_source", "knowledge_base"], orders[
         "operator document delete"
     ]

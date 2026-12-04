@@ -44,9 +44,7 @@ class SourceAuthContext:
 
     async def token(self, scope: str | None = None) -> str:
         if self._connection_id is None:
-            raise ConnectorError(
-                "this source has no connected account — connect one and try again"
-            )
+            raise ConnectorError("this source has no connected account — connect one and try again")
         return await get_access_token(
             self._db,
             tenant_id=self._tenant_id,
@@ -75,7 +73,9 @@ class SourceAuthContext:
             raise ConnectorError(f"invalid credential id: {credential_id!r}") from None
         try:
             return await resolve_credential_field(
-                self._db, tenant_id=self._tenant_id, credential_id=parsed,
+                self._db,
+                tenant_id=self._tenant_id,
+                credential_id=parsed,
                 field_key=field_key,
                 owner="organisation",
             )
