@@ -766,6 +766,32 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.45.0:** no migration. Agents can now look at images, and
+  build decks on a company template. Isolated runs get a local tool,
+  `view_images` (up to 4 `/workspace` images per call; PNG, JPEG or WebP,
+  5 MiB each, checked in the shell and again on the server); in-process runs
+  get it too and pass run-file references. It is offered only when the model
+  can see: set `supports_vision` on the model config, or, for an Auto
+  config, on at least one of its tiers. The images reach the model as a user
+  message after the tool results. The newest 4 viewed images stay in the
+  run's context; older ones are replaced by a note. Context trimming counts
+  1500 tokens per image. Stored run context can therefore hold up to 4
+  images, about 27 MB of base64 at the worst case: size the database and
+  the run-state storage with that in mind.
+  Also check, before you enable this:
+  - **Behaviour change: isolated Auto configs are now routed on every step.**
+    Before 0.45.0 an isolated run sent an Auto config to the provider
+    unrouted ("raw"). It now picks a tier per step the same way the
+    in-process engine does (per-turn rules for chat, and `needs_vision` when
+    images are present). Tier choices and metering now show the routed
+    model, so cost reports for isolated Auto agents will change.
+  - **Rebuild or re-pull the isolated runtime images.** The shell that
+    reads the images and enforces their limits is baked into the image; an
+    older image cannot serve `view_images`.
+  - **Previews and render checks leave charts blank.** The hardened renderer
+    (no network, short-lived sandbox) does not draw charts, so a chart shows
+    as an empty area in approval previews and in the agent's own render
+    check. The file itself is unaffected.
 - **Upgrading to 0.44.0:** no migration. Agents can now work on an office
   file where it lives -- OneDrive, a SharePoint library or Google Drive --
   and put the result back, without the file's bytes ever reaching the model.

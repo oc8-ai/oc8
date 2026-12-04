@@ -173,6 +173,14 @@ report" or "check the Excel for errors".
   on an image without the office tools still answers questions about an
   attached document from its text, but says so instead of handing over a
   half-finished file.
+- **Company templates.** Give the agent your company's PowerPoint template
+  and it builds the deck on it: the template's layouts, colors, fonts and
+  logo are used instead of a generic design.
+- **It looks at its own slides.** When the agent's model can see images (the
+  model's `supports_vision` setting, or an Auto configuration with such a
+  tier), it renders the slides, looks at them and fixes what is off --
+  overflowing text, overlaps, empty areas -- before handing the file over.
+  Charts may show blank in these previews.
 - An admin can switch a document skill off for one agent on its **Skills**
   tab; it does not come back on its own.
 
