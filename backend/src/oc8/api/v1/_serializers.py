@@ -21,6 +21,7 @@ from oc8.knowledge.retrieval import SimilarChunkRow
 from oc8.modelrouter.registry import canonical_provider
 from oc8.modelrouter.speech import capability_of
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
+from oc8.oauth import certificates
 from oc8.schemas.dto import (
     AccessReportDTO,
     ActivityDTO,
@@ -46,6 +47,7 @@ from oc8.schemas.dto import (
     KnowledgeDocumentDTO,
     MemberDTO,
     ModelDTO,
+    OAuthConnectionDTO,
     QuestionDTO,
     QuestionOptionDTO,
     RecordLinkDTO,
@@ -906,4 +908,29 @@ def browse_listing_to_dto(
             for e in listing.entries
         ],
         truncated=listing.truncated,
+    )
+
+
+def oauth_connection_to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
+    certificate_pem = (conn.provider_metadata or {}).get("certificate_pem")
+    details = (
+        certificates.describe(certificate_pem)
+        if conn.grant_type == "client_certificate" and isinstance(certificate_pem, str)
+        else None
+    )
+    return OAuthConnectionDTO(
+        id=str(conn.id),
+        provider=conn.provider,
+        account_label=conn.account_label,
+        scopes=list(conn.scopes or []),
+        status=conn.status,
+        client_source=conn.client_source,
+        expires_at=str(conn.expires_at) if conn.expires_at else None,
+        created_at=str(conn.created_at),
+        grant_type=conn.grant_type,
+        # An unreadable certificate is shown as none at all, never half-shown.
+        certificate_pem=certificate_pem if details is not None else None,
+        certificate_thumbprint=details.thumbprint if details else None,
+        certificate_thumbprint_s256=details.thumbprint_s256 if details else None,
+        certificate_expires_at=details.expires_at.isoformat() if details else None,
     )

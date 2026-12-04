@@ -194,6 +194,9 @@ export interface OAuthConnection {
   provider: string;
   accountLabel: string;
   status: string;
+  // `authorization_code` (a person's sign-in), `client_credentials` (an app
+  // login with a client secret), `client_certificate` (... with a certificate).
+  grantType?: string;
 }
 
 export function useKnowledgeConnectors() {
@@ -251,10 +254,11 @@ export function useEmbeddingModels() {
   });
 }
 
-export function useOAuthConnections() {
+export function useOAuthConnections({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: ["oauth", "connections"],
     queryFn: () => api.get<OAuthConnection[]>("/oauth/connections"),
+    enabled,
   });
 }
 

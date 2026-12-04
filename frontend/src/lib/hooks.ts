@@ -3430,6 +3430,20 @@ export interface PluginSetupField {
   options?: string[];
 }
 
+/** What the setup form provisioned besides the tool connection: the app login
+ *  (`oauth_provision`). Public certificate details only, never a secret. */
+export interface AppLogin {
+  id: string;
+  provider: string;
+  accountLabel: string;
+  status: string;
+  grantType: string;
+  certificatePem?: string | null;
+  certificateThumbprint?: string | null;
+  certificateThumbprintS256?: string | null;
+  certificateExpiresAt?: string | null;
+}
+
 export interface PluginSetupSpec {
   title: string;
   description: string;
@@ -3439,6 +3453,9 @@ export interface PluginSetupSpec {
   // channel just needs its values stored and, if it declared one, proven by
   // a server-side check) -- see capa-setup-dialog.tsx's submit().
   mcp?: Record<string, unknown>;
+  // Present when submitting the form also provisions an app login at a
+  // provider core knows (`oauth_provision` in the manifest).
+  oauth_provision?: { provider: string } | null;
   // Sibling translations map keyed the same snake_case way as the rest of
   // this raw-dict-passthrough object (see credential_type/options above) --
   // populated by capa-i18n's resolver when the capa's `i18n/<locale>.po`
@@ -3569,10 +3586,11 @@ export function useConfigurePlugin(pluginId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (values: Record<string, string>) =>
-      api.post<{ connectionId: string | null; credentialId?: string | null }>(
-        `/capas/${pluginId}/setup`,
-        { values },
-      ),
+      api.post<{
+        connectionId: string | null;
+        credentialId?: string | null;
+        appLogin?: AppLogin | null;
+      }>(`/capas/${pluginId}/setup`, { values }),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.mcp }),
   });
 }

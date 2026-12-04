@@ -22,11 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, unguarded
+from oc8.api.v1._serializers import oauth_connection_to_dto
 from oc8.api.v1.connections import _oauth_dto, caller_member, may_manage_integrations
 from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, VIEW, perm
 from oc8.config import get_settings
 from oc8.connections.revoke import revoke_oauth_connection
-from oc8.oauth import certificates
 from oc8.oauth.client import ResolvedClient, resolve_client
 from oc8.oauth.errors import (
     OAuthAccountUnresolved,
@@ -64,29 +64,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
-    certificate_pem = (conn.provider_metadata or {}).get("certificate_pem")
-    details = (
-        certificates.describe(certificate_pem)
-        if conn.grant_type == "client_certificate" and isinstance(certificate_pem, str)
-        else None
-    )
-    return OAuthConnectionDTO(
-        id=str(conn.id),
-        provider=conn.provider,
-        account_label=conn.account_label,
-        scopes=list(conn.scopes or []),
-        status=conn.status,
-        client_source=conn.client_source,
-        expires_at=str(conn.expires_at) if conn.expires_at else None,
-        created_at=str(conn.created_at),
-        grant_type=conn.grant_type,
-        # An unreadable certificate is shown as none at all, never half-shown.
-        certificate_pem=certificate_pem if details is not None else None,
-        certificate_thumbprint=details.thumbprint if details else None,
-        certificate_thumbprint_s256=details.thumbprint_s256 if details else None,
-        certificate_expires_at=details.expires_at.isoformat() if details else None,
-    )
+#: Also what the plugin setup form answers with (`api/v1/capas.py`).
+_to_dto = oauth_connection_to_dto
 
 
 def _frontend_redirect(**params: str) -> RedirectResponse:

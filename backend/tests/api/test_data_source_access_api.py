@@ -1,11 +1,14 @@
 """A data source that follows the source's own permissions, as the data source
 page sees it: the switch (PATCH, audited), the access report on the source
-list and the hint to connect one's own login on the chunk list."""
+list, the hint to connect one's own login on the chunk list, and the
+certificate an app login signs in with (shown, its private key never)."""
 
 from __future__ import annotations
 
+import base64
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +26,8 @@ from oc8.knowledge.connectors import registry
 from oc8.knowledge.connectors.base import ValidationResult
 from oc8.knowledge.ingest import ACCESS_SWEEP_JOB
 from oc8.main import create_app
+from oc8.oauth import http as oauth_http
+from oc8.secrets.service import resolve_secret
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
 
@@ -488,3 +493,87 @@ async def test_no_hint_for_a_caller_who_is_nobody_in_particular(
     r = await _call(tenant, "GET", f"/knowledge/bases/{kb_id}/chunks")
     assert r.status_code == 200, r.text
     assert r.json()["sourceAccessHint"] is None
+
+
+# ------------------------------------------------------------------ the certificate
+
+_REPO_CAPAS = Path(__file__).resolve().parents[3] / "capas"
+
+
+@pytest.fixture
+def real_capas(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from oc8.config import get_settings
+
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(_REPO_CAPAS))
+    monkeypatch.setenv("OC8_SECRET_KEK", base64.b64encode(bytes(range(32))).decode())
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def test_public_certificate_is_shown_private_key_never(
+    app_session: AppSessionFactory, real_capas: None
+) -> None:
+    from tests.plugins.microsoft365.test_setup_flow import (
+        _install_and_enable,
+        _ms365_app_credential,
+        _submit,
+    )
+
+    posted: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "login.microsoftonline.com" in str(request.url):
+            posted.append(dict(httpx.QueryParams(request.content.decode())))
+            return httpx.Response(200, json={"access_token": "at1", "expires_in": 3600})
+        return httpx.Response(200, json={"value": []})
+
+    oauth_http.set_transport_override(httpx.MockTransport(handler))
+    tenant = uuid.uuid4()
+    try:
+        plugin_id = await _install_and_enable(app_session, tenant)
+        values = {
+            "app": await _ms365_app_credential(app_session, tenant, client_secret=None),
+            "auth_method": "certificate",
+            "site_ids": "site1",
+        }
+        # Step 1: generate. The public half comes back to be uploaded.
+        first = await _submit(plugin_id, tenant, values)
+        assert first.status_code == 200, first.text
+        login = first.json()["appLogin"]
+        assert login["grantType"] == "client_certificate"
+        assert login["status"] == "needs_reauth"
+        assert "BEGIN CERTIFICATE" in login["certificatePem"]
+        assert login["certificateThumbprint"] and login["certificateThumbprintS256"]
+        assert login["certificateExpiresAt"]
+        assert posted == []
+
+        # Step 2: verify. Signing in with it is the proof.
+        second = await _submit(plugin_id, tenant, values)
+        assert second.status_code == 200, second.text
+        assert second.json()["appLogin"]["status"] == "active"
+        assert len(posted) == 1 and "client_assertion" in posted[0]
+
+        listed = await _call(tenant, "GET", "/oauth/connections")
+        assert listed.status_code == 200, listed.text
+        async with app_session(tenant) as db:
+            conn = (
+                await db.execute(
+                    select(m.OAuthConnection).where(m.OAuthConnection.tenant_id == tenant)
+                )
+            ).scalar_one()
+            assert conn.refresh_secret_ref is not None
+            private_key = await resolve_secret(db, tenant_id=tenant, ref=conn.refresh_secret_ref)
+            assert "PRIVATE KEY" in private_key
+            # The new source follows the source's permissions from the start.
+            source = (
+                await db.execute(select(m.DataSource).where(m.DataSource.tenant_id == tenant))
+            ).scalar_one()
+            assert source.follow_source_access is True
+        key_body = "".join(line for line in private_key.splitlines() if "PRIVATE KEY" not in line)
+        for response in (first, second, listed):
+            assert "PRIVATE KEY" not in response.text
+            assert key_body[:64] not in response.text
+            assert key_body[-64:] not in response.text.replace("\\n", "")
+    finally:
+        oauth_http.set_transport_override(None)
