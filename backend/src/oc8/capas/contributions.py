@@ -82,7 +82,7 @@ class PluginContributions:
         whether they can still read documents of the connector type
         `verifier.family`. It can only take hits away. Core uses it only when
         this same plugin contributes that connector
-        (`oc8.knowledge.access.live_denied`)."""
+        (`oc8.knowledge.access.live_check`)."""
         family = getattr(verifier, "family", "")
         if not family:
             raise ValueError("an access verifier must have a non-empty family")

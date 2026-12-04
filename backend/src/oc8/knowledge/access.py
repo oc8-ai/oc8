@@ -19,12 +19,13 @@ Everything fails closed: no resolver, a resolver from a plugin that does not
 contribute the connector, a plugin this tenant may not use, or a resolver
 that errors -- all give the empty set, so nothing of that source is visible.
 
-* `live_denied` -- the stored lists lag a revoke by up to one permission
+* `live_check` -- the stored lists lag a revoke by up to one permission
   sweep. Right before answering a person, the `AccessVerifier` of the same
   plugin asks the source, with that person's own login, whether they can
-  still read the top documents. It only narrows: a document the source says
-  is no longer readable is dropped; anything it cannot say keeps the stored
-  decision, which is already fail closed.
+  still read the top documents. It only narrows. A person without their own
+  login there is not checked, and the stored decision stands. Once the check
+  runs, only a confirmed "readable" keeps a hit: a revoke, an answer that
+  says nothing, an error or the time running out drops it.
 """
 
 from __future__ import annotations
@@ -82,34 +83,44 @@ class PrincipalResolver(Protocol):
     ) -> frozenset[str]: ...
 
 
+class LiveCheck(Protocol):
+    """One person's prepared check against one source (`AccessVerifier.prepare`).
+
+    `readable` only talks to the source; it holds no database session, so
+    core may cancel it at any point when the budget runs out. Per URI: True --
+    the person can read it (the hit is kept); False -- they no longer can;
+    missing -- the source said nothing usable. Anything but True drops the
+    hit."""
+
+    async def readable(self, source_uris: list[str]) -> Mapping[str, bool]: ...
+
+
 class AccessVerifier(Protocol):
     """Contributed by a capa (`PluginContributions.add_access_verifier`).
 
-    `family` is the connector type id whose sources it serves. `verify` asks
-    the source, with `member_id`'s OWN login there (never a shared or app
-    login, never another member's), whether that person can still read each
-    of `source_uris`. Per URI: True -- readable; False -- no longer readable
-    (the hit is dropped); missing -- could not tell (the stored decision
-    stands). `None` means the person has no usable own login at the source,
-    so nothing can be checked.
+    `family` is the connector type id whose sources it serves. `prepare`
+    does all the database work for `member_id` -- finding their OWN login at
+    the source (never a shared or app login, never another member's) and its
+    token -- and returns the `LiveCheck` to run, or None when the person has
+    no own login there, so nothing is checked and the stored decision stands.
+    Raising means a login exists but cannot be used: the check failed, and
+    every hit it was to confirm is dropped. Core runs `prepare` outside the
+    time budget, so it is never cancelled mid-write; it relies on the token
+    store's own HTTP timeout.
 
     A read-time filter only: core never writes what it learns here back to
-    `kb_document_access`; the permission sweep owns the stored lists. Core
-    may cancel `verify` when the budget runs out, so a verifier does its
-    database work (finding the login, its token) first and its network calls
-    last, and does not retry."""
+    `kb_document_access`; the permission sweep owns the stored lists."""
 
     family: str
 
-    async def verify(
+    async def prepare(
         self,
         db: AsyncSession,
         *,
         tenant_id: uuid.UUID,
         member_id: uuid.UUID,
         data_source: m.DataSource,
-        source_uris: list[str],
-    ) -> Mapping[str, bool] | None: ...
+    ) -> LiveCheck | None: ...
 
 
 @dataclass(frozen=True)
@@ -206,62 +217,88 @@ async def principals_by_source(
     }
 
 
-async def _denied_by_source(
-    db: AsyncSession, *, member_id: uuid.UUID, data_source: m.DataSource, uris: list[str]
-) -> set[str]:
-    """Which of `uris` the source says `member_id` can no longer read. Empty
-    when it has no verifier, the person has no own login there, or the
-    verifier fails: the stored decision stands."""
+#: Added to an answer whose hits were left out because the source could not
+#: confirm them (`LiveCheckResult.unconfirmed`).
+UNCONFIRMED_NOTE = "Some documents could not be confirmed with the source and were left out."
+
+
+@dataclass(frozen=True)
+class LiveCheckResult:
+    """What the live check takes away: every `(data_source_id, source_uri)`
+    in `dropped` goes. `unconfirmed` is true when any of them went because
+    the source could not confirm it, rather than because it said no."""
+
+    dropped: frozenset[tuple[uuid.UUID, str]] = frozenset()
+    unconfirmed: bool = False
+
+
+#: Nothing checked, nothing dropped.
+NOTHING_DROPPED = LiveCheckResult()
+
+
+async def _prepare(
+    db: AsyncSession, *, member_id: uuid.UUID, data_source: m.DataSource
+) -> LiveCheck | Exception | None:
+    """The source's prepared check for this person; None when it has no
+    verifier or the person no own login there; the exception when a login
+    exists but could not be used."""
     verifier = await _verifier_for(db, data_source)
     if verifier is None:
-        return set()
+        return None
     try:
         # A savepoint, like the resolver: a verifier whose SQL fails rolls
         # back only its own work.
         async with db.begin_nested():
-            answer = await verifier.verify(
-                db,
-                tenant_id=data_source.tenant_id,
-                member_id=member_id,
-                data_source=data_source,
-                source_uris=list(uris),
+            return await verifier.prepare(
+                db, tenant_id=data_source.tenant_id, member_id=member_id, data_source=data_source
             )
-    except Exception:
+    except Exception as exc:
         logger.warning(
-            "live access check for source %s failed; its documents keep their stored access",
+            "live access check for source %s could not start; its checked documents are left out",
             data_source.id,
             exc_info=True,
         )
-        return set()
+        return exc
+
+
+async def _confirmed(check: LiveCheck, uris: list[str]) -> tuple[set[str], set[str]]:
+    """(confirmed readable, said no) among `uris`; everything else is unconfirmed."""
+    answer = await check.readable(list(uris))
     if not isinstance(answer, Mapping):
-        return set()
-    # Only what was asked, and only an explicit "no": the check never adds.
-    return {uri for uri in uris if answer.get(uri) is False}
+        return set(), set()
+    return (
+        {uri for uri in uris if answer.get(uri) is True},
+        {uri for uri in uris if answer.get(uri) is False},
+    )
 
 
-async def live_denied(
+async def live_check(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     viewer: Viewer,
     documents: Iterable[tuple[uuid.UUID | None, str]],
-) -> frozenset[tuple[uuid.UUID, str]]:
-    """The `(data_source_id, source_uri)` documents of `documents` the source
-    says `viewer` can no longer read; the caller drops their hits.
+) -> LiveCheckResult:
+    """Which of `documents` to drop because the source, asked now with the
+    viewer's own login, does not confirm the viewer can read them.
 
     `documents` comes best-ranked first. Only a viewer with a member is
     checked, only documents of this tenant's live sources that follow access,
-    and only the first `LIVE_CHECK_MAX_DOCUMENTS` distinct ones. Sources are
-    asked one after another on this session, all within `LIVE_CHECK_BUDGET`
-    seconds: what is not answered by then keeps its stored decision, and so
-    does every document the verifier cannot judge, has no login for, or
-    fails on. Pure read-time filtering -- nothing is written to
-    `kb_document_access`, and nothing is ever added."""
+    and only the first `LIVE_CHECK_MAX_DOCUMENTS` distinct ones. A source
+    whose verifier finds no own login for the person is not checked; its
+    documents keep the stored decision. Otherwise only a confirmed "readable"
+    keeps a document: a "no", no answer, an error, or the sources not all
+    answering within `LIVE_CHECK_BUDGET` seconds drops it.
+
+    The database work (`AccessVerifier.prepare`) runs first, one source after
+    another on this session and outside the budget; only the calls to the
+    sources, in parallel, are timed. Pure read-time filtering -- nothing is
+    written to `kb_document_access`, and nothing is ever added."""
     if viewer.member_id is None:
-        return frozenset()
+        return NOTHING_DROPPED
     ordered = list(dict.fromkeys((ds_id, uri) for ds_id, uri in documents if ds_id is not None))
     if not ordered:
-        return frozenset()
+        return NOTHING_DROPPED
     sources = {
         ds.id: ds
         for ds in (
@@ -277,35 +314,63 @@ async def live_denied(
         .scalars()
         .all()
     }
-    checked = [(ds_id, uri) for ds_id, uri in ordered if ds_id in sources]
-    checked = checked[:LIVE_CHECK_MAX_DOCUMENTS]
-    if not checked:
-        return frozenset()
+    candidates = [(ds_id, uri) for ds_id, uri in ordered if ds_id in sources]
+    candidates = candidates[:LIVE_CHECK_MAX_DOCUMENTS]
     by_source: dict[uuid.UUID, list[str]] = {}
-    for ds_id, uri in checked:
+    for ds_id, uri in candidates:
         by_source.setdefault(ds_id, []).append(uri)
 
-    denied: set[tuple[uuid.UUID, str]] = set()
+    checks: dict[uuid.UUID, LiveCheck] = {}
+    failed: set[uuid.UUID] = set()
+    for ds_id in by_source:
+        prepared = await _prepare(db, member_id=viewer.member_id, data_source=sources[ds_id])
+        if isinstance(prepared, Exception):
+            failed.add(ds_id)
+        elif prepared is not None:
+            checks[ds_id] = prepared
+    checked = [(ds_id, uri) for ds_id, uri in candidates if ds_id in checks or ds_id in failed]
+    if not checked:
+        return NOTHING_DROPPED
+
+    confirmed: set[tuple[uuid.UUID, str]] = set()
+    said_no: set[tuple[uuid.UUID, str]] = set()
+    order = list(checks)
     try:
         async with asyncio.timeout(LIVE_CHECK_BUDGET):
-            for ds_id, uris in by_source.items():
-                gone = await _denied_by_source(
-                    db, member_id=viewer.member_id, data_source=sources[ds_id], uris=uris
-                )
-                denied |= {(ds_id, uri) for uri in gone}
+            answers = await asyncio.gather(
+                *(_confirmed(checks[ds_id], by_source[ds_id]) for ds_id in order),
+                return_exceptions=True,
+            )
     except TimeoutError:
         logger.warning(
-            "live access check for member %s ran past %ss; unanswered documents keep "
-            "their stored access",
+            "live access check for member %s ran past %ss; its unconfirmed documents are left out",
             viewer.member_id,
             LIVE_CHECK_BUDGET,
         )
-    if denied:
+    else:
+        for ds_id, answer in zip(order, answers, strict=True):
+            if isinstance(answer, BaseException):
+                logger.warning(
+                    "live access check for source %s failed; its checked documents are left out",
+                    ds_id,
+                    exc_info=answer,
+                )
+                continue
+            yes, no = answer
+            confirmed |= {(ds_id, uri) for uri in yes}
+            said_no |= {(ds_id, uri) for uri in no - yes}
+
+    dropped = frozenset(doc for doc in checked if doc not in confirmed)
+    unconfirmed = any(doc not in said_no for doc in dropped)
+    if dropped:
         # Counts only: a document's name or path never goes to the log.
         logger.info(
-            "live access check dropped %d of %d checked documents for member %s",
-            len(denied),
+            "live access check dropped %d of %d checked documents for member %s "
+            "(%d revoked, %d unconfirmed)",
+            len(dropped),
             len(checked),
             viewer.member_id,
+            len(dropped & said_no),
+            len(dropped - said_no),
         )
-    return frozenset(denied)
+    return LiveCheckResult(dropped=dropped, unconfirmed=unconfirmed)

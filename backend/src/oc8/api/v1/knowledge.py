@@ -30,7 +30,7 @@ from oc8.authz.permissions import KNOWLEDGE, MANAGE, VIEW, perm
 from oc8.caching.department_cache import purge_tenant
 from oc8.capas.i18n import translations_for
 from oc8.config import get_settings
-from oc8.knowledge.access import Viewer, live_denied
+from oc8.knowledge.access import Viewer, live_check
 from oc8.knowledge.browse import BrowseUnsupported, UnknownConnector, browse_draft
 from oc8.knowledge.chunks import linked_source_ids, list_chunks, list_documents
 from oc8.knowledge.connectors.base import ConnectorError
@@ -1018,13 +1018,15 @@ async def list_kb_documents(
         access=access,
     )
     if access is not None:
-        denied = await live_denied(
-            db,
-            tenant_id=principal.tenant_id,
-            viewer=viewer,
-            documents=[(d.data_source_id, d.source_uri) for d in docs],
-        )
-        docs = [d for d in docs if (d.data_source_id, d.source_uri) not in denied]
+        dropped = (
+            await live_check(
+                db,
+                tenant_id=principal.tenant_id,
+                viewer=viewer,
+                documents=[(d.data_source_id, d.source_uri) for d in docs],
+            )
+        ).dropped
+        docs = [d for d in docs if (d.data_source_id, d.source_uri) not in dropped]
     return [knowledge_document_to_dto(d) for d in docs]
 
 
@@ -1047,7 +1049,8 @@ async def list_kb_chunks(
     filter exists yet. Chunks of a source that follows access are listed only
     if the caller may open the document at the source; `hiddenBySourceAccess`
     counts the rest. The page's top documents of such a source are confirmed
-    with the source live (`live_denied`); one it now denies counts as hidden."""
+    with the source live (`live_check`); one it does not confirm counts as
+    hidden."""
     await _live_base(db, kb_id)
     viewer = await _caller_viewer(db, principal)
     access = await source_access_condition(
@@ -1064,15 +1067,17 @@ async def list_kb_chunks(
         access=access,
     )
     if access is not None:
-        # The page's documents the source now denies the caller go the way of
-        # the stored filter's: counted as hidden, never shown.
-        denied = await live_denied(
-            db,
-            tenant_id=principal.tenant_id,
-            viewer=viewer,
-            documents=[(r.data_source_id, r.source_uri) for r in rows],
-        )
-        shown = [r for r in rows if (r.data_source_id, r.source_uri) not in denied]
+        # The page's documents the source does not confirm for the caller go
+        # the way of the stored filter's: counted as hidden, never shown.
+        dropped = (
+            await live_check(
+                db,
+                tenant_id=principal.tenant_id,
+                viewer=viewer,
+                documents=[(r.data_source_id, r.source_uri) for r in rows],
+            )
+        ).dropped
+        shown = [r for r in rows if (r.data_source_id, r.source_uri) not in dropped]
         total -= len(rows) - len(shown)
         hidden += len(rows) - len(shown)
         rows = shown

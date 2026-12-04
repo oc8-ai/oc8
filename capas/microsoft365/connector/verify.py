@@ -1,20 +1,23 @@
 """Can this person still open the file? Asked live, with their own login.
 
 The stored access lists lag a revoke by up to one permission sweep. Right
-before answering a person, core (`oc8.knowledge.access.live_denied`) hands
-this verifier the top documents of a SharePoint source, and it asks Graph
-with the person's OWN delegated token -- never the source's app token, never
-a shared sign-in, never another member's:
+before answering a person, core (`oc8.knowledge.access.live_check`) asks
+this verifier about the top documents of a SharePoint source, and it asks
+Graph with the person's OWN delegated token -- never the source's app token,
+never a shared sign-in, never another member's:
 
-* The sign-in is the member's own active Microsoft connection whose subject
-  names the source app's tenant (`principals.own_connection`). A guest or
-  foreign-tenant sign-in is no sign-in. Without one, nothing can be checked
-  (None).
-* ``GET /drives/{d}/items/{i}?$select=id`` per document, in parallel:
-  200 -- readable; 403 or 404 -- no longer readable, the hit is dropped;
-  anything else (401, 429, 5xx, a network error) -- unknown, the stored
-  decision stands. No retries: the whole check has two seconds.
-* A URI that is not one of this connector's file URIs is not asked about.
+* `prepare` (database work, outside core's time budget): the sign-in is the
+  member's own active Microsoft connection whose subject names the source
+  app's tenant (`principals.own_connection`). A guest or foreign-tenant
+  sign-in is no sign-in. Without one, nothing is checked (None) and the
+  stored decision stands. A sign-in whose token cannot be had, or an app
+  token that names no tenant, raises: the check failed.
+* `readable` (network only, timed by core): ``GET
+  /drives/{d}/items/{i}?$select=id`` per document, in parallel. 200 --
+  readable; 403 or 404 -- no longer readable; anything else (401, 429, 5xx,
+  a network error) and a URI that is not one of this connector's file URIs
+  -- no answer. Core keeps only what is readable. No retries: the check has
+  two seconds.
 
 Nothing here writes to the stored lists; the sweep owns them.
 """
@@ -60,35 +63,45 @@ async def _readable(client: httpx.AsyncClient, token: str, uri: str) -> bool | N
     return None
 
 
+class _GraphCheck:
+    """A prepared check: the person's token, and nothing else. `readable`
+    holds no database session, so core may cancel it at any time."""
+
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    async def readable(self, source_uris: list[str]) -> dict[str, bool]:
+        async with get_client() as client:
+            answers = await asyncio.gather(
+                *(_readable(client, self._token, uri) for uri in source_uris)
+            )
+        return {uri: ok for uri, ok in zip(source_uris, answers, strict=True) if ok is not None}
+
+
+class _NoUsableLogin(Exception):
+    """The person has a sign-in, or may have one, that cannot be used now."""
+
+
 class MicrosoftAccessVerifier:
     family = FAMILY
 
-    async def verify(
+    async def prepare(
         self,
         db: AsyncSession,
         *,
         tenant_id: uuid.UUID,
         member_id: uuid.UUID,
         data_source: m.DataSource,
-        source_uris: list[str],
-    ) -> dict[str, bool] | None:
+    ) -> _GraphCheck | None:
         # The source app's tenant: only a sign-in in that directory speaks
-        # for this person here. Read before any network call to Graph, like
-        # every database step (core may cancel this mid-way).
+        # for this person here. Without it, whether they have one is unknown,
+        # so the check fails rather than being skipped.
         app = SourceAuthContext(
             db, tenant_id=tenant_id, connection_id=data_source.oauth_connection_id
         )
-        try:
-            tid = tenant_of_token(await app.token())
-        except Exception:
-            logger.warning(
-                "microsoft365: no app token for source %s; live check skipped",
-                data_source.id,
-                exc_info=True,
-            )
-            return None
+        tid = tenant_of_token(await app.token())
         if tid is None:
-            return None
+            raise _NoUsableLogin(f"the app token of source {data_source.id} names no tenant")
         member = await db.get(m.OrgMember, member_id)
         if member is None or member.deleted_at is not None or member.tenant_id != tenant_id:
             return None
@@ -96,16 +109,7 @@ class MicrosoftAccessVerifier:
         if own is None:
             return None
         conn, _oid = own
-        try:
-            token = await SourceAuthContext(db, tenant_id=tenant_id, connection_id=conn.id).token()
-        except Exception:
-            logger.warning(
-                "microsoft365: the sign-in of member %s has no usable token; live check skipped",
-                member_id,
-                exc_info=True,
-            )
-            return None
-
-        async with get_client() as client:
-            answers = await asyncio.gather(*(_readable(client, token, uri) for uri in source_uris))
-        return {uri: ok for uri, ok in zip(source_uris, answers, strict=True) if ok is not None}
+        # Fetched (and refreshed) here, outside core's time budget; a refusal
+        # raises, and the check fails.
+        token = await SourceAuthContext(db, tenant_id=tenant_id, connection_id=conn.id).token()
+        return _GraphCheck(token)

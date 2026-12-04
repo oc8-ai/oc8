@@ -1,10 +1,10 @@
 """The live access check for SharePoint: Graph is asked, with the person's own
 delegated token, whether they can still open each file.
 
-200 is readable, 403/404 is not, anything else is unknown (left out of the
-answer so the stored decision stands). Only the member's own active sign-in
-in the source app's tenant is used. Graph is faked with an httpx
-MockTransport; the connection lookup runs against the real database.
+`prepare` finds the member's own active sign-in in the source app's tenant
+and its token (None without one: nothing is checked); `readable` asks Graph.
+200 is readable, 403/404 is not, anything else is no answer (core drops it).
+Graph is faked with an httpx MockTransport; the connection lookup runs against the real database.
 """
 
 from __future__ import annotations
@@ -101,6 +101,14 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Graph]:
     oauth_http.set_transport_override(None)
 
 
+async def _check(db: Any, tenant: uuid.UUID, member: uuid.UUID, ds: Any, uris: list[str]) -> Any:
+    """`prepare`, then `readable` when there is a check; None when there is none."""
+    check = await MicrosoftAccessVerifier().prepare(
+        db, tenant_id=tenant, member_id=member, data_source=ds
+    )
+    return None if check is None else await check.readable(uris)
+
+
 async def _setup(db: Any, tenant: uuid.UUID) -> Any:
     ds = await _org(db, tenant)
     _Auth.app_connection = ds.oauth_connection_id
@@ -118,12 +126,8 @@ async def test_verify_maps_status_codes(app_session: AppSessionFactory, graph: _
         alice = await _member(db, tenant, "alice")
         conn = await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
-        got = await MicrosoftAccessVerifier().verify(
-            db,
-            tenant_id=tenant,
-            member_id=alice.id,
-            data_source=ds,
-            source_uris=[_uri(i) for i in items] + ["upload://not-ours"],
+        got = await _check(
+            db, tenant, alice.id, ds, [_uri(i) for i in items] + ["upload://not-ours"]
         )
 
     assert got == {_uri("ok"): True, _uri("gone"): False, _uri("forbidden"): False}
@@ -144,9 +148,7 @@ async def test_verify_uses_only_a_same_tenant_login(
         own = await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}", label="work")
         await _sign_in(db, tenant, alice.id, f"{OTHER_TID}:{ALICE}", label="guest")
 
-        got = await MicrosoftAccessVerifier().verify(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds, source_uris=[_uri("ok")]
-        )
+        got = await _check(db, tenant, alice.id, ds, [_uri("ok")])
 
     assert got == {_uri("ok"): True}
     assert graph.tokens == {f"Bearer personal-{own.id}"}
@@ -161,9 +163,7 @@ async def test_a_foreign_tenant_login_alone_checks_nothing(
         alice = await _member(db, tenant, "alice")
         await _sign_in(db, tenant, alice.id, f"{OTHER_TID}:{ALICE}")
 
-        got = await MicrosoftAccessVerifier().verify(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds, source_uris=[_uri("ok")]
-        )
+        got = await _check(db, tenant, alice.id, ds, [_uri("ok")])
 
     assert got is None
     assert graph.requests == []
@@ -181,9 +181,7 @@ async def test_another_members_connection_is_never_used(
         # A shared (ownerless) sign-in in the right tenant does not count either.
         await _sign_in(db, tenant, None, f"{TID}:{ALICE}", label="shared")
 
-        got = await MicrosoftAccessVerifier().verify(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds, source_uris=[_uri("ok")]
-        )
+        got = await _check(db, tenant, alice.id, ds, [_uri("ok")])
 
     assert got is None
     assert graph.requests == []
@@ -191,7 +189,7 @@ async def test_another_members_connection_is_never_used(
     assert set(_Auth.calls) == {ds.oauth_connection_id}
 
 
-async def test_the_app_token_never_asks_about_a_file(
+async def test_an_unusable_own_login_fails_the_check(
     app_session: AppSessionFactory, graph: _Graph
 ) -> None:
     tenant = uuid.uuid4()
@@ -201,12 +199,11 @@ async def test_the_app_token_never_asks_about_a_file(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
         _Auth.fail_personal = True
 
-        got = await MicrosoftAccessVerifier().verify(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds, source_uris=[_uri("ok")]
-        )
+        # A sign-in exists but cannot be used: the check fails (core drops
+        # the hits), and nothing falls back to the app token.
+        with pytest.raises(RuntimeError):
+            await _check(db, tenant, alice.id, ds, [_uri("ok")])
 
-    # The person's token is unusable: nothing is checked, nothing falls back.
-    assert got is None
     assert graph.requests == []
 
 
@@ -226,3 +223,21 @@ def test_the_connector_registers_the_verifier() -> None:
     connector_module.register(contrib)
     assert [type(v).__name__ for v in contrib.verifiers] == ["MicrosoftAccessVerifier"]
     assert contrib.verifiers[0].family == "microsoft365_files"
+
+
+async def test_the_prepared_check_needs_no_database(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    # Core times only `readable` and may cancel it: it must not touch the session.
+    graph.status = {"gone": 403}
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _setup(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
+        check = await MicrosoftAccessVerifier().prepare(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+    assert check is not None
+    got = await check.readable([_uri("ok"), _uri("gone")])
+    assert got == {_uri("ok"): True, _uri("gone"): False}

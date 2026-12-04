@@ -4,9 +4,10 @@ whether the person can still read the top documents.
 The stored access lists can be up to one permission sweep old for a revoke.
 For a person with their own login at the source, the capa's `AccessVerifier`
 re-asks the source for the top documents (at most `LIVE_CHECK_MAX_DOCUMENTS`)
-within `LIVE_CHECK_BUDGET` seconds. Only an explicit "no longer readable"
-drops a hit. A timeout, an error, or "no own login" keeps the stored decision,
-which is already fail closed. The check never adds a hit.
+within `LIVE_CHECK_BUDGET` seconds. Once it runs, only a confirmed "readable"
+keeps a hit: a revoke, no answer, an error or a timeout drops it, and when
+something was left out unconfirmed the context says so. A person without an
+own login is not checked; the stored decision stands. It never adds a hit.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from oc8.auth import get_identity_provider
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.knowledge import access
-from oc8.knowledge.access import Viewer
+from oc8.knowledge.access import UNCONFIRMED_NOTE, Viewer
 from oc8.knowledge.retrieval import similar_chunks
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
@@ -45,41 +46,48 @@ pytestmark = pytest.mark.asyncio
 
 
 class _Verifier:
-    """Answers as the source would: `denied` is what the person lost."""
+    """Answers as the source would: `denied` is what the person lost,
+    `silent` what the source gives no answer for."""
 
     family = ACL_TYPE
 
     def __init__(self) -> None:
         self.denied: set[str] = set()
+        self.silent: set[str] = set()
         self.extra: dict[str, bool] = {}
         self.delay = 0.0
         self.error: Exception | None = None
+        self.prepare_error: Exception | None = None
         self.no_login = False
-        self.calls: list[tuple[uuid.UUID, uuid.UUID, list[str]]] = []
+        self.prepared: list[tuple[uuid.UUID, uuid.UUID]] = []
+        self.calls: list[list[str]] = []
 
-    async def verify(
+    async def prepare(
         self,
         db: Any,
         *,
         tenant_id: uuid.UUID,
         member_id: uuid.UUID,
         data_source: m.DataSource,
-        source_uris: list[str],
-    ) -> dict[str, bool] | None:
-        self.calls.append((member_id, data_source.id, list(source_uris)))
+    ) -> _Verifier | None:
+        self.prepared.append((member_id, data_source.id))
+        if self.prepare_error is not None:
+            raise self.prepare_error
+        return None if self.no_login else self
+
+    async def readable(self, source_uris: list[str]) -> dict[str, bool]:
+        self.calls.append(list(source_uris))
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.error is not None:
             raise self.error
-        if self.no_login:
-            return None
-        out = {uri: uri not in self.denied for uri in source_uris}
+        out = {uri: uri not in self.denied for uri in source_uris if uri not in self.silent}
         out.update(self.extra)
         return out
 
     @property
     def asked(self) -> list[str]:
-        return [uri for _, _, uris in self.calls for uri in uris]
+        return [uri for uris in self.calls for uri in uris]
 
 
 @pytest.fixture
@@ -128,12 +136,14 @@ async def test_live_check_drops_a_hit_the_person_lost_access_to(
     assert "anna old memo" not in ctx
     assert "anna new memo" in ctx
     assert "company wide handbook" in ctx
-    assert [c[0] for c in verifier.calls] == [anna]
+    assert [p[0] for p in verifier.prepared] == [anna]
+    # A revoke is no failed check: nothing to note.
+    assert UNCONFIRMED_NOTE not in ctx
     # A read-time filter only: the stored list is the sweep's to change.
     assert stored == ["user:anna"]
 
 
-async def test_live_check_timeout_keeps_the_stored_decision(
+async def test_live_check_timeout_drops_the_hit_and_adds_the_note(
     app_session: AppSessionFactory,
     resolver: _Resolver,
     verifier: _Verifier,
@@ -142,34 +152,75 @@ async def test_live_check_timeout_keeps_the_stored_decision(
     monkeypatch.setattr(access, "LIVE_CHECK_BUDGET", 0.05)
     tenant, anna = uuid.uuid4(), uuid.uuid4()
     resolver.by_member[anna] = {"user:anna"}
-    verifier.denied = {_uri("anna old memo")}
     verifier.delay = 5.0
     async with app_session(tenant) as db:
         w = await _world(db, tenant)
-        await w.doc("anna old memo", source=w.following, principals=["user:anna"])
-        await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
+        await w.doc("anna own memo", source=w.following, principals=["user:anna"])
+        await w.doc("plain source note", source=w.plain)
         started = asyncio.get_running_loop().time()
         ctx = await w.search(Viewer(member_id=anna))
         took = asyncio.get_running_loop().time() - started
-    assert "anna old memo" in ctx
-    assert "company wide handbook" in ctx
+    assert "anna own memo" not in ctx
+    # Documents that are not checked stay.
+    assert "plain source note" in ctx
+    assert ctx.endswith(UNCONFIRMED_NOTE)
     assert took < 2.0
 
 
-async def test_a_failing_verifier_keeps_the_stored_decision(
-    app_session: AppSessionFactory, resolver: _Resolver, verifier: _Verifier
+async def test_a_timeout_with_nothing_left_still_says_why(
+    app_session: AppSessionFactory,
+    resolver: _Resolver,
+    verifier: _Verifier,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(access, "LIVE_CHECK_BUDGET", 0.05)
     tenant, anna = uuid.uuid4(), uuid.uuid4()
     resolver.by_member[anna] = {"user:anna"}
-    verifier.error = RuntimeError("source unreachable")
+    verifier.delay = 5.0
     async with app_session(tenant) as db:
         w = await _world(db, tenant)
         await w.doc("anna own memo", source=w.following, principals=["user:anna"])
-        await w.doc("bob private note", source=w.following, principals=["user:bob"])
         ctx = await w.search(Viewer(member_id=anna))
-    assert "anna own memo" in ctx
-    # Kept means the stored decision, which still hides what it hid.
-    assert "bob private note" not in ctx
+    assert ctx == UNCONFIRMED_NOTE
+
+
+@pytest.mark.parametrize("where", ["readable", "prepare"])
+async def test_a_failing_check_drops_the_hit_and_adds_the_note(
+    app_session: AppSessionFactory, resolver: _Resolver, verifier: _Verifier, where: str
+) -> None:
+    tenant, anna = uuid.uuid4(), uuid.uuid4()
+    resolver.by_member[anna] = {"user:anna"}
+    if where == "readable":
+        verifier.error = RuntimeError("source unreachable")
+    else:
+        verifier.prepare_error = RuntimeError("token refresh refused")
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        await w.doc("anna own memo", source=w.following, principals=["user:anna"])
+        await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
+        await w.doc("uploaded note", source=None)
+        ctx = await w.search(Viewer(member_id=anna))
+    assert "anna own memo" not in ctx
+    assert "company wide handbook" not in ctx
+    assert "uploaded note" in ctx
+    assert ctx.endswith(UNCONFIRMED_NOTE)
+
+
+async def test_a_document_the_source_says_nothing_about_is_dropped(
+    app_session: AppSessionFactory, resolver: _Resolver, verifier: _Verifier
+) -> None:
+    # What a capa reports for a throttled, failed or unparseable item.
+    tenant, anna = uuid.uuid4(), uuid.uuid4()
+    resolver.by_member[anna] = {"user:anna"}
+    verifier.silent = {_uri("anna old memo")}
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        await w.doc("anna old memo", source=w.following, principals=["user:anna"])
+        await w.doc("anna new memo", source=w.following, principals=["user:anna"])
+        ctx = await w.search(Viewer(member_id=anna))
+    assert "anna old memo" not in ctx
+    assert "anna new memo" in ctx
+    assert ctx.endswith(UNCONFIRMED_NOTE)
 
 
 async def test_live_check_never_adds_hits(
@@ -202,6 +253,8 @@ async def test_no_own_login_skips_the_live_check(
         ctx = await w.search(Viewer(member_id=anna))
     assert "anna own memo" in ctx
     assert "company wide handbook" in ctx
+    assert UNCONFIRMED_NOTE not in ctx
+    assert verifier.calls == []
 
 
 async def test_runs_without_a_person_skip_the_live_check(
@@ -213,7 +266,7 @@ async def test_runs_without_a_person_skip_the_live_check(
         await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
         for viewer in (None, Viewer(member_id=None)):
             assert "company wide handbook" in await w.search(viewer)
-    assert verifier.calls == []
+    assert verifier.prepared == [] and verifier.calls == []
 
 
 async def test_sources_not_following_access_are_never_checked(
@@ -281,7 +334,7 @@ async def test_a_verifier_of_another_plugin_is_never_used(
     finally:
         contributions.forget("acl_stranger")
     assert "anna own memo" in ctx
-    assert rogue.calls == []
+    assert rogue.prepared == [] and rogue.calls == []
 
 
 async def test_dropped_hits_are_counted_in_the_log_without_names(
@@ -340,9 +393,11 @@ async def test_admin_lists_drop_what_the_source_now_denies(
     admin = await member(app_session, tenant, "op")
     resolver.by_member[admin] = {"user:op"}
     verifier.denied = {_uri("admin old memo")}
+    verifier.silent = {_uri("admin draft")}
     async with app_session(tenant) as db:
         w = await _world(db, tenant)
         await w.doc("admin old memo", source=w.following, principals=["user:op"])
+        await w.doc("admin draft", source=w.following, principals=["user:op"])
         await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
         await w.doc("bob private note", source=w.following, principals=["user:bob"])
         kb_id = w.kb.id
@@ -356,7 +411,8 @@ async def test_admin_lists_drop_what_the_source_now_denies(
     body = chunks.json()
     assert [i["content"] for i in body["items"]] == ["company wide handbook"]
     assert body["totalCount"] == 1
-    assert body["hiddenBySourceAccess"] == 2
+    # Revoked, unconfirmed and stored-hidden alike count as hidden.
+    assert body["hiddenBySourceAccess"] == 3
     assert docs.status_code == 200, docs.text
     assert [d["sourceUri"] for d in docs.json()] == [_uri("company wide handbook")]
-    assert {c[0] for c in verifier.calls} == {admin}
+    assert {p[0] for p in verifier.prepared} == {admin}

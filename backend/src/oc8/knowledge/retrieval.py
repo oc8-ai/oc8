@@ -31,7 +31,14 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.departments.personal import live_department_owner
 from oc8.departments.repo import member_departments
-from oc8.knowledge.access import TENANT_ONLY, Viewer, live_denied, principals_by_source
+from oc8.knowledge.access import (
+    NOTHING_DROPPED,
+    TENANT_ONLY,
+    UNCONFIRMED_NOTE,
+    Viewer,
+    live_check,
+    principals_by_source,
+)
 from oc8.knowledge.chunks import live_chunks
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.embedding_policy import (
@@ -722,8 +729,9 @@ async def retrieve_kb_context(
     organisation may -- never "unfiltered". A remote index cannot filter by
     access, so an external base holding such a source is not searched. For a
     person, the top hits of such a source are then confirmed with the source
-    itself (`live_denied`): a document they lost since the last sweep is
-    dropped."""
+    itself (`live_check`): a document the source does not confirm is
+    dropped, and when that was for want of an answer rather than a revoke the
+    context ends with `UNCONFIRMED_NOTE`."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
@@ -858,18 +866,20 @@ async def retrieve_kb_context(
         return "", False
 
     selected = _trim_hits_to_budget(cleared_hits, token_budget)
+    live = NOTHING_DROPPED
     if selected and scope is not None and viewer is not None:
         # The stored lists lag a revoke by up to one sweep: the source is
         # asked again about the top documents, and may only take hits away.
-        denied = await live_denied(
+        live = await live_check(
             db,
             tenant_id=tenant_id,
             viewer=viewer,
             documents=[(h.data_source_id, h.source_uri) for h in selected],
         )
-        selected = [h for h in selected if (h.data_source_id, h.source_uri) not in denied]
+        selected = [h for h in selected if (h.data_source_id, h.source_uri) not in live.dropped]
+    note = UNCONFIRMED_NOTE if live.unconfirmed else ""
     if not selected:
-        return "", False
+        return note, False
 
     # Marks the run: the router then refuses a cloud model for it (and for any
     # fallback), and the department cache skips it.
@@ -889,6 +899,8 @@ async def retrieve_kb_context(
         )
         sections.append(f"[Knowledge: {kb_name}]\n{body}")
 
+    if note:
+        sections.append(note)
     return "\n\n".join(sections), contains_restricted
 
 
@@ -975,16 +987,18 @@ async def similar_chunks(
             )
         )
     if scope is not None and viewer is not None:
-        denied = await live_denied(
-            db,
-            tenant_id=tenant_id,
-            viewer=viewer,
-            documents=[
-                (source.data_source_id, source.source_uri),
-                *((r.data_source_id, r.source_uri) for r in result),
-            ],
-        )
-        if (source.data_source_id, source.source_uri) in denied:
+        dropped = (
+            await live_check(
+                db,
+                tenant_id=tenant_id,
+                viewer=viewer,
+                documents=[
+                    (source.data_source_id, source.source_uri),
+                    *((r.data_source_id, r.source_uri) for r in result),
+                ],
+            )
+        ).dropped
+        if (source.data_source_id, source.source_uri) in dropped:
             return None
-        result = [r for r in result if (r.data_source_id, r.source_uri) not in denied]
+        result = [r for r in result if (r.data_source_id, r.source_uri) not in dropped]
     return result
