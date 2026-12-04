@@ -31,7 +31,7 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.departments.personal import live_department_owner
 from oc8.departments.repo import member_departments
-from oc8.knowledge.access import TENANT_ONLY, Viewer, principals_by_source
+from oc8.knowledge.access import TENANT_ONLY, Viewer, live_denied, principals_by_source
 from oc8.knowledge.chunks import live_chunks
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.embedding_policy import (
@@ -131,6 +131,8 @@ class _Hit:
     metadata: dict[str, Any] = field(default_factory=dict)
     #: The `kb_chunk` row of an internal hit; None for a remote one.
     chunk_id: uuid.UUID | None = None
+    #: The source the chunk came from; None for an upload or a remote hit.
+    data_source_id: uuid.UUID | None = None
     #: Set by `fuse_rrf`; what the budget trim ranks by. `score` stays cosine.
     rank_score: float = 0.0
 
@@ -601,6 +603,7 @@ async def _search_internal(
             score=score,
             local_only=kb.local_only,
             chunk_id=c.id,
+            data_source_id=c.data_source_id,
         )
 
     return [to_hit(c) for c in vector_chunks], [to_hit(c) for c in text_chunks]
@@ -717,7 +720,10 @@ async def retrieve_kb_context(
     source that follows access shows only the documents that person may read
     there; None is nobody in particular, who sees only what the whole
     organisation may -- never "unfiltered". A remote index cannot filter by
-    access, so an external base holding such a source is not searched."""
+    access, so an external base holding such a source is not searched. For a
+    person, the top hits of such a source are then confirmed with the source
+    itself (`live_denied`): a document they lost since the last sweep is
+    dropped."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
@@ -852,6 +858,16 @@ async def retrieve_kb_context(
         return "", False
 
     selected = _trim_hits_to_budget(cleared_hits, token_budget)
+    if selected and scope is not None and viewer is not None:
+        # The stored lists lag a revoke by up to one sweep: the source is
+        # asked again about the top documents, and may only take hits away.
+        denied = await live_denied(
+            db,
+            tenant_id=tenant_id,
+            viewer=viewer,
+            documents=[(h.data_source_id, h.source_uri) for h in selected],
+        )
+        selected = [h for h in selected if (h.data_source_id, h.source_uri) not in denied]
     if not selected:
         return "", False
 
@@ -891,6 +907,7 @@ class SimilarChunkRow:
     chunk_metadata: dict[str, Any]
     created_at: dt.datetime
     similarity: float
+    data_source_id: uuid.UUID | None = None
 
 
 async def similar_chunks(
@@ -908,7 +925,8 @@ async def similar_chunks(
     hidden from `viewer` -- the caller turns that into a 404.
 
     Chunks of a source that follows access are filtered by `viewer` the way
-    `retrieve_kb_context` filters them; None is nobody in particular."""
+    `retrieve_kb_context` filters them, the live check included; None is
+    nobody in particular."""
     scope = await _access_scope(
         db, tenant_id=tenant_id, kb_ids={kb_id}, viewer=viewer or TENANT_ONLY
     )
@@ -953,6 +971,20 @@ async def similar_chunks(
                 chunk_metadata=c.chunk_metadata,
                 created_at=c.created_at,
                 similarity=cosine_similarity(source.embedding, c.embedding),
+                data_source_id=c.data_source_id,
             )
         )
+    if scope is not None and viewer is not None:
+        denied = await live_denied(
+            db,
+            tenant_id=tenant_id,
+            viewer=viewer,
+            documents=[
+                (source.data_source_id, source.source_uri),
+                *((r.data_source_id, r.source_uri) for r in result),
+            ],
+        )
+        if (source.data_source_id, source.source_uri) in denied:
+            return None
+        result = [r for r in result if (r.data_source_id, r.source_uri) not in denied]
     return result

@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from oc8.channels.base import ChannelFactory
     from oc8.events.sources import Poller, RegisteredPoller
-    from oc8.knowledge.access import PrincipalResolver
+    from oc8.knowledge.access import AccessVerifier, PrincipalResolver
     from oc8.knowledge.connectors.base import Connector
     from oc8.knowledge.vector_indexes.base import VectorIndex
     from oc8.modelrouter.registry import ProviderEntry
@@ -58,6 +58,8 @@ class PluginContributions:
         self.trigger_options: dict[str, Callable[..., object]] = {}
         # connector type id -> who a person is for that connector's sources.
         self.principal_resolvers: dict[str, PrincipalResolver] = {}
+        # connector type id -> asks the source live whether a person can still read.
+        self.access_verifiers: dict[str, AccessVerifier] = {}
 
     def add_connector(self, connector: Connector) -> None:
         type_id = getattr(connector, "type_id", "")
@@ -74,6 +76,17 @@ class PluginContributions:
         if not family:
             raise ValueError("a principal resolver must have a non-empty family")
         self.principal_resolvers[family] = resolver
+
+    def add_access_verifier(self, verifier: AccessVerifier) -> None:
+        """Asks the source, at answer time and with the person's own login,
+        whether they can still read documents of the connector type
+        `verifier.family`. It can only take hits away. Core uses it only when
+        this same plugin contributes that connector
+        (`oc8.knowledge.access.live_denied`)."""
+        family = getattr(verifier, "family", "")
+        if not family:
+            raise ValueError("an access verifier must have a non-empty family")
+        self.access_verifiers[family] = verifier
 
     def add_vector_index(self, index: VectorIndex) -> None:
         """A query-only retrieval backend for an existing remote collection."""
@@ -230,6 +243,14 @@ def principal_resolver_for(plugin_id: str, family: str) -> PrincipalResolver | N
     ``connectors_for``."""
     entry = _catalogue.get(plugin_id)
     return entry.principal_resolvers.get(family) if entry is not None else None
+
+
+def access_verifier_for(plugin_id: str, family: str) -> AccessVerifier | None:
+    """The access verifier ONE plugin contributes for connector type
+    `family`, or None. Entitlement is the caller's job, same as
+    ``connectors_for``."""
+    entry = _catalogue.get(plugin_id)
+    return entry.access_verifiers.get(family) if entry is not None else None
 
 
 def runtime_for(plugin_id: str) -> type[RuntimeAdapter] | None:

@@ -190,6 +190,7 @@ class ChunkRow:
     classification: str
     chunk_metadata: dict[str, Any]
     created_at: dt.datetime
+    data_source_id: uuid.UUID | None = None
 
 
 async def list_chunks(
@@ -235,6 +236,7 @@ async def list_chunks(
                 classification=c.classification,
                 chunk_metadata=c.chunk_metadata,
                 created_at=c.created_at,
+                data_source_id=c.data_source_id,
             )
             for c in rows
         ],
