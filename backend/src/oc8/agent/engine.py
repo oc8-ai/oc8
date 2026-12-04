@@ -124,6 +124,7 @@ from oc8.agent.harness.wrap_up import (
     is_empty_step,
     is_followup,
     no_answer,
+    route_terms,
     step_limit_wrap_up_applies,
     wrap_up_applies,
     wrap_up_messages,
@@ -827,22 +828,19 @@ async def run_agent(
         # Virtual Auto ModelConfig: keep the policy row and resolve a concrete
         # target before each completion (session latch + one-way escalation).
         auto_cfg: m.ModelConfig | None = model_config if is_auto_config(model_config) else None
-        # What the Auto router judges: the person's own message of a chat turn
-        # (`task_text` carries pinned context and a mode directive on top of
-        # it), else the task text of a run nobody typed. A chat turn sent
-        # with nothing typed is judged as nothing typed -- by the size of its
-        # files alone -- never by what the run appended.
-        _route_ctx = (run_row.context if run_row is not None else None) or {}
-        route_turn_text = (
-            str(_route_ctx.get("turn_message") or "")
-            if "turn_message" in _route_ctx
-            else (fallback_terms(_route_ctx)[0] or task_text)
+        # What the Auto router judges (`route_terms`, shared with the isolated
+        # runtime): the person's own message of a chat turn (`task_text`
+        # carries pinned context and a mode directive on top of it), else the
+        # task text of a run nobody typed; a chat turn ignores the agent's
+        # remembered tier.
+        _route = route_terms(
+            run_row.context if run_row is not None else None,
+            source=run_row.source if run_row is not None else None,
+            task_text=task_text,
         )
-        # The text held by files sent with this turn (`chat.files_kb`).
-        route_attached_chars = int(_route_ctx.get("attached_chars") or 0)
-        # A chat turn is judged on its own: the agent's tier remembered from
-        # earlier runs is neither applied to it nor learned from it.
-        route_affinity = not (run_row is not None and run_row.source == "chat")
+        route_turn_text = _route.turn_text
+        route_attached_chars = _route.attached_chars
+        route_affinity = _route.use_affinity
         cascade_flag = {"attempted": False, "escalated": False}
         # Mutated in place each step so nested completions see an escalation
         # without rebinding the names they close over.
@@ -3947,10 +3945,16 @@ async def run_agent(
                         )
                         # view_images reads the run's files here, the
                         # engine's stand-in for what the isolated shell does
-                        # with /workspace; the dispatch checks them again.
+                        # with /workspace; the dispatch checks them again. A
+                        # call that is not allowed (a mode's refusal) reads
+                        # nothing: the dispatch answers it with the denial.
                         view_local: dict[str, Any] | None = None
                         view_refusal: str | None = None
-                        if tc.name == view_images.VIEW_IMAGES and auth_tc.name == tc.name:
+                        if (
+                            tc.name == view_images.VIEW_IMAGES
+                            and auth_tc.name == tc.name
+                            and decision.effect is Effect.ALLOW
+                        ):
                             run_files = current_run_files()
                             if not any(t.name == tc.name for t in _offered()):
                                 view_refusal = (

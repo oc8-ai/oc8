@@ -17,7 +17,7 @@ import json
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from oc8.agent.harness.prompts import answer_cut_off_line, wrap_up_fallback, wrap_up_instruction
@@ -241,6 +241,38 @@ def fallback_terms(context: Mapping[str, Any] | None) -> tuple[str, bool]:
     ctx = context or {}
     said = ctx.get("turn_message") if "turn_message" in ctx else ctx.get("task")
     return str(said or ""), bool(ctx.get("chat_channel"))
+
+
+@dataclass(frozen=True)
+class RouteTerms:
+    """What the Auto router judges a run's step by, the same in every runtime."""
+
+    #: The person's own message of a chat turn, else the run's task text.
+    turn_text: str
+    #: The text held by files sent with this turn (`chat.files_kb`).
+    attached_chars: int
+    #: False for a chat turn: it is judged on its own, so the agent's tier
+    #: remembered from earlier runs is neither applied to it nor learned from it.
+    use_affinity: bool
+
+
+def route_terms(
+    context: Mapping[str, Any] | None, *, source: str | None, task_text: str
+) -> RouteTerms:
+    """The Auto router's terms for a run (`resolve_auto_config`). A chat turn
+    sent with nothing typed is judged as nothing typed -- by the size of its
+    files alone -- never by what the run appended."""
+    ctx = context or {}
+    turn_text = (
+        str(ctx.get("turn_message") or "")
+        if "turn_message" in ctx
+        else (fallback_terms(ctx)[0] or task_text)
+    )
+    return RouteTerms(
+        turn_text=turn_text,
+        attached_chars=int(ctx.get("attached_chars") or 0),
+        use_affinity=source != "chat",
+    )
 
 
 def is_empty_step(result: CompletionResult) -> bool:

@@ -5,10 +5,12 @@ the turn. A model that cannot see images is never offered the tool."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -111,6 +113,17 @@ async def test_a_vision_model_sees_a_run_file_after_the_turns_tool_results(
         result = await run_agent(
             db, agent=agent, task_text="Look at the slide", tenant_id=tenant, run_id=run.id
         )
+    # Audit events are staged and written on commit: read them afterwards.
+    async with app_session(tenant) as db:
+        stored = await db.get(m.AgentRun, run.id)
+        assert stored is not None
+        stored_calls = json.dumps(stored.context.get("toolCalls") or [])
+        events = (
+            (await db.execute(select(m.AuditEvent).where(m.AuditEvent.tenant_id == tenant)))
+            .scalars()
+            .all()
+        )
+        audit = json.dumps([e.resource for e in events], default=str)
 
     assert result.status == "done", result.output
     assert "view_images" in _offered(model.seen[0])
@@ -127,8 +140,12 @@ async def test_a_vision_model_sees_a_run_file_after_the_turns_tool_results(
     assert images[0].viewed_path == f"file:{row.id}"
     assert isinstance(sent[-1].content[0], TextPart)
     assert model.seen[1]["needs_vision"] is True
-    # The trace keeps text only, never the bytes.
-    assert "base64" not in str(result.tool_calls)
+    # The trace, the run's tool-call rows and the audit keep text only,
+    # never the bytes (PNG magic, or its base64 form).
+    assert events
+    for kept in (json.dumps(result.tool_calls, default=str), stored_calls, audit):
+        assert "iVBORw0KGgo" not in kept
+        assert "\\x89PNG" not in kept and "\x89PNG" not in kept and "\\u0089PNG" not in kept
 
 
 async def test_a_run_file_that_is_no_image_is_refused(
@@ -259,3 +276,81 @@ async def test_with_no_vision_tier_left_the_viewed_image_becomes_a_note(
     assert f"[image {row.id} not shown: no model that can see images is available.]" in texts
     assert model.seen[1]["needs_vision"] is False
     assert model.seen[1]["primary"].model == "small"
+
+
+async def test_many_views_across_turns_send_at_most_four_viewed_images(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=True, model="llava")).id
+        rows = [
+            await _run_file(db, tenant, run, f"s{i}.png", PNG + bytes([i]) * 10, store)
+            for i in range(6)
+        ]
+        ids = [str(r.id) for r in rows]
+        model = _Model(
+            [
+                [ToolCall(id="c1", name="view_images", arguments={"paths": ids[:4]})],
+                [ToolCall(id="c2", name="view_images", arguments={"paths": ids[4:]})],
+            ]
+        )
+        _patch(monkeypatch, model, store)
+        result = await run_agent(db, agent=agent, task_text="Look", tenant_id=tenant, run_id=run.id)
+
+    assert result.status == "done", result.output
+
+    def viewed(messages: list[Any]) -> list[ImagePart]:
+        return [
+            p
+            for msg in messages
+            if isinstance(msg.content, list)
+            for p in msg.content
+            if isinstance(p, ImagePart) and p.viewed_path is not None
+        ]
+
+    assert len(viewed(model.seen[1]["messages"])) == 4
+    last = viewed(model.seen[2]["messages"])
+    # Six viewed in all: the newest four are sent, the two oldest are a note.
+    assert [p.viewed_path for p in last] == ids[2:]
+    texts = " ".join(
+        getattr(p, "text", "")
+        for msg in model.seen[2]["messages"]
+        if isinstance(msg.content, list)
+        for p in msg.content
+    )
+    assert f"[image {ids[0]} omitted: only the 4 most recent are kept]" in texts
+
+
+async def test_a_refused_call_reads_no_file(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.authz.pdp import Decision, Effect
+
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=True, model="llava")).id
+        row = await _run_file(db, tenant, run, "s.png", PNG, store)
+        model = _Model(
+            [[ToolCall(id="c1", name="view_images", arguments={"paths": [str(row.id)]})]]
+        )
+        _patch(monkeypatch, model, store)
+        reads: list[str] = []
+
+        async def _get(key: str) -> bytes:
+            reads.append(key)
+            return store[key]
+
+        monkeypatch.setattr("oc8.storage.s3.get_object", _get)
+        monkeypatch.setattr(
+            "oc8.agent.engine._authorize", lambda *a, **k: Decision(Effect.DENY, "not here")
+        )
+        await run_agent(db, agent=agent, task_text="Look", tenant_id=tenant, run_id=run.id)
+
+    assert reads == []
+    answer = model.seen[1]["messages"][-1]
+    assert answer.role == "tool" and "not here" in str(answer.content)

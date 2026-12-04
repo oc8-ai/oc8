@@ -478,3 +478,74 @@ async def test_a_plain_config_is_sent_as_is_on_a_step_without_images(
         await step()
     assert model.seen[0]["primary"].model == "llava"
     assert "auto_router" not in await _context(app_session, tenant, run_id)
+
+
+async def _routed_world(
+    app_session: Any, *, source: str, task: str, turn_message: str | None, remembers: bool
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An Auto run (fast "small", strong "eyes") of `source`, its agent
+    remembering the strong tier when `remembers`."""
+    from oc8.modelrouter.auto_router import store_agent_affinity
+
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        run = await db.get(m.AgentRun, run_id)
+        assert agent is not None and run is not None
+        if remembers:
+            strong = (
+                await db.execute(select(m.ModelConfig).where(m.ModelConfig.model == "eyes"))
+            ).scalar_one()
+            store_agent_affinity(agent, tier="strong", config_id=strong.id)
+        ctx = {**run.context, "task": task}
+        if turn_message is not None:
+            ctx["turn_message"] = turn_message
+        run.context = ctx
+        run.source = source
+    return tenant, agent_id, run_id
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_is_routed_without_the_agents_remembered_tier(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _routed_world(
+        app_session, source="chat", task="Wie spät ist es?", turn_message=None, remembers=True
+    )
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        await step()
+    assert model.seen[0]["primary"].model == "small"
+
+
+@pytest.mark.asyncio
+async def test_a_run_nobody_chats_in_keeps_the_agents_remembered_tier(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _routed_world(
+        app_session, source="manual", task="Wie spät ist es?", turn_message=None, remembers=True
+    )
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        await step()
+    assert model.seen[0]["primary"].model == "eyes"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_is_judged_by_its_own_message_not_the_whole_task(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _routed_world(
+        app_session,
+        source="chat",
+        task="Vorheriger Verlauf. " * 1000,
+        turn_message="Danke!",
+        remembers=False,
+    )
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        await step()
+    assert model.seen[0]["primary"].model == "small"

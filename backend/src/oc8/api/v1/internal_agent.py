@@ -119,6 +119,7 @@ from oc8.agent.harness.wrap_up import (
     given_up_step,
     is_empty_step,
     no_answer,
+    route_terms,
     step_limit_wrap_up_applies,
     wrap_up_applies,
     wrap_up_messages,
@@ -1683,6 +1684,7 @@ async def _route_step(
     transcript: list[dict[str, Any]],
     model_config: m.ModelConfig | None,
     *,
+    tools: list[NeutralTool],
     contains_restricted: bool,
 ) -> m.ModelConfig | None:
     """The model a step is sent to: for an Auto config, the tier the router
@@ -1703,6 +1705,9 @@ async def _route_step(
     from oc8.modelrouter.auto_router import AutoRouterError, is_auto_config, resolve_auto_config
 
     if model_config is not None and is_auto_config(model_config):
+        # The engine's terms: a chat turn is judged by its own message and
+        # never by the agent's remembered tier.
+        terms = route_terms(ctx, source=run.source, task_text=str(ctx.get("task", "")))
 
         async def _resolve(needs_vision: bool) -> m.ModelConfig:
             concrete, _decision = await resolve_auto_config(
@@ -1713,7 +1718,10 @@ async def _route_step(
                 run=run,
                 agent=agent,
                 messages=_to_messages(transcript),
-                turn_text=str(ctx.get("task", "")),
+                tools=tools,
+                turn_text=terms.turn_text,
+                attached_chars=terms.attached_chars,
+                use_affinity=terms.use_affinity,
                 needs_vision=needs_vision,
                 contains_restricted=contains_restricted,
             )
@@ -2173,6 +2181,7 @@ async def _step(
         ctx,
         transcript,
         model_config,
+        tools=resolved_tools,
         contains_restricted=contains_restricted,
     )
     if routed is not None:

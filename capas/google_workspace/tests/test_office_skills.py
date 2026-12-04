@@ -234,6 +234,7 @@ def test_the_skills_look_at_their_work_when_they_can_see_images() -> None:
     pptx = skills["pptx"].instruction
     assert "**Look at it** (only when `view_images` is in your tools)" in pptx
     assert "/skills/pptx/scripts/thumbnail.py" in pptx
+    assert "--convert-to pdf --outdir /workspace/tmp /workspace/output/deck.pptx" in pptx
     assert "pdftoppm -r 60" in pptx
     assert "at most 2 rounds" in pptx
     assert "Charts render blank here" in pptx
@@ -241,4 +242,4 @@ def test_the_skills_look_at_their_work_when_they_can_see_images() -> None:
     for slug in ("docx", "xlsx"):
         text = skills[slug].instruction
         assert "When `view_images` is in your tools" in text, slug
-        assert "pdftoppm -r 60 -png -l 2" in text, slug
+        assert "pdftoppm -r 60 -png -l 2 /workspace/tmp/" in text, slug

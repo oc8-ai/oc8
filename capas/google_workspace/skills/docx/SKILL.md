@@ -103,7 +103,7 @@ cd /workspace/tmp && python /skills/docx/scripts/office/soffice.py --headless --
 pdfinfo out.pdf | grep Pages; pdftotext -layout out.pdf - | head -80
 ```
 
-When `view_images` is in your tools, also `pdftoppm -r 60 -png -l 2 out.pdf page` and view the first pages; fix what looks wrong.
+When `view_images` is in your tools, also `pdftoppm -r 60 -png -l 2 /workspace/tmp/out.pdf /workspace/tmp/page` and view the first pages; fix what looks wrong.
 
 `validate.py` prints `XSD schemas not available; ran structural checks only` here: the schema files are not shipped; every other check runs.
 
