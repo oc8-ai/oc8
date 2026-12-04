@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, func, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -162,10 +162,23 @@ async def list_chunks(
     source_uri: str | None = None,
     limit: int = 20,
     offset: int = 0,
-) -> tuple[list[ChunkRow], int]:
+    access: ColumnElement[bool] | None = None,
+) -> tuple[list[ChunkRow], int, int]:
     """Live chunks in one KB, newest-first, optionally filtered by document
-    (`source_uri`) or a case-insensitive substring of `content`."""
-    stmt = live_chunks().where(m.KbChunk.tenant_id == tenant_id, m.KbChunk.kb_id == kb_id)
+    (`source_uri`) or a case-insensitive substring of `content`.
+
+    `access` is what the caller may open at the source
+    (`retrieval.source_access_condition`); None filters nothing. Returns the
+    page, the total shown and how many live chunks of the base `access` hides
+    (counted over the whole base, ignoring `search` and `source_uri`)."""
+    base = live_chunks().where(m.KbChunk.tenant_id == tenant_id, m.KbChunk.kb_id == kb_id)
+    hidden = 0
+    if access is not None:
+        hidden = (
+            await db.execute(select(func.count()).select_from(base.where(not_(access)).subquery()))
+        ).scalar_one()
+        base = base.where(access)
+    stmt = base
     if source_uri:
         stmt = stmt.where(m.KbChunk.source_uri == source_uri)
     if search:
@@ -173,15 +186,19 @@ async def list_chunks(
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     stmt = stmt.order_by(m.KbChunk.created_at.desc(), m.KbChunk.id).limit(limit).offset(offset)
     rows = (await db.execute(stmt)).scalars().all()
-    return [
-        ChunkRow(
-            id=c.id,
-            kb_id=c.kb_id,
-            source_uri=c.source_uri,
-            content=c.content,
-            classification=c.classification,
-            chunk_metadata=c.chunk_metadata,
-            created_at=c.created_at,
-        )
-        for c in rows
-    ], total
+    return (
+        [
+            ChunkRow(
+                id=c.id,
+                kb_id=c.kb_id,
+                source_uri=c.source_uri,
+                content=c.content,
+                classification=c.classification,
+                chunk_metadata=c.chunk_metadata,
+                created_at=c.created_at,
+            )
+            for c in rows
+        ],
+        total,
+        hidden,
+    )

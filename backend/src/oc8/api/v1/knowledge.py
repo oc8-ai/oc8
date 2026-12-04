@@ -24,10 +24,12 @@ from oc8.api.v1._serializers import (
     knowledge_document_to_dto,
     similar_chunk_to_dto,
 )
+from oc8.auth.totp_gate import member_id_for_principal
 from oc8.authz.permissions import KNOWLEDGE, MANAGE, VIEW, perm
 from oc8.caching.department_cache import purge_tenant
 from oc8.capas.i18n import translations_for
 from oc8.config import get_settings
+from oc8.knowledge.access import Viewer
 from oc8.knowledge.browse import BrowseUnsupported, UnknownConnector, browse_draft
 from oc8.knowledge.chunks import linked_source_ids, list_chunks, list_documents
 from oc8.knowledge.connectors.base import ConnectorError
@@ -48,7 +50,7 @@ from oc8.knowledge.ingest import (
     ingest_document,
     reembed_knowledge_base,
 )
-from oc8.knowledge.retrieval import similar_chunks
+from oc8.knowledge.retrieval import similar_chunks, source_access_condition
 from oc8.knowledge.scope_prune import FLAG as SCOPE_FLAG
 from oc8.knowledge.scope_prune import picker_changes, record_scope_change, scope_flag
 from oc8.knowledge.sources import SourceRejected, validate_source_config
@@ -79,7 +81,7 @@ from oc8.schemas.dto import (
     DocumentRestoreDTO,
     GrantDTO,
     IngestionJobDTO,
-    KbChunkDTO,
+    KbChunkPageDTO,
     KnowledgeBaseDTO,
     KnowledgeDocumentDTO,
     SimilarChunkDTO,
@@ -991,7 +993,7 @@ async def list_kb_documents(
 
 @router.get(
     "/knowledge/bases/{kb_id}/chunks",
-    response_model=Page[KbChunkDTO],
+    response_model=KbChunkPageDTO,
     dependencies=[Depends(require_permission(perm(KNOWLEDGE, MANAGE)))],
 )
 async def list_kb_chunks(
@@ -1002,12 +1004,13 @@ async def list_kb_chunks(
     source_uri: str | None = Query(None, alias="sourceUri"),
     limit: int = Query(20, ge=1, le=200),
     offset: int = Query(0, ge=0),
-) -> Page[KbChunkDTO]:
+) -> KbChunkPageDTO:
     """What a base actually knows, chunk by chunk. Gated at MANAGE, not VIEW --
     see this plan's Global Constraints for why no per-chunk classification
     filter exists yet."""
     await _live_base(db, kb_id)
-    rows, total = await list_chunks(
+    viewer = Viewer(member_id=await member_id_for_principal(db, principal))
+    rows, total, hidden = await list_chunks(
         db,
         tenant_id=principal.tenant_id,
         kb_id=kb_id,
@@ -1015,8 +1018,13 @@ async def list_kb_chunks(
         source_uri=source_uri,
         limit=limit,
         offset=offset,
+        access=await source_access_condition(
+            db, tenant_id=principal.tenant_id, kb_ids={kb_id}, viewer=viewer
+        ),
     )
-    return Page(items=[chunk_to_dto(r) for r in rows], total_count=total)
+    return KbChunkPageDTO(
+        items=[chunk_to_dto(r) for r in rows], total_count=total, hidden_by_source_access=hidden
+    )
 
 
 @router.get(
@@ -1033,7 +1041,13 @@ async def get_similar_chunks(
     """The chunks nearest to one chunk by cosine similarity, same KB, live
     only. Gated at MANAGE like the listing route above."""
     await _live_base(db, kb_id)
-    rows = await similar_chunks(db, tenant_id=principal.tenant_id, kb_id=kb_id, chunk_id=chunk_id)
+    rows = await similar_chunks(
+        db,
+        tenant_id=principal.tenant_id,
+        kb_id=kb_id,
+        chunk_id=chunk_id,
+        viewer=Viewer(member_id=await member_id_for_principal(db, principal)),
+    )
     if rows is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "chunk not found")
     return [similar_chunk_to_dto(r) for r in rows]

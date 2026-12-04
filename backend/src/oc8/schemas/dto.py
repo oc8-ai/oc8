@@ -729,6 +729,13 @@ class KbChunkDTO(CamelModel):
     created_at: str
 
 
+class KbChunkPageDTO(Page[KbChunkDTO]):
+    """The chunk list, plus how many live chunks of the base the caller may
+    not open at the source."""
+
+    hidden_by_source_access: int = 0
+
+
 class SimilarChunkDTO(CamelModel):
     id: str
     kb_id: str

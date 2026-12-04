@@ -486,6 +486,16 @@ async def _access_scope(
     return _AccessScope(following=following, visible=visible)
 
 
+async def source_access_condition(
+    db: AsyncSession, *, tenant_id: uuid.UUID, kb_ids: set[uuid.UUID], viewer: Viewer
+) -> ColumnElement[bool] | None:
+    """What `viewer` may open of `kb_ids`, as a condition on `KbChunk`; None
+    when nothing is filtered. The one filter every reader of chunk text uses
+    (search, similar chunks, the admin chunk list)."""
+    scope = await _access_scope(db, tenant_id=tenant_id, kb_ids=kb_ids, viewer=viewer)
+    return scope.condition() if scope is not None else None
+
+
 async def _bases_holding_following_sources(
     db: AsyncSession, *, tenant_id: uuid.UUID, kb_ids: list[uuid.UUID], scope: _AccessScope
 ) -> set[uuid.UUID]:

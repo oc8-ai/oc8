@@ -1636,7 +1636,13 @@ export interface KbChunkQueryParams {
   pageSize?: number;
 }
 
-// GET /knowledge/bases/{kb_id}/chunks -- paginated Page<KbChunk> (Task 1).
+// The chunk list also reports how many live chunks of the base the caller may
+// not open at the source (shown to nobody, not even this admin).
+export interface KbChunkPage extends Page<KbChunk> {
+  hiddenBySourceAccess: number;
+}
+
+// GET /knowledge/bases/{kb_id}/chunks -- paginated KbChunkPage (Task 1).
 export const useKbChunks = (kbId: string, params: KbChunkQueryParams = {}) =>
   useQuery({
     queryKey: ["kbChunks", kbId, params] as const,
@@ -1647,7 +1653,7 @@ export const useKbChunks = (kbId: string, params: KbChunkQueryParams = {}) =>
       if (params.sourceUri) q.set("sourceUri", params.sourceUri);
       q.set("limit", String(pageSize));
       q.set("offset", String(((params.page ?? 1) - 1) * pageSize));
-      return api.get<Page<KbChunk>>(
+      return api.get<KbChunkPage>(
         `/knowledge/bases/${encodeURIComponent(kbId)}/chunks?${q.toString()}`,
       );
     },
