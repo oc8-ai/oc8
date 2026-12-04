@@ -26,7 +26,7 @@ license: Complete terms in LICENSE.txt
 - **Tools:** run commands and your own scripts with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/docx/scripts/`; run them by absolute path and write their output elsewhere.
 - **Nothing to install, no internet.** `docx` (npm), `python-docx`, `lxml`, `defusedxml`, LibreOffice and Poppler are preinstalled. There is no `pandoc` and no `zip` command; use the commands below.
-- **You cannot see images here.** Check renders by their text (`pdftotext`) and page count (`pdfinfo`).
+- **Seeing the document:** check renders by their text (`pdftotext`) and page count (`pdfinfo`); only when `view_images` is in your tools can you also look at them (see Verify).
 
 ## Working loop
 
@@ -102,6 +102,8 @@ python /skills/docx/scripts/office/validate.py /workspace/output/out.docx
 cd /workspace/tmp && python /skills/docx/scripts/office/soffice.py --headless --convert-to pdf /workspace/output/out.docx
 pdfinfo out.pdf | grep Pages; pdftotext -layout out.pdf - | head -80
 ```
+
+When `view_images` is in your tools, also `pdftoppm -r 60 -png -l 2 out.pdf page` and view the first pages; fix what looks wrong.
 
 `validate.py` prints `XSD schemas not available; ran structural checks only` here: the schema files are not shipped; every other check runs.
 

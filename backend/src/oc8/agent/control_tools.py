@@ -785,6 +785,38 @@ VIEW_IMAGES = NeutralTool(
     },
 )
 
+#: The same tool in the in-process engine, which has no /workspace: it names
+#: the run's files instead (`view_images.read_run_images`).
+VIEW_RUN_IMAGES = NeutralTool(
+    name=view_images.VIEW_IMAGES,
+    description=(
+        "Look at up to 4 images among this run's files: PNG, JPEG or WebP, at "
+        "most 5 MB each, named by file id (from write_output_file or a tool "
+        "result that kept a file), `file:<id>`, or the file's name when it is "
+        "unique. Use it to check your own work visually -- view a rendered "
+        "slide, chart or page, fix what looks wrong, view it again. The images "
+        "arrive as the next message, after every tool result of this turn. "
+        "Only the 4 most recently viewed images stay in the conversation."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": view_images.MAX_PATHS,
+                "description": "1 to 4 file ids or unique file names.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional: what you want to check in them.",
+            },
+        },
+        "required": ["paths"],
+    },
+)
+
 READ_RUN_FILE = NeutralTool(
     name="read_run_file",
     description=(
@@ -1743,6 +1775,7 @@ def offered_tools(
     offer_run_shell: bool = False,
     offer_run_program: bool = False,
     offer_view_images: bool = False,
+    view_images_from: str = view_images.FROM_WORKSPACE,
     chat_mode: ChatMode | None = None,
     copilot_door: str | None = None,
     has_context: bool = False,
@@ -1777,9 +1810,14 @@ def offered_tools(
 
     `offer_run_program` is only meaningful together with `offer_run_shell`
     (isolated shell): code mode still goes through the same local_result path.
-    So is `offer_view_images`: the shell reads the images, and the caller
-    passes True only when the run's model can see them
-    (`oc8.agent.view_images.model_sees_images`).
+
+    `offer_view_images`: the caller passes True only when the run's model can
+    see images (`oc8.agent.view_images.model_sees_images`).
+    `view_images_from` says what the tool's paths name: `FROM_WORKSPACE`
+    (the shell reads /workspace files, so only together with
+    `offer_run_shell`), or `FROM_RUN_FILES` (the in-process engine, which has
+    no workspace: the run's files, with their own description). Never the
+    tenant Assistant's, like run_shell.
 
     `has_context` is `has_readable_context(run.context)`: read_context is
     offered only to a chat turn with something readable pinned to it.
@@ -1859,7 +1897,10 @@ def offered_tools(
         offered.append(RUN_SHELL)
         if offer_run_program:
             offered.append(RUN_PROGRAM)
-        if offer_view_images:
+    if offer_view_images and not agent.is_tenant_assistant:
+        if view_images_from == view_images.FROM_RUN_FILES:
+            offered.append(VIEW_RUN_IMAGES)
+        elif offer_run_shell:
             offered.append(VIEW_IMAGES)
     # ASK_USER parks the run and waits for an answer through the SAME door the
     # question arrived on. That holds for every other agent, whose only doors

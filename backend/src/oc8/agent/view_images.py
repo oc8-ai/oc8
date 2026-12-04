@@ -3,7 +3,10 @@
 An isolated agent renders a slide, a chart or a page to a PNG under
 /workspace and has, until now, no way to see it. The shell reads the files
 (`oc8.isolated_shell._view_images_locally`) and posts them as the call's
-`local_result`; this module is the control plane's side of it:
+`local_result`; this module is the control plane's side of it. The
+in-process engine has no /workspace: there the agent names its run files
+(`read_run_images` builds the same `local_result` from them), and the rest is
+the same:
 
 * `check_local_result` never trusts the shell: it checks the count, that each
   image is one of the requested paths, the decoded size, and the magic bytes,
@@ -25,12 +28,16 @@ import binascii
 import struct
 import uuid
 from collections.abc import Mapping, MutableSequence, Sequence
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.modelrouter.types import ContentPart, ImagePart, NeutralMessage, TextPart
+
+if TYPE_CHECKING:
+    from oc8.agent.run_files import RunFiles
 
 #: The tool's name, shared by the shell, the dispatch and the tables.
 VIEW_IMAGES = "view_images"
@@ -44,6 +51,11 @@ KEEP_VIEWED_IMAGES = 4
 SOURCE = VIEW_IMAGES
 #: Where a workspace path starts, as the model writes it.
 WORKSPACE_PATH = "/workspace/"
+#: Where the images a call names live (`offered_tools(view_images_from=...)`):
+#: the run's container workspace (paths), or -- the in-process engine, which
+#: has none -- the run's files (ids, `file:<id>` or a unique name).
+FROM_WORKSPACE = "workspace"
+FROM_RUN_FILES = "run_files"
 #: The run-context keys: whether the run's model sees images, and the images
 #: waiting for the next step.
 VISION_KEY = "vision"
@@ -128,7 +140,7 @@ def requested_paths(arguments: Mapping[str, Any]) -> list[str] | str:
     """The call's paths, or why the call names none it may."""
     raw = arguments.get("paths")
     if not isinstance(raw, list) or not raw or not all(isinstance(p, str) for p in raw):
-        return f"paths must be a list of 1 to {MAX_PATHS} /workspace/... paths"
+        return f"paths must be a list of 1 to {MAX_PATHS} images"
     if len(raw) > MAX_PATHS:
         return f"at most {MAX_PATHS} images per call; {len(raw)} were given"
     return list(raw)
@@ -362,3 +374,111 @@ async def model_sees_images(db: AsyncSession, cfg: m.ModelConfig | None) -> bool
         if config_sees_images(tier):
             return True
     return False
+
+
+# ----------------------------------------------------- the in-process engine
+
+
+async def read_run_images(
+    db: AsyncSession, files: RunFiles, arguments: Mapping[str, Any]
+) -> dict[str, Any] | str:
+    """What the isolated shell does for a workspace, for the run's files: each
+    named file (an id, `file:<id>` or a unique name), under the rules an
+    `x-oc8-file` argument resolves by, read into the call's `local_result`
+    -- or why the whole call is refused. A file that is too large is never
+    loaded; `check_local_result` checks every image again all the same."""
+    from oc8.agent.run_files import FileReferenceError, unresolved_file_message
+    from oc8.storage import s3
+
+    paths = requested_paths(arguments)
+    if isinstance(paths, str):
+        return paths
+    images: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
+    for ref in paths:
+        try:
+            row = await files.find(db, ref)
+        except FileReferenceError as exc:
+            errors.append({"path": ref, "reason": str(exc)})
+            continue
+        if row is None:
+            errors.append({"path": ref, "reason": unresolved_file_message(ref)})
+            continue
+        if row.size_bytes > MAX_IMAGE_BYTES:
+            errors.append(
+                {"path": ref, "reason": f"larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB"}
+            )
+            continue
+        data = await s3.get_object(row.bucket_key)
+        content_type = sniff_image(data[:16])
+        if content_type is None:
+            errors.append({"path": ref, "reason": "not a PNG, JPEG or WebP image"})
+            continue
+        images.append(
+            {"path": ref, "content_type": content_type, "data_b64": base64.b64encode(data).decode()}
+        )
+    return {"images": images, "errors": errors}
+
+
+def viewed_images_parts(
+    pending: Sequence[Mapping[str, Any]], refusal: str | None = None
+) -> list[ContentPart]:
+    """`viewed_images_content` as message parts: the one user message the
+    engine appends after the turn's tool results."""
+    parts: list[ContentPart] = []
+    for part in viewed_images_content(pending, refusal):
+        if part.get("type") == "image":
+            parts.append(
+                ImagePart(
+                    data=base64.b64decode(part["data"]),
+                    content_type=str(part["content_type"]),
+                    viewed_path=str(part.get("path", "")),
+                )
+            )
+        else:
+            parts.append(TextPart(text=str(part.get("text", ""))))
+    return parts
+
+
+def _viewed_part_slots(messages: Sequence[NeutralMessage]) -> list[tuple[int, int]]:
+    return [
+        (i, j)
+        for i, message in enumerate(messages)
+        if isinstance(message.content, list)
+        for j, part in enumerate(message.content)
+        if isinstance(part, ImagePart) and part.viewed_path is not None
+    ]
+
+
+def _replace_part(messages: list[NeutralMessage], i: int, j: int, text: str) -> None:
+    message = messages[i]
+    assert isinstance(message.content, list)
+    content = list(message.content)
+    content[j] = TextPart(text=text)
+    messages[i] = replace(message, content=content)
+
+
+def cap_viewed_image_parts(messages: list[NeutralMessage], keep: int = KEEP_VIEWED_IMAGES) -> int:
+    """`cap_viewed_images` for a list of messages, in place."""
+    slots = _viewed_part_slots(messages)
+    dropped = slots[:-keep] if keep > 0 else slots
+    for i, j in dropped:
+        part = messages[i].content[j]
+        assert isinstance(part, ImagePart)
+        _replace_part(messages, i, j, omitted_text(part.viewed_path or ""))
+    return len(dropped)
+
+
+def drop_viewed_image_parts(messages: list[NeutralMessage], reason: str) -> int:
+    """`drop_viewed_images` for a list of messages, in place."""
+    slots = _viewed_part_slots(messages)
+    for i, j in slots:
+        part = messages[i].content[j]
+        assert isinstance(part, ImagePart)
+        _replace_part(messages, i, j, f"[image {part.viewed_path} not shown: {reason}]")
+    return len(slots)
+
+
+def holds_viewed_image_parts(messages: Sequence[NeutralMessage]) -> bool:
+    """Whether any message shows an image the agent viewed with the tool."""
+    return bool(_viewed_part_slots(messages))

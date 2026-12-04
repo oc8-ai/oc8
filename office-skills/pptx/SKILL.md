@@ -25,7 +25,7 @@ license: Complete terms in LICENSE.txt
 - **Tools:** run commands and your own scripts with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/pptx/scripts/`; run them by absolute path and write their output elsewhere.
 - **Nothing to install, no internet.** `pptxgenjs` (npm), `python-pptx`, `Pillow`, `lxml`, `defusedxml`, LibreOffice and Poppler are preinstalled; no icon libraries, no `zip` command.
-- **You cannot see images here.** `render_check.py` does the visual QA as text: it renders the deck and reports overflow, cut-off text and shapes past the edge.
+- **Seeing the deck:** `render_check.py` does the visual QA as text: it renders the deck and reports overflow, cut-off text and shapes past the edge. Only when `view_images` is in your tools can you also look at it (see the check below).
 
 
 ## Keep it lean
@@ -131,6 +131,8 @@ python /skills/pptx/scripts/slide_text.py /workspace/output/deck.pptx | grep -iE
 ```
 
 Fix what they report in the generator (or with `append_slide.py` / the XML flow) and run them again; then say in two or three lines what the deck contains. `render_check.py` cannot see charts here (the hardened renderer leaves them blank) — the kit builds them natively, so trust the data you passed. Shapes named `decor-bleed-*` run off the slide on purpose.
+
+**Look at it** (only when `view_images` is in your tools): `python /skills/pptx/scripts/thumbnail.py /workspace/output/deck.pptx /workspace/tmp/thumbs` writes a slide grid `thumbs.jpg` (`thumbs-1.jpg`, `thumbs-2.jpg`, … for a long deck); for single slides, convert to PDF into `/workspace/tmp` and `pdftoppm -r 60 -png /workspace/tmp/deck.pdf /workspace/tmp/slide` (`ls` for the names). View 1–4 images, fix what looks wrong (overlapping or cut-off text, empty areas, weak contrast), render and view again — at most 2 rounds. Charts render blank here: do not judge them.
 
 ## Converting to PDF
 

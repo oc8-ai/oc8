@@ -200,6 +200,12 @@ class RunFiles:
             return None
         return await self._find(db, ref)
 
+    async def find(self, db: AsyncSession, ref: str) -> m.FileAttachment | None:
+        """The file `ref` names -- an id, `file:<id>` or a unique name -- when
+        this run may use it, under the rule a call's file argument resolves
+        by. Raises `FileReferenceError` for a name several files carry."""
+        return await self._find(db, ref)
+
     async def _runs_alike(self, db: AsyncSession) -> Any:
         """The runs whose files this run may use: itself, and the agent's other
         runs that are the same person's -- or, for an autonomous run, the

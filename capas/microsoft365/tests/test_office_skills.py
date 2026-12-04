@@ -227,3 +227,18 @@ def test_the_capa_ships_its_files_skill() -> None:
     assert 'file="/workspace/output/' in skill.instruction
     # Its name must not collide with the other capa's copy or a shared skill.
     assert name not in SKILLS.values()
+
+
+def test_the_skills_look_at_their_work_when_they_can_see_images() -> None:
+    skills = _office_skills()
+    pptx = skills["pptx"].instruction
+    assert "**Look at it** (only when `view_images` is in your tools)" in pptx
+    assert "/skills/pptx/scripts/thumbnail.py" in pptx
+    assert "pdftoppm -r 60" in pptx
+    assert "at most 2 rounds" in pptx
+    assert "Charts render blank here" in pptx
+    assert "You cannot see images here" not in pptx
+    for slug in ("docx", "xlsx"):
+        text = skills[slug].instruction
+        assert "When `view_images` is in your tools" in text, slug
+        assert "pdftoppm -r 60 -png -l 2" in text, slug

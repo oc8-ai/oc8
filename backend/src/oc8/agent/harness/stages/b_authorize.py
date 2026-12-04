@@ -264,10 +264,10 @@ def authorize(
         # call audited as a denial.
         return Decision(Effect.ALLOW)
     if tc.name == "view_images":
-        # Same as run_shell: only the isolated shell offers it, it belongs to
-        # no connection, and it only reads image files of the run's own
-        # workspace -- which the control plane checks again
-        # (`oc8.agent.view_images.check_local_result`).
+        # Same as run_shell: it belongs to no connection, and it only reads
+        # image files of the run's own workspace (isolated shell) or the
+        # run's own files (in-process engine) -- which the control plane
+        # checks again (`oc8.agent.view_images.check_local_result`).
         return Decision(Effect.ALLOW)
     if tc.name == "run_program":
         # Same as run_shell: only the isolated shell offers it (shell gate +
