@@ -30,11 +30,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, exists, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.knowledge.access import TENANT_ONLY, visible_principals
+from oc8.knowledge.chunks import documents_without_complete_access
 
 #: The reason `hidden` gives documents a sync stored without any list.
 ACCESS_MISSING = "access_missing"
@@ -124,33 +125,8 @@ async def access_reports(
         .tuples()
         .all()
     )
-    # Hidden from everyone: a live document of the source that no base holds
-    # with a complete list.
-    chunk = m.KbChunk
-    covered = exists().where(
-        access.tenant_id == chunk.tenant_id,
-        access.kb_id == chunk.kb_id,
-        access.data_source_id == chunk.data_source_id,
-        access.source_uri == chunk.source_uri,
-        access.complete.is_(True),
-    )
-    hidden_total = dict(
-        (
-            await db.execute(
-                select(chunk.data_source_id, func.count(func.distinct(chunk.source_uri)))
-                .where(
-                    and_(
-                        chunk.tenant_id == tenant_id,
-                        chunk.data_source_id.in_(ids),
-                        chunk.deleted_at.is_(None),
-                        ~covered,
-                    )
-                )
-                .group_by(chunk.data_source_id)
-            )
-        )
-        .tuples()
-        .all()
+    hidden_total = await documents_without_complete_access(
+        db, tenant_id=tenant_id, data_source_ids=ids
     )
     out: dict[uuid.UUID, AccessReport] = {}
     for ds in reported:

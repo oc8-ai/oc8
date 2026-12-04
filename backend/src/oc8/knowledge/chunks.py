@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, func, not_, select
+from sqlalchemy import ColumnElement, Select, exists, func, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -27,6 +27,35 @@ from oc8 import models as m
 def live_chunks() -> Select[tuple[m.KbChunk]]:
     """Chunks that are still answerable. Narrow this; do not rebuild it."""
     return select(m.KbChunk).where(m.KbChunk.deleted_at.is_(None))
+
+
+async def documents_without_complete_access(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    """Per source, its live documents that no base holds with a complete
+    stored access list -- an incomplete one, or none at all: nobody may open
+    them while the source follows access. One grouped query."""
+    if not data_source_ids:
+        return {}
+    chunk, access = m.KbChunk, m.KbDocumentAccess
+    covered = exists().where(
+        access.tenant_id == chunk.tenant_id,
+        access.kb_id == chunk.kb_id,
+        access.data_source_id == chunk.data_source_id,
+        access.source_uri == chunk.source_uri,
+        access.complete.is_(True),
+    )
+    rows = await db.execute(
+        live_chunks()
+        .with_only_columns(chunk.data_source_id, func.count(func.distinct(chunk.source_uri)))
+        .where(
+            chunk.tenant_id == tenant_id,
+            chunk.data_source_id.in_(data_source_ids),
+            not_(covered),
+        )
+        .group_by(chunk.data_source_id)
+    )
+    return {sid: int(count) for sid, count in rows.tuples().all()}
 
 
 async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]]:
