@@ -6,6 +6,7 @@ after the same ownership/RLS checks every other protected resource uses."""
 
 from __future__ import annotations
 
+import posixpath
 import uuid
 from typing import Annotated
 
@@ -23,6 +24,7 @@ from oc8.schemas.dto import FileAttachmentDTO
 from oc8.storage import s3
 from oc8.storage.attachment_access import member_may_open_attachment
 from oc8.storage.attachments import (
+    OFFICE_CONTENT_TYPES_BY_EXTENSION,
     AttachmentTooLarge,
     UnsupportedContentType,
     delete_attachment_blobs,
@@ -47,15 +49,22 @@ async def _store_upload(
     db: DbSession, *, tenant_id: uuid.UUID, owner_type: str, owner_id: uuid.UUID, file: UploadFile
 ) -> m.FileAttachment:
     raw = await file.read()
+    filename = file.filename or "upload"
+    content_type = file.content_type or "application/octet-stream"
+    if content_type == "application/octet-stream":
+        # Some systems send an office document without its type (a .pptx on a
+        # machine without the office suite): its extension says what it is.
+        ext = posixpath.splitext(filename)[1].lower()
+        content_type = OFFICE_CONTENT_TYPES_BY_EXTENSION.get(ext, content_type)
     try:
         return await store_attachment_bytes(
             db,
             tenant_id=tenant_id,
             owner_type=owner_type,
             owner_id=owner_id,
-            filename=file.filename or "upload",
+            filename=filename,
             raw=raw,
-            content_type=file.content_type or "application/octet-stream",
+            content_type=content_type,
         )
     except UnsupportedContentType as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

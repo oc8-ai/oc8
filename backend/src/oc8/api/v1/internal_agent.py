@@ -212,12 +212,12 @@ from oc8.runtime.ended import (
     STEP_LIMIT_OUTPUT,
     WRAP_UP_ANSWER_KEY,
 )
-from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF
+from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.step_record import call_state_for, step_timing_dto
 from oc8.skills.files import SKILL_FILES_KEY
-from oc8.skills.runtime import LoadedSkill, files_note, instruction_block, load_assigned_skills
+from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
 from oc8.storage import s3
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
@@ -1692,7 +1692,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         agent=agent,
         pinned=pinned,
         active_skills=_active_skills_of(
-            ctx, await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+            ctx, await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
         ),
     )
     if parked_reason is not None:
@@ -1714,7 +1714,9 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     model_locality = locality_for_provider(provider)
 
     frame = dept.frame if dept is not None else {}
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
+    )
 
     if not transcript:
         # Seed the SAME context the in-process engine seeds -- memory, KB, roster,
@@ -1883,9 +1885,12 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
     # offer write_output_file -- and, for the same reason, run_shell -- for
     # the builtin isolated shell, which has none of its own (using the run's
     # PINNED runtime_ref, not the live row). run_program rides the same shell
-    # gate and additionally requires caps.code_mode.
+    # gate and additionally requires caps.code_mode. run_shell asks
+    # `runs_shell_work`, the rule that also decides which skills reach an
+    # agent by themselves (`skills.runtime.auto_assigned_skills`).
     runtime_ref = pinned["runtime_ref"]
     offer_write_output_file = not runtime_ref or runtime_ref == BUILTIN_ISOLATED_RUNTIME_REF
+    offer_run_shell = runs_shell_work(agent, runtime_ref=runtime_ref)
     from oc8.agent.harness.caps import caps_for_active_skills
 
     caps = caps_for_active_skills(
@@ -1913,7 +1918,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         has_chat_files=bool(ctx.get("has_chat_files", False)),
         offer_web_search=bool(ctx.get("has_web_search", False)),
         offer_write_output_file=offer_write_output_file,
-        offer_run_shell=offer_write_output_file,
+        offer_run_shell=offer_run_shell,
         offer_run_program=caps.code_mode,
         chat_mode=mode_from_context(ctx),
         copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,
@@ -2713,7 +2718,9 @@ async def _precompute_leading_reads(
     guardrail_attribute_specs = _manifest_guardrail_attributes(conn)
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
+    )
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     ctx = run.context if isinstance(run.context, dict) else {}
     active_ids = {str(s) for s in ctx.get("active_skill_ids", [])}
@@ -2956,7 +2963,9 @@ async def _dispatch_one_tool(
             tc = ToolCall(id=tc.id, name=real_tool, arguments=tc.arguments)
             renamed = True
 
-    assigned_skills = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned_skills = await load_assigned_skills(
+        db, agent=agent, tenant_id=run.tenant_id, pinned=pinned
+    )
     skill_tool_names = frozenset(s.tool_name for s in assigned_skills)
     # Recomputed per call from the run, exactly as the /step that offered the
     # tools computed it: a call is checked against what this leg offered.
@@ -3497,6 +3506,11 @@ async def _dispatch_one_tool(
             harness_state=harness.state,
             active_procedure_skills=[s for s in active_skills if s.definition.steps],
             edition_offer=edition,
+            # The procedure the model gets names where the skill's files are
+            # in this container -- when they were put there.
+            skill_files=(
+                ctx[SKILL_FILES_KEY] if isinstance(ctx.get(SKILL_FILES_KEY), dict) else None
+            ),
         )
         if task is not None and is_control_call
         # Never on to the MCP server: an edition call with no task to run
@@ -3531,11 +3545,6 @@ async def _dispatch_one_tool(
             # worker could otherwise read a run whose row isn't durably visible.
             ctx["pending_runs"] = [*ctx.get("pending_runs", []), str(control.pending_run)]
         if control.activated_skill is not None:
-            # The procedure the model just got, plus where the skill's files
-            # are in this container -- when they were put there.
-            files_path = _skill_files_path(ctx, control.activated_skill)
-            if files_path:
-                output = f"{output}\n\n{files_note(files_path)}"
             # There is no loop here to hold the activation, so it lives on the run
             # and the next /step recomputes the narrowed tool list from it.
             ctx["active_skill_ids"] = [

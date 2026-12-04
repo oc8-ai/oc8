@@ -365,8 +365,8 @@ def test_guardrail_only_lists_reference_real_tool_names() -> None:
     assert checked == 10, f"expected 5 presets + 5 library entries, found {checked}"
 
 
-def test_the_capa_is_at_version_one_two() -> None:
-    assert _manifest().version == "1.3.1"
+def test_the_capa_version() -> None:
+    assert _manifest().version == "1.4.0"
 
 
 def test_it_declares_mail_received_as_a_polled_event_on_the_default_mailbox() -> None:

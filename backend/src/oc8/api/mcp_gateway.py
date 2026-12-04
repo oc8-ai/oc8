@@ -611,7 +611,7 @@ async def _list_tools(
     # The edition tools this tenant is entitled to on this door, in this mode
     # -- never one that would shadow the agent's own tools. _call_tool
     # recomputes the same offer and refuses whatever is not on it.
-    assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
     edition = await _edition_offer(run, routes, assigned)
     for edition_tool in edition.neutral_tools():
         out.append(
@@ -837,7 +837,7 @@ async def _call_tool(
     if conn is not None and scopes is None:
         warn_unclassified_connection(conn.id, conn.name)
 
-    assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id)
+    assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
     skill_tool_names = frozenset(s.tool_name for s in assigned)
     active_ids = {str(s) for s in run.context.get("active_skill_ids", [])}
     active = [s for s in assigned if str(s.skill_version_id) in active_ids]

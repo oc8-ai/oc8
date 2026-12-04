@@ -15,15 +15,17 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.agent.harness.procedures import checklist
+from oc8.config import get_settings
 from oc8.modelrouter import NeutralTool
 from oc8.skills.schema import SkillDefinition, SkillDefinitionError, parse_definition
 
@@ -78,14 +80,37 @@ async def _held_rows(
     return out
 
 
+def reaches_agent(agent: m.Agent) -> ColumnElement[bool]:
+    """An assignment that reaches `agent`: its own, its department's, or the
+    tenant's."""
+    return or_(
+        m.SkillAssignment.agent_id == agent.id,
+        m.SkillAssignment.department_id == agent.department_id,
+        and_(
+            m.SkillAssignment.agent_id.is_(None),
+            m.SkillAssignment.department_id.is_(None),
+        ),
+    )
+
+
 async def load_assigned_skills(
-    db: AsyncSession, *, agent: m.Agent, tenant_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    tenant_id: uuid.UUID,
+    pinned: Mapping[str, Any] | None = None,
 ) -> list[LoadedSkill]:
     """The agent's enabled skills, narrowest assignment first. An agent in a
     department with an owner runs on the skills the owner confirmed
     (`connections.confirmation.held_skill_entries`), with the name and
     description they confirmed: a newer assignment, version or text waits
-    for them, a removal applies at once."""
+    for them, a removal applies at once.
+
+    After them, the skills the agent has by themselves
+    (`auto_assigned_skills`): never held, and never a second time beside an
+    assignment of the same skill. A run passes its resolved version as
+    `pinned` (`agents.versioning.resolve_version`): which of those apply
+    follows the version the run executes, not the live row's draft."""
     # Deferred: confirmation reaches the agent package, which imports this module.
     from oc8.connections.confirmation import held_skill_entries
 
@@ -102,14 +127,7 @@ async def load_assigned_skills(
                     # what was given to its department, and what the tenant
                     # gives everyone. A standard set is turned on once and
                     # reaches whoever is hired afterwards without a second act.
-                    or_(
-                        m.SkillAssignment.agent_id == agent.id,
-                        m.SkillAssignment.department_id == agent.department_id,
-                        and_(
-                            m.SkillAssignment.agent_id.is_(None),
-                            m.SkillAssignment.department_id.is_(None),
-                        ),
-                    ),
+                    reaches_agent(agent),
                 )
                 # Narrowest first, so a skill an agent was given personally wins
                 # the de-duplication below over the same skill from a set.
@@ -181,6 +199,262 @@ async def load_assigned_skills(
                 creator_id=skill.owner_user_id,
             )
         )
+    # After the explicit ones, which win: an assignment of the same skill --
+    # or of another copy of the same shared skill -- (here, or held for an
+    # owner) is never offered twice.
+    auto = await auto_assigned_skills(
+        db, agent=agent, pinned=pinned, explicit={auto_group_of(s) for s in out}
+    )
+    for loaded in auto:
+        tool_name, suffix = loaded.tool_name, 2
+        while tool_name in used:
+            tool_name = f"{loaded.tool_name}_{suffix}"
+            suffix += 1
+        used.add(tool_name)
+        out.append(replace(loaded, tool_name=tool_name))
+    return out
+
+
+def auto_group_of(skill: LoadedSkill) -> str:
+    """Skills with the same group reach an agent by themselves once: copies
+    of one shared skill (`SkillDefinition.source_id`) shipped by several
+    capas, or else the one skill itself."""
+    return skill.definition.source_id or str(skill.skill_id)
+
+
+@dataclass(frozen=True)
+class AutoSkillCandidate:
+    """A skill that applies to an agent by itself, before any assignment of
+    it is considered: its SHIPPED version, the capa that ships it (internal
+    name and display label) and its group (`auto_group_of`)."""
+
+    skill: m.Skill
+    version: m.SkillVersion
+    capa: str
+    capa_label: str
+    group: str
+
+
+def _shipped_skill_names(manifest: Any) -> set[str]:
+    """The skill names a capa version's manifest ships."""
+    if not isinstance(manifest, Mapping):
+        return set()
+    names: set[str] = set()
+    pack = manifest.get("skill_pack")
+    if isinstance(pack, Mapping) and isinstance(pack.get("skills"), list):
+        names.update(
+            str(spec["name"])
+            for spec in pack["skills"]
+            if isinstance(spec, Mapping) and spec.get("name")
+        )
+    template = manifest.get("skill_template")
+    if isinstance(template, Mapping) and template.get("name"):
+        names.add(str(template["name"]))
+    return names
+
+
+def runtime_offers(definition: Any, features: Collection[str]) -> bool:
+    """Whether a runtime offering `features` (`Settings.
+    agent_runtime_features`) has everything a definition's
+    `requires_runtime` names. A malformed value fails closed."""
+    wanted = definition.get("requires_runtime") if isinstance(definition, Mapping) else None
+    if wanted is None:
+        return True
+    if not isinstance(wanted, list):
+        return False
+    return all(isinstance(token, str) and token in features for token in wanted)
+
+
+def _requires_tools(definition: Any) -> list[Any] | None:
+    """`requires.tools` of a definition, or None when it names no tool."""
+    requires = definition.get("requires") if isinstance(definition, Mapping) else None
+    tools = requires.get("tools") if isinstance(requires, Mapping) else None
+    return tools if isinstance(tools, list) and tools else None
+
+
+async def auto_skill_candidates(
+    db: AsyncSession, *, agent: m.Agent, pinned: Mapping[str, Any] | None = None
+) -> list[AutoSkillCandidate]:
+    """The skills that reach `agent` without an assignment, every copy of a
+    shared one included (`auto_assigned_skills` picks one per group).
+
+    A candidate is a skill a capa enabled in the tenant ships with
+    `auto_assign`, under the name it ships it by, as the SHIPPED version
+    (`Skill.shipped_version_id`) -- never an admin's edit of it, nor their
+    description: an auto skill reaches agents in departments that admin may
+    not be able to write to, so what it says must be the capa's own text. An
+    admin's customised version still reaches an agent through an explicit
+    assignment, as before. The shipped version must name the tools it needs,
+    all of them granted to the agent (`authz.pdp.missing_skill_requirements`),
+    and the agent's runtime must offer a shell (`runtime.registry.
+    runs_shell_work`) -- never the tenant Assistant, never in-process -- and
+    whatever the skill's `requires_runtime` names (`runtime_offers`).
+
+    `pinned` is the run's resolved version (`agents.versioning.
+    resolve_version`): its runtime and narrowing decide, not the draft on the
+    live row, which is the default for a caller with no run (the agent's
+    Skills tab). Computed every time, never stored: take the tools away or
+    move the agent in-process and the next run has no such skill."""
+    # Deferred: both reach packages that import this module.
+    from oc8.authz.pdp import missing_skill_requirements
+    from oc8.runtime.registry import LIVE_ROW, runs_shell_work
+
+    runtime_ref = pinned.get("runtime_ref") if pinned is not None else LIVE_ROW
+    features = frozenset(get_settings().agent_runtime_features)
+    if not runs_shell_work(agent, runtime_ref=runtime_ref):
+        return []
+    narrowing = (pinned.get("narrowing") if pinned is not None else agent.narrowing) or {}
+    shipped = aliased(m.SkillVersion)
+    rows = (
+        await db.execute(
+            select(m.Skill, shipped, m.Capa.name, m.CapaVersion.manifest)
+            .join(shipped, shipped.id == m.Skill.shipped_version_id)
+            .join(
+                m.Capa,
+                and_(m.Capa.tenant_id == m.Skill.tenant_id, m.Capa.name == m.Skill.author),
+            )
+            .join(m.CapaInstallation, m.CapaInstallation.capa_id == m.Capa.id)
+            .join(m.CapaVersion, m.CapaVersion.id == m.Capa.current_version_id)
+            .where(
+                m.Skill.tenant_id == agent.tenant_id,
+                m.Skill.origin == "store",
+                m.Skill.deleted_at.is_(None),
+                m.CapaInstallation.status == "enabled",
+                shipped.definition["auto_assign"].as_boolean().is_(True),
+            )
+            # Capa first in name order: of several copies of one shared
+            # skill, the first one an agent may use is the one it gets.
+            .order_by(m.Capa.name, m.Skill.name, m.Skill.created_at)
+        )
+    ).tuples()
+    candidates: list[AutoSkillCandidate] = []
+    for skill, version, capa, manifest in rows:
+        # Renamed by an admin: no longer the skill the capa ships by that
+        # name, and its name is text the model reads.
+        if skill.name not in _shipped_skill_names(manifest):
+            continue
+        if _requires_tools(version.definition) is None:
+            continue
+        # The image must offer what the skill's text relies on (LibreOffice,
+        # say): the operator declares it, nothing is guessed.
+        if not runtime_offers(version.definition, features):
+            continue
+        label = manifest.get("label") if isinstance(manifest, Mapping) else None
+        source_id = (version.definition or {}).get("source_id")
+        candidates.append(
+            AutoSkillCandidate(
+                skill=skill,
+                version=version,
+                capa=capa,
+                capa_label=str(label or capa),
+                group=source_id if isinstance(source_id, str) and source_id else str(skill.id),
+            )
+        )
+    if not candidates:
+        return []
+    department = await db.get(m.Department, agent.department_id)
+    frame = department.frame if department is not None else {}
+    granted_kb_ids: set[str] | None = None
+    out: list[AutoSkillCandidate] = []
+    for candidate in candidates:
+        requires = (candidate.version.definition or {}).get("requires") or {}
+        if not isinstance(requires, dict):
+            continue
+        if requires.get("kbs") and granted_kb_ids is None:
+            granted = await db.execute(
+                select(m.KnowledgeGrant.kb_id).where(
+                    m.KnowledgeGrant.grantee_id.in_([agent.id, agent.department_id])
+                )
+            )
+            granted_kb_ids = {str(k) for k in granted.scalars().all()}
+        if missing_skill_requirements(frame or {}, narrowing, requires, granted_kb_ids):
+            continue
+        out.append(candidate)
+    return out
+
+
+async def reaching_assignments(
+    db: AsyncSession, *, agent: m.Agent, skill_ids: Collection[uuid.UUID]
+) -> list[tuple[m.SkillAssignment, uuid.UUID]]:
+    """Every live assignment of one of `skill_ids` that reaches `agent` -- its
+    own, its department's or the tenant's -- whatever version it names, with
+    the skill it is of."""
+    if not skill_ids:
+        return []
+    rows = await db.execute(
+        select(m.SkillAssignment, m.SkillVersion.skill_id)
+        .join(m.SkillVersion, m.SkillVersion.id == m.SkillAssignment.skill_version_id)
+        .where(
+            m.SkillAssignment.tenant_id == agent.tenant_id,
+            m.SkillAssignment.deleted_at.is_(None),
+            m.SkillVersion.skill_id.in_(list(skill_ids)),
+            reaches_agent(agent),
+        )
+        .order_by(m.SkillAssignment.created_at)
+    )
+    return list(rows.tuples().all())
+
+
+def pick_auto(
+    candidates: Sequence[AutoSkillCandidate], *, skip_groups: Collection[str]
+) -> list[AutoSkillCandidate]:
+    """One candidate per group, the first (capa name order), and none of a
+    group in `skip_groups`."""
+    out: list[AutoSkillCandidate] = []
+    seen = set(skip_groups)
+    for candidate in candidates:
+        if candidate.group in seen:
+            continue
+        seen.add(candidate.group)
+        out.append(candidate)
+    return out
+
+
+async def auto_assigned_skills(
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    pinned: Mapping[str, Any] | None = None,
+    explicit: Collection[str] = (),
+) -> list[LoadedSkill]:
+    """The skills `agent` has by themselves (`auto_skill_candidates`): one
+    per group (`auto_group_of`), none of a group in `explicit` (the groups of
+    the skills it already has through an assignment), and none of a group an
+    assignment that reaches it switches off (`enabled = false`, on any copy).
+
+    Not held for an owner's confirmation (`held_skill_entries`): such a skill
+    adds instructions, never rights -- the tools it needs are already the
+    agent's -- and only ever the shipping capa's own text (see
+    `auto_skill_candidates`). The cost: an owner is not asked before one
+    starts appearing in their agent's prompt."""
+    candidates = await auto_skill_candidates(db, agent=agent, pinned=pinned)
+    group_of = {c.skill.id: c.group for c in candidates}
+    off = {
+        group_of[skill_id]
+        for assignment, skill_id in await reaching_assignments(
+            db, agent=agent, skill_ids=set(group_of)
+        )
+        if not assignment.enabled
+    }
+    out: list[LoadedSkill] = []
+    for candidate in pick_auto(candidates, skip_groups={*explicit, *off}):
+        skill, version = candidate.skill, candidate.version
+        try:
+            definition = parse_definition(version.definition or {})
+        except SkillDefinitionError as exc:
+            logger.warning("skipping skill %s (version %s): %s", skill.id, version.id, exc)
+            continue
+        out.append(
+            LoadedSkill(
+                skill_id=skill.id,
+                skill_version_id=version.id,
+                name=skill.name,
+                description=skill.shipped_description or skill.name,
+                tool_name=f"{SKILL_TOOL_PREFIX}{slugify(definition.slug or skill.name)}",
+                definition=definition,
+                creator_id=skill.owner_user_id,
+            )
+        )
     return out
 
 
@@ -215,9 +489,62 @@ def catalog_block(skills: Sequence[LoadedSkill], *, prefix: str = "") -> str:
     )
 
 
-def files_note(files_path: str) -> str:
-    """Where a skill's own files are in the agent's sandbox."""
-    return f"This skill's files are in `{files_path}`: run its scripts from there."
+#: Where the isolated runtime puts a skill's files (`runtime.isolated`).
+SKILLS_ROOT = "/skills"
+
+
+def canonical_files_path(skill: LoadedSkill) -> str:
+    """Where a skill's text says its files are: ``/skills/<its folder>``.
+    The isolated runtime puts them there unless another skill of the run took
+    that folder first (`runtime.isolated._skill_tree` then adds ``_2``...)."""
+    from oc8.skills.files import skill_dir_name  # deferred: files imports this module
+
+    return f"{SKILLS_ROOT}/{skill_dir_name(skill)}"
+
+
+def _moved(skill: LoadedSkill, files_path: str | None) -> str | None:
+    """The folder a skill's text names when its files landed elsewhere."""
+    if not files_path:
+        return None
+    canonical = canonical_files_path(skill)
+    return canonical if canonical != files_path.rstrip("/") else None
+
+
+def localize_paths(text: str, skill: LoadedSkill, files_path: str | None) -> str:
+    """`text` with the skill's canonical folder (``/skills/xlsx``) replaced
+    by ``files_path`` (``/skills/xlsx_2``) where they differ, so the procedure
+    runs the scripts that were seeded for THIS skill -- not another skill's
+    that took the canonical folder. Only whole path segments are replaced:
+    ``/skills/xlsx_tools`` is left alone."""
+    canonical = _moved(skill, files_path)
+    if canonical is None or files_path is None:
+        return text
+    pattern = re.compile(re.escape(canonical) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
+    target = files_path.rstrip("/")
+    return pattern.sub(lambda _m: target, text)
+
+
+def files_note(files_path: str, *, canonical: str | None = None) -> str:
+    """Where a skill's own files are in the agent's sandbox, and where the
+    files it works on and the ones it hands back are. ``canonical``: the
+    folder the skill's own files name, when it differs (`localize_paths`
+    rewrites the procedure, not the files the agent reads)."""
+    moved = (
+        f" Where this skill's text or reference files say `{canonical}/`, use "
+        f"`{files_path}/` instead."
+        if canonical
+        else ""
+    )
+    return (
+        f"This skill's files are in `{files_path}`: run its scripts from there.{moved} "
+        "Files attached to the conversation are in `/workspace/input/`; write "
+        "what you hand back to `/workspace/output/`."
+    )
+
+
+def skill_files_note(skill: LoadedSkill, files_path: str) -> str:
+    """`files_note` for `skill`, naming its canonical folder when moved."""
+    return files_note(files_path, canonical=_moved(skill, files_path))
 
 
 def instruction_block(
@@ -227,13 +554,15 @@ def instruction_block(
     files_path: str | None = None,
 ) -> str:
     """The skill's procedure as the model reads it. ``files_path``: where the
-    skill's own files were put in the agent's sandbox, when they were."""
+    skill's own files were put in the agent's sandbox, when they were; the
+    procedure's paths are pointed there (`localize_paths`)."""
     parts = [f"[Skill: {skill.name}]", skill.definition.instruction]
     if skill.definition.prose_guardrails:
         rules = "\n".join(f"- {g}" for g in skill.definition.prose_guardrails)
         parts.append(f"Rules you must follow:\n{rules}")
     if skill.definition.steps:
         parts.append(checklist(skill.definition.steps, satisfied or frozenset()))
+    block = localize_paths("\n\n".join(parts), skill, files_path)
     if files_path:
-        parts.append(files_note(files_path))
-    return "\n\n".join(parts)
+        block = f"{block}\n\n{skill_files_note(skill, files_path)}"
+    return block

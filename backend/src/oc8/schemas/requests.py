@@ -354,6 +354,10 @@ class ModelPriceWrite(CamelModel):
 
 class AssignSkillRequest(CamelModel):
     skill_version_id: uuid.UUID
+    #: False switches the skill OFF for this agent: an assignment that keeps a
+    #: skill the agent would otherwise have by itself
+    #: (`skills.runtime.auto_assigned_skills`) away from it.
+    enabled: bool = True
 
 
 class CreateKnowledgeBaseRequest(CamelModel):

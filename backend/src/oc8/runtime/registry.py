@@ -248,6 +248,30 @@ async def runtime_supports_rehearsal(
     return not ref or ref in _BUILTIN_RUNTIME_REFS
 
 
+def runs_shell_work(agent: m.Agent, *, runtime_ref: _LiveRow | str | None = LIVE_ROW) -> bool:
+    """Whether `agent`'s runtime offers `run_shell`: the builtin isolated
+    shell, chosen explicitly or -- with no runtime set -- through the
+    deployment's `agent_isolation`. Never the tenant Assistant (its remit is
+    read-only, see `offered_tools`), never in-process (no shell there), never a
+    runtime plugin (it brings its own local tools instead).
+
+    The one rule for "this agent can do shell work": what the isolated runtime
+    offers (`api.v1.internal_agent`) and which skills apply to the agent by
+    themselves (`skills.runtime.auto_assigned_skills`) both ask it, so they
+    cannot disagree. `runtime_ref` is the run's PINNED value where there is a
+    run, as in `resolve_runtime`."""
+    if agent.is_tenant_assistant:
+        return False
+    ref = agent.runtime_ref if isinstance(runtime_ref, _LiveRow) else runtime_ref
+    if ref == BUILTIN_ISOLATED_RUNTIME_REF:
+        return True
+    if ref:
+        return False
+    from oc8.config import get_settings
+
+    return bool(get_settings().agent_isolation)
+
+
 async def resolve_runtime(
     db: AsyncSession,
     *,

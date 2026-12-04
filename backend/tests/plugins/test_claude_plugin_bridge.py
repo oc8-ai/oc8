@@ -16,7 +16,6 @@ from oc8.capas.claude_hooks.executors import ClaudeHookExecutors, matcher_matche
 from oc8.capas.discovery import discover_plugins, invalidate_discovery_cache
 from oc8.capas.manifest import ClaudeHooksSpec, parse_manifest
 
-
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
@@ -72,6 +71,21 @@ def test_discover_hybrid_plugin(tmp_path: Path) -> None:
     assert mf["trust"] == "first_party"
     assert mf["agent_template"]["mission"].startswith("Oc8 overlay")
     assert any(s["name"] == "Extra Skill" for s in mf["skill_pack"]["skills"])
+
+
+def test_merge_keeps_the_oc8_keys_the_claude_half_does_not_set() -> None:
+    """A capa with plugin.toml AND skills/<slug>/SKILL.md is read as a hybrid;
+    its own event triggers (and any other oc8-only key) must survive that."""
+    claude = {"name": "x", "type": "skill", "skill_pack": {"skills": []}}
+    oc8 = {
+        "name": "x",
+        "type": "tool_pack",
+        "triggers": [{"type": "mail.received", "label": "New email", "polled": True}],
+        "deferred_permissions": ["secrets:use"],
+    }
+    merged = merge_claude_and_oc8(claude, oc8)
+    assert merged["triggers"] == oc8["triggers"]
+    assert merged["deferred_permissions"] == ["secrets:use"]
 
 
 def test_merge_skill_collision_raises() -> None:

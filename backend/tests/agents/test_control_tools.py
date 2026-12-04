@@ -1532,6 +1532,47 @@ async def test_re_invoking_an_active_skill_returns_its_procedure_again(app_sessi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("active", [False, True])
+async def test_a_skill_procedure_names_the_folder_its_files_were_seeded_to(
+    app_session: Any, active: bool
+) -> None:
+    """An isolated run seeded this skill's files at /skills/xlsx_2 (another
+    skill took /skills/xlsx): its procedure -- on activation and when asked
+    for again -- must run the scripts there, not the other skill's."""
+    from dataclasses import replace
+
+    tenant = uuid.uuid4()
+    base = _skill("skill_x", requires=["read_record"])
+    skill = replace(
+        base,
+        definition=replace(
+            base.definition,
+            instruction="Run `python /skills/xlsx/scripts/recalc.py out.xlsx`.",
+            reference_root="microsoft365/skills/xlsx",
+        ),
+    )
+    async with app_session(tenant) as db:
+        agent, task = await _dept_agent_task(db, tenant)
+        outcome = await execute_control_tool(
+            db,
+            tenant_id=tenant,
+            agent=agent,
+            task=task,
+            tc=ToolCall(id="c1", name="skill_x", arguments={}),
+            decision=Decision(Effect.ALLOW),
+            assigned_skills=[skill],
+            active_skills=[skill] if active else [],
+            mcp_conn=None,
+            originating_operator=None,
+            skill_files={str(skill.skill_version_id): "/skills/xlsx_2"},
+        )
+        assert outcome is not None
+    assert "python /skills/xlsx_2/scripts/recalc.py" in outcome.output
+    assert "/skills/xlsx/" not in outcome.output.replace("say `/skills/xlsx/`", "")
+    assert "This skill's files are in `/skills/xlsx_2`" in outcome.output
+
+
+@pytest.mark.asyncio
 async def test_a_non_control_tool_is_not_handled_here(app_session: Any) -> None:
     """The dispatcher must say 'not mine' for a connection tool, so the caller
     routes it to the MCP server instead of silently swallowing it."""

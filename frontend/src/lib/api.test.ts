@@ -6,6 +6,7 @@ import {
   api,
   getToken,
   hasCommunitySession,
+  isAllowedAttachment,
   logoutCommunity,
   setCommunityToken,
   setSessionRenewer,
@@ -463,5 +464,14 @@ describe("renewing a session that is in use", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(renewCalls(fetchMock)).toHaveLength(1);
+  });
+});
+
+describe("chat attachment types", () => {
+  it("accepts a PowerPoint deck, by its type or by its name", () => {
+    const pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    expect(isAllowedAttachment({ name: "Q3.pptx", type: pptx })).toBe(true);
+    expect(isAllowedAttachment({ name: "Q3.pptx", type: "" })).toBe(true);
+    expect(isAllowedAttachment({ name: "Q3.pptx", type: "application/octet-stream" })).toBe(true);
   });
 });

@@ -341,3 +341,49 @@ async def test_upload_truncates_extracted_text_to_the_document_cap(
         assert len(row.extracted_text) == MAX_DOCUMENT_LENGTH
         assert row.size_bytes == len(oversized)  # the stored blob is untouched
         assert row.index_status == "queued" and len(queued) == 1
+
+
+def _deck(*lines: str) -> bytes:
+    import pptx
+
+    deck = pptx.Presentation()
+    for line in lines:
+        slide = deck.slides.add_slide(deck.slide_layouts[1])
+        slide.shapes.title.text = line
+    out = io.BytesIO()
+    deck.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        # Some systems send an office document without its type.
+        "application/octet-stream",
+    ],
+)
+async def test_a_pptx_upload_is_accepted(
+    app_session: AppSessionFactory, minio_url: str, declared: str
+) -> None:
+    tenant = uuid.uuid4()
+    _agent_id, session_id = await _seed_agent_and_session(app_session, tenant)
+    raw = _deck("Quartalszahlen")
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/chat/sessions/{session_id}/attachments",
+                files={"file": ("Q3.pptx", io.BytesIO(raw), declared)},
+                headers=_headers(tenant),
+            )
+            assert r.status_code == 201, r.text
+            body = r.json()
+    assert body["contentType"] == (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
+    async with app_session(tenant) as db:
+        row = await db.get(m.FileAttachment, uuid.UUID(body["id"]))
+        assert row is not None
+        # The slides' text is readable to the model, like a document's.
+        assert row.extracted_text is not None and "Quartalszahlen" in row.extracted_text

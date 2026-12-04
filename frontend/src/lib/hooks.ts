@@ -3698,13 +3698,18 @@ export function useDuplicateSkill() {
 }
 
 export interface SkillAssignment {
-  id: string;
+  /** null for a skill the agent has by itself, with no assignment behind it. */
+  id: string | null;
   agentId: string;
   skillId: string;
   skillName: string;
   skillVersionId: string;
   semver: string;
   enabled: boolean;
+  /** Reaches the agent by itself through its capa; enabled=false is the
+   * assignment that switches it off for this agent. */
+  auto?: boolean;
+  capa?: string | null;
 }
 
 export function useAgentSkills(agentId: string) {
@@ -3718,10 +3723,20 @@ export function useAgentSkills(agentId: string) {
 export function useAssignSkill() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ agentId, skillVersionId }: { agentId: string; skillVersionId: string }) =>
-      api.post<{ status: "assigned" | "already_assigned" }>(`/agents/${agentId}/skills`, {
-        skillVersionId,
-      }),
+    mutationFn: ({
+      agentId,
+      skillVersionId,
+      enabled = true,
+    }: {
+      agentId: string;
+      skillVersionId: string;
+      /** false: switch the skill off for this agent (an automatic one, too). */
+      enabled?: boolean;
+    }) =>
+      api.post<{ status: "assigned" | "already_assigned" | "disabled" | "already_disabled" }>(
+        `/agents/${agentId}/skills`,
+        { skillVersionId, enabled },
+      ),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-skills", v.agentId] }),
   });
 }

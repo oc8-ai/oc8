@@ -709,7 +709,9 @@ RUN_SHELL = NeutralTool(
         "covers: render a JavaScript-heavy page, take a screenshot, generate "
         "a PDF, resize or convert an image, convert a data file. Python 3.12, "
         "a headless Chromium via Playwright, Pillow, pandas, and a PDF "
-        "library are preinstalled. Write files under /workspace/output/ to "
+        "library are preinstalled. Files attached to the conversation are "
+        "under /workspace/input/ (read them, never change them in place). "
+        "Write files under /workspace/output/ to "
         "hand them back -- they are saved automatically when the run ends, "
         "the same as write_output_file. Output is truncated if very long; "
         "prefer writing a file over printing large results."
@@ -1814,6 +1816,9 @@ def offered_tools(
     # Never the tenant Assistant's, on any runtime: its remit is read-only +
     # delegate_task + propose_change + decide_approval (assistant.py), and an
     # unoffered local tool is refused by the shell gate (`_local_refusal`).
+    # The caller decides `offer_run_shell` with `runtime.registry.
+    # runs_shell_work`, which already says no for the Assistant; this check
+    # stays so a caller that passes True without asking cannot widen it.
     if offer_run_shell and not agent.is_tenant_assistant:
         offered.append(RUN_SHELL)
         if offer_run_program:
@@ -2717,7 +2722,7 @@ async def _chat_of_owner_run(
 
 
 async def _run_chat_files(
-    db: AsyncSession, *, session: m.ChatSession, run: m.AgentRun
+    db: AsyncSession, *, session: m.ChatSession, run: m.AgentRun, images: bool = False
 ) -> list[m.FileAttachment]:
     """The files of the conversation this run answers: root to its own turn
     (`reply_to_message_id`), so another branch's files stay out of reach even
@@ -2728,7 +2733,22 @@ async def _run_chat_files(
         anchor: uuid.UUID | None = uuid.UUID(str((run.context or {}).get("reply_to_message_id")))
     except (ValueError, TypeError):
         anchor = None
-    return await chat_files_on_path(db, session=session, anchor_id=anchor)
+    return await chat_files_on_path(db, session=session, anchor_id=anchor, images=images)
+
+
+async def owner_run_chat_files(
+    db: AsyncSession, *, tenant_id: uuid.UUID, agent: m.Agent, run_id: uuid.UUID | None
+) -> list[m.FileAttachment]:
+    """Every file, images included, attached in the conversation a run
+    answers -- by the same rule as the chat-file tools (`_chat_of_owner_run`:
+    the run's own chat, on its owner's own turn; `_run_chat_files`: only the
+    branch it answers). Empty for any other run. What the isolated runtime
+    puts into `/workspace/input/` (`oc8.runtime.input_files`)."""
+    found = await _chat_of_owner_run(db, tenant_id=tenant_id, agent=agent, run_id=run_id)
+    if found is None:
+        return []
+    session, run = found
+    return await _run_chat_files(db, session=session, run=run, images=True)
 
 
 def _chat_file_name(att: m.FileAttachment) -> str:
@@ -4077,6 +4097,7 @@ async def execute_control_tool(
     active_procedure_skills: Sequence[LoadedSkill] | None = None,
     edition_offer: EditionOffer = NO_EDITION_OFFER,
     direct_read_conn: m.McpConnection | None = None,
+    skill_files: Mapping[str, Any] | None = None,
 ) -> ControlOutcome | None:
     """Run one core-owned tool call, or return None if it isn't one.
 
@@ -4094,6 +4115,11 @@ async def execute_control_tool(
     `pinned` is the run's resolved agent version (`resolve_version`); every
     real runtime passes it so a control tool sees the same configuration the
     rest of the run does. None (a run-less direct call) reads the live row.
+
+    `skill_files` is where this run's container holds each seeded skill's
+    files (`skills.files.SKILL_FILES_KEY`: version id -> path; the isolated
+    runtime only): a skill's procedure then names that path
+    (`skills.runtime.instruction_block`).
 
     `harness_state` is optional until both runtimes thread it (Package 8 A4).
     find_tools needs it to read the deferred catalog and write pins;
@@ -5527,6 +5553,8 @@ async def execute_control_tool(
 
     if tc.name in skill_by_tool:
         skill = skill_by_tool[tc.name]
+        seeded = (skill_files or {}).get(str(skill.skill_version_id))
+        files_path = str(seeded) if seeded else None
         if skill in active_skills:
             # The procedure again, not only "already active": masking or a
             # compaction may have dropped the first result, and calling the
@@ -5535,7 +5563,7 @@ async def execute_control_tool(
             return ControlOutcome(
                 output=(
                     f"Skill '{skill.name}' is already active. Its procedure:\n\n"
-                    f"{instruction_block(skill)}"
+                    f"{instruction_block(skill, files_path=files_path)}"
                 )
             )
         await append_event(
@@ -5583,9 +5611,9 @@ async def execute_control_tool(
                 harness_state.ledger,
                 harness_state.procedure.get(slug),
             )
-            block = instruction_block(skill, done)
+            block = instruction_block(skill, done, files_path=files_path)
         else:
-            block = instruction_block(skill)
+            block = instruction_block(skill, files_path=files_path)
         return ControlOutcome(
             output=(f"Skill '{skill.name}' activated. Follow this procedure:\n\n{block}"),
             activated_skill=skill,

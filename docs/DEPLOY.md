@@ -285,20 +285,34 @@ OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated:latest
 (`oc8-backend:latest`). `agent-isolated` is a slimmer alternative: it holds
 the `oc8` package and its dependencies only, with no capas or frontend, runs as
 uid 1000, and starts `/opt/venv/bin/python -m oc8.isolated_shell` like the
-backend image does.
+backend image does. With either of the two isolated images, set
+`OC8_SANDBOX_USER=1000:1000` (recommended): the files oc8 puts into a run's
+`/workspace` are then that user's own. Without it they belong to root and are
+opened to every user of the run's container instead, which also works.
 
 `agent-isolated-office` is `agent-isolated` plus a headless LibreOffice,
 poppler, fonts and the python and node libraries the document skills use to
 create and render Word, Excel, PowerPoint and PDF files. It is far larger, and
 converting documents needs more room than the default sandbox limits, so raise
-them with it:
+them with it, and declare what the image offers so the document skills reach
+agents (`OC8_AGENT_RUNTIME_FEATURES`, below):
 
 ```bash
 OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office:latest
 OC8_AGENT_RUNTIME_MEM_LIMIT=2g
 OC8_AGENT_RUNTIME_CPU_LIMIT=2
 OC8_AGENT_RUNTIME_PIDS_LIMIT=512
+OC8_SANDBOX_USER=1000:1000
+OC8_AGENT_RUNTIME_FEATURES=office
 ```
+
+`OC8_AGENT_RUNTIME_FEATURES` (comma-separated, empty by default) names what
+the isolated runtime's image can do beyond the base shell. A capa skill that
+is assigned to agents automatically and needs such a feature (the document
+skills of the `microsoft365` and `google_workspace` capas need `office`)
+reaches agents only while every feature it needs is listed. Leave it empty and
+nothing changes for any agent; a skill an admin assigns explicitly is never
+held back by it.
 
 The limits apply to every isolated run container and default to `512m`, `1`
 CPU and `256` processes; Docker Compose passes all three through from `.env`.
@@ -752,7 +766,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.43.0:** agent tests. Migration 0153 adds the tables
+- **Upgrading to 0.44.0:** agent tests. Migration 0153 adds the tables
   `agent_test_case`, `agent_test_suite_run` and `agent_test_result`, the column
   `agent.test_gate` (default `warn`) and the run source `rehearsal`. A new
   permission, `agent_test_gate:manage` ("Set the test gate"), is granted to
@@ -762,6 +776,33 @@ connections themselves.
   runs cost tokens like any run. Claude Code, Codex and plugin runtimes do not
   support tests; for them the gate does nothing. See
   [Agent tests](user/agent-tests.md).
+- **Upgrading to 0.43.0:** no migration. The `microsoft365` and
+  `google_workspace` capas (1.4.0) ship four document skills each -- Word
+  documents, Excel workbooks, PowerPoint decks and PDF files -- that create,
+  edit, check and convert office files. They run their scripts in the run's
+  container and need the office image. To turn them on, set
+  `OC8_AGENT_RUNTIME_IMAGE=ghcr.io/oc8-ai/agent-isolated-office`,
+  `OC8_AGENT_RUNTIME_MEM_LIMIT=2g`, `OC8_AGENT_RUNTIME_CPU_LIMIT=2`,
+  `OC8_AGENT_RUNTIME_PIDS_LIMIT=512`, `OC8_SANDBOX_USER=1000:1000`
+  (recommended) and `OC8_AGENT_RUNTIME_FEATURES=office` (see *Prebuilt agent
+  runtime images*). They are then assigned automatically to every agent of a
+  department holding that capa's tools that runs on the isolated runtime
+  (never to an in-process agent or the Copilot, and never back onto an agent
+  whose admin switched one off). Without `OC8_AGENT_RUNTIME_FEATURES=office`
+  nothing changes for existing agents: a document skill reaches an agent
+  only when an admin assigns it explicitly. On an image without the office
+  toolchain such a skill still answers questions about a document from its
+  extracted text, and tells the person the deployment lacks the office
+  runtime instead of delivering a degraded file. An isolated run's first
+  leg now finds the files of the conversation it answers (only that chat's,
+  only the branch it answers, only on its owner's turn) and the agent's
+  Instructions files under `/workspace/input/`, original bytes, newest
+  first, up to `OC8_RUN_INPUT_MAX_FILES` (default `20`) files and
+  `OC8_RUN_INPUT_MAX_BYTES` (default `104857600`, 100 MB); what does not fit
+  is left out and named to the agent. `.pptx` is now an allowed attachment
+  type, both for chat uploads and for files an agent writes to
+  `/workspace/output/` -- before, a deck an agent made was dropped with a
+  warning. The slides' text is extracted like a document's.
 - **Upgrading to 0.42.0:** web access now asks a person. Every agent, the
   Copilot included and whatever its autonomy, asks before its first
   `fetch_url` to each new host of a run and before its first `web_search`
