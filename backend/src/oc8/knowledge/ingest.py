@@ -13,22 +13,24 @@ import hashlib
 import io
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Any
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.knowledge.chunks import live_chunks
+from oc8.knowledge.chunks import live_chunks, live_source_uris
 from oc8.knowledge.connectors.base import (
     AuthContext,
     Connector,
+    ConnectorError,
     DocumentAccess,
     RawDocument,
     ResyncRequired,
@@ -585,6 +587,35 @@ async def _apply_versioned_access(
     return bool(held)
 
 
+#: `IngestionJob.stats["kind"]` of a job that re-reads a source's access lists
+#: (`run_access_sweep`). A content sync has no kind.
+ACCESS_SWEEP_JOB = "access_sweep"
+
+# The marker comment names the lock in a statement trace
+# (tests/knowledge/test_lock_order.py); it is no lock of the audit chain.
+_SOURCE_ACCESS_LOCK = "SELECT /* knowledge_source_access */ {fn}(hashtextextended(:key, 0))"
+
+
+async def hold_source_access(
+    db: AsyncSession, data_source_id: uuid.UUID, *, exclusive: bool
+) -> None:
+    """Hold the source's access lock until the transaction ends.
+
+    A sync holds it shared for its whole transaction and the access sweep
+    exclusively while it applies, so a sweep never writes an access row while a
+    sync of the same source is in flight, nor the reverse. Without it a sweep's
+    list read for the old version could land after a sync's new version was
+    ingested with its own list, and overwrite it -- the upsert waits on the row
+    and then writes over it. Syncs still run beside each other. Taken before
+    any row lock, so it comes first in the order `tombstone.py` writes down.
+    """
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await db.execute(
+        text(_SOURCE_ACCESS_LOCK.format(fn=fn)),
+        {"key": f"knowledge-source-access:{data_source_id}"},
+    )
+
+
 async def _deletion_hold(
     db: AsyncSession, *, tenant_id: uuid.UUID, data_source: m.DataSource, uris: set[str]
 ) -> str | None:
@@ -707,7 +738,11 @@ async def run_source_sync(
     holding the document and are never limited, and the stream's token is kept
     for this base only after a complete pass. `ResyncRequired` falls back to the
     `fetch` path above, `attest_listing` included.
+
+    The source's access lock is held shared for the whole sync
+    (`hold_source_access`), so an access sweep of the source waits for it.
     """
+    await hold_source_access(db, data_source.id, exclusive=False)
     if job is None:
         job = m.IngestionJob(
             tenant_id=tenant_id,
@@ -1149,6 +1184,156 @@ async def run_source_sync(
     record_ingestion_job(job.status)
     await db.flush()
     return job
+
+
+@dataclass
+class SweepReport:
+    """What one access sweep did. `widened` and `narrowed` count stored lists
+    (one per base and document) that gained or lost a principal or their
+    completeness; `swept` counts documents read with a list, `hidden_missing`
+    documents the connector did not answer for."""
+
+    swept: int = 0
+    widened: int = 0
+    narrowed: int = 0
+    hidden_missing: int = 0
+    errors: int = 0
+    error: str | None = None
+
+    def stats(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "swept": self.swept,
+            "widened": self.widened,
+            "narrowed": self.narrowed,
+            "hidden_missing": self.hidden_missing,
+            "errors": self.errors,
+        }
+        if self.error is not None:
+            out["error"] = self.error
+        return out
+
+
+async def _stored_lists(
+    db: AsyncSession, *, data_source: m.DataSource, source_uri: str
+) -> dict[uuid.UUID, tuple[frozenset[str], bool]]:
+    rows = await db.execute(
+        select(m.KbDocumentAccess.kb_id, m.KbDocumentAccess.principals, m.KbDocumentAccess.complete)
+        .where(
+            m.KbDocumentAccess.tenant_id == data_source.tenant_id,
+            m.KbDocumentAccess.data_source_id == data_source.id,
+            m.KbDocumentAccess.source_uri == source_uri,
+        )
+        .execution_options(populate_existing=True)
+    )
+    return {base: (frozenset(who), bool(complete)) for base, who, complete in rows.all()}
+
+
+async def _sweep_one(
+    db: AsyncSession,
+    *,
+    data_source: m.DataSource,
+    source_uri: str,
+    access: DocumentAccess | None,
+    content_hash: str | None,
+    report: SweepReport,
+) -> bool:
+    """Apply one swept list to every base holding the document, counting what
+    changed. Returns whether any base holds it."""
+    held = await _held_versions(
+        db, tenant_id=data_source.tenant_id, data_source=data_source, source_uri=source_uri
+    )
+    if not held:
+        return False
+    before = await _stored_lists(db, data_source=data_source, source_uri=source_uri)
+    await _apply_versioned_access(
+        db,
+        data_source=data_source,
+        source_uri=source_uri,
+        access=access,
+        content_hash=content_hash,
+        held=held,
+    )
+    after = await _stored_lists(db, data_source=data_source, source_uri=source_uri)
+    for base, (who, complete) in after.items():
+        was, was_complete = before.get(base, (frozenset(), False))
+        if who - was or (complete and not was_complete):
+            report.widened += 1
+        if was - who or (was_complete and not complete):
+            report.narrowed += 1
+    return True
+
+
+async def run_access_sweep(db: AsyncSession, data_source: m.DataSource) -> SweepReport:
+    """Read every live document's access list of the source again and apply it.
+
+    The source's change stream may not carry sharing changes; then this is the
+    only path a revoke takes to people without a live check. The URIs are those
+    of the source's live chunks in every base, so a document without a stored
+    list gets one. The connector's `sweep_access` (`AccessSweepingConnector`)
+    answers each with the list and the content version it was read against, and
+    each is applied like a streamed access change (`_apply_versioned_access`):
+    in full only where a base holds exactly that version, else narrowing. A URI
+    it does not answer for is hidden in every base, never deleted.
+
+    The connector is read first, holding no lock; the lists are applied under
+    the source's exclusive access lock (`hold_source_access`), so they wait for
+    any sync of the source in flight and are measured against what it
+    committed. A connector failure fails the sweep: what was read before it is
+    still applied (true facts), and nothing is hidden. Flush-only.
+    """
+    report = SweepReport()
+    if not data_source.follow_source_access:
+        return report
+    tenant_id = data_source.tenant_id
+    uris = await live_source_uris(db, tenant_id=tenant_id, data_source_id=data_source.id)
+    wanted = set(uris)
+    answered: dict[str, tuple[DocumentAccess | None, str | None]] = {}
+    try:
+        connector = await resolve_connector(
+            db, tenant_id=tenant_id, type_id=data_source.connector_type
+        )
+        sweep = getattr(connector, "sweep_access", None)
+        if not callable(sweep):
+            raise ConnectorError("this source's connector cannot read access lists again")
+        if uris:
+            auth = SourceAuthContext(
+                db, tenant_id=tenant_id, connection_id=data_source.oauth_connection_id
+            )
+            async for uri, access, content_hash in sweep(data_source.config, auth, list(uris)):
+                if uri in wanted:
+                    answered[uri] = (access, content_hash)
+    except Exception as exc:
+        report.errors += 1
+        report.error = str(exc) or type(exc).__name__
+        logger.warning("knowledge: access sweep of source %s failed: %s", data_source.id, exc)
+
+    await hold_source_access(db, data_source.id, exclusive=True)
+    for uri, (access, content_hash) in answered.items():
+        if await _sweep_one(
+            db,
+            data_source=data_source,
+            source_uri=uri,
+            access=access,
+            content_hash=content_hash,
+            report=report,
+        ):
+            report.swept += 1
+    if report.error is None:
+        for uri in uris:
+            if uri in answered:
+                continue
+            # Narrowed to nothing, so it cannot widen anything either.
+            if await _sweep_one(
+                db,
+                data_source=data_source,
+                source_uri=uri,
+                access=None,
+                content_hash=None,
+                report=report,
+            ):
+                report.hidden_missing += 1
+    await db.flush()
+    return report
 
 
 def check_embedding_fits(embedding: list[float] | None, *, model: str) -> list[float] | None:

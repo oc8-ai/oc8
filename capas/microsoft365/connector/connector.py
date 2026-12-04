@@ -18,7 +18,9 @@ Scope, stated plainly (mirrors gdrive_source's own docstring discipline):
   (`qx:<quickXorHash>`, else `ctag:<cTag>`), identical in both paths, so core can
   tell the version an access list was read for.
 * **It carries access.** Every file's SharePoint permissions are mapped to an
-  access list (`access.py`); a list that cannot be read hides the file.
+  access list (`access.py`); a list that cannot be read hides the file. The
+  delta carries no sharing change, so `sweep_access` reads every item's
+  permissions again on the source's access schedule (nightly by default).
 * **It attests what it holds.** `attest_listing` enumerates every configured
   drive to the end of its pagination and swears the result is complete -- see
   gdrive_source's own `attest_listing` docstring for why that's what lets core
@@ -38,11 +40,13 @@ import logging
 import weakref
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import quote
 
 from oc8.knowledge.connectors.base import (
     Attestation,
     AuthContext,
     ConnectorError,
+    DocumentAccess,
     RawDocument,
     ResyncRequired,
     SourceChange,
@@ -151,6 +155,17 @@ def _file_uri(drive_id: str, item_id: str) -> str:
     discipline as gdrive_source's own `_file_uri` (its docstring explains why
     a mismatch here silently wipes a source)."""
     return f"{API}/drives/{drive_id}/items/{item_id}"
+
+
+def _parse_file_uri(uri: str) -> tuple[str, str] | None:
+    """(drive id, item id) of a `_file_uri`, or None for any other string."""
+    prefix = f"{API}/drives/"
+    if not uri.startswith(prefix):
+        return None
+    parts = uri[len(prefix) :].split("/")
+    if len(parts) != 3 or parts[1] != "items" or not parts[0] or not parts[2]:
+        return None
+    return parts[0], parts[2]
 
 
 async def _list_drive_children(
@@ -460,6 +475,42 @@ class Microsoft365FilesConnector:
                 if delta_link is not None:
                     links[drive_id] = delta_link
         yield SyncToken({"deltaLinks": links})
+
+    async def sweep_access(
+        self, config: dict[str, Any], auth: AuthContext | None, uris: list[str]
+    ) -> AsyncIterator[tuple[str, DocumentAccess | None, str | None]]:
+        """Each item's permissions read again, with the version they are read
+        against: the drive delta carries no sharing change, so this is how a
+        revoke reaches people without a live check.
+
+        A fresh `AccessRun` per sweep, so every site group and group owner list
+        is read again, once per sweep. Every item's `/permissions` is read,
+        whatever its content hash. An item that is gone, on a drive the source
+        does not configure, or not one of this connector's URIs is not yielded
+        (core hides it); throttling, an expired token or a server error raises,
+        since it says nothing about the item."""
+        headers = await _auth_header(auth)
+        assert auth is not None
+        run = _RUNS[auth] = AccessRun(auth)
+        drives = {d.lower(): d for d in await self._resolve_drive_ids(headers, config)}
+        for uri in uris:
+            parsed = _parse_file_uri(uri)
+            if parsed is None or parsed[0].lower() not in drives:
+                continue
+            drive_id, item_id = drives[parsed[0].lower()], parsed[1]
+            resp = await run.graph.get(
+                f"{API}/drives/{quote(drive_id, safe='')}/items/{quote(item_id, safe='')}"
+                "?$select=id,file,folder,package,deleted,cTag"
+            )
+            if resp.status_code in (403, 404, 410):
+                continue
+            if resp.status_code != 200:
+                raise _api_error(resp.status_code, resp.text)
+            meta = resp.json()
+            if not isinstance(meta, dict) or not _is_file(meta):
+                continue
+            access = await run.access(drive_id=drive_id, item_id=item_id, source_uri=uri)
+            yield uri, access, _content_hash(meta)
 
     async def _document(
         self,

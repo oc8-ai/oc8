@@ -4,9 +4,10 @@ Reuses the durable-run machinery wholesale: a dedicated Redis stream via the
 already-parameterized RunQueue, and run_worker's already-parameterized handler
 slot. On this stream the RunMessage `run_id` field carries the IngestionJob id.
 
-Two kinds of job share it: a connector sync (`run_source_sync`) and the
-indexing of one large chat file (`ingest_chat_file`, spec §5.4), told apart
-by `IngestionJob.stats["kind"]`.
+Three kinds of job share it, told apart by `IngestionJob.stats["kind"]`: a
+connector sync (`run_source_sync`, no kind), the indexing of one large chat
+file (`ingest_chat_file`, spec §5.4) and the re-reading of a source's access
+lists (`ingest_access_sweep`, `ACCESS_SWEEP_JOB`).
 """
 
 from __future__ import annotations
@@ -29,7 +30,13 @@ from oc8.chat.files_kb import (
 from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.knowledge.connectors.base import RawDocument
-from oc8.knowledge.ingest import IngestionError, ingest_raw_document, run_source_sync
+from oc8.knowledge.ingest import (
+    ACCESS_SWEEP_JOB,
+    IngestionError,
+    ingest_raw_document,
+    run_access_sweep,
+    run_source_sync,
+)
 from oc8.runtime.queue import RunMessage, RunQueue
 from oc8.storage import s3
 from oc8.storage.attachments import full_text_key
@@ -78,9 +85,12 @@ async def ingest_job(message: RunMessage) -> None:
 
     async with tenant_session(tenant_id) as db:
         job = await db.get(m.IngestionJob, job_id)
-        chat_file = job is not None and _is_chat_file_job(job)
-    if chat_file:
+        kind = (job.stats or {}).get("kind") if job is not None else None
+    if kind == CHAT_FILE_JOB:
         await ingest_chat_file(message)
+        return
+    if kind == ACCESS_SWEEP_JOB:
+        await ingest_access_sweep(message)
         return
 
     async with tenant_session(tenant_id) as db:
@@ -174,6 +184,58 @@ async def recover_ingestion(message: RunMessage) -> None:
             return  # tenant_session commits
     # queued: run it in a fresh session, like recover_reclaimed defers to execute_run
     await ingest_job(message)
+
+
+async def _fail_job(tenant_id: uuid.UUID, job_id: uuid.UUID, error: str) -> None:
+    async with tenant_session(tenant_id) as db:
+        job = await db.get(m.IngestionJob, job_id)
+        if job is None or job.status not in ("queued", "running"):
+            return
+        job.status = "failed"
+        job.stats = {**(job.stats or {}), "error": error}
+
+
+async def ingest_access_sweep(message: RunMessage) -> None:
+    """Re-read one source's access lists (`run_access_sweep`).
+
+    Claimed in a short transaction of its own first, for the reason `ingest_job`
+    gives; it names no base, since a sweep covers every base the source feeds.
+    The sweep's counts land in the job's stats; a connector failure fails it."""
+    job_id = uuid.UUID(message["run_id"])
+    tenant_id = uuid.UUID(message["tenant_id"])
+
+    async with tenant_session(tenant_id) as db:
+        job = await db.get(m.IngestionJob, job_id)
+        if job is None or job.status != "queued":
+            return
+        error: str | None = None
+        ds = await db.get(m.DataSource, job.data_source_id)
+        if not await tenant_may_run(tenant_id):
+            error = TENANT_INACTIVE_REASON
+        elif ds is None or ds.deleted_at is not None:
+            error = "data source no longer exists"
+        if error is not None:
+            job.status = "failed"
+            job.stats = {**(job.stats or {}), "error": error}
+            return  # tenant_session commits the failed job
+        job.status = "running"
+
+    try:
+        async with tenant_session(tenant_id) as db:
+            job = await db.get(m.IngestionJob, job_id)
+            if job is None or job.status != "running":
+                return  # a reclaimer failed it meanwhile
+            ds = await db.get(m.DataSource, job.data_source_id)
+            if ds is None or ds.deleted_at is not None:
+                job.status = "failed"
+                job.stats = {**(job.stats or {}), "error": "data source no longer exists"}
+                return
+            report = await run_access_sweep(db, ds)
+            job.stats = {"kind": ACCESS_SWEEP_JOB, **report.stats()}
+            job.status = "failed" if report.error is not None else "succeeded"
+    except Exception:
+        logger.exception("access sweep job %s failed", job_id)
+        await _fail_job(tenant_id, job_id, "access sweep failed")
 
 
 def _is_chat_file_job(job: m.IngestionJob) -> bool:

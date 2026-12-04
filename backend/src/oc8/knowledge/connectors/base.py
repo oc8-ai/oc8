@@ -267,6 +267,34 @@ class ChangeStreamConnector(Protocol):
     def content_limit(self, config: dict[str, Any]) -> int | None: ...
 
 
+class AccessSweepingConnector(Protocol):
+    """The OPTIONAL access-sweep half of the seam, resolved by `getattr` like
+    `changes`. A source that follows access and whose connector has
+    `sweep_access` gets every stored document's list read again on its access
+    schedule (`DataSource.access_schedule_cron`, nightly by default): a source
+    whose change stream does not carry sharing changes loses a revoke no other
+    way.
+
+    Core passes the URI of every document it holds live from the source, in any
+    base. For each it can read, the connector yields `(uri, access,
+    content_hash)`: the list as it is now and the content version it is read
+    against, `RawDocument.content_hash` of the CURRENT source version, never
+    reused from a previous read. It must read the list again even when the
+    version is unchanged, since a list changes without the content changing.
+    Core applies each like an `access` change: in full only to a base holding
+    exactly that version, elsewhere it only narrows.
+
+    A URI it does not yield (gone, unreadable, outside the configured scope) is
+    hidden in every base until a later read gives it a list -- never deleted:
+    deletion stays with the change stream and reconciliation. Raising fails the
+    sweep; what it yielded before is applied and nothing is hidden.
+    """
+
+    def sweep_access(
+        self, config: dict[str, Any], auth: AuthContext | None, uris: list[str]
+    ) -> AsyncIterator[tuple[str, DocumentAccess | None, str | None]]: ...
+
+
 @dataclass(frozen=True)
 class BrowseEntry:
     id: str

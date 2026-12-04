@@ -69,7 +69,15 @@ _WRITE = re.compile(r"^\s*(UPDATE|INSERT INTO|DELETE FROM)\s+(\w+)", re.IGNORECA
 #: `kb_chunk` is not here: it is always first (every path reads and writes the
 #: chunks before it touches anything else) and its rows are per-document, so
 #: ordering it against itself is a different question from this one.
-_RANK = {"data_source": 0, "knowledge_base": 1, "ADVISORY": 2, "audit_event": 3}
+#: `SOURCE_ACCESS` is the source's access lock (`ingest.hold_source_access`),
+#: which a sync and the access sweep take before any row.
+_RANK = {
+    "SOURCE_ACCESS": -1,
+    "data_source": 0,
+    "knowledge_base": 1,
+    "ADVISORY": 2,
+    "audit_event": 3,
+}
 
 
 def _trace(db: Any, out: list[str]) -> Callable[[], None]:
@@ -83,7 +91,9 @@ def _trace(db: Any, out: list[str]) -> Callable[[], None]:
     engine = db.get_bind().engine
 
     def before(conn: Any, cur: Any, statement: str, *args: Any) -> None:
-        if "pg_advisory_xact_lock" in statement:
+        if "knowledge_source_access" in statement:
+            name = "SOURCE_ACCESS"
+        elif "pg_advisory_xact_lock" in statement:
             name = "ADVISORY"
         else:
             hit = _WRITE.match(statement)
@@ -383,7 +393,9 @@ async def test_every_path_takes_data_source_then_knowledge_base_then_the_audit_l
         _assert_ordered(label, order)
     # Not vacuous: the two paths the reproduction paired must really have taken
     # both row locks, or "they agree" would only mean "neither did anything".
-    assert orders["sync"][:2] == ["data_source", "knowledge_base"], orders["sync"]
+    assert orders["sync"][:3] == ["SOURCE_ACCESS", "data_source", "knowledge_base"], orders[
+        "sync"
+    ]
     assert orders["operator document delete"][:2] == ["data_source", "knowledge_base"], orders[
         "operator document delete"
     ]

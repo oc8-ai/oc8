@@ -22,7 +22,11 @@ tombstoned now and reduced by the sweep only after a grace window, during which
 
 **THE LOCK ORDER, and it is the same one everywhere in this slice:**
 
-    kb_chunk  ->  data_source  ->  knowledge_base  ->  the tenant audit lock
+    (source access lock)  ->  kb_chunk  ->  data_source  ->  knowledge_base
+        ->  the tenant audit lock
+
+The source access lock (`ingest.hold_source_access`) is taken only by a sync
+and the access sweep, before anything else.
 
 Every path that removes knowledge takes these in that order, and each object only
 counts the FIRST time it is acquired. `recompute_freshness` is where the middle

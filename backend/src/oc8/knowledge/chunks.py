@@ -51,6 +51,38 @@ async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]
     return out
 
 
+async def live_source_uris(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source_id: uuid.UUID
+) -> list[str]:
+    """Every document the source has live in any base, by URI, sorted."""
+    rows = await db.execute(
+        select(m.KbChunk.source_uri)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source_id,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return sorted(rows.scalars().all())
+
+
+async def bases_fed_by(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The bases where the source has at least one live chunk."""
+    rows = await db.execute(
+        select(m.KbChunk.kb_id)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source_id,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return set(rows.scalars().all())
+
+
 @dataclass(frozen=True)
 class DocumentSummary:
     """One document of a knowledge base, as its chunks add up to it.
