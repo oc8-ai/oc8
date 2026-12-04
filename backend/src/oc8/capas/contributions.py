@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from oc8.channels.base import ChannelFactory
     from oc8.events.sources import Poller, RegisteredPoller
+    from oc8.knowledge.access import PrincipalResolver
     from oc8.knowledge.connectors.base import Connector
     from oc8.knowledge.vector_indexes.base import VectorIndex
     from oc8.modelrouter.registry import ProviderEntry
@@ -55,12 +56,24 @@ class PluginContributions:
         # event type -> the poller core calls for it (`oc8.events.sources`).
         self.pollers: dict[str, RegisteredPoller] = {}
         self.trigger_options: dict[str, Callable[..., object]] = {}
+        # connector type id -> who a person is for that connector's sources.
+        self.principal_resolvers: dict[str, PrincipalResolver] = {}
 
     def add_connector(self, connector: Connector) -> None:
         type_id = getattr(connector, "type_id", "")
         if not type_id:
             raise ValueError("a contributed connector must have a non-empty type_id")
         self.connectors[type_id] = connector
+
+    def add_principal_resolver(self, resolver: PrincipalResolver) -> None:
+        """Maps a person to the opaque principals a source's access lists name,
+        for the sources of the connector type `resolver.family`. Core uses it
+        only when this same plugin contributes that connector
+        (`oc8.knowledge.access.visible_principals`)."""
+        family = getattr(resolver, "family", "")
+        if not family:
+            raise ValueError("a principal resolver must have a non-empty family")
+        self.principal_resolvers[family] = resolver
 
     def add_vector_index(self, index: VectorIndex) -> None:
         """A query-only retrieval backend for an existing remote collection."""
@@ -209,6 +222,14 @@ def vector_indexes_for(plugin_id: str) -> dict[str, VectorIndex]:
     job, same as ``connectors_for``."""
     entry = _catalogue.get(plugin_id)
     return dict(entry.vector_indexes) if entry is not None else {}
+
+
+def principal_resolver_for(plugin_id: str, family: str) -> PrincipalResolver | None:
+    """The principal resolver ONE plugin contributes for connector type
+    `family`, or None. Entitlement is the caller's job, same as
+    ``connectors_for``."""
+    entry = _catalogue.get(plugin_id)
+    return entry.principal_resolvers.get(family) if entry is not None else None
 
 
 def runtime_for(plugin_id: str) -> type[RuntimeAdapter] | None:

@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import Select, func, or_, select, text
+from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -31,6 +31,7 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.departments.personal import live_department_owner
 from oc8.departments.repo import member_departments
+from oc8.knowledge.access import TENANT_ONLY, Viewer, principals_by_source
 from oc8.knowledge.chunks import live_chunks
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.embedding_policy import (
@@ -396,6 +397,121 @@ async def _nearest_chunks(
     return list((await db.execute(by_vector)).scalars().all())
 
 
+@dataclass(frozen=True)
+class _AccessScope:
+    """One search's source-access filter (`DataSource.follow_source_access`).
+
+    `following` is every source of the tenant that follows access -- deleted
+    ones too, so their leftover chunks stay hidden. `visible` holds the
+    viewer's principals for each following source present in the searched
+    bases, resolved once per search: sources may sit in different
+    directories, so the principals are per source."""
+
+    following: frozenset[uuid.UUID]
+    visible: Mapping[uuid.UUID, frozenset[str]]
+
+    def condition(self) -> ColumnElement[bool]:
+        """A chunk is shown when it has no source, its source does not follow
+        access, or the base's complete access row for its document shares a
+        principal the viewer holds for that source. No row, an incomplete
+        row, or no principal in common: hidden."""
+        access = m.KbDocumentAccess
+        branches = [
+            and_(access.data_source_id == ds_id, access.principals.overlap(sorted(principals)))
+            for ds_id, principals in sorted(self.visible.items())
+            if principals
+        ]
+        granted = (
+            exists().where(
+                access.tenant_id == m.KbChunk.tenant_id,
+                access.kb_id == m.KbChunk.kb_id,
+                access.data_source_id == m.KbChunk.data_source_id,
+                access.source_uri == m.KbChunk.source_uri,
+                access.complete.is_(True),
+                or_(*branches),
+            )
+            if branches
+            else false()
+        )
+        return or_(
+            m.KbChunk.data_source_id.is_(None),
+            m.KbChunk.data_source_id.not_in(sorted(self.following)),
+            granted,
+        )
+
+
+async def _access_scope(
+    db: AsyncSession, *, tenant_id: uuid.UUID, kb_ids: set[uuid.UUID], viewer: Viewer
+) -> _AccessScope | None:
+    """The filter for a search of `kb_ids` by `viewer`; None when no source
+    of the tenant follows access, so the search is as it always was."""
+    sources = list(
+        (
+            await db.execute(
+                select(m.DataSource).where(
+                    m.DataSource.tenant_id == tenant_id,
+                    m.DataSource.follow_source_access.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not sources:
+        return None
+    following = frozenset(ds.id for ds in sources)
+    # Only a source with a complete row in these bases can show anything, so
+    # only those are asked who the viewer is.
+    present = set(
+        (
+            await db.execute(
+                select(m.KbDocumentAccess.data_source_id)
+                .where(
+                    m.KbDocumentAccess.tenant_id == tenant_id,
+                    m.KbDocumentAccess.kb_id.in_(sorted(kb_ids)),
+                    m.KbDocumentAccess.data_source_id.in_(sorted(following)),
+                    m.KbDocumentAccess.complete.is_(True),
+                )
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    visible = await principals_by_source(
+        db,
+        viewer=viewer,
+        data_sources=[ds for ds in sources if ds.id in present and ds.deleted_at is None],
+    )
+    return _AccessScope(following=following, visible=visible)
+
+
+async def _bases_holding_following_sources(
+    db: AsyncSession, *, tenant_id: uuid.UUID, kb_ids: list[uuid.UUID], scope: _AccessScope
+) -> set[uuid.UUID]:
+    """Which of `kb_ids` hold anything of a source that follows access: an
+    access row or a live chunk of one."""
+    following = sorted(scope.following)
+    rows = await db.execute(
+        select(m.KbDocumentAccess.kb_id)
+        .where(
+            m.KbDocumentAccess.tenant_id == tenant_id,
+            m.KbDocumentAccess.kb_id.in_(kb_ids),
+            m.KbDocumentAccess.data_source_id.in_(following),
+        )
+        .union(
+            live_chunks()
+            .with_only_columns(m.KbChunk.kb_id)
+            .where(
+                m.KbChunk.tenant_id == tenant_id,
+                m.KbChunk.kb_id.in_(kb_ids),
+                m.KbChunk.data_source_id.in_(following),
+            )
+        )
+    )
+    return set(rows.scalars().all())
+
+
 async def _search_internal(
     db: AsyncSession,
     *,
@@ -404,11 +520,17 @@ async def _search_internal(
     query_embedding: list[float],
     query_text: str,
     only_sources: Mapping[str, str] | None = None,
+    access: ColumnElement[bool] | None = None,
 ) -> tuple[list[_Hit], list[_Hit]]:
     """(top by cosine, top by full text), each at most `_CANDIDATE_LIMIT` and
     under the same filters. The full-text list is empty for a question with
-    no words in it (`#`, `--`, blank)."""
+    no words in it (`#`, `--`, blank).
+
+    `access` is the viewer's source-access filter (`_AccessScope`). In the
+    query, so the candidate limit counts only what the viewer may see."""
     stmt = live_chunks().where(m.KbChunk.tenant_id == tenant_id, m.KbChunk.kb_id == kb.id)
+    if access is not None:
+        stmt = stmt.where(access)
     if only_sources is not None:
         # In the query, so other documents cannot crowd these out of the
         # candidate limit.
@@ -536,6 +658,7 @@ async def retrieve_kb_context(
     only_sources: Mapping[str, str] | None = None,
     owner_claim: OwnerClaim | None = None,
     lenders: Lenders | None = None,
+    viewer: Viewer | None = None,
 ) -> tuple[str, bool]:
     """Returns (context, contains_restricted). `contains_restricted` is true
     when any returned text is restricted or from a local-only base: text that
@@ -578,7 +701,13 @@ async def retrieve_kb_context(
 
     `owner_claim` and `lenders` are `lending_departments`' input and answer:
     how to read the owner's claim on this run, or the lenders the caller
-    already resolved for this run."""
+    already resolved for this run.
+
+    `viewer` is the person the answer goes back to (`viewer_for_run`). A
+    source that follows access shows only the documents that person may read
+    there; None is nobody in particular, who sees only what the whole
+    organisation may -- never "unfiltered". A remote index cannot filter by
+    access, so an external base holding such a source is not searched."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
@@ -622,12 +751,33 @@ async def retrieve_kb_context(
     if not bases:
         return "", False
 
+    scope = await _access_scope(
+        db,
+        tenant_id=tenant_id,
+        kb_ids={kb.id for kb in bases},
+        viewer=viewer or TENANT_ONLY,
+    )
+    access = scope.condition() if scope is not None else None
+    unfilterable: set[uuid.UUID] = set()
+    external = [
+        kb.id for kb in bases if (kb.index_type or INTERNAL_INDEX_TYPE) != INTERNAL_INDEX_TYPE
+    ]
+    if scope is not None and external:
+        unfilterable = await _bases_holding_following_sources(
+            db, tenant_id=tenant_id, kb_ids=external, scope=scope
+        )
+
     local_agent = await agent_runs_locally(db, agent, model_locality)
     # Each internal base's vector list, then its full-text list; each external
     # base's one remote list. Fused once, across bases, before any filter.
     ranked_lists: list[list[_Hit]] = []
     embedded: dict[tuple[str, str | None], list[float]] = {}
     for kb in bases:
+        if kb.id in unfilterable:
+            logger.warning(
+                "external kb %s holds a source that follows access -- not searched", kb.id
+            )
+            continue
         query_embedding = await _embed_for_kb(
             db,
             tenant_id=tenant_id,
@@ -649,6 +799,7 @@ async def retrieve_kb_context(
                     query_embedding=query_embedding,
                     query_text=query_text,
                     only_sources=only_sources,
+                    access=access,
                 )
             )
         else:
@@ -739,14 +890,24 @@ async def similar_chunks(
     kb_id: uuid.UUID,
     chunk_id: uuid.UUID,
     limit: int = SIMILAR_CHUNKS_LIMIT,
+    viewer: Viewer | None = None,
 ) -> list[SimilarChunkRow] | None:
     """Top-`limit` live chunks in the same KB nearest to `chunk_id` by cosine
     similarity, excluding `chunk_id` itself. Returns `None` if `chunk_id`
-    doesn't exist, isn't live, isn't in `kb_id`, or has no embedding yet --
-    the caller turns that into a 404."""
+    doesn't exist, isn't live, isn't in `kb_id`, has no embedding yet, or is
+    hidden from `viewer` -- the caller turns that into a 404.
+
+    Chunks of a source that follows access are filtered by `viewer` the way
+    `retrieve_kb_context` filters them; None is nobody in particular."""
+    scope = await _access_scope(
+        db, tenant_id=tenant_id, kb_ids={kb_id}, viewer=viewer or TENANT_ONLY
+    )
+    base = live_chunks()
+    if scope is not None:
+        base = base.where(scope.condition())
     source = (
         await db.execute(
-            live_chunks().where(
+            base.where(
                 m.KbChunk.tenant_id == tenant_id,
                 m.KbChunk.kb_id == kb_id,
                 m.KbChunk.id == chunk_id,
@@ -759,8 +920,7 @@ async def similar_chunks(
     # would otherwise crowd this base's neighbours out of the scan.
     await _widen_hnsw_scan(db)
     stmt = (
-        live_chunks()
-        .where(
+        base.where(
             m.KbChunk.tenant_id == tenant_id,
             m.KbChunk.kb_id == kb_id,
             m.KbChunk.id != chunk_id,

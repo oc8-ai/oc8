@@ -77,6 +77,7 @@ from oc8.edition.tools import (
     edition_tool_writes,
     registered_edition_tool,
 )
+from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import OwnerClaim, retrieve_kb_context
 from oc8.kpis.aggregate import compute_kpis
 from oc8.memory.router import MemoryWriteError, retrieve_context, write_memory
@@ -2808,6 +2809,8 @@ async def _execute_search_chat_files(
             released_kb_ids=frozenset({kb.id}),
             skipped_local=skipped_local,
             only_sources={chat_file_uri(chat_file_root(f)): _chat_file_name(f) for f in indexed},
+            # Chat files carry no access list, so this hides nothing here.
+            viewer=await viewer_for_run(db, run),
         )
     await append_event(
         db,
@@ -4344,6 +4347,11 @@ async def execute_control_tool(
             # A personal agent borrows its owner's departments' bases with the
             # owner's authority, and this turn's claim only if it is theirs.
             owner_claim=_owner_claim(db, tenant_id=tenant_id, run_id=run_id),
+            # A source that follows access shows only what the person this
+            # answer goes back to may read there; any other run, nobody's.
+            viewer=await viewer_for_run(
+                db, await db.get(m.AgentRun, run_id) if run_id is not None else None
+            ),
         )
         # A base that could not be searched with this model is said, once, in
         # a fixed line the chat shows the member under the answer's steps --
