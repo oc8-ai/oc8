@@ -314,3 +314,94 @@ async def test_deleted_change_ignores_a_document_already_gone(
         job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
         assert job.status == "succeeded", job.stats
         assert job.stats["deleted"] == 0
+
+
+async def test_an_ingest_that_fails_still_applies_the_narrower_access(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        kb2 = await _second_base(db, tenant)
+        for base in (kb, kb2):
+            await ingest_raw_document(
+                db,
+                tenant_id=tenant,
+                data_source=ds,
+                kb_id=base.id,
+                raw=_raw("doc://1", "v1", _access("p:wide", "p:narrow")),
+            )
+        unreadable = RawDocument(
+            source_uri="doc://1",
+            title="doc://1",
+            content="v2",
+            content_type="application/x-unreadable",
+            content_hash="v2",
+            access=_access("p:narrow"),
+        )
+        stub = _StreamStub(
+            [
+                SourceChange(kind="content", source_uri="doc://1", document=unreadable),
+                SyncToken(value={"next": "t"}),
+            ]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        assert job.stats["skipped"] == 1
+        rows = await _access_rows(db, ds)
+        assert rows[(kb.id, "doc://1")] == ["p:narrow"]
+        assert rows[(kb2.id, "doc://1")] == ["p:narrow"]
+        # The old generation is still the live one; only its audience narrowed.
+        assert [c.content for c in await _chunks(db, kb.id, "doc://1") if c.deleted_at is None]
+
+
+async def test_deferred_changes_are_ingested_over_successive_runs(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    limit = 2
+    uris = [f"doc://{i}" for i in range(2 * limit + 1)]
+    last = uris[-1]
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        await ingest_raw_document(
+            db,
+            tenant_id=tenant,
+            data_source=ds,
+            kb_id=kb.id,
+            raw=_raw(last, "old", _access("p:wide", "p:narrow")),
+        )
+        # The source re-delivers the same window from the same token every run.
+        window = [
+            SourceChange(
+                kind="content",
+                source_uri=uri,
+                document=_raw(
+                    uri, f"new {uri}", _access("p:narrow") if uri == last else _access("p:a")
+                ),
+            )
+            for uri in uris
+        ] + [SyncToken(value={"next": "done"})]
+
+        stored: list[bool] = []
+        for run in range(3):
+            stub = _StreamStub(list(window), limit=limit)
+            monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+            job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+            assert job.status == "succeeded", job.stats
+            if run == 0:
+                # The deferred document's narrower list applies at once.
+                assert job.stats["deferred"] == len(uris) - limit
+                assert (await _access_rows(db, ds))[(kb.id, last)] == ["p:narrow"]
+            await db.refresh(ds, ["cursor"])
+            stored.append(str(kb.id) in ((ds.cursor or {}).get("sync") or {}))
+            if stored[-1]:
+                break
+
+        assert stored[-1] is True
+        assert stored[:-1] == [False] * (len(stored) - 1)
+        for uri in uris:
+            live = [c for c in await _chunks(db, kb.id, uri) if c.deleted_at is None]
+            assert [c.content for c in live] == [f"new {uri}"]

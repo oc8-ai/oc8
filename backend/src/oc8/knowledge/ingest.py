@@ -471,7 +471,9 @@ async def _apply_access_change(
     *,
     tenant_id: uuid.UUID,
     data_source: m.DataSource,
-    change: SourceChange,
+    source_uri: str,
+    access: DocumentAccess | None,
+    bases: list[uuid.UUID] | None = None,
 ) -> bool:
     """Rewrite the document's access list in every base that holds it.
 
@@ -479,19 +481,17 @@ async def _apply_access_change(
     and a revoke left standing in a second base until that base's own sync is a
     revoke that did not happen. A base without live chunks of the document gets
     no row -- a list for nothing would only be found again by a later ingest.
+    `bases` is the caller's `_bases_holding` answer when it already has one.
     """
     if not data_source.follow_source_access:
         return False
-    bases = await _bases_holding(
-        db, tenant_id=tenant_id, data_source=data_source, source_uri=change.source_uri
-    )
+    if bases is None:
+        bases = await _bases_holding(
+            db, tenant_id=tenant_id, data_source=data_source, source_uri=source_uri
+        )
     for base in bases:
         await write_document_access(
-            db,
-            data_source=data_source,
-            kb_id=base,
-            source_uri=change.source_uri,
-            access=change.access,
+            db, data_source=data_source, kb_id=base, source_uri=source_uri, access=access
         )
     return bool(bases)
 
@@ -618,6 +618,7 @@ async def run_source_sync(
         "access_changed": 0,
         "deleted": 0,
         "deferred": 0,
+        "unchanged": 0,
     }
     new_hashes: list[str] = []
     fetched_hashes: dict[str, str] = {}
@@ -662,6 +663,7 @@ async def run_source_sync(
                 limit = limit_of(data_source.config) if callable(limit_of) else None
                 taken = 0
                 token: SyncToken | None = None
+                known: dict[str, str] = (data_source.cursor or {}).get("uri_hashes") or {}
                 try:
                     async for item in changes(
                         data_source.config, _stream_cursor(data_source.cursor, sync_key), auth
@@ -677,7 +679,11 @@ async def run_source_sync(
                             continue
                         if item.kind == "access":
                             if await _apply_access_change(
-                                db, tenant_id=tenant_id, data_source=data_source, change=item
+                                db,
+                                tenant_id=tenant_id,
+                                data_source=data_source,
+                                source_uri=item.source_uri,
+                                access=item.access,
                             ):
                                 stats["access_changed"] += 1
                             continue
@@ -696,8 +702,33 @@ async def run_source_sync(
                             errors.append(f"unusable change {item.kind!r} for {item.source_uri}")
                             continue
                         stats["fetched"] += 1
+                        # The delivered list applies before anything below can
+                        # pass the content over -- suppressed, unchanged,
+                        # deferred by the limit, or refused by ingest. The old
+                        # chunks stay live in each of those cases, and so must
+                        # not keep an audience the source has narrowed.
+                        holding = await _bases_holding(
+                            db,
+                            tenant_id=tenant_id,
+                            data_source=data_source,
+                            source_uri=raw.source_uri,
+                        )
+                        await _apply_access_change(
+                            db,
+                            tenant_id=tenant_id,
+                            data_source=data_source,
+                            source_uri=raw.source_uri,
+                            access=raw.access,
+                            bases=holding,
+                        )
                         if raw.source_uri in suppressed:
                             stats["suppressed"] += 1
+                            continue
+                        if kb_id in holding and known.get(raw.source_uri) == raw.content_hash:
+                            # Already ingested at this version: a stream that
+                            # re-delivers a window after a deferral must not
+                            # spend its limit on it again, or it never advances.
+                            stats["unchanged"] += 1
                             continue
                         if limit is not None and taken >= limit:
                             # Past the limit the stream is still read to its end,
