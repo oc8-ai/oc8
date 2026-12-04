@@ -13,6 +13,8 @@ from oc8.auth import get_identity_provider
 from oc8.constants import ACME_TENANT_ID
 from oc8.main import create_app
 from oc8.oauth import http as oauth_http
+from oc8.oauth.provisioning import provision_oauth_connection
+from oc8.secrets.service import resolve_secret
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -113,3 +115,78 @@ async def test_requires_integration_manage_permission() -> None:
                 "/api/v1/oauth/microsoft/service-connection", json=body, headers=headers
             )
             assert r.status_code == 403
+
+
+async def test_a_given_secret_switches_a_certificate_connection_to_that_secret(
+    app_session: AppSessionFactory,
+) -> None:
+    """This endpoint only ever takes a client secret, so a secret posted for an
+    app that signs in with a certificate must be used, not silently ignored in
+    favour of the certificate the row already has."""
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    client_id = f"app-client-id-cert-{uuid.uuid4()}"
+    async with app_session(tenant) as db:
+        cert_conn = await provision_oauth_connection(
+            db,
+            tenant_id=tenant,
+            provider="microsoft",
+            values={
+                "azure_tenant_id": "11111111-1111-1111-1111-111111111111",
+                "client_id": client_id,
+                "auth_method": "certificate",
+            },
+        )
+        assert cert_conn.grant_type == "client_certificate"
+        conn_id = cert_conn.id
+        await db.commit()
+
+    posted: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "login.microsoftonline.com" in str(request.url):
+            posted.append(dict(httpx.QueryParams(request.content.decode())))
+        return httpx.Response(200, json={"access_token": "at", "expires_in": 3600})
+
+    oauth_http.set_transport_override(httpx.MockTransport(handler))
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+            r = await client.post(
+                "/api/v1/oauth/microsoft/service-connection",
+                json={
+                    "azureTenantId": "11111111-1111-1111-1111-111111111111",
+                    "clientId": client_id,
+                    "clientSecret": "shh",
+                },
+                headers={"Authorization": f"Bearer {_token()}"},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["id"] == str(conn_id)
+            assert r.json()["grantType"] == "client_credentials"
+            assert r.json()["certificatePem"] is None
+
+    assert [body["client_secret"] for body in posted] == ["shh"]
+    async with app_session(tenant) as db:
+        conn = await db.get(m.OAuthConnection, conn_id)
+        assert conn is not None
+        assert conn.grant_type == "client_credentials"
+        assert "certificate_pem" not in conn.provider_metadata
+        assert await resolve_secret(db, tenant_id=tenant, ref=str(conn.refresh_secret_ref)) == "shh"
+
+
+async def test_an_empty_secret_is_refused(app_session: AppSessionFactory) -> None:
+    """An empty secret is a mistake, not a request for a certificate: this
+    endpoint has no way to show one."""
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+            r = await client.post(
+                "/api/v1/oauth/microsoft/service-connection",
+                json={
+                    "azureTenantId": "11111111-1111-1111-1111-111111111111",
+                    "clientId": f"app-client-id-empty-{uuid.uuid4()}",
+                    "clientSecret": "",
+                },
+                headers={"Authorization": f"Bearer {_token()}"},
+            )
+            assert r.status_code == 400, r.text

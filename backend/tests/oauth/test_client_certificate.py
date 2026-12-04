@@ -144,8 +144,10 @@ async def test_client_certificate_mint_posts_a_signed_assertion(
         claims = jwt.decode(assertion, public_key, algorithms=["RS256"], audience=_TOKEN_URL)
         assert claims["iss"] == claims["sub"] == "app-client-id"
         uuid.UUID(claims["jti"])
-        lifetime = claims["exp"] - claims["nbf"]
-        assert 0 < lifetime <= 600
+        assert 0 < claims["exp"] - claims["iat"] <= 600
+        # Backdated like the certificate, for a token endpoint whose clock runs
+        # slightly behind ours.
+        assert claims["nbf"] <= claims["iat"] - 60
         return httpx.Response(200, json={"access_token": "at1", "expires_in": 3600})
 
     oauth_http.set_transport_override(httpx.MockTransport(token_endpoint))
@@ -320,3 +322,27 @@ async def test_an_unknown_sign_in_method_is_refused(app_session: AppSessionFacto
             await provision_oauth_connection(
                 db, tenant_id=tenant, provider="microsoft", values={**_APP, "auth_method": "magic"}
             )
+
+
+async def test_a_malformed_certificate_does_not_break_the_connection_list() -> None:
+    """One unreadable certificate must not take the whole connection list
+    down: the row is still listed, just without certificate details."""
+    conn = m.OAuthConnection(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        provider="microsoft",
+        account_label="app-client-id",
+        scopes=[],
+        access_secret_ref="a",
+        status="needs_reauth",
+        client_source="tenant",
+        grant_type="client_certificate",
+        provider_metadata={"certificate_pem": "-----BEGIN CERTIFICATE-----\nnope\n"},
+        created_at=dt.datetime.now(tz=dt.UTC),
+    )
+    dto = _to_dto(conn)
+    assert dto.grant_type == "client_certificate"
+    assert dto.certificate_pem is None
+    assert dto.certificate_thumbprint is None
+    assert dto.certificate_thumbprint_s256 is None
+    assert dto.certificate_expires_at is None

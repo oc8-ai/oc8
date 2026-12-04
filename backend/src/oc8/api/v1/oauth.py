@@ -66,8 +66,11 @@ router = APIRouter()
 
 def _to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
     certificate_pem = (conn.provider_metadata or {}).get("certificate_pem")
-    if conn.grant_type != "client_certificate" or not isinstance(certificate_pem, str):
-        certificate_pem = None
+    details = (
+        certificates.describe(certificate_pem)
+        if conn.grant_type == "client_certificate" and isinstance(certificate_pem, str)
+        else None
+    )
     return OAuthConnectionDTO(
         id=str(conn.id),
         provider=conn.provider,
@@ -78,16 +81,11 @@ def _to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
         expires_at=str(conn.expires_at) if conn.expires_at else None,
         created_at=str(conn.created_at),
         grant_type=conn.grant_type,
-        certificate_pem=certificate_pem,
-        certificate_thumbprint=certificates.thumbprint_hex(certificate_pem)
-        if certificate_pem
-        else None,
-        certificate_thumbprint_s256=certificates.thumbprint_s256(certificate_pem)
-        if certificate_pem
-        else None,
-        certificate_expires_at=certificates.not_valid_after(certificate_pem).isoformat()
-        if certificate_pem
-        else None,
+        # An unreadable certificate is shown as none at all, never half-shown.
+        certificate_pem=certificate_pem if details is not None else None,
+        certificate_thumbprint=details.thumbprint if details else None,
+        certificate_thumbprint_s256=details.thumbprint_s256 if details else None,
+        certificate_expires_at=details.expires_at.isoformat() if details else None,
     )
 
 
@@ -257,6 +255,10 @@ async def create_service_connection(
                 "azure_tenant_id": body.azure_tenant_id,
                 "client_id": body.client_id,
                 "client_secret": body.client_secret,
+                # This endpoint only takes a secret: a given one is always
+                # used (switching a certificate connection back), and an
+                # empty one is refused rather than read as "certificate".
+                "auth_method": "client_secret",
             },
         )
     except OAuthError as exc:

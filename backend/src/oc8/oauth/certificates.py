@@ -16,6 +16,7 @@ import base64
 import datetime as dt
 import hashlib
 import uuid
+from dataclasses import dataclass
 
 import jwt as _pyjwt
 from cryptography import x509
@@ -85,8 +86,29 @@ def thumbprint_hex(cert_pem: str) -> str:
     return hashlib.sha1(_der(cert_pem), usedforsecurity=False).hexdigest().upper()
 
 
-def not_valid_after(cert_pem: str) -> dt.datetime:
-    return x509.load_pem_x509_certificate(cert_pem.encode()).not_valid_after_utc
+@dataclass(frozen=True)
+class CertificateDetails:
+    """What an admin needs to match a certificate against the one registered
+    with the identity provider."""
+
+    thumbprint: str  # SHA-1, upper-case hex
+    thumbprint_s256: str  # SHA-256, base64url
+    expires_at: dt.datetime
+
+
+def describe(cert_pem: str) -> CertificateDetails | None:
+    """The certificate parsed once, or None when it cannot be read -- so one
+    unreadable stored certificate never breaks a listing that shows it."""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_pem.encode())
+    except ValueError:
+        return None
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return CertificateDetails(
+        thumbprint=hashlib.sha1(der, usedforsecurity=False).hexdigest().upper(),
+        thumbprint_s256=_b64url(hashlib.sha256(der).digest()),
+        expires_at=cert.not_valid_after_utc,
+    )
 
 
 def client_assertion(
@@ -100,7 +122,9 @@ def client_assertion(
         "sub": client_id,
         "jti": str(uuid.uuid4()),
         "iat": int(now.timestamp()),
-        "nbf": int(now.timestamp()),
+        # Backdated like the certificate's own notBefore, for a token endpoint
+        # whose clock runs slightly behind ours.
+        "nbf": int((now - _CLOCK_SKEW).timestamp()),
         "exp": int((now + _ASSERTION_LIFETIME).timestamp()),
     }
     headers = {
