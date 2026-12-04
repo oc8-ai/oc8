@@ -34,7 +34,11 @@ from oc8 import models as m
 from oc8.capas.contributions import connectors_for, principal_resolver_for
 from oc8.connections.acting import resolve_acting_person
 from oc8.connections.login import live_member_for
-from oc8.knowledge.connectors.registry import knowledge_plugin_gate, load_contributing_plugin
+from oc8.knowledge.connectors.registry import (
+    connector_types,
+    knowledge_plugin_gate,
+    load_contributing_plugin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,16 +89,21 @@ async def viewer_for_run(db: AsyncSession, run: m.AgentRun | None) -> Viewer:
 
 
 async def _resolver_for(db: AsyncSession, data_source: m.DataSource) -> PrincipalResolver | None:
-    """The resolver of the plugin that contributes this source's connector,
-    among the plugins this tenant may use for knowledge. A resolver some other
-    plugin registers for the same type is never used: it does not speak for
-    that connector's people."""
+    """The resolver of the plugin that owns this source's connector type,
+    chosen exactly as `resolve_connector` chooses the connector: a core
+    connector has no plugin (None), and among this tenant's usable plugins
+    contributing the type the last one wins. A resolver any other plugin
+    registers for the same type is never used: it does not speak for that
+    connector's people."""
     family = data_source.connector_type
+    if family in connector_types():
+        return None
+    owner: str | None = None
     usable, _pending = await knowledge_plugin_gate(db, data_source.tenant_id)
     for name in usable:
         if load_contributing_plugin(name) and family in connectors_for(name):
-            return principal_resolver_for(name, family)
-    return None
+            owner = name
+    return principal_resolver_for(owner, family) if owner is not None else None
 
 
 async def visible_principals(
@@ -106,12 +115,15 @@ async def visible_principals(
     if resolver is None:
         return frozenset()
     try:
-        principals = await resolver.principals_for(
-            db,
-            tenant_id=data_source.tenant_id,
-            member_id=viewer.member_id,
-            data_source=data_source,
-        )
+        # A savepoint: a resolver whose SQL fails rolls back only its own
+        # work, and the search goes on without this source.
+        async with db.begin_nested():
+            principals = await resolver.principals_for(
+                db,
+                tenant_id=data_source.tenant_id,
+                member_id=viewer.member_id,
+                data_source=data_source,
+            )
     except Exception:
         logger.exception(
             "principal resolver for %s failed; source %s shows nothing",

@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
 from oc8 import models as m
 from oc8.capas import contributions
@@ -26,6 +27,7 @@ from oc8.knowledge.retrieval import retrieve_kb_context, similar_chunks
 from oc8.models.knowledge import EMBED_DIM
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
+from tests.connections.test_login_resolver import _delegate_from, _may_run
 from tests.factories import _make_agent
 
 pytestmark = pytest.mark.asyncio
@@ -357,6 +359,117 @@ async def test_a_resolver_for_another_plugins_connector_is_not_used(
     assert "company wide handbook" not in ctx
 
 
+async def test_a_plugins_resolver_for_a_core_connector_is_ignored(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A core connector type has no plugin owner, even when a plugin claims it."""
+
+    class _Website(_Connector):
+        type_id = "website"
+
+    class _WebsiteResolver(_Resolver):
+        family = "website"
+
+    claimer = PluginContributions(PLUGIN)
+    claimer.add_connector(_Website())  # type: ignore[arg-type]
+    claimer.add_principal_resolver(_WebsiteResolver())
+    contributions.record(claimer)
+
+    async def _gate(db: Any, tenant_id: uuid.UUID) -> tuple[list[str], list[Any]]:
+        return [PLUGIN], []
+
+    monkeypatch.setattr(access, "knowledge_plugin_gate", _gate)
+    monkeypatch.setattr(access, "load_contributing_plugin", lambda name: True)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        site = m.DataSource(
+            tenant_id=tenant, connector_type="website", name="site", follow_source_access=True
+        )
+        db.add(site)
+        await db.flush()
+        await w.doc("website page for everyone", source=site, principals=[EVERYONE])
+        ctx = await w.search(None)
+    assert "website page for everyone" not in ctx
+
+
+async def test_only_the_winning_plugins_resolver_is_used(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two usable plugins contribute the same connector type: the one
+    `resolve_connector` picks (the last) owns it, and only its resolver
+    counts."""
+
+    class _Nobody(_Resolver):
+        async def principals_for(self, *args: Any, **kwargs: Any) -> frozenset[str]:
+            self.calls += 1
+            return frozenset({"org:nobody"})
+
+    loser, winner = _Resolver(), _Nobody()
+    for name, res in (("first_plugin", loser), ("last_plugin", winner)):
+        contrib = PluginContributions(name)
+        contrib.add_connector(_Connector())  # type: ignore[arg-type]
+        contrib.add_principal_resolver(res)
+        contributions.record(contrib)
+
+    async def _gate(db: Any, tenant_id: uuid.UUID) -> tuple[list[str], list[Any]]:
+        return ["first_plugin", "last_plugin"], []
+
+    monkeypatch.setattr(access, "knowledge_plugin_gate", _gate)
+    monkeypatch.setattr(access, "load_contributing_plugin", lambda name: True)
+    tenant = uuid.uuid4()
+    try:
+        async with app_session(tenant) as db:
+            w = await _world(db, tenant)
+            await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
+            await w.doc("nobody list", source=w.following, principals=["org:nobody"])
+            ctx = await w.search(None)
+    finally:
+        contributions.forget("first_plugin")
+        contributions.forget("last_plugin")
+    assert "nobody list" in ctx
+    assert "company wide handbook" not in ctx
+    assert (loser.calls, winner.calls) == (0, 1)
+
+
+async def test_a_resolver_failing_on_sql_hides_only_its_own_source(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its savepoint rolls back; the search goes on in the same transaction."""
+    other_type = "acl_test_other"
+
+    class _Other(_Connector):
+        type_id = other_type
+
+    class _OtherResolver(_Resolver):
+        family = other_type
+
+    class _BadSql(_Resolver):
+        async def principals_for(self, db: Any, **kwargs: Any) -> frozenset[str]:
+            await db.execute(text("SELECT * FROM no_such_table_for_access"))
+            return frozenset({EVERYONE})
+
+    _install(monkeypatch, _BadSql())
+    contrib = contributions._catalogue[PLUGIN]
+    contrib.add_connector(_Other())  # type: ignore[arg-type]
+    contrib.add_principal_resolver(_OtherResolver())
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        healthy = m.DataSource(
+            tenant_id=tenant, connector_type=other_type, name="ok", follow_source_access=True
+        )
+        db.add(healthy)
+        await db.flush()
+        await w.doc("broken source handbook", source=w.following, principals=[EVERYONE])
+        await w.doc("healthy source handbook", source=healthy, principals=[EVERYONE])
+        await w.doc("plain source text", source=w.plain)
+        ctx = await w.search(None)
+    assert "healthy source handbook" in ctx
+    assert "plain source text" in ctx
+    assert "broken source handbook" not in ctx
+
+
 async def test_a_failing_resolver_shows_nothing_of_its_source(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -501,8 +614,8 @@ async def test_similar_chunks_hide_what_the_viewer_may_not_see(
 
 async def _run(
     app_session: AppSessionFactory, *, source: str, context: dict[str, Any]
-) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
-    """(tenant, anna, run id): a run in anna's chat session."""
+) -> tuple[m.Agent, uuid.UUID, uuid.UUID]:
+    """(agent, anna, run id): a run in anna's chat session."""
     agent = await _make_agent(app_session)
     anna = await member(app_session, agent.tenant_id, "anna@acme.test")
     async with app_session(agent.tenant_id) as db:
@@ -516,7 +629,7 @@ async def _run(
         run = m.AgentRun(tenant_id=agent.tenant_id, agent_id=agent.id, source=source, context=ctx)
         db.add(run)
         await db.flush()
-        return agent.tenant_id, anna, run.id
+        return agent, anna, run.id
 
 
 LIVE_CHAT = {
@@ -534,14 +647,16 @@ LIVE_CHAT = {
         ("chat", {**LIVE_CHAT, "trigger_id": str(uuid.uuid4())}),
         ("handoff", {**LIVE_CHAT, "on_behalf_of": "<anna>"}),
         ("manual", {"on_behalf_of": "<anna>"}),
+        ("decision", {**LIVE_CHAT, "on_behalf_of": "<anna>"}),
+        ("webhook", {**LIVE_CHAT, "on_behalf_of": "<anna>"}),
     ],
-    ids=["scheduled", "trigger", "triggered-chat", "handoff", "manual"],
+    ids=["scheduled", "trigger", "triggered-chat", "handoff", "manual", "decision", "webhook"],
 )
 async def test_viewer_for_run_is_tenant_only_for_scheduled_trigger_and_handoff_runs(
     app_session: AppSessionFactory, source: str, context: dict[str, Any]
 ) -> None:
-    tenant, _anna, run_id = await _run(app_session, source=source, context=context)
-    async with app_session(tenant) as db:
+    agent, _anna, run_id = await _run(app_session, source=source, context=context)
+    async with app_session(agent.tenant_id) as db:
         run = await db.get(m.AgentRun, run_id)
         assert await viewer_for_run(db, run) == Viewer(member_id=None)
         assert await viewer_for_run(db, None) == Viewer(member_id=None)
@@ -550,7 +665,34 @@ async def test_viewer_for_run_is_tenant_only_for_scheduled_trigger_and_handoff_r
 async def test_viewer_for_run_is_the_chat_member_for_a_live_turn(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant, anna, run_id = await _run(app_session, source="chat", context=LIVE_CHAT)
-    async with app_session(tenant) as db:
+    agent, anna, run_id = await _run(app_session, source="chat", context=LIVE_CHAT)
+    async with app_session(agent.tenant_id) as db:
         run = await db.get(m.AgentRun, run_id)
         assert await viewer_for_run(db, run) == Viewer(member_id=anna)
+
+
+async def test_viewer_for_run_is_the_chat_member_for_a_delegation_from_a_live_turn(
+    app_session: AppSessionFactory,
+) -> None:
+    """The causal chain reaches anna's live web turn, and she may run the agent."""
+    agent, anna, chat_run = await _run(app_session, source="chat", context=LIVE_CHAT)
+    await _may_run(app_session, agent, anna)
+    sub_run = await _delegate_from(app_session, agent, chat_run, 1)
+    async with app_session(agent.tenant_id) as db:
+        run = await db.get(m.AgentRun, sub_run)
+        assert run is not None and run.source == "delegation"
+        assert await viewer_for_run(db, run) == Viewer(member_id=anna)
+
+
+async def test_viewer_for_run_is_tenant_only_for_a_delegation_from_a_scheduled_run(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, anna, cron_run = await _run(
+        app_session, source="cron", context={"on_behalf_of": "<anna>"}
+    )
+    await _may_run(app_session, agent, anna)
+    sub_run = await _delegate_from(app_session, agent, cron_run, 1)
+    async with app_session(agent.tenant_id) as db:
+        run = await db.get(m.AgentRun, sub_run)
+        assert run is not None and run.source == "delegation"
+        assert await viewer_for_run(db, run) == Viewer(member_id=None)
