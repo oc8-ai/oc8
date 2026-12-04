@@ -146,7 +146,7 @@ from oc8.agent.run_files import (
     bind_run_files,
     current_run_files,
     decode_file_paths,
-    pin_file_arguments,
+    pin_and_check_file_arguments,
 )
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
@@ -2875,7 +2875,9 @@ async def run_agent(
                 # A file named by its name is pinned to its id before the call
                 # is decided or held: its approval names one file, never
                 # whatever carries the name when it runs. A name naming no file
-                # (or several) is refused below, before anything is held.
+                # (or several), and any reference that does not resolve to a
+                # file this run may use (a workspace path, another run's id),
+                # is refused below, before anything is held.
                 file_refusals: dict[str, str] = {}
                 if result.tool_calls:
                     offered_files = {
@@ -2888,7 +2890,7 @@ async def run_agent(
                         if not _paths:
                             continue
                         try:
-                            _file_tc.arguments = await pin_file_arguments(
+                            _file_tc.arguments = await pin_and_check_file_arguments(
                                 _file_tc.arguments, _paths, current_run_files()
                             )
                         except FileReferenceError as exc:

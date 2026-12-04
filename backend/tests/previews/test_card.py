@@ -242,6 +242,30 @@ async def test_without_the_office_feature_the_card_says_so_at_once(
     assert jobs == []
 
 
+async def _two_file_card(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> tuple[uuid.UUID, str, str]:
+    """A held call naming two decks of its run. Returns (tenant, deck id,
+    older deck id)."""
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, [])
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        schema = {**run.context["tool_schemas"][0], "file_arguments": [["file"], ["extra"]]}
+        run.context = {**run.context, "tool_schemas": [schema]}
+    _, deck = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    _, older = await _post_file(tenant, agent_id, run_id, "/workspace/output/older.pptx", DECK[1:])
+    code, body = await _post_tool(
+        tenant,
+        agent_id,
+        run_id,
+        "files_update_content",
+        {"itemId": "01ABC", "file": "deck.pptx", "extra": older["file_id"]},
+    )
+    assert (code, body["status"]) == (200, "waiting_for_approval"), body
+    return tenant, deck["file_id"], older["file_id"]
+
+
 async def test_every_file_of_a_call_is_on_its_card(
     app_session: AppSessionFactory,
     minio_url: str,
@@ -249,24 +273,60 @@ async def test_every_file_of_a_call_is_on_its_card(
     office: None,
     jobs: list[Job],
 ) -> None:
-    """Two files, one of them a reference that does not resolve to a file
-    of the run: both are on the card, the second as not resolved."""
-    foreign = str(uuid.uuid4())
-    tenant, _run_id, file_id = await _held_upload(
-        app_session,
-        monkeypatch,
-        file_arguments=[["file"], ["extra"]],
-        arguments={"itemId": "01ABC", "file": "deck.pptx", "extra": foreign},
-    )
+    """Two files of the run: both are on the card, and both are rendered."""
+    tenant, deck_id, older_id = await _two_file_card(app_session, monkeypatch)
 
     payload = (await _approval(app_session, tenant)).payload
     assert payload["files"] == [
-        _deck_entry(file_id),
-        {"reference": foreign, "resolved": False},
+        _deck_entry(deck_id),
+        {**_deck_entry(older_id), "name": "older.pptx", "size": len(DECK) - 1},
     ]
     asked = _renders(monkeypatch, [PNG])
     await jobs[0]()
-    assert asked == [uuid.UUID(file_id)]
+    assert asked == [uuid.UUID(deck_id), uuid.UUID(older_id)]
+
+
+async def test_a_reference_that_does_not_resolve_is_on_the_card_as_such(
+    app_session: AppSessionFactory, minio_url: str, office: None
+) -> None:
+    """A call is refused before it is held when a reference does not resolve
+    (`refuse_unresolved_files`); should one still reach a card -- its file
+    gone meanwhile -- the card names it as not resolved, never leaves it out."""
+    from oc8.agent.run_files import RunFiles
+    from oc8.previews.card import held_file_terms
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = m.Department(tenant_id=tenant, name="Vertrieb", frame={})
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Erika")
+        db.add(agent)
+        await db.flush()
+        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        db.add(run)
+        await db.flush()
+        deck = await store_attachment_bytes(
+            db,
+            tenant_id=tenant,
+            owner_type="agent_run",
+            owner_id=run.id,
+            filename="deck.pptx",
+            raw=DECK,
+            content_type=PPTX,
+        )
+        foreign = str(uuid.uuid4())
+        terms = await held_file_terms(
+            db,
+            files=RunFiles.of(run),
+            arguments={"itemId": "01ABC", "file": str(deck.id), "extra": foreign},
+            paths=[("file",), ("extra",)],
+        )
+
+    assert terms["files"] == [
+        _deck_entry(str(deck.id)),
+        {"reference": foreign, "resolved": False},
+    ]
 
 
 # --- the card, read -----------------------------------------------------------------
@@ -529,3 +589,111 @@ async def test_the_in_process_engine_puts_the_file_on_its_card(
     assert approval.payload["files"] == [_deck_entry(str(kept.id))]
     assert approval.payload["file_target"] == "itemId: 01ABC"
     assert len(jobs) == 1
+
+
+@pytest.mark.parametrize("reference", ["/workspace/output/deck.pptx", "another run's file"])
+async def test_the_in_process_engine_refuses_an_unresolvable_file_unheld(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    minio_url: str,
+    office: None,
+    jobs: list[Job],
+    reference: str,
+) -> None:
+    """A reference that resolves to no file of the run -- a workspace path
+    (an in-process run has no shell to hand it over), another run's id --
+    is refused before the call is decided: no card, no call, and the model
+    reads why."""
+    from oc8.agent import run_agent
+    from oc8.modelrouter import NeutralTool, ToolCall
+    from tests.agent.test_engine_parallel_reads import (
+        _fixture,
+        _RecordingServer,
+        _ScriptedStream,
+        _StubSession,
+        _turn,
+    )
+
+    tenant = uuid.uuid4()
+    recorder = _RecordingServer()
+    if reference != "/workspace/output/deck.pptx":
+        async with app_session(tenant) as db:
+            other = await store_attachment_bytes(
+                db,
+                tenant_id=tenant,
+                owner_type="agent_run",
+                owner_id=uuid.uuid4(),
+                filename="deck.pptx",
+                raw=DECK,
+                content_type=PPTX,
+            )
+        reference = str(other.id)
+
+    class _FileSession(_StubSession):
+        def __init__(self) -> None:
+            super().__init__(recorder, [])
+            self.tools = [
+                NeutralTool(
+                    name="replace_file",
+                    description="Replace a file.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"itemId": {"type": "string"}, "file": {"type": "string"}},
+                    },
+                    file_arguments=(("file",),),
+                )
+            ]
+
+    class _Seeing(_ScriptedStream):
+        seen: list[str] = []
+
+        def __call__(self, *args: Any, **kw: Any) -> Any:
+            self.seen.append(repr((args, kw)))
+            return super().__call__(*args, **kw)
+
+    stream = _Seeing(
+        [
+            _turn(
+                "",
+                ToolCall(
+                    id="c1", name="replace_file", arguments={"itemId": "01ABC", "file": reference}
+                ),
+            ),
+            _turn("done"),
+        ]
+    )
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", lambda *a, **k: _FileSession())
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
+    async with app_session(tenant) as db:
+        agent, conn = await _fixture(
+            db,
+            tenant,
+            tool_scopes={"read": [], "modify": ["replace_file"]},
+            destructive_tools=["replace_file"],
+            approval_templates={"replace_file": "Replace the file?"},
+        )
+        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        db.add(run)
+        await db.flush()
+        agent_id, conn_id, run_id = agent.id, conn.id, run.id
+    async with app_session(tenant) as db:
+        agent_row = await db.get(m.Agent, agent_id)
+        conn_row = await db.get(m.McpConnection, conn_id)
+        assert agent_row is not None and conn_row is not None
+        result = await run_agent(
+            db,
+            agent=agent_row,
+            task_text="go",
+            tenant_id=tenant,
+            mcp_conn=conn_row,
+            run_id=run_id,
+        )
+
+    assert result.status != "waiting_for_approval"
+    async with app_session(tenant) as db:
+        assert (
+            await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.tenant_id == tenant))
+        ).scalars().all() == []
+    assert recorder.calls == []
+    assert jobs == []
+    assert "pass the file id from the approval" in stream.seen[-1]

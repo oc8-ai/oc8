@@ -8,7 +8,9 @@ was decided. Its card carries:
   One that resolves to a file this run may use (`RunFiles.find_by_id`, the
   rule the call resolves it under) is `{file_id, name, size, mime_type,
   resolved: true}`; any other is `{reference, resolved: false}` -- shown as
-  "not resolved", never left out.
+  "not resolved", never left out. A call naming one is normally refused
+  before it is held (`run_files.refuse_unresolved_files`); this stays for a
+  file gone between the check and the card.
 - `payload.file_target`: where they go, from the call's other arguments.
 - Previews: the first `MAX_PREVIEW_FILES` renderable files are rendered;
   every other resolved file says why it has none in its own entry

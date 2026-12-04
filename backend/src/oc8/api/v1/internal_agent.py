@@ -138,6 +138,7 @@ from oc8.agent.run_files import (
     RunFiles,
     collect_kept_files,
     decode_file_paths,
+    pin_and_check_file_arguments,
     pin_file_arguments,
     safe_name,
 )
@@ -3252,16 +3253,30 @@ def _call_file_paths(ctx: Mapping[str, Any], advertised: str) -> list[FilePath]:
 
 
 async def _pin_call_files(
-    run: m.AgentRun, ctx: Mapping[str, Any], advertised: str, arguments: dict[str, Any]
+    run: m.AgentRun,
+    ctx: Mapping[str, Any],
+    advertised: str,
+    arguments: dict[str, Any],
+    *,
+    strict: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
     """`arguments` with every file named by its name pinned to its id
     (`pin_file_arguments`), and the refusal when a name names no file or
-    several; the arguments are then left as they were."""
+    several; the arguments are then left as they were.
+
+    `strict` (a call about to be decided): every file reference must then
+    resolve to a file this run may use (`refuse_unresolved_files`) -- a
+    workspace path the shell did not hand over, or another run's id, is
+    refused here rather than held and failed after approval. Lenient
+    before the shell has handed its paths over (`/step`)."""
     paths = _call_file_paths(ctx, advertised)
     if not paths:
         return arguments, None
+    files = RunFiles.of(run)
     try:
-        return await pin_file_arguments(arguments, paths, RunFiles.of(run)), None
+        if strict:
+            return await pin_and_check_file_arguments(arguments, paths, files), None
+        return await pin_file_arguments(arguments, paths, files), None
     except FileReferenceError as exc:
         return arguments, str(exc)
 
@@ -3358,7 +3373,9 @@ async def _dispatch_one_tool(
     # A file argument naming a file by its name is pinned to that file's id
     # before anything is decided: the decision, a held approval and the
     # transcript name one file, never "whatever carries this name later".
-    pinned_arguments, file_refusal = await _pin_call_files(run, ctx, body.name, tc.arguments)
+    pinned_arguments, file_refusal = await _pin_call_files(
+        run, ctx, body.name, tc.arguments, strict=True
+    )
     tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
 
     decision = _authorize(

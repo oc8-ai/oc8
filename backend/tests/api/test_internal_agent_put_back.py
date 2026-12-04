@@ -630,3 +630,172 @@ async def test_step_pins_a_file_named_by_its_name(
         transcript = str(run.context["transcript"])
     assert held["file_id"] in transcript
     assert "'deck.pptx'" not in transcript
+
+
+# --- a reference that cannot resolve is refused before it is held ----------------------
+
+
+async def _approvals(app_session: Any, tenant: uuid.UUID) -> list[Any]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.ApprovalRequest).where(m.ApprovalRequest.tenant_id == tenant)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _foreign_file(app_session: Any, tenant: uuid.UUID) -> str:
+    """A deck of another run (of another agent) of `tenant`."""
+    async with app_session(tenant) as db:
+        row = await store_attachment_bytes(
+            db,
+            tenant_id=tenant,
+            owner_type="agent_run",
+            owner_id=uuid.uuid4(),
+            filename="deck.pptx",
+            raw=DECK,
+            content_type=PPTX,
+        )
+    return str(row.id)
+
+
+async def _refused_unheld(
+    app_session: Any, tenant: uuid.UUID, body: dict[str, Any], sent: list[Any]
+) -> None:
+    assert body["status"] != "waiting_for_approval", body
+    assert "If this file was already approved, pass the file id from the approval." in str(
+        body["output"]
+    )
+    assert sent == []
+    assert await _approvals(app_session, tenant) == []
+
+
+async def test_a_workspace_path_the_shell_did_not_hand_over_is_refused_unheld(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+
+    code, body = await _post_tool(
+        tenant,
+        agent_id,
+        run_id,
+        "files_update_content",
+        {"itemId": "i1", "file": "/workspace/output/deck.pptx"},
+    )
+
+    assert code == 200
+    assert "was not handed over as a file of this run" in body["output"]
+    await _refused_unheld(app_session, tenant, body, sent)
+
+
+async def test_another_runs_file_id_is_refused_unheld(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    other = await _foreign_file(app_session, tenant)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": other}
+    )
+
+    assert code == 200
+    assert "There is no file" in body["output"]
+    await _refused_unheld(app_session, tenant, body, sent)
+
+
+async def test_another_tenants_file_id_is_refused_unheld(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    # The same run id, even: only the tenant differs.
+    stranger = uuid.uuid4()
+    async with app_session(stranger) as db:
+        row = await store_attachment_bytes(
+            db,
+            tenant_id=stranger,
+            owner_type="agent_run",
+            owner_id=run_id,
+            filename="deck.pptx",
+            raw=DECK,
+            content_type=PPTX,
+        )
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": str(row.id)}
+    )
+
+    assert code == 200
+    await _refused_unheld(app_session, tenant, body, sent)
+    assert await _approvals(app_session, stranger) == []
+
+
+async def test_a_file_id_of_the_run_is_held_as_it_is(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    arguments = {"itemId": "i1", "file": f"file:{held['file_id']}"}
+
+    code, body = await _post_tool(tenant, agent_id, run_id, "files_update_content", arguments)
+
+    assert (code, body["status"]) == (200, "waiting_for_approval"), body
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == arguments
+    assert [f["file_id"] for f in approval.payload["files"]] == [held["file_id"]]
+    assert all(f["resolved"] for f in approval.payload["files"])
+    assert sent == []
+
+
+async def test_a_resumed_leg_that_sends_the_path_again_is_told_to_pass_the_id(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The held leg handed the file over and its call was approved by id. The
+    resumed leg starts without that leg's /workspace/output, so the shell
+    cannot hand the path over again: the call is refused -- not held a second
+    time -- and the model is told to pass the approved file's id."""
+    from tests.api.test_internal_agent_files import _post_tools
+
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    pinned_args = {"itemId": "i1", "file": held["file_id"]}
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "resolved_tool_approvals": [
+                {
+                    "sig": _sig(pinned_args),
+                    "tool": "files_update_content",
+                    "arguments": pinned_args,
+                    "decision": "approve",
+                    "approval_id": "a1",
+                }
+            ],
+        }
+
+    body = await _post_tools(
+        tenant,
+        agent_id,
+        run_id,
+        [
+            {
+                "id": "c1",
+                "name": "files_update_content",
+                "arguments": {"itemId": "i1", "file": "/workspace/output/deck.pptx"},
+            }
+        ],
+    )
+
+    (result,) = body["results"]
+    await _refused_unheld(app_session, tenant, result, sent)
+    assert "/workspace/output/deck.pptx" in result["output"]

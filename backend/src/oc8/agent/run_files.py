@@ -170,21 +170,8 @@ class RunFiles:
             rows: list[m.FileAttachment] = []
             for ref in refs:
                 row = await self._find(db, ref)
-                if row is None and ref.strip().startswith(WORKSPACE_PATH):
-                    raise FileReferenceError(
-                        f"{ref.strip()!r} was not handed over as a file of this run: it does "
-                        "not exist, is not a plain file in the workspace, is over "
-                        f"{_size(MAX_ATTACHMENT_BYTES)}, or is of a type oc8 does not keep "
-                        "(office documents, PDF, text, images). Only a call the agent makes "
-                        "directly hands a workspace file over: from run_program, or in a run "
-                        "without a workspace, pass the file id instead (write_output_file "
-                        "gives one)."
-                    )
                 if row is None:
-                    raise FileReferenceError(
-                        f"There is no file {ref!r} this run can use. Pass the file id a "
-                        "tool result or write_output_file gave you."
-                    )
+                    raise FileReferenceError(unresolved_file_message(ref))
                 rows.append(row)
         distinct = {row.id: row for row in rows}
         total = sum(row.size_bytes for row in distinct.values())
@@ -603,11 +590,71 @@ async def pin_file_arguments(
         for parent, key, value in named:
             row = await files._find_by_name(db, value.strip())
             if row is None:
-                raise FileReferenceError(
-                    f"There is no file {value!r} this run can use. Pass the file id a "
-                    "tool result or write_output_file gave you."
-                )
+                raise FileReferenceError(unresolved_file_message(value))
             parent[key] = str(row.id)
+    return pinned
+
+
+#: Added to a refusal before a call is held: a resumed leg starts without
+#: the workspace files of the leg that was held, so a path written then no
+#: longer resolves -- the approval names the file by its id.
+APPROVED_FILE_HINT = "If this file was already approved, pass the file id from the approval."
+
+
+def unresolved_file_message(ref: str) -> str:
+    """What the model reads for a file reference this run cannot use."""
+    if ref.strip().startswith(WORKSPACE_PATH):
+        return (
+            f"{ref.strip()!r} was not handed over as a file of this run: it does "
+            "not exist, is not a plain file in the workspace, is over "
+            f"{_size(MAX_ATTACHMENT_BYTES)}, or is of a type oc8 does not keep "
+            "(office documents, PDF, text, images). Only a call the agent makes "
+            "directly hands a workspace file over: from run_program, or in a run "
+            "without a workspace, pass the file id instead (write_output_file "
+            "gives one)."
+        )
+    return (
+        f"There is no file {ref!r} this run can use. Pass the file id a "
+        "tool result or write_output_file gave you."
+    )
+
+
+async def refuse_unresolved_files(
+    arguments: dict[str, Any], paths: list[FilePath], files: RunFiles | None
+) -> None:
+    """Refuse (`FileReferenceError`) a call whose file arguments, once pinned
+    (`pin_file_arguments`), name anything but a file this run may use by its
+    id (`RunFiles.find_by_id`): a workspace path the shell did not hand
+    over, another run's or another tenant's id, a value that is not text.
+    Asked before a call is authorised or held, so no person is asked to
+    approve a call that cannot run."""
+    references = file_references(arguments, paths)
+    if not references:
+        return
+    if files is None:
+        raise FileReferenceError(
+            "This tool takes a file, and files only exist within an agent run."
+        )
+    if len(references) > MAX_FILE_REFERENCES:
+        raise FileReferenceError(
+            f"A tool call may name at most {MAX_FILE_REFERENCES} files; this one names "
+            f"{len(references)}."
+        )
+    async with files.open_session(files.tenant_id) as db:
+        for value in references:
+            if not isinstance(value, str):
+                raise FileReferenceError("Pass a file as its file id (text).")
+            if await files.find_by_id(db, value) is None:
+                raise FileReferenceError(f"{unresolved_file_message(value)} {APPROVED_FILE_HINT}")
+
+
+async def pin_and_check_file_arguments(
+    arguments: dict[str, Any], paths: list[FilePath], files: RunFiles | None
+) -> dict[str, Any]:
+    """`pin_file_arguments`, then `refuse_unresolved_files`: the arguments a
+    call is decided and held with, every file named by an id it resolves."""
+    pinned = await pin_file_arguments(arguments, paths, files)
+    await refuse_unresolved_files(pinned, paths, files)
     return pinned
 
 
