@@ -167,7 +167,7 @@ async def upload_bytes(
                 )
                 _raise_for_status(resp, f"upload session bytes {start}-{end}/{total}")
                 if resp.status_code in (200, 201):
-                    result = resp.json() if resp.content else {}
+                    result = without_download_links(resp.json()) if resp.content else {}
             if result is None:
                 raise RuntimeError("Microsoft Graph did not confirm the upload [upload session]")
         except BaseException:
@@ -231,9 +231,31 @@ def _too_large(size: int, limit: int, what: str, *, at_least: bool = False) -> R
     )
 
 
+#: Item annotations that carry a download link (`@microsoft.graph.downloadUrl`,
+#: `@content.downloadUrl`, and the `...NoAuth` variants SharePoint adds): a
+#: short-lived token in the URL, or a link that needs none. Nothing here needs
+#: them -- downloads go through `/content` -- so they are dropped from every
+#: result and never reach the model, the transcript or a log.
+def _is_download_link(key: str) -> bool:
+    return key.startswith("@") and "downloadurl" in key.lower()
+
+
+def without_download_links(value: Any) -> Any:
+    """`value` with every pre-authenticated download link removed, at any depth."""
+    if isinstance(value, dict):
+        return {
+            k: without_download_links(v)
+            for k, v in value.items()
+            if not _is_download_link(k)
+        }
+    if isinstance(value, list):
+        return [without_download_links(v) for v in value]
+    return value
+
+
 def _unwrap(resp: httpx.Response) -> dict[str, Any]:
     _raise_for_status(resp, "call")
     if not resp.content:
         return {}
-    body: dict[str, Any] = resp.json()
+    body: dict[str, Any] = without_download_links(resp.json())
     return body
