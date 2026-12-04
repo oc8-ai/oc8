@@ -20,12 +20,14 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.api.v1.oauth import _to_dto
 from oc8.oauth import certificates
 from oc8.oauth import http as oauth_http
+from oc8.oauth.errors import OAuthError
 from oc8.oauth.provisioning import provision_oauth_connection
 from oc8.oauth.tokens import access_ref, get_access_token, refresh_ref
 from oc8.secrets.service import resolve_secret, store_secret
@@ -259,6 +261,60 @@ async def test_a_new_certificate_waits_for_its_upload_and_is_proven_on_resubmit(
             == key_pem
         )
     assert calls == [_TOKEN_URL, "https://graph.microsoft.com/v1.0/organization"]
+
+
+async def test_a_resubmit_before_the_upload_keeps_the_pending_key_pair(
+    app_session: AppSessionFactory, _transport: None
+) -> None:
+    """Submitting again before the certificate is uploaded fails the sign-in
+    and changes nothing: the pending key pair -- the one the admin was shown
+    and may be uploading -- stays, and the submit after the upload proves it."""
+    uploaded = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "login.microsoftonline.com" in str(request.url):
+            if not uploaded:
+                return httpx.Response(
+                    401,
+                    json={"error": "invalid_client", "error_description": "AADSTS700027"},
+                )
+            return httpx.Response(200, json={"access_token": "at1", "expires_in": 3600})
+        return httpx.Response(200, json={"value": []})
+
+    oauth_http.set_transport_override(httpx.MockTransport(handler))
+    tenant = uuid.uuid4()
+    values = {**_APP, "auth_method": "certificate"}
+
+    async def pending_pair() -> tuple[str, str, str]:
+        async with app_session(tenant) as db:
+            conn = (
+                await db.execute(
+                    select(m.OAuthConnection).where(m.OAuthConnection.tenant_id == tenant)
+                )
+            ).scalar_one()
+            key = await resolve_secret(db, tenant_id=tenant, ref=str(conn.refresh_secret_ref))
+            return conn.status, conn.provider_metadata["certificate_pem"], key
+
+    async with app_session(tenant) as db:
+        await provision_oauth_connection(db, tenant_id=tenant, provider="microsoft", values=values)
+    status, cert_pem, key_pem = await pending_pair()
+    assert status == "needs_reauth"
+
+    for _ in range(2):
+        with pytest.raises(OAuthError, match="submit again"):
+            async with app_session(tenant) as db:
+                await provision_oauth_connection(
+                    db, tenant_id=tenant, provider="microsoft", values=values
+                )
+        assert await pending_pair() == ("needs_reauth", cert_pem, key_pem)
+
+    uploaded = True
+    async with app_session(tenant) as db:
+        conn = await provision_oauth_connection(
+            db, tenant_id=tenant, provider="microsoft", values=values
+        )
+    assert conn.status == "active"
+    assert await pending_pair() == ("active", cert_pem, key_pem)
 
 
 async def test_an_existing_client_secret_connection_keeps_its_secret(

@@ -108,6 +108,32 @@ describe("CertificatePanel", () => {
     expect(onVerify).toHaveBeenCalled();
   });
 
+  it("releases the download's object URL only after the click has run", () => {
+    vi.useFakeTimers();
+    const create = vi.fn(() => "blob:cert");
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: create, revokeObjectURL: revoke });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
+      // The browser may still be reading the URL when click() returns.
+      expect(revoke).not.toHaveBeenCalled();
+    });
+    try {
+      render(
+        <LanguageProvider>
+          <CertificatePanel login={PENDING} onVerify={vi.fn()} verifying={false} />
+        </LanguageProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Download .cer" }));
+      expect(click).toHaveBeenCalled();
+      expect(revoke).not.toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(revoke).toHaveBeenCalledWith("blob:cert");
+    } finally {
+      click.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("speaks German", () => {
     window.localStorage.setItem("oc8-lang", "de");
     render(

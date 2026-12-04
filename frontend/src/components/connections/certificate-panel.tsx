@@ -8,23 +8,6 @@ import { toast } from "sonner";
 import type { AppLogin } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
-/** The grant type of a login that signs in with a certificate. */
-export const CERTIFICATE_GRANT = "client_certificate";
-/** The setup value core's provisioning reads to pick the sign-in method
- *  (`oauth/provisioning.py`), and the option that asks for a certificate. */
-export const AUTH_METHOD_FIELD = "auth_method";
-export const AUTH_METHOD_CERTIFICATE = "certificate";
-
-/** A certificate login that has not been proven yet: the panel is due. */
-export function awaitsCertificate(login: AppLogin | null | undefined): login is AppLogin {
-  return (
-    !!login &&
-    login.grantType === CERTIFICATE_GRANT &&
-    login.status !== "active" &&
-    !!login.certificatePem
-  );
-}
-
 export function CertificatePanel({
   login,
   onVerify,
@@ -50,7 +33,8 @@ export function CertificatePanel({
     link.href = url;
     link.download = `oc8-${login.accountLabel || "app"}.cer`;
     link.click();
-    URL.revokeObjectURL(url);
+    // Some browsers start the download only after this handler returns.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   };
   return (
     <section

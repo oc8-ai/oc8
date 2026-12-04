@@ -10,12 +10,14 @@ import {
 import { useOAuthConnections } from "@/lib/knowledge-connector-hooks";
 import { PluginSetupFields } from "@/components/plugin-setup-fields";
 import {
-  AUTH_METHOD_CERTIFICATE,
-  AUTH_METHOD_FIELD,
   CertificatePanel,
   CertificateSwitchWarning,
-  awaitsCertificate,
 } from "@/components/connections/certificate-panel";
+import {
+  AUTH_METHOD_CERTIFICATE,
+  AUTH_METHOD_FIELD,
+  awaitsCertificate,
+} from "@/components/connections/certificate";
 import { fill } from "@/components/connections/texts";
 import { incompleteFields } from "@/lib/connections";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
