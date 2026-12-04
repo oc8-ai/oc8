@@ -2551,7 +2551,7 @@ async def _run_locality(
             from oc8.agents.versioning import resolve_version
 
             pinned = await resolve_version(db, run, agent)
-    return await _model_locality(db, agent, pinned)
+    return await pinned_model_locality(db, agent, pinned)
 
 
 async def _chat_owner_of_run(
@@ -3299,7 +3299,7 @@ async def _department_frame(db: AsyncSession, agent: m.Agent) -> dict[str, Any]:
     return dict(dept.frame or {}) if dept is not None else {}
 
 
-async def _model_locality(
+async def pinned_model_locality(
     db: AsyncSession, agent: m.Agent, pinned: Mapping[str, Any] | None = None
 ) -> str:
     """Where this agent's model runs. "cloud" when unknown -- the stricter of
@@ -3322,31 +3322,12 @@ async def _model_locality(
         provider = (agent.presentation or {}).get("provider", get_settings().default_model_provider)
         return locality_for_provider(str(provider))
     config = await db.get(m.ModelConfig, model_config_id)
-    from oc8.modelrouter.auto_router import is_auto_config
-
-    if config is not None and is_auto_config(config):
-        return await _auto_locality(db, config)
-    return str(getattr(config, "locality", "cloud") or "cloud")
-
-
-async def _auto_locality(db: AsyncSession, config: m.ModelConfig) -> str:
-    """An Auto config's own `locality` label promises nothing: the router may
-    pick any of its tiers. "local" only when every tier is a local model, so
-    a restricted source is refused with the spec's sentence up front instead
-    of the router failing the run later."""
-    from oc8.modelrouter.auto_router import AutoRouterError, tier_map
-
-    try:
-        tiers = tier_map(config)
-    except AutoRouterError:
+    if config is None:
         return "cloud"
-    if not tiers:
-        return "cloud"
-    for tier_id in tiers.values():
-        tier = await db.get(m.ModelConfig, tier_id)
-        if tier is None or tier.locality != "local":
-            return "cloud"
-    return "local"
+    from oc8.modelrouter.auto_router import config_locality
+
+    # An Auto config is local only when every tier is (`auto_locality`).
+    return await config_locality(db, config)
 
 
 def _parse_iso(value: object) -> dt.datetime | None:
@@ -4321,7 +4302,7 @@ async def execute_control_tool(
             tenant_id=tenant_id,
             frame=await _department_frame(db, agent),
             query_text=query,
-            model_locality=await _model_locality(db, agent, pinned),
+            model_locality=await pinned_model_locality(db, agent, pinned),
             narrowing=(pinned["narrowing"] or {}) if pinned is not None else None,
             member_id=(
                 await member_behind_run_task(db, tenant_id=tenant_id, task=task, run_id=run_id)
@@ -5146,7 +5127,7 @@ async def execute_control_tool(
                     tier=str(tc.arguments.get("tier", "")),
                     content=str(tc.arguments.get("content", "")),
                     metadata={"task_id": str(task.id)},
-                    model_locality=await _model_locality(db, agent, pinned),
+                    model_locality=await pinned_model_locality(db, agent, pinned),
                     member_id=(
                         await member_behind_run_task(
                             db, tenant_id=tenant_id, task=task, run_id=run_id
@@ -5188,7 +5169,7 @@ async def execute_control_tool(
                 tier=str(tc.arguments.get("tier", "")),
                 content=str(tc.arguments.get("content", "")),
                 metadata={"task_id": str(task.id)},
-                model_locality=await _model_locality(db, agent, pinned),
+                model_locality=await pinned_model_locality(db, agent, pinned),
                 member_id=(
                     await member_behind_run_task(db, tenant_id=tenant_id, task=task, run_id=run_id)
                     if agent.is_tenant_assistant

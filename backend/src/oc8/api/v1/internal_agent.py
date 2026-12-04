@@ -48,6 +48,7 @@ from oc8.agent.control_tools import (
     has_released_knowledge,
     offered_tools,
     person_web_consent,
+    pinned_model_locality,
     runs_under_routine_denial,
     web_call_refusal,
 )
@@ -147,9 +148,8 @@ from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
 from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_identity
-from oc8.agent.view_images import PENDING_KEY as PENDING_IMAGES_KEY
-from oc8.agent.view_images import SOURCE as VIEWED_IMAGE_SOURCE
 from oc8.agent.view_images import (
+    NO_VISION_TIER,
     VIEW_IMAGES,
     VISION_KEY,
     cap_stored_viewed_images,
@@ -161,6 +161,8 @@ from oc8.agent.view_images import (
     queue_viewed_images,
     viewed_images_content,
 )
+from oc8.agent.view_images import PENDING_KEY as PENDING_IMAGES_KEY
+from oc8.agent.view_images import SOURCE as VIEWED_IMAGE_SOURCE
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
@@ -191,10 +193,10 @@ from oc8.modelrouter import (
     NeutralTool,
     ToolCall,
     get_model_router,
-    locality_for_provider,
     stream_completion_with_fallback,
 )
 from oc8.modelrouter.accumulate import StreamTiming, accumulate_stream
+from oc8.modelrouter.auto_router import AutoRouterError
 from oc8.modelrouter.fallback import limit_reason
 from oc8.modelrouter.keys import resolve_model_base_url
 from oc8.modelrouter.sampling import (
@@ -215,6 +217,7 @@ from oc8.realtime.emit import (
     publish_run_step_timing,
     publish_run_token_delta,
     publish_run_tool_call,
+    record_activity,
 )
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import (
@@ -1693,24 +1696,29 @@ async def _route_step(
     to keep the run's own config.
 
     A step whose transcript holds an image needs a tier that sees images
-    (`needs_vision`). When there is none, every image the agent viewed is
-    replaced, in `transcript`, by a note saying why -- an error the model
-    reads, never a silent drop -- and the step goes to the tier the router
-    picks without images, so the note reaches a model that can answer. A
-    task's own images are left alone: the preamble attaches them only for a
-    model that sees them. A config that is not Auto and cannot see images
-    gets the same note.
+    (`needs_vision`). When there is none but a tier takes the step without
+    the images the agent viewed, vision was the reason: each of those images
+    is replaced, in `transcript`, by a note saying so -- an error the model
+    reads, never a silent drop -- and the step goes to that tier. A task's
+    own images are left alone: the preamble attaches them only for a model
+    that sees them. A config that is not Auto and cannot see images gets
+    the same note.
+
+    Raises `AutoRouterError` -- `transcript` untouched -- when the router
+    picks no tier for any other reason: the caller fails the run with it, as
+    the engine does, instead of sending the Auto config itself (which no
+    provider serves).
 
     The router keeps its choice on `run.context["auto_router"]` (the latch);
     it is copied into `ctx`, which /step writes back whole."""
-    from oc8.modelrouter.auto_router import AutoRouterError, is_auto_config, resolve_auto_config
+    from oc8.modelrouter.auto_router import is_auto_config, resolve_auto_config
 
     if model_config is not None and is_auto_config(model_config):
         # The engine's terms: a chat turn is judged by its own message and
         # never by the agent's remembered tier.
         terms = route_terms(ctx, source=run.source, task_text=str(ctx.get("task", "")))
 
-        async def _resolve(needs_vision: bool) -> m.ModelConfig:
+        async def _resolve(entries: list[dict[str, Any]]) -> m.ModelConfig:
             concrete, _decision = await resolve_auto_config(
                 db,
                 model_config,
@@ -1718,12 +1726,12 @@ async def _route_step(
                 agent_id=agent.id,
                 run=run,
                 agent=agent,
-                messages=_to_messages(transcript),
+                messages=_to_messages(entries),
                 tools=tools,
                 turn_text=terms.turn_text,
                 attached_chars=terms.attached_chars,
                 use_affinity=terms.use_affinity,
-                needs_vision=needs_vision,
+                needs_vision=holds_images(entries),
                 contains_restricted=contains_restricted,
             )
             latch = (run.context or {}).get("auto_router")
@@ -1731,18 +1739,22 @@ async def _route_step(
                 ctx["auto_router"] = latch
             return concrete
 
-        if holds_images(transcript):
-            try:
-                return await _resolve(True)
-            except AutoRouterError:
-                drop_viewed_images(transcript, "no model that can see images is available.")
-            if holds_images(transcript):
-                # The task's own images are still there: no tier sees them either.
-                return None
         try:
-            return await _resolve(False)
+            return await _resolve(transcript)
         except AutoRouterError:
-            return None
+            without = list(transcript)
+            if (
+                not holds_images(transcript)
+                or not drop_viewed_images(without, NO_VISION_TIER)
+                or holds_images(without)
+            ):
+                # Not the viewed images -- or the task's own images, which no
+                # tier sees either: the router's own reason fails the run.
+                raise
+        # Vision was the reason only when a tier takes the step without them.
+        routed = await _resolve(without)
+        transcript[:] = without
+        return routed
     if holds_images(transcript) and not config_sees_images(model_config):
         drop_viewed_images(transcript, _NO_VISION)
     return None
@@ -1890,7 +1902,10 @@ async def _step(
     else:
         provider = (agent.presentation or {}).get("provider", settings.default_model_provider)
         model = settings.default_model
-    model_locality = locality_for_provider(provider)
+    # The engine's rule (`pinned_model_locality`): the pinned config's own
+    # locality, and an Auto config is local only when every tier is -- never
+    # the provider name "auto", which would read as local.
+    model_locality = await pinned_model_locality(db, agent, pinned)
     # Whether this run's model can be shown an image at all -- for an Auto
     # config, whether any tier can (the engine's rule). It offers view_images
     # and lets the preamble attach the task's images; kept on the run so
@@ -2175,16 +2190,39 @@ async def _step(
     harness.state.unavailable_connections = list(ctx.get("unavailable_connections") or [])
     # An Auto config is routed to a tier on every step; a step whose
     # transcript holds an image must reach a model that sees it.
-    routed = await _route_step(
-        db,
-        run,
-        agent,
-        ctx,
-        transcript,
-        model_config,
-        tools=resolved_tools,
-        contains_restricted=contains_restricted,
-    )
+    try:
+        routed = await _route_step(
+            db,
+            run,
+            agent,
+            ctx,
+            transcript,
+            model_config,
+            tools=resolved_tools,
+            contains_restricted=contains_restricted,
+        )
+    except AutoRouterError as exc:
+        # The engine's answer (engine.py): the run fails, visibly, with the
+        # router's reason -- never the Auto config sent as it is.
+        failed = f"Auto model router misconfigured: {exc}"
+        await record_activity(
+            db,
+            tenant_id=run.tenant_id,
+            agent_id=agent.id,
+            status="warning",
+            message=f"{agent.name}: auto router misconfigured: {exc}",
+        )
+        harness.store(ctx)
+        ctx["transcript"] = transcript
+        ctx["isolated_result"] = {"status": "failed", "output": failed}
+        run.context = ctx
+        flag_modified(run, "context")
+        await db.commit()
+        if consumed_inputs:
+            from oc8.runtime.run_inputs import publish_inputs_consumed
+
+            await publish_inputs_consumed(run.tenant_id, run_id=run.id, consumed=consumed_inputs)
+        return StepResult(done=True, text=failed, status_override="failed")
     if routed is not None:
         model_config, provider, model = routed, routed.provider, routed.model
     needs_vision = holds_images(transcript)

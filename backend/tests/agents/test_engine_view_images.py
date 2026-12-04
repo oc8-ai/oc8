@@ -354,3 +354,131 @@ async def test_a_refused_call_reads_no_file(
     assert reads == []
     answer = model.seen[1]["messages"][-1]
     assert answer.role == "tool" and "not here" in str(answer.content)
+
+
+async def _auto(
+    db: Any, tenant: uuid.UUID, *, cloud_tier: bool = False
+) -> tuple[m.ModelConfig, m.ModelConfig, m.ModelConfig]:
+    """An Auto config (fast "small" without vision, strong "eyes" with it);
+    the strong tier labelled cloud when `cloud_tier`."""
+    fast = await _config(db, tenant, vision=False, model="small")
+    strong = await _config(db, tenant, vision=True, model="eyes")
+    if cloud_tier:
+        strong.locality = "cloud"
+    auto = m.ModelConfig(
+        tenant_id=tenant,
+        provider="auto",
+        model="router",
+        # The Auto row's own label promises nothing either way.
+        locality="local",
+        params={"tiers": {"fast": str(fast.id), "strong": str(strong.id)}},
+    )
+    db.add(auto)
+    await db.flush()
+    return auto, fast, strong
+
+
+async def test_a_routing_failure_that_is_not_vision_fails_the_run_without_a_vision_note(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        auto, fast, strong = await _auto(db, tenant)
+        agent.model_config_id = auto.id
+        row = await _run_file(db, tenant, run, "chart.png", PNG, store)
+        model = _Model(
+            [[ToolCall(id="c1", name="view_images", arguments={"paths": [str(row.id)]})]]
+        )
+        first = model.complete
+
+        async def _then_every_tier_goes_down(*args: object, **kw: Any) -> CompletionResult:
+            result = await first(*args, **kw)
+            fast.health = {"status": "error"}
+            strong.health = {"status": "error"}
+            return result
+
+        monkeypatch.setattr(model, "complete", _then_every_tier_goes_down)
+        _patch(monkeypatch, model, store)
+        result = await run_agent(db, agent=agent, task_text="Look", tenant_id=tenant, run_id=run.id)
+
+    assert result.status == "failed"
+    assert result.output.startswith("Auto model router misconfigured: ")
+    assert "see images" not in result.output
+    # The model is never called again: no step went to the raw Auto config.
+    assert len(model.seen) == 1
+
+
+async def test_task_images_on_a_model_without_vision_do_not_need_vision(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preamble leaves the task's images out for a model that cannot see
+    them; asking for vision anyway stripped every fallback without it."""
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {"t/task.png": PNG}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=False, model="text")).id
+        model = _Model([])
+        _patch(monkeypatch, model, store)
+        result = await run_agent(
+            db,
+            agent=agent,
+            task_text="What is in the picture?",
+            tenant_id=tenant,
+            run_id=run.id,
+            task_images_raw=[{"bucket_key": "t/task.png", "content_type": "image/png"}],
+        )
+
+    assert result.status == "done", result.output
+    assert model.seen[0]["needs_vision"] is False
+
+
+async def test_task_images_on_a_vision_model_still_need_vision(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {"t/task.png": PNG}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=True, model="llava")).id
+        model = _Model([])
+        _patch(monkeypatch, model, store)
+        await run_agent(
+            db,
+            agent=agent,
+            task_text="What is in the picture?",
+            tenant_id=tenant,
+            run_id=run.id,
+            task_images_raw=[{"bucket_key": "t/task.png", "content_type": "image/png"}],
+        )
+
+    assert model.seen[0]["needs_vision"] is True
+
+
+@pytest.mark.parametrize(("cloud_tier", "expected"), [(True, "cloud"), (False, "local")])
+async def test_an_auto_config_is_local_only_when_every_tier_is(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, cloud_tier: bool, expected: str
+) -> None:
+    from oc8.agent import engine
+
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    localities: list[str] = []
+    real = engine.build_run_preamble
+
+    async def _spy(*args: Any, **kw: Any) -> Any:
+        localities.append(kw["model_locality"])
+        return await real(*args, **kw)
+
+    monkeypatch.setattr("oc8.agent.engine.build_run_preamble", _spy)
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        auto, _fast, _strong = await _auto(db, tenant, cloud_tier=cloud_tier)
+        agent.model_config_id = auto.id
+        model = _Model([])
+        _patch(monkeypatch, model, store)
+        await run_agent(db, agent=agent, task_text="Hallo", tenant_id=tenant, run_id=run.id)
+
+    assert localities == [expected]

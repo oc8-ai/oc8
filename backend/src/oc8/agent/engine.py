@@ -213,6 +213,7 @@ from oc8.modelrouter import (
 from oc8.modelrouter.accumulate import StreamTiming, accumulate_stream
 from oc8.modelrouter.auto_router import (
     AutoRouterError,
+    auto_locality,
     cascade_should_escalate,
     cascade_verify_enabled,
     escalate_auto_router,
@@ -220,7 +221,6 @@ from oc8.modelrouter.auto_router import (
     record_preference_label,
     remember_agent_route,
     resolve_auto_config,
-    tier_map,
 )
 from oc8.modelrouter.keys import resolve_model_base_url
 from oc8.modelrouter.sampling import (
@@ -852,7 +852,8 @@ async def run_agent(
         elif auto_cfg is not None:
             provider = auto_cfg.provider
             model = auto_cfg.model
-            model_locality = auto_cfg.locality
+            # The router may pick any tier: local only when every tier is.
+            model_locality = await auto_locality(db, auto_cfg)
         else:
             provider = (agent.presentation or {}).get("provider", settings.default_model_provider)
             model = settings.default_model
@@ -862,24 +863,10 @@ async def run_agent(
         # request, so that is what decides whether an attached image can be
         # sent along with it. Resolved here, right alongside the same
         # model_config lookup, rather than deep inside build_run_preamble.
-        if auto_cfg is not None:
-            supports_vision = False
-            try:
-                for cfg_id in tier_map(auto_cfg).values():
-                    tier_cfg = await db.get(m.ModelConfig, cfg_id)
-                    if tier_cfg is not None and bool(
-                        (tier_cfg.params or {}).get("supports_vision", False)
-                    ):
-                        supports_vision = True
-                        break
-            except AutoRouterError:
-                supports_vision = False
-        else:
-            supports_vision = (
-                bool(model_config.params.get("supports_vision", False))
-                if model_config is not None
-                else False
-            )
+        # For an Auto config, whether any of its tiers sees images.
+        supports_vision = await view_images.model_sees_images(
+            db, auto_cfg if auto_cfg is not None else model_config
+        )
         task_images = [
             ImagePart(
                 data=await s3.get_object(entry["bucket_key"]),
@@ -1275,10 +1262,18 @@ async def run_agent(
         )
         messages: list[NeutralMessage] = list(preamble.messages)
 
+        def _needs_vision_of(msgs: list[NeutralMessage]) -> bool:
+            """Whether a completion of `msgs` must reach a model that sees
+            images: the task's own -- which the preamble attaches only for a
+            model that sees them (`supports_vision`) -- or one the agent
+            viewed (view_images). Task images a model without vision never
+            gets must not strip its fallbacks that cannot see either."""
+            return (bool(task_images) and supports_vision) or view_images.holds_viewed_image_parts(
+                msgs
+            )
+
         def _needs_vision() -> bool:
-            """Whether the next completion must reach a model that sees
-            images: the task's own, or one the agent viewed (view_images)."""
-            return bool(task_images) or view_images.holds_viewed_image_parts(messages)
+            return _needs_vision_of(messages)
 
         if run_id is not None:
             # Inputs an earlier leg of this run already received: a leg starts
@@ -2405,33 +2400,52 @@ async def run_agent(
                 if auto_cfg is not None:
                     route_error: AutoRouterError | None = None
                     routed_cfg: m.ModelConfig | None = None
-                    for _attempt in range(2):
-                        try:
-                            routed_cfg, _route = await resolve_auto_config(
-                                db,
-                                auto_cfg,
-                                tenant_id=tenant_id,
-                                agent_id=agent.id,
-                                run=run_row,
-                                agent=agent,
-                                messages=messages,
-                                tools=resolved_tools,
-                                turn_text=route_turn_text,
-                                attached_chars=route_attached_chars,
-                                use_affinity=route_affinity,
-                                needs_vision=_needs_vision(),
-                                contains_restricted=contains_restricted,
+
+                    async def _route_to_tier(
+                        msgs: list[NeutralMessage],
+                        routing_cfg: m.ModelConfig = auto_cfg,
+                        offered: list[NeutralTool] = resolved_tools,
+                    ) -> m.ModelConfig:
+                        cfg, _decision = await resolve_auto_config(
+                            db,
+                            routing_cfg,
+                            tenant_id=tenant_id,
+                            agent_id=agent.id,
+                            run=run_row,
+                            agent=agent,
+                            messages=msgs,
+                            tools=offered,
+                            turn_text=route_turn_text,
+                            attached_chars=route_attached_chars,
+                            use_affinity=route_affinity,
+                            needs_vision=_needs_vision_of(msgs),
+                            contains_restricted=contains_restricted,
+                        )
+                        return cfg
+
+                    try:
+                        routed_cfg = await _route_to_tier(messages)
+                    except AutoRouterError as exc:
+                        route_error = exc
+                        # Is it the images the agent viewed? Route again
+                        # without them: when a tier takes that, vision was the
+                        # reason, and each becomes a note the model reads (an
+                        # error, never a silent drop). Otherwise the run fails
+                        # with the router's own reason, the messages untouched.
+                        without = list(messages)
+                        if (
+                            _needs_vision_of(messages)
+                            and view_images.drop_viewed_image_parts(
+                                without, view_images.NO_VISION_TIER
                             )
-                            break
-                        except AutoRouterError as exc:
-                            route_error = exc
-                            # No tier sees the images the agent viewed: each
-                            # becomes a note the model reads (an error, never
-                            # a silent drop), and the step is routed again.
-                            if not view_images.drop_viewed_image_parts(
-                                messages, "no model that can see images is available."
-                            ):
-                                break
+                            and not _needs_vision_of(without)
+                        ):
+                            try:
+                                routed_cfg = await _route_to_tier(without)
+                            except AutoRouterError as again:
+                                route_error = again
+                            else:
+                                messages[:] = without
                     if routed_cfg is None:
                         task.state = "failed"
                         await record_activity(

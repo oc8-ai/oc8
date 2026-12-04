@@ -602,3 +602,156 @@ async def test_queued_and_stored_images_never_exceed_four_together(
     # After the second /tools: 3 queued, so only 1 of the 3 already shown stays.
     assert counts[2] == (1, 3)
     assert counts[-1] == (KEEP_VIEWED_IMAGES, 0)
+
+
+# --------------------------------------------- Auto routing fails visibly
+
+
+@pytest.mark.asyncio
+async def test_an_auto_config_no_tier_can_take_fails_the_isolated_run(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before, the step went out with the Auto config itself (provider
+    "auto", which no provider serves). Now the run fails, as in the engine."""
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    async with app_session(tenant) as db:
+        for tier in (await db.execute(select(m.ModelConfig))).scalars():
+            if tier.provider != "auto":
+                tier.health = {"status": "error"}
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        body = await step()
+    assert model.seen == []
+    assert body["done"] is True
+    assert body["status_override"] == "failed"
+    assert body["text"].startswith("Auto model router misconfigured: ")
+    ctx = await _context(app_session, tenant, run_id)
+    assert ctx["isolated_result"] == {"status": "failed", "output": body["text"]}
+    async with app_session(tenant) as db:
+        activity = (
+            (await db.execute(select(m.ActivityEvent).where(m.ActivityEvent.tenant_id == tenant)))
+            .scalars()
+            .all()
+        )
+    assert any("auto router misconfigured" in a.message for a in activity)
+
+
+@pytest.mark.asyncio
+async def test_a_routing_failure_that_is_not_vision_leaves_the_viewed_images_alone(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    model = _Model()
+    model.script = [[_view("c1", "/workspace/tmp/s1.png")]]
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        await step()
+        await tools(
+            {
+                "id": "c1",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/s1.png"]},
+                "local_result": _shown(("/workspace/tmp/s1.png", _png(1))),
+            }
+        )
+        # Every tier goes down -- not only the one that sees images.
+        async with app_session(tenant) as db:
+            for tier in (await db.execute(select(m.ModelConfig))).scalars():
+                if tier.provider != "auto":
+                    tier.health = {"status": "error"}
+        body = await step()
+    assert len(model.seen) == 1
+    assert body["status_override"] == "failed"
+    assert body["text"].startswith("Auto model router misconfigured: ")
+    assert "see images" not in body["text"]
+    transcript = json.dumps((await _context(app_session, tenant, run_id))["transcript"])
+    assert "no model that can see images is available" not in transcript
+
+
+# ------------------------------------------------- Auto locality, isolated
+
+
+async def _restricted_world(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, *, cloud_tier: bool
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An Auto run (fast "small", strong "eyes", the strong tier cloud when
+    `cloud_tier`) whose agent may read a restricted knowledge chunk."""
+    from oc8.knowledge.ingest import ingest_document
+    from oc8.models.knowledge import EMBED_DIM
+
+    class _FakeEmbedRouter:
+        async def embed(self, text: str, model: str | None = None, **_: object) -> list[float]:
+            seed = sum(ord(ch) for ch in text) or 1
+            return [float((seed + i) % 23) for i in range(EMBED_DIM)]
+
+    monkeypatch.setattr("oc8.knowledge.ingest.get_model_router", lambda: _FakeEmbedRouter())
+    monkeypatch.setattr("oc8.knowledge.retrieval.get_model_router", lambda: _FakeEmbedRouter())
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        run = await db.get(m.AgentRun, run_id)
+        assert agent is not None and run is not None
+        dept = await db.get(m.Department, agent.department_id)
+        assert dept is not None
+        dept.frame = {"cleared_classes": ["public", "internal", "confidential", "restricted"]}
+        auto = await db.get(m.ModelConfig, agent.model_config_id)
+        assert auto is not None
+        # The Auto row's own label promises nothing either way.
+        auto.locality = "local"
+        if cloud_tier:
+            eyes = (
+                await db.execute(select(m.ModelConfig).where(m.ModelConfig.model == "eyes"))
+            ).scalar_one()
+            eyes.locality = "cloud"
+        kb = m.KnowledgeBase(tenant_id=tenant, name="Legal", embedding_model="nomic-embed-text")
+        db.add(kb)
+        await db.flush()
+        await ingest_document(
+            db,
+            tenant_id=tenant,
+            kb_id=kb.id,
+            filename="a.txt",
+            content="top secret merger terms",
+            content_type="text/plain",
+        )
+        chunk = (await db.execute(select(m.KbChunk).where(m.KbChunk.kb_id == kb.id))).scalar_one()
+        chunk.classification = "restricted"
+        db.add(
+            m.KnowledgeGrant(
+                tenant_id=tenant, kb_id=kb.id, grantee_type="agent", grantee_id=agent.id
+            )
+        )
+        run.context = {**run.context, "task": "merger terms"}
+    return tenant, agent_id, run_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cloud_tier", "restricted_in"), [(True, False), (False, True)])
+async def test_an_auto_config_with_a_cloud_tier_leaves_restricted_material_out(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, cloud_tier: bool, restricted_in: bool
+) -> None:
+    """The isolated preamble judged an Auto config by the provider name
+    "auto", which reads as local: restricted knowledge reached a run the
+    router could send to a cloud tier. Local only when every tier is."""
+    from oc8.agent import preamble
+
+    localities: list[str] = []
+    real = preamble.build_run_preamble
+
+    async def _spy(*args: Any, **kw: Any) -> Any:
+        localities.append(kw["model_locality"])
+        return await real(*args, **kw)
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent.build_run_preamble", _spy)
+    tenant, agent_id, run_id = await _restricted_world(
+        app_session, monkeypatch, cloud_tier=cloud_tier
+    )
+    model = _Model()
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        await step()
+    assert localities == ["cloud" if cloud_tier else "local"]
+    sent = " ".join(str(msg.content) for msg in model.seen[0]["messages"])
+    assert ("top secret merger terms" in sent) is restricted_in
+    assert model.seen[0]["contains_restricted"] is restricted_in

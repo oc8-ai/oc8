@@ -67,6 +67,10 @@ FROM_RUN_FILES = "run_files"
 VISION_KEY = "vision"
 PENDING_KEY = "pending_images"
 
+#: Said in place of a viewed image when no tier of an Auto config that can
+#: see images is available -- and only then.
+NO_VISION_TIER = "no model that can see images is available."
+
 _PNG = b"\x89PNG\r\n\x1a\n"
 _JPEG = b"\xff\xd8\xff"
 
@@ -352,7 +356,9 @@ def cap_stored_viewed_images(transcript: MutableSequence[Any], pending: Any) -> 
     transcript) are stored beside it: together they never hold more than
     `KEEP_VIEWED_IMAGES` images, so the stored run context stays bounded
     between a turn's /tools and the next /step too."""
-    return cap_viewed_images(transcript, keep=max(0, KEEP_VIEWED_IMAGES - queued_with_data(pending)))
+    return cap_viewed_images(
+        transcript, keep=max(0, KEEP_VIEWED_IMAGES - queued_with_data(pending))
+    )
 
 
 def drop_viewed_images(transcript: MutableSequence[Any], reason: str) -> int:
