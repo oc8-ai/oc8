@@ -17,8 +17,11 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import select
 
+from oc8 import models as m
 from oc8.oauth import http as oauth_http
+from oc8.oauth.tokens import OAuthReauthRequired
 from tests.conftest import AppSessionFactory
 from tests.plugins.microsoft365.test_principals import (
     ALICE,
@@ -58,16 +61,24 @@ class _Auth:
     app_connection: uuid.UUID | None = None
     calls: list[uuid.UUID | None] = []
     fail_personal = False
+    fail_app = False
 
     def __init__(self, db: Any, *, tenant_id: uuid.UUID, connection_id: uuid.UUID | None) -> None:
+        self.db = db
         self.connection_id = connection_id
         _Auth.calls.append(connection_id)
 
     async def token(self, scope: str | None = None) -> str:
         if self.connection_id == _Auth.app_connection:
+            if _Auth.fail_app:
+                raise RuntimeError("app certificate rejected")
             return _jwt({"tid": TID})
         if _Auth.fail_personal:
-            raise RuntimeError("needs reauth")
+            # As the token store does on a refused refresh: mark, flush, raise.
+            conn = await self.db.get(m.OAuthConnection, self.connection_id)
+            conn.status = "needs_reauth"
+            await self.db.flush()
+            raise OAuthReauthRequired("refresh refused")
         return f"personal-{self.connection_id}"
 
 
@@ -95,6 +106,7 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Graph]:
     fake = _Graph()
     _Auth.calls = []
     _Auth.fail_personal = False
+    _Auth.fail_app = False
     monkeypatch.setattr(verify_module, "SourceAuthContext", _Auth)
     oauth_http.set_transport_override(httpx.MockTransport(fake.handler))
     yield fake
@@ -185,25 +197,63 @@ async def test_another_members_connection_is_never_used(
 
     assert got is None
     assert graph.requests == []
-    # Only the source's app login was asked, for its tenant.
-    assert set(_Auth.calls) == {ds.oauth_connection_id}
+    # Alice has no own sign-in: not even the app login was asked.
+    assert _Auth.calls == []
 
 
-async def test_an_unusable_own_login_fails_the_check(
+async def test_a_refused_refresh_answers_nothing_and_keeps_needs_reauth(
     app_session: AppSessionFactory, graph: _Graph
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         ds = await _setup(db, tenant)
         alice = await _member(db, tenant, "alice")
-        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
+        conn_id = (await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")).id
         _Auth.fail_personal = True
 
-        # A sign-in exists but cannot be used: the check fails (core drops
-        # the hits), and nothing falls back to the app token.
-        with pytest.raises(RuntimeError):
-            await _check(db, tenant, alice.id, ds, [_uri("ok")])
+        # Inside a savepoint, as core runs it: the status must survive.
+        async with db.begin_nested():
+            check = await MicrosoftAccessVerifier().prepare(
+                db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            )
+        assert check is not None
+        # No answer: core drops the hits and adds its note.
+        assert await check.readable([_uri("ok")]) == {}
+        # Read from the database, not the identity map.
+        status = await db.scalar(
+            select(m.OAuthConnection.status)
+            .where(m.OAuthConnection.id == conn_id)
+            .execution_options(populate_existing=True)
+        )
 
+        # The next answer: no usable own login, so no check at all.
+        _Auth.calls = []
+        again = await MicrosoftAccessVerifier().prepare(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+
+    assert status == "needs_reauth"
+    assert again is None
+    assert _Auth.calls == []
+    # Nothing falls back to the app token for a file.
+    assert graph.requests == []
+
+
+async def test_no_own_login_fetches_no_app_token(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    _Auth.fail_app = True
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _setup(db, tenant)
+        alice = await _member(db, tenant, "alice")
+
+        got = await MicrosoftAccessVerifier().prepare(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+
+    assert got is None
+    assert _Auth.calls == []
     assert graph.requests == []
 
 

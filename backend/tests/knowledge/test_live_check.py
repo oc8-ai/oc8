@@ -39,6 +39,7 @@ from tests.knowledge.test_retrieval_access import (
     _forget_plugin,  # noqa: F401  (autouse: unregisters the test plugin)
     _Resolver,
     _router,  # noqa: F401  (autouse: stubs the embedding router)
+    _vec,
     _world,
 )
 
@@ -59,6 +60,8 @@ class _Verifier:
         self.error: Exception | None = None
         self.prepare_error: Exception | None = None
         self.no_login = False
+        #: Sources the person has no own login at.
+        self.no_login_at: set[uuid.UUID] = set()
         self.prepared: list[tuple[uuid.UUID, uuid.UUID]] = []
         self.calls: list[list[str]] = []
 
@@ -73,7 +76,7 @@ class _Verifier:
         self.prepared.append((member_id, data_source.id))
         if self.prepare_error is not None:
             raise self.prepare_error
-        return None if self.no_login else self
+        return None if self.no_login or data_source.id in self.no_login_at else self
 
     async def readable(self, source_uris: list[str]) -> dict[str, bool]:
         self.calls.append(list(source_uris))
@@ -304,6 +307,30 @@ async def test_never_more_than_ten_documents_are_checked(
     kept = [n for n in names if f"- {n} (" in ctx]
     assert len(kept) == len(names) - access.LIVE_CHECK_MAX_DOCUMENTS
     assert not {_uri(n) for n in kept} & set(verifier.asked)
+
+
+async def test_sources_without_a_login_take_no_slots(
+    app_session: AppSessionFactory, resolver: _Resolver, verifier: _Verifier
+) -> None:
+    tenant, anna = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        elsewhere = m.DataSource(
+            tenant_id=tenant, connector_type=ACL_TYPE, name="elsewhere", follow_source_access=True
+        )
+        db.add(elsewhere)
+        await db.flush()
+        verifier.no_login_at = {elsewhere.id}
+        top = [f"top memo {i}" for i in range(access.LIVE_CHECK_MAX_DOCUMENTS)]
+        for name in top:
+            # The question's own vector: ranked first.
+            await w.doc(name, source=elsewhere, principals=[EVERYONE], embedding=_vec(7))
+        await w.doc("lower memo", source=w.following, principals=[EVERYONE], seed=50)
+        verifier.denied = {_uri("lower memo")}
+        ctx = await w.search(Viewer(member_id=anna))
+    assert all(f"- {name} (" in ctx for name in top)
+    assert verifier.asked == [_uri("lower memo")]
+    assert "lower memo" not in ctx
 
 
 async def test_a_verifier_of_another_plugin_is_never_used(

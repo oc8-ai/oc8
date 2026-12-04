@@ -284,9 +284,10 @@ async def live_check(
 
     `documents` comes best-ranked first. Only a viewer with a member is
     checked, only documents of this tenant's live sources that follow access,
-    and only the first `LIVE_CHECK_MAX_DOCUMENTS` distinct ones. A source
-    whose verifier finds no own login for the person is not checked; its
-    documents keep the stored decision. Otherwise only a confirmed "readable"
+    and only the first `LIVE_CHECK_MAX_DOCUMENTS` distinct ones of sources
+    that can be checked. A source whose verifier finds no own login for the
+    person is not checked and takes no slot; its documents keep the stored
+    decision. Otherwise only a confirmed "readable"
     keeps a document: a "no", no answer, an error, or the sources not all
     answering within `LIVE_CHECK_BUDGET` seconds drops it.
 
@@ -314,21 +315,29 @@ async def live_check(
         .scalars()
         .all()
     }
-    candidates = [(ds_id, uri) for ds_id, uri in ordered if ds_id in sources]
-    candidates = candidates[:LIVE_CHECK_MAX_DOCUMENTS]
-    by_source: dict[uuid.UUID, list[str]] = {}
-    for ds_id, uri in candidates:
-        by_source.setdefault(ds_id, []).append(uri)
-
+    # Sources are prepared in rank order as their first document comes up,
+    # and only documents of a checkable source fill the slots.
     checks: dict[uuid.UUID, LiveCheck] = {}
     failed: set[uuid.UUID] = set()
-    for ds_id in by_source:
-        prepared = await _prepare(db, member_id=viewer.member_id, data_source=sources[ds_id])
-        if isinstance(prepared, Exception):
-            failed.add(ds_id)
-        elif prepared is not None:
-            checks[ds_id] = prepared
-    checked = [(ds_id, uri) for ds_id, uri in candidates if ds_id in checks or ds_id in failed]
+    skipped: set[uuid.UUID] = set()
+    checked: list[tuple[uuid.UUID, str]] = []
+    by_source: dict[uuid.UUID, list[str]] = {}
+    for ds_id, uri in ordered:
+        if len(checked) >= LIVE_CHECK_MAX_DOCUMENTS:
+            break
+        if ds_id not in sources or ds_id in skipped:
+            continue
+        if ds_id not in checks and ds_id not in failed:
+            prepared = await _prepare(db, member_id=viewer.member_id, data_source=sources[ds_id])
+            if isinstance(prepared, Exception):
+                failed.add(ds_id)
+            elif prepared is None:
+                skipped.add(ds_id)
+                continue
+            else:
+                checks[ds_id] = prepared
+        checked.append((ds_id, uri))
+        by_source.setdefault(ds_id, []).append(uri)
     if not checked:
         return NOTHING_DROPPED
 
