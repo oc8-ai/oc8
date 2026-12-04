@@ -896,8 +896,11 @@ async def run_source_sync(
                         # Only a re-creation that landed cancels an earlier
                         # deletion of the URI. Suppressed or refused for good,
                         # the deletion stands; deferred or refused for now, the
-                        # token is held and both come again.
-                        pending_deletes.pop(raw.source_uri, None)
+                        # token is held and both come again. A version with no
+                        # text wrote nothing and left the old generation live,
+                        # so it has not landed either.
+                        if n:
+                            pending_deletes.pop(raw.source_uri, None)
                         stats["ingested"] += 1
                         stats["chunks"] += n
                         if data_source.follow_source_access and raw.access is None:

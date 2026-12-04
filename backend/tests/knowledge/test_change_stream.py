@@ -826,3 +826,26 @@ async def test_an_empty_embedding_is_a_permanent_refusal(
         job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
         assert job.stats["skipped"] == 1
         assert job.stats["sync_token"] == "kept"
+
+
+async def test_a_re_creation_without_text_does_not_cancel_the_deletion(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        await ingest_raw_document(
+            db, tenant_id=tenant, data_source=ds, kb_id=kb.id, raw=_raw("doc://1", "v1")
+        )
+        stub = _StreamStub(
+            [
+                SourceChange(kind="deleted", source_uri="doc://1"),
+                SourceChange(kind="content", source_uri="doc://1", document=_raw("doc://1", "  ")),
+                SyncToken(value={}),
+            ]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["deleted"] == 1
+        old = await _chunks(db, kb.id, "doc://1")
+        assert old and all(c.deleted_at is not None for c in old)
