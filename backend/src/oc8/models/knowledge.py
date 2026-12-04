@@ -90,6 +90,11 @@ class DataSource(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     )
     #: When the access lists are refreshed on their own, apart from content syncs.
     access_schedule_cron: Mapped[str | None] = mapped_column(Text)
+    #: When `schedule_cron` last fired (`knowledge.schedule`). null = never;
+    #: the schedule then counts from the source's creation.
+    last_scheduled_sync_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the access schedule last fired, likewise.
+    last_access_sweep_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(

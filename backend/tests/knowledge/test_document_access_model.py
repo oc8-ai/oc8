@@ -63,6 +63,19 @@ def test_existing_sources_do_not_follow_access_after_upgrade(pg_url: str) -> Non
     command.downgrade(cfg, "0152")
     try:
         with psycopg.connect(dsn, autocommit=True) as conn:
+            left = conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'data_source' AND column_name = ANY(%s)",
+                (
+                    [
+                        "follow_source_access",
+                        "access_schedule_cron",
+                        "last_scheduled_sync_at",
+                        "last_access_sweep_at",
+                    ],
+                ),
+            ).fetchall()
+            assert left == []
             conn.execute(
                 "INSERT INTO data_source (id, tenant_id, connector_type, name, config, cursor, "
                 "classification, connected, doc_count, reconcile_state) "
@@ -73,9 +86,10 @@ def test_existing_sources_do_not_follow_access_after_upgrade(pg_url: str) -> Non
         command.upgrade(cfg, "head")
     with psycopg.connect(dsn) as conn:
         row = conn.execute(
-            "SELECT follow_source_access, access_schedule_cron FROM data_source WHERE id = %s",
+            "SELECT follow_source_access, access_schedule_cron, last_scheduled_sync_at, "
+            "last_access_sweep_at FROM data_source WHERE id = %s",
             (source_id,),
         ).fetchone()
         conn.execute("DELETE FROM data_source WHERE id = %s", (source_id,))
         conn.commit()
-    assert row == (False, None)
+    assert row == (False, None, None, None)

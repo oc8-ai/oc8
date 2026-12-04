@@ -4,8 +4,10 @@
 opaque principals the source lets read it and whether that list is complete.
 `data_source.follow_source_access` is the opt-in (existing sources stay off) and
 `data_source.access_schedule_cron` schedules refreshing the lists.
+`data_source.last_scheduled_sync_at` and `last_access_sweep_at` record when the
+schedules last fired, so a worker back from downtime fires each once.
 
-Downgrading drops the table and both columns.
+Downgrading drops the table and the four columns.
 
 Revision ID: 0153
 Revises: 0152
@@ -30,6 +32,10 @@ def upgrade() -> None:
         "follow_source_access boolean NOT NULL DEFAULT false"
     )
     op.execute("ALTER TABLE data_source ADD COLUMN IF NOT EXISTS access_schedule_cron text")
+    op.execute(
+        "ALTER TABLE data_source ADD COLUMN IF NOT EXISTS last_scheduled_sync_at timestamptz"
+    )
+    op.execute("ALTER TABLE data_source ADD COLUMN IF NOT EXISTS last_access_sweep_at timestamptz")
     op.execute("""
         CREATE TABLE IF NOT EXISTS kb_document_access (
             id uuid PRIMARY KEY,
@@ -74,5 +80,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("DROP TABLE IF EXISTS kb_document_access")
+    op.execute("ALTER TABLE data_source DROP COLUMN IF EXISTS last_access_sweep_at")
+    op.execute("ALTER TABLE data_source DROP COLUMN IF EXISTS last_scheduled_sync_at")
     op.execute("ALTER TABLE data_source DROP COLUMN IF EXISTS access_schedule_cron")
     op.execute("ALTER TABLE data_source DROP COLUMN IF EXISTS follow_source_access")
