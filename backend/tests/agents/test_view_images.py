@@ -135,7 +135,9 @@ def test_an_image_wider_or_taller_than_8000_pixels_is_refused() -> None:
     images, errors = checked
     assert [i.path for i in images] == ["/workspace/ok.png"]
     reasons = dict(errors)
-    assert reasons["/workspace/wide.png"].startswith("8001x100 pixels; an image may be at most 8000")
+    assert reasons["/workspace/wide.png"].startswith(
+        "8001x100 pixels; an image may be at most 8000"
+    )
     assert reasons["/workspace/tall.png"].startswith("100x9000 pixels")
 
 
