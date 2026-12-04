@@ -213,9 +213,9 @@ AUTOMATIC_MODES: dict[str, ChatMode] = {ACT.key: ACT}
 #: `delegate_task` is in the list and that is the point: "executes nothing"
 #: has to include "does not get somebody else to execute it". So are
 #: `run_shell`/`run_program`: executing a command is the opposite of "changes
-#: nothing". `render_component`, `todo_write`, `search_*`, `fetch_url` and the
-#: read_* family are absent -- they show, list or read and change nothing
-#: outside the run.
+#: nothing". `render_component`, `todo_write`, `search_*`, `fetch_url`,
+#: `view_images` and the read_* family are absent -- they show, list or read
+#: and change nothing outside the run.
 #:
 #: `enter_agent_mode` is in the list too, although it touches no system: it
 #: switches the chat into Agent mode, which may propose an agent. A mode may

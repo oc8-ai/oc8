@@ -9,7 +9,13 @@ import pytest
 from oc8.modelrouter.adapters._openai_common import to_openai_messages
 from oc8.modelrouter.adapters.openai import OpenAIAdapter
 from oc8.modelrouter.adapters.openai_compatible import OpenAICompatibleAdapter
-from oc8.modelrouter.trim import _cost, overflow_tokens, trim_for_overflow, trim_to_budget
+from oc8.modelrouter.trim import (
+    IMAGE_TOKENS,
+    _cost,
+    overflow_tokens,
+    trim_for_overflow,
+    trim_to_budget,
+)
 from oc8.modelrouter.types import (
     CompletionRequest,
     ImagePart,
@@ -485,13 +491,14 @@ async def test_a_transcript_with_nothing_left_to_drop_is_not_retried() -> None:
     assert trim_for_overflow(messages, over_by=100_000, headroom=2048) is None
 
 
-def test_cost_of_list_content_ignores_image_parts_and_does_not_crash() -> None:
+def test_cost_of_list_content_charges_an_image_flat_and_does_not_crash() -> None:
     """`NeutralMessage.content` can be `str | list[ContentPart]` (Task 4's
     image-attachment support). The old `text = message.content or ""`
     followed by `text += ...` blew up with a `TypeError` the moment content
     was a non-empty list -- `or` binds `text` to the list itself, and a list
     has no `+=` against a string. Only `TextPart` entries should count
-    toward this rough token estimate; an `ImagePart`'s bytes must not."""
+    toward this rough token estimate; an `ImagePart`'s bytes must not -- an
+    image counts a flat `IMAGE_TOKENS` whatever its size (view_images)."""
     text_only = NeutralMessage(role="user", content="hello world")
     mixed = NeutralMessage(
         role="user",
@@ -500,7 +507,7 @@ def test_cost_of_list_content_ignores_image_parts_and_does_not_crash() -> None:
             ImagePart(data=b"\x89PNG" * 500, content_type="image/png"),
         ],
     )
-    assert _cost(mixed) == _cost(text_only)
+    assert _cost(mixed) == _cost(text_only) + IMAGE_TOKENS
 
 
 async def test_a_message_with_list_content_does_not_crash_the_budget_check() -> None:

@@ -369,6 +369,68 @@ def read_workspace_file(path: str, *, root: str) -> bytes:
     return data
 
 
+#: view_images: the most paths one call may name, and the most bytes one image
+#: may have. Mirrors `oc8.agent.view_images` (the control plane checks again).
+VIEW_IMAGES_MAX_PATHS = 4
+VIEW_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+
+def sniff_image(data: bytes) -> str | None:
+    """The content type the bytes are (PNG, JPEG or WebP), or None.
+    Mirrors `oc8.agent.view_images.sniff_image`."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _view_images_locally(arguments: Any, *, root: str) -> dict[str, Any]:
+    """view_images' `local_result`: each requested workspace image's bytes,
+    and why any other could not be read. Only /workspace paths, through
+    `read_workspace_file`; only PNG, JPEG or WebP by their bytes, never by
+    their name; at most `VIEW_IMAGE_MAX_BYTES` each, `VIEW_IMAGES_MAX_PATHS`
+    per call."""
+    images: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
+    paths = arguments.get("paths") if isinstance(arguments, dict) else None
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+        reason = f"paths must be a list of 1 to {VIEW_IMAGES_MAX_PATHS} /workspace/... paths"
+        return {"images": images, "errors": [{"path": "", "reason": reason}]}
+    if len(paths) > VIEW_IMAGES_MAX_PATHS:
+        reason = f"at most {VIEW_IMAGES_MAX_PATHS} images per call; {len(paths)} were given"
+        return {"images": images, "errors": [{"path": "", "reason": reason}]}
+    for path in dict.fromkeys(paths):
+        try:
+            data = read_workspace_file(path, root=root)
+        except WorkspaceFileRefused as exc:
+            errors.append({"path": path, "reason": str(exc)})
+            continue
+        if len(data) > VIEW_IMAGE_MAX_BYTES:
+            errors.append(
+                {
+                    "path": path,
+                    "reason": f"{len(data)} bytes; an image may have up to "
+                    f"{VIEW_IMAGE_MAX_BYTES // (1024 * 1024)} MB",
+                }
+            )
+            continue
+        content_type = sniff_image(data)
+        if content_type is None:
+            errors.append({"path": path, "reason": "not a PNG, JPEG or WebP image"})
+            continue
+        images.append(
+            {
+                "path": path,
+                "content_type": content_type,
+                "data_b64": base64.b64encode(data).decode(),
+            }
+        )
+    return {"images": images, "errors": errors}
+
+
 def _file_slots(node: Any, path: list[Any]) -> list[tuple[Any, Any]]:
     """`(container, key)` of every value `path` reaches in `node` (a property
     name, "*" for every item of an array, an index, or `{"other_than": [...]}`
@@ -576,7 +638,7 @@ def main() -> int:
                     args_preview = _preview(json.dumps(tc.get("arguments", {}), default=str))
                     log(f"step {step_no}: calling tool {tc['name']} args={args_preview}")
                     name = tc["name"]
-                    if name in ("run_shell", "run_program"):
+                    if name in ("run_shell", "run_program", "view_images"):
                         if _flush_batch():
                             return 0
                         body: dict[str, Any] = {
@@ -596,6 +658,11 @@ def main() -> int:
                         elif name == "run_shell":
                             body["local_result"] = _run_shell_locally(
                                 str(tc.get("arguments", {}).get("command", ""))
+                            )
+                        elif name == "view_images":
+                            # Bytes go only into the POST body, never a log line.
+                            body["local_result"] = _view_images_locally(
+                                tc.get("arguments", {}), root=workspace
                             )
                         else:
                             body["local_result"] = _run_program_locally(

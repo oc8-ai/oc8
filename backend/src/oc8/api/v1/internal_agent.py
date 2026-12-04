@@ -146,6 +146,19 @@ from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
 from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_identity
+from oc8.agent.view_images import PENDING_KEY as PENDING_IMAGES_KEY
+from oc8.agent.view_images import SOURCE as VIEWED_IMAGE_SOURCE
+from oc8.agent.view_images import (
+    VIEW_IMAGES,
+    VISION_KEY,
+    cap_viewed_images,
+    config_sees_images,
+    drop_viewed_images,
+    holds_images,
+    model_sees_images,
+    queue_viewed_images,
+    viewed_images_content,
+)
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
@@ -325,13 +338,17 @@ def _content_to_json(content: str | list[Any]) -> str | list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for part in content:
         if isinstance(part, ImagePart):
-            parts.append(
-                {
-                    "type": "image",
-                    "data": base64.b64encode(part.data).decode(),
-                    "content_type": part.content_type,
-                }
-            )
+            image: dict[str, Any] = {
+                "type": "image",
+                "data": base64.b64encode(part.data).decode(),
+                "content_type": part.content_type,
+            }
+            if part.viewed_path is not None:
+                # What the transcript budget tells a viewed image apart by
+                # (`oc8.agent.view_images.cap_viewed_images`).
+                image["source"] = VIEWED_IMAGE_SOURCE
+                image["path"] = part.viewed_path
+            parts.append(image)
         else:
             parts.append({"type": "text", "text": part.text})
     return parts
@@ -343,7 +360,15 @@ def _content_from_json(content: Any) -> str | list[Any]:
         for p in content:
             if p.get("type") == "image":
                 parts.append(
-                    ImagePart(data=base64.b64decode(p["data"]), content_type=p["content_type"])
+                    ImagePart(
+                        data=base64.b64decode(p["data"]),
+                        content_type=p["content_type"],
+                        viewed_path=(
+                            str(p.get("path", ""))
+                            if p.get("source") == VIEWED_IMAGE_SOURCE
+                            else None
+                        ),
+                    )
                 )
             else:
                 parts.append(TextPart(text=p.get("text", "")))
@@ -444,7 +469,9 @@ def _taken_tool_names(ctx: Mapping[str, Any], skills: Sequence[LoadedSkill]) -> 
 
 
 #: The tools the isolated shell executes itself, before /tools ever sees them.
-_LOCAL_TOOLS = ("run_shell", "run_program")
+#: view_images only reads (image files of the workspace), but the same rule
+#: holds: the shell acts on the call before /tools decides it.
+_LOCAL_TOOLS = ("run_shell", "run_program", VIEW_IMAGES)
 
 
 def _b_gate(
@@ -1644,6 +1671,51 @@ async def step(
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, reason) from exc
 
 
+#: Said in place of viewed images no model of the run can see.
+_NO_VISION = "this run's model cannot see images."
+
+
+async def _route_for_images(
+    db: DbSession,
+    run: m.AgentRun,
+    agent: m.Agent,
+    ctx: Mapping[str, Any],
+    transcript: list[dict[str, Any]],
+    model_config: m.ModelConfig | None,
+    *,
+    contains_restricted: bool,
+) -> m.ModelConfig | None:
+    """The model a step whose transcript holds an image is sent to: an Auto
+    config's tier that sees images (`needs_vision`), or None to keep the
+    run's own. When there is none, every image the agent viewed is replaced,
+    in `transcript`, by a note saying why -- an error the model reads, never
+    a silent drop. A task's own images are left alone: the preamble attaches
+    them only for a model that sees them."""
+    from oc8.modelrouter.auto_router import AutoRouterError, is_auto_config, resolve_auto_config
+
+    if model_config is not None and is_auto_config(model_config):
+        try:
+            concrete, _decision = await resolve_auto_config(
+                db,
+                model_config,
+                tenant_id=run.tenant_id,
+                agent_id=agent.id,
+                run=run,
+                agent=agent,
+                messages=_to_messages(transcript),
+                turn_text=str(ctx.get("task", "")),
+                needs_vision=True,
+                contains_restricted=contains_restricted,
+            )
+        except AutoRouterError:
+            drop_viewed_images(transcript, "no model that can see images is available.")
+            return None
+        return concrete
+    if not config_sees_images(model_config):
+        drop_viewed_images(transcript, _NO_VISION)
+    return None
+
+
 async def _step(
     run_id: uuid.UUID,
     db: DbSession,
@@ -1787,6 +1859,12 @@ async def _step(
         provider = (agent.presentation or {}).get("provider", settings.default_model_provider)
         model = settings.default_model
     model_locality = locality_for_provider(provider)
+    # Whether this run's model can be shown an image at all -- for an Auto
+    # config, whether any tier can (the engine's rule). It offers view_images
+    # and lets the preamble attach the task's images; kept on the run so
+    # /tools knows it too.
+    vision = await model_sees_images(db, model_config)
+    ctx[VISION_KEY] = vision
 
     frame = dept.frame if dept is not None else {}
     assigned_skills = await load_assigned_skills(
@@ -1815,11 +1893,7 @@ async def _step(
             )
             for entry in task_images_raw
         ]
-        supports_vision = (
-            bool(model_config.params.get("supports_vision", False))
-            if model_config is not None
-            else False
-        )
+        supports_vision = vision
         task_row = await db.get(m.Task, run.task_id) if run.task_id is not None else None
         # Overlap MCP tools/list with the preamble: on a cold pool the
         # handshake was ~3s serial before the first model token; running it
@@ -1915,6 +1989,23 @@ async def _step(
                 ctx["tool_notices"] = listed_notices
         ctx["tool_schemas"] = tool_schemas_raw
 
+    # The images view_images queued during the last /tools: ONE user message,
+    # after every tool result of that turn -- no provider takes an image in a
+    # tool result, and nothing may come between a turn's calls and results.
+    # The transcript then keeps only the newest few (`cap_viewed_images`).
+    pending_images = ctx.pop(PENDING_IMAGES_KEY, None)
+    if isinstance(pending_images, list) and pending_images:
+        transcript.append(
+            {
+                "role": "user",
+                "content": viewed_images_content(
+                    [e for e in pending_images if isinstance(e, dict)],
+                    None if vision else _NO_VISION,
+                ),
+            }
+        )
+        cap_viewed_images(transcript)
+
     # Run inputs (spec §3.2), consumed in THIS request's transaction: the stamp
     # commits together with the `ctx["transcript"]` that carries the message
     # (the one commit at the bottom of the step loop), so a step that dies
@@ -1995,6 +2086,7 @@ async def _step(
         offer_write_output_file=offer_write_output_file,
         offer_run_shell=offer_run_shell,
         offer_run_program=caps.code_mode,
+        offer_view_images=vision,
         chat_mode=mode_from_context(ctx),
         copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,
         edition_tools=edition.neutral_tools(),
@@ -2049,6 +2141,21 @@ async def _step(
     )
     harness.state.tool_catalog = catalog
     harness.state.unavailable_connections = list(ctx.get("unavailable_connections") or [])
+    # A step whose transcript holds an image must reach a model that sees it.
+    needs_vision = holds_images(transcript)
+    if needs_vision:
+        routed = await _route_for_images(
+            db,
+            run,
+            agent,
+            ctx,
+            transcript,
+            model_config,
+            contains_restricted=contains_restricted,
+        )
+        if routed is not None:
+            model_config, provider, model = routed, routed.provider, routed.model
+        needs_vision = holds_images(transcript)
     # Shared with the in-process engine so sampling cannot drift between the
     # two runtimes -- see oc8.modelrouter.sampling.
     resolved_params = resolve_params(model_config, agent=agent, definition=pinned["definition"])
@@ -2111,6 +2218,7 @@ async def _step(
                 params=sampling_params,
                 request_id=req_id,
                 contains_restricted=contains_restricted,
+                needs_vision=needs_vision,
             ),
             on_text=_live_token_delta if publish else None,
             on_reasoning=_live_reasoning_delta if publish else None,
@@ -3869,10 +3977,19 @@ async def _dispatch_one_tool(
     if control is not None:
         output = control.output
         source = "oc8"
-        if control.output.startswith("ERROR:"):
+        if control.images:
+            if ctx.get(VISION_KEY):
+                # Shown at the start of the next /step, after every tool
+                # result of this turn. Never in `output`.
+                ctx[PENDING_IMAGES_KEY] = queue_viewed_images(
+                    ctx.get(PENDING_IMAGES_KEY), control.images
+                )
+            else:
+                output = f"ERROR: view_images needs a model that can see images; {_NO_VISION}"
+        if output.startswith("ERROR:"):
             tool_error = ToolError(
                 kind="control",
-                message=control.output.removeprefix("ERROR: ").strip(),
+                message=output.removeprefix("ERROR: ").strip(),
             )
         suspend = control.suspend
         pending_questions = control.questions
@@ -4298,6 +4415,8 @@ async def _dispatch_one_tool(
     )
     for reminder in shaped.reminders:
         transcript.append(_from_message(NeutralMessage(role="user", content=reminder)))
+    # The stored transcript keeps only the newest viewed images, whatever wrote it.
+    cap_viewed_images(transcript)
     harness.store(ctx)
     ctx["transcript"] = transcript
     if suspend is not None:

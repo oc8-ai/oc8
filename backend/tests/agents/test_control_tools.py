@@ -197,6 +197,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "read_chat_file",
         "search_memory",
         "render_component",
+        "view_images",
         "board_write",
         "propose_change",
         "decide_approval",

@@ -28,6 +28,7 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent import view_images
 from oc8.agent.components import (
     COMPONENT_CATALOG,
     PROPS_SHAPE,
@@ -751,6 +752,36 @@ RUN_PROGRAM = NeutralTool(
             },
         },
         "required": ["code", "purpose"],
+    },
+)
+
+VIEW_IMAGES = NeutralTool(
+    name=view_images.VIEW_IMAGES,
+    description=(
+        "Look at up to 4 images from your container: PNG, JPEG or WebP files "
+        "under /workspace/, at most 5 MB each. Use it to check your own work "
+        "visually -- render a slide, chart or page to an image (for example "
+        "under /workspace/tmp/), view it, fix what looks wrong, view it again. "
+        "The images arrive as the next message, after every tool result of "
+        "this turn. Only the 4 most recently viewed images stay in the "
+        "conversation."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": view_images.MAX_PATHS,
+                "description": "1 to 4 image paths, e.g. /workspace/tmp/slide-1.png.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional: what you want to check in them.",
+            },
+        },
+        "required": ["paths"],
     },
 )
 
@@ -1666,6 +1697,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     WRITE_OUTPUT_FILE.name: WRITE_OUTPUT_FILE,
     RUN_SHELL.name: RUN_SHELL,
     RUN_PROGRAM.name: RUN_PROGRAM,
+    VIEW_IMAGES.name: VIEW_IMAGES,
     READ_RUN_FILE.name: READ_RUN_FILE,
     LIST_PENDING_APPROVALS.name: LIST_PENDING_APPROVALS,
     DEPARTMENT_STATUS.name: DEPARTMENT_STATUS,
@@ -1710,6 +1742,7 @@ def offered_tools(
     is_team_lead: bool | None = None,
     offer_run_shell: bool = False,
     offer_run_program: bool = False,
+    offer_view_images: bool = False,
     chat_mode: ChatMode | None = None,
     copilot_door: str | None = None,
     has_context: bool = False,
@@ -1744,6 +1777,9 @@ def offered_tools(
 
     `offer_run_program` is only meaningful together with `offer_run_shell`
     (isolated shell): code mode still goes through the same local_result path.
+    So is `offer_view_images`: the shell reads the images, and the caller
+    passes True only when the run's model can see them
+    (`oc8.agent.view_images.model_sees_images`).
 
     `has_context` is `has_readable_context(run.context)`: read_context is
     offered only to a chat turn with something readable pinned to it.
@@ -1823,6 +1859,8 @@ def offered_tools(
         offered.append(RUN_SHELL)
         if offer_run_program:
             offered.append(RUN_PROGRAM)
+        if offer_view_images:
+            offered.append(VIEW_IMAGES)
     # ASK_USER parks the run and waits for an answer through the SAME door the
     # question arrived on. That holds for every other agent, whose only doors
     # are the web Chat tab and internal handoffs -- both can answer a park.
@@ -2177,6 +2215,10 @@ class ControlOutcome:
     #: Extra terms for the call's `tool.result` audit event (counts, which
     #: provider) -- never content: the chain cannot be redacted afterwards.
     result_detail: dict[str, str | int] | None = None
+    #: Set only by view_images: the checked images, for the CALLER to show the
+    #: model as one user message after the turn's tool results. Never in
+    #: `output`, an audit event or a log line.
+    images: list[view_images.ViewedImage] | None = None
 
 
 async def _member_behind_task(
@@ -4727,6 +4769,23 @@ async def execute_control_tool(
                 output="ERROR: run_program was not executed locally by the runtime"
             )
         return ControlOutcome(output=_format_run_shell_result(local_result))
+
+    if tc.name == VIEW_IMAGES.name:
+        # Same local_result contract as run_shell: the isolated shell read
+        # the files. Everything it sent is checked again here.
+        if local_result is None:
+            return ControlOutcome(
+                output="ERROR: view_images was not executed locally by the runtime"
+            )
+        checked = view_images.check_local_result(tc.arguments, local_result)
+        if isinstance(checked, str):
+            return ControlOutcome(output=f"ERROR: {checked}")
+        shown, not_shown = checked
+        return ControlOutcome(
+            output=view_images.describe(shown, not_shown),
+            images=shown or None,
+            result_detail={"images": len(shown), "refused": len(not_shown)},
+        )
 
     if tc.name == READ_RUN_FILE.name:
         filename = str(tc.arguments.get("filename", "")).strip()

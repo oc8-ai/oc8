@@ -1,0 +1,438 @@
+"""view_images through the isolated runtime's /step and /tools: offered only
+to a model that sees images, the images shown as one user message after the
+turn's tool results on a model that sees them, and the stored transcript kept
+bounded however often the agent looks."""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.modelrouter import ToolCall
+from oc8.modelrouter.types import CompletionResult, ImagePart, Usage
+from tests.api.test_internal_agent import _agent_token, _as_stream, _plain_agent_run
+
+PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02\x08\x02\x00\x00\x00"
+
+
+def _png(n: int) -> bytes:
+    """A distinct small PNG per call, so a kept image can be told apart."""
+    return PNG + n.to_bytes(4, "big") + b"\x00" * 2000
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def _view(call_id: str, *paths: str) -> ToolCall:
+    return ToolCall(id=call_id, name="view_images", arguments={"paths": list(paths)})
+
+
+def _shown(*items: tuple[str, bytes]) -> dict[str, Any]:
+    return {
+        "images": [
+            {"path": path, "content_type": "image/png", "data_b64": _b64(data)}
+            for path, data in items
+        ],
+        "errors": [],
+    }
+
+
+class _Model:
+    """A scripted model: records what each completion was sent."""
+
+    def __init__(self) -> None:
+        self.script: list[list[ToolCall]] = []
+        self.seen: list[dict[str, Any]] = []
+
+    async def complete(self, *args: object, **kw: Any) -> CompletionResult:
+        self.seen.append(kw)
+        calls = self.script.pop(0) if self.script else []
+        return CompletionResult(
+            text="" if calls else "Fertig.",
+            tool_calls=calls,
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="tool_use" if calls else "stop",
+            provider="ollama",
+            model="m",
+        )
+
+
+async def _vision_config(db: Any, tenant: uuid.UUID, *, vision: bool, **kw: Any) -> m.ModelConfig:
+    cfg = m.ModelConfig(
+        tenant_id=tenant,
+        provider=kw.pop("provider", "ollama"),
+        model=kw.pop("model", "llava"),
+        locality="local",
+        params={"supports_vision": True} if vision else {},
+        **kw,
+    )
+    db.add(cfg)
+    await db.flush()
+    return cfg
+
+
+async def _world(app_session: Any, *, vision: bool | str) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A plain run whose agent is on a vision model (True), a model without
+    vision (False), or an Auto config whose strong tier sees images ("auto")."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        if vision == "auto":
+            fast = await _vision_config(db, tenant, vision=False, model="small")
+            strong = await _vision_config(db, tenant, vision=True, model="eyes")
+            cfg = m.ModelConfig(
+                tenant_id=tenant,
+                provider="auto",
+                model="router",
+                locality="cloud",
+                params={"tiers": {"fast": str(fast.id), "strong": str(strong.id)}},
+            )
+            db.add(cfg)
+            await db.flush()
+        else:
+            cfg = await _vision_config(db, tenant, vision=bool(vision))
+        agent.model_config_id = cfg.id
+        await db.flush()
+        return tenant, agent.id, run.id
+
+
+@asynccontextmanager
+async def _client(tenant: uuid.UUID, agent_id: uuid.UUID, run_id: uuid.UUID) -> AsyncIterator[Any]:
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8.main import create_app
+
+    token = _agent_token(tenant, agent_id, run_id)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://t",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as c:
+
+            async def step() -> dict[str, Any]:
+                r = await c.post(f"/api/v1/internal/agent/{run_id}/step")
+                assert r.status_code == 200, r.text
+                return dict(r.json())
+
+            async def tools(*calls: dict[str, Any]) -> list[dict[str, Any]]:
+                r = await c.post(f"/api/v1/internal/agent/{run_id}/tools", json={"calls": calls})
+                assert r.status_code == 200, r.text
+                return list(r.json()["results"])
+
+            yield step, tools
+
+
+def _patch(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(model.complete)
+    )
+
+
+async def _context(app_session: Any, tenant: uuid.UUID, run_id: uuid.UUID) -> dict[str, Any]:
+    async with app_session(tenant) as db:
+        row = await db.get(m.AgentRun, run_id)
+        assert row is not None
+        return dict(row.context)
+
+
+def _offered(kw: dict[str, Any]) -> set[str]:
+    return {t.name for t in kw["tools"]}
+
+
+# ------------------------------------------------------------ Review Focus 1
+
+
+@pytest.mark.asyncio
+async def test_a_model_without_vision_never_sees_the_tool(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=False)
+    model = _Model()
+    # It calls the tool anyway: /step answers it, the shell never gets it.
+    model.script = [[_view("c1", "/workspace/tmp/s1.png")]]
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        body = await step()
+    assert all("view_images" not in _offered(kw) for kw in model.seen)
+    assert "run_shell" in _offered(model.seen[0])
+    assert body["tool_calls"] == []
+    assert "view_images" not in body["local_allowed"]
+    ctx = await _context(app_session, tenant, run_id)
+    assert ctx["vision"] is False
+    answer = next(e for e in ctx["transcript"] if e.get("tool_call_id") == "c1")
+    assert "view_images is not available on this runtime" in answer["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_with_vision_is_offered_the_tool_and_the_shell_may_run_it(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=True)
+    model = _Model()
+    model.script = [[_view("c1", "/workspace/tmp/s1.png")]]
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, _tools):
+        body = await step()
+    assert "view_images" in _offered(model.seen[0])
+    assert body["local_allowed"] == ["view_images"]
+    assert body["local_allowed_calls"] == ["c1"]
+    assert (await _context(app_session, tenant, run_id))["vision"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_auto_config_sees_images_when_one_tier_does_and_routes_there(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    model = _Model()
+    model.script = [[_view("c1", "/workspace/tmp/s1.png")]]
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        await step()
+        await tools(
+            {
+                "id": "c1",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/s1.png"]},
+                "local_result": _shown(("/workspace/tmp/s1.png", _png(1))),
+            }
+        )
+        await step()
+    assert "view_images" in _offered(model.seen[0])
+    # The step that shows the image goes to the tier that sees it.
+    assert model.seen[1]["primary"].model == "eyes"
+    assert model.seen[1]["needs_vision"] is True
+    assert any(isinstance(p, ImagePart) for p in model.seen[1]["messages"][-1].content)
+
+
+@pytest.mark.asyncio
+async def test_a_routed_step_with_no_vision_tier_left_tells_the_model(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision="auto")
+    model = _Model()
+    model.script = [[_view("c1", "/workspace/tmp/s1.png")]]
+    _patch(monkeypatch, model)
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        await step()
+        await tools(
+            {
+                "id": "c1",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/s1.png"]},
+                "local_result": _shown(("/workspace/tmp/s1.png", _png(1))),
+            }
+        )
+        # The vision tier goes down before the next step.
+        async with app_session(tenant) as db:
+            eyes = (
+                await db.execute(select(m.ModelConfig).where(m.ModelConfig.model == "eyes"))
+            ).scalar_one()
+            eyes.health = {"status": "error"}
+        await step()
+    last = model.seen[1]["messages"][-1]
+    assert last.role == "user"
+    assert not any(isinstance(p, ImagePart) for p in last.content)
+    texts = " ".join(getattr(p, "text", "") for p in last.content)
+    assert (
+        "[image /workspace/tmp/s1.png not shown: no model that can see images is available.]"
+        in texts
+    )
+    assert model.seen[1]["needs_vision"] is False
+
+
+@pytest.mark.asyncio
+async def test_tools_refuses_to_queue_images_for_a_run_without_vision(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=False)
+    _patch(monkeypatch, _Model())
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        await step()
+        [result] = await tools(
+            {
+                "id": "c9",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/s1.png"]},
+                "local_result": _shown(("/workspace/tmp/s1.png", _png(1))),
+            }
+        )
+    assert "ERROR from oc8 (view_images): view_images needs a model that can see images" in (
+        result["output"]
+    )
+    assert "pending_images" not in await _context(app_session, tenant, run_id)
+
+
+# ------------------------------------------------------------ Review Focus 2
+
+
+@pytest.mark.asyncio
+async def test_the_server_refuses_what_the_shell_claims_is_an_image(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=True)
+    _patch(monkeypatch, _Model())
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        await step()
+        [fake, many] = await tools(
+            {
+                "id": "c1",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/x.png"]},
+                "local_result": _shown(("/workspace/tmp/x.png", b"MZ\x90\x00 an executable")),
+            },
+            {
+                "id": "c2",
+                "name": "view_images",
+                "arguments": {"paths": [f"/workspace/{i}.png" for i in range(10)]},
+                "local_result": _shown(*[(f"/workspace/{i}.png", _png(i)) for i in range(10)]),
+            },
+        )
+    assert "not a PNG, JPEG or WebP image" in fake["output"]
+    assert "at most 4 images per call; 10 were given" in many["output"]
+    assert "pending_images" not in await _context(app_session, tenant, run_id)
+
+
+# ------------------------------------------------------------ Review Focus 3
+
+
+@pytest.mark.asyncio
+async def test_the_images_follow_every_tool_result_of_the_turn(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=True)
+    model = _Model()
+    model.script = [
+        [
+            ToolCall(id="c1", name="run_shell", arguments={"command": "render"}),
+            _view("c2", "/workspace/tmp/s1.png", "/workspace/tmp/s2.png"),
+            ToolCall(id="c3", name="run_shell", arguments={"command": "ls"}),
+        ]
+    ]
+    _patch(monkeypatch, model)
+    image = _png(7)
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        first = await step()
+        assert first["local_allowed"] == ["run_shell", "view_images"]
+        results = await tools(
+            {
+                "id": "c1",
+                "name": "run_shell",
+                "arguments": {"command": "render"},
+                "local_result": {"stdout": "", "stderr": "", "exit_code": 0, "timed_out": False},
+            },
+            {
+                "id": "c2",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/s1.png", "/workspace/tmp/s2.png"]},
+                "local_result": {
+                    **_shown(("/workspace/tmp/s1.png", image)),
+                    "errors": [{"path": "/workspace/tmp/s2.png", "reason": "cannot be opened"}],
+                },
+            },
+            {
+                "id": "c3",
+                "name": "run_shell",
+                "arguments": {"command": "ls"},
+                "local_result": {"stdout": "a", "stderr": "", "exit_code": 0, "timed_out": False},
+            },
+        )
+        queued = await _context(app_session, tenant, run_id)
+        await step()
+
+    # The tool's own result is text: no bytes there, in the audit or the live log.
+    assert "Showing 1 image(s): /workspace/tmp/s1.png (3x2)" in results[1]["output"]
+    assert _b64(image) not in json.dumps(results)
+    assert [e["path"] for e in queued["pending_images"]] == ["/workspace/tmp/s1.png"]
+    assert _b64(image)[:60] not in json.dumps(queued.get("toolCalls", []))
+    async with app_session(tenant) as db:
+        events = (
+            (await db.execute(select(m.AuditEvent).where(m.AuditEvent.tenant_id == tenant)))
+            .scalars()
+            .all()
+        )
+    assert events and all(_b64(image)[:60] not in json.dumps(e.resource) for e in events)
+
+    sent = model.seen[1]["messages"]
+    tail = [(msg.role, msg.tool_call_id) for msg in sent[-5:]]
+    assert tail == [
+        ("assistant", None),
+        ("tool", "c1"),
+        ("tool", "c2"),
+        ("tool", "c3"),
+        ("user", None),
+    ]
+    images = [p for p in sent[-1].content if isinstance(p, ImagePart)]
+    assert [(p.data, p.viewed_path) for p in images] == [(image, "/workspace/tmp/s1.png")]
+    assert model.seen[1]["needs_vision"] is True
+    after = await _context(app_session, tenant, run_id)
+    assert "pending_images" not in after
+
+
+# ------------------------------------------------------------ Review Focus 4
+
+
+@pytest.mark.asyncio
+async def test_thirty_views_keep_the_stored_transcript_bounded(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, vision=True)
+    model = _Model()
+    rounds = 30
+    model.script = [
+        [_view(f"v{i}", *[f"/workspace/tmp/{i}-{k}.png" for k in range(4)])] for i in range(rounds)
+    ]
+    _patch(monkeypatch, model)
+    sizes: list[int] = []
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        body = await step()
+        for i in range(rounds):
+            [call] = body["tool_calls"]
+            await tools(
+                {
+                    "id": call["id"],
+                    "name": "view_images",
+                    "arguments": call["arguments"],
+                    "local_result": _shown(
+                        *[
+                            (path, _png(i * 4 + k))
+                            for k, path in enumerate(call["arguments"]["paths"])
+                        ]
+                    ),
+                }
+            )
+            body = await step()
+            ctx = await _context(app_session, tenant, run_id)
+            sizes.append(len(json.dumps(ctx["transcript"])))
+    images = [
+        part
+        for msg in ctx["transcript"]
+        if isinstance(msg.get("content"), list)
+        for part in msg["content"]
+        if part.get("type") == "image"
+    ]
+    assert [p["path"] for p in images] == [f"/workspace/tmp/29-{k}.png" for k in range(4)]
+    # Each later round adds text only, never another image's bytes.
+    per_round = (sizes[-1] - sizes[9]) / (rounds - 10)
+    assert per_round < 2000
+    # The last model call saw at most four images.
+    sent = [
+        p
+        for msg in model.seen[-1]["messages"]
+        if isinstance(msg.content, list)
+        for p in msg.content
+        if isinstance(p, ImagePart)
+    ]
+    assert len(sent) == 4
