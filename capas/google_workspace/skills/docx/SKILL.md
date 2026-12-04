@@ -45,7 +45,39 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Creating with docx-js — gotchas
 
-`docx` is preinstalled: write the script to `/workspace/tmp/make.js`, `require('docx')` directly and run it with `node`. The model knows the API; these are the footguns:
+`docx` is preinstalled: write the script to `/workspace/tmp/make.js` (a file, not `node -e`), `require('docx')` directly and run it with `node /workspace/tmp/make.js`. Start from this skeleton, which runs as is; content always goes into `sections: [{ children: [...] }]`:
+
+```js
+const fs = require("fs");
+const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType,
+        Table, TableRow, TableCell, WidthType } = require("docx");
+
+const cell = (text, width) => new TableCell({
+  width: { size: width, type: WidthType.DXA },
+  children: [new Paragraph({ children: [new TextRun(text)] })],
+});
+
+const doc = new Document({
+  styles: { default: { document: { run: { font: "Arial", size: 22 } } } },
+  sections: [{
+    properties: {},
+    children: [
+      new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun("Title")] }),
+      new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun("Date")] }),
+      new Paragraph({ children: [new TextRun({ text: "Bold", bold: true }), new TextRun(" and plain.")] }),
+      new Table({
+        width: { size: 9000, type: WidthType.DXA },
+        columnWidths: [6000, 3000],
+        rows: [new TableRow({ children: [cell("Item", 6000), cell("Amount", 3000)] })],
+      }),
+    ],
+  }],
+});
+
+Packer.toBuffer(doc).then((buf) => fs.writeFileSync("/workspace/tmp/out.docx", buf));
+```
+
+If the same error comes back twice, stop retrying that call: read the message, change the approach. The footguns:
 
 - **Page size defaults to A4.** For US Letter set `page: { size: { width: 12240, height: 15840 } }` (DXA; 1440 = 1″).
 - **Landscape:** pass portrait dimensions and `orientation: PageOrientation.LANDSCAPE` — docx-js swaps width/height internally.

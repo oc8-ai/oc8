@@ -32,7 +32,23 @@ license: Complete terms in LICENSE.txt
 1. **Open:** read the input with two `load_workbook` passes (formulas, then cached values) — see gotchas.
 2. **Change** it with `openpyxl`, saving to `/workspace/output/<name>.xlsx` (never back onto the input).
 3. **Check:** `python /skills/xlsx/scripts/recalc.py /workspace/output/<name>.xlsx` and fix every error it reports; run it again until `status` is `success` (or only inherited, explained errors remain).
-4. **Deliver:** tell the person what changed, and name anything under `not_computed` or any error you could not fix.
+4. **Check the numbers** — mandatory, never skip it: `recalc.py` finds formula *errors*, not formulas that point at the wrong cells. Print every formula next to its computed value and compare with what the person asked for:
+
+   ```bash
+   python - <<'PY'
+   from openpyxl import load_workbook
+   f = load_workbook("/workspace/output/<name>.xlsx")
+   v = load_workbook("/workspace/output/<name>.xlsx", data_only=True)
+   for ws in f:
+       for row in ws.iter_rows():
+           for c in row:
+               if isinstance(c.value, str) and c.value.startswith("="):
+                   print(ws.title, c.coordinate, c.value, "=>", v[ws.title][c.coordinate].value)
+   PY
+   ```
+
+   Every total must reference its own row or column (a column total in C sums C, not B), every cell the person asked for must hold a value (no empty total column), and one total worked out by hand must match. Fix, recalculate, look again.
+5. **Deliver:** tell the person what changed, and name anything under `not_computed` or any error you could not fix.
 
 | Task | Approach |
 |---|---|
