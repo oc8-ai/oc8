@@ -1,6 +1,6 @@
 ---
 name: Work on a Drive file
-description: Use whenever a file in Google Drive (a Google Doc, Sheet or Slides file, or a Word, Excel, PowerPoint or PDF file) has to be changed, converted or turned into something new, and the result belongs back in Drive. Covers finding the file, fetching it into the run (native Google files arrive as .docx, .xlsx or .pptx), handing it to the matching document skill, and putting the result back as a new revision or a new file. German requests count too: "überarbeite die Folien im Drive und leg sie wieder ab", "aktualisiere die Tabelle im geteilten Ordner", "mach aus dem Google Doc ein PDF und speicher es daneben", "ergänze die Präsentation in Google Drive um eine Folie". English too: "update the slides in Drive", "fix the contract doc and save it back". Not for reading a document's text only (docs_get_text, sheets_read_range, slides_get_text do that), for small text edits those tools can make in place, or for files a person attached in chat.
+description: Use whenever a file in Google Drive (a Google Doc, Sheet or Slides file, or a Word, Excel, PowerPoint or PDF file) has to be changed, converted or turned into something new, and the result belongs back in Drive. Covers finding the file, fetching it into the run (native Google files arrive as .docx, .xlsx or .pptx), handing it to the matching document skill, and putting the result back as a new revision or a new file. German requests count too: "überarbeite die Folien im Drive und leg sie wieder ab", "aktualisiere die Tabelle im geteilten Ordner", "mach aus dem Google Doc ein PDF und speicher es als neue Datei", "ergänze die Präsentation in Google Drive um eine Folie". English too: "update the slides in Drive", "fix the contract doc and save it back". Not for reading a document's text only (docs_get_text, sheets_read_range, slides_get_text do that), for small text edits those tools can make in place, or for files a person attached in chat.
 category: documents
 auto_assign: true
 requires_tools:
@@ -22,6 +22,8 @@ its bytes. oc8 moves the bytes between Drive and the run's workspace.
 ## 1. Find the file
 
 - `drive_search(driveId, query)` and `drive_list(driveId)` find the file.
+- They need the Shared Drive's `driveId`: take it from an earlier result,
+  or ask the person which Shared Drive the file is in.
 - Note its `fileId`. Several hits with the same name: ask which one, or pick
   by folder and date and say which you took. From here on use the id, not
   the name.
@@ -53,8 +55,10 @@ Pick one, by what the person asked for:
 
 - **A new revision of the same file** (the usual case: "update", "fix",
   "überarbeite"): `drive_update_content(fileId,
-  file="/workspace/output/<name>")`. Drive keeps the old revision.
-- **A new file** ("save a copy", "als PDF daneben", a different format):
+  file="/workspace/output/<name>")`. Drive keeps the old revision. When step 2
+  said the file was exported from a native Google file, add
+  `convert_to_native=true`; without it a Google Doc becomes a .docx.
+- **A new file** ("save a copy", "als neue PDF-Datei", a different format):
   `drive_upload(driveId, name="<new name>", file="/workspace/output/<name>")`.
 
 `convert_to_native`:

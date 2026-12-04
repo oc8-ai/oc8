@@ -191,8 +191,8 @@ file**, reaches the same agents automatically and walks it through the steps:
 3. **Work** on it with the matching document skill; the result goes to
    `/workspace/output/`.
 4. **Put it back**, usually as a new version of the same file (the drive's
-   version history keeps the old one), or as a new file next to it when you
-   ask for a copy or another format. A Google file stays a Google file.
+   version history keeps the old one), or as a new file when you ask for a
+   copy or another format. A Google file stays a Google file.
    Putting back needs the **modify** right.
 
 The file itself never passes through the model: it sees only names, ids,

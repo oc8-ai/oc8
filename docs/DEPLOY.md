@@ -771,7 +771,7 @@ connections themselves.
   and put the result back, without the file's bytes ever reaching the model.
   The `microsoft365` and `google_workspace` capas (1.5.0) add
   `files_download` and `drive_download` (classed **read**: they fetch a file
-  of up to 25 MB into an isolated run's `/workspace/input/`; `drive_download`
+  of up to 25 MiB into an isolated run's `/workspace/input/`; `drive_download`
   exports a Google Doc, Sheet or Slides file as `.docx`, `.xlsx` or `.pptx`),
   and a `file` argument on `files_upload`, `files_update_content`,
   `powerpoint_replace_file`, `drive_upload` and `drive_update_content`
@@ -802,11 +802,11 @@ connections themselves.
   without a preview; it never blocks the decision. New settings (set them in
   the backend and worker environment; on Docker Compose through an override
   of `x-backend-env`):
-  `OC8_RUN_TOOL_FILES_MAX_BYTES` (default `52428800`, 50 MB: fetched files one
+  `OC8_RUN_TOOL_FILES_MAX_BYTES` (default `52428800`, 50 MiB: fetched files one
   tool response writes into `/workspace/input/`; a file past it stays a run
   file and the agent is told to fetch it again on its own),
   `OC8_RUN_WORKSPACE_FILES_MAX_COUNT` (default `100`) and
-  `OC8_RUN_WORKSPACE_FILES_MAX_BYTES` (default `209715200`, 200 MB: files an
+  `OC8_RUN_WORKSPACE_FILES_MAX_BYTES` (default `209715200`, 200 MiB: files an
   isolated run may hand back from its workspace for an upload),
   `OC8_PREVIEW_RENDER_ENABLED` (default `true`),
   `OC8_PREVIEW_RENDER_TIMEOUT_S` (default `60`) and
