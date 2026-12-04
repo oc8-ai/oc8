@@ -960,6 +960,23 @@ async def run_source_sync(
                     except IngestionError as exc:
                         stats["skipped"] += 1
                         errors.append(str(exc))
+                        if not exc.transient:
+                            # Refused for good, the old generation stays live:
+                            # it must still lose whoever the source dropped,
+                            # as the stream narrows before its ingest.
+                            await _apply_versioned_access(
+                                db,
+                                data_source=data_source,
+                                source_uri=raw.source_uri,
+                                access=raw.access,
+                                content_hash=raw.content_hash,
+                                held=await _held_versions(
+                                    db,
+                                    tenant_id=tenant_id,
+                                    data_source=data_source,
+                                    source_uri=raw.source_uri,
+                                ),
+                            )
                         continue
                     stats["ingested"] += 1
                     stats["chunks"] += n

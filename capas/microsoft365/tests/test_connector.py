@@ -243,6 +243,9 @@ async def test_fetch_extracts_text_from_a_word_document(tmp_path: Path) -> None:
     assert len(docs) == 1
     assert "First paragraph." in docs[0].content
     assert "Second paragraph." in docs[0].content
+    # Already text: handed on as text, or core would try to unzip it.
+    assert docs[0].content_type == "text/plain"
+    assert docs[0].metadata["mimeType"].endswith("wordprocessingml.document")
 
 
 async def test_fetch_extracts_text_from_an_excel_workbook(tmp_path: Path) -> None:
@@ -373,7 +376,10 @@ async def test_fetch_keeps_an_unreadable_office_file_as_no_text_instead_of_abort
     finally:
         oauth_http.set_transport_override(None)
 
-    assert [(d.title, d.content) for d in docs] == [("broken.docx", ""), ("a.txt", "readable text")]
+    assert [(d.title, d.content, d.content_type) for d in docs] == [
+        ("broken.docx", "", "text/plain"),
+        ("a.txt", "readable text", "text/plain"),
+    ]
 
 
 async def test_fetch_extracts_text_from_a_powerpoint_deck(tmp_path: Path) -> None:

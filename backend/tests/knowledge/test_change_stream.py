@@ -849,3 +849,47 @@ async def test_a_re_creation_without_text_does_not_cancel_the_deletion(
         assert job.stats["deleted"] == 1
         old = await _chunks(db, kb.id, "doc://1")
         assert old and all(c.deleted_at is not None for c in old)
+
+
+class _FullPassStub(_StreamStub):
+    """A connector without a change stream: synced by `fetch` alone."""
+
+    changes = None  # type: ignore[assignment]
+
+
+async def test_a_permanent_refusal_in_a_full_pass_still_narrows_access(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The full pass must narrow like the stream does: a version that cannot be
+    ingested for good leaves the old generation live, and its audience must
+    still lose whoever the source dropped."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        kb2 = await _second_base(db, tenant)
+        for base in (kb, kb2):
+            await ingest_raw_document(
+                db,
+                tenant_id=tenant,
+                data_source=ds,
+                kb_id=base.id,
+                raw=_raw("doc://1", "v1", _access("p:wide", "p:narrow")),
+            )
+        unreadable = RawDocument(
+            source_uri="doc://1",
+            title="doc://1",
+            content="v2",
+            content_type="application/x-unreadable",
+            content_hash="v2",
+            access=_access("p:narrow", "p:newcomer"),
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, _FullPassStub([], full=[unreadable]))
+
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        assert job.stats["skipped"] == 1, job.stats
+        rows = await _access_rows(db, ds)
+        # Narrowed in every base holding it, and never widened to the newcomer.
+        assert rows[(kb.id, "doc://1")] == ["p:narrow"]
+        assert rows[(kb2.id, "doc://1")] == ["p:narrow"]
+        assert [c for c in await _chunks(db, kb.id, "doc://1") if c.deleted_at is None]

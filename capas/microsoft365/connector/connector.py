@@ -477,6 +477,14 @@ class Microsoft365FilesConnector:
             return None
         result = await self._read_text(run.graph, drive_id, meta)
         text, content_type = result if result is not None else ("", mime)
+        if content_type in _OFFICE_MIME_TYPES or content_type == "application/json":
+            # Already text: the Office parsers ran here, and JSON is read as
+            # it is. Core would try to unzip the one and refuses the other.
+            content_type = "text/plain"
+        if not text.strip():
+            # No text at all: core's parsers would refuse it for good, and a
+            # refused version is one whose access may never narrow.
+            content_type = "text/plain"
         uri = _file_uri(drive_id, str(meta["id"]))
         return RawDocument(
             source_uri=uri,
