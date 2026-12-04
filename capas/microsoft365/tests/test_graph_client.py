@@ -186,9 +186,16 @@ async def test_no_result_carries_a_pre_authenticated_download_link(
     link = "https://contoso.sharepoint.com/_layouts/15/download.aspx?tempauth=secret"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        item = {"id": "f1", "name": "a.pptx", "@microsoft.graph.downloadUrl": link}
+        item = {
+            "id": "f1",
+            "name": "a.pptx",
+            "@microsoft.graph.downloadUrl": link,
+            "@microsoft.graph.downloadUrlNoAuth": link,
+        }
         if request.method == "PUT":
-            return httpx.Response(201, json={**item, "@content.downloadUrl": link})
+            return httpx.Response(
+                201, json={**item, "@content.downloadUrl": link, "@content.downloadUrlNoAuth": link}
+            )
         return httpx.Response(200, json={"value": [item, {"folder": {}, "children": [item]}]})
 
     _install(monkeypatch, handler)

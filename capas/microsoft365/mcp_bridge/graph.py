@@ -231,11 +231,13 @@ def _too_large(size: int, limit: int, what: str, *, at_least: bool = False) -> R
     )
 
 
-#: Item fields that carry a pre-authenticated download link (a short-lived
-#: token in the URL). Nothing here needs them: downloads go through `/content`.
-#: They are dropped from every result, so the link never reaches the model,
-#: the transcript or a log.
-_PRE_AUTHENTICATED_KEYS = frozenset({"@microsoft.graph.downloadUrl", "@content.downloadUrl"})
+#: Item annotations that carry a download link (`@microsoft.graph.downloadUrl`,
+#: `@content.downloadUrl`, and the `...NoAuth` variants SharePoint adds): a
+#: short-lived token in the URL, or a link that needs none. Nothing here needs
+#: them -- downloads go through `/content` -- so they are dropped from every
+#: result and never reach the model, the transcript or a log.
+def _is_download_link(key: str) -> bool:
+    return key.startswith("@") and "downloadurl" in key.lower()
 
 
 def without_download_links(value: Any) -> Any:
@@ -244,7 +246,7 @@ def without_download_links(value: Any) -> Any:
         return {
             k: without_download_links(v)
             for k, v in value.items()
-            if k not in _PRE_AUTHENTICATED_KEYS
+            if not _is_download_link(k)
         }
     if isinstance(value, list):
         return [without_download_links(v) for v in value]
