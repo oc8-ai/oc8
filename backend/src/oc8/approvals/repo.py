@@ -24,13 +24,14 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Collection
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     ColumnElement,
     Select,
     Text,
     and_,
+    bindparam,
     cast,
     extract,
     false,
@@ -38,7 +39,9 @@ from sqlalchemy import (
     not_,
     or_,
     select,
+    update,
 )
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import aliased
 
@@ -547,3 +550,77 @@ async def approved_awaiting_result(
         ApprovalRequest.result_url.is_(None),
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def lists_preview(
+    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID, file_id: uuid.UUID
+) -> bool:
+    """Whether a held call the run raised lists this file among the page
+    images oc8 rendered of the files it sends (`payload.previews`, a map of
+    file id to page ids, `oc8.previews.card`). The cards are the ledger of
+    preview images; this answers yes or no and returns nothing of any card
+    -- whether the caller may see the image is the file's own access rule."""
+    found = (
+        await db.execute(
+            select(ApprovalRequest.id)
+            .where(
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.action_type == "tool_send",
+                ApprovalRequest.payload["run_id"].astext == str(run_id),
+                func.jsonb_path_exists(
+                    ApprovalRequest.payload,
+                    cast("$.previews.*[*] ? (@ == $id)", JSONPATH),
+                    func.jsonb_build_object("id", str(file_id)),
+                ),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return found is not None
+
+
+async def pending_card_locked(
+    db: AsyncSession, *, tenant_id: uuid.UUID, approval_id: uuid.UUID
+) -> bool:
+    """Lock the card for the rest of the transaction when it is still
+    pending; False (and no lock worth having) once it is decided. A decision
+    takes the same row lock (`decide_approval`), so the two serialise."""
+    found = (
+        await db.execute(
+            select(ApprovalRequest.id)
+            .where(
+                ApprovalRequest.id == approval_id,
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.status == "pending",
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    return found is not None
+
+
+async def merge_pending_payload(
+    db: AsyncSession, *, tenant_id: uuid.UUID, approval_id: uuid.UUID, merge: dict[str, Any]
+) -> ApprovalRequest | None:
+    """Merge `merge` into the payload's top-level keys (`payload || merge`)
+    of a card that is still pending, in one statement; the card as written,
+    or None when it is decided (then nothing is written). For what a card
+    shows that arrives after it is raised -- its file previews -- never for
+    anything a decision reads."""
+    return (
+        await db.execute(
+            update(ApprovalRequest)
+            .where(
+                ApprovalRequest.id == approval_id,
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.status == "pending",
+            )
+            .values(
+                payload=ApprovalRequest.payload.op("||")(
+                    bindparam("payload_merge", merge, type_=JSONB)
+                )
+            )
+            .returning(ApprovalRequest)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+    ).scalar_one_or_none()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ from oc8.schemas.dto import (
     DirectAccessAgentDTO,
     DirectAccessChosenAgentDTO,
     DirectAccessInfoDTO,
+    HeldFileDTO,
     IngestionJobDTO,
     IntegrationDTO,
     KbChunkDTO,
@@ -474,7 +476,36 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         result_url=safe_url(a.result_url),
         always_allow_offered=a.status == "pending" and rule_eligible(a),
         scope=payload["scope"] if isinstance(payload.get("scope"), str) else None,
+        held_files=_held_files(payload, created_at=a.created_at),
+        held_target=(payload["file_target"] if isinstance(payload.get("file_target"), str) else ""),
     )
+
+
+def _held_files(payload: dict[str, Any], *, created_at: dt.datetime | None) -> list[HeldFileDTO]:
+    from oc8.previews.card import file_previews
+
+    raw = payload.get("files")
+    out: list[HeldFileDTO] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        if not entry.get("resolved") or not entry.get("file_id"):
+            out.append(HeldFileDTO(resolved=False, reference=str(entry.get("reference") or "")))
+            continue
+        size = entry.get("size")
+        previews, note = file_previews(payload, entry, created_at=created_at)
+        out.append(
+            HeldFileDTO(
+                resolved=True,
+                file_id=str(entry["file_id"]),
+                name=str(entry.get("name") or ""),
+                size=size if isinstance(size, int) and not isinstance(size, bool) else 0,
+                mime_type=str(entry.get("mime_type") or ""),
+                previews=previews,
+                preview_note=note,
+            )
+        )
+    return out
 
 
 def question_dtos(raw: Any) -> list[QuestionDTO]:

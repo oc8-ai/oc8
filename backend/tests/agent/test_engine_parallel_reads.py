@@ -884,3 +884,129 @@ async def test_control_tool_never_batched(
     # server at all, and read_c runs sequentially after it.
     assert recorder.overlapping_pairs() == 1
     assert [t["tool"] for t in result.tool_calls] == ["read_a", "read_b", "todo_write", "read_c"]
+
+
+async def test_a_file_named_by_its_name_is_held_with_its_id(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, minio_url: str
+) -> None:
+    """The in-process engine pins a file argument naming a file by its name to
+    that file's id before the call is decided: the held approval names one
+    file, whatever carries the name later."""
+    from oc8.storage.attachments import store_attachment_bytes
+
+    tenant = uuid.uuid4()
+    recorder = _RecordingServer()
+
+    class _FileSession(_StubSession):
+        def __init__(self) -> None:
+            super().__init__(recorder, [])
+            self.tools = [
+                NeutralTool(
+                    name="replace_file",
+                    description="Replace a file.",
+                    parameters={"type": "object", "properties": {"file": {"type": "string"}}},
+                    file_arguments=(("file",),),
+                )
+            ]
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", lambda *a, **k: _FileSession())
+    monkeypatch.setattr(
+        "oc8.agent.engine.stream_completion_with_fallback",
+        _ScriptedStream(
+            [_turn("", ToolCall(id="c1", name="replace_file", arguments={"file": "deck.pptx"}))]
+        ),
+    )
+    async with app_session(tenant) as db:
+        agent, conn = await _fixture(
+            db,
+            tenant,
+            tool_scopes={"read": [], "modify": ["replace_file"]},
+            destructive_tools=["replace_file"],
+            approval_templates={"replace_file": "Replace the file?"},
+        )
+        run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        db.add(run)
+        await db.flush()
+        kept = await store_attachment_bytes(
+            db,
+            tenant_id=tenant,
+            owner_type="agent_run",
+            owner_id=run.id,
+            filename="deck.pptx",
+            raw=b"PK\x03\x04deck",
+            content_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        )
+        agent_id, conn_id, run_id = agent.id, conn.id, run.id
+    async with app_session(tenant) as db:
+        agent_row = await db.get(m.Agent, agent_id)
+        conn_row = await db.get(m.McpConnection, conn_id)
+        assert agent_row is not None and conn_row is not None
+        result = await run_agent(
+            db,
+            agent=agent_row,
+            task_text="go",
+            tenant_id=tenant,
+            mcp_conn=conn_row,
+            run_id=run_id,
+        )
+        approval = (
+            await db.execute(
+                select(m.ApprovalRequest).where(m.ApprovalRequest.task_id == result.task_id)
+            )
+        ).scalar_one()
+
+    assert result.status == "waiting_for_approval"
+    assert approval.payload["arguments"] == {"file": str(kept.id)}
+    assert recorder.windows == []
+
+
+async def test_a_name_no_file_carries_is_refused_before_it_is_held(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    recorder = _RecordingServer()
+
+    class _FileSession(_StubSession):
+        def __init__(self) -> None:
+            super().__init__(recorder, [])
+            self.tools = [
+                NeutralTool(
+                    name="replace_file",
+                    description="Replace a file.",
+                    parameters={"type": "object", "properties": {"file": {"type": "string"}}},
+                    file_arguments=(("file",),),
+                )
+            ]
+
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", lambda *a, **k: _FileSession())
+    monkeypatch.setattr(
+        "oc8.agent.engine.stream_completion_with_fallback",
+        _ScriptedStream(
+            [
+                _turn("", ToolCall(id="c1", name="replace_file", arguments={"file": "x.pptx"})),
+                _turn("Done."),
+            ]
+        ),
+    )
+    async with app_session(tenant) as db:
+        agent, conn = await _fixture(
+            db,
+            tenant,
+            tool_scopes={"read": [], "modify": ["replace_file"]},
+            destructive_tools=["replace_file"],
+            approval_templates={"replace_file": "Replace the file?"},
+        )
+        result = await run_agent(db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn)
+        approvals = (
+            (
+                await db.execute(
+                    select(m.ApprovalRequest).where(m.ApprovalRequest.task_id == result.task_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    assert result.status != "waiting_for_approval"
+    assert approvals == []
+    assert recorder.windows == []

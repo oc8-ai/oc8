@@ -366,7 +366,7 @@ def test_guardrail_only_lists_reference_real_tool_names() -> None:
 
 
 def test_the_capa_version() -> None:
-    assert _manifest().version == "1.4.0"
+    assert _manifest().version == "1.5.0"
 
 
 def test_it_declares_mail_received_as_a_polled_event_on_the_default_mailbox() -> None:
@@ -427,3 +427,22 @@ def test_the_trigger_strings_have_a_german_translation() -> None:
     assert [s for s in shown if not catalog.get(s)] == []
     for msgstr in catalog.values():
         assert " Sie " not in f" {msgstr} " and "Ihr" not in msgstr, msgstr
+
+
+def test_the_download_tool_is_a_read_and_in_every_preset_that_reads_files() -> None:
+    """Fetching a file into the run's workspace is a read: `drive_download` sits in
+    the `read` scope, and every guardrail entry that lists the file-read
+    tool (`drive_get_content`) lists it too."""
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    scopes = manifest.tool_pack.connections[0].scopes
+    assert isinstance(scopes, dict)
+    assert "drive_download" in scopes.get("read", [])
+    assert "drive_download" not in scopes.get("modify", [])
+    listing = 0
+    for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml")):
+        only = tomllib.loads(path.read_text()).get("only", [])
+        if "drive_get_content" in only:
+            listing += 1
+            assert "drive_download" in only, f"guardrails/{path.name} lacks drive_download"
+    assert listing == 5

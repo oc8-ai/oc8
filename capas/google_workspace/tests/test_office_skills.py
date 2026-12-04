@@ -34,6 +34,17 @@ SKILLS = {
     "xlsx": "Excel workbooks (Google Workspace)",
     "pdf": "PDF files (Google Workspace)",
 }
+#: The capa's own skill beside the shared ones: fetch a file from the drive,
+#: hand it to a document skill, put the result back.
+FILES_SKILL = ("drive-files", "Work on a Drive file")
+FILES_TOOLS = [
+    "drive_search",
+    "drive_list",
+    "drive_download",
+    "drive_upload",
+    "drive_update_content",
+    "convert_to_native",
+]
 PINNED = "6e83444ffacecd38b93d1be8381967de84a427f6"
 
 
@@ -176,3 +187,43 @@ def test_the_shared_source_is_not_a_capa() -> None:
     found = {plugin.plugin_id for plugin in discover_plugins([str(CAPAS_ROOT)])}
     assert not found & set(SKILLS)
     assert not (CAPAS_ROOT / "_office_skills").exists()
+
+
+def test_the_check_leaves_a_capa_s_own_skill_alone(tmp_path: Path) -> None:
+    shutil.copytree(SOURCE, tmp_path / "office-skills")
+    for capa in ("microsoft365", "google_workspace"):
+        shutil.copytree(CAPAS_ROOT / capa / "skills", tmp_path / "capas" / capa / "skills")
+    extra = tmp_path / "capas" / CAPA / "skills" / "my-own-skill"
+    extra.mkdir()
+    (extra / "SKILL.md").write_text("---\nname: Mine\ndescription: d\n---\n\nBody\n")
+
+    checked = _sync("--check", "--repo-root", str(tmp_path))
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+
+    written = _sync("--repo-root", str(tmp_path))
+    assert written.returncode == 0, written.stdout + written.stderr
+    assert (extra / "SKILL.md").is_file()
+
+
+def test_the_capa_ships_its_files_skill() -> None:
+    slug, name = FILES_SKILL
+    manifest = _manifest()
+    assert manifest.skill_pack is not None
+    [skill] = [s for s in manifest.skill_pack.skills if s.name == name]
+    # A connection key, as every capa skill names it: the auto-assign check
+    # (`authz.pdp.missing_skill_requirements`) looks tools up by connection.
+    assert skill.requires_tools == [CAPA]
+    assert skill.auto_assign
+    assert skill.requires_runtime == ["office"]
+    assert skill.category == "documents"
+    assert not skill.source_id
+    assert skill.guardrails
+    assert skill.reference_root == f"skills/{slug}"
+    assert 0 < len(skill.description) <= 1024
+    for tool in FILES_TOOLS:
+        assert tool in skill.instruction, tool
+    assert "/workspace/input/" in skill.instruction
+    assert "/workspace/output/" in skill.instruction
+    assert 'file="/workspace/output/' in skill.instruction
+    # Its name must not collide with the other capa's copy or a shared skill.
+    assert name not in SKILLS.values()

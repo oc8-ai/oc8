@@ -235,6 +235,53 @@ async def test_the_marker_is_not_shown_to_the_model(tmp_path: Path) -> None:
     assert item["description"].startswith("A file.") and "file id" in item["description"]
 
 
+async def test_the_tool_names_its_file_arguments_outside_its_schema(tmp_path: Path) -> None:
+    """Where a tool takes a file, as plain path steps a run's container shell
+    can follow -- beside the model's schema, never in it."""
+    command, args = _server(tmp_path)
+    async with McpSession(command, args) as session:
+        by_name = {t.name: t for t in session.tools}
+    assert sorted(by_name["send"].file_arguments) == [("attachments", "*", "file"), ("cover",)]
+    assert by_name["fetch"].file_arguments == ()
+    assert "file_arguments" not in json.dumps(by_name["send"].parameters)
+
+
+def test_tool_notes_keep_the_file_arguments() -> None:
+    from oc8.agent.tool_notes import apply_tool_notes
+    from oc8.modelrouter.types import NeutralTool
+
+    tool = NeutralTool(name="send", description="d", parameters={}, file_arguments=(("cover",),))
+    (noted,) = apply_tool_notes([tool], {"tool_notes": {"send": "Mind the cover."}})
+    assert noted.file_arguments == (("cover",),)
+
+
+def test_file_paths_round_trip_as_plain_json() -> None:
+    from oc8.agent.run_files import AnyKey, decode_file_paths, encode_file_paths
+
+    paths: list[Any] = [("file",), ("items", "*", "file"), ("m", AnyKey(frozenset({"a"})), 0)]
+    encoded = encode_file_paths(paths)
+    assert json.loads(json.dumps(encoded)) == [
+        ["file"],
+        ["items", "*", "file"],
+        ["m", {"other_than": ["a"]}, 0],
+    ]
+    assert decode_file_paths(json.loads(json.dumps(encoded))) == paths
+    # What it cannot read is dropped, never followed.
+    assert decode_file_paths([["a", True], ["b", {"x": 1}], "c", [], ["ok"]]) == [("ok",)]
+
+
+async def test_a_workspace_path_that_was_not_handed_over_says_so(
+    tmp_path: Path, app_session: Any, minio_url: str
+) -> None:
+    tenant, agent, run = await _setup(app_session)
+    command, args = _server(tmp_path)
+    async with McpSession(command, args) as session:
+        with bind_run_files(_files(app_session, tenant, agent, run)):
+            with pytest.raises(McpToolError, match="not handed over") as caught:
+                await session.call("send", {"cover": "/workspace/output/cover.exe"})
+    assert "run_program" in str(caught.value) and "file id" in str(caught.value)
+
+
 async def test_a_file_reference_reaches_the_tool_as_the_files_content(
     tmp_path: Path, app_session: Any, minio_url: str
 ) -> None:
@@ -981,3 +1028,33 @@ async def test_arguments_under_a_pattern_pass_unresolved() -> None:
     schema = {"type": "object", "patternProperties": {"^(a+)+$": _MARKED}}
     arguments = {"a" * 40 + "!": "x"}
     assert await resolve_file_arguments(arguments, file_paths(schema), None) == arguments
+
+
+async def test_a_name_is_pinned_to_its_id_and_ids_and_paths_are_left(
+    app_session: Any, minio_url: str
+) -> None:
+    from oc8.agent.run_files import pin_file_arguments
+
+    tenant, agent, run = await _setup(app_session)
+    row = await _stored(app_session, tenant, "agent_run", run.id, "deck.pdf")
+    other = str(uuid.uuid4())
+    arguments = {
+        "cover": "deck.pdf",
+        "attachments": [{"file": f"file:{other}"}, {"file": "/workspace/output/x.pdf"}],
+    }
+    paths: list[Any] = [("cover",), ("attachments", "*", "file")]
+
+    pinned = await pin_file_arguments(arguments, paths, _files(app_session, tenant, agent, run))
+
+    assert pinned == {
+        "cover": str(row.id),
+        "attachments": [{"file": f"file:{other}"}, {"file": "/workspace/output/x.pdf"}],
+    }
+    assert arguments["cover"] == "deck.pdf"
+    with pytest.raises(FileReferenceError, match="no file"):
+        await pin_file_arguments(
+            {"cover": "nothing.pdf"}, paths, _files(app_session, tenant, agent, run)
+        )
+    await _stored(app_session, tenant, "agent_run", run.id, "deck.pdf")
+    with pytest.raises(FileReferenceError, match="Several"):
+        await pin_file_arguments(arguments, paths, _files(app_session, tenant, agent, run))

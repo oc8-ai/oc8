@@ -18,6 +18,12 @@ keep two skills, each with its own `requires_tools`. Both copies share
 gets one of them automatically (`auto_assign`), not two. Each capa's `tests/test_office_skills.py` runs `--check`,
 so a copy that drifted fails the test suite.
 
+The sync touches only these four slugs. A capa's own skill beside them, such as
+`capas/microsoft365/skills/onedrive-files/` or
+`capas/google_workspace/skills/drive-files/` (find a file in the drive, fetch
+it, hand it to a document skill, put the result back), is edited in the capa
+and never reported as stale.
+
 This folder sits at the repository root on purpose: capa discovery treats a
 folder with a root `SKILL.md` as a capa, so the source must stay outside
 `capas/`.

@@ -153,6 +153,26 @@ _RESOLVE_DIRECT_ACCESS = text(
 ).bindparams(bindparam("latest", type_=JSONB), bindparam("declined", type_=JSONB))
 
 
+_APPEND_WORKSPACE_FILE = text(
+    "UPDATE agent_run SET context = jsonb_set("
+    "  context, '{workspace_files}',"
+    "  coalesce(context->'workspace_files', '[]'::jsonb) || :entry"
+    ") WHERE id = :id RETURNING context"
+).bindparams(bindparam("entry", type_=JSONB))
+
+
+async def append_workspace_file(
+    db: AsyncSession, run: AgentRun, entry: dict[str, Any]
+) -> dict[str, Any]:
+    """Record one file the run's shell handed back from its workspace
+    (`sha256`, `name`, `file_id`, `size`): what later hand-backs are counted
+    against and matched with. An append, like the writers above."""
+    stored = (
+        await db.execute(_APPEND_WORKSPACE_FILE, {"entry": [entry], "id": run.id})
+    ).scalar_one()
+    return _adopt(run, stored)
+
+
 async def record_direct_access_answer(
     db: AsyncSession, run: AgentRun, entry: dict[str, Any]
 ) -> dict[str, Any]:

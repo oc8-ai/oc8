@@ -291,6 +291,8 @@ const patchers: Record<string, Patcher> = {
   },
   "approval.created": (qc) => qc.invalidateQueries({ queryKey: ["approvals", "pending"] }),
   "approval.decided": (qc) => qc.invalidateQueries({ queryKey: ["approvals"] }),
+  // A pending card's content changed (its file preview arrived). Ids only.
+  "approval.updated": (qc) => qc.invalidateQueries({ queryKey: ["approvals"] }),
   "handoff.status": (qc) => qc.invalidateQueries({ queryKey: ["handoffs"] }),
   "flow_run.status": (qc) => qc.invalidateQueries({ queryKey: ["flow-runs"] }),
   "supervision.intervention": (qc) =>

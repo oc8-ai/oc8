@@ -291,3 +291,22 @@ async def test_the_note_names_at_most_twenty_left_out_files_each_on_one_line() -
     # Twenty named, the rest counted.
     assert "f19.txt" in lines[1] and "f20.txt" not in lines[1]
     assert lines[1].endswith("; and 5 more.")
+
+
+def test_a_unique_name_stays_within_the_name_cap() -> None:
+    """The " (2)" suffix shortens the stem rather than going over the cap,
+    and keeps the extension."""
+    from oc8.runtime.input_files import unique_input_name
+    from oc8.runtime.workspace import MAX_OUTPUT_SEGMENT_BYTES
+
+    long_name = "ä" * 400 + ".pptx"
+    first = unique_input_name(long_name, set())
+    assert len(first.encode()) <= MAX_OUTPUT_SEGMENT_BYTES
+    taken = {first}
+    for _ in range(12):
+        name = unique_input_name(long_name, taken)
+        assert name not in taken
+        assert name.endswith(".pptx")
+        assert len(name.encode()) <= MAX_OUTPUT_SEGMENT_BYTES
+        taken.add(name)
+    assert unique_input_name("report.pdf", {"report.pdf"}) == "report (2).pdf"

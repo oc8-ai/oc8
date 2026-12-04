@@ -776,6 +776,71 @@ connections themselves.
   runs cost tokens like any run. Claude Code, Codex and plugin runtimes do not
   support tests; for them the gate does nothing. See
   [Agent tests](user/agent-tests.md).
+- **Upgrading to 0.44.0:** no migration. Agents can now work on an office
+  file where it lives -- OneDrive, a SharePoint library or Google Drive --
+  and put the result back, without the file's bytes ever reaching the model.
+  The `microsoft365` and `google_workspace` capas (1.5.0) add
+  `files_download` and `drive_download` (classed **read**: they fetch a file
+  of up to 25 MiB into an isolated run's `/workspace/input/`; `drive_download`
+  exports a Google Doc, Sheet or Slides file as `.docx`, `.xlsx` or `.pptx`),
+  and a `file` argument on `files_upload`, `files_update_content`,
+  `powerpoint_replace_file`, `drive_upload` and `drive_update_content`
+  (classed **modify**, as before) that takes a file of the run such as
+  `/workspace/output/report.pptx`. oc8 pins that file to its attachment id
+  before the call is decided, so an approved upload sends exactly the bytes
+  the approver saw. `drive_upload` and `drive_update_content` also take
+  `convert_to_native` to keep a Google file native. The guardrail presets that
+  list file tools now list the download tools too; a department frame or
+  agent narrowing with its own `only` list needs them added by hand. Each capa
+  also ships a skill -- *Work on a OneDrive or SharePoint file*, *Work on a
+  Drive file* -- assigned automatically under the same rules as the document
+  skills (isolated runtime, `OC8_AGENT_RUNTIME_FEATURES=office`, the capa's
+  tools granted). Files go up to 25 MiB each; Microsoft 365 uploads above
+  4 MiB and Google uploads above 5 MiB use a chunked (upload session /
+  resumable) upload, so nothing else needs raising. The approval card of a
+  held upload now shows each file's name, size and target, and a preview of
+  its first three pages. oc8 renders that preview itself, from the pinned
+  bytes, in a short-lived sandbox of `OC8_AGENT_RUNTIME_IMAGE` with the
+  network disabled -- only when `office` is in `OC8_AGENT_RUNTIME_FEATURES`
+  and the image is the office image. The process that raises approvals (the
+  API and the worker) therefore needs sandbox access: the Docker socket, or
+  the runtime provisioner (the Docker Compose default). The provisioner must
+  allow `OC8_AGENT_RUNTIME_IMAGE` with the network disabled (the bundled one
+  does, from the same setting). The sandbox spec gained the egress value
+  `"none"`, which an older provisioner rejects: deploy the backend and the
+  provisioner together. A render that fails or times out leaves the card
+  without a preview; it never blocks the decision. New settings (set them in
+  the backend and worker environment; on Docker Compose through an override
+  of `x-backend-env`):
+  `OC8_RUN_TOOL_FILES_MAX_BYTES` (default `26214400`, 25 MiB -- one file of
+  the largest size: fetched files one tool response writes into
+  `/workspace/input/`; a file past it stays a run file and the agent is told
+  to fetch it again on its own),
+  `OC8_RUN_WORKSPACE_FILES_MAX_COUNT` (default `100`) and
+  `OC8_RUN_WORKSPACE_FILES_MAX_BYTES` (default `209715200`, 200 MiB: files an
+  isolated run may hand back from its workspace for an upload),
+  `OC8_PREVIEW_RENDER_ENABLED` (default `true`),
+  `OC8_PREVIEW_RENDER_TIMEOUT_S` (default `60`) and
+  `OC8_PREVIEW_RENDER_CONCURRENCY` (default `2`, renders at once per process).
+  An in-process agent can still fetch a file; it is kept as a file of the
+  run, and the result says so instead of naming a `/workspace` path.
+  Also check, before you enable this:
+  - **Rebuild or re-pull the isolated runtime images.** The shell that hands
+    a `/workspace` file over by its path is baked into the image; an image
+    pinned at 0.43 passes the path on unchanged, and oc8 refuses the call.
+  - **Kubernetes: previews need the provisioner.** The API pods must reach
+    the runtime provisioner, and the provisioner must map the egress value
+    `"none"` to deny-all, DNS included (a NetworkPolicy with no egress rule).
+    Verify both before you add `office` to `OC8_AGENT_RUNTIME_FEATURES`:
+    without sandbox access every render fails and each card shows "Preview
+    not available".
+  - **The hand-back cap counts every file handed over.** A file the shell
+    hands back for a call that is then denied or refused still counts
+    toward `OC8_RUN_WORKSPACE_FILES_MAX_COUNT` / `..._MAX_BYTES` for that run.
+  - **Pod memory.** One `/tools` response carries up to
+    `OC8_RUN_TOOL_FILES_MAX_BYTES` of fetched files (base64-encoded, so about
+    a third more on the wire), held in memory while it is built. Size the API
+    pods' memory for that per concurrent isolated run.
 - **Upgrading to 0.43.0:** no migration. The `microsoft365` and
   `google_workspace` capas (1.4.0) ship four document skills each -- Word
   documents, Excel workbooks, PowerPoint decks and PDF files -- that create,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-Egress = Literal["open", "restricted"]
+Egress = Literal["open", "restricted", "none"]
 
 
 class SandboxError(RuntimeError):
@@ -146,7 +146,10 @@ class SandboxSpec:
     ``settings.internal_base_url`` (the control plane's gateways), or no
     runtime works. A driver that cannot enforce one (Docker) ignores it and
     applies the network settings above unchanged. ``network`` is a Docker
-    network name; drivers without Docker networks ignore it."""
+    network name; drivers without Docker networks ignore it. ``"none"``
+    reaches nothing at all, not even the control plane: for a sandbox that
+    only works on what it was seeded with, and always together with
+    ``network_disabled=True`` and no ``network``."""
     max_lifetime_s: int | None = None
     """Upper bound on the sandbox's life, in seconds, counted from creation.
     Past it the driver (or its reaper) may remove the sandbox whatever its

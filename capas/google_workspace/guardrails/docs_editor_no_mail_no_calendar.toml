@@ -17,7 +17,7 @@ modify = true
 approval_actions = []
 approval_eur = ""
 only = [
-    "drive_list", "drive_get_content", "drive_search", "drive_upload", "drive_update_content",
+    "drive_list", "drive_get_content", "drive_download", "drive_search", "drive_upload", "drive_update_content",
     "docs_get_text", "docs_replace_text", "docs_create_from_template",
     "sheets_read_range", "sheets_write_range", "sheets_append_row", "sheets_list_worksheets",
     "slides_get_text", "slides_replace_placeholder_text", "slides_create_from_template",

@@ -19,17 +19,20 @@ import asyncio
 import base64
 import copy
 import datetime as dt
+import hashlib
 import json
 import logging
+import posixpath
 import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
-from sqlalchemy import text
+from python_multipart.multipart import MultipartParser, parse_options_header
+from sqlalchemy import select, text
 from sqlalchemy.orm.attributes import flag_modified
 
 from oc8 import models as m
@@ -130,7 +133,17 @@ from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
 from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
 from oc8.agent.rehearsal import mark as mark_simulated
-from oc8.agent.run_files import RunFiles
+from oc8.agent.run_files import (
+    FilePath,
+    FileReferenceError,
+    KeptFile,
+    RunFiles,
+    collect_kept_files,
+    decode_file_paths,
+    pin_and_check_file_arguments,
+    pin_file_arguments,
+    safe_name,
+)
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
@@ -181,6 +194,7 @@ from oc8.modelrouter.sampling import (
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
+from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
     keep_off_the_feed,
     note_focus,
@@ -212,13 +226,22 @@ from oc8.runtime.ended import (
     STEP_LIMIT_OUTPUT,
     WRAP_UP_ANSWER_KEY,
 )
+from oc8.runtime.input_files import INPUT_PATH, unique_input_name
 from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
-from oc8.runtime.run_context import append_tool_call, write_back_context
+from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
+from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import call_state_for, step_timing_dto
 from oc8.skills.files import SKILL_FILES_KEY
 from oc8.skills.runtime import LoadedSkill, instruction_block, load_assigned_skills
 from oc8.storage import s3
+from oc8.storage.attachments import (
+    MAX_ATTACHMENT_BYTES,
+    AttachmentTooLarge,
+    UnsupportedContentType,
+    content_type_for,
+    store_attachment_bytes,
+)
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 
 router = APIRouter()
@@ -903,14 +926,18 @@ async def _list_connection_tools(
     schemas: list[dict[str, Any]] = []
     for conn_name, tools in discovered.items():
         for tool in tools:
-            schemas.append(
-                {
-                    "name": by_real[(conn_name, tool.name)],
-                    "description": tool.description,
-                    "parameters": tool.parameters,
-                    "annotations": tool.annotations,
-                }
-            )
+            schema: dict[str, Any] = {
+                "name": by_real[(conn_name, tool.name)],
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "annotations": tool.annotations,
+            }
+            file_arguments = getattr(tool, "file_arguments", ())
+            if file_arguments:
+                # For the container's shell (`StepResult.tool_calls`), never
+                # for the model: `mcp_tools` below takes the named keys only.
+                schema["file_arguments"] = [list(path) for path in file_arguments]
+            schemas.append(schema)
     route_map = {name: [route.connection, route.tool] for name, route in routes.items()}
     return schemas, route_map, unavailable, resources, prompts
 
@@ -1181,6 +1208,9 @@ async def _park_held_call(
     """Hold the answered call for a human, exactly as /tools holds a new write:
     an approval of the MERGED call, and the run parked on it. The pending entry
     keeps the merged arguments, so the approved call is the one that runs."""
+    file_terms = await held_file_terms(
+        db, files=RunFiles.of(run), arguments=arguments, paths=_call_file_paths(ctx, tool)
+    )
     ar = await raise_approval(
         db,
         tenant_id=run.tenant_id,
@@ -1195,6 +1225,7 @@ async def _park_held_call(
             "justification": "",
             "preview": reason,
             "run_id": str(run.id),
+            **file_terms,
         },
     )
     ctx["pending_elicitation"] = {**pending, "arguments": arguments, "merged": True}
@@ -1213,8 +1244,14 @@ async def _finish_elicitation(
     agent: m.Agent,
     pinned: Mapping[str, Any],
     active_skills: Sequence[LoadedSkill],
+    placement: _Placement | None = None,
+    placed: list[WorkspaceFile] | None = None,
 ) -> tuple[str, str] | None:
     """Send the operator's answer back to the server and finish the same call.
+
+    A file the finished call fetched is appended to `placed` (for the shell
+    to write into /workspace/input) when `placement` says where; the model
+    reads its path, or only its file id when there is no `placement`.
 
     Returns `(status, text)` when this /step has to end suspended instead:
     ("waiting_for_approval", reason) when the answered call is parked for an
@@ -1317,6 +1354,8 @@ async def _finish_elicitation(
     #: audit. A usage refusal never reached the tool.
     ran = False
     held_started_at = dt.datetime.now(dt.UTC)
+    #: The files the held call's result kept (oc8.agent.run_files).
+    held_kept: list[KeptFile] = []
     if conn is None or not tool:
         output = "ERROR: the connection that asked for this answer is no longer available"
     elif refusal is not None:
@@ -1391,21 +1430,22 @@ async def _finish_elicitation(
                     cfg.get("command", ""), cfg.get("args", []), cfg
                 )
                 held_reached = True
-                output = await mcp_pool.call(
-                    conn.id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    tool=tool,
-                    arguments=arguments,
-                    transport=conn.transport,
-                    server_url=conn.server_url or "",
-                    headers=headers,
-                    http_tools=list(cfg.get("http_tools", [])),
-                    login=resolve_http_login(cfg, env),
-                    reusable=launch.reusable,
-                    files=RunFiles.of(run),
-                )
+                with collect_kept_files() as held_kept:
+                    output = await mcp_pool.call(
+                        conn.id,
+                        command=command,
+                        args=args,
+                        env=env,
+                        tool=tool,
+                        arguments=arguments,
+                        transport=conn.transport,
+                        server_url=conn.server_url or "",
+                        headers=headers,
+                        http_tools=list(cfg.get("http_tools", [])),
+                        login=resolve_http_login(cfg, env),
+                        reusable=launch.reusable,
+                        files=RunFiles.of(run),
+                    )
                 await record_for(
                     db,
                     tenant_id=run.tenant_id,
@@ -1468,6 +1508,17 @@ async def _finish_elicitation(
                     arguments=arguments,
                     urls=issued,
                 )
+    if (
+        held_kept
+        and placement is not None
+        and placed is not None
+        and not output.startswith("ERROR:")
+    ):
+        # Handed back with this /step: the shell writes it before it runs
+        # anything the model asks for next.
+        files, lines = _workspace_files(held_kept, placement)
+        placed.extend(files)
+        output = "\n".join(lines) + "\n" + output
     ctx.pop("pending_elicitation", None)
     transcript.append(
         _from_message(
@@ -1509,6 +1560,49 @@ async def _finish_elicitation(
     return None
 
 
+class WorkspaceFile(BaseModel):
+    """A file a tool result kept, for the shell to write into the run's
+    workspace. The bytes travel here, beside the result -- never in `output`,
+    which the model reads."""
+
+    path: str  # /workspace/input/<safe, unique name>
+    file_id: str
+    content_b64: str
+    size: int
+    mime_type: str
+
+
+#: The most names of /workspace/input a shell's listing is read for.
+_MAX_INPUT_NAMES = 10_000
+
+
+@dataclass
+class _Placement:
+    """Where one response's fetched files go: the names /workspace/input
+    already has (the shell's listing, and those handed out so far) and the
+    bytes still left to hand out (`run_tool_files_max_bytes`)."""
+
+    taken: set[str]
+    budget: int
+
+    @classmethod
+    def of(cls, listing: list[str] | None) -> _Placement | None:
+        """None for a caller that sent no listing: it writes no files."""
+        if listing is None:
+            return None
+        return cls(
+            taken={str(name) for name in listing[:_MAX_INPUT_NAMES]},
+            budget=get_settings().run_tool_files_max_bytes,
+        )
+
+
+class StepBody(BaseModel):
+    #: As `ToolsBody.workspace_input`: the shell's listing of the run's
+    #: /workspace/input, so a held call this /step finishes can hand back the
+    #: file it fetched (`StepResult.files`). An older shell posts no body.
+    workspace_input: list[str] | None = None
+
+
 class StepResult(BaseModel):
     done: bool
     text: str = ""
@@ -1542,6 +1636,9 @@ class StepResult(BaseModel):
     #: two identical calls and one approval lets exactly one of them run,
     #: where the name list above can only allow both or neither.
     local_allowed_calls: list[str] = []
+    #: The files a held call this /step finished fetched, for the shell to
+    #: write into /workspace/input before it runs anything else.
+    files: list[WorkspaceFile] = []
 
 
 @router.post(
@@ -1553,13 +1650,23 @@ async def step(
     run_id: uuid.UUID,
     db: DbSession,
     principal: CurrentPrincipal,
+    body: StepBody | None = None,
 ) -> StepResult:
     run = await _run_for_token(run_id, db, principal)
     if run.phase in START_PHASES:
         # The shell is up and asking: the workspace has started.
         await clear_start_phase(run.tenant_id, run.id)
+    placed: list[WorkspaceFile] = []
     try:
-        return await _step(run_id, db, run)
+        result = await _step(
+            run_id,
+            db,
+            run,
+            placement=_Placement.of(body.workspace_input if body is not None else None),
+            placed=placed,
+        )
+        result.files = placed
+        return result
     except Exception as exc:
         reason = limit_reason(exc)
         if reason is None:
@@ -1578,7 +1685,14 @@ async def step(
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, reason) from exc
 
 
-async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult:
+async def _step(
+    run_id: uuid.UUID,
+    db: DbSession,
+    run: m.AgentRun,
+    *,
+    placement: _Placement | None = None,
+    placed: list[WorkspaceFile] | None = None,
+) -> StepResult:
     # The in-process engine's per-step cancel probe (§7.2), for a container
     # run: an operator cancel, an organisation that may no longer run, or a run
     # that came to act through someone else's account after it received a
@@ -1694,6 +1808,8 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         active_skills=_active_skills_of(
             ctx, await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
         ),
+        placement=placement,
+        placed=placed,
     )
     if parked_reason is not None:
         await db.commit()
@@ -2409,6 +2525,11 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
         # turn, earlier in the run, or by a claimed approval -- is renamed,
         # here and in what the model sees.
         unique_call_ids(result.tool_calls, _taken_call_ids(transcript, ctx))
+        # A file named by its name is pinned to its id before the call is
+        # recorded, handed to the shell or decided (`/tools` pins again, and
+        # refuses a name it cannot pin).
+        for t in result.tool_calls:
+            t.arguments, _ = await _pin_call_files(run, ctx, t.name, t.arguments)
         transcript.append(
             _from_message(
                 NeutralMessage(
@@ -2624,6 +2745,13 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 break
             tool_tiers[t.id] = "read"
 
+    # Where each called tool takes a file: the shell hands a /workspace path
+    # named there over as a file of the run and passes its id instead.
+    file_arguments = {
+        str(raw["name"]): raw["file_arguments"]
+        for raw in tool_schemas_raw
+        if isinstance(raw, dict) and raw.get("name") and raw.get("file_arguments")
+    }
     return StepResult(
         done=not result.tool_calls and int(ctx["steps"]) <= max_steps,
         text=step_text,
@@ -2633,6 +2761,7 @@ async def _step(run_id: uuid.UUID, db: DbSession, run: m.AgentRun) -> StepResult
                 "name": t.name,
                 "arguments": t.arguments,
                 "tier": tool_tiers.get(t.id, "modify"),
+                **({"file_arguments": file_arguments[t.name]} if t.name in file_arguments else {}),
             }
             for t in result.tool_calls
             if t.id not in handed
@@ -2666,10 +2795,18 @@ class ToolResult(BaseModel):
     spill: dict[str, str] | None = None  # {filename, content} for the shell mirror
     #: A rehearsal's call that was recorded, not run (agent/rehearsal.py).
     simulated: bool = False
+    #: Only for a /tools call that sent `workspace_input`: the shell that will
+    #: write them.
+    files: list[WorkspaceFile] = []
 
 
 class ToolsBody(BaseModel):
     calls: list[ToolBody]
+    #: The names already in the run's /workspace/input, listed by the shell
+    #: just before this POST. Sent only by a shell that writes the files a
+    #: result carries (`ToolResult.files`); without it, no bytes come back and
+    #: the model is told the file id only.
+    workspace_input: list[str] | None = None
 
 
 class ToolsResult(BaseModel):
@@ -2688,7 +2825,7 @@ async def _precompute_leading_reads(
     pinned: Mapping[str, Any],
     db: DbSession,
     calls: list[ToolBody],
-) -> dict[str, tuple[str, ToolError | None, int]]:
+) -> dict[str, tuple[str, ToolError | None, int, list[KeptFile]]]:
     """MCP results for a leading run of read-tier calls, keyed by call id.
 
     Same eligibility as the in-process engine: caps allow it, B0 ALLOW, tier
@@ -2816,25 +2953,28 @@ async def _precompute_leading_reads(
 
     async def _one(
         call: ToolBody, arguments: dict[str, Any]
-    ) -> tuple[str, str, ToolError | None, int]:
+    ) -> tuple[str, str, ToolError | None, int, list[KeptFile]]:
         async with sem:
             started = dt.datetime.now(dt.UTC)
+            # Each call its own collector: the calls run as concurrent tasks.
+            kept: list[KeptFile] = []
             try:
-                text = await mcp_pool.call(
-                    conn.id,
-                    command=command,
-                    args=args,
-                    env=env,
-                    tool=call.name,
-                    arguments=arguments,
-                    transport=conn.transport,
-                    server_url=conn.server_url or "",
-                    headers=headers,
-                    http_tools=list(cfg.get("http_tools", [])),
-                    login=resolve_http_login(cfg, env),
-                    reusable=launch.reusable,
-                    files=RunFiles.of(run),
-                )
+                with collect_kept_files() as kept:
+                    text = await mcp_pool.call(
+                        conn.id,
+                        command=command,
+                        args=args,
+                        env=env,
+                        tool=call.name,
+                        arguments=arguments,
+                        transport=conn.transport,
+                        server_url=conn.server_url or "",
+                        headers=headers,
+                        http_tools=list(cfg.get("http_tools", [])),
+                        login=resolve_http_login(cfg, env),
+                        reusable=launch.reusable,
+                        files=RunFiles.of(run),
+                    )
                 error = None
             except ElicitationNeeded:
                 raise
@@ -2845,10 +2985,13 @@ async def _precompute_leading_reads(
                 )
                 text = f"ERROR: {exc}"
             duration_ms = int((dt.datetime.now(dt.UTC) - started).total_seconds() * 1000)
-            return call.id, text, error, duration_ms
+            return call.id, text, error, duration_ms, kept
 
     rows = await asyncio.gather(*(_one(call, arguments) for call, arguments in batch))
-    return {call_id: (text, error, duration_ms) for call_id, text, error, duration_ms in rows}
+    return {
+        call_id: (text, error, duration_ms, kept)
+        for call_id, text, error, duration_ms, kept in rows
+    }
 
 
 @router.post(
@@ -2895,12 +3038,20 @@ async def tools(
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, pinned = await _load(db, run)
+    # Files named by name pinned before the leading reads run; a call whose
+    # name names no file is left as it is and refused by its own dispatch.
+    for call in body.calls:
+        call.arguments, _ = await _pin_call_files(run, run.context, call.name, call.arguments)
     try:
         prepared = await _precompute_leading_reads(
             run=run, agent=agent, dept=dept, conn=conn, pinned=pinned, db=db, calls=body.calls
         )
     except ElicitationNeeded:
         prepared = {}
+    # The names /workspace/input holds, and those this batch hands out (a
+    # fetched file never takes the name of one already there), and the bytes
+    # the whole batch may hand out.
+    placement = _Placement.of(body.workspace_input)
     results: list[ToolResult] = []
     for call in body.calls:
         # Reload run/context after each dispatch so ledger/transcript commits
@@ -2923,11 +3074,258 @@ async def tools(
             db=db,
             principal=principal,
             precomputed=prepared.pop(call.id, None),
+            placement=placement,
         )
         results.append(result)
         if result.status in ("waiting_for_approval", "waiting_for_input"):
             break
     return ToolsResult(results=results)
+
+
+class StoredWorkspaceFile(BaseModel):
+    """A file of the run's workspace, kept as a file of the run: the id the
+    shell passes in place of its path."""
+
+    file_id: str
+    name: str
+    size: int
+    mime_type: str
+
+
+#: Where the files a shell hands over live in its container.
+_WORKSPACE_PATH = "/workspace/"
+_MAX_NAME_CHARS = 255
+#: The multipart envelope around a handed-back file: boundaries, headers and
+#: the `path` field.
+_MAX_UPLOAD_ENVELOPE_BYTES = 64 * 1024
+_MAX_UPLOAD_BODY_BYTES = MAX_ATTACHMENT_BYTES + _MAX_UPLOAD_ENVELOPE_BYTES
+
+
+def _workspace_file_name(path: str) -> str:
+    """The name a file at `path` is kept under: its last part, cleaned as a
+    kept file's name is (`run_files.safe_name`), for a path that stays inside
+    the workspace and names a file."""
+    normalized = posixpath.normpath(path)
+    if not path.startswith(_WORKSPACE_PATH) or not normalized.startswith(_WORKSPACE_PATH):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, f"{path!r} is not a file under {_WORKSPACE_PATH}"
+        )
+    name = safe_name(posixpath.basename(normalized))[:_MAX_NAME_CHARS]
+    if not name.strip("._ "):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{path!r} names no file")
+    return name
+
+
+def _upload_too_large() -> HTTPException:
+    return HTTPException(
+        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        f"file exceeds the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit",
+    )
+
+
+async def _workspace_upload(request: Request) -> tuple[str, bytes]:
+    """`(path, content)` of a handed-back file, parsed from its
+    `multipart/form-data` body as it arrives (the pattern of
+    `chat_audio._form_parts`). Refused (413) as soon as it passes the cap: the
+    declared length before a byte is read, the bytes read while reading."""
+    kind, options = parse_options_header(request.headers.get("content-type", ""))
+    boundary = options.get(b"boundary")
+    if kind != b"multipart/form-data" or not boundary:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "expected multipart/form-data with a file"
+        )
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > _MAX_UPLOAD_BODY_BYTES:
+        raise _upload_too_large()
+    parts: list[tuple[dict[bytes, bytes], bytearray]] = []
+    header_field = bytearray()
+    header_value = bytearray()
+
+    def on_part_begin() -> None:
+        parts.append(({}, bytearray()))
+
+    def on_part_data(data: bytes, start: int, end: int) -> None:
+        body = parts[-1][1]
+        body.extend(data[start:end])
+        if len(body) > MAX_ATTACHMENT_BYTES:
+            raise _upload_too_large()
+
+    def on_header_field(data: bytes, start: int, end: int) -> None:
+        header_field.extend(data[start:end])
+
+    def on_header_value(data: bytes, start: int, end: int) -> None:
+        header_value.extend(data[start:end])
+
+    def on_header_end() -> None:
+        parts[-1][0][bytes(header_field).lower()] = bytes(header_value)
+        header_field.clear()
+        header_value.clear()
+
+    parser = MultipartParser(
+        boundary,
+        {
+            "on_part_begin": on_part_begin,
+            "on_part_data": on_part_data,
+            "on_header_field": on_header_field,
+            "on_header_value": on_header_value,
+            "on_header_end": on_header_end,
+        },
+    )
+    read = 0
+    try:
+        async for chunk in request.stream():
+            read += len(chunk)
+            if read > _MAX_UPLOAD_BODY_BYTES:
+                raise _upload_too_large()
+            parser.write(chunk)
+        parser.finalize()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "the upload is not valid multipart/form-data"
+        ) from exc
+    named: dict[str, bytearray] = {}
+    for headers, body in parts:
+        _disposition, params = parse_options_header(headers.get(b"content-disposition", b""))
+        named.setdefault(params.get(b"name", b"").decode("utf-8", "replace"), body)
+    path, content = named.get("path"), named.get("content")
+    if path is None or content is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "`path` and `content` are required"
+        )
+    return path.decode("utf-8", "replace").strip(), bytes(content)
+
+
+@router.post(
+    "/internal/agent/{run_id}/files",
+    response_model=StoredWorkspaceFile,
+    dependencies=[Depends(unguarded("run-scoped agent token, verified by the route itself"))],
+)
+async def put_workspace_file(
+    run_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
+) -> StoredWorkspaceFile:
+    """Keep a file of the run's workspace as a file of the run.
+
+    The shell posts it (multipart: `path`, `content`) before a tool call that
+    names its path in a file argument and passes the returned id instead, so
+    the call -- and an approval held on it -- names exactly these bytes: a
+    newer file written under the same name later is another file with
+    another id. The same bytes under the same name come back as the file
+    already kept. The type is the one the name gives (`content_type_for`),
+    under the same size cap and type allowlist as every other run file; and
+    one run hands back at most `run_workspace_files_max_count` files and
+    `run_workspace_files_max_bytes` bytes this way."""
+    run = await _run_for_token(run_id, db, principal)
+    if RunState(run.state) in TERMINAL:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
+    if not await tenant_may_run(run.tenant_id):
+        raise TenantInactive(run.tenant_id)
+    path, raw = await _workspace_upload(request)
+    name = _workspace_file_name(path)
+    content_type = content_type_for(name)
+    digest = hashlib.sha256(raw).hexdigest()
+    # The run's row, locked: two hand-backs at once are counted (and matched)
+    # one after the other.
+    context = (
+        await db.execute(
+            select(m.AgentRun.context).where(m.AgentRun.id == run.id).with_for_update()
+        )
+    ).scalar_one()
+    handed = [
+        entry for entry in ((context or {}).get("workspace_files") or []) if isinstance(entry, dict)
+    ]
+    for entry in handed:
+        if entry.get("sha256") == digest and entry.get("name") == name:
+            kept = await db.get(m.FileAttachment, uuid.UUID(str(entry.get("file_id"))))
+            if (
+                kept is not None
+                and kept.owner_type == "agent_run"
+                and kept.owner_id == run.id
+                and kept.tenant_id == run.tenant_id
+            ):
+                return StoredWorkspaceFile(
+                    file_id=str(kept.id),
+                    name=kept.filename,
+                    size=kept.size_bytes,
+                    mime_type=kept.content_type,
+                )
+    settings = get_settings()
+    total = sum(int(entry.get("size") or 0) for entry in handed)
+    if len(handed) >= settings.run_workspace_files_max_count:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"this run has handed back {len(handed)} files, the most one run may; pass the "
+            "file id of a file already handed back",
+        )
+    if total + len(raw) > settings.run_workspace_files_max_bytes:
+        limit_mb = settings.run_workspace_files_max_bytes // (1024 * 1024)
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"this run may hand back at most {limit_mb} MB of files; this one goes over",
+        )
+    try:
+        row = await store_attachment_bytes(
+            db,
+            tenant_id=run.tenant_id,
+            owner_type="agent_run",
+            owner_id=run.id,
+            filename=name,
+            raw=raw,
+            content_type=content_type,
+        )
+    except AttachmentTooLarge as exc:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, str(exc)) from exc
+    except UnsupportedContentType as exc:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from exc
+    await append_workspace_file(
+        db, run, {"sha256": digest, "name": name, "file_id": str(row.id), "size": len(raw)}
+    )
+    stored = StoredWorkspaceFile(
+        file_id=str(row.id), name=row.filename, size=row.size_bytes, mime_type=row.content_type
+    )
+    await db.commit()
+    return stored
+
+
+def _call_file_paths(ctx: Mapping[str, Any], advertised: str) -> list[FilePath]:
+    """Where the tool the model called as `advertised` takes a run file."""
+    for raw in ctx.get("tool_schemas", []) or []:
+        if isinstance(raw, dict) and raw.get("name") == advertised:
+            return decode_file_paths(raw.get("file_arguments"))
+    return []
+
+
+async def _pin_call_files(
+    run: m.AgentRun,
+    ctx: Mapping[str, Any],
+    advertised: str,
+    arguments: dict[str, Any],
+    *,
+    strict: bool = False,
+) -> tuple[dict[str, Any], str | None]:
+    """`arguments` with every file named by its name pinned to its id
+    (`pin_file_arguments`), and the refusal when a name names no file or
+    several; the arguments are then left as they were.
+
+    `strict` (a call about to be decided): every file reference must then
+    resolve to a file this run may use (`refuse_unresolved_files`) -- a
+    workspace path the shell did not hand over, or another run's id, is
+    refused here rather than held and failed after approval. Lenient
+    before the shell has handed its paths over (`/step`)."""
+    paths = _call_file_paths(ctx, advertised)
+    if not paths:
+        return arguments, None
+    files = RunFiles.of(run)
+    try:
+        if strict:
+            return await pin_and_check_file_arguments(arguments, paths, files), None
+        return await pin_file_arguments(arguments, paths, files), None
+    except FileReferenceError as exc:
+        return arguments, str(exc)
 
 
 async def _dispatch_one_tool(
@@ -2940,7 +3338,8 @@ async def _dispatch_one_tool(
     body: ToolBody,
     db: DbSession,
     principal: CurrentPrincipal,
-    precomputed: tuple[str, ToolError | None, int] | None = None,
+    precomputed: tuple[str, ToolError | None, int, list[KeptFile]] | None = None,
+    placement: _Placement | None = None,
 ) -> ToolResult:
     """Run one tool call of a /tool or /tools request.
 
@@ -3018,6 +3417,14 @@ async def _dispatch_one_tool(
     active_skills = [s for s in assigned_skills if str(s.skill_version_id) in active_ids]
     skill_thresholds, call_value_spec = _skill_guard(active_skills, value_spec)
 
+    # A file argument naming a file by its name is pinned to that file's id
+    # before anything is decided: the decision, a held approval and the
+    # transcript name one file, never "whatever carries this name later".
+    pinned_arguments, file_refusal = await _pin_call_files(
+        run, ctx, body.name, tc.arguments, strict=True
+    )
+    tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
+
     decision = _authorize(
         agent,
         tc,
@@ -3041,6 +3448,10 @@ async def _dispatch_one_tool(
         edition_offer=edition,
         routed=renamed,
     )
+    if file_refusal is not None:
+        # Refused before it is held: an approval of a call that cannot run
+        # would only ask a person for nothing.
+        decision = Decision(Effect.DENY, file_refusal)
     stripped, justification = strip_justification(tc.arguments)
     tc.arguments = stripped
     transcript = list(ctx.get("transcript", []))
@@ -3252,6 +3663,14 @@ async def _dispatch_one_tool(
                 hold_terms = await web_hold(
                     db, direct=own_turn, agent=agent, scope=gate_verdict.scope
                 )
+        # A call that takes a file: which file, where it goes, and (rendered
+        # once the card is committed) a preview of it (`oc8.previews.card`).
+        file_terms = await held_file_terms(
+            db,
+            files=RunFiles.of(run),
+            arguments=tc.arguments,
+            paths=_call_file_paths(ctx, body.name),
+        )
         ar = await raise_approval(
             db,
             tenant_id=run.tenant_id,
@@ -3288,6 +3707,7 @@ async def _dispatch_one_tool(
                 ),
                 **({"record_url": link} if link else {}),
                 **(hold_terms[1] if hold_terms is not None else {}),
+                **file_terms,
             },
             record_url=link,
             related_links=related_links(held_ctx, tc.arguments),
@@ -3479,6 +3899,8 @@ async def _dispatch_one_tool(
     #: the model's sentence instead).
     denial_record_reason: str | None = None
     precomputed_duration_ms: int | None = None
+    #: The files this call's result kept (oc8.agent.run_files), bytes included.
+    kept_files: list[KeptFile] = []
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
     access_identity = record_identity(tc.name, tc.arguments, focus_spec)
@@ -3741,7 +4163,7 @@ async def _dispatch_one_tool(
             # environment or session could not be set up) gives its count back.
             reached_tool = precomputed is not None
             if precomputed is not None:
-                output, tool_error, precomputed_duration_ms = precomputed
+                output, tool_error, precomputed_duration_ms, kept_files = precomputed
             else:
                 try:
                     # Resolved here, inside the guard and after the replay check:
@@ -3756,21 +4178,22 @@ async def _dispatch_one_tool(
                         cfg.get("command", ""), cfg.get("args", []), cfg
                     )
                     reached_tool = True
-                    output = await mcp_pool.call(
-                        conn.id,
-                        command=command,
-                        args=args,
-                        env=env,
-                        tool=tc.name,
-                        arguments=tc.arguments,
-                        transport=conn.transport,
-                        server_url=conn.server_url or "",
-                        headers=headers,
-                        http_tools=list(cfg.get("http_tools", [])),
-                        login=resolve_http_login(cfg, env),
-                        reusable=launch.reusable,
-                        files=RunFiles.of(run),
-                    )
+                    with collect_kept_files() as kept_files:
+                        output = await mcp_pool.call(
+                            conn.id,
+                            command=command,
+                            args=args,
+                            env=env,
+                            tool=tc.name,
+                            arguments=tc.arguments,
+                            transport=conn.transport,
+                            server_url=conn.server_url or "",
+                            headers=headers,
+                            http_tools=list(cfg.get("http_tools", [])),
+                            login=resolve_http_login(cfg, env),
+                            reusable=launch.reusable,
+                            files=RunFiles.of(run),
+                        )
                 except ElicitationNeeded as exc:
                     if rehearsal:
                         # Nobody answers during a test run.
@@ -3861,6 +4284,13 @@ async def _dispatch_one_tool(
                 )
 
     succeeded = suspend is None and tool_error is None and not output.startswith("ERROR:")
+    # A file the call fetched goes to the shell, for /workspace/input; the
+    # model reads where it is, never its bytes. Ahead of the rest of the
+    # output, so a spilled long result still shows the path in its preview.
+    workspace_files: list[WorkspaceFile] = []
+    if succeeded and kept_files and placement is not None:
+        workspace_files, lines = _workspace_files(kept_files, placement)
+        output = "\n".join(lines) + "\n" + output
     # harness.shape() below prepends a "[step N/max · ...]" stamp to EVERY
     # shaped result, so the reassigned `output` no longer starts with a
     # literal "ERROR:" even for a genuine dispatched failure. call_state_for
@@ -4061,7 +4491,45 @@ async def _dispatch_one_tool(
         output=output,
         spill=spill_payload,
         simulated=simulated is not None,
+        files=workspace_files,
     )
+
+
+def _workspace_files(
+    kept: list[KeptFile], placement: _Placement
+) -> tuple[list[WorkspaceFile], list[str]]:
+    """`kept` as the shell writes them into /workspace/input, each under a
+    safe name `placement` does not have yet, while its byte budget lasts;
+    and one line per kept file for the model -- path, file id, type and size,
+    never the bytes. A file past the budget stays a run file only."""
+    placed: list[WorkspaceFile] = []
+    lines: list[str] = []
+    for file in kept:
+        size = len(file.raw)
+        if size > placement.budget:
+            limit_mb = get_settings().run_tool_files_max_bytes // (1024 * 1024)
+            lines.append(
+                f"[File kept as run file {file.file_id} ({file.mime_type}, {size} bytes); "
+                f"not placed in {INPUT_PATH}: the files of one response may be at most "
+                f"{limit_mb} MB together. Download it again in a call of its own.]"
+            )
+            continue
+        placement.budget -= size
+        name = unique_input_name(file.name, placement.taken)
+        placement.taken.add(name)
+        entry = WorkspaceFile(
+            path=f"{INPUT_PATH}{name}",
+            file_id=str(file.file_id),
+            content_b64=base64.b64encode(file.raw).decode(),
+            size=size,
+            mime_type=file.mime_type,
+        )
+        placed.append(entry)
+        lines.append(
+            f"[File placed at {entry.path} ({entry.mime_type}, {size} bytes), "
+            f"file id {entry.file_id}.]"
+        )
+    return placed, lines
 
 
 # --------------------------------------------------------------------- finish

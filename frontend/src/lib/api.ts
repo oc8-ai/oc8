@@ -556,6 +556,18 @@ export async function downloadFileAttachment(attachmentId: string): Promise<Blob
   return res.blob();
 }
 
+// A page image oc8 rendered of a held call's file (`GET /files/{id}/preview`):
+// fetched with the token, like downloadFileAttachment, and shown as an
+// object URL.
+export async function fetchPreviewImage(attachmentId: string): Promise<Blob> {
+  const token = await getToken();
+  const res = await fetch(`${API_URL}/files/${attachmentId}/preview`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw await toError(res);
+  return res.blob();
+}
+
 export async function previewBackup(file: File): Promise<BackupPreviewDTO> {
   const token = await getToken();
   const body = new FormData();

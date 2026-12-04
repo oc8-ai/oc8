@@ -533,7 +533,8 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
     """Both capas ship the same shared skills. Each keeps its own row (and its
     own requires_tools); an agent holding both capas' tools gets ONE skill per
     document type, from the capa first in name order; one holding a single
-    capa's tools gets that capa's copy."""
+    capa's tools gets that capa's copy. Each capa's own files skill (no shared
+    source) reaches every agent holding that capa's tools."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         for name in ("microsoft365", "google_workspace"):
@@ -548,6 +549,8 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
         assert sorted(rows) == sorted(
             [(f"{kind} (Google Workspace)", "google_workspace") for kind in _KINDS]
             + [(f"{kind} (Microsoft 365)", "microsoft365") for kind in _KINDS]
+            + [(_FILES["google_workspace"], "google_workspace")]
+            + [(_FILES["microsoft365"], "microsoft365")]
         )
         dept = m.Department(
             tenant_id=tenant,
@@ -578,19 +581,25 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
         await db.flush()
         loaded = await load_assigned_skills(db, agent=both, tenant_id=tenant)
         assert sorted(s.name for s in loaded) == sorted(
-            f"{kind} (Google Workspace)" for kind in _KINDS
+            [f"{kind} (Google Workspace)" for kind in _KINDS] + list(_FILES.values())
         )
         # Their files land where the shared source's own folders say.
         assert sorted(s.definition.reference_root or "" for s in loaded) == [
-            f"google_workspace/skills/{slug}" for slug in ("docx", "pdf", "pptx", "xlsx")
-        ]
+            f"google_workspace/skills/{slug}"
+            for slug in ("docx", "drive-files", "pdf", "pptx", "xlsx")
+        ] + ["microsoft365/skills/onedrive-files"]
         loaded = await load_assigned_skills(db, agent=only_ms, tenant_id=tenant)
         assert sorted(s.name for s in loaded) == sorted(
-            f"{kind} (Microsoft 365)" for kind in _KINDS
+            [f"{kind} (Microsoft 365)" for kind in _KINDS] + [_FILES["microsoft365"]]
         )
 
 
 _KINDS = ("Word documents", "PowerPoint decks", "Excel workbooks", "PDF files")
+#: Each office capa's own skill: fetch a file from its drive and put it back.
+_FILES = {
+    "google_workspace": "Work on a Drive file",
+    "microsoft365": "Work on a OneDrive or SharePoint file",
+}
 
 
 async def test_an_admin_edit_does_not_reach_auto_assigned_agents(
