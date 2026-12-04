@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.oauth.certificates import generate_key_pair
 from oc8.oauth.errors import OAuthError
 from oc8.oauth.http import get_client
 from oc8.oauth.providers import get_provider
@@ -39,8 +40,40 @@ from oc8.secrets.service import store_secret
 
 ProvisionFn = Callable[[AsyncSession, uuid.UUID, dict[str, str]], Awaitable[m.OAuthConnection]]
 
-#: Microsoft app-only auth needs exactly these three from whoever collects them.
+#: The fields the Microsoft provisioner reads from whoever collects them. The
+#: client secret only when the app signs in with one; `auth_method` picks
+#: between that and a certificate oc8 generates itself.
 _MICROSOFT_FIELDS = ("azure_tenant_id", "client_id", "client_secret")
+
+#: How an app connection proves itself at the token endpoint: a certificate
+#: whose key pair oc8 generates (the private key only ever in the secret store),
+#: or a client secret the admin copied from the provider.
+_AUTH_CERTIFICATE = "certificate"
+_AUTH_CLIENT_SECRET = "client_secret"
+_AUTH_METHODS = (_AUTH_CERTIFICATE, _AUTH_CLIENT_SECRET)
+
+
+def _app_auth_method(values: dict[str, str], existing: m.OAuthConnection | None) -> str:
+    """The sign-in method a submission asks for.
+
+    Named explicitly, it wins. Left out (an older form, the service-connection
+    endpoint, a resubmission that never showed the choice), an existing
+    connection keeps the method it already has -- so a working client-secret
+    connection is never switched to a certificate nobody has uploaded -- and a
+    new one uses a secret when one was given, else a certificate.
+    """
+    chosen = values.get("auth_method", "").strip()
+    if chosen:
+        if chosen not in _AUTH_METHODS:
+            raise ValueError(
+                f"auth_method must be one of {', '.join(_AUTH_METHODS)}, not {chosen!r}"
+            )
+        return chosen
+    if existing is not None:
+        if existing.grant_type == "client_certificate":
+            return _AUTH_CERTIFICATE
+        return _AUTH_CLIENT_SECRET
+    return _AUTH_CLIENT_SECRET if values.get("client_secret", "").strip() else _AUTH_CERTIFICATE
 
 
 def _require(values: dict[str, str], keys: tuple[str, ...]) -> None:
@@ -84,19 +117,24 @@ async def _prove_graph_access(token: str) -> None:
 async def _provision_microsoft(
     db: AsyncSession, tenant_id: uuid.UUID, values: dict[str, str]
 ) -> m.OAuthConnection:
-    """Create -- or update in place -- the client_credentials connection for one
-    Azure app registration.
+    """Create -- or update in place -- the app-only connection for one Azure
+    app registration, signing in with a client secret or a certificate.
 
     Resubmitting the same form with a rotated client secret must land on the
     SAME row: OAuthConnection is unique on (tenant_id, provider, account_label)
     and everything that already points at the connection (an McpConnection's
     `oauth_connection_id`, a DataSource) points at its id, so a second row would
     either fail the constraint or orphan those references.
+
+    A certificate is generated here the first time a connection signs in with
+    one. The far side cannot know a key pair made a moment ago, so that first
+    submission proves nothing: the connection is left `needs_reauth` until the
+    admin has registered the public certificate and submits again, which reuses
+    the same key pair (never a new one the admin was not shown) and proves it.
     """
-    _require(values, _MICROSOFT_FIELDS)
+    _require(values, ("azure_tenant_id", "client_id"))
     azure_tenant_id = values["azure_tenant_id"].strip()
     client_id = values["client_id"].strip()
-    client_secret = values["client_secret"].strip()
 
     existing = (
         await db.execute(
@@ -108,6 +146,18 @@ async def _provision_microsoft(
             )
         )
     ).scalar_one_or_none()
+
+    method = _app_auth_method(values, existing)
+    if method == _AUTH_CLIENT_SECRET:
+        _require(values, ("client_secret",))
+    grant_type = "client_certificate" if method == _AUTH_CERTIFICATE else "client_credentials"
+    # A certificate already registered for this connection is kept: replacing
+    # it would break sign-in until the admin uploaded the new one.
+    kept_certificate = (
+        existing.provider_metadata.get("certificate_pem")
+        if existing is not None and existing.grant_type == "client_certificate"
+        else None
+    )
 
     if existing is not None:
         conn = existing
@@ -121,7 +171,7 @@ async def _provision_microsoft(
 
             await reset_cursors_on_login(db, LoginTarget("oauth", conn.id))
         conn.azure_tenant_id = azure_tenant_id
-        conn.grant_type = "client_credentials"
+        conn.grant_type = grant_type
         conn.status = "active"
         # A rotated secret makes the cached access token worthless; clearing the
         # expiry forces get_access_token below to re-mint rather than hand back
@@ -144,30 +194,57 @@ async def _provision_microsoft(
                 uuid.uuid4()
             ),  # placeholder id; replaced below once conn.id exists
             client_source="tenant",
-            grant_type="client_credentials",
+            grant_type=grant_type,
             azure_tenant_id=azure_tenant_id,
             status="active",
         )
         db.add(conn)
         await db.flush()  # now conn.id is real
         conn.access_secret_ref = access_ref(conn.id)
-        conn.refresh_secret_ref = refresh_ref(conn.id)  # holds the client secret, see Task 2
+        # Holds the client secret, or the certificate's private key.
+        conn.refresh_secret_ref = refresh_ref(conn.id)
 
     assert conn.refresh_secret_ref is not None
-    await store_secret(
-        db,
-        tenant_id=tenant_id,
-        name=conn.refresh_secret_ref,
-        value=client_secret,
-        kind="oauth_token",
-    )
+    metadata = {k: v for k, v in (conn.provider_metadata or {}).items() if k != "certificate_pem"}
+    if method == _AUTH_CLIENT_SECRET:
+        await store_secret(
+            db,
+            tenant_id=tenant_id,
+            name=conn.refresh_secret_ref,
+            value=values["client_secret"].strip(),
+            kind="oauth_token",
+        )
+        conn.provider_metadata = metadata
+    elif kept_certificate:
+        conn.provider_metadata = {**metadata, "certificate_pem": kept_certificate}
+    else:
+        private_key_pem, certificate_pem = generate_key_pair(f"oc8 {client_id}")
+        await store_secret(
+            db,
+            tenant_id=tenant_id,
+            name=conn.refresh_secret_ref,
+            value=private_key_pem,
+            kind="oauth_token",
+        )
+        conn.provider_metadata = {**metadata, "certificate_pem": certificate_pem}
+        conn.status = "needs_reauth"
+        await db.flush()
+        return conn
     await db.flush()
 
     # Prove the credential actually works before the caller commits -- a bad
     # client secret must fail here, not at first sync (same discipline as
     # gdrive_source's own validate() being called at source-creation time).
     # OAuthError propagates: the caller decides how to report and unwind it.
-    token = await get_access_token(db, tenant_id=tenant_id, connection_id=conn.id)
+    try:
+        token = await get_access_token(db, tenant_id=tenant_id, connection_id=conn.id)
+    except OAuthError as exc:
+        if method == _AUTH_CERTIFICATE:
+            raise OAuthError(
+                f"{exc} -- check that this connection's certificate is registered with the "
+                "app registration, then submit again"
+            ) from exc
+        raise
     await _prove_graph_access(token)
     return conn
 

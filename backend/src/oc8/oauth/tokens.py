@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.oauth import certificates
 from oc8.oauth.client import ResolvedClient, resolve_client
 from oc8.oauth.errors import (
     OAuthAccountUnresolved,
@@ -288,8 +289,8 @@ async def get_access_token(
     db: AsyncSession, *, tenant_id: uuid.UUID, connection_id: uuid.UUID
 ) -> str:
     """Return a token valid for at least `EXPIRY_SKEW_SECONDS`, refreshing (or,
-    for a client_credentials/service_account row, re-minting from the stored
-    long-lived credential) if needed.
+    for a client_credentials/client_certificate/service_account row, re-minting
+    from the stored long-lived credential) if needed.
 
     The refresh/re-mint path takes a row lock (`FOR UPDATE`) so two concurrent
     syncs on the same connection cannot both refresh: the provider may rotate
@@ -318,6 +319,8 @@ async def get_access_token(
         return await _mint_service_account(db, conn)
     if conn.grant_type == "client_credentials":
         return await _mint_client_credentials(db, conn)
+    if conn.grant_type == "client_certificate":
+        return await _mint_client_certificate(db, conn)
     if conn.grant_type == "device_code":
         return await _refresh_device_code(db, conn)
 
@@ -378,6 +381,52 @@ async def _mint_client_credentials(db: AsyncSession, conn: m.OAuthConnection) ->
                 "scope": provider.app_scope,
             },
             url=_token_url_for(conn),
+        )
+    )
+    await persist_tokens(db, tenant_id=conn.tenant_id, connection_id=conn.id, tokens=tokens)
+    conn.expires_at = expiry_from(tokens.expires_in)
+    await db.flush()
+    return tokens.access_token
+
+
+async def _mint_client_certificate(db: AsyncSession, conn: m.OAuthConnection) -> str:
+    """Re-mint with a client assertion signed by the connection's own key.
+
+    The same client_credentials grant as `_mint_client_credentials`, but the
+    app proves itself with an RS256 JWT instead of a shared secret: some
+    resource APIs accept only tokens issued that way. `refresh_secret_ref`
+    holds the private key, `provider_metadata["certificate_pem"]` the public
+    certificate the identity provider knows it by. Either missing fails closed:
+    nothing is posted without both halves."""
+    if conn.refresh_secret_ref is None:
+        raise OAuthError(f"connection {conn.id} has no private key stored")
+    certificate_pem = (conn.provider_metadata or {}).get("certificate_pem")
+    if not isinstance(certificate_pem, str) or not certificate_pem:
+        raise OAuthError(f"connection {conn.id} has no certificate recorded")
+    private_key_pem = await resolve_secret(
+        db, tenant_id=conn.tenant_id, ref=conn.refresh_secret_ref
+    )
+    provider = get_provider(conn.provider)
+    if not provider.app_scope:
+        raise OAuthError(f"provider {conn.provider} has no app-only scope")
+    token_url = _token_url_for(conn)
+    assertion = certificates.client_assertion(
+        client_id=conn.account_label,
+        token_url=token_url,
+        private_key_pem=private_key_pem,
+        certificate_pem=certificate_pem,
+    )
+    tokens = _parse(
+        await _post_token(
+            conn.provider,
+            {
+                "grant_type": "client_credentials",
+                "client_id": conn.account_label,
+                "client_assertion_type": certificates.CLIENT_ASSERTION_TYPE,
+                "client_assertion": assertion,
+                "scope": provider.app_scope,
+            },
+            url=token_url,
         )
     )
     await persist_tokens(db, tenant_id=conn.tenant_id, connection_id=conn.id, tokens=tokens)

@@ -15,3 +15,7 @@ kind = "text"
 key = "client_secret"
 label = "Client secret"
 kind = "password"
+# Empty when the app signs in with a certificate oc8 generates (the setup
+# form's "Sign-in method"): there is then no secret to store.
+required = false
+help = "Only when the app signs in with a client secret. Leave empty for certificate sign-in."

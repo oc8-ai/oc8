@@ -26,6 +26,7 @@ from oc8.api.v1.connections import _oauth_dto, caller_member, may_manage_integra
 from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, VIEW, perm
 from oc8.config import get_settings
 from oc8.connections.revoke import revoke_oauth_connection
+from oc8.oauth import certificates
 from oc8.oauth.client import ResolvedClient, resolve_client
 from oc8.oauth.errors import (
     OAuthAccountUnresolved,
@@ -64,6 +65,9 @@ router = APIRouter()
 
 
 def _to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
+    certificate_pem = (conn.provider_metadata or {}).get("certificate_pem")
+    if conn.grant_type != "client_certificate" or not isinstance(certificate_pem, str):
+        certificate_pem = None
     return OAuthConnectionDTO(
         id=str(conn.id),
         provider=conn.provider,
@@ -73,6 +77,17 @@ def _to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
         client_source=conn.client_source,
         expires_at=str(conn.expires_at) if conn.expires_at else None,
         created_at=str(conn.created_at),
+        grant_type=conn.grant_type,
+        certificate_pem=certificate_pem,
+        certificate_thumbprint=certificates.thumbprint_hex(certificate_pem)
+        if certificate_pem
+        else None,
+        certificate_thumbprint_s256=certificates.thumbprint_s256(certificate_pem)
+        if certificate_pem
+        else None,
+        certificate_expires_at=certificates.not_valid_after(certificate_pem).isoformat()
+        if certificate_pem
+        else None,
     )
 
 

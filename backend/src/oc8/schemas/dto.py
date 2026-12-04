@@ -2165,6 +2165,16 @@ class OAuthConnectionDTO(CamelModel):
     client_source: str
     expires_at: str | None = None
     created_at: str
+    grant_type: str = "authorization_code"
+    #: Only for a connection that signs in with a certificate: the PUBLIC
+    #: certificate to register with the identity provider, its SHA-1
+    #: thumbprint as admin portals list it (upper-case hex), its SHA-256
+    #: thumbprint (base64url, the `x5t#S256` value) and when it expires. The
+    #: private key never leaves the secret store.
+    certificate_pem: str | None = None
+    certificate_thumbprint: str | None = None
+    certificate_thumbprint_s256: str | None = None
+    certificate_expires_at: str | None = None
 
 
 class ConnectableIntegrationDTO(CamelModel):
