@@ -1251,7 +1251,36 @@ def test_view_images_locally_refuses_a_huge_image(
     monkeypatch.setattr("oc8.isolated_shell.VIEW_IMAGE_MAX_BYTES", 32)
     result = _view_images_locally({"paths": ["/workspace/tmp/huge.png"]}, root=str(root))
     assert result["images"] == []
-    assert "an image may have up to" in result["errors"][0]["reason"]
+    assert "an image can be handed over up to" in result["errors"][0]["reason"]
+
+
+def test_view_images_locally_never_reads_an_image_past_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size comes from the file's stat: an oversized image is refused
+    before a byte of it is read, not after up to 25 MiB were loaded."""
+    root = _view_workspace(tmp_path)
+    (root / "tmp" / "huge.png").write_bytes(_PNG + b"\x00" * 64)
+    monkeypatch.setattr("oc8.isolated_shell.VIEW_IMAGE_MAX_BYTES", 32)
+
+    def no_read(*args: object, **kwargs: object) -> object:
+        raise AssertionError("an oversized image was opened for reading")
+
+    monkeypatch.setattr("oc8.isolated_shell.os.fdopen", no_read)
+    result = _view_images_locally({"paths": ["/workspace/tmp/huge.png"]}, root=str(root))
+    assert result["images"] == []
+    assert "is 93 bytes; an image can be handed over up to" in result["errors"][0]["reason"]
+
+
+def test_the_shell_s_view_images_limits_match_the_control_plane_s() -> None:
+    """The shell runs in the agent's image without oc8 installed, so it keeps
+    its own copy of the limits; the control plane checks again by its own."""
+    from oc8 import isolated_shell
+    from oc8.agent import view_images
+
+    assert isolated_shell.VIEW_IMAGE_MAX_BYTES == view_images.MAX_IMAGE_BYTES
+    assert isolated_shell.VIEW_IMAGES_MAX_PATHS == view_images.MAX_PATHS
+    assert isolated_shell.VIEW_IMAGE_MAX_BYTES == 2 * 1024 * 1024
 
 
 def test_view_images_locally_refuses_ten_paths_without_reading_any(tmp_path: Path) -> None:

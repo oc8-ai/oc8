@@ -112,11 +112,29 @@ def test_the_server_never_trusts_the_shell() -> None:
     assert images == []
     reasons = dict(errors)
     assert reasons["/workspace/a.png"] == "not a PNG, JPEG or WebP image"
-    assert "larger than 5 MB" in reasons["/workspace/b.png"]
+    assert "larger than 2 MB" in reasons["/workspace/b.png"]
     assert "base64" in reasons["/workspace/c.png"]
     assert reasons["/etc/shadow.png"] == "not one of the paths asked for"
     assert "outside the workspace" in reasons["/workspace/d.png"]
     assert describe(images, errors).startswith("ERROR: no image could be shown.")
+
+
+def test_an_image_wider_or_taller_than_8000_pixels_is_refused() -> None:
+    paths = ["/workspace/wide.png", "/workspace/tall.png", "/workspace/ok.png"]
+    result = {
+        "images": [
+            {"path": "/workspace/wide.png", "data_b64": b64(png(8001, 100))},
+            {"path": "/workspace/tall.png", "data_b64": b64(png(100, 9000))},
+            {"path": "/workspace/ok.png", "data_b64": b64(png(8000, 8000))},
+        ]
+    }
+    checked = check_local_result({"paths": paths}, result)
+    assert not isinstance(checked, str)
+    images, errors = checked
+    assert [i.path for i in images] == ["/workspace/ok.png"]
+    reasons = dict(errors)
+    assert reasons["/workspace/wide.png"].startswith("8001x100 pixels; an image may be at most 8000")
+    assert reasons["/workspace/tall.png"].startswith("100x9000 pixels")
 
 
 def test_the_tool_text_names_the_images_and_never_holds_their_bytes() -> None:

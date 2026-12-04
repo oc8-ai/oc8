@@ -43,8 +43,14 @@ if TYPE_CHECKING:
 VIEW_IMAGES = "view_images"
 #: The most paths one call may name.
 MAX_PATHS = 4
-#: The most bytes one image may have, decoded.
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+#: The most bytes one image may have, decoded. Anthropic refuses an image over
+#: 5 MB of base64 (about 3.75 MB decoded) and a request over 32 MB: 2 MiB
+#: each keeps one image well under the first and the stored images (at most
+#: `KEEP_VIEWED_IMAGES`, about 11 MB of base64) well under the second.
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
+#: The widest or tallest an image may be, in pixels (Anthropic refuses a side
+#: over 8000 px).
+MAX_IMAGE_SIDE = 8000
 #: How many tool-viewed images the stored transcript keeps.
 KEEP_VIEWED_IMAGES = 4
 #: The marker on a tool-viewed image part in the transcript's JSON form.
@@ -153,8 +159,9 @@ def check_local_result(
     show with why -- or why the whole call is refused.
 
     Nothing the shell says is taken on trust: an image for a path the call did
-    not name, bytes that are not base64, larger than `MAX_IMAGE_BYTES` or not a
-    PNG, JPEG or WebP are each refused here, whatever the shell claimed."""
+    not name, bytes that are not base64, larger than `MAX_IMAGE_BYTES`, not a
+    PNG, JPEG or WebP, or wider or taller than `MAX_IMAGE_SIDE` pixels are
+    each refused here, whatever the shell claimed."""
     paths = requested_paths(arguments)
     if isinstance(paths, str):
         return paths
@@ -208,6 +215,12 @@ def _refusal(raw: Any) -> tuple[bytes, str] | str:
     content_type = sniff_image(data)
     if content_type is None:
         return "not a PNG, JPEG or WebP image"
+    size = image_size(data, content_type)
+    if size is not None and max(size) > MAX_IMAGE_SIDE:
+        return (
+            f"{size[0]}x{size[1]} pixels; an image may be at most "
+            f"{MAX_IMAGE_SIDE} pixels wide and tall"
+        )
     return data, content_type
 
 

@@ -335,11 +335,17 @@ class WorkspaceFileRefused(Exception):
     """A file argument's workspace path this shell will not hand over."""
 
 
-def read_workspace_file(path: str, *, root: str) -> bytes:
+def read_workspace_file(
+    path: str, *, root: str, max_bytes: int | None = None, what: str = "a file"
+) -> bytes:
     """The bytes of the plain file `path` (`/workspace/...`) names under `root`.
 
     The path must stay inside the workspace once every symlink and `..` is
-    resolved, and name a regular file no larger than the run-file cap."""
+    resolved, and name a regular file no larger than `max_bytes` (the
+    run-file cap unless the caller asks for less). The size is checked
+    before a byte is read, and never more than `max_bytes + 1` are read."""
+    if max_bytes is None:
+        max_bytes = MAX_WORKSPACE_FILE_BYTES
     if not path.startswith(WORKSPACE_PATH) or "\x00" in path:
         raise WorkspaceFileRefused(f"{path!r} is not under {WORKSPACE_PATH}")
     workspace = os.path.realpath(root)
@@ -354,17 +360,17 @@ def read_workspace_file(path: str, *, root: str) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise WorkspaceFileRefused(f"{path!r} is not a plain file")
-        if info.st_size > MAX_WORKSPACE_FILE_BYTES:
+        if info.st_size > max_bytes:
             raise WorkspaceFileRefused(
-                f"{path!r} is {info.st_size} bytes; a file can be handed over up to "
-                f"{MAX_WORKSPACE_FILE_BYTES // (1024 * 1024)} MB"
+                f"{path!r} is {info.st_size} bytes; {what} can be handed over up to "
+                f"{max_bytes // (1024 * 1024)} MB"
             )
     except BaseException:
         os.close(fd)
         raise
     with os.fdopen(fd, "rb") as fh:
-        data = fh.read(MAX_WORKSPACE_FILE_BYTES + 1)
-    if len(data) > MAX_WORKSPACE_FILE_BYTES:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
         raise WorkspaceFileRefused(f"{path!r} grew past the cap while it was read")
     return data
 
@@ -372,7 +378,7 @@ def read_workspace_file(path: str, *, root: str) -> bytes:
 #: view_images: the most paths one call may name, and the most bytes one image
 #: may have. Mirrors `oc8.agent.view_images` (the control plane checks again).
 VIEW_IMAGES_MAX_PATHS = 4
-VIEW_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+VIEW_IMAGE_MAX_BYTES = 2 * 1024 * 1024
 
 
 def sniff_image(data: bytes) -> str | None:
@@ -404,18 +410,13 @@ def _view_images_locally(arguments: Any, *, root: str) -> dict[str, Any]:
         return {"images": images, "errors": [{"path": "", "reason": reason}]}
     for path in dict.fromkeys(paths):
         try:
-            data = read_workspace_file(path, root=root)
+            # The size is checked from the file's stat before it is read: an
+            # oversized image is never loaded into memory.
+            data = read_workspace_file(
+                path, root=root, max_bytes=VIEW_IMAGE_MAX_BYTES, what="an image"
+            )
         except WorkspaceFileRefused as exc:
             errors.append({"path": path, "reason": str(exc)})
-            continue
-        if len(data) > VIEW_IMAGE_MAX_BYTES:
-            errors.append(
-                {
-                    "path": path,
-                    "reason": f"{len(data)} bytes; an image may have up to "
-                    f"{VIEW_IMAGE_MAX_BYTES // (1024 * 1024)} MB",
-                }
-            )
             continue
         content_type = sniff_image(data)
         if content_type is None:

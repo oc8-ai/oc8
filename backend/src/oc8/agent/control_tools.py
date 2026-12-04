@@ -759,7 +759,8 @@ VIEW_IMAGES = NeutralTool(
     name=view_images.VIEW_IMAGES,
     description=(
         "Look at up to 4 images from your container: PNG, JPEG or WebP files "
-        "under /workspace/, at most 5 MB each. Use it to check your own work "
+        "under /workspace/, at most 2 MB and 8000 pixels a side each. Use it "
+        "to check your own work "
         "visually -- render a slide, chart or page to an image (for example "
         "under /workspace/tmp/), view it, fix what looks wrong, view it again. "
         "The images arrive as the next message, after every tool result of "
@@ -791,7 +792,7 @@ VIEW_RUN_IMAGES = NeutralTool(
     name=view_images.VIEW_IMAGES,
     description=(
         "Look at up to 4 images among this run's files: PNG, JPEG or WebP, at "
-        "most 5 MB each, named by file id (from write_output_file or a tool "
+        "most 2 MB and 8000 pixels a side each, named by file id (from write_output_file or a tool "
         "result that kept a file), `file:<id>`, or the file's name when it is "
         "unique. Use it to check your own work visually -- view a rendered "
         "slide, chart or page, fix what looks wrong, view it again. The images "
