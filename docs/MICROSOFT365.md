@@ -59,6 +59,12 @@ Both are GUIDs (`8f3c…-…-…-…-…`). Copy them somewhere for a moment.
 
 ## 2. Create a client secret
 
+> **Using the knowledge base with SharePoint permissions?** Then the app signs
+> in with a **certificate** instead, and you can skip this step: oc8 creates
+> the certificate for you in step 6. See
+> [Knowledge that follows SharePoint permissions](#knowledge-that-follows-sharepoint-permissions).
+> A certificate works for every tool too, and is the form's default.
+
 1. Still inside the app registration, choose **Certificates & secrets** in the
    left menu.
 2. **Client secrets** tab → **New client secret**.
@@ -97,6 +103,7 @@ not the secret; you want the *Value*.)
 | Read, create, update, cancel calendar events; respond to invites; free/busy | `Calendars.ReadWrite` |
 | Read SharePoint / OneDrive files (also used by the knowledge base) | `Sites.Read.All`, `Files.Read.All` |
 | Also write, upload or replace those files | `Sites.ReadWrite.All`, `Files.ReadWrite.All` |
+| Let the knowledge base follow SharePoint permissions | `GroupMember.Read.All`, `User.Read.All`, plus **SharePoint** `Sites.Read.All` — see [below](#knowledge-that-follows-sharepoint-permissions) |
 | List a team's channels | `Team.ReadBasic.All` |
 | List a user's Teams chats | `Chat.Read.All` |
 | Search and read contacts | `Contacts.Read` |
@@ -187,7 +194,8 @@ Capas → **Microsoft 365** → *Connect Microsoft 365*.
 |---|---|
 | **Azure AD tenant ID** | *Directory (tenant) ID* from step 1 |
 | **Application (client) ID** | *Application (client) ID* from step 1 |
-| **Client secret** | the **Value** from step 2 |
+| **Client secret** | the **Value** from step 2 (client-secret sign-in only) |
+| **Sign-in method** | `certificate` (default, needed for SharePoint permissions) or `client_secret` |
 | **Department** | which department's agents get these tools |
 | **Default mailbox** | see below — optional, but usually wanted |
 | **SharePoint site IDs** | from step 5, or leave empty |
@@ -201,6 +209,78 @@ second connection; it does not move the first one.
 Submitting the form checks the credentials against Microsoft before saving
 anything. If it comes back with an error, nothing was stored — fix the cause and
 submit again.
+
+With **Sign-in method** `certificate`, the first submit does not finish the
+setup: it shows a certificate to upload first. See the next section.
+
+---
+
+## Knowledge that follows SharePoint permissions
+
+A SharePoint or OneDrive data source can follow SharePoint's own permissions:
+each document then reaches only the people SharePoint lets read it. What people
+see is explained in [Source permissions](user/ui/knowledge-source-access.md).
+New Microsoft 365 sources have **Follow source permissions** on; sources
+created before oc8 0.46.0 keep it off until you turn it on in the source's
+edit drawer.
+
+It needs three things on the Microsoft side.
+
+**1. A certificate, not a client secret.** oc8 reads classic SharePoint site
+groups (Owners, Members, Visitors) through SharePoint's own REST API, and that
+API accepts only app tokens issued for a certificate. With a client secret,
+every document shared only through a site group stays hidden.
+
+1. In the oc8 form, leave **Sign-in method** at `certificate` and submit.
+2. oc8 creates a key pair and shows the public certificate: copy it or click
+   **Download .cer**. The private key stays in oc8's secret store and is never
+   shown or exported.
+3. In the app registration, **Certificates & secrets** → **Certificates** →
+   **Upload certificate**, and pick the `.cer` file. The thumbprint the portal
+   shows matches the SHA-1 thumbprint oc8 shows.
+4. Back in oc8, click **Verify**. oc8 signs in once with the certificate and
+   saves the connection.
+
+The panel shows the certificate's expiry: diarise it as you would a secret's.
+Switching a working client-secret connection to a certificate stops it until
+the certificate is verified.
+
+**2. Read-only permissions, consented again.** On top of `Sites.Read.All` and
+`Files.Read.All` from step 3, add these **Application** permissions:
+
+| API | Permission | What oc8 reads with it |
+|---|---|---|
+| Microsoft Graph | `GroupMember.Read.All` | the groups a person belongs to (`transitiveMemberOf`, nested groups included), and the owners of a Microsoft 365 group |
+| Microsoft Graph | `User.Read.All` | whether a person is a member or a guest (`userType`), and the object id of a SharePoint site user |
+| SharePoint (*Office 365 SharePoint Online*, under **APIs my organization uses** or **Microsoft APIs**) | `Sites.Read.All` | the members of classic site groups |
+
+Then **Grant admin consent** again (step 4): a permission added later is not
+granted until you click it. oc8 needs **no** `Sites.FullControl.All` and no
+write permission for this.
+
+**3. Each person connects their own Microsoft account** on the Connections
+page (see *Letting people connect their Microsoft or Google account* in
+[DEPLOY.md](DEPLOY.md)). oc8 knows who a person is in Microsoft 365 only from
+their own sign-in in the same tenant — never from their e-mail address. Without
+it, a person sees only the documents the whole organisation may read.
+
+**How fast changes reach oc8.**
+
+- **Content** — new, changed, moved or deleted files — arrives with the source's
+  sync schedule. Set one on the data source; every 15 minutes is a good choice.
+- **Permissions** — a share added or removed, a change to a site group — are
+  read again by a permission check every night at 03:00 (organisation time), or
+  on the source's own access schedule. Without `Sites.FullControl.All`,
+  Microsoft's change feed does not report sharing changes, so this check is
+  what picks them up.
+- **A person with their own Microsoft login** also gets a live check: right
+  before an answer, oc8 asks Microsoft, with that person's own login, whether
+  they can still open each of the top 10 documents. A revoke takes effect at
+  once.
+
+**Tools are not filtered.** This applies to the knowledge base only. An
+agent's Microsoft 365 tools on this connection read what the app can read. Use
+per-person logins where tools must respect each person's access.
 
 ---
 
@@ -280,6 +360,8 @@ registration:
 | It worked for a year and then stopped | The client secret expired. Step 2, then paste the new value into the same form. |
 | Setup succeeds but agents have no Microsoft 365 tools at all | No **Department** was chosen, or the agent is in a different one. |
 | *"no userId given and no default_user configured for this connection"* | Set a **Default mailbox**, or have the agent name one per call. |
+| A document is in the knowledge base but nobody finds it | The source follows SharePoint permissions and the document is shared with no one oc8 can name. The data source card lists why (classic site group, site user without a directory id, permissions unreadable, no permissions delivered). See [Source permissions](user/ui/knowledge-source-access.md#documents-nobody-can-see). |
+| Every document shared through a site group is hidden | The app signs in with a client secret, or the **SharePoint** `Sites.Read.All` permission is missing or not consented. See [Knowledge that follows SharePoint permissions](#knowledge-that-follows-sharepoint-permissions). |
 | A `.docx` or `.xlsx` in SharePoint never appears in the knowledge base | It is corrupt, password-protected, or over 5 MB. Such files are skipped and logged; the rest of the sync continues. |
 | The agent cannot send a Teams message and no permission seems to help | It never can. Microsoft Graph has no Application permission for posting a Teams channel or chat message, so oc8 ships no such tool. See step 3. |
 | *"Microsoft Graph item not found (HTTP 404)"* on the knowledge base | A SharePoint site ID is mistyped. Site IDs are only checked for reachability at setup, not one by one. |
