@@ -335,11 +335,17 @@ class WorkspaceFileRefused(Exception):
     """A file argument's workspace path this shell will not hand over."""
 
 
-def read_workspace_file(path: str, *, root: str) -> bytes:
+def read_workspace_file(
+    path: str, *, root: str, max_bytes: int | None = None, what: str = "a file"
+) -> bytes:
     """The bytes of the plain file `path` (`/workspace/...`) names under `root`.
 
     The path must stay inside the workspace once every symlink and `..` is
-    resolved, and name a regular file no larger than the run-file cap."""
+    resolved, and name a regular file no larger than `max_bytes` (the
+    run-file cap unless the caller asks for less). The size is checked
+    before a byte is read, and never more than `max_bytes + 1` are read."""
+    if max_bytes is None:
+        max_bytes = MAX_WORKSPACE_FILE_BYTES
     if not path.startswith(WORKSPACE_PATH) or "\x00" in path:
         raise WorkspaceFileRefused(f"{path!r} is not under {WORKSPACE_PATH}")
     workspace = os.path.realpath(root)
@@ -354,19 +360,76 @@ def read_workspace_file(path: str, *, root: str) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise WorkspaceFileRefused(f"{path!r} is not a plain file")
-        if info.st_size > MAX_WORKSPACE_FILE_BYTES:
+        if info.st_size > max_bytes:
             raise WorkspaceFileRefused(
-                f"{path!r} is {info.st_size} bytes; a file can be handed over up to "
-                f"{MAX_WORKSPACE_FILE_BYTES // (1024 * 1024)} MB"
+                f"{path!r} is {info.st_size} bytes; {what} can be handed over up to "
+                f"{max_bytes // (1024 * 1024)} MB"
             )
     except BaseException:
         os.close(fd)
         raise
     with os.fdopen(fd, "rb") as fh:
-        data = fh.read(MAX_WORKSPACE_FILE_BYTES + 1)
-    if len(data) > MAX_WORKSPACE_FILE_BYTES:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
         raise WorkspaceFileRefused(f"{path!r} grew past the cap while it was read")
     return data
+
+
+#: view_images: the most paths one call may name, and the most bytes one image
+#: may have. Mirrors `oc8.agent.view_images` (the control plane checks again).
+VIEW_IMAGES_MAX_PATHS = 4
+VIEW_IMAGE_MAX_BYTES = 2 * 1024 * 1024
+
+
+def sniff_image(data: bytes) -> str | None:
+    """The content type the bytes are (PNG, JPEG or WebP), or None.
+    Mirrors `oc8.agent.view_images.sniff_image`."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _view_images_locally(arguments: Any, *, root: str) -> dict[str, Any]:
+    """view_images' `local_result`: each requested workspace image's bytes,
+    and why any other could not be read. Only /workspace paths, through
+    `read_workspace_file`; only PNG, JPEG or WebP by their bytes, never by
+    their name; at most `VIEW_IMAGE_MAX_BYTES` each, `VIEW_IMAGES_MAX_PATHS`
+    per call."""
+    images: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
+    paths = arguments.get("paths") if isinstance(arguments, dict) else None
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+        reason = f"paths must be a list of 1 to {VIEW_IMAGES_MAX_PATHS} /workspace/... paths"
+        return {"images": images, "errors": [{"path": "", "reason": reason}]}
+    if len(paths) > VIEW_IMAGES_MAX_PATHS:
+        reason = f"at most {VIEW_IMAGES_MAX_PATHS} images per call; {len(paths)} were given"
+        return {"images": images, "errors": [{"path": "", "reason": reason}]}
+    for path in dict.fromkeys(paths):
+        try:
+            # The size is checked from the file's stat before it is read: an
+            # oversized image is never loaded into memory.
+            data = read_workspace_file(
+                path, root=root, max_bytes=VIEW_IMAGE_MAX_BYTES, what="an image"
+            )
+        except WorkspaceFileRefused as exc:
+            errors.append({"path": path, "reason": str(exc)})
+            continue
+        content_type = sniff_image(data)
+        if content_type is None:
+            errors.append({"path": path, "reason": "not a PNG, JPEG or WebP image"})
+            continue
+        images.append(
+            {
+                "path": path,
+                "content_type": content_type,
+                "data_b64": base64.b64encode(data).decode(),
+            }
+        )
+    return {"images": images, "errors": errors}
 
 
 def _file_slots(node: Any, path: list[Any]) -> list[tuple[Any, Any]]:
@@ -576,7 +639,7 @@ def main() -> int:
                     args_preview = _preview(json.dumps(tc.get("arguments", {}), default=str))
                     log(f"step {step_no}: calling tool {tc['name']} args={args_preview}")
                     name = tc["name"]
-                    if name in ("run_shell", "run_program"):
+                    if name in ("run_shell", "run_program", "view_images"):
                         if _flush_batch():
                             return 0
                         body: dict[str, Any] = {
@@ -596,6 +659,11 @@ def main() -> int:
                         elif name == "run_shell":
                             body["local_result"] = _run_shell_locally(
                                 str(tc.get("arguments", {}).get("command", ""))
+                            )
+                        elif name == "view_images":
+                            # Bytes go only into the POST body, never a log line.
+                            body["local_result"] = _view_images_locally(
+                                tc.get("arguments", {}), root=workspace
                             )
                         else:
                             body["local_result"] = _run_program_locally(

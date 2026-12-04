@@ -251,3 +251,50 @@ async def test_a_stream_that_only_reasoned_and_closed_falls_over(
         ]  # fmt: skip
     assert "".join(c.text for c in chunks) == "Antwort"
     assert good.called is True
+
+
+async def test_a_request_with_images_never_falls_over_to_a_model_that_cannot_see_them(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """view_images: a fallback without vision would drop or refuse the image.
+    It is skipped; the next one that sees images answers."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        blind = await _model_config(db, tenant, model="text-only")
+        eyes = await _model_config(db, tenant, model="sees", params={"supports_vision": True})
+        primary = await _model_config(
+            db,
+            tenant,
+            params={"supports_vision": True},
+            fallbacks=[str(blind.id), str(eyes.id)],
+        )
+
+        router = ModelRouter(get_settings())
+        asked: list[str] = []
+        good = _RecordingAdapter([CompletionChunk(text="gesehen", usage=Usage(1, 1))])
+        adapters = iter([_FailsBeforeAnyChunk(), good])
+
+        def _adapter(*a: Any, **k: Any) -> Any:
+            return next(adapters)
+
+        monkeypatch.setattr(router, "_adapter", _adapter)
+        real_resolve = router.resolve
+
+        def _resolve(provider: str, model: str, api_key: str | None = None) -> Any:
+            asked.append(model)
+            return real_resolve(provider, model, api_key)
+
+        monkeypatch.setattr(router, "resolve", _resolve)
+        chunks = [
+            c
+            async for c in stream_completion_with_fallback(
+                db, router, tenant_id=tenant, agent_id=uuid.uuid4(), primary=primary,
+                no_config_provider="openai", no_config_model="gpt-4o",
+                messages=[NeutralMessage(role="user", content="hi")], tools=[],
+                params=ModelParams(), request_id=uuid.uuid4(), contains_restricted=False,
+                needs_vision=True,
+            )
+        ]
+    assert "".join(c.text for c in chunks) == "gesehen"
+    assert "text-only" not in asked
+    assert asked[-1] == "sees"

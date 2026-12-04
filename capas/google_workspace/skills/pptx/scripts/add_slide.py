@@ -87,6 +87,23 @@ def get_next_slide_number(slides_dir: Path) -> int:
     return max(existing) + 1 if existing else 1
 
 
+def part_name(value: str | None) -> str | None:
+    """The bare part name of `value`: a model often passes the slide or layout
+    as a path (`ppt/slideLayouts/slideLayout1.xml`, `unpacked/ppt/slides/slide2.xml`)
+    where the script wants `slideLayout1.xml` / `slide2.xml`."""
+    if not value:
+        return value
+    return value.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _available(folder: Path, prefix: str) -> str:
+    names = sorted(
+        (f.name for f in folder.glob(f"{prefix}*.xml")),
+        key=lambda n: int(re.sub(r"\D", "", n) or 0),
+    )
+    return ", ".join(names) if names else "none"
+
+
 def parse_source(source: str) -> tuple[str, str | None]:
     if source.startswith("slideLayout") and source.endswith(".xml"):
         return ("layout", source)
@@ -100,7 +117,10 @@ def create_slide_from_layout(unpacked_dir: Path, layout_file: str, after: str | 
     layout_path = unpacked_dir / "ppt" / "slideLayouts" / layout_file
 
     if not layout_path.exists():
-        _die(f"{layout_path} not found")
+        _die(
+            f"{layout_path} not found. Layouts in this deck: "
+            f"{_available(layout_path.parent, 'slideLayout')}."
+        )
 
     next_num = get_next_slide_number(slides_dir)
     dest = f"slide{next_num}.xml"
@@ -126,7 +146,11 @@ def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -
     source_slide = slides_dir / source
 
     if not source_slide.exists():
-        _die(f"{source_slide} not found")
+        _die(
+            f"{source_slide} not found. Pass a bare name: a slide to duplicate "
+            f"({_available(slides_dir, 'slide')}) or a layout "
+            f"({_available(unpacked_dir / 'ppt' / 'slideLayouts', 'slideLayout')})."
+        )
 
     next_num = get_next_slide_number(slides_dir)
     dest = f"slide{next_num}.xml"
@@ -444,6 +468,8 @@ def main() -> None:
         help="output file (only with a .pptx/.potx target; default: rewrite the input in place)",
     )
     args = parser.parse_args()
+    args.source = part_name(args.source)
+    args.after = part_name(args.after)
 
     target = Path(args.target)
     if target.is_dir():

@@ -178,3 +178,29 @@ async def test_get_bytes_keeps_the_text_tools_at_their_smaller_cap(
     with pytest.raises(RuntimeError) as exc:
         await graph.get_bytes("/drives/d1/items/f1/content")
     assert "too large" in str(exc.value)
+
+
+async def test_no_result_carries_a_pre_authenticated_download_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    link = "https://contoso.sharepoint.com/_layouts/15/download.aspx?tempauth=secret"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        item = {
+            "id": "f1",
+            "name": "a.pptx",
+            "@microsoft.graph.downloadUrl": link,
+            "@microsoft.graph.downloadUrlNoAuth": link,
+        }
+        if request.method == "PUT":
+            return httpx.Response(
+                201, json={**item, "@content.downloadUrl": link, "@content.downloadUrlNoAuth": link}
+            )
+        return httpx.Response(200, json={"value": [item, {"folder": {}, "children": [item]}]})
+
+    _install(monkeypatch, handler)
+    listed = await graph.get("/drives/d1/root/children")
+    put = await graph.put_bytes("/drives/d1/root:/a.pptx:/content", b"x")
+    assert "tempauth" not in repr(listed) and "tempauth" not in repr(put)
+    assert listed["value"][0] == {"id": "f1", "name": "a.pptx"}
+    assert put == {"id": "f1", "name": "a.pptx"}

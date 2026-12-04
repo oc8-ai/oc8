@@ -487,6 +487,14 @@ def test_an_empty_content_beside_a_file_is_no_second_source() -> None:
         upload_bytes_of({"file": _run_file(b"deck"), "content": " "})
 
 
+def test_an_empty_content_and_no_file_is_refused() -> None:
+    """A model that left both blank must not upload an empty file."""
+    from mcp_bridge.files import upload_bytes_of
+
+    with pytest.raises(RuntimeError, match="`file`"):
+        upload_bytes_of({"content": ""})
+
+
 def test_the_upload_tools_take_a_file_marked_for_core() -> None:
     from mcp_bridge.tools import drive as tools_drive
 

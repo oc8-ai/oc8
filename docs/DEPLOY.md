@@ -766,6 +766,51 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.45.0:** no migration. Agents can now look at images, and
+  build decks on a company template. Isolated runs get a local tool,
+  `view_images` (up to 4 `/workspace` images per call; PNG, JPEG or WebP,
+  at most 2 MiB and 8000 pixels on a side each, checked in the shell and
+  again on the server -- Anthropic refuses an image over 5 MB of base64 and
+  a request over 32 MB); in-process runs get it too and pass run-file
+  references. It is offered only when the model can see: set
+  `supports_vision` on the model config, or, for an Auto config, on at
+  least one of its tiers. The images reach the model as a user message
+  after the tool results. The newest 4 viewed images stay in the run's
+  context -- counting those queued for the next step -- and older ones are
+  replaced by a note. Context trimming counts 1500 tokens per image. Stored
+  run context can therefore hold up to 4 viewed images, about 11 MB of
+  base64 at the worst case (4 x 2 MiB): size the database and the run-state
+  storage with that in mind.
+  Also check, before you enable this:
+  - **Behaviour change: isolated Auto configs are now routed on every step.**
+    Before 0.45.0 an isolated run did not route an Auto config: the step
+    went to the router's local fallback (`ollama` with the model name
+    `router`) and failed unless model fallbacks were set. It now picks a
+    tier per step the same way the in-process engine does (per-turn rules
+    for chat, and `needs_vision` when images are present). Tier choices and
+    metering now show the routed model, so cost reports for isolated Auto
+    agents will change. Note:
+    - Routed tiers may be cloud models: isolated Auto agents that used to
+      run on the local fallback can now cost money.
+    - Restricted runs need a local tier. An Auto config counts as local
+      only when every tier is local; otherwise restricted knowledge is left
+      out of the run's context, and a step that carries restricted material
+      is routed to a local tier. When no tier can take a step, the run
+      fails with "Auto model router misconfigured: ...".
+    - An Auto config with at least one vision tier now also gets the task's
+      own images (chat attachments) on isolated runs.
+  - **Isolated runs now take a model's locality from its *Locality* setting**,
+    as in-process runs already did, not from the provider name. A local
+    model (an Ollama config, for example) left at the default *cloud* label
+    no longer gets restricted knowledge in its context on isolated runs:
+    set its locality to *local* in the model catalog.
+  - **Rebuild or re-pull the isolated runtime images.** The shell that
+    reads the images and enforces their limits is baked into the image; an
+    older image cannot serve `view_images`.
+  - **Previews and render checks leave charts blank.** The hardened renderer
+    (no network, short-lived sandbox) does not draw charts, so a chart shows
+    as an empty area in approval previews and in the agent's own render
+    check. The file itself is unaffected.
 - **Upgrading to 0.44.0:** no migration. Agents can now work on an office
   file where it lives -- OneDrive, a SharePoint library or Google Drive --
   and put the result back, without the file's bytes ever reaching the model.
