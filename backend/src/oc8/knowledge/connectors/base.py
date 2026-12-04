@@ -222,10 +222,22 @@ class ChangeStreamConnector(Protocol):
     `changes` yields `SourceChange`s and ends with one `SyncToken`. The `cursor`
     it gets is the source cursor with `cursor["sync"]` set to the token value
     stored for the knowledge base being synced, or without `"sync"` when there
-    is none -- then the stream starts from the beginning. Core keeps the token
-    only when the stream ended normally and every content change was ingested.
-    Raising `ResyncRequired` makes core drop the token and run `fetch` and
-    `attest_listing` instead; any other exception fails the sync.
+    is none -- then the stream starts from the beginning, enumerates everything,
+    and core runs `attest_listing` after it as it does after a full `fetch`.
+
+    Core keeps the token only when the stream ended normally in it and nothing
+    in it must come again: no content change deferred by `content_limit` or
+    refused for a transient reason (the embedder unavailable), no unusable
+    item, and no flood of deletions refused as implausible. A content change
+    refused for good (too large, unsupported, no text) counts as processed, so
+    one bad file cannot hold a source for ever. Raising `ResyncRequired` keeps
+    what the stream already applied, drops the token and runs `fetch` and
+    `attest_listing`; any other exception fails the sync and keeps the old token.
+
+    A content change's `access` reaches a base in full only with the new
+    content, or where the base already holds exactly that version
+    (`content_hash`); before that core only narrows the stored list to it.
+    Deletions are applied when the stream ends, all or none.
 
     `content_limit` is how many content changes one sync may ingest (`None`: no
     limit). Core asks the connector because it never reads a connector's

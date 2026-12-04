@@ -286,13 +286,15 @@ async def test_resync_required_falls_back_to_a_full_pass(
         assert str(kb.id) not in (ds.cursor.get("sync") or {})
 
 
-async def test_a_stream_without_resync_does_not_list_the_whole_source(
+async def test_a_stream_from_a_token_does_not_list_the_whole_source(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "knowledge_reconcile_enabled", True, raising=False)
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         kb, ds = await _setup(db, tenant)
+        ds.cursor = {"sync": {str(kb.id): {"next": "earlier"}}}
+        await db.flush()
         stub = _StreamStub([SyncToken(value={"next": "t"})])
         monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
         job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
@@ -405,3 +407,255 @@ async def test_deferred_changes_are_ingested_over_successive_runs(
         for uri in uris:
             live = [c for c in await _chunks(db, kb.id, uri) if c.deleted_at is None]
             assert [c.content for c in live] == [f"new {uri}"]
+
+
+async def test_a_wider_list_never_reaches_old_content_before_the_new_is_in(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        await ingest_raw_document(
+            db,
+            tenant_id=tenant,
+            data_source=ds,
+            kb_id=kb.id,
+            raw=_raw("doc://1", "v1", _access("p:narrow")),
+        )
+        unreadable = RawDocument(
+            source_uri="doc://1",
+            title="doc://1",
+            content="v2",
+            content_type="application/x-unreadable",
+            content_hash="v2",
+            access=_access("p:narrow", "p:wide"),
+        )
+        stub = _StreamStub(
+            [
+                SourceChange(kind="content", source_uri="doc://1", document=unreadable),
+                # Never ingested anywhere: no row is invented for it.
+                SourceChange(
+                    kind="content",
+                    source_uri="doc://new",
+                    document=RawDocument(
+                        source_uri="doc://new",
+                        title="doc://new",
+                        content="x",
+                        content_type="application/x-unreadable",
+                        content_hash="x",
+                        access=_access("p:wide"),
+                    ),
+                ),
+                SyncToken(value={"next": "t"}),
+            ]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["skipped"] == 2
+        # Permanent refusals count as processed: the token is kept.
+        assert job.stats["sync_token"] == "kept"
+        assert await _access_rows(db, ds) == {(kb.id, "doc://1"): ["p:narrow"]}
+
+
+async def test_unchanged_is_judged_per_base(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        kb2 = await _second_base(db, tenant)
+        await ingest_raw_document(
+            db, tenant_id=tenant, data_source=ds, kb_id=kb2.id, raw=_raw("doc://1", "v1")
+        )
+        v2 = SourceChange(kind="content", source_uri="doc://1", document=_raw("doc://1", "v2"))
+        monkeypatch.setitem(registry._CONNECTORS, STUB, _StreamStub([v2, SyncToken(value={})]))
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["ingested"] == 1
+
+        # The source's hash map now says v2, but base 2 still holds v1.
+        monkeypatch.setitem(registry._CONNECTORS, STUB, _StreamStub([v2, SyncToken(value={})]))
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb2.id)
+        assert (job.stats["ingested"], job.stats["unchanged"]) == (1, 0)
+        live = [c.content for c in await _chunks(db, kb2.id, "doc://1") if c.deleted_at is None]
+        assert live == ["v2"]
+
+        monkeypatch.setitem(registry._CONNECTORS, STUB, _StreamStub([v2, SyncToken(value={})]))
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb2.id)
+        assert (job.stats["ingested"], job.stats["unchanged"]) == (0, 1)
+
+
+async def test_a_stream_without_a_token_attests_its_listing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "knowledge_reconcile_enabled", True, raising=False)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        for uri in ("doc://old", "doc://keep"):
+            await ingest_raw_document(
+                db, tenant_id=tenant, data_source=ds, kb_id=kb.id, raw=_raw(uri, f"t {uri}")
+            )
+        new = _raw("doc://new", "new")
+        stub = _StreamStub(
+            [
+                SourceChange(kind="content", source_uri="doc://new", document=new),
+                SyncToken(value={"next": "t"}),
+            ],
+            full=[_raw("doc://keep", "t doc://keep"), new],
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        assert job.stats["reconcile"] == "observed"
+        assert (stub.fetched, stub.attested) == (0, 1)
+        old = await _chunks(db, kb.id, "doc://old")
+        assert old and all(c.missing_since is not None for c in old)
+        assert all(c.deleted_at is None for c in old)  # marked, as a full pass would
+        keep = await _chunks(db, kb.id, "doc://keep")
+        assert all(c.missing_since is None for c in keep)
+
+
+async def test_a_transient_failure_holds_the_token_and_comes_again(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        change = SourceChange(kind="content", source_uri="doc://1", document=_raw("doc://1", "x"))
+
+        class _Misfit:
+            # Vectors the deployment cannot store: not the document's fault.
+            async def embed(self, *_: object, **__: object) -> list[float]:
+                return [1.0] * (EMBED_DIM - 1)
+
+        monkeypatch.setattr("oc8.knowledge.ingest.get_model_router", lambda: _Misfit())
+        monkeypatch.setitem(registry._CONNECTORS, STUB, _StreamStub([change, SyncToken({"n": 1})]))
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["skipped"] == 1
+        assert job.stats["sync_token"] == "held"
+        await db.refresh(ds, ["cursor"])
+        assert "sync" not in (ds.cursor or {})
+
+        monkeypatch.setattr("oc8.knowledge.ingest.get_model_router", lambda: _FakeEmbedRouter())
+        monkeypatch.setitem(registry._CONNECTORS, STUB, _StreamStub([change, SyncToken({"n": 1})]))
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["ingested"] == 1
+        assert job.stats["sync_token"] == "kept"
+        assert await _chunks(db, kb.id, "doc://1")
+
+
+async def test_an_unusable_item_holds_the_token(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        stub = _StreamStub(
+            [SourceChange(kind="content", source_uri="doc://1"), SyncToken(value={"n": 1})]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["sync_token"] == "held"
+
+
+@pytest.mark.parametrize(
+    ("total", "deleted", "applied"), [(12, 10, True), (22, 11, True), (22, 12, False)]
+)
+async def test_a_flood_of_deletions_is_held(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    total: int,
+    deleted: int,
+    applied: bool,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        uris = [f"doc://{i}" for i in range(total)]
+        for uri in uris:
+            await ingest_raw_document(
+                db, tenant_id=tenant, data_source=ds, kb_id=kb.id, raw=_raw(uri, f"t {uri}")
+            )
+        stub = _StreamStub(
+            [SourceChange(kind="deleted", source_uri=u) for u in uris[:deleted]]
+            + [SyncToken(value={"n": 1})]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        gone = [all(c.deleted_at is not None for c in await _chunks(db, kb.id, u)) for u in uris]
+        if applied:
+            assert job.stats["deleted"] == deleted
+            assert gone == [True] * deleted + [False] * (total - deleted)
+            assert job.stats["sync_token"] == "kept"
+        else:
+            assert job.stats["deleted"] == 0
+            assert job.stats["deletions_held"] == deleted
+            assert not any(gone)
+            assert job.stats["sync_token"] == "held"
+            assert any("no deletion was applied" in e for e in job.stats["errors"])
+            await db.refresh(ds, ["cursor"])
+            assert "sync" not in (ds.cursor or {})
+
+
+async def test_more_than_ten_deletions_under_half_the_base_apply(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The floor side: 11 > 10 documents but only 11 of 30 (37%) -- applied.
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        uris = [f"doc://{i}" for i in range(30)]
+        for uri in uris:
+            await ingest_raw_document(
+                db, tenant_id=tenant, data_source=ds, kb_id=kb.id, raw=_raw(uri, f"t {uri}")
+            )
+        stub = _StreamStub(
+            [SourceChange(kind="deleted", source_uri=u) for u in uris[:11]]
+            + [SyncToken(value={"n": 1})]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert job.stats["deleted"] == 11
+
+
+async def test_resync_after_partial_changes_keeps_them_and_runs_a_full_pass(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "knowledge_reconcile_enabled", True, raising=False)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        for uri in ("doc://a", "doc://gone"):
+            await ingest_raw_document(
+                db,
+                tenant_id=tenant,
+                data_source=ds,
+                kb_id=kb.id,
+                raw=_raw(uri, f"t {uri}", _access("p:old")),
+            )
+        ds.cursor = {**(ds.cursor or {}), "sync": {str(kb.id): {"next": "stale"}}}
+        await db.flush()
+        stub = _StreamStub(
+            [
+                SourceChange(kind="access", source_uri="doc://a", access=_access("p:new")),
+                SourceChange(kind="content", source_uri="doc://c", document=_raw("doc://c", "c")),
+                SourceChange(kind="deleted", source_uri="doc://gone"),
+            ],
+            fail=ResyncRequired("410"),
+            full=[_raw("doc://a", "t doc://a", _access("p:new")), _raw("doc://c", "c")],
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        assert job.status == "succeeded", job.stats
+        assert job.stats["access_changed"] == 1
+        assert job.stats["deleted"] == 1
+        assert job.stats["sync_token"] == "dropped"
+        assert (stub.fetched, stub.attested) == (1, 1)
+        assert job.stats["reconcile"] == "observed"
+        assert (await _access_rows(db, ds))[(kb.id, "doc://a")] == ["p:new"]
+        assert all(c.deleted_at is not None for c in await _chunks(db, kb.id, "doc://gone"))
+        assert [c for c in await _chunks(db, kb.id, "doc://c") if c.deleted_at is None]
+        await db.refresh(ds, ["cursor"])
+        assert "sync" not in (ds.cursor or {})

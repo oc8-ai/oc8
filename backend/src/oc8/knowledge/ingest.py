@@ -59,12 +59,26 @@ from oc8.observability import record_ingestion_job
 logger = logging.getLogger(__name__)
 
 MAX_DOCUMENT_LENGTH = 200_000
+#: A change stream may delete at most this many documents of a base in one pass
+#: before the vanish ratio is asked at all (`_deletion_hold`).
+_STREAM_DELETE_MIN_DOCUMENTS = 10
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 100
 
 
 class IngestionError(RuntimeError):
-    pass
+    """A document could not be ingested.
+
+    `transient` says the refusal is not the document's fault -- the embedder is
+    unavailable or its vectors do not fit this deployment -- so the same
+    document would go in once that is fixed. Anything else (too large, an
+    unsupported type, an unreadable file) is permanent: delivering it again
+    changes nothing.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 class KnowledgeBaseNotFoundError(IngestionError):
@@ -347,7 +361,9 @@ async def ingest_raw_document(
             )
         except EmbeddingUnavailable as exc:
             if require_embeddings:
-                raise IngestionError(f"no embedding for this document: {exc}") from exc
+                raise IngestionError(
+                    f"no embedding for this document: {exc}", transient=True
+                ) from exc
             unavailable = unavailable or str(exc)
             embeddings.append(None)
     if unavailable is not None:
@@ -397,7 +413,9 @@ async def ingest_raw_document(
                 content=chunk,
                 embedding=embedding,
                 source_uri=raw.source_uri,
-                chunk_metadata={"chunk_index": i, **metadata},
+                # The version each base holds, so a change stream can tell an
+                # unchanged document per base rather than per source.
+                chunk_metadata={"chunk_index": i, **metadata, "content_hash": raw.content_hash},
                 classification=classification,
             )
         )
@@ -449,12 +467,14 @@ async def _advance_cursor(
     data_source.cursor = cursor
 
 
-async def _bases_holding(
+async def _held_versions(
     db: AsyncSession, *, tenant_id: uuid.UUID, data_source: m.DataSource, source_uri: str
-) -> list[uuid.UUID]:
-    """Every knowledge base where this source's copy of the document is live."""
+) -> dict[uuid.UUID, set[str | None]]:
+    """Per base where this source's copy of the document is live: the content
+    hashes its live chunks were ingested from (`None` for chunks written before
+    the hash was recorded, which never count as unchanged)."""
     rows = await db.execute(
-        select(m.KbChunk.kb_id)
+        select(m.KbChunk.kb_id, m.KbChunk.chunk_metadata["content_hash"].astext)
         .where(
             m.KbChunk.tenant_id == tenant_id,
             m.KbChunk.data_source_id == data_source.id,
@@ -463,7 +483,130 @@ async def _bases_holding(
         )
         .distinct()
     )
-    return sorted(rows.scalars().all())
+    held: dict[uuid.UUID, set[str | None]] = {}
+    for base, digest in rows.all():
+        held.setdefault(base, set()).add(digest)
+    return held
+
+
+async def _bases_holding(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source: m.DataSource, source_uri: str
+) -> list[uuid.UUID]:
+    """Every knowledge base where this source's copy of the document is live."""
+    held = await _held_versions(
+        db, tenant_id=tenant_id, data_source=data_source, source_uri=source_uri
+    )
+    return sorted(held)
+
+
+async def _narrow_access(
+    db: AsyncSession,
+    *,
+    data_source: m.DataSource,
+    kb_id: uuid.UUID,
+    source_uri: str,
+    access: DocumentAccess | None,
+) -> None:
+    """Narrow a base's stored list to what the source now delivers, never widen.
+
+    For a base whose live content is NOT the version this list came with: the
+    new list may be wider because the new content is shared more widely, and
+    granting that over the old content would show it to people the source never
+    showed it to. So the stored list keeps only principals both lists name, and
+    stays complete only if both are. No stored row -- nothing to narrow.
+    """
+    if not data_source.follow_source_access:
+        return
+    stored = await db.scalar(
+        select(m.KbDocumentAccess).where(
+            m.KbDocumentAccess.tenant_id == data_source.tenant_id,
+            m.KbDocumentAccess.kb_id == kb_id,
+            m.KbDocumentAccess.data_source_id == data_source.id,
+            m.KbDocumentAccess.source_uri == source_uri,
+        )
+    )
+    if stored is None:
+        return
+    delivered = access or DocumentAccess(principals=frozenset(), complete=False)
+    await write_document_access(
+        db,
+        data_source=data_source,
+        kb_id=kb_id,
+        source_uri=source_uri,
+        access=DocumentAccess(
+            principals=frozenset(stored.principals) & delivered.principals,
+            complete=bool(stored.complete) and delivered.complete,
+        ),
+    )
+
+
+async def _apply_content_access(
+    db: AsyncSession,
+    *,
+    data_source: m.DataSource,
+    raw: RawDocument,
+    held: dict[uuid.UUID, set[str | None]],
+) -> None:
+    """Apply a content change's list before its content is considered.
+
+    A base already holding exactly this version gets the list in full -- it
+    describes what that base serves. Every other base only narrows; the full
+    list reaches it with the new generation, through `ingest_raw_document`.
+    """
+    for base, versions in held.items():
+        if versions == {raw.content_hash}:
+            await write_document_access(
+                db,
+                data_source=data_source,
+                kb_id=base,
+                source_uri=raw.source_uri,
+                access=raw.access,
+            )
+        else:
+            await _narrow_access(
+                db,
+                data_source=data_source,
+                kb_id=base,
+                source_uri=raw.source_uri,
+                access=raw.access,
+            )
+
+
+async def _deletion_hold(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source: m.DataSource, uris: set[str]
+) -> str | None:
+    """Refuse a stream that would delete most of a base at once, in words.
+
+    The stream's twin of reconcile's fraction refusal: a reset drive, a token
+    from another drive and a connector bug all arrive as a flood of `deleted`
+    changes, and the source's own word is not enough for that many. Measured
+    per base this source feeds; one base over the limit holds every deletion.
+    """
+    if len(uris) <= _STREAM_DELETE_MIN_DOCUMENTS:
+        return None
+    rows = await db.execute(
+        select(m.KbChunk.kb_id, m.KbChunk.source_uri)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source.id,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    live: dict[uuid.UUID, set[str]] = {}
+    for base, uri in rows.all():
+        live.setdefault(base, set()).add(uri)
+    limit = get_settings().knowledge_vanish_ratio_limit
+    for base, known in live.items():
+        doomed = known & uris
+        if len(doomed) > _STREAM_DELETE_MIN_DOCUMENTS and len(doomed) / len(known) > limit:
+            return (
+                f"the change stream deleted {len(doomed)} of {len(known)} document(s) of "
+                f"knowledge base {base} in one pass, over the {limit:.0%} limit, so no "
+                f"deletion was applied and the sync token was held. If the source really "
+                f"lost them, use DELETE /knowledge/sources/{{id}}."
+            )
+    return None
 
 
 async def _apply_access_change(
@@ -635,6 +778,7 @@ async def run_source_sync(
     full_pass = True
     resync = False
     sync_value: dict[str, Any] | None = None
+    attest_stream = False
 
     try:
         connector = await resolve_connector(
@@ -663,21 +807,30 @@ async def run_source_sync(
                 limit = limit_of(data_source.config) if callable(limit_of) else None
                 taken = 0
                 token: SyncToken | None = None
-                known: dict[str, str] = (data_source.cursor or {}).get("uri_hashes") or {}
+                # Why the token cannot be kept, beyond "the stream did not end in
+                # one": each makes the next stream re-deliver this window.
+                hold_token = False
+                stream_cursor = _stream_cursor(data_source.cursor, sync_key)
+                tokenless = "sync" not in stream_cursor
+                # Deletions wait for the end of the stream, so a flood of them
+                # can be refused as a whole (`_deletion_hold`). A content change
+                # after a deletion of the same URI is a re-creation and cancels it.
+                pending_deletes: dict[str, None] = {}
                 try:
-                    async for item in changes(
-                        data_source.config, _stream_cursor(data_source.cursor, sync_key), auth
-                    ):
+                    async for item in changes(data_source.config, stream_cursor, auth):
                         if isinstance(item, SyncToken):
                             token = item
                             continue
-                        # A change after the token means the token does not cover
-                        # it: keep none rather than one that skips it next time.
+                        # A change after the token means the token does not
+                        # cover it: keep none rather than one that skips it.
                         token = None
                         if not isinstance(item, SourceChange):
                             errors.append(f"change stream yielded {type(item).__name__}")
+                            hold_token = True
                             continue
                         if item.kind == "access":
+                            # Access-only: the content every base holds is
+                            # the content this list describes.
                             if await _apply_access_change(
                                 db,
                                 tenant_id=tenant_id,
@@ -688,51 +841,41 @@ async def run_source_sync(
                                 stats["access_changed"] += 1
                             continue
                         if item.kind == "deleted":
-                            if await _apply_deletion(
-                                db,
-                                tenant_id=tenant_id,
-                                data_source=data_source,
-                                source_uri=item.source_uri,
-                                now=now,
-                            ):
-                                stats["deleted"] += 1
+                            pending_deletes[item.source_uri] = None
                             continue
                         raw = item.document
                         if item.kind != "content" or raw is None:
                             errors.append(f"unusable change {item.kind!r} for {item.source_uri}")
+                            hold_token = True
                             continue
+                        pending_deletes.pop(raw.source_uri, None)
                         stats["fetched"] += 1
-                        # The delivered list applies before anything below can
-                        # pass the content over -- suppressed, unchanged,
-                        # deferred by the limit, or refused by ingest. The old
-                        # chunks stay live in each of those cases, and so must
-                        # not keep an audience the source has narrowed.
-                        holding = await _bases_holding(
+                        held = await _held_versions(
                             db,
                             tenant_id=tenant_id,
                             data_source=data_source,
                             source_uri=raw.source_uri,
                         )
-                        await _apply_access_change(
-                            db,
-                            tenant_id=tenant_id,
-                            data_source=data_source,
-                            source_uri=raw.source_uri,
-                            access=raw.access,
-                            bases=holding,
-                        )
+                        # Before anything below can pass the content over --
+                        # suppressed, unchanged, deferred, refused by ingest.
+                        # The old chunks stay live in each of those cases and
+                        # must not keep an audience the source has narrowed;
+                        # nor may they gain one meant for the new content.
+                        await _apply_content_access(db, data_source=data_source, raw=raw, held=held)
                         if raw.source_uri in suppressed:
                             stats["suppressed"] += 1
                             continue
-                        if kb_id in holding and known.get(raw.source_uri) == raw.content_hash:
-                            # Already ingested at this version: a stream that
-                            # re-delivers a window after a deferral must not
-                            # spend its limit on it again, or it never advances.
+                        if held.get(kb_id) == {raw.content_hash}:
+                            # This base already holds this version: a stream
+                            # re-delivering a window after a deferral must
+                            # not spend the limit on it again, or it never
+                            # advances.
                             stats["unchanged"] += 1
                             continue
                         if limit is not None and taken >= limit:
-                            # Past the limit the stream is still read to its end,
-                            # so access changes and deletions behind it apply now.
+                            # Past the limit the stream is still read to its
+                            # end, so access changes and deletions behind it
+                            # apply now.
                             stats["deferred"] += 1
                             continue
                         taken += 1
@@ -747,6 +890,10 @@ async def run_source_sync(
                         except IngestionError as exc:
                             stats["skipped"] += 1
                             errors.append(str(exc))
+                            # A permanent refusal counts as processed, or one
+                            # bad file would hold the source for ever; a
+                            # transient one comes again with the window.
+                            hold_token = hold_token or exc.transient
                             continue
                         stats["ingested"] += 1
                         stats["chunks"] += n
@@ -755,13 +902,45 @@ async def run_source_sync(
                         new_hashes.append(raw.content_hash)
                         fetched_hashes[raw.source_uri] = raw.content_hash
                 except ResyncRequired:
-                    full_pass = True
+                    # What the stream said before this is still true and stays
+                    # applied, deletions included.
                     resync = True
+                # Any other failure has left this block: the job fails and the
+                # token stays where it was, so the next stream says it again.
+                if pending_deletes:
+                    refused = await _deletion_hold(
+                        db, tenant_id=tenant_id, data_source=data_source, uris=set(pending_deletes)
+                    )
+                    if refused is not None:
+                        errors.append(refused)
+                        stats["deletions_held"] = len(pending_deletes)
+                        hold_token = True
+                        logger.warning("knowledge: source %s -- %s", data_source.id, refused)
+                    else:
+                        for uri in pending_deletes:
+                            if await _apply_deletion(
+                                db,
+                                tenant_id=tenant_id,
+                                data_source=data_source,
+                                source_uri=uri,
+                                now=now,
+                            ):
+                                stats["deleted"] += 1
+                if resync:
+                    full_pass = True
+                    stats["sync_token"] = "dropped"
+                elif token is not None and stats["deferred"] == 0 and not hold_token:
+                    sync_value = token.value
+                    stats["sync_token"] = "kept"
                 else:
-                    # A deferred content change must come again, so its token is
-                    # not kept and the next stream starts where this one did.
-                    if token is not None and stats["deferred"] == 0:
-                        sync_value = token.value
+                    # A deferred or transiently failed content change, an
+                    # unusable item or a refused deletion flood must come again,
+                    # so the token is not kept and the next stream starts where
+                    # this one did.
+                    stats["sync_token"] = "held"
+                # A stream with no token to start from enumerated everything, so
+                # it attests a listing like a full pass does.
+                attest_stream = not resync and tokenless
             if full_pass:
                 async for raw in connector.fetch(data_source.config, data_source.cursor, auth):
                     stats["fetched"] += 1
@@ -784,6 +963,9 @@ async def run_source_sync(
                     fetched_hashes[raw.source_uri] = raw.content_hash
     except Exception as exc:  # connector-level failure must not strand the job as "running"
         fatal = str(exc)
+        if "sync_token" in stats or not full_pass:
+            # A failed sync advances nothing, the stored token included.
+            stats["sync_token"] = "held"
 
     # Everything from here down is BOOKKEEPING -- the cursor, the counters, the
     # listing observation -- and each half runs inside a SAVEPOINT of its own.
@@ -863,11 +1045,12 @@ async def run_source_sync(
             if pruned is not None:
                 stats["scope_pruned"] = pruned
 
-    if connector is not None and not full_pass:
-        # A change stream is not a listing. Its deletions arrived as changes, and
-        # a full listing on every short-interval sync is the cost the stream
-        # exists to avoid; `attest_listing` runs with the full pass after a
-        # resync.
+    if connector is not None and fatal is None and not full_pass and not attest_stream:
+        # A stream from a stored token is not a listing. Its deletions arrived as
+        # changes, and a full listing on every short-interval sync is the cost
+        # the stream exists to avoid. `attest_listing` runs after a stream that
+        # started without a token (it enumerated everything, spec §4) and with
+        # the full pass after a resync.
         stats["reconcile"] = "change_stream"
     elif connector is not None:
         # AFTER the cursor write-back, where §4.1 put it before it. The
@@ -961,7 +1144,8 @@ def check_embedding_fits(embedding: list[float] | None, *, model: str) -> list[f
             f"the embedding model {model!r} produces {len(embedding)}-dimension "
             f"vectors, but this deployment stores {EMBED_DIM}. Point "
             "OC8_DEFAULT_EMBEDDING_MODEL at a model of the right size, or change "
-            "EMBED_DIM and re-embed everything already stored."
+            "EMBED_DIM and re-embed everything already stored.",
+            transient=True,
         )
     return embedding
 
