@@ -373,13 +373,16 @@ async def ingest_raw_document(
             source_uri=raw.source_uri,
         )
 
-        await write_document_access(
-            db,
-            data_source=data_source,
-            kb_id=kb_id,
-            source_uri=raw.source_uri,
-            access=raw.access,
-        )
+    # Always, even when this version extracted to no chunks: the old generation
+    # stays live then, and it must be covered by the delivered version's list,
+    # not by the wider one of the version before.
+    await write_document_access(
+        db,
+        data_source=data_source,
+        kb_id=kb_id,
+        source_uri=raw.source_uri,
+        access=raw.access,
+    )
 
     for i, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True)):
         db.add(
@@ -481,6 +484,7 @@ async def run_source_sync(
         "skipped": 0,
         "suppressed": 0,
         "chunks": 0,
+        "access_missing": 0,
     }
     new_hashes: list[str] = []
     fetched_hashes: dict[str, str] = {}
@@ -526,8 +530,8 @@ async def run_source_sync(
                     continue
                 stats["ingested"] += 1
                 stats["chunks"] += n
-                if data_source.follow_source_access and raw.access is None and n:
-                    stats["access_missing"] = stats.get("access_missing", 0) + 1
+                if data_source.follow_source_access and raw.access is None:
+                    stats["access_missing"] += 1
                 new_hashes.append(raw.content_hash)
                 fetched_hashes[raw.source_uri] = raw.content_hash
     except Exception as exc:  # connector-level failure must not strand the job as "running"

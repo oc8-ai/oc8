@@ -284,8 +284,9 @@ async def tombstone_document(
     await db.execute(update(m.KbChunk).where(m.KbChunk.id.in_(ids)).values(**values))
 
     if reason != SUPERSEDED:
-        # A document that left retrieval keeps no access list. A re-ingest is the
-        # exception: it rewrites the row right after, in the same transaction.
+        # A document that left retrieval keeps no access list. Superseding is
+        # skipped: the re-ingest that supersedes rewrites the row itself, in the
+        # same transaction, on every delivery.
         access_scope = [
             m.KbDocumentAccess.tenant_id == tenant_id,
             m.KbDocumentAccess.kb_id == kb_id,

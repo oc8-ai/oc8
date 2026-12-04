@@ -232,3 +232,21 @@ async def test_one_access_row_per_knowledge_base(app_session: AppSessionFactory)
             )
         assert {r.kb_id for r in await _rows(db, kb.id)} == {kb.id}
         assert {r.kb_id for r in await _rows(db, kb2.id)} == {kb2.id}
+
+
+async def test_reingest_with_no_text_still_narrows_the_access_row(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant, follow=True)
+        for content, who in (("v1 text", {"p:a", "p:b"}), ("", {"p:a"})):
+            await ingest_raw_document(
+                db,
+                tenant_id=tenant,
+                data_source=ds,
+                kb_id=kb.id,
+                raw=_raw("doc://1", content, DocumentAccess(frozenset(who), True)),
+            )
+        (row,) = await _rows(db, kb.id)
+        assert row.principals == ["p:a"]
