@@ -286,11 +286,19 @@ async def _live_connection(
 
 
 async def get_access_token(
-    db: AsyncSession, *, tenant_id: uuid.UUID, connection_id: uuid.UUID
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    scope: str | None = None,
 ) -> str:
     """Return a token valid for at least `EXPIRY_SKEW_SECONDS`, refreshing (or,
     for a client_credentials/client_certificate/service_account row, re-minting
     from the stored long-lived credential) if needed.
+
+    `scope` asks for a token of another resource than the provider's app-only
+    default (see `_scoped_token`). Omitted, or equal to that default, it changes
+    nothing.
 
     The refresh/re-mint path takes a row lock (`FOR UPDATE`) so two concurrent
     syncs on the same connection cannot both refresh: the provider may rotate
@@ -308,6 +316,8 @@ async def get_access_token(
     refresh that landed while we waited is used instead of repeated.
     """
     conn = await _live_connection(db, tenant_id, connection_id, lock=False)
+    if scope is not None and scope != get_provider(conn.provider).app_scope:
+        return await _scoped_token(db, conn, scope)
     if _fresh_enough(conn):
         return await resolve_secret(db, tenant_id=tenant_id, ref=access_ref(connection_id))
 
@@ -389,8 +399,10 @@ async def _mint_client_credentials(db: AsyncSession, conn: m.OAuthConnection) ->
     return tokens.access_token
 
 
-async def _mint_client_certificate(db: AsyncSession, conn: m.OAuthConnection) -> str:
-    """Re-mint with a client assertion signed by the connection's own key.
+async def _client_certificate_tokens(
+    db: AsyncSession, conn: m.OAuthConnection, scope: str
+) -> TokenResponse:
+    """Mint with a client assertion signed by the connection's own key.
 
     The same client_credentials grant as `_mint_client_credentials`, but the
     app proves itself with an RS256 JWT instead of a shared secret: some
@@ -406,9 +418,6 @@ async def _mint_client_certificate(db: AsyncSession, conn: m.OAuthConnection) ->
     private_key_pem = await resolve_secret(
         db, tenant_id=conn.tenant_id, ref=conn.refresh_secret_ref
     )
-    provider = get_provider(conn.provider)
-    if not provider.app_scope:
-        raise OAuthError(f"provider {conn.provider} has no app-only scope")
     token_url = _token_url_for(conn)
     assertion = certificates.client_assertion(
         client_id=conn.account_label,
@@ -416,7 +425,7 @@ async def _mint_client_certificate(db: AsyncSession, conn: m.OAuthConnection) ->
         private_key_pem=private_key_pem,
         certificate_pem=certificate_pem,
     )
-    tokens = _parse(
+    return _parse(
         await _post_token(
             conn.provider,
             {
@@ -424,14 +433,56 @@ async def _mint_client_certificate(db: AsyncSession, conn: m.OAuthConnection) ->
                 "client_id": conn.account_label,
                 "client_assertion_type": certificates.CLIENT_ASSERTION_TYPE,
                 "client_assertion": assertion,
-                "scope": provider.app_scope,
+                "scope": scope,
             },
             url=token_url,
         )
     )
+
+
+async def _mint_client_certificate(db: AsyncSession, conn: m.OAuthConnection) -> str:
+    """Re-mint the connection's default (app-only scope) token with its
+    certificate and store it like every other grant's."""
+    provider = get_provider(conn.provider)
+    if not provider.app_scope:
+        raise OAuthError(f"provider {conn.provider} has no app-only scope")
+    tokens = await _client_certificate_tokens(db, conn, provider.app_scope)
     await persist_tokens(db, tenant_id=conn.tenant_id, connection_id=conn.id, tokens=tokens)
     conn.expires_at = expiry_from(tokens.expires_in)
     await db.flush()
+    return tokens.access_token
+
+
+#: Tokens for a resource other than the provider's default, keyed on
+#: (tenant_id, connection_id, scope). In process and not in the secret store:
+#: the row has one `access_secret_ref`/`expires_at` pair, which caches the
+#: default scope, and a second resource's token lives an hour and is cheap to
+#: mint again after a restart, so it earns neither a column nor a secret per
+#: scope. The row is re-validated before every hit (`_scoped_token`), and
+#: `invalidate_delegated_tokens` clears it with the delegated cache.
+_scoped_token_cache: dict[tuple[uuid.UUID, uuid.UUID, str], tuple[str, dt.datetime]] = {}
+
+
+async def _scoped_token(db: AsyncSession, conn: m.OAuthConnection, scope: str) -> str:
+    """A token for another resource, from a live connection the caller loaded.
+
+    Only a certificate connection mints one: some resource APIs accept nothing
+    else, and minting other grants for an arbitrary resource is not something
+    any caller needs. Anything else is refused before a request is made."""
+    if conn.grant_type != "client_certificate":
+        raise OAuthError(
+            f"connection {conn.id} is grant_type={conn.grant_type!r}: a token for another "
+            "resource needs a certificate connection"
+        )
+    now = dt.datetime.now(tz=dt.UTC)
+    key = (conn.tenant_id, conn.id, scope)
+    cached = _scoped_token_cache.get(key)
+    if cached is not None and cached[1] > now + dt.timedelta(seconds=EXPIRY_SKEW_SECONDS):
+        return cached[0]
+    tokens = await _client_certificate_tokens(db, conn, scope)
+    expires_at = expiry_from(tokens.expires_in)
+    if expires_at is not None:
+        _scoped_token_cache[key] = (tokens.access_token, expires_at)
     return tokens.access_token
 
 
@@ -551,6 +602,9 @@ def invalidate_delegated_tokens(connection_id: uuid.UUID) -> None:
     """
     for key in [k for k in _delegated_token_cache if k[1] == connection_id]:
         del _delegated_token_cache[key]
+    # The same holds for tokens minted for another resource.
+    for scoped in [k for k in _scoped_token_cache if k[1] == connection_id]:
+        del _scoped_token_cache[scoped]
 
 
 def _build_service_account_jwt(

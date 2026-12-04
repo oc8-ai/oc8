@@ -140,12 +140,14 @@ class AuthContext(Protocol):
     """What a connector uses to authenticate.
 
     `token()` hands out an OAuth access token that is always fresh -- refresh is
-    invisible to connectors. `secret(ref)` reaches a non-OAuth credential (an S3
-    access key, say) from the tenant's secret store BY REFERENCE, so the source
-    config carries the reference and never the value.
+    invisible to connectors. `token(scope=...)` asks for one of another resource
+    than the connection's default; a connection that cannot mint it raises.
+    `secret(ref)` reaches a non-OAuth credential (an S3 access key, say) from
+    the tenant's secret store BY REFERENCE, so the source config carries the
+    reference and never the value.
     """
 
-    async def token(self) -> str: ...
+    async def token(self, scope: str | None = None) -> str: ...
     async def secret(self, ref: str) -> str: ...
     async def credential(self, credential_id: str, field_key: str) -> str: ...
 

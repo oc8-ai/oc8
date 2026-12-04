@@ -346,3 +346,92 @@ async def test_a_malformed_certificate_does_not_break_the_connection_list() -> N
     assert dto.certificate_thumbprint is None
     assert dto.certificate_thumbprint_s256 is None
     assert dto.certificate_expires_at is None
+
+
+_OTHER_RESOURCE = "https://contoso.sharepoint.com/.default"
+
+
+async def test_a_certificate_connection_mints_a_token_for_another_resource(
+    app_session: AppSessionFactory, _transport: None, _pair: tuple[str, str]
+) -> None:
+    """Some resource APIs want a token of their own audience. It is minted with
+    the same signed assertion, cached per scope, and leaves the connection's
+    stored default token alone."""
+    scopes: list[str] = []
+
+    def token_endpoint(request: httpx.Request) -> httpx.Response:
+        body = dict(httpx.QueryParams(request.content.decode()))
+        assert "client_secret" not in body
+        assert body["client_assertion_type"] == _ASSERTION_TYPE
+        scopes.append(body["scope"])
+        return httpx.Response(200, json={"access_token": f"at-{len(scopes)}", "expires_in": 3600})
+
+    oauth_http.set_transport_override(httpx.MockTransport(token_endpoint))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        conn = await _certificate_connection(
+            db, tenant, _pair, expires_at=dt.datetime.now(tz=dt.UTC) + dt.timedelta(hours=1)
+        )
+        first = await get_access_token(
+            db, tenant_id=tenant, connection_id=conn.id, scope=_OTHER_RESOURCE
+        )
+        again = await get_access_token(
+            db, tenant_id=tenant, connection_id=conn.id, scope=_OTHER_RESOURCE
+        )
+        default = await get_access_token(db, tenant_id=tenant, connection_id=conn.id)
+        stored = await resolve_secret(db, tenant_id=tenant, ref=access_ref(conn.id))
+    assert scopes == [_OTHER_RESOURCE]
+    assert first == again == "at-1"
+    assert default == stored == "at0"
+
+
+async def test_a_scoped_token_is_not_served_once_the_connection_is_gone(
+    app_session: AppSessionFactory, _transport: None, _pair: tuple[str, str]
+) -> None:
+    from oc8.oauth.errors import OAuthReauthRequired
+
+    def token_endpoint(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"access_token": "scoped", "expires_in": 3600})
+
+    oauth_http.set_transport_override(httpx.MockTransport(token_endpoint))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        conn = await _certificate_connection(db, tenant, _pair, expires_at=None)
+        await get_access_token(db, tenant_id=tenant, connection_id=conn.id, scope=_OTHER_RESOURCE)
+        conn.status = "revoked"
+        await db.flush()
+        with pytest.raises(OAuthReauthRequired):
+            await get_access_token(
+                db, tenant_id=tenant, connection_id=conn.id, scope=_OTHER_RESOURCE
+            )
+
+
+async def test_another_resource_needs_a_certificate_connection(
+    app_session: AppSessionFactory, _transport: None
+) -> None:
+    from oc8.oauth.errors import OAuthError
+
+    def token_endpoint(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("a client-secret connection must not mint another resource")
+
+    oauth_http.set_transport_override(httpx.MockTransport(token_endpoint))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cid = uuid.uuid4()
+        db.add(
+            m.OAuthConnection(
+                id=cid,
+                tenant_id=tenant,
+                provider="microsoft",
+                account_label="app-client-id",
+                access_secret_ref=access_ref(cid),
+                refresh_secret_ref=refresh_ref(cid),
+                status="active",
+                client_source="tenant",
+                grant_type="client_credentials",
+                azure_tenant_id="tenant-guid",
+            )
+        )
+        await db.flush()
+        with pytest.raises(OAuthError, match="certificate"):
+            await get_access_token(db, tenant_id=tenant, connection_id=cid, scope=_OTHER_RESOURCE)

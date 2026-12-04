@@ -4,7 +4,8 @@ A connector never sees the token store, the secret store, a refresh token, or an
 expiry. It asks for what it needs and gets a usable value:
 
 * ``token()`` -- a fresh OAuth access token, refresh already handled, for sources
-  backed by an ``oauth_connection``.
+  backed by an ``oauth_connection``. ``token(scope=...)`` asks for one of another
+  resource, where the connection can mint it.
 * ``secret(ref)`` -- a value from this tenant's secret store, by reference. This
   is how a connector reaches credentials that are not OAuth (an S3 access key,
   say). The *reference* lives in the source config; the *value* never does.
@@ -41,13 +42,16 @@ class SourceAuthContext:
         self._tenant_id = tenant_id
         self._connection_id = connection_id
 
-    async def token(self) -> str:
+    async def token(self, scope: str | None = None) -> str:
         if self._connection_id is None:
             raise ConnectorError(
                 "this source has no connected account — connect one and try again"
             )
         return await get_access_token(
-            self._db, tenant_id=self._tenant_id, connection_id=self._connection_id
+            self._db,
+            tenant_id=self._tenant_id,
+            connection_id=self._connection_id,
+            scope=scope,
         )
 
     async def secret(self, ref: str) -> str:
