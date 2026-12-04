@@ -98,12 +98,24 @@ def notice_for(approval: m.ApprovalRequest) -> ApprovalNotice:
             classification=_classification_of(approval),
             record_url="",
         )
+    from oc8.previews.card import file_line
+
     labels = option_labels(approval) if approval.action_type == "decision" else {}
+    # A held upload names its file as text -- name, size, where it goes; the
+    # preview images stay in oc8.
+    detail = "\n".join(
+        part
+        for part in (
+            approval.detail or "",
+            file_line(approval.payload if isinstance(approval.payload, dict) else {}),
+        )
+        if part
+    )
     return ApprovalNotice(
         approval_id=approval.id,
         tenant_id=approval.tenant_id,
         title=approval.title or "Eine Entscheidung wartet",
-        detail=approval.detail or "",
+        detail=detail,
         amount_text=approval.amount_text or "",
         # `option_labels` returns the whole option object; a channel only needs
         # something to put on a button, and falls back to the key so an option

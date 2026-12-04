@@ -205,6 +205,14 @@ class RunFiles:
             }
         return [loaded[row.id] for row in rows]
 
+    async def find_by_id(self, db: AsyncSession, ref: str) -> m.FileAttachment | None:
+        """The file `ref` names by its id (`<uuid>`, `file:<uuid>`) when this
+        run may use it -- the rule a call resolves it under. None for a name,
+        a workspace path, or a file out of the run's reach."""
+        if _file_id(ref) is None:
+            return None
+        return await self._find(db, ref)
+
     async def _runs_alike(self, db: AsyncSession) -> Any:
         """The runs whose files this run may use: itself, and the agent's other
         runs that are the same person's -- or, for an autonomous run, the
@@ -601,6 +609,12 @@ async def pin_file_arguments(
                 )
             parent[key] = str(row.id)
     return pinned
+
+
+def file_references(arguments: Any, paths: list[FilePath]) -> list[str]:
+    """The text values at `paths` in `arguments`: the files a call names, in
+    the order its file arguments list them."""
+    return [value for _, _, value in _references(arguments, paths) if isinstance(value, str)]
 
 
 def _references(arguments: Any, paths: list[FilePath]) -> list[tuple[Any, str | int, Any]]:

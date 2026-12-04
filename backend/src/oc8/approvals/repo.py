@@ -547,3 +547,26 @@ async def approved_awaiting_result(
         ApprovalRequest.result_url.is_(None),
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+async def lists_preview(
+    db: AsyncSession, *, tenant_id: uuid.UUID, run_id: uuid.UUID, file_id: uuid.UUID
+) -> bool:
+    """Whether a held call the run raised lists this file among the page
+    images oc8 rendered of the file it sends (`payload.previews`,
+    `oc8.previews.card`). The cards are the ledger of preview images; this
+    answers yes or no and returns nothing of any card -- whether the caller
+    may see the image is the file's own access rule."""
+    found = (
+        await db.execute(
+            select(ApprovalRequest.id)
+            .where(
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.action_type == "tool_send",
+                ApprovalRequest.payload["run_id"].astext == str(run_id),
+                ApprovalRequest.payload["previews"].contains([str(file_id)]),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return found is not None

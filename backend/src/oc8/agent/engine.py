@@ -232,6 +232,7 @@ from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, with_prompt_cache_key
 from oc8.observability import get_tracer, record_budget_exceeded, record_tool_call
+from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
     note_focus,
     publish_run_content,
@@ -1486,6 +1487,22 @@ async def run_agent(
                     ),
                 )
 
+            async def _held_file_terms(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+                # The card of a held call that takes a file names that file,
+                # where it goes and, rendered once the card is committed, a
+                # preview of it (`oc8.previews.card`).
+                paths = next(
+                    (
+                        decode_file_paths(list(t.file_arguments))
+                        for t in _offered()
+                        if t.name == name and t.file_arguments
+                    ),
+                    [],
+                )
+                return await held_file_terms(
+                    db, files=current_run_files(), arguments=arguments, paths=paths
+                )
+
             # Per-run harness state (spec §3.3): the repeat-call tracker and the
             # tool-output budget, in memory for the lifetime of this loop -- a
             # fresh run_agent call (including a resumed/forked run) starts from
@@ -2037,6 +2054,7 @@ async def run_agent(
                                     "justification": "",
                                     "preview": why,
                                     **({"run_id": str(run_id)} if run_id is not None else {}),
+                                    **(await _held_file_terms(tool_name, arguments)),
                                     **(
                                         {
                                             "read_before_write_ok": True,
@@ -3729,6 +3747,7 @@ async def run_agent(
                                         ),
                                         **({"record_url": link} if link else {}),
                                         **(hold_terms[1] if hold_terms is not None else {}),
+                                        **(await _held_file_terms(tc.name, tc.arguments)),
                                     },
                                     reason_code=decision.reason_code,
                                     reason_context=decision.context,

@@ -34,6 +34,7 @@ from oc8.schemas.dto import (
     DirectAccessAgentDTO,
     DirectAccessChosenAgentDTO,
     DirectAccessInfoDTO,
+    HeldFileDTO,
     IngestionJobDTO,
     IntegrationDTO,
     KbChunkDTO,
@@ -473,6 +474,28 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         result_url=safe_url(a.result_url),
         always_allow_offered=a.status == "pending" and rule_eligible(a),
         scope=payload["scope"] if isinstance(payload.get("scope"), str) else None,
+        held_file=_held_file_dto(payload.get("file")),
+        previews=(
+            [str(p) for p in payload["previews"] if isinstance(p, str)]
+            if isinstance(payload.get("previews"), list)
+            else None
+        ),
+        preview_note=(
+            payload["preview_note"] if isinstance(payload.get("preview_note"), str) else None
+        ),
+    )
+
+
+def _held_file_dto(raw: Any) -> HeldFileDTO | None:
+    if not isinstance(raw, dict) or not raw.get("file_id"):
+        return None
+    size = raw.get("size")
+    return HeldFileDTO(
+        file_id=str(raw["file_id"]),
+        name=str(raw.get("name") or ""),
+        size=size if isinstance(size, int) and not isinstance(size, bool) else 0,
+        mime_type=str(raw.get("mime_type") or ""),
+        target=str(raw.get("target") or ""),
     )
 
 

@@ -191,6 +191,7 @@ from oc8.modelrouter.sampling import (
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
+from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
     note_focus,
     publish_run_content,
@@ -1174,6 +1175,9 @@ async def _park_held_call(
     """Hold the answered call for a human, exactly as /tools holds a new write:
     an approval of the MERGED call, and the run parked on it. The pending entry
     keeps the merged arguments, so the approved call is the one that runs."""
+    file_terms = await held_file_terms(
+        db, files=RunFiles.of(run), arguments=arguments, paths=_call_file_paths(ctx, tool)
+    )
     ar = await raise_approval(
         db,
         tenant_id=run.tenant_id,
@@ -1188,6 +1192,7 @@ async def _park_held_call(
             "justification": "",
             "preview": reason,
             "run_id": str(run.id),
+            **file_terms,
         },
     )
     ctx["pending_elicitation"] = {**pending, "arguments": arguments, "merged": True}
@@ -3568,6 +3573,14 @@ async def _dispatch_one_tool(
                 hold_terms = await web_hold(
                     db, direct=own_turn, agent=agent, scope=gate_verdict.scope
                 )
+        # A call that takes a file: which file, where it goes, and (rendered
+        # once the card is committed) a preview of it (`oc8.previews.card`).
+        file_terms = await held_file_terms(
+            db,
+            files=RunFiles.of(run),
+            arguments=tc.arguments,
+            paths=_call_file_paths(ctx, body.name),
+        )
         ar = await raise_approval(
             db,
             tenant_id=run.tenant_id,
@@ -3604,6 +3617,7 @@ async def _dispatch_one_tool(
                 ),
                 **({"record_url": link} if link else {}),
                 **(hold_terms[1] if hold_terms is not None else {}),
+                **file_terms,
             },
             record_url=link,
             related_links=related_links(held_ctx, tc.arguments),

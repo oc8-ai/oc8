@@ -2984,6 +2984,9 @@ msgstr ""
 msgid "File is too large"
 msgstr ""
 
+msgid "File to upload"
+msgstr ""
+
 msgid "File truncated for display."
 msgstr ""
 
@@ -4907,6 +4910,9 @@ msgstr ""
 msgid "Owner"
 msgstr ""
 
+msgid "Page"
+msgstr ""
+
 msgid "Page "
 msgstr ""
 
@@ -5093,6 +5099,9 @@ msgstr ""
 msgid "Preference router"
 msgstr ""
 
+msgid "Preparing a preview …"
+msgstr ""
+
 msgid "Preparing a proposal"
 msgstr ""
 
@@ -5109,6 +5118,9 @@ msgid "Prevents agent-driven drift: the supervisor watches reasoning and behavio
 msgstr ""
 
 msgid "Preview"
+msgstr ""
+
+msgid "Preview not available"
 msgstr ""
 
 msgid "Preview setting saved"

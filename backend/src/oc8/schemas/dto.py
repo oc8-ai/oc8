@@ -188,6 +188,17 @@ class DirectAccessGrantDTO(CamelModel):
     granted_at: str
 
 
+class HeldFileDTO(CamelModel):
+    """The file on the card of a held call (`payload.file`)."""
+
+    file_id: str
+    name: str
+    size: int
+    mime_type: str
+    #: Where it goes, from the call's other arguments, in neutral words.
+    target: str = ""
+
+
 class ApprovalDTO(CamelModel):
     id: str
     agent_id: str
@@ -285,6 +296,14 @@ class ApprovalDTO(CamelModel):
     #: What the held call is scoped to (a web host, or "search:web"): the
     #: "always allow" offer then covers only that.
     scope: str | None = None
+    #: The file a held call takes (an upload): its name, size, type and where
+    #: it goes (`oc8.previews.card`). None for a call that takes no file.
+    held_file: HeldFileDTO | None = None
+    #: The ids of page images oc8 rendered from that file, for
+    #: `GET /files/{id}/preview`, in page order. None while the render is
+    #: still running; empty when there is no preview (`preview_note` says why).
+    previews: list[str] | None = None
+    preview_note: str | None = None
 
 
 class ToolAllowRuleDTO(CamelModel):

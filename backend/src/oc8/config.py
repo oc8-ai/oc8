@@ -173,6 +173,14 @@ class Settings(BaseSettings):
     # here. Empty: no such skill applies -- the operator opts in once the
     # image is deployed. An explicit assignment is never gated by it.
     agent_runtime_features: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # The preview on the card of a held upload (`oc8.previews`): page images
+    # oc8 renders from the exact file the call names, in a sandbox of
+    # `agent_runtime_image` with no network and the limits above. Only when
+    # `office` is in `agent_runtime_features` (the image can render) and this
+    # is on; the card never waits for it, and a render that takes longer than
+    # the timeout leaves the card without a preview.
+    preview_render_enabled: bool = True
+    preview_render_timeout_s: int = 60
 
     # Which deployment owns the containers this process creates, stamped as the
     # `oc8.namespace` label (see oc8.sandbox.docker_driver). Two oc8 stacks
