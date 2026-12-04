@@ -18,6 +18,19 @@ class ConnectorError(Exception):
     """Raised for unknown connector type, invalid config, or a blocked fetch."""
 
 
+@dataclass(frozen=True)
+class DocumentAccess:
+    """Who the source lets read one document, as opaque strings core only compares.
+
+    `complete` says `principals` is the whole list. A connector that could not
+    read all of it says so rather than handing over a partial one: an incomplete
+    list grants nothing.
+    """
+
+    principals: frozenset[str]
+    complete: bool
+
+
 @dataclass
 class RawDocument:
     source_uri: str
@@ -26,6 +39,7 @@ class RawDocument:
     content_type: str
     content_hash: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    access: DocumentAccess | None = None
 
 
 @dataclass

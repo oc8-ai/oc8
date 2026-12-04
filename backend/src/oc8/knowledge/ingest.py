@@ -20,12 +20,18 @@ from typing import Any
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.knowledge.chunks import live_chunks
-from oc8.knowledge.connectors.base import AuthContext, Connector, RawDocument
+from oc8.knowledge.connectors.base import (
+    AuthContext,
+    Connector,
+    DocumentAccess,
+    RawDocument,
+)
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.registry import resolve_connector
 from oc8.knowledge.connectors.report import (
@@ -223,6 +229,43 @@ async def _supersede_previous_generation(
     )
 
 
+async def write_document_access(
+    db: AsyncSession,
+    *,
+    data_source: m.DataSource,
+    kb_id: uuid.UUID,
+    source_uri: str,
+    access: DocumentAccess | None,
+) -> None:
+    """Store who may read this document, when its source is set to follow access.
+
+    An upsert on the document's key. A source that does not follow access gets no
+    row at all. One that does and was handed nothing stores the document hidden
+    (`complete=False`, no principals) -- never open. Flush-only, in the caller's
+    transaction, so the row lands or fails with the chunks it describes.
+    """
+    if not data_source.follow_source_access:
+        return
+    principals = sorted(access.principals) if access is not None else []
+    complete = access.complete if access is not None else False
+    values = {
+        "tenant_id": data_source.tenant_id,
+        "kb_id": kb_id,
+        "data_source_id": data_source.id,
+        "source_uri": source_uri,
+        "principals": principals,
+        "complete": complete,
+        "updated_at": datetime.now(tz=UTC),
+    }
+    stmt = pg_insert(m.KbDocumentAccess).values(id=uuid.uuid4(), **values)
+    await db.execute(
+        stmt.on_conflict_do_update(
+            constraint="uq_kb_document_access_document",
+            set_={k: stmt.excluded[k] for k in ("principals", "complete", "updated_at")},
+        )
+    )
+
+
 async def ingest_raw_document(
     db: AsyncSession,
     *,
@@ -328,6 +371,14 @@ async def ingest_raw_document(
             data_source=data_source,
             kb_id=kb_id,
             source_uri=raw.source_uri,
+        )
+
+        await write_document_access(
+            db,
+            data_source=data_source,
+            kb_id=kb_id,
+            source_uri=raw.source_uri,
+            access=raw.access,
         )
 
     for i, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True)):
@@ -475,6 +526,8 @@ async def run_source_sync(
                     continue
                 stats["ingested"] += 1
                 stats["chunks"] += n
+                if data_source.follow_source_access and raw.access is None and n:
+                    stats["access_missing"] = stats.get("access_missing", 0) + 1
                 new_hashes.append(raw.content_hash)
                 fetched_hashes[raw.source_uri] = raw.content_hash
     except Exception as exc:  # connector-level failure must not strand the job as "running"

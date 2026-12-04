@@ -284,6 +284,16 @@ async def tombstone_document(
     await db.execute(update(m.KbChunk).where(m.KbChunk.id.in_(ids)).values(**values))
 
     if reason != SUPERSEDED:
+        # A document that left retrieval keeps no access list. A re-ingest is the
+        # exception: it rewrites the row right after, in the same transaction.
+        access_scope = [
+            m.KbDocumentAccess.tenant_id == tenant_id,
+            m.KbDocumentAccess.kb_id == kb_id,
+            m.KbDocumentAccess.source_uri == source_uri,
+        ]
+        if data_source_id is not None:
+            access_scope.append(m.KbDocumentAccess.data_source_id == data_source_id)
+        await db.execute(delete(m.KbDocumentAccess).where(*access_scope))
         # Superseding runs once per changed document inside a sync, and
         # `run_source_sync` recomputes once at the end. Recomputing here as well
         # would put one aggregate over the widest table in the schema between
@@ -692,6 +702,20 @@ async def _reduce_scope(
     erasure that left an already-superseded generation's text readable in the
     same base would not be an erasure.
     """
+    # No foreign keys: an access row is deleted with the documents it describes,
+    # found by any chunk of theirs in this scope (reduced or not).
+    await db.execute(
+        delete(m.KbDocumentAccess).where(
+            select(m.KbChunk.id)
+            .where(
+                *scope,
+                m.KbChunk.kb_id == m.KbDocumentAccess.kb_id,
+                m.KbChunk.data_source_id == m.KbDocumentAccess.data_source_id,
+                m.KbChunk.source_uri == m.KbDocumentAccess.source_uri,
+            )
+            .exists()
+        )
+    )
     rows = (
         await db.execute(
             select(m.KbChunk.kb_id, m.KbChunk.source_uri, m.KbChunk.data_source_id)
