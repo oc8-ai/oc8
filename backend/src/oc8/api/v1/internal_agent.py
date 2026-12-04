@@ -152,6 +152,7 @@ from oc8.agent.view_images import SOURCE as VIEWED_IMAGE_SOURCE
 from oc8.agent.view_images import (
     VIEW_IMAGES,
     VISION_KEY,
+    cap_stored_viewed_images,
     cap_viewed_images,
     config_sees_images,
     drop_viewed_images,
@@ -4446,8 +4447,10 @@ async def _dispatch_one_tool(
     )
     for reminder in shaped.reminders:
         transcript.append(_from_message(NeutralMessage(role="user", content=reminder)))
-    # The stored transcript keeps only the newest viewed images, whatever wrote it.
-    cap_viewed_images(transcript)
+    # The stored transcript keeps only the newest viewed images, whatever wrote
+    # it -- counting the ones queued for the next /step, which are stored on
+    # the run beside it: never more than `KEEP_VIEWED_IMAGES` in all.
+    cap_stored_viewed_images(transcript, ctx.get(PENDING_IMAGES_KEY))
     harness.store(ctx)
     ctx["transcript"] = transcript
     if suspend is not None:

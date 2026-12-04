@@ -549,3 +549,56 @@ async def test_a_chat_turn_is_judged_by_its_own_message_not_the_whole_task(
     async with _client(tenant, agent_id, run_id) as (step, _tools):
         await step()
     assert model.seen[0]["primary"].model == "small"
+
+
+@pytest.mark.asyncio
+async def test_queued_and_stored_images_never_exceed_four_together(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between a turn's /tools and the next /step the run stores both the
+    transcript and the images queued for that step: at most 4 in all."""
+    from oc8.agent.view_images import KEEP_VIEWED_IMAGES
+
+    tenant, agent_id, run_id = await _world(app_session, vision=True)
+    model = _Model()
+    model.script = [
+        [_view(f"v{i}", *[f"/workspace/tmp/{i}-{k}.png" for k in range(3)])] for i in range(3)
+    ]
+    _patch(monkeypatch, model)
+
+    def stored(ctx: dict[str, Any]) -> tuple[int, int]:
+        kept = sum(
+            1
+            for msg in ctx["transcript"]
+            if isinstance(msg.get("content"), list)
+            for part in msg["content"]
+            if part.get("type") == "image"
+        )
+        queued = sum(1 for e in ctx.get("pending_images", []) if e.get("data_b64"))
+        return kept, queued
+
+    counts: list[tuple[int, int]] = []
+    async with _client(tenant, agent_id, run_id) as (step, tools):
+        body = await step()
+        for i in range(3):
+            [call] = body["tool_calls"]
+            await tools(
+                {
+                    "id": call["id"],
+                    "name": "view_images",
+                    "arguments": call["arguments"],
+                    "local_result": _shown(
+                        *[
+                            (path, _png(i * 3 + k))
+                            for k, path in enumerate(call["arguments"]["paths"])
+                        ]
+                    ),
+                }
+            )
+            counts.append(stored(await _context(app_session, tenant, run_id)))
+            body = await step()
+            counts.append(stored(await _context(app_session, tenant, run_id)))
+    assert all(kept + queued <= KEEP_VIEWED_IMAGES for kept, queued in counts), counts
+    # After the second /tools: 3 queued, so only 1 of the 3 already shown stays.
+    assert counts[2] == (1, 3)
+    assert counts[-1] == (KEEP_VIEWED_IMAGES, 0)

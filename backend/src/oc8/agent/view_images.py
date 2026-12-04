@@ -340,6 +340,21 @@ def cap_viewed_images(transcript: MutableSequence[Any], keep: int = KEEP_VIEWED_
     return len(dropped)
 
 
+def queued_with_data(pending: Any) -> int:
+    """How many images queued by `queue_viewed_images` still hold bytes."""
+    if not isinstance(pending, list):
+        return 0
+    return sum(1 for e in pending if isinstance(e, Mapping) and e.get("data_b64"))
+
+
+def cap_stored_viewed_images(transcript: MutableSequence[Any], pending: Any) -> int:
+    """`cap_viewed_images` for a run whose `pending` images (not yet in the
+    transcript) are stored beside it: together they never hold more than
+    `KEEP_VIEWED_IMAGES` images, so the stored run context stays bounded
+    between a turn's /tools and the next /step too."""
+    return cap_viewed_images(transcript, keep=max(0, KEEP_VIEWED_IMAGES - queued_with_data(pending)))
+
+
 def drop_viewed_images(transcript: MutableSequence[Any], reason: str) -> int:
     """Replace every tool-viewed image with a text saying why it is not shown
     (the step has no model that can see it). Returns how many went."""

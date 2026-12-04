@@ -12,6 +12,7 @@ from oc8.agent.view_images import (
     KEEP_VIEWED_IMAGES,
     MAX_IMAGE_BYTES,
     ViewedImage,
+    cap_stored_viewed_images,
     cap_viewed_images,
     check_local_result,
     describe,
@@ -19,6 +20,7 @@ from oc8.agent.view_images import (
     holds_images,
     image_size,
     queue_viewed_images,
+    queued_with_data,
     sniff_image,
     viewed_images_content,
 )
@@ -159,6 +161,24 @@ def test_a_turn_of_many_calls_queues_bytes_for_the_newest_four_only() -> None:
     assert "[image /workspace/0.png omitted: only the 4 most recent are kept]" in [
         p.get("text") for p in content
     ]
+
+
+def test_the_transcript_keeps_room_for_the_queued_images() -> None:
+    transcript: list[dict[str, Any]] = []
+    shown = queue_viewed_images(
+        [], [ViewedImage(f"/workspace/old-{k}.png", "image/png", png()) for k in range(4)]
+    )
+    transcript.append({"role": "user", "content": viewed_images_content(shown, None)})
+    pending = queue_viewed_images(
+        [], [ViewedImage(f"/workspace/new-{k}.png", "image/png", png()) for k in range(3)]
+    )
+    assert queued_with_data(pending) == 3
+    assert cap_stored_viewed_images(transcript, pending) == 3
+    kept = [p["path"] for p in transcript[0]["content"] if p["type"] == "image"]
+    assert kept == ["/workspace/old-3.png"]
+    # A full queue leaves no image in the stored transcript; nothing queued, four.
+    assert cap_stored_viewed_images(transcript, pending + pending) == 1
+    assert cap_stored_viewed_images(transcript, None) == 0
 
 
 def test_no_vision_turns_the_queue_into_an_error_note() -> None:
