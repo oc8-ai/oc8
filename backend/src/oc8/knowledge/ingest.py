@@ -31,6 +31,9 @@ from oc8.knowledge.connectors.base import (
     Connector,
     DocumentAccess,
     RawDocument,
+    ResyncRequired,
+    SourceChange,
+    SyncToken,
 )
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.registry import resolve_connector
@@ -43,6 +46,7 @@ from oc8.knowledge.embedding_policy import require_local_reason, strictest
 from oc8.knowledge.reconcile import observe_listing
 from oc8.knowledge.scope_prune import apply_scope_change
 from oc8.knowledge.tombstone import (
+    SOURCE_ABSENT,
     SUPERSEDED,
     recompute_freshness,
     suppressed_uris,
@@ -407,6 +411,8 @@ async def _advance_cursor(
     data_source: m.DataSource,
     hashes: list[str],
     uri_hashes: dict[str, str],
+    sync_key: str | None = None,
+    sync_value: dict[str, Any] | None = None,
 ) -> None:
     """Merge this sync's digests into the source cursor. Re-read, merge, reassign.
 
@@ -425,9 +431,126 @@ async def _advance_cursor(
     cursor: dict[str, Any] = dict(data_source.cursor or {})
     cursor["hashes"] = sorted(set(cursor.get("hashes") or []) | set(hashes))
     cursor["uri_hashes"] = {**(cursor.get("uri_hashes") or {}), **uri_hashes}
+    if sync_key is not None:
+        # One change-stream token per knowledge base: a source feeding two bases
+        # is synced into each by its own job, and a shared token would hand the
+        # second base only what changed after the first one's sync.
+        tokens = dict(cursor.get("sync") or {})
+        if sync_value is None:
+            tokens.pop(sync_key, None)
+        else:
+            tokens[sync_key] = sync_value
+        if tokens:
+            cursor["sync"] = tokens
+        else:
+            cursor.pop("sync", None)
     # Bare JSONB with no MutableDict: an in-place mutation would silently not
     # persist, so every writer reassigns the whole dict.
     data_source.cursor = cursor
+
+
+async def _bases_holding(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source: m.DataSource, source_uri: str
+) -> list[uuid.UUID]:
+    """Every knowledge base where this source's copy of the document is live."""
+    rows = await db.execute(
+        select(m.KbChunk.kb_id)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source.id,
+            m.KbChunk.source_uri == source_uri,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return sorted(rows.scalars().all())
+
+
+async def _apply_access_change(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    data_source: m.DataSource,
+    change: SourceChange,
+) -> bool:
+    """Rewrite the document's access list in every base that holds it.
+
+    Every base, not only the one being synced: the list describes the document,
+    and a revoke left standing in a second base until that base's own sync is a
+    revoke that did not happen. A base without live chunks of the document gets
+    no row -- a list for nothing would only be found again by a later ingest.
+    """
+    if not data_source.follow_source_access:
+        return False
+    bases = await _bases_holding(
+        db, tenant_id=tenant_id, data_source=data_source, source_uri=change.source_uri
+    )
+    for base in bases:
+        await write_document_access(
+            db,
+            data_source=data_source,
+            kb_id=base,
+            source_uri=change.source_uri,
+            access=change.access,
+        )
+    return bool(bases)
+
+
+async def _apply_deletion(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    data_source: m.DataSource,
+    source_uri: str,
+    now: datetime,
+) -> bool:
+    """Tombstone the document in every base that holds it, as an absence.
+
+    `source_absent`, the reason an attested listing's absence ends in, so the
+    grace window, restore and reduction treat it exactly like one. That path
+    only takes chunks an observation marked, so the mark is written first, here,
+    from the source's own word that the document is gone.
+    """
+    bases = await _bases_holding(
+        db, tenant_id=tenant_id, data_source=data_source, source_uri=source_uri
+    )
+    if not bases:
+        return False
+    await db.execute(
+        update(m.KbChunk)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source.id,
+            m.KbChunk.source_uri == source_uri,
+            m.KbChunk.deleted_at.is_(None),
+            m.KbChunk.missing_since.is_(None),
+        )
+        .values(missing_since=now)
+    )
+    removed = False
+    for base in bases:
+        removal = await tombstone_document(
+            db,
+            tenant_id=tenant_id,
+            kb_id=base,
+            data_source_id=data_source.id,
+            source_uri=source_uri,
+            reason=SOURCE_ABSENT,
+            reduce_now=False,
+            now=now,
+        )
+        removed = removed or removal is not None
+    return removed
+
+
+def _stream_cursor(cursor: dict[str, Any] | None, sync_key: str) -> dict[str, Any]:
+    """The source cursor as a change stream sees it: `"sync"` is the token stored
+    for this base, or absent."""
+    view = {k: v for k, v in (cursor or {}).items() if k != "sync"}
+    token = ((cursor or {}).get("sync") or {}).get(sync_key)
+    if token is not None:
+        view["sync"] = token
+    return view
 
 
 async def run_source_sync(
@@ -451,6 +574,13 @@ async def run_source_sync(
     suppression that keeps an operator's erasure erased, the listing observation
     that stamps what a source no longer holds, and the rule that a connector-level
     failure advances nothing at all.
+
+    A connector with `changes` (`ChangeStreamConnector`) is synced by its change
+    stream instead of `fetch`: content changes ingest into this base up to the
+    connector's `content_limit`, access changes and deletions apply to every base
+    holding the document and are never limited, and the stream's token is kept
+    for this base only after a complete pass. `ResyncRequired` falls back to the
+    `fetch` path above, `attest_listing` included.
     """
     if job is None:
         job = m.IngestionJob(
@@ -485,6 +615,9 @@ async def run_source_sync(
         "suppressed": 0,
         "chunks": 0,
         "access_missing": 0,
+        "access_changed": 0,
+        "deleted": 0,
+        "deferred": 0,
     }
     new_hashes: list[str] = []
     fetched_hashes: dict[str, str] = {}
@@ -494,6 +627,13 @@ async def run_source_sync(
     auth: AuthContext | None = None
     sync_report: SyncReport | None = None
     now = datetime.now(tz=UTC)
+    # Change-stream state. `full_pass` is False only when a stream ran in place
+    # of `fetch`; `sync_value` is the token to keep, set only after a stream
+    # that ended normally and left no content change behind.
+    sync_key = str(kb_id)
+    full_pass = True
+    resync = False
+    sync_value: dict[str, Any] | None = None
 
     try:
         connector = await resolve_connector(
@@ -515,25 +655,102 @@ async def run_source_sync(
             db, tenant_id=tenant_id, kb_id=kb_id, data_source_id=data_source.id
         )
         with collect_sync_report() as sync_report:
-            async for raw in connector.fetch(data_source.config, data_source.cursor, auth):
-                stats["fetched"] += 1
-                if raw.source_uri in suppressed:
-                    stats["suppressed"] += 1
-                    continue
+            changes = getattr(connector, "changes", None)
+            if callable(changes):
+                full_pass = False
+                limit_of = getattr(connector, "content_limit", None)
+                limit = limit_of(data_source.config) if callable(limit_of) else None
+                taken = 0
+                token: SyncToken | None = None
                 try:
-                    n = await ingest_raw_document(
-                        db, tenant_id=tenant_id, data_source=data_source, kb_id=kb_id, raw=raw
-                    )
-                except IngestionError as exc:
-                    stats["skipped"] += 1
-                    errors.append(str(exc))
-                    continue
-                stats["ingested"] += 1
-                stats["chunks"] += n
-                if data_source.follow_source_access and raw.access is None:
-                    stats["access_missing"] += 1
-                new_hashes.append(raw.content_hash)
-                fetched_hashes[raw.source_uri] = raw.content_hash
+                    async for item in changes(
+                        data_source.config, _stream_cursor(data_source.cursor, sync_key), auth
+                    ):
+                        if isinstance(item, SyncToken):
+                            token = item
+                            continue
+                        # A change after the token means the token does not cover
+                        # it: keep none rather than one that skips it next time.
+                        token = None
+                        if not isinstance(item, SourceChange):
+                            errors.append(f"change stream yielded {type(item).__name__}")
+                            continue
+                        if item.kind == "access":
+                            if await _apply_access_change(
+                                db, tenant_id=tenant_id, data_source=data_source, change=item
+                            ):
+                                stats["access_changed"] += 1
+                            continue
+                        if item.kind == "deleted":
+                            if await _apply_deletion(
+                                db,
+                                tenant_id=tenant_id,
+                                data_source=data_source,
+                                source_uri=item.source_uri,
+                                now=now,
+                            ):
+                                stats["deleted"] += 1
+                            continue
+                        raw = item.document
+                        if item.kind != "content" or raw is None:
+                            errors.append(f"unusable change {item.kind!r} for {item.source_uri}")
+                            continue
+                        stats["fetched"] += 1
+                        if raw.source_uri in suppressed:
+                            stats["suppressed"] += 1
+                            continue
+                        if limit is not None and taken >= limit:
+                            # Past the limit the stream is still read to its end,
+                            # so access changes and deletions behind it apply now.
+                            stats["deferred"] += 1
+                            continue
+                        taken += 1
+                        try:
+                            n = await ingest_raw_document(
+                                db,
+                                tenant_id=tenant_id,
+                                data_source=data_source,
+                                kb_id=kb_id,
+                                raw=raw,
+                            )
+                        except IngestionError as exc:
+                            stats["skipped"] += 1
+                            errors.append(str(exc))
+                            continue
+                        stats["ingested"] += 1
+                        stats["chunks"] += n
+                        if data_source.follow_source_access and raw.access is None:
+                            stats["access_missing"] += 1
+                        new_hashes.append(raw.content_hash)
+                        fetched_hashes[raw.source_uri] = raw.content_hash
+                except ResyncRequired:
+                    full_pass = True
+                    resync = True
+                else:
+                    # A deferred content change must come again, so its token is
+                    # not kept and the next stream starts where this one did.
+                    if token is not None and stats["deferred"] == 0:
+                        sync_value = token.value
+            if full_pass:
+                async for raw in connector.fetch(data_source.config, data_source.cursor, auth):
+                    stats["fetched"] += 1
+                    if raw.source_uri in suppressed:
+                        stats["suppressed"] += 1
+                        continue
+                    try:
+                        n = await ingest_raw_document(
+                            db, tenant_id=tenant_id, data_source=data_source, kb_id=kb_id, raw=raw
+                        )
+                    except IngestionError as exc:
+                        stats["skipped"] += 1
+                        errors.append(str(exc))
+                        continue
+                    stats["ingested"] += 1
+                    stats["chunks"] += n
+                    if data_source.follow_source_access and raw.access is None:
+                        stats["access_missing"] += 1
+                    new_hashes.append(raw.content_hash)
+                    fetched_hashes[raw.source_uri] = raw.content_hash
     except Exception as exc:  # connector-level failure must not strand the job as "running"
         fatal = str(exc)
 
@@ -563,7 +780,14 @@ async def run_source_sync(
         try:
             async with db.begin_nested():
                 await _advance_cursor(
-                    db, data_source=data_source, hashes=new_hashes, uri_hashes=fetched_hashes
+                    db,
+                    data_source=data_source,
+                    hashes=new_hashes,
+                    uri_hashes=fetched_hashes,
+                    # Stored after a complete stream, dropped after a resync,
+                    # left alone otherwise (no stream, or a deferred change).
+                    sync_key=sync_key if sync_value is not None or resync else None,
+                    sync_value=sync_value,
                 )
                 data_source.last_sync_at = now.isoformat()
                 # This source and no other. Recomputing every source feeding the
@@ -608,7 +832,13 @@ async def run_source_sync(
             if pruned is not None:
                 stats["scope_pruned"] = pruned
 
-    if connector is not None:
+    if connector is not None and not full_pass:
+        # A change stream is not a listing. Its deletions arrived as changes, and
+        # a full listing on every short-interval sync is the cost the stream
+        # exists to avoid; `attest_listing` runs with the full pass after a
+        # resync.
+        stats["reconcile"] = "change_stream"
+    elif connector is not None:
         # AFTER the cursor write-back, where §4.1 put it before it. The
         # observation can refuse a listing, and a refusal appends
         # `knowledge.reconcile_held`, which takes the tenant's audit advisory

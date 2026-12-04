@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 class ConnectorError(Exception):
@@ -40,6 +40,41 @@ class RawDocument:
     content_hash: str
     metadata: dict[str, Any] = field(default_factory=dict)
     access: DocumentAccess | None = None
+
+
+@dataclass(frozen=True)
+class SourceChange:
+    """One thing that changed at the source since the last sync token.
+
+    `content`: the document is new or edited; `document` carries it, `access`
+    included, and core re-ingests it. `access`: only who may read it changed;
+    core rewrites the stored list (`access=None` stores it hidden, never open).
+    `deleted`: the document is gone; core tombstones it as an absence.
+    """
+
+    kind: Literal["content", "access", "deleted"]
+    source_uri: str
+    document: RawDocument | None = None
+    access: DocumentAccess | None = None
+
+
+@dataclass(frozen=True)
+class SyncToken:
+    """Where the next change stream continues from. The last item a stream yields.
+
+    Opaque to core: it stores `value` per knowledge base and hands it back as
+    `cursor["sync"]`, but only after a pass that delivered every change.
+    """
+
+    value: dict[str, Any]
+
+
+class ResyncRequired(Exception):
+    """The source cannot continue from the stored sync token (expired, reset).
+
+    Core drops the token and runs a full `fetch` pass, with `attest_listing`,
+    instead. The next stream then starts with no token.
+    """
 
 
 @dataclass
@@ -177,6 +212,34 @@ class AttestingConnector(Protocol):
     async def attest_listing(
         self, config: dict[str, Any], auth: AuthContext | None = None
     ) -> SourceListing: ...
+
+
+class ChangeStreamConnector(Protocol):
+    """The OPTIONAL change-stream half of the seam, resolved by `getattr` like
+    `attest_listing`. A connector with `changes` is synced by what changed
+    instead of by a full `fetch`.
+
+    `changes` yields `SourceChange`s and ends with one `SyncToken`. The `cursor`
+    it gets is the source cursor with `cursor["sync"]` set to the token value
+    stored for the knowledge base being synced, or without `"sync"` when there
+    is none -- then the stream starts from the beginning. Core keeps the token
+    only when the stream ended normally and every content change was ingested.
+    Raising `ResyncRequired` makes core drop the token and run `fetch` and
+    `attest_listing` instead; any other exception fails the sync.
+
+    `content_limit` is how many content changes one sync may ingest (`None`: no
+    limit). Core asks the connector because it never reads a connector's
+    config. Access changes and deletions are never limited.
+    """
+
+    def changes(
+        self,
+        config: dict[str, Any],
+        cursor: dict[str, Any] | None,
+        auth: AuthContext | None = None,
+    ) -> AsyncIterator[SourceChange | SyncToken]: ...
+
+    def content_limit(self, config: dict[str, Any]) -> int | None: ...
 
 
 @dataclass(frozen=True)
