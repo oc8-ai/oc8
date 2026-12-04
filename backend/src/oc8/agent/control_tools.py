@@ -28,6 +28,7 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent import view_images
 from oc8.agent.components import (
     COMPONENT_CATALOG,
     PROPS_SHAPE,
@@ -751,6 +752,69 @@ RUN_PROGRAM = NeutralTool(
             },
         },
         "required": ["code", "purpose"],
+    },
+)
+
+VIEW_IMAGES = NeutralTool(
+    name=view_images.VIEW_IMAGES,
+    description=(
+        "Look at up to 4 images from your container: PNG, JPEG or WebP files "
+        "under /workspace/, at most 2 MB and 8000 pixels a side each. Use it "
+        "to check your own work "
+        "visually -- render a slide, chart or page to an image (for example "
+        "under /workspace/tmp/), view it, fix what looks wrong, view it again. "
+        "The images arrive as the next message, after every tool result of "
+        "this turn. Only the 4 most recently viewed images stay in the "
+        "conversation."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": view_images.MAX_PATHS,
+                "description": "1 to 4 image paths, e.g. /workspace/tmp/slide-1.png.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional: what you want to check in them.",
+            },
+        },
+        "required": ["paths"],
+    },
+)
+
+#: The same tool in the in-process engine, which has no /workspace: it names
+#: the run's files instead (`view_images.read_run_images`).
+VIEW_RUN_IMAGES = NeutralTool(
+    name=view_images.VIEW_IMAGES,
+    description=(
+        "Look at up to 4 images among this run's files: PNG, JPEG or WebP, at "
+        "most 2 MB and 8000 pixels a side each, named by file id (from write_output_file or a tool "
+        "result that kept a file), `file:<id>`, or the file's name when it is "
+        "unique. Use it to check your own work visually -- view a rendered "
+        "slide, chart or page, fix what looks wrong, view it again. The images "
+        "arrive as the next message, after every tool result of this turn. "
+        "Only the 4 most recently viewed images stay in the conversation."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": view_images.MAX_PATHS,
+                "description": "1 to 4 file ids or unique file names.",
+            },
+            "note": {
+                "type": "string",
+                "description": "Optional: what you want to check in them.",
+            },
+        },
+        "required": ["paths"],
     },
 )
 
@@ -1666,6 +1730,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     WRITE_OUTPUT_FILE.name: WRITE_OUTPUT_FILE,
     RUN_SHELL.name: RUN_SHELL,
     RUN_PROGRAM.name: RUN_PROGRAM,
+    VIEW_IMAGES.name: VIEW_IMAGES,
     READ_RUN_FILE.name: READ_RUN_FILE,
     LIST_PENDING_APPROVALS.name: LIST_PENDING_APPROVALS,
     DEPARTMENT_STATUS.name: DEPARTMENT_STATUS,
@@ -1710,6 +1775,8 @@ def offered_tools(
     is_team_lead: bool | None = None,
     offer_run_shell: bool = False,
     offer_run_program: bool = False,
+    offer_view_images: bool = False,
+    view_images_from: str = view_images.FROM_WORKSPACE,
     chat_mode: ChatMode | None = None,
     copilot_door: str | None = None,
     has_context: bool = False,
@@ -1744,6 +1811,14 @@ def offered_tools(
 
     `offer_run_program` is only meaningful together with `offer_run_shell`
     (isolated shell): code mode still goes through the same local_result path.
+
+    `offer_view_images`: the caller passes True only when the run's model can
+    see images (`oc8.agent.view_images.model_sees_images`).
+    `view_images_from` says what the tool's paths name: `FROM_WORKSPACE`
+    (the shell reads /workspace files, so only together with
+    `offer_run_shell`), or `FROM_RUN_FILES` (the in-process engine, which has
+    no workspace: the run's files, with their own description). Never the
+    tenant Assistant's, like run_shell.
 
     `has_context` is `has_readable_context(run.context)`: read_context is
     offered only to a chat turn with something readable pinned to it.
@@ -1823,6 +1898,11 @@ def offered_tools(
         offered.append(RUN_SHELL)
         if offer_run_program:
             offered.append(RUN_PROGRAM)
+    if offer_view_images and not agent.is_tenant_assistant:
+        if view_images_from == view_images.FROM_RUN_FILES:
+            offered.append(VIEW_RUN_IMAGES)
+        elif offer_run_shell:
+            offered.append(VIEW_IMAGES)
     # ASK_USER parks the run and waits for an answer through the SAME door the
     # question arrived on. That holds for every other agent, whose only doors
     # are the web Chat tab and internal handoffs -- both can answer a park.
@@ -2177,6 +2257,10 @@ class ControlOutcome:
     #: Extra terms for the call's `tool.result` audit event (counts, which
     #: provider) -- never content: the chain cannot be redacted afterwards.
     result_detail: dict[str, str | int] | None = None
+    #: Set only by view_images: the checked images, for the CALLER to show the
+    #: model as one user message after the turn's tool results. Never in
+    #: `output`, an audit event or a log line.
+    images: list[view_images.ViewedImage] | None = None
 
 
 async def _member_behind_task(
@@ -2467,7 +2551,7 @@ async def _run_locality(
             from oc8.agents.versioning import resolve_version
 
             pinned = await resolve_version(db, run, agent)
-    return await _model_locality(db, agent, pinned)
+    return await pinned_model_locality(db, agent, pinned)
 
 
 async def _chat_owner_of_run(
@@ -3215,7 +3299,7 @@ async def _department_frame(db: AsyncSession, agent: m.Agent) -> dict[str, Any]:
     return dict(dept.frame or {}) if dept is not None else {}
 
 
-async def _model_locality(
+async def pinned_model_locality(
     db: AsyncSession, agent: m.Agent, pinned: Mapping[str, Any] | None = None
 ) -> str:
     """Where this agent's model runs. "cloud" when unknown -- the stricter of
@@ -3238,31 +3322,12 @@ async def _model_locality(
         provider = (agent.presentation or {}).get("provider", get_settings().default_model_provider)
         return locality_for_provider(str(provider))
     config = await db.get(m.ModelConfig, model_config_id)
-    from oc8.modelrouter.auto_router import is_auto_config
-
-    if config is not None and is_auto_config(config):
-        return await _auto_locality(db, config)
-    return str(getattr(config, "locality", "cloud") or "cloud")
-
-
-async def _auto_locality(db: AsyncSession, config: m.ModelConfig) -> str:
-    """An Auto config's own `locality` label promises nothing: the router may
-    pick any of its tiers. "local" only when every tier is a local model, so
-    a restricted source is refused with the spec's sentence up front instead
-    of the router failing the run later."""
-    from oc8.modelrouter.auto_router import AutoRouterError, tier_map
-
-    try:
-        tiers = tier_map(config)
-    except AutoRouterError:
+    if config is None:
         return "cloud"
-    if not tiers:
-        return "cloud"
-    for tier_id in tiers.values():
-        tier = await db.get(m.ModelConfig, tier_id)
-        if tier is None or tier.locality != "local":
-            return "cloud"
-    return "local"
+    from oc8.modelrouter.auto_router import config_locality
+
+    # An Auto config is local only when every tier is (`auto_locality`).
+    return await config_locality(db, config)
 
 
 def _parse_iso(value: object) -> dt.datetime | None:
@@ -4237,7 +4302,7 @@ async def execute_control_tool(
             tenant_id=tenant_id,
             frame=await _department_frame(db, agent),
             query_text=query,
-            model_locality=await _model_locality(db, agent, pinned),
+            model_locality=await pinned_model_locality(db, agent, pinned),
             narrowing=(pinned["narrowing"] or {}) if pinned is not None else None,
             member_id=(
                 await member_behind_run_task(db, tenant_id=tenant_id, task=task, run_id=run_id)
@@ -4728,6 +4793,23 @@ async def execute_control_tool(
             )
         return ControlOutcome(output=_format_run_shell_result(local_result))
 
+    if tc.name == VIEW_IMAGES.name:
+        # Same local_result contract as run_shell: the isolated shell read
+        # the files. Everything it sent is checked again here.
+        if local_result is None:
+            return ControlOutcome(
+                output="ERROR: view_images was not executed locally by the runtime"
+            )
+        checked = view_images.check_local_result(tc.arguments, local_result)
+        if isinstance(checked, str):
+            return ControlOutcome(output=f"ERROR: {checked}")
+        shown, not_shown = checked
+        return ControlOutcome(
+            output=view_images.describe(shown, not_shown),
+            images=shown or None,
+            result_detail={"images": len(shown), "refused": len(not_shown)},
+        )
+
     if tc.name == READ_RUN_FILE.name:
         filename = str(tc.arguments.get("filename", "")).strip()
         if not filename:
@@ -5045,7 +5127,7 @@ async def execute_control_tool(
                     tier=str(tc.arguments.get("tier", "")),
                     content=str(tc.arguments.get("content", "")),
                     metadata={"task_id": str(task.id)},
-                    model_locality=await _model_locality(db, agent, pinned),
+                    model_locality=await pinned_model_locality(db, agent, pinned),
                     member_id=(
                         await member_behind_run_task(
                             db, tenant_id=tenant_id, task=task, run_id=run_id
@@ -5087,7 +5169,7 @@ async def execute_control_tool(
                 tier=str(tc.arguments.get("tier", "")),
                 content=str(tc.arguments.get("content", "")),
                 metadata={"task_id": str(task.id)},
-                model_locality=await _model_locality(db, agent, pinned),
+                model_locality=await pinned_model_locality(db, agent, pinned),
                 member_id=(
                     await member_behind_run_task(db, tenant_id=tenant_id, task=task, run_id=run_id)
                     if agent.is_tenant_assistant

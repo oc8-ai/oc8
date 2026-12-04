@@ -15,6 +15,7 @@ import json
 import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -27,6 +28,7 @@ from oc8.isolated_shell import (
     _preview,
     _run_program_locally,
     _run_shell_locally,
+    _view_images_locally,
     check_response,
     main,
     read_workspace_file,
@@ -1188,3 +1190,185 @@ def test_rewrite_follows_a_maps_other_values() -> None:
     }
     rewritten = rewrite_file_arguments(call, upload=lambda _: "id-a", log=lambda _: None)
     assert rewritten == {"files": {"note": "/workspace/output/n.txt", "a": "id-a"}}
+
+
+# --------------------------------------------------- view_images reads locally
+
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x03\x00\x00\x00\x02\x08\x02\x00\x00\x00"
+
+
+def _view_workspace(tmp_path: Path) -> Path:
+    root = tmp_path / "workspace"
+    (root / "tmp").mkdir(parents=True)
+    (root / "tmp" / "slide-1.png").write_bytes(_PNG)
+    (root / "tmp" / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0jpeg")
+    (root / "tmp" / "chart.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+    (tmp_path / "secret.png").write_bytes(_PNG)
+    (root / "tmp" / "link.png").symlink_to(tmp_path / "secret.png")
+    (root / "tmp" / "script.png").write_bytes(b"#!/bin/sh\nrm -rf /\n")
+    return root
+
+
+def test_view_images_locally_reads_png_jpeg_and_webp(tmp_path: Path) -> None:
+    root = _view_workspace(tmp_path)
+    paths = ["/workspace/tmp/slide-1.png", "/workspace/tmp/photo.jpg", "/workspace/tmp/chart.webp"]
+    result = _view_images_locally({"paths": paths}, root=str(root))
+    assert result["errors"] == []
+    assert [(i["path"], i["content_type"]) for i in result["images"]] == [
+        ("/workspace/tmp/slide-1.png", "image/png"),
+        ("/workspace/tmp/photo.jpg", "image/jpeg"),
+        ("/workspace/tmp/chart.webp", "image/webp"),
+    ]
+    assert base64.b64decode(result["images"][0]["data_b64"]) == _PNG
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        pytest.param("/workspace/tmp/link.png", "leads outside the workspace", id="symlink"),
+        pytest.param("/etc/passwd", "is not under /workspace/", id="outside"),
+        pytest.param("/workspace/../secret.png", "leads outside the workspace", id="dotdot"),
+        pytest.param("/workspace/tmp/script.png", "not a PNG, JPEG or WebP image", id="renamed"),
+        pytest.param("/workspace/tmp/missing.png", "cannot be opened", id="missing"),
+    ],
+)
+def test_view_images_locally_refuses_each_bad_path_clearly(
+    tmp_path: Path, path: str, reason: str
+) -> None:
+    root = _view_workspace(tmp_path)
+    result = _view_images_locally({"paths": [path]}, root=str(root))
+    assert result["images"] == []
+    assert len(result["errors"]) == 1
+    assert result["errors"][0]["path"] == path
+    assert reason in result["errors"][0]["reason"]
+
+
+def test_view_images_locally_refuses_a_huge_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _view_workspace(tmp_path)
+    (root / "tmp" / "huge.png").write_bytes(_PNG + b"\x00" * 64)
+    monkeypatch.setattr("oc8.isolated_shell.VIEW_IMAGE_MAX_BYTES", 32)
+    result = _view_images_locally({"paths": ["/workspace/tmp/huge.png"]}, root=str(root))
+    assert result["images"] == []
+    assert "an image can be handed over up to" in result["errors"][0]["reason"]
+
+
+def test_view_images_locally_never_reads_an_image_past_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size comes from the file's stat: an oversized image is refused
+    before a byte of it is read, not after up to 25 MiB were loaded."""
+    root = _view_workspace(tmp_path)
+    (root / "tmp" / "huge.png").write_bytes(_PNG + b"\x00" * 64)
+    monkeypatch.setattr("oc8.isolated_shell.VIEW_IMAGE_MAX_BYTES", 32)
+
+    def no_read(*args: object, **kwargs: object) -> object:
+        raise AssertionError("an oversized image was opened for reading")
+
+    monkeypatch.setattr("oc8.isolated_shell.os.fdopen", no_read)
+    result = _view_images_locally({"paths": ["/workspace/tmp/huge.png"]}, root=str(root))
+    assert result["images"] == []
+    assert "is 93 bytes; an image can be handed over up to" in result["errors"][0]["reason"]
+
+
+def test_the_shell_s_view_images_limits_match_the_control_plane_s() -> None:
+    """The shell runs in the agent's image without oc8 installed, so it keeps
+    its own copy of the limits; the control plane checks again by its own."""
+    from oc8 import isolated_shell
+    from oc8.agent import view_images
+
+    assert isolated_shell.VIEW_IMAGE_MAX_BYTES == view_images.MAX_IMAGE_BYTES
+    assert isolated_shell.VIEW_IMAGES_MAX_PATHS == view_images.MAX_PATHS
+    assert isolated_shell.VIEW_IMAGE_MAX_BYTES == 2 * 1024 * 1024
+
+
+def test_view_images_locally_refuses_ten_paths_without_reading_any(tmp_path: Path) -> None:
+    root = _view_workspace(tmp_path)
+    result = _view_images_locally({"paths": ["/workspace/tmp/slide-1.png"] * 10}, root=str(root))
+    assert result == {
+        "images": [],
+        "errors": [{"path": "", "reason": "at most 4 images per call; 10 were given"}],
+    }
+
+
+@pytest.mark.parametrize("arguments", [{}, {"paths": []}, {"paths": "/workspace/a.png"}, None])
+def test_view_images_locally_refuses_arguments_that_name_no_paths(
+    tmp_path: Path, arguments: object
+) -> None:
+    result = _view_images_locally(arguments, root=str(tmp_path))
+    assert result["images"] == []
+    assert "paths must be a list" in result["errors"][0]["reason"]
+
+
+def test_main_reads_view_images_locally_and_never_logs_the_bytes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    root = _view_workspace(tmp_path)
+    tools_bodies: list[dict[str, Any]] = []
+    calls = [
+        {"id": "c1", "name": "run_shell", "arguments": {"command": "true"}},
+        {"id": "c2", "name": "view_images", "arguments": {"paths": ["/workspace/tmp/slide-1.png"]}},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/step"):
+            if tools_bodies:
+                return httpx.Response(200, json={"done": True, "text": "ok", "tool_calls": []})
+            return httpx.Response(
+                200,
+                json={
+                    "done": False,
+                    "text": "",
+                    "tool_calls": calls,
+                    "local_allowed": ["run_shell", "view_images"],
+                },
+            )
+        if request.url.path.endswith("/tools"):
+            tools_bodies.append(json.loads(request.content))
+            return httpx.Response(200, json={"results": [{"status": "ok", "output": "Showing"}]})
+        if request.url.path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(request.url.path)
+
+    monkeypatch.setattr(
+        "oc8.isolated_shell._run_shell_locally", lambda command, **_: {"exit_code": 0}
+    )
+    assert _run_main(monkeypatch, handler, OC8_WORKSPACE=str(root)) == 0
+
+    posted = [call for body in tools_bodies for call in body["calls"]]
+    assert [c["name"] for c in posted] == ["run_shell", "view_images"]
+    image = posted[1]["local_result"]["images"][0]
+    assert image["path"] == "/workspace/tmp/slide-1.png"
+    assert image["data_b64"] == base64.b64encode(_PNG).decode()
+    assert image["data_b64"] not in capsys.readouterr().err
+
+
+def test_main_does_not_read_a_view_images_the_control_plane_withheld(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No vision, or a mode that withholds it: no go-ahead, nothing read."""
+    root = _view_workspace(tmp_path)
+    tools_bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/step"):
+            if tools_bodies:
+                return httpx.Response(200, json={"done": True, "text": "ok", "tool_calls": []})
+            call = {
+                "id": "c1",
+                "name": "view_images",
+                "arguments": {"paths": ["/workspace/tmp/slide-1.png"]},
+            }
+            return httpx.Response(
+                200, json={"done": False, "text": "", "tool_calls": [call], "local_allowed": []}
+            )
+        if request.url.path.endswith("/tools"):
+            tools_bodies.append(json.loads(request.content))
+            return httpx.Response(200, json={"results": [{"status": "denied", "output": "ERROR"}]})
+        if request.url.path.endswith("/finish"):
+            return httpx.Response(200, json={})
+        raise AssertionError(request.url.path)
+
+    assert _run_main(monkeypatch, handler, OC8_WORKSPACE=str(root)) == 0
+    assert "local_result" not in tools_bodies[0]["calls"][0]

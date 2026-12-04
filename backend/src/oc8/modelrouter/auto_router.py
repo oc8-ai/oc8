@@ -120,6 +120,31 @@ def tier_map(cfg: m.ModelConfig) -> dict[str, uuid.UUID]:
     return out
 
 
+async def auto_locality(db: AsyncSession, config: m.ModelConfig) -> str:
+    """Where an Auto config's completions run. Its own `locality` label
+    promises nothing: the router may pick any of its tiers. "local" only when
+    every tier is a local model -- so a restricted source is refused up front
+    instead of the router failing the run later -- else "cloud"."""
+    try:
+        tiers = tier_map(config)
+    except AutoRouterError:
+        return "cloud"
+    for tier_id in tiers.values():
+        tier = await db.get(m.ModelConfig, tier_id)
+        if tier is None or tier.locality != "local":
+            return "cloud"
+    return "local"
+
+
+async def config_locality(db: AsyncSession, config: m.ModelConfig) -> str:
+    """Where completions on `config` run: its own locality, or for an Auto
+    config `auto_locality`. One rule for the in-process engine, the isolated
+    control plane and the tools that judge retrieval by it."""
+    if is_auto_config(config):
+        return await auto_locality(db, config)
+    return "local" if config.locality == "local" else "cloud"
+
+
 async def check_auto_tier_targets(
     db: AsyncSession, tenant_id: uuid.UUID, tiers: dict[str, Any]
 ) -> None:

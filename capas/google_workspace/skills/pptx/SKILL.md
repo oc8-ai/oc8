@@ -25,7 +25,7 @@ license: Complete terms in LICENSE.txt
 - **Tools:** run commands and your own scripts with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/pptx/scripts/`; run them by absolute path and write their output elsewhere.
 - **Nothing to install, no internet.** `pptxgenjs` (npm), `python-pptx`, `Pillow`, `lxml`, `defusedxml`, LibreOffice and Poppler are preinstalled; no icon libraries, no `zip` command.
-- **You cannot see images here.** `render_check.py` does the visual QA as text: it renders the deck and reports overflow, cut-off text and shapes past the edge.
+- **Seeing the deck:** `render_check.py` does the visual QA as text: it renders the deck and reports overflow, cut-off text and shapes past the edge. Only when `view_images` is in your tools can you also look at it (see the check below).
 
 
 ## Keep it lean
@@ -42,9 +42,17 @@ Every command's output stays in your context for the rest of the task, so read o
 | Task | Do this |
 |---|---|
 | **Create** a deck (any length, from scratch or from notes, a report, a mail) | `deck_kit.js` — below. Do not hand-place shapes with pptxgenjs. |
+| **Create** a deck on a company template (.potx/.pptx the person gives) | see "Company template" below |
 | **Add** a slide to a deck you were given | `python /skills/pptx/scripts/append_slide.py in.pptx -o out.pptx --title "…" --bullet "…" [--after N]` — uses the deck's own layout, so it matches |
 | **Change text** on existing slides, reorder, delete, or fill a template | the unpack → edit → pack flow below |
 | **Read** a deck | `python /skills/pptx/scripts/slide_text.py deck.pptx` |
+
+### Company template
+
+Two ways; pick one:
+
+- **Their exact master** (the company wants its own layouts, logo placement, footer): `python /skills/pptx/scripts/template_deck.py tpl.potx --list-layouts`, write `/workspace/tmp/spec.json` (`{"slides": [{"layout": "<name>", "title": "…", "subtitle"/"bullets"/"table": {header, rows}/"image"/"notes": …}]}`; `--help` shows it), then `template_deck.py tpl.potx /workspace/tmp/spec.json -o /workspace/output/deck.pptx`. It fills the layouts' placeholders, removes unused ones and the template's sample slides.
+- **Otherwise** the kit in their brand: `python /skills/pptx/scripts/brand_from_template.py tpl.potx > /workspace/tmp/brand.json` gives `{theme, logo}` for `createDeck({ theme: brand.theme, logo: brand.logo || undefined })`. A `fontNote` there means the check renders that font with a substitute: keep text well inside the limits.
 
 ## Creating a deck with the design kit
 
@@ -78,7 +86,7 @@ Slide types: `title`, `agenda`, `section`, `points` (numbered points + optional 
 
 ## Changing a template's slides (unpack → edit XML → pack)
 
-Pick layouts first: `python /skills/pptx/scripts/thumbnail.py template.pptx template-thumbs` writes a labeled grid of every slide and prints the file(s) it created — `template-thumbs.jpg`, split into `template-thumbs-N.jpg` past 12 slides. **Always pass that second argument, named after the deck.** It defaults to `thumbnails`, so two decks thumbnailed in one directory silently overwrite each other's grids — the first deck's are simply gone (you cannot look at the grid here, so map layouts from `slide_text.py` and the layout names: `python3 -c "from pptx import Presentation as P; import sys; [print(i+1, s.slide_layout.name) for i, s in enumerate(P(sys.argv[1]).slides)]" template.pptx`; it only accepts `.pptx`, so copy a `.potx` to a `.pptx` name first). Use them to map each content section onto a template slide, and vary the layouts — don't put every section on the same title-and-bullets slide.
+Pick layouts first: `python /skills/pptx/scripts/thumbnail.py template.pptx template-thumbs` writes a labeled grid of every slide and prints the file(s) it created — `template-thumbs.jpg`, split into `template-thumbs-N.jpg` past 12 slides. **Always pass that second argument, named after the deck.** It defaults to `thumbnails`, so two decks thumbnailed in one directory silently overwrite each other's grids — the first deck's are simply gone (when `view_images` is in your tools, view the grid; otherwise you cannot see it, so map layouts from `slide_text.py` and `template_deck.py template.potx --list-layouts`, which names the slides using each layout). Use them to map each content section onto a template slide, and vary the layouts — don't put every section on the same title-and-bullets slide.
 
 ```bash
 cd /workspace/tmp
@@ -123,6 +131,8 @@ python /skills/pptx/scripts/slide_text.py /workspace/output/deck.pptx | grep -iE
 ```
 
 Fix what they report in the generator (or with `append_slide.py` / the XML flow) and run them again; then say in two or three lines what the deck contains. `render_check.py` cannot see charts here (the hardened renderer leaves them blank) — the kit builds them natively, so trust the data you passed. Shapes named `decor-bleed-*` run off the slide on purpose.
+
+**Look at it** (only when `view_images` is in your tools): `python /skills/pptx/scripts/thumbnail.py /workspace/output/deck.pptx /workspace/tmp/thumbs` writes a slide grid `thumbs.jpg` (`thumbs-1.jpg`, `thumbs-2.jpg`, … for a long deck); for single slides, `python /skills/pptx/scripts/office/soffice.py --headless --convert-to pdf --outdir /workspace/tmp /workspace/output/deck.pptx && pdftoppm -r 60 -png /workspace/tmp/deck.pdf /workspace/tmp/slide` (`ls /workspace/tmp` for the names). View 1–4 images, fix what looks wrong (overlapping or cut-off text, empty areas, weak contrast), render and view again — at most 2 rounds. Charts render blank here: do not judge them.
 
 ## Converting to PDF
 

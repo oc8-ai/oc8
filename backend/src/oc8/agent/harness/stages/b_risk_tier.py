@@ -56,6 +56,8 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "read_reference_file",
         "read_instruction_file",
         "read_run_file",
+        # Reads image files of the run's own workspace; changes nothing.
+        "view_images",
         "list_pending_approvals",
         "department_status",
         "agent_status",

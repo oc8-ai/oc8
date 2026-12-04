@@ -48,6 +48,7 @@ license: Complete terms in LICENSE.txt
    ```
 
    Every total must reference its own row or column (a column total in C sums C, not B), every cell the person asked for must hold a value (no empty total column), and one total worked out by hand must match. Fix, recalculate, look again.
+   When `view_images` is in your tools, also look: `python /skills/xlsx/scripts/office/soffice.py --headless --convert-to pdf --outdir /workspace/tmp /workspace/output/<name>.xlsx`, then `pdftoppm -r 60 -png -l 2 /workspace/tmp/<name>.pdf /workspace/tmp/page` and view the first pages (cut-off columns, `####`, unreadable formatting).
 5. **Deliver:** tell the person what changed, and name anything under `not_computed` or any error you could not fix.
 
 | Task | Approach |
@@ -145,4 +146,4 @@ lone edited cell mid-row is the commonest silent error · guard denominators tha
 
 ## Dependencies
 
-All preinstalled: `openpyxl`, `lxml`, `defusedxml` · LibreOffice (`soffice`, through `/skills/xlsx/scripts/office/soffice.py`)
+All preinstalled: `openpyxl`, `lxml`, `defusedxml` · LibreOffice (`soffice`, through `/skills/xlsx/scripts/office/soffice.py`) · Poppler (`pdftoppm`)
