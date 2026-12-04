@@ -38,7 +38,7 @@ _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 from mcp_bridge import graph  # noqa: E402
-from mcp_bridge.files import FileContent  # noqa: E402
+from mcp_bridge.files import FileContent, upload_bytes_of  # noqa: E402
 from mcp_bridge.tools.files import CALL_HANDLERS, TOOLS  # noqa: E402
 from mcp_bridge.tools.powerpoint import CALL_HANDLERS as PPT  # noqa: E402
 from mcp_bridge.tools.powerpoint import TOOLS as PPT_TOOLS  # noqa: E402
@@ -217,6 +217,15 @@ async def test_file_and_content_are_one_or_the_other(tool: str) -> None:
         await CALL_HANDLERS[tool]({**args, "file": _run_file(b"x"), "content": "x"})
     with pytest.raises(RuntimeError, match="`file`"):
         await CALL_HANDLERS[tool](args)
+
+
+def test_an_empty_content_beside_a_file_is_no_second_source() -> None:
+    """A model fills every parameter it sees; `content: ""` next to `file`
+    means it left `content` blank, and the file is uploaded."""
+    data, name, _ = upload_bytes_of({"file": _run_file(b"deck"), "content": ""})
+    assert (data, name) == (b"deck", "Q3 review.pptx")
+    with pytest.raises(RuntimeError, match="not both"):
+        upload_bytes_of({"file": _run_file(b"deck"), "content": " "})
 
 
 async def test_an_unresolved_file_is_refused() -> None:

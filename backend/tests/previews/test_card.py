@@ -286,6 +286,62 @@ async def test_every_file_of_a_call_is_on_its_card(
     assert asked == [uuid.UUID(deck_id), uuid.UUID(older_id)]
 
 
+async def test_a_file_that_cannot_be_read_costs_only_its_own_preview(
+    app_session: AppSessionFactory,
+    minio_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    office: None,
+    jobs: list[Job],
+) -> None:
+    tenant, deck_id, older_id = await _two_file_card(app_session, monkeypatch)
+    _renders(monkeypatch, [PNG])
+    real_load = preview_card.load_source
+
+    async def _load(db: Any, *, attachment_id: uuid.UUID, **kwargs: Any) -> Any:
+        if attachment_id == uuid.UUID(deck_id):
+            raise ConnectionError("the object store is gone")
+        return await real_load(db, attachment_id=attachment_id, **kwargs)
+
+    monkeypatch.setattr(preview_card, "load_source", _load)
+    await jobs[0]()
+
+    payload = (await _approval(app_session, tenant)).payload
+    assert payload["previews"][deck_id] == []
+    assert payload["preview_notes"] == {deck_id: "The file could not be read."}
+    assert len(payload["previews"][older_id]) == 1
+
+
+async def test_a_preview_that_cannot_be_stored_costs_only_its_own_file(
+    app_session: AppSessionFactory,
+    minio_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    office: None,
+    jobs: list[Job],
+) -> None:
+    tenant, deck_id, older_id = await _two_file_card(app_session, monkeypatch)
+    _renders(monkeypatch, [PNG, PNG])
+    real_store = preview_card.store_pages
+    calls = 0
+
+    async def _store(db: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # One page kept, then the store fails: none of this file's stay.
+            await real_store(db, **{**kwargs, "images": kwargs["images"][:1]})
+            raise ConnectionError("the object store is gone")
+        return await real_store(db, **kwargs)
+
+    monkeypatch.setattr(preview_card, "store_pages", _store)
+    await jobs[0]()
+
+    payload = (await _approval(app_session, tenant)).payload
+    assert payload["previews"][deck_id] == []
+    assert payload["preview_notes"] == {deck_id: "The preview could not be stored."}
+    assert len(payload["previews"][older_id]) == 2
+    assert await _pngs(app_session, tenant) == 2
+
+
 async def test_a_reference_that_does_not_resolve_is_on_the_card_as_such(
     app_session: AppSessionFactory, minio_url: str, office: None
 ) -> None:

@@ -24,8 +24,6 @@ import logging
 import posixpath
 import re
 import uuid
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -33,7 +31,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.db.session import tenant_session
 from oc8.previews.profile import registry_modifications
 from oc8.runtime.run_state import pack_files
 from oc8.sandbox import SandboxDriver, SandboxSpec, ScratchDir, sandbox_session
@@ -50,8 +47,6 @@ from oc8.storage.attachments import (
 )
 
 logger = logging.getLogger(__name__)
-
-SessionOpener = Callable[[uuid.UUID], AbstractAsyncContextManager[AsyncSession]]
 
 #: The most pages a card shows of one file.
 MAX_PREVIEW_PAGES = 3
@@ -79,14 +74,6 @@ _PAGE_NAME = re.compile(r"page-(\d+)\.png")
 #: How long the sandbox may outlive the render's own timeout before the
 #: driver's reaper may remove it (a worker that died mid-render).
 _LIFETIME_SLACK_S = 120
-
-
-@dataclass(frozen=True)
-class PreviewResult:
-    """The stored page images, in page order, or none and why not."""
-
-    previews: list[uuid.UUID] = field(default_factory=list)
-    note: str | None = None
 
 
 def unavailable_reason() -> str | None:
@@ -324,40 +311,3 @@ async def store_pages(
         )
         kept.append(stored.id)
     return kept
-
-
-async def render_previews(
-    *,
-    tenant_id: uuid.UUID,
-    attachment_id: uuid.UUID,
-    max_pages: int = MAX_PREVIEW_PAGES,
-    run_id: uuid.UUID | None = None,
-    driver: SandboxDriver | None = None,
-    open_session: SessionOpener = tenant_session,
-) -> PreviewResult:
-    """Render the first pages of the attachment and keep them as files of
-    the run. The file is read in one short session and the pages stored in
-    another; none is open while the sandbox runs. Never raises: anything
-    that goes wrong is a `note`."""
-    try:
-        async with open_session(tenant_id) as db:
-            source = await load_source(
-                db, tenant_id=tenant_id, attachment_id=attachment_id, run_id=run_id
-            )
-    except Exception:
-        logger.warning("preview of file %s: reading it failed", attachment_id, exc_info=True)
-        return PreviewResult(note="The file could not be read.")
-    if isinstance(source, str):
-        return PreviewResult(note=source)
-    images = await render_source(
-        source, tenant_id=tenant_id, attachment_id=attachment_id, max_pages=max_pages, driver=driver
-    )
-    if isinstance(images, str):
-        return PreviewResult(note=images)
-    try:
-        async with open_session(tenant_id) as db:
-            kept = await store_pages(db, tenant_id=tenant_id, owner=source.owner, images=images)
-    except Exception:
-        logger.warning("preview of file %s: storing a page failed", attachment_id, exc_info=True)
-        return PreviewResult(note="The preview could not be stored.")
-    return PreviewResult(previews=kept)

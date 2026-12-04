@@ -178,6 +178,21 @@ async def test_a_name_loses_what_could_mislead_the_reader(app_session: Any, mini
     assert body["name"] == "in_voice_fdp.txt"
 
 
+async def test_a_long_name_keeps_its_extension(app_session: Any, minio_url: str) -> None:
+    """The type a file is kept as is read from its extension: a name cut to
+    length loses the end of its stem, never the `.pptx`."""
+    tenant, agent_id, run_id = await _run(app_session)
+    stem = "Quartalsbericht " * 20
+
+    code, body = await _post_file(tenant, agent_id, run_id, f"/workspace/output/{stem}.pptx", DECK)
+
+    assert code == 200, body
+    assert body["name"].endswith(".pptx")
+    assert len(body["name"]) == 200
+    assert body["name"].startswith("Quartalsbericht Quartalsbericht")
+    assert body["mime_type"] == PPTX
+
+
 async def test_the_same_bytes_under_the_same_name_come_back_as_the_same_file(
     app_session: Any, minio_url: str
 ) -> None:

@@ -795,9 +795,16 @@ _NAME_PUNCTUATION = frozenset("/\\\"'`()[]{}<>")
 _NAME_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
+#: The longest name a kept file gets, and the longest extension a cut keeps.
+_MAX_NAME = 200
+_MAX_EXTENSION = 16
+
+
 def safe_name(name: str) -> str:
     """`name` as a kept file's name: no path separators, quotes, brackets,
-    invisible or line-breaking characters, at most 200 characters."""
+    invisible or line-breaking characters, at most 200 characters. A longer
+    name loses the end of its stem, never its extension -- the type a file
+    is kept as is read from it."""
     return _safe_name(name)
 
 
@@ -805,8 +812,13 @@ def _safe_name(name: str) -> str:
     cleaned = "".join(
         "_" if ch in _NAME_PUNCTUATION or unicodedata.category(ch) in _NAME_CATEGORIES else ch
         for ch in name
-    )
-    return cleaned.strip()[:200]
+    ).strip()
+    if len(cleaned) <= _MAX_NAME:
+        return cleaned
+    stem, dot, extension = cleaned.rpartition(".")
+    if dot and stem and 0 < len(extension) <= _MAX_EXTENSION and " " not in extension:
+        return f"{stem[: _MAX_NAME - len(extension) - 1].rstrip()}.{extension}"
+    return cleaned[:_MAX_NAME].rstrip()
 
 
 def _name_from_uri(uri: str) -> str:

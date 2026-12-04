@@ -67,6 +67,8 @@ _NAME_CHARS = 200
 #: says so (a restart or a lost task ended the render).
 _LATE_SLACK_S = 120
 NOT_FINISHED = "The preview was not finished."
+COULD_NOT_READ = "The file could not be read."
+COULD_NOT_STORE = "The preview could not be stored."
 #: Invisible and reordering characters (bidi overrides, zero-width joiners),
 #: and anything else that is not text a person reads.
 _HIDDEN_CATEGORIES = frozenset({"Cf", "Cc", "Co", "Cs", "Cn", "Zl", "Zp"})
@@ -289,7 +291,9 @@ async def fill_previews(
 ) -> None:
     """Render each file, then -- while the card is still pending -- keep the
     pages and write `previews` / `preview_notes` onto it, and tell the people
-    who see it. No session is open while a sandbox runs. Never raises."""
+    who see it. No session is open while a sandbox runs. Never raises; a
+    file that cannot be read or whose pages cannot be stored gets no pages
+    and a note, and the other files keep theirs."""
     from oc8.approvals.repo import merge_pending_payload, pending_card_locked
     from oc8.approvals.service import publish_updated
     from oc8.db.session import tenant_session
@@ -298,10 +302,15 @@ async def fill_previews(
         rendered: dict[uuid.UUID, tuple[uuid.UUID, list[bytes]]] = {}
         notes: dict[str, str] = {}
         for file_id in file_ids:
-            async with tenant_session(tenant_id) as db:
-                source = await load_source(
-                    db, tenant_id=tenant_id, attachment_id=file_id, run_id=run_id
-                )
+            try:
+                async with tenant_session(tenant_id) as db:
+                    source = await load_source(
+                        db, tenant_id=tenant_id, attachment_id=file_id, run_id=run_id
+                    )
+            except Exception:
+                logger.warning("preview of file %s: reading it failed", file_id, exc_info=True)
+                notes[str(file_id)] = COULD_NOT_READ
+                continue
             if isinstance(source, str):
                 notes[str(file_id)] = source
                 continue
@@ -316,7 +325,19 @@ async def fill_previews(
                 return
             previews: dict[str, list[str]] = {str(f): [] for f in file_ids}
             for file_id, (owner, images) in rendered.items():
-                kept = await store_pages(db, tenant_id=tenant_id, owner=owner, images=images)
+                try:
+                    # One file's pages, all or none: a failed store leaves
+                    # no half of them behind, and the others stand.
+                    async with db.begin_nested():
+                        kept = await store_pages(
+                            db, tenant_id=tenant_id, owner=owner, images=images
+                        )
+                except Exception:
+                    logger.warning(
+                        "preview of file %s: storing a page failed", file_id, exc_info=True
+                    )
+                    notes[str(file_id)] = COULD_NOT_STORE
+                    continue
                 previews[str(file_id)] = [str(p) for p in kept]
             approval = await merge_pending_payload(
                 db,

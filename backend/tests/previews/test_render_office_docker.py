@@ -22,12 +22,12 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.previews import render_previews
 from oc8.previews.render import render_pages, render_spec
 from oc8.sandbox import sandbox_session
 from oc8.sandbox.docker_driver import DockerSandboxDriver
 from oc8.storage.attachments import PPTX_CONTENT_TYPE, store_attachment_bytes
 from tests.conftest import AppSessionFactory
+from tests.previews.test_render import _preview
 
 OFFICE_IMAGE = "oc8-agent-isolated-office:dev"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -205,7 +205,10 @@ async def test_the_render_sandbox_has_no_route_out(office: None) -> None:
 
 
 async def test_a_deck_is_rendered_and_kept_as_files_of_its_run(
-    app_session: AppSessionFactory, minio_url: str, office: None
+    app_session: AppSessionFactory,
+    minio_url: str,
+    office: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -229,22 +232,13 @@ async def test_a_deck_is_rendered_and_kept_as_files_of_its_run(
         )
         run_id, deck_id = run.id, deck.id
 
-    result = await render_previews(
-        tenant_id=tenant,
-        attachment_id=deck_id,
-        driver=DockerSandboxDriver(),
-        open_session=app_session,
-    )
+    pages, note = await _preview(app_session, monkeypatch, tenant, deck_id, DockerSandboxDriver())
 
-    assert result.note is None, result.note
-    assert len(result.previews) == 3
+    assert note is None, note
+    assert len(pages) == 3
     async with app_session(tenant) as db:
         rows = (
-            (
-                await db.execute(
-                    select(m.FileAttachment).where(m.FileAttachment.id.in_(result.previews))
-                )
-            )
+            (await db.execute(select(m.FileAttachment).where(m.FileAttachment.id.in_(pages))))
             .scalars()
             .all()
         )

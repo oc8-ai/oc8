@@ -476,6 +476,17 @@ async def test_file_and_content_are_one_or_the_other(
     assert seen == []
 
 
+def test_an_empty_content_beside_a_file_is_no_second_source() -> None:
+    """A model fills every parameter it sees; `content: ""` next to `file`
+    means it left `content` blank, and the file is uploaded."""
+    from mcp_bridge.files import upload_bytes_of
+
+    data, name, _ = upload_bytes_of({"file": _run_file(b"deck"), "content": ""})
+    assert (data, name) == (b"deck", "Q3 review.pptx")
+    with pytest.raises(RuntimeError, match="not both"):
+        upload_bytes_of({"file": _run_file(b"deck"), "content": " "})
+
+
 def test_the_upload_tools_take_a_file_marked_for_core() -> None:
     from mcp_bridge.tools import drive as tools_drive
 

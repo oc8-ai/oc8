@@ -814,6 +814,23 @@ connections themselves.
   `OC8_PREVIEW_RENDER_CONCURRENCY` (default `2`, renders at once per process).
   An in-process agent can still fetch a file; it is kept as a file of the
   run, and the result says so instead of naming a `/workspace` path.
+  Also check, before you enable this:
+  - **Rebuild or re-pull the isolated runtime images.** The shell that hands
+    a `/workspace` file over by its path is baked into the image; an image
+    pinned at 0.43 passes the path on unchanged, and oc8 refuses the call.
+  - **Kubernetes: previews need the provisioner.** The API pods must reach
+    the runtime provisioner, and the provisioner must map the egress value
+    `"none"` to deny-all, DNS included (a NetworkPolicy with no egress rule).
+    Verify both before you add `office` to `OC8_AGENT_RUNTIME_FEATURES`:
+    without sandbox access every render fails and each card shows "Preview
+    not available".
+  - **The hand-back cap counts every file handed over.** A file the shell
+    hands back for a call that is then denied or refused still counts
+    toward `OC8_RUN_WORKSPACE_FILES_MAX_COUNT` / `..._MAX_BYTES` for that run.
+  - **Pod memory.** One `/tools` response carries up to
+    `OC8_RUN_TOOL_FILES_MAX_BYTES` of fetched files (base64-encoded, so about
+    a third more on the wire), held in memory while it is built. Size the API
+    pods' memory for that per concurrent isolated run.
 - **Upgrading to 0.43.0:** no migration. The `microsoft365` and
   `google_workspace` capas (1.4.0) ship four document skills each -- Word
   documents, Excel workbooks, PowerPoint decks and PDF files -- that create,

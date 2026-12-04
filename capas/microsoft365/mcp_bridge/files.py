@@ -139,7 +139,9 @@ def upload_bytes_of(args: dict[str, Any]) -> tuple[bytes, str | None, str | None
     resolved (name and type are the file's), or from `content`, text (neither
     is known). Exactly one of the two."""
     file, content = args.get("file"), args.get("content")
-    if file not in (None, "") and content is not None:
+    # An empty `content` beside a `file` is no second source: a model fills
+    # every parameter it sees, and "" is how it leaves one blank.
+    if file not in (None, "") and content not in (None, ""):
         raise RuntimeError("Pass either `file` or `content`, not both.")
     if file in (None, ""):
         if content is None:
