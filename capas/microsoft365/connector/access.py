@@ -23,6 +23,7 @@ site's own host -- `SiteGroupResolver`.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -73,17 +74,42 @@ def tenant_of_token(token: str) -> str | None:
     return tid if isinstance(tid, str) and _GUID.match(tid) else None
 
 
+#: Throttled (429) or busy (503) answers a retrying session waits out: at most
+#: this many attempts per request, each wait capped, all waits together capped.
+RETRY_STATUSES = frozenset({429, 503})
+RETRY_ATTEMPTS = 3
+RETRY_WAIT_CAP = 30.0
+RETRY_TOTAL_CAP = 45.0
+_sleep = asyncio.sleep
+
+
+def _retry_after(resp: httpx.Response, attempt: int) -> float:
+    """Seconds the answer asks to wait (`Retry-After` in seconds), else a
+    doubling default; never more than `RETRY_WAIT_CAP`."""
+    value = resp.headers.get("retry-after")
+    try:
+        wait = float(value) if value is not None else 2.0**attempt
+    except ValueError:
+        wait = 2.0**attempt
+    return max(0.0, min(wait, RETRY_WAIT_CAP))
+
+
 class GraphSession:
     """GETs with a fresh token per request, so a long sync outlives no token.
 
     `url` must be on the host the token is for: a Graph token goes to Graph
-    only, a SharePoint token to the SharePoint host it was minted for."""
+    only, a SharePoint token to the SharePoint host it was minted for.
 
-    def __init__(self, auth: AuthContext) -> None:
+    With `retry`, a 429 or 503 is waited out as its `Retry-After` asks, up to
+    `RETRY_ATTEMPTS` attempts and `RETRY_TOTAL_CAP` seconds of waiting per
+    request; the last answer is returned as it is."""
+
+    def __init__(self, auth: AuthContext, *, retry: bool = False) -> None:
         # Weak: the connector keys each run on its `auth` in a
         # WeakKeyDictionary, and a value holding its own key strongly would
         # never let the entry go.
         self._auth_ref = weakref.ref(auth)
+        self._retry = retry
 
     @property
     def auth(self) -> AuthContext:
@@ -99,6 +125,29 @@ class GraphSession:
         scope: str | None = None,
         accept: str | None = None,
         follow_redirects: bool = False,
+    ) -> httpx.Response:
+        waited = 0.0
+        attempt = 1
+        while True:
+            resp = await self._get(
+                url, scope=scope, accept=accept, follow_redirects=follow_redirects
+            )
+            if not self._retry or resp.status_code not in RETRY_STATUSES:
+                return resp
+            wait = _retry_after(resp, attempt)
+            if attempt >= RETRY_ATTEMPTS or waited + wait > RETRY_TOTAL_CAP:
+                return resp
+            await _sleep(wait)
+            waited += wait
+            attempt += 1
+
+    async def _get(
+        self,
+        url: str,
+        *,
+        scope: str | None,
+        accept: str | None,
+        follow_redirects: bool,
     ) -> httpx.Response:
         auth = self.auth
         token = await auth.token(scope=scope) if scope else await auth.token()
@@ -117,8 +166,8 @@ class AccessRun:
     tenant. `report()` counts the documents hidden for each reason; a document
     counts once per reason, however often the run sees it."""
 
-    def __init__(self, auth: AuthContext) -> None:
-        self.graph = GraphSession(auth)
+    def __init__(self, auth: AuthContext, *, retry: bool = False) -> None:
+        self.graph = GraphSession(auth, retry=retry)
         self._site_groups: SiteGroupResolver | None = None
         self._gaps: dict[str, set[str]] = {}
 

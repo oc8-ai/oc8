@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 import pytest
 
-from oc8.knowledge.connectors.base import DocumentAccess
+from oc8.knowledge.connectors.base import ConnectorError, DocumentAccess
 from oc8.oauth import http as oauth_http
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +39,7 @@ def _evict() -> None:
 _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
+import connector.access as access_module  # noqa: E402
 from connector.connector import Microsoft365FilesConnector  # noqa: E402
 
 sys.path.remove(str(PLUGIN_ROOT))
@@ -112,7 +113,13 @@ class _Tenant:
             if path.endswith("/permissions"):
                 perms = self.permissions.get(
                     item,
-                    [{"id": "p", "roles": ["read"], "grantedToV2": {"siteGroup": {"id": "5"}}}],
+                    [
+                        {
+                            "id": "p",
+                            "roles": ["read"],
+                            "grantedToV2": {"siteGroup": {"id": "5"}},
+                        }
+                    ],
                 )
                 return httpx.Response(200, json={"value": perms})
             return httpx.Response(
@@ -131,7 +138,10 @@ class _Tenant:
                 200,
                 json={
                     "value": [
-                        {"LoginName": f"i:0#.f|membership|{who}@contoso.com", "PrincipalType": 1}
+                        {
+                            "LoginName": f"i:0#.f|membership|{who}@contoso.com",
+                            "PrincipalType": 1,
+                        }
                         for who in self.members
                     ]
                 },
@@ -230,15 +240,77 @@ async def test_a_failed_permission_read_hides_the_item(graph: Any) -> None:
     assert out[_uri("i1")] == (DocumentAccess(frozenset(), complete=False), "qx:qx-1")
 
 
-async def test_a_throttled_metadata_read_fails_the_sweep(graph: Any) -> None:
-    """Not a fact about one item: hiding every document over it would be wrong."""
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(access_module, "_sleep", fake_sleep)
+    return slept
+
+
+async def test_throttling_is_waited_out_as_retry_after_asks(graph: Any, waits: list[float]) -> None:
     tenant = _Tenant({"i1": "qx-1"}, ["alice"])
+    answers = iter(
+        [
+            httpx.Response(429, headers={"Retry-After": "7"}),
+            httpx.Response(503, headers={"Retry-After": "3"}),
+        ]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/v1.0/drives/d1/items/i1":
-            return httpx.Response(429, text="slow down")
+        if request.url.path.endswith("/i1/permissions"):
+            return next(answers, None) or tenant(request)
         return tenant(request)
 
     graph(handler)
-    with pytest.raises(Exception, match="429"):
+    out = await _sweep([_uri("i1")])
+
+    assert out[_uri("i1")][0].principals == {f"ms:user:{ALICE}"}
+    assert waits == [7.0, 3.0]
+
+
+async def test_persistent_throttling_fails_the_sweep_after_three_attempts(
+    graph: Any, waits: list[float]
+) -> None:
+    """Not a fact about one item: hiding every document over it would be wrong."""
+    tenant = _Tenant({"i1": "qx-1"}, ["alice"])
+    calls = graph(
+        lambda request: (
+            httpx.Response(429, headers={"Retry-After": "2"}, text="slow down")
+            if request.url.path == "/v1.0/drives/d1/items/i1"
+            else tenant(request)
+        )
+    )
+
+    with pytest.raises(ConnectorError, match="429"):
         await _sweep([_uri("i1")])
+
+    assert len([c for c in calls if c.startswith(f"{GRAPH}/drives/d1/items/i1?")]) == 3
+    assert waits == [2.0, 2.0]
+
+
+async def test_waiting_stops_at_the_total_cap(graph: Any, waits: list[float]) -> None:
+    tenant = _Tenant({"i1": "qx-1"}, ["alice"])
+    graph(
+        lambda request: (
+            httpx.Response(429, headers={"Retry-After": "3600"})
+            if request.url.path == "/v1.0/drives/d1/items/i1"
+            else tenant(request)
+        )
+    )
+
+    with pytest.raises(ConnectorError):
+        await _sweep([_uri("i1")])
+
+    # The wait is capped at 30 s, and a second one would pass the 45 s total.
+    assert waits == [30.0]
+
+
+async def test_sweep_without_auth_is_a_connector_error() -> None:
+    connector = Microsoft365FilesConnector()
+    with pytest.raises(ConnectorError):
+        async for _ in connector.sweep_access(CONFIG, None, [_uri("i1")]):
+            pass

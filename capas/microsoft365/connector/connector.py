@@ -487,11 +487,14 @@ class Microsoft365FilesConnector:
         is read again, once per sweep. Every item's `/permissions` is read,
         whatever its content hash. An item that is gone, on a drive the source
         does not configure, or not one of this connector's URIs is not yielded
-        (core hides it); throttling, an expired token or a server error raises,
-        since it says nothing about the item."""
+        (core hides it). A 429 or 503 is retried as `Retry-After` asks (at most
+        three attempts per request); one that persists, an expired token or
+        another server error raises, since it says nothing about the item."""
+        if auth is None:
+            raise ConnectorError("microsoft365 requires an Azure AD app registration connection")
         headers = await _auth_header(auth)
-        assert auth is not None
-        run = _RUNS[auth] = AccessRun(auth)
+        # Throttling is likely over a whole library: waited out, not failed.
+        run = _RUNS[auth] = AccessRun(auth, retry=True)
         drives = {d.lower(): d for d in await self._resolve_drive_ids(headers, config)}
         for uri in uris:
             parsed = _parse_file_uri(uri)
