@@ -10,8 +10,15 @@ Scope, stated plainly (mirrors gdrive_source's own docstring discipline):
   Everything else is skipped and counted, never silently dropped.
 * **Read-only.** Only GETs; the app registration is scoped by whatever Graph
   application permissions the tenant admin granted (see the design doc §4.1).
-* **Re-scan, not delta sync.** Same reasoning as gdrive_source: the ingestion
-  framework's content-hash cursor is what prevents re-ingesting unchanged files.
+* **Synced by its changes.** `changes` reads each configured drive's
+  `/root/delta`, which is recursive, and keeps the `deltaLink` per drive in the
+  sync token core stores. Without a token it enumerates everything; an expired
+  token (HTTP 410) makes core fall back to the full `fetch`, which walks the same
+  delta from the start. A file's `content_hash` is Graph's own content hash
+  (`qx:<quickXorHash>`, else `ctag:<cTag>`), identical in both paths, so core can
+  tell the version an access list was read for.
+* **It carries access.** Every file's SharePoint permissions are mapped to an
+  access list (`access.py`); a list that cannot be read hides the file.
 * **It attests what it holds.** `attest_listing` enumerates every configured
   drive to the end of its pagination and swears the result is complete -- see
   gdrive_source's own `attest_listing` docstring for why that's what lets core
@@ -28,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import weakref
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -36,11 +44,16 @@ from oc8.knowledge.connectors.base import (
     AuthContext,
     ConnectorError,
     RawDocument,
+    ResyncRequired,
+    SourceChange,
     SourceItemMeta,
     SourceListing,
+    SyncToken,
     ValidationResult,
 )
 from oc8.oauth.http import get_client
+
+from .access import AccessRun, GraphSession
 
 # Pinned to an explicit name, NOT `__name__`: after the package restructure this
 # module's `__name__` is the generic `connector.connector`, which every other
@@ -162,6 +175,90 @@ async def _list_drive_children(
     return items
 
 
+def _content_hash(item: dict[str, Any]) -> str | None:
+    """Graph's hash of this version of the file: the same item version always
+    gives the same string, whichever path read it."""
+    hashes = (item.get("file") or {}).get("hashes") or {}
+    qx = hashes.get("quickXorHash") if isinstance(hashes, dict) else None
+    if isinstance(qx, str) and qx:
+        return f"qx:{qx}"
+    ctag = item.get("cTag")
+    if isinstance(ctag, str) and ctag:
+        return f"ctag:{ctag}"
+    return None
+
+
+def _in_drive(item: dict[str, Any], drive_id: str) -> bool:
+    """False for an item that belongs to another drive (a shortcut, a shared
+    item): only the configured drives are this source."""
+    if "remoteItem" in item:
+        return False
+    other = (item.get("parentReference") or {}).get("driveId")
+    return not isinstance(other, str) or not other or other.lower() == drive_id.lower()
+
+
+def _is_file(item: dict[str, Any]) -> bool:
+    return (
+        "file" in item
+        and "folder" not in item
+        and "package" not in item
+        and "root" not in item
+        and "deleted" not in item
+    )
+
+
+def _resync(resp: Any) -> bool:
+    if resp.status_code == 410:
+        return True
+    try:
+        code = (resp.json().get("error") or {}).get("code")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(code, str) and code.lower().startswith("resync")
+
+
+async def _walk_delta(
+    graph: GraphSession, drive_id: str, start: str | None
+) -> AsyncIterator[tuple[list[dict[str, Any]], str | None]]:
+    """(items, deltaLink) per page of the drive's delta, from `start` or from
+    the beginning; the deltaLink comes with the last page only. A link that is
+    not Graph's is never followed: it would carry the Graph token elsewhere.
+    The source cannot continue (HTTP 410, a `resync*` code) -> ResyncRequired."""
+    url: str = start or f"{API}/drives/{drive_id}/root/delta"
+    while True:
+        if not url.startswith(f"{API}/"):
+            raise ResyncRequired(f"delta link of drive {drive_id} is not a Graph link")
+        resp = await graph.get(url)
+        if resp.status_code != 200:
+            if _resync(resp):
+                raise ResyncRequired(f"delta of drive {drive_id} must start again")
+            raise _api_error(resp.status_code, resp.text)
+        payload = resp.json()
+        items = [i for i in payload.get("value") or [] if isinstance(i, dict)]
+        next_link = payload.get("@odata.nextLink")
+        if isinstance(next_link, str) and next_link:
+            yield items, None
+            url = next_link
+            continue
+        delta_link = payload.get("@odata.deltaLink")
+        if not isinstance(delta_link, str) or not delta_link:
+            raise ConnectorError(f"delta of drive {drive_id} ended without a delta link")
+        yield items, delta_link
+        return
+
+
+#: The access run of each sync, keyed on the sync's own `AuthContext`: core
+#: builds one per run, and the connector itself is shared by every tenant.
+_RUNS: weakref.WeakKeyDictionary[Any, AccessRun] = weakref.WeakKeyDictionary()
+
+
+def _run_for(auth: AuthContext) -> AccessRun:
+    run = _RUNS.get(auth)
+    if run is None:
+        run = _RUNS[auth] = AccessRun(auth)
+    return run
+
+
 class Microsoft365FilesConnector:
     type_id = "microsoft365_files"
     label = "Microsoft 365 (SharePoint/OneDrive)"
@@ -169,6 +266,7 @@ class Microsoft365FilesConnector:
         "SharePoint sites and OneDrive for Business drives via one Azure AD app"
     )
     requires_oauth: str | None = "microsoft"
+    carries_access = True
     config_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
@@ -251,14 +349,32 @@ class Microsoft365FilesConnector:
         self, config: dict[str, Any], auth: AuthContext | None = None
     ) -> SourceListing:
         headers = await _auth_header(auth)
+        assert auth is not None
+        graph = GraphSession(auth)
         drive_ids = await self._resolve_drive_ids(headers, config)
         present: set[str] = set()
         for drive_id in drive_ids:
-            items = await _list_drive_children(headers, drive_id)
-            present.update(_file_uri(drive_id, i["id"]) for i in items)
+            # The delta from the beginning lists every file in every folder.
+            async for items, _ in _walk_delta(graph, drive_id, None):
+                present.update(
+                    _file_uri(drive_id, str(i["id"]))
+                    for i in items
+                    if _is_file(i) and _in_drive(i, drive_id)
+                )
         return SourceListing(
             attestation=Attestation.AUTHORITATIVE, present_uris=frozenset(present)
         )
+
+    def content_limit(self, config: dict[str, Any]) -> int | None:
+        return int(config.get("maxFiles", 100))
+
+    def access_gaps(self, auth: AuthContext | None) -> dict[str, int]:
+        """Documents this sync run left hidden, counted per reason
+        (`site_group`, `site_user_without_id`, `permission_read_failed`,
+        `other`). `auth` is the run's own context: that is what tells runs
+        apart on a connector every tenant shares."""
+        run = _RUNS.get(auth) if auth is not None else None
+        return run.report() if run is not None else {}
 
     async def fetch(
         self,
@@ -267,6 +383,8 @@ class Microsoft365FilesConnector:
         auth: AuthContext | None = None,
     ) -> AsyncIterator[RawDocument]:
         headers = await _auth_header(auth)
+        assert auth is not None
+        run = _run_for(auth)
         seen = set((cursor or {}).get("hashes", []))
         drive_ids = await self._resolve_drive_ids(headers, config)
         max_files = int(config.get("maxFiles", 100))
@@ -274,34 +392,107 @@ class Microsoft365FilesConnector:
         for drive_id in drive_ids:
             if yielded >= max_files:
                 break
-            for meta in await _list_drive_children(headers, drive_id):
+            async for items, _ in _walk_delta(run.graph, drive_id, None):
+                for meta in items:
+                    if yielded >= max_files:
+                        break
+                    if not (_is_file(meta) and _in_drive(meta, drive_id)):
+                        continue
+                    digest = _content_hash(meta)
+                    if digest is not None and digest in seen:
+                        continue
+                    doc = await self._document(run, drive_id, meta, digest)
+                    if doc is None or not doc.content.strip() or doc.content_hash in seen:
+                        continue
+                    yielded += 1
+                    yield doc
                 if yielded >= max_files:
                     break
-                result = await self._read_text(headers, drive_id, meta)
-                if result is None:
-                    continue
-                text, content_type = result
-                if not text.strip():
-                    continue
-                digest = hashlib.sha256(text.encode()).hexdigest()
-                if digest in seen:
-                    continue
-                yielded += 1
-                yield RawDocument(
-                    source_uri=_file_uri(drive_id, meta["id"]),
-                    title=str(meta.get("name", "")),
-                    content=text,
-                    content_type=content_type,
-                    content_hash=digest,
-                    metadata={
-                        "driveId": drive_id,
-                        "itemId": str(meta.get("id", "")),
-                        "mimeType": str(meta.get("file", {}).get("mimeType", "")),
-                    },
-                )
+
+    async def changes(
+        self,
+        config: dict[str, Any],
+        cursor: dict[str, Any] | None,
+        auth: AuthContext | None = None,
+    ) -> AsyncIterator[SourceChange | SyncToken]:
+        """Every change since the stored token, for every configured drive,
+        then the token to continue from. A file whose type is never ingested
+        is passed over; one that is read to no text still comes, so its new
+        version's access reaches what the base holds."""
+        headers = await _auth_header(auth)
+        assert auth is not None
+        run = _run_for(auth)
+        sync = (cursor or {}).get("sync")
+        stored = sync.get("deltaLinks") if isinstance(sync, dict) else None
+        if sync is not None and not isinstance(stored, dict):
+            raise ResyncRequired("sync token has no delta links")
+        stored = stored or {}
+        drive_ids = await self._resolve_drive_ids(headers, config)
+        links: dict[str, str] = {}
+        for drive_id in drive_ids:
+            start = stored.get(drive_id)
+            if start is not None and not isinstance(start, str):
+                raise ResyncRequired(f"delta link of drive {drive_id} is unreadable")
+            async for items, delta_link in _walk_delta(run.graph, drive_id, start):
+                for item in items:
+                    if not _in_drive(item, drive_id) or "id" not in item:
+                        continue
+                    uri = _file_uri(drive_id, str(item["id"]))
+                    if "deleted" in item:
+                        if "folder" not in item and "package" not in item:
+                            yield SourceChange(kind="deleted", source_uri=uri)
+                        continue
+                    if not _is_file(item):
+                        continue
+                    doc = await self._document(
+                        run, drive_id, item, _content_hash(item), keep_empty=True
+                    )
+                    if doc is not None:
+                        yield SourceChange(kind="content", source_uri=uri, document=doc)
+                if delta_link is not None:
+                    links[drive_id] = delta_link
+        yield SyncToken({"deltaLinks": links})
+
+    async def _document(
+        self,
+        run: AccessRun,
+        drive_id: str,
+        meta: dict[str, Any],
+        digest: str | None,
+        *,
+        keep_empty: bool = False,
+    ) -> RawDocument | None:
+        """The file as a RawDocument with its access list, or None when its
+        type is never ingested. Unreadable or too large: None, or with
+        `keep_empty` an empty document (no text) of that version."""
+        mime = str(meta.get("file", {}).get("mimeType", ""))
+        if mime not in DOWNLOAD_AS_TEXT and mime not in _OFFICE_MIME_TYPES:
+            return None
+        result = await self._read_text(run.graph, drive_id, meta)
+        if result is None:
+            if not keep_empty:
+                return None
+            result = ("", mime)
+        text, content_type = result
+        if not keep_empty and not text.strip():
+            return None
+        uri = _file_uri(drive_id, str(meta["id"]))
+        return RawDocument(
+            source_uri=uri,
+            title=str(meta.get("name", "")),
+            content=text,
+            content_type=content_type,
+            content_hash=digest or "sha256:" + hashlib.sha256(text.encode()).hexdigest(),
+            metadata={
+                "driveId": drive_id,
+                "itemId": str(meta.get("id", "")),
+                "mimeType": mime,
+            },
+            access=await run.access(drive_id=drive_id, item_id=str(meta["id"]), source_uri=uri),
+        )
 
     async def _read_text(
-        self, headers: dict[str, str], drive_id: str, meta: dict[str, Any]
+        self, graph: GraphSession, drive_id: str, meta: dict[str, Any]
     ) -> tuple[str, str] | None:
         """(text, content_type), or None if this file isn't ingestible.
         Extended in Task 6 to also handle Word/Excel/PowerPoint."""
@@ -317,10 +508,9 @@ class Microsoft365FilesConnector:
         # document against the real API. httpx drops the Authorization header on
         # the cross-host hop, which is what we want: the target URL is already
         # authenticated and has no business holding a Graph token.
-        async with get_client(follow_redirects=True) as client:
-            resp = await client.get(
-                f"{API}/drives/{drive_id}/items/{item_id}/content", headers=headers
-            )
+        resp = await graph.get(
+            f"{API}/drives/{drive_id}/items/{item_id}/content", follow_redirects=True
+        )
         if resp.status_code != 200:
             raise _api_error(resp.status_code, resp.text)
         if len(resp.content) > _MAX_BYTES:
