@@ -210,3 +210,40 @@ class MicrosoftPrincipalResolver:
             return frozenset()
         _cache_put(key, principals)
         return principals
+
+    async def connect_hint(
+        self,
+        db: AsyncSession,
+        *,
+        tenant_id: uuid.UUID,
+        member_id: uuid.UUID,
+        data_source: m.DataSource,
+    ) -> str | None:
+        """`microsoft` when the member has no own active Microsoft sign-in in
+        the source's directory, so they see its organisation-wide documents
+        only; None when they have one, or when the source's directory cannot be
+        told (then connecting would show them nothing more either)."""
+        signed_in = await db.scalar(
+            select(m.OAuthConnection.id)
+            .where(
+                m.OAuthConnection.tenant_id == tenant_id,
+                m.OAuthConnection.provider == "microsoft",
+                m.OAuthConnection.owner_member_id == member_id,
+                m.OAuthConnection.grant_type == "authorization_code",
+                m.OAuthConnection.status == "active",
+            )
+            .limit(1)
+        )
+        if signed_in is None:
+            return "microsoft"
+        auth = SourceAuthContext(
+            db, tenant_id=tenant_id, connection_id=data_source.oauth_connection_id
+        )
+        try:
+            tid = tenant_of_token(await auth.token())
+        except Exception:
+            return None
+        if tid is None:
+            return None
+        own = await own_connection(db, tenant_id=tenant_id, member_id=member_id, tid=tid.lower())
+        return "microsoft" if own is None else None

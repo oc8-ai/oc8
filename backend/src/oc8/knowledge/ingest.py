@@ -42,10 +42,13 @@ from oc8.knowledge.connectors.base import (
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.registry import resolve_connector
 from oc8.knowledge.connectors.report import (
+    MAX_REASONS,
+    MAX_TEXT,
     SyncReport,
     collect_sync_report,
     resume_sync_report,
 )
+from oc8.knowledge.connectors.report import OTHER as OTHER_REASON
 from oc8.knowledge.embedding_policy import require_local_reason, strictest
 from oc8.knowledge.reconcile import observe_listing
 from oc8.knowledge.scope_prune import apply_scope_change
@@ -707,6 +710,32 @@ async def _apply_deletion(
     return removed
 
 
+def _access_gaps(connector: Connector | None, auth: AuthContext | None) -> dict[str, int]:
+    """Documents this sync stored hidden, per reason, as the connector counts
+    them with its optional `access_gaps(auth)` (`auth` names the run, since one
+    connector serves every sync). Bounded like the skip reasons; anything it
+    answers that is not a count is dropped, and its failure never fails a sync."""
+    gaps = getattr(connector, "access_gaps", None)
+    if not callable(gaps):
+        return {}
+    try:
+        counts = gaps(auth)
+        if not isinstance(counts, dict):
+            return {}
+        out: dict[str, int] = {}
+        for reason, count in counts.items():
+            if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+                continue
+            key = str(reason)[:MAX_TEXT]
+            if key not in out and len(out) >= MAX_REASONS:
+                key = OTHER_REASON
+            out[key] = out.get(key, 0) + count
+        return out
+    except Exception:
+        logger.warning("access gaps of the sync could not be read", exc_info=True)
+        return {}
+
+
 def _stream_cursor(cursor: dict[str, Any] | None, sync_key: str) -> dict[str, Any]:
     """The source cursor as a change stream sees it: `"sync"` is the token stored
     for this base, or absent."""
@@ -750,6 +779,9 @@ async def run_source_sync(
     (`hold_source_access`), so an access sweep of the source waits for it.
     """
     await hold_source_access(db, data_source.id, exclusive=False)
+    # Read now: a bookkeeping savepoint rolled back below expires the row, and
+    # reading it then would be lazy IO outside the async context.
+    follows_access = bool(data_source.follow_source_access)
     if job is None:
         job = m.IngestionJob(
             tenant_id=tenant_id,
@@ -1175,6 +1207,9 @@ async def run_source_sync(
             stats["skipped_by_reason"] = dict(sync_report.skipped)
         if sync_report.notes:
             stats["notes"] = list(sync_report.notes)
+    gaps = _access_gaps(connector, auth) if follows_access else {}
+    if gaps:
+        stats["access_gaps"] = gaps
     job.stats = dict(stats)
     # Stamped on the SOURCE, not just the job: `connected` is transport
     # reachability and does not move on a sync failure, so without this the

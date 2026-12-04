@@ -86,6 +86,9 @@ export interface ConnectorCatalogEntry {
   labelTranslations?: Record<string, string>;
   descriptionTranslations?: Record<string, string>;
   fieldTranslations?: Record<string, Record<string, Record<string, string>>>;
+  // The connector hands over who may read each document, so its sources can
+  // follow the source's own permissions.
+  carriesAccess?: boolean;
 }
 
 /** A catalog entry with its label, description and config field titles in
@@ -271,11 +274,9 @@ export function useCreateSource() {
 }
 
 // PATCH /knowledge/sources/{id} -- deliberately narrow, matching the
-// backend's UpdateSourceRequest: name and classification only. Not
-// connectorType/config (a different, riskier operation) and not
-// scheduleCron -- the backend column it writes to is never read back by
-// datasource_to_dto (which reads config.schedule instead), so exposing an
-// editor for it here would silently appear to do nothing.
+// backend's UpdateSourceRequest: name, classification, a merged config, and
+// whether the source's own permissions are followed (audited server-side,
+// and refused for a connector that does not carry them). Not connectorType.
 export function useUpdateSource() {
   const qc = useQueryClient();
   return useMutation({
@@ -287,6 +288,8 @@ export function useUpdateSource() {
       name?: string;
       classification?: string;
       config?: Record<string, unknown>;
+      followSourceAccess?: boolean;
+      accessScheduleCron?: string;
     }) => api.patch<DataSource>(`/knowledge/sources/${sourceId}`, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: SOURCES_KEY }),
   });

@@ -45,6 +45,7 @@ import type {
   KnowledgeBase,
   KnowledgeDocument,
   SimilarChunk,
+  SourceAccessHint,
   Task,
 } from "@/lib/mock-data";
 import type { Skill } from "@/lib/skills";
@@ -1640,6 +1641,9 @@ export interface KbChunkQueryParams {
 // not open at the source (shown to nobody, not even this admin).
 export interface KbChunkPage extends Page<KbChunk> {
   hiddenBySourceAccess: number;
+  /** Set when the caller lacks their own login at a source in this base that
+   *  follows the source's permissions. */
+  sourceAccessHint?: SourceAccessHint | null;
 }
 
 // GET /knowledge/bases/{kb_id}/chunks -- paginated KbChunkPage (Task 1).

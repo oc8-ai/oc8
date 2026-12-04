@@ -1208,6 +1208,41 @@ export interface DataSource {
    * the Design System Consistency plan's DataSource/KnowledgeBase archive
    * exception and Task 20's report. */
   deletedAt?: string | null;
+  /** Content syncs run on this cron expression; null = only by hand. */
+  scheduleCron?: string | null;
+  /** When a following source's permissions are read again; null = nightly. */
+  accessScheduleCron?: string | null;
+  /** Documents are shown only to the people the source lets read them. */
+  followSourceAccess?: boolean;
+  /** When the permission schedule last fired, and its newest check's status. */
+  lastAccessSweepAt?: string | null;
+  lastAccessSweepStatus?: "queued" | "running" | "succeeded" | "partial" | "failed" | null;
+  /** What the stored permissions come to; null unless the source follows them. */
+  accessReport?: AccessReport | null;
+}
+
+export interface AccessReport {
+  /** Documents with a complete stored permission list. */
+  withAccess: number;
+  /** Of those, the ones the whole organisation may open. */
+  orgWide: number;
+  /** Documents the last sync stored hidden from everyone, by reason. */
+  hidden: {
+    reason:
+      | "site_group"
+      | "site_user_without_id"
+      | "permission_read_failed"
+      | "access_missing"
+      | (string & {});
+    count: number;
+  }[];
+}
+
+/** The viewer sees only organisation-wide documents of a source because their
+ *  own login there is missing; `connectProvider` names that login. */
+export interface SourceAccessHint {
+  plugin: string;
+  connectProvider: string;
 }
 
 // Display meta for the CORE connectors only. Plugin connectors are labelled

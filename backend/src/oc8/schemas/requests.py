@@ -406,6 +406,9 @@ class UpdateSourceRequest(CamelModel):
     #: When a source that follows access has its lists swept; "" clears it
     #: (nightly at 03:00 then).
     access_schedule_cron: str | None = None
+    #: Show the source's documents only to the people it lets read them. Can be
+    #: turned on only for a connector that carries access lists.
+    follow_source_access: bool | None = None
     # Deliberately narrower than a full config replace: when present, this is
     # MERGED onto the existing config (never overwrites keys the caller didn't
     # send), so a client can change just e.g. `credential` without knowing or

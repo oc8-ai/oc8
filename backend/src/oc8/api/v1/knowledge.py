@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
@@ -24,15 +25,17 @@ from oc8.api.v1._serializers import (
     knowledge_document_to_dto,
     similar_chunk_to_dto,
 )
+from oc8.audit.chain import append_event
 from oc8.auth.principal import Principal
 from oc8.auth.totp_gate import member_id_for_principal
 from oc8.authz.permissions import KNOWLEDGE, MANAGE, VIEW, perm
 from oc8.caching.department_cache import purge_tenant
 from oc8.capas.i18n import translations_for
 from oc8.config import get_settings
-from oc8.knowledge.access import Viewer, live_check
+from oc8.knowledge.access import Viewer, live_check, source_access_hint
+from oc8.knowledge.access_report import access_reports, carries_access
 from oc8.knowledge.browse import BrowseUnsupported, UnknownConnector, browse_draft
-from oc8.knowledge.chunks import linked_source_ids, list_chunks, list_documents
+from oc8.knowledge.chunks import bases_fed_by, linked_source_ids, list_chunks, list_documents
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.fetcher import safe_fetch
@@ -45,6 +48,7 @@ from oc8.knowledge.connectors.registry import (
 from oc8.knowledge.embedding_policy import require_local_reason
 from oc8.knowledge.external_index import ExternalIndexRejected, validate_external_index_binding
 from oc8.knowledge.ingest import (
+    ACCESS_SWEEP_JOB,
     IngestionError,
     KnowledgeBaseNotFoundError,
     extract_text,
@@ -56,8 +60,10 @@ from oc8.knowledge.schedule import valid_cron
 from oc8.knowledge.scope_prune import FLAG as SCOPE_FLAG
 from oc8.knowledge.scope_prune import picker_changes, record_scope_change, scope_flag
 from oc8.knowledge.sources import SourceRejected, validate_source_config
+from oc8.knowledge.tombstone import CATEGORY as AUDIT_CATEGORY
 from oc8.knowledge.tombstone import (
     OPERATOR_DELETE,
+    _as_uuid,
     restore_document,
     tombstone_base,
     tombstone_document,
@@ -87,6 +93,7 @@ from oc8.schemas.dto import (
     KnowledgeBaseDTO,
     KnowledgeDocumentDTO,
     SimilarChunkDTO,
+    SourceAccessHintDTO,
     SourceRemovalDTO,
     SourceUnlinkedFromBaseDTO,
 )
@@ -134,6 +141,9 @@ class ConnectorCatalogDTO(CamelModel):
     description_translations: dict[str, str] = {}
     #: config property -> `title`/`description` -> {locale: text}.
     field_translations: dict[str, dict[str, dict[str, str]]] = {}
+    #: The connector hands over who may read each document, so its sources
+    #: can follow the source's own permissions (`followSourceAccess`).
+    carries_access: bool = False
 
 
 class VectorIndexCatalogDTO(CamelModel):
@@ -265,6 +275,7 @@ async def list_connectors(db: DbSession, principal: CurrentPrincipal) -> list[Co
                 usable=missing is None,
                 missing=missing,
                 capa_id=capa_id,
+                carries_access=carries_access(connector),
             )
         )
     return out
@@ -683,6 +694,7 @@ async def upload_document(
 )
 async def list_sources(
     db: DbSession,
+    principal: CurrentPrincipal,
     search: str | None = None,
     connector_type: str | None = Query(None, alias="connectorType"),
     group_by: str | None = None,
@@ -708,43 +720,78 @@ async def list_sources(
         default_order=m.DataSource.created_at,
     )
     rows, total = await paginate(db, stmt, limit=limit, offset=offset)
-    # One query for the whole page: each source's most recent FINISHED job, whose
-    # stats say what the last sync left out. Not one lookup per source.
-    last_stats: dict[uuid.UUID, dict[str, Any]] = {}
-    if rows:
-        latest = await db.execute(
-            select(m.IngestionJob.data_source_id, m.IngestionJob.stats)
-            .where(
-                m.IngestionJob.data_source_id.in_([d.id for d in rows]),
-                m.IngestionJob.status.in_(("succeeded", "partial", "failed")),
-            )
-            .distinct(m.IngestionJob.data_source_id)
-            .order_by(
-                m.IngestionJob.data_source_id,
-                m.IngestionJob.created_at.desc(),
-                m.IngestionJob.id.desc(),
-            )
-        )
-        last_stats = {sid: stats for sid, stats in latest.all()}
-        # And each source's newest job in ANY state -- a queued or running one
-        # included -- so the page can show and follow a sync in flight.
-        newest = await db.execute(
-            select(m.IngestionJob.data_source_id, m.IngestionJob.id, m.IngestionJob.status)
-            .where(m.IngestionJob.data_source_id.in_([d.id for d in rows]))
-            .distinct(m.IngestionJob.data_source_id)
-            .order_by(
-                m.IngestionJob.data_source_id,
-                m.IngestionJob.created_at.desc(),
-                m.IngestionJob.id.desc(),
-            )
-        )
-        latest_jobs = {sid: (jid, status) for sid, jid, status in newest.all()}
-    else:
-        latest_jobs = {}
+    jobs = await _source_jobs(db, [d.id for d in rows])
+    connectors = await available_connectors(db, tenant_id=principal.tenant_id) if rows else {}
+    carrying = [d.id for d in rows if carries_access(connectors.get(d.connector_type))]
+    reports = await access_reports(
+        db,
+        tenant_id=principal.tenant_id,
+        sources=rows,
+        carrying=carrying,
+        last_sync_stats=jobs.last_stats,
+    )
     return Page(
-        items=[datasource_to_dto(d, last_stats.get(d.id), latest_jobs.get(d.id)) for d in rows],
+        items=[
+            datasource_to_dto(
+                d,
+                jobs.last_stats.get(d.id),
+                jobs.latest.get(d.id),
+                last_access_sweep_status=jobs.sweep_status.get(d.id),
+                access_report=reports.get(d.id),
+            )
+            for d in rows
+        ],
         total_count=total,
     )
+
+
+@dataclass
+class _SourceJobs:
+    #: Each source's most recent FINISHED content sync's stats: what it left out.
+    last_stats: dict[uuid.UUID, dict[str, Any]] = field(default_factory=dict)
+    #: Each source's newest content sync in ANY state, queued or running
+    #: included, so the page can show and follow a sync in flight.
+    latest: dict[uuid.UUID, tuple[uuid.UUID, str]] = field(default_factory=dict)
+    #: The status of each source's newest access sweep.
+    sweep_status: dict[uuid.UUID, str] = field(default_factory=dict)
+
+
+async def _source_jobs(db: DbSession, source_ids: list[uuid.UUID]) -> _SourceJobs:
+    """One query each for the whole page, not one lookup per source. An access
+    sweep (`ACCESS_SWEEP_JOB`) is no content sync: it neither replaces the last
+    sync's report nor shows as a sync in flight."""
+    out = _SourceJobs()
+    if not source_ids:
+        return out
+    job = m.IngestionJob
+    kind = job.stats["kind"].astext
+    newest_first = (job.data_source_id, job.created_at.desc(), job.id.desc())
+    finished = await db.execute(
+        select(job.data_source_id, job.stats)
+        .where(
+            job.data_source_id.in_(source_ids),
+            job.status.in_(("succeeded", "partial", "failed")),
+            kind.is_distinct_from(ACCESS_SWEEP_JOB),
+        )
+        .distinct(job.data_source_id)
+        .order_by(*newest_first)
+    )
+    out.last_stats = {sid: stats for sid, stats in finished.tuples().all()}
+    newest = await db.execute(
+        select(job.data_source_id, job.id, job.status)
+        .where(job.data_source_id.in_(source_ids), kind.is_distinct_from(ACCESS_SWEEP_JOB))
+        .distinct(job.data_source_id)
+        .order_by(*newest_first)
+    )
+    out.latest = {sid: (jid, status) for sid, jid, status in newest.tuples().all()}
+    sweeps = await db.execute(
+        select(job.data_source_id, job.status)
+        .where(job.data_source_id.in_(source_ids), kind == ACCESS_SWEEP_JOB)
+        .distinct(job.data_source_id)
+        .order_by(*newest_first)
+    )
+    out.sweep_status = {sid: status for sid, status in sweeps.tuples().all()}
+    return out
 
 
 @router.post(
@@ -774,7 +821,7 @@ async def create_source(
                 "use an organisation connection",
             )
     try:
-        await validate_source_config(
+        connector = await validate_source_config(
             db,
             tenant_id=principal.tenant_id,
             connector_type=body.connector_type,
@@ -793,6 +840,10 @@ async def create_source(
         classification=body.classification,
         oauth_connection_id=body.oauth_connection_id,
         connected=True,
+        # A new source of a connector that carries access lists follows them
+        # from the start; existing sources stay as they are until an admin
+        # turns it on.
+        follow_source_access=carries_access(connector),
     )
     db.add(ds)
     await db.flush()
@@ -835,6 +886,25 @@ async def update_source(
                 valid_cron(expression)
             except ValueError as exc:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{label}: {exc}") from exc
+    # Following access is checked before anything is applied too: only a
+    # connector that hands over who may read each document can be followed.
+    follow = body.follow_source_access
+    if follow is not None and follow == ds.follow_source_access:
+        follow = None
+    follow_connector: Any = None
+    if follow:
+        try:
+            follow_connector = await resolve_connector(
+                db, tenant_id=principal.tenant_id, type_id=ds.connector_type
+            )
+        except ConnectorError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+        if not carries_access(follow_connector):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "followSourceAccess: this source's connector does not say who may read "
+                "its documents",
+            )
     if body.config is not None:
         # Validated BEFORE anything is applied, so a refusal leaves the row
         # exactly as it was: the edit drawer must not be able to save a config
@@ -870,13 +940,82 @@ async def update_source(
         ds.schedule_cron = body.schedule_cron or None
     if body.access_schedule_cron is not None:
         ds.access_schedule_cron = body.access_schedule_cron or None
+    sweep_job: m.IngestionJob | None = None
+    if follow is not None:
+        await _record_source_access_change(db, principal=principal, data_source=ds, to=follow)
+        ds.follow_source_access = follow
+        if follow and callable(getattr(follow_connector, "sweep_access", None)):
+            sweep_job = await _queue_access_sweep(db, ds)
     await db.flush()
     # Build the DTO from the in-memory object, not a post-commit re-fetch: a
     # commit here unbinds the tenant GUC that RLS relies on (see create_source,
     # sync_source), so any SELECT issued after it would 500 or return nothing.
-    dto = datasource_to_dto(ds)
+    dto = datasource_to_dto(ds, last_access_sweep_status=sweep_job.status if sweep_job else None)
     await db.commit()
+    if sweep_job is not None:
+        try:
+            await get_ingestion_queue().enqueue(run_id=sweep_job.id, tenant_id=principal.tenant_id)
+        except Exception:
+            # The job stays queued; the schedule fails it once stale and queues
+            # the next one (`knowledge.schedule`).
+            logger.warning("could not enqueue access sweep %s", sweep_job.id, exc_info=True)
     return dto
+
+
+SOURCE_ACCESS_CHANGED = "knowledge.source_access_changed"
+
+
+async def _record_source_access_change(
+    db: DbSession, *, principal: Principal, data_source: m.DataSource, to: bool
+) -> None:
+    """Stage the audit event for turning `follow_source_access` on or off."""
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=_as_uuid(principal.subject),
+        category=AUDIT_CATEGORY,
+        action=SOURCE_ACCESS_CHANGED,
+        resource={
+            "data_source_id": str(data_source.id),
+            "from": bool(data_source.follow_source_access),
+            "to": to,
+        },
+        decision="allow",
+        reason="an operator changed whether the source's permissions are followed",
+        principal=principal,
+    )
+
+
+async def _queue_access_sweep(db: DbSession, ds: m.DataSource) -> m.IngestionJob | None:
+    """Queue a read of the permissions of everything the source already holds,
+    right after it starts following access. Until then those documents have no
+    stored list and stay hidden; a content sync would not help, since it skips
+    content it already holds. None when it holds nothing yet (the first sync
+    reads them) or a sweep is already queued or running."""
+    if not await bases_fed_by(db, tenant_id=ds.tenant_id, data_source_id=ds.id):
+        return None
+    active = await db.scalar(
+        select(m.IngestionJob.id)
+        .where(
+            m.IngestionJob.tenant_id == ds.tenant_id,
+            m.IngestionJob.data_source_id == ds.id,
+            m.IngestionJob.status.in_(("queued", "running")),
+            m.IngestionJob.stats["kind"].astext == ACCESS_SWEEP_JOB,
+        )
+        .limit(1)
+    )
+    if active is not None:
+        return None
+    job = m.IngestionJob(
+        tenant_id=ds.tenant_id,
+        data_source_id=ds.id,
+        kb_id=None,
+        status="queued",
+        stats={"kind": ACCESS_SWEEP_JOB},
+    )
+    db.add(job)
+    return job
 
 
 @router.post(
@@ -1081,8 +1220,52 @@ async def list_kb_chunks(
         total -= len(rows) - len(shown)
         hidden += len(rows) - len(shown)
         rows = shown
+    hint = (
+        await source_access_hint(
+            db, viewer=viewer, data_sources=await _following_sources_in(db, principal, kb_id)
+        )
+        if access is not None
+        else None
+    )
     return KbChunkPageDTO(
-        items=[chunk_to_dto(r) for r in rows], total_count=total, hidden_by_source_access=hidden
+        items=[chunk_to_dto(r) for r in rows],
+        total_count=total,
+        hidden_by_source_access=hidden,
+        source_access_hint=(
+            SourceAccessHintDTO(plugin=hint.plugin, connect_provider=hint.connect_provider)
+            if hint is not None
+            else None
+        ),
+    )
+
+
+async def _following_sources_in(
+    db: DbSession, principal: Principal, kb_id: uuid.UUID
+) -> list[m.DataSource]:
+    """The live sources that follow access and hold stored lists in this base."""
+    held = (
+        select(m.KbDocumentAccess.data_source_id)
+        .where(
+            m.KbDocumentAccess.tenant_id == principal.tenant_id,
+            m.KbDocumentAccess.kb_id == kb_id,
+        )
+        .distinct()
+    )
+    return list(
+        (
+            await db.execute(
+                select(m.DataSource)
+                .where(
+                    m.DataSource.tenant_id == principal.tenant_id,
+                    m.DataSource.id.in_(held),
+                    m.DataSource.follow_source_access.is_(True),
+                    m.DataSource.deleted_at.is_(None),
+                )
+                .order_by(m.DataSource.created_at)
+            )
+        )
+        .scalars()
+        .all()
     )
 
 

@@ -1,0 +1,490 @@
+"""A data source that follows the source's own permissions, as the data source
+page sees it: the switch (PATCH, audited), the access report on the source
+list and the hint to connect one's own login on the chunk list."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.auth import get_identity_provider
+from oc8.capas import contributions
+from oc8.capas.contributions import PluginContributions
+from oc8.knowledge import access
+from oc8.knowledge.connectors import registry
+from oc8.knowledge.connectors.base import ValidationResult
+from oc8.knowledge.ingest import ACCESS_SWEEP_JOB
+from oc8.main import create_app
+from tests.conftest import AppSessionFactory
+from tests.connections.helpers import member
+
+pytestmark = pytest.mark.asyncio
+
+PLUGIN = "source_access_api_plugin"
+FOLLOWING_TYPE = "acl_api_source"
+PLAIN_TYPE = "plain_api_source"
+EVERYONE = "org:everyone"
+SUBJECT = "op"
+CONNECT = "acme-login"
+
+
+class _Connector:
+    requires_oauth: str | None = None
+    description = "test connector"
+    config_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+    def __init__(self, type_id: str, *, carries: bool, sweeps: bool = False) -> None:
+        self.type_id = type_id
+        self.label = type_id
+        if carries:
+            self.carries_access = True
+        if sweeps:
+            self.sweep_access = self._sweep
+
+    async def _sweep(self, config: Any, auth: Any, uris: list[str]) -> Any:  # pragma: no cover
+        if False:
+            yield None
+
+    async def validate(self, config: dict[str, Any], auth: Any = None) -> ValidationResult:
+        return ValidationResult(ok=True)
+
+
+class _Resolver:
+    family = FOLLOWING_TYPE
+
+    def __init__(self) -> None:
+        #: Members with their own login at the source: no hint for them.
+        self.connected: set[uuid.UUID] = set()
+
+    async def principals_for(
+        self, db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID | None, data_source: Any
+    ) -> frozenset[str]:
+        return frozenset({EVERYONE})
+
+    async def connect_hint(
+        self, db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID, data_source: Any
+    ) -> str | None:
+        return None if member_id in self.connected else CONNECT
+
+
+@pytest.fixture
+def resolver(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Resolver]:
+    """A plugin this tenant may use: one connector that carries access (and
+    can sweep it), one that does not, and the resolver for the first."""
+    r = _Resolver()
+    contrib = PluginContributions(PLUGIN)
+    contrib.add_connector(_Connector(FOLLOWING_TYPE, carries=True, sweeps=True))  # type: ignore[arg-type]
+    contrib.add_connector(_Connector(PLAIN_TYPE, carries=False))  # type: ignore[arg-type]
+    contrib.add_principal_resolver(r)
+    contributions.record(contrib)
+
+    async def _gate(db: Any, tenant_id: uuid.UUID) -> tuple[list[str], list[Any]]:
+        return [PLUGIN], []
+
+    for module in (access, registry):
+        monkeypatch.setattr(module, "knowledge_plugin_gate", _gate)
+        monkeypatch.setattr(module, "load_contributing_plugin", lambda name: name == PLUGIN)
+    monkeypatch.setattr(registry, "find_plugin", lambda name: None)
+    yield r
+    contributions.forget(PLUGIN)
+
+
+class _Queue:
+    def __init__(self) -> None:
+        self.enqueued: list[uuid.UUID] = []
+
+    async def enqueue(self, *, run_id: uuid.UUID, tenant_id: uuid.UUID) -> None:
+        self.enqueued.append(run_id)
+
+
+@pytest.fixture
+def queue(monkeypatch: pytest.MonkeyPatch) -> _Queue:
+    q = _Queue()
+    monkeypatch.setattr("oc8.api.v1.knowledge.get_ingestion_queue", lambda: q)
+    return q
+
+
+def _headers(tenant: uuid.UUID) -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=tenant, subject=SUBJECT, role="org_admin")
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _call(tenant: uuid.UUID, method: str, path: str, **kw: Any) -> httpx.Response:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            return await c.request(method, f"/api/v1{path}", headers=_headers(tenant), **kw)
+
+
+async def _source(
+    db: Any, tenant: uuid.UUID, connector_type: str = FOLLOWING_TYPE, *, follow: bool = False
+) -> m.DataSource:
+    ds = m.DataSource(
+        tenant_id=tenant,
+        connector_type=connector_type,
+        name=connector_type,
+        connected=True,
+        follow_source_access=follow,
+    )
+    db.add(ds)
+    await db.flush()
+    return ds
+
+
+async def _base(db: Any, tenant: uuid.UUID) -> m.KnowledgeBase:
+    kb = m.KnowledgeBase(
+        tenant_id=tenant, name=f"Base {uuid.uuid4().hex[:6]}", embedding_model="nomic-embed-text"
+    )
+    db.add(kb)
+    await db.flush()
+    return kb
+
+
+async def _doc(
+    db: Any,
+    tenant: uuid.UUID,
+    kb: m.KnowledgeBase,
+    ds: m.DataSource,
+    uri: str,
+    principals: list[str] | None,
+    *,
+    complete: bool = True,
+) -> None:
+    db.add(
+        m.KbChunk(
+            tenant_id=tenant,
+            kb_id=kb.id,
+            content=uri,
+            embedding=[0.0] * 768,
+            source_uri=uri,
+            data_source_id=ds.id,
+            chunk_metadata={"chunk_index": 0},
+        )
+    )
+    if principals is not None:
+        db.add(
+            m.KbDocumentAccess(
+                tenant_id=tenant,
+                kb_id=kb.id,
+                data_source_id=ds.id,
+                source_uri=uri,
+                principals=principals,
+                complete=complete,
+            )
+        )
+    await db.flush()
+
+
+async def _audit(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[dict[str, Any]]:
+    async with app_session(tenant) as db:
+        rows = await db.execute(
+            select(m.AuditEvent.resource)
+            .where(
+                m.AuditEvent.tenant_id == tenant,
+                m.AuditEvent.action == "knowledge.source_access_changed",
+            )
+            .order_by(m.AuditEvent.seq)
+        )
+        return list(rows.scalars().all())
+
+
+# ------------------------------------------------------------------ the switch
+
+
+async def test_toggle_is_audited(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        source_id = (await _source(db, tenant)).id
+
+    on = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"followSourceAccess": True}
+    )
+    assert on.status_code == 200, on.text
+    assert on.json()["followSourceAccess"] is True
+    # Sent again unchanged, and with other fields only: no event.
+    again = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"followSourceAccess": True}
+    )
+    renamed = await _call(tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"name": "x"})
+    assert again.status_code == 200 and renamed.status_code == 200
+    off = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"followSourceAccess": False}
+    )
+    assert off.status_code == 200, off.text
+    assert off.json()["followSourceAccess"] is False
+
+    events = await _audit(app_session, tenant)
+    assert events == [
+        {"data_source_id": str(source_id), "from": False, "to": True},
+        {"data_source_id": str(source_id), "from": True, "to": False},
+    ]
+
+
+async def test_toggle_is_not_offered_for_a_connector_without_access_lists(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        source_id = (await _source(db, tenant, PLAIN_TYPE)).id
+
+    catalog = await _call(tenant, "GET", "/knowledge/connectors")
+    assert catalog.status_code == 200, catalog.text
+    carries = {c["typeId"]: c["carriesAccess"] for c in catalog.json()}
+    assert carries[FOLLOWING_TYPE] is True
+    assert carries[PLAIN_TYPE] is False
+    assert carries["website"] is False
+
+    refused = await _call(
+        tenant,
+        "PATCH",
+        f"/knowledge/sources/{source_id}",
+        json={"followSourceAccess": True, "name": "renamed"},
+    )
+    assert refused.status_code == 400, refused.text
+    async with app_session(tenant) as db:
+        ds = await db.get(m.DataSource, source_id)
+        assert ds is not None
+        # Refused before anything was applied.
+        assert ds.follow_source_access is False and ds.name == PLAIN_TYPE
+    assert await _audit(app_session, tenant) == []
+
+
+async def test_turning_it_on_reads_the_permissions_of_what_the_source_holds(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    """A content sync skips content it already holds, so held documents would
+    stay hidden until the nightly sweep: turning it on queues a sweep now."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        held = await _source(db, tenant)
+        empty = await _source(db, tenant)
+        await _doc(db, tenant, await _base(db, tenant), held, "doc://a", None)
+        held_id, empty_id = held.id, empty.id
+
+    r = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{held_id}", json={"followSourceAccess": True}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["lastAccessSweepStatus"] == "queued"
+    # Holding nothing yet, the first sync reads the permissions.
+    r = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{empty_id}", json={"followSourceAccess": True}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["lastAccessSweepStatus"] is None
+
+    async with app_session(tenant) as db:
+        jobs = (
+            (await db.execute(select(m.IngestionJob).where(m.IngestionJob.tenant_id == tenant)))
+            .scalars()
+            .all()
+        )
+    assert [(j.data_source_id, j.kb_id, j.status, j.stats) for j in jobs] == [
+        (held_id, None, "queued", {"kind": ACCESS_SWEEP_JOB})
+    ]
+    assert queue.enqueued == [jobs[0].id]
+
+
+async def test_access_schedule_cron_round_trips(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        source_id = (await _source(db, tenant, follow=True)).id
+
+    patched = await _call(
+        tenant,
+        "PATCH",
+        f"/knowledge/sources/{source_id}",
+        json={"accessScheduleCron": "30 2 * * *", "scheduleCron": "*/15 * * * *"},
+    )
+    assert patched.status_code == 200, patched.text
+    listed = await _call(tenant, "GET", "/knowledge/sources")
+    (row,) = listed.json()["items"]
+    assert row["accessScheduleCron"] == "30 2 * * *"
+    assert row["scheduleCron"] == "*/15 * * * *"
+    cleared = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"accessScheduleCron": ""}
+    )
+    assert cleared.json()["accessScheduleCron"] is None
+
+
+# ------------------------------------------------------------------ the report
+
+
+async def test_report_counts_hidden_reasons(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant, follow=True)
+        kb, other_kb = await _base(db, tenant), await _base(db, tenant)
+        await _doc(db, tenant, kb, ds, "doc://handbook", [EVERYONE])
+        # The same document in a second base is still one document.
+        await _doc(db, tenant, other_kb, ds, "doc://handbook", [EVERYONE])
+        await _doc(db, tenant, kb, ds, "doc://policy", ["user:x", EVERYONE])
+        await _doc(db, tenant, kb, ds, "doc://memo", ["user:anna"])
+        await _doc(db, tenant, kb, ds, "doc://partial", [EVERYONE], complete=False)
+        ds.last_access_sweep_at = None
+        old_sync = m.IngestionJob(
+            tenant_id=tenant,
+            data_source_id=ds.id,
+            kb_id=kb.id,
+            status="succeeded",
+            stats={"ingested": 1, "access_gaps": {"site_group": 9}},
+        )
+        db.add(old_sync)
+        await db.flush()
+        sync = m.IngestionJob(
+            tenant_id=tenant,
+            data_source_id=ds.id,
+            kb_id=kb.id,
+            status="partial",
+            stats={
+                "ingested": 4,
+                "access_missing": 2,
+                "access_gaps": {"site_group": 3, "permission_read_failed": 1},
+                "skipped_by_reason": {"too_large": 1},
+            },
+        )
+        db.add(sync)
+        await db.flush()
+        # A sweep that finished later neither replaces the sync's report nor
+        # shows as a sync in flight.
+        sweep = m.IngestionJob(
+            tenant_id=tenant,
+            data_source_id=ds.id,
+            kb_id=None,
+            status="failed",
+            stats={"kind": ACCESS_SWEEP_JOB, "swept": 0, "error": "boom"},
+        )
+        db.add(sweep)
+        await db.flush()
+        sync_id = sync.id
+
+    r = await _call(tenant, "GET", "/knowledge/sources")
+    assert r.status_code == 200, r.text
+    (row,) = r.json()["items"]
+    assert row["followSourceAccess"] is True
+    assert row["accessReport"] == {
+        "withAccess": 3,
+        "orgWide": 2,
+        "hidden": [
+            {"reason": "site_group", "count": 3},
+            {"reason": "access_missing", "count": 2},
+            {"reason": "permission_read_failed", "count": 1},
+        ],
+    }
+    assert row["lastSyncSkipped"] == {"too_large": 1}
+    assert row["latestJobId"] == str(sync_id)
+    assert row["latestJobStatus"] == "partial"
+    assert row["lastAccessSweepStatus"] == "failed"
+
+
+async def test_access_report_is_null_unless_the_source_carries_and_follows_access(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb = await _base(db, tenant)
+        # Set in the database by hand: the switch itself refuses this.
+        plain = await _source(db, tenant, PLAIN_TYPE, follow=True)
+        off = await _source(db, tenant, follow=False)
+        on = await _source(db, tenant, follow=True)
+        for ds in (plain, off, on):
+            await _doc(db, tenant, kb, ds, f"doc://{ds.id}", [EVERYONE])
+        ids = {plain.id: "plain", off.id: "off", on.id: "on"}
+
+    r = await _call(tenant, "GET", "/knowledge/sources")
+    reports = {ids[uuid.UUID(row["id"])]: row["accessReport"] for row in r.json()["items"]}
+    assert reports == {
+        "plain": None,
+        "off": None,
+        "on": {"withAccess": 1, "orgWide": 1, "hidden": []},
+    }
+
+
+async def test_a_sync_stores_the_connectors_access_gaps(
+    app_session: AppSessionFactory, resolver: _Resolver
+) -> None:
+    from oc8.knowledge.connectors.base import RawDocument
+    from oc8.knowledge.ingest import run_source_sync
+
+    class _Gapped(_Connector):
+        def __init__(self) -> None:
+            super().__init__(FOLLOWING_TYPE, carries=True)
+            self.seen: list[Any] = []
+
+        async def fetch(self, config: Any, cursor: Any, auth: Any = None) -> Any:
+            self.seen.append(auth)
+            if False:
+                yield RawDocument("u", "t", "c", "text/plain", "h")
+
+        def access_gaps(self, auth: Any) -> dict[str, int]:
+            assert auth is self.seen[0]  # the sync's own context
+            return {"site_group": 2, "not_a_count": "x", "zero": 0}  # type: ignore[dict-item]
+
+    gapped = _Gapped()
+    contributions._catalogue[PLUGIN].connectors[FOLLOWING_TYPE] = gapped  # type: ignore[assignment]
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        following = await _source(db, tenant, follow=True)
+        not_following = await _source(db, tenant, follow=False)
+        kb = await _base(db, tenant)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=following, kb_id=kb.id)
+        assert job.stats["access_gaps"] == {"site_group": 2}
+        job = await run_source_sync(db, tenant_id=tenant, data_source=not_following, kb_id=kb.id)
+        assert "access_gaps" not in job.stats
+
+
+# ------------------------------------------------------------------ the hint
+
+
+async def test_member_hint_flag(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    admin = await member(app_session, tenant, SUBJECT)
+    async with app_session(tenant) as db:
+        kb = await _base(db, tenant)
+        ds = await _source(db, tenant, follow=True)
+        await _doc(db, tenant, kb, ds, "doc://handbook", [EVERYONE])
+        plain_kb = await _base(db, tenant)
+        await _doc(db, tenant, plain_kb, await _source(db, tenant, PLAIN_TYPE), "doc://x", None)
+        kb_id, plain_kb_id = kb.id, plain_kb.id
+
+    without = await _call(tenant, "GET", f"/knowledge/bases/{kb_id}/chunks")
+    assert without.status_code == 200, without.text
+    assert without.json()["sourceAccessHint"] == {"plugin": PLUGIN, "connectProvider": CONNECT}
+    # A base with no source that follows access has nothing to hint at.
+    plain = await _call(tenant, "GET", f"/knowledge/bases/{plain_kb_id}/chunks")
+    assert plain.json()["sourceAccessHint"] is None
+
+    resolver.connected.add(admin)
+    connected = await _call(tenant, "GET", f"/knowledge/bases/{kb_id}/chunks")
+    assert connected.json()["sourceAccessHint"] is None
+
+
+async def test_no_hint_for_a_caller_who_is_nobody_in_particular(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    # No member row for the operator: they view as nobody, and nobody is never
+    # told to connect anything.
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, await _source(db, tenant, follow=True), "doc://a", [EVERYONE])
+        kb_id = kb.id
+    r = await _call(tenant, "GET", f"/knowledge/bases/{kb_id}/chunks")
+    assert r.status_code == 200, r.text
+    assert r.json()["sourceAccessHint"] is None

@@ -69,7 +69,12 @@ class PrincipalResolver(Protocol):
     `family` is the connector type id whose sources it serves. For a person it
     returns their principals plus the tenant-wide ones; for `member_id=None`
     the tenant-wide principals only. A person it cannot map gets the
-    tenant-wide principals only, never a guess."""
+    tenant-wide principals only, never a guess.
+
+    Optionally it also answers `connect_hint(db, *, tenant_id, member_id,
+    data_source) -> str | None`, resolved by `getattr` (`source_access_hint`):
+    the provider id of the login the person would have to connect to be mapped
+    beyond the tenant-wide principals, or None when they already have it."""
 
     family: str
 
@@ -215,6 +220,46 @@ async def principals_by_source(
     return {
         ds.id: await visible_principals(db, viewer=viewer, data_source=ds) for ds in data_sources
     }
+
+
+@dataclass(frozen=True)
+class SourceAccessHint:
+    """The viewer sees only the tenant-wide documents of a source because they
+    have not connected their own login there: `connect_provider` is the
+    provider of that login, `plugin` the plugin whose source asks for it."""
+
+    plugin: str
+    connect_provider: str
+
+
+async def source_access_hint(
+    db: AsyncSession, *, viewer: Viewer, data_sources: Iterable[m.DataSource]
+) -> SourceAccessHint | None:
+    """The first of `data_sources` (following access) whose resolver says the
+    viewer lacks their own login there, or None. Nobody in particular is never
+    told to connect anything. A resolver without `connect_hint`, or one that
+    fails, gives no hint: the hint only explains, it never grants."""
+    if viewer.member_id is None:
+        return None
+    for ds in data_sources:
+        if not ds.follow_source_access or ds.deleted_at is not None:
+            continue
+        owner = await _owning_plugin(db, ds)
+        resolver = principal_resolver_for(owner, ds.connector_type) if owner else None
+        hint = getattr(resolver, "connect_hint", None)
+        if owner is None or not callable(hint):
+            continue
+        try:
+            async with db.begin_nested():
+                provider = await hint(
+                    db, tenant_id=ds.tenant_id, member_id=viewer.member_id, data_source=ds
+                )
+        except Exception:
+            logger.warning("connect hint for source %s failed; no hint shown", ds.id, exc_info=True)
+            continue
+        if isinstance(provider, str) and provider:
+            return SourceAccessHint(plugin=owner, connect_provider=provider)
+    return None
 
 
 #: Added to an answer whose hits were left out because the source could not

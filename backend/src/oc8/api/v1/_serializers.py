@@ -14,6 +14,7 @@ from oc8 import models as m
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
+from oc8.knowledge.access_report import AccessReport
 from oc8.knowledge.browse import BrowseListing
 from oc8.knowledge.chunks import ChunkRow, DocumentSummary
 from oc8.knowledge.retrieval import SimilarChunkRow
@@ -21,6 +22,7 @@ from oc8.modelrouter.registry import canonical_provider
 from oc8.modelrouter.speech import capability_of
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
 from oc8.schemas.dto import (
+    AccessReportDTO,
     ActivityDTO,
     AgentDTO,
     AgentVersionDTO,
@@ -36,6 +38,7 @@ from oc8.schemas.dto import (
     DirectAccessChosenAgentDTO,
     DirectAccessInfoDTO,
     HeldFileDTO,
+    HiddenAccessDTO,
     IngestionJobDTO,
     IntegrationDTO,
     KbChunkDTO,
@@ -746,6 +749,9 @@ def datasource_to_dto(
     d: m.DataSource,
     last_job_stats: dict[str, Any] | None = None,
     latest_job: tuple[uuid.UUID, str] | None = None,
+    *,
+    last_access_sweep_status: str | None = None,
+    access_report: AccessReport | None = None,
 ) -> DataSourceDTO:
     cfg: dict[str, Any] = d.config or {}
     stats = last_job_stats or {}
@@ -772,6 +778,25 @@ def datasource_to_dto(
         latest_job_status=latest_job[1] if latest_job else None,
         deleted_at=d.deleted_at.isoformat() if d.deleted_at else None,
         config=cfg,
+        schedule_cron=d.schedule_cron,
+        access_schedule_cron=d.access_schedule_cron,
+        follow_source_access=bool(d.follow_source_access),
+        last_access_sweep_at=(
+            d.last_access_sweep_at.isoformat() if d.last_access_sweep_at else None
+        ),
+        last_access_sweep_status=last_access_sweep_status,
+        access_report=(
+            AccessReportDTO(
+                with_access=access_report.with_access,
+                org_wide=access_report.org_wide,
+                hidden=[
+                    HiddenAccessDTO(reason=reason, count=count)
+                    for reason, count in access_report.hidden
+                ],
+            )
+            if access_report is not None
+            else None
+        ),
     )
 
 

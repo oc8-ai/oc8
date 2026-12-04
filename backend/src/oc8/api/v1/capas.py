@@ -95,6 +95,7 @@ from oc8.departments.personal_hire import (
     template_connections,
 )
 from oc8.departments.repo import live_department
+from oc8.knowledge.access_report import carries_access
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.sources import SourceRejected, validate_source_config
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -1346,7 +1347,7 @@ async def _provision_from_setup(
     # distinguishes "the secret is valid" from "the Graph permissions were
     # admin-consented", which minting a token cannot tell apart.
     try:
-        await validate_source_config(
+        connector = await validate_source_config(
             db,
             tenant_id=tenant_id,
             connector_type=provision.connector_type,
@@ -1371,6 +1372,9 @@ async def _provision_from_setup(
                 classification="internal",
                 oauth_connection_id=oauth_conn.id,
                 connected=True,
+                # A new source follows the source's permissions from the start
+                # when its connector hands them over (`POST /knowledge/sources`).
+                follow_source_access=carries_access(connector),
             )
         )
     await db.flush()

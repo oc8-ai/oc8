@@ -627,3 +627,41 @@ def test_the_plugin_registers_the_resolver() -> None:
     contrib = _Contrib()
     connector_module.register(contrib)
     assert [r.family for r in contrib.resolvers] == [contrib.connector.type_id]
+
+
+async def test_connect_hint_asks_a_member_without_an_own_sign_in_to_connect(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        # The organisation's app login and another member's sign-in are not hers.
+        bob = await _member(db, tenant, "bob")
+        await _sign_in(db, tenant, bob.id, f"{TID}:{BOB}")
+
+        hint = await _resolver().connect_hint(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+    assert hint == "microsoft"
+    # Without any own sign-in the app token is not even fetched.
+    assert _AppAuth.calls == []
+
+
+async def test_connect_hint_counts_only_a_sign_in_in_the_sources_directory(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        await _sign_in(db, tenant, alice.id, f"{OTHER_TID}:{ALICE}")
+        foreign = await _resolver().connect_hint(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}", label="alice-home")
+        home = await _resolver().connect_hint(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+        )
+    assert foreign == "microsoft"
+    assert home is None
