@@ -791,6 +791,11 @@ def datasource_to_dto(
             AccessReportDTO(
                 with_access=access_report.with_access,
                 org_wide=access_report.org_wide,
+                hidden_total=access_report.hidden_total,
+                reasons_from=access_report.reasons_from,
+                reasons_at=(
+                    access_report.reasons_at.isoformat() if access_report.reasons_at else None
+                ),
                 hidden=[
                     HiddenAccessDTO(reason=reason, count=count)
                     for reason, count in access_report.hidden

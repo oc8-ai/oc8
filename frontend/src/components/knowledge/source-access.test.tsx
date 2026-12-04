@@ -28,6 +28,9 @@ const FOLLOWING = {
   accessReport: {
     withAccess: 40,
     orgWide: 12,
+    hiddenTotal: 9,
+    reasonsFrom: "sweep",
+    reasonsAt: "2026-12-03T02:00:00Z",
     hidden: [
       { reason: "site_group", count: 3 },
       { reason: "access_missing", count: 1 },
@@ -50,12 +53,27 @@ describe("SourceAccessSummary", () => {
     expect(
       screen.getByText("40 documents with permissions, 12 visible to the whole organisation."),
     ).toBeInTheDocument();
+    // The total is the stored count; the reasons are the newest run's, dated.
+    const at = new Date("2026-12-03T02:00:00Z").toLocaleString();
     expect(
       screen.getByText(
-        "4 hidden from everyone: classic site group (3), no permissions delivered (1)",
+        `9 hidden from everyone — from the last check on ${at}: classic site group (3), no permissions delivered (1)`,
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Last permission check: — · failed")).toBeInTheDocument();
+  });
+
+  it("states the hidden total even when the newest run counted no reason, in German too", () => {
+    lang = "de";
+    render(
+      <SourceAccessSummary
+        source={{
+          ...FOLLOWING,
+          accessReport: { ...FOLLOWING.accessReport, hidden: [], reasonsAt: null },
+        }}
+      />,
+    );
+    expect(screen.getByText("9 für niemanden sichtbar")).toBeInTheDocument();
   });
 
   it("reads 'manual sync' without a schedule, in German too", () => {
@@ -90,18 +108,79 @@ describe("FollowSourceAccessToggle", () => {
   it("is labelled and warns that held documents stay hidden once turned on", () => {
     const onChange = vi.fn();
     const { rerender } = render(
-      <FollowSourceAccessToggle checked={false} saved={false} holdsDocuments onChange={onChange} />,
+      <FollowSourceAccessToggle
+        checked={false}
+        saved={false}
+        holdsDocuments
+        sweepsAccess
+        onChange={onChange}
+      />,
     );
     fireEvent.click(screen.getByRole("checkbox", { name: "Follow source permissions" }));
     expect(onChange).toHaveBeenCalledWith(true);
     expect(screen.queryByText(/stay hidden/)).not.toBeInTheDocument();
-    rerender(<FollowSourceAccessToggle checked saved={false} holdsDocuments onChange={onChange} />);
-    expect(screen.getByText(/Its documents stay hidden/)).toBeInTheDocument();
+    rerender(
+      <FollowSourceAccessToggle
+        checked
+        saved={false}
+        holdsDocuments
+        sweepsAccess
+        onChange={onChange}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Its documents stay hidden until their permissions have been read. Saving starts a permission check right away.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("promises a check on save only when the connector can run one", () => {
+    render(
+      <FollowSourceAccessToggle
+        checked
+        saved={false}
+        holdsDocuments
+        sweepsAccess={false}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByText("Its documents stay hidden until their permissions have been read."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Saving starts/)).not.toBeInTheDocument();
+  });
+
+  it("warns who sees the documents when it is turned off, in German too", () => {
+    const props = { saved: true, holdsDocuments: true, sweepsAccess: true, onChange: vi.fn() };
+    const { rerender } = render(<FollowSourceAccessToggle checked {...props} />);
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    rerender(<FollowSourceAccessToggle checked={false} {...props} />);
+    expect(
+      screen.getByText(
+        "Turning this off shows these documents to everyone who can use this knowledge base.",
+      ),
+    ).toBeInTheDocument();
+    lang = "de";
+    rerender(<FollowSourceAccessToggle checked={false} {...props} />);
+    expect(
+      screen.getByText(
+        "Wenn du das ausschaltest, sehen alle, die diese Wissensdatenbank nutzen dürfen, diese Dokumente.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("speaks German", () => {
     lang = "de";
-    render(<FollowSourceAccessToggle checked saved holdsDocuments={false} onChange={vi.fn()} />);
+    render(
+      <FollowSourceAccessToggle
+        checked
+        saved
+        holdsDocuments={false}
+        sweepsAccess
+        onChange={vi.fn()}
+      />,
+    );
     expect(
       screen.getByRole("checkbox", { name: "Berechtigungen der Quelle übernehmen" }),
     ).toBeChecked();

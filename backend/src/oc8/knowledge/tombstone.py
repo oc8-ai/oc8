@@ -338,7 +338,7 @@ async def tombstone_document(
             # licensed it -- or the system, when no admin is on record.
             resource["deleted_reason"] = reason
             actor_type = "operator" if originating_operator else "system"
-            actor_id = _as_uuid(originating_operator)
+            actor_id = as_uuid(originating_operator)
         event = await append_event(
             db,
             tenant_id=tenant_id,
@@ -364,7 +364,7 @@ async def tombstone_document(
     )
 
 
-def _as_uuid(value: str | None) -> uuid.UUID | None:
+def as_uuid(value: str | None) -> uuid.UUID | None:
     """`audit_event.actor_id` is a uuid column; a subject that is not one is
     still named, as `responsible_id`."""
     if not value:

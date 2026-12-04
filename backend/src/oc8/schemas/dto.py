@@ -672,8 +672,13 @@ class AccessReportDTO(CamelModel):
     with_access: int
     #: Of those, the ones the whole organisation may open.
     org_wide: int
-    #: Documents the last content sync stored hidden, by reason.
+    #: Live documents nobody may open now: no complete stored list.
+    hidden_total: int = 0
+    #: Why, as the newest finished run counted it (it counts only what it read).
     hidden: list[HiddenAccessDTO] = []
+    #: That run: `sync` | `sweep`, and when it finished.
+    reasons_from: str | None = None
+    reasons_at: str | None = None
 
 
 class DataSourceDTO(CamelModel):

@@ -1226,7 +1226,10 @@ export interface AccessReport {
   withAccess: number;
   /** Of those, the ones the whole organisation may open. */
   orgWide: number;
-  /** Documents the last sync stored hidden from everyone, by reason. */
+  /** Live documents nobody may open now (no complete stored list). */
+  hiddenTotal: number;
+  /** Why, as the newest finished sync or permission check counted it (it
+   *  counts only what it read, so this may cover fewer than hiddenTotal). */
   hidden: {
     reason:
       | "site_group"
@@ -1236,6 +1239,9 @@ export interface AccessReport {
       | (string & {});
     count: number;
   }[];
+  /** That run: "sync" | "sweep", and when it finished. */
+  reasonsFrom?: string | null;
+  reasonsAt?: string | null;
 }
 
 /** The viewer sees only organisation-wide documents of a source because their

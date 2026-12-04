@@ -6,6 +6,7 @@ certificate an app login signs in with (shown, its private key never)."""
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -39,6 +40,9 @@ PLAIN_TYPE = "plain_api_source"
 EVERYONE = "org:everyone"
 SUBJECT = "op"
 CONNECT = "acme-login"
+#: When the test jobs finished, set by hand: rows written in one transaction
+#: would otherwise share `now()`.
+_AT = dt.datetime(2026, 12, 3, 2, 0, tzinfo=dt.UTC)
 
 
 class _Connector:
@@ -117,16 +121,26 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> _Queue:
     return q
 
 
-def _headers(tenant: uuid.UUID) -> dict[str, str]:
-    token = get_identity_provider().mint(tenant_id=tenant, subject=SUBJECT, role="org_admin")
+def _headers(tenant: uuid.UUID, subject: str = SUBJECT, role: str = "org_admin") -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=tenant, subject=subject, role=role)
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _call(tenant: uuid.UUID, method: str, path: str, **kw: Any) -> httpx.Response:
+async def _call(
+    tenant: uuid.UUID,
+    method: str,
+    path: str,
+    *,
+    subject: str = SUBJECT,
+    role: str = "org_admin",
+    **kw: Any,
+) -> httpx.Response:
     app = create_app()
     async with LifespanManager(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
-            return await c.request(method, f"/api/v1{path}", headers=_headers(tenant), **kw)
+            return await c.request(
+                method, f"/api/v1{path}", headers=_headers(tenant, subject, role), **kw
+            )
 
 
 async def _source(
@@ -347,6 +361,7 @@ async def test_report_counts_hidden_reasons(
             kb_id=kb.id,
             status="succeeded",
             stats={"ingested": 1, "access_gaps": {"site_group": 9}},
+            updated_at=_AT - dt.timedelta(hours=2),
         )
         db.add(old_sync)
         await db.flush()
@@ -361,17 +376,19 @@ async def test_report_counts_hidden_reasons(
                 "access_gaps": {"site_group": 3, "permission_read_failed": 1},
                 "skipped_by_reason": {"too_large": 1},
             },
+            updated_at=_AT - dt.timedelta(hours=1),
         )
         db.add(sync)
         await db.flush()
-        # A sweep that finished later neither replaces the sync's report nor
-        # shows as a sync in flight.
+        # A sweep that failed later neither gives the reasons (it counted
+        # only what it got to) nor shows as a sync in flight.
         sweep = m.IngestionJob(
             tenant_id=tenant,
             data_source_id=ds.id,
             kb_id=None,
             status="failed",
             stats={"kind": ACCESS_SWEEP_JOB, "swept": 0, "error": "boom"},
+            updated_at=_AT,
         )
         db.add(sweep)
         await db.flush()
@@ -384,6 +401,9 @@ async def test_report_counts_hidden_reasons(
     assert row["accessReport"] == {
         "withAccess": 3,
         "orgWide": 2,
+        "hiddenTotal": 1,
+        "reasonsFrom": "sync",
+        "reasonsAt": (_AT - dt.timedelta(hours=1)).isoformat(),
         "hidden": [
             {"reason": "site_group", "count": 3},
             {"reason": "access_missing", "count": 2},
@@ -415,8 +435,129 @@ async def test_access_report_is_null_unless_the_source_carries_and_follows_acces
     assert reports == {
         "plain": None,
         "off": None,
-        "on": {"withAccess": 1, "orgWide": 1, "hidden": []},
+        "on": {
+            "withAccess": 1,
+            "orgWide": 1,
+            "hiddenTotal": 0,
+            "hidden": [],
+            "reasonsFrom": None,
+            "reasonsAt": None,
+        },
     }
+
+
+async def _job(
+    db: Any, tenant: uuid.UUID, ds: m.DataSource, stats: dict[str, Any], hours_ago: int
+) -> None:
+    sweep = stats.get("kind") == ACCESS_SWEEP_JOB
+    db.add(
+        m.IngestionJob(
+            tenant_id=tenant,
+            data_source_id=ds.id,
+            kb_id=None if sweep else (await _base(db, tenant)).id,
+            status="succeeded",
+            stats=stats,
+            updated_at=_AT - dt.timedelta(hours=hours_ago),
+        )
+    )
+    await db.flush()
+
+
+async def test_an_incremental_sync_does_not_zero_the_hidden_total(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    """The total is the database's: a later sync that read nothing new (no
+    gaps counted) leaves it standing, it only has no reasons to give."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant, follow=True)
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, ds, "doc://open", [EVERYONE])
+        await _doc(db, tenant, kb, ds, "doc://gap", [], complete=False)
+        await _doc(db, tenant, kb, ds, "doc://partial", [EVERYONE], complete=False)
+        # Held from before the source followed access: no stored list at all.
+        await _doc(db, tenant, kb, ds, "doc://legacy", None)
+        await _job(db, tenant, ds, {"ingested": 3, "access_gaps": {"site_group": 3}}, 2)
+        await _job(db, tenant, ds, {"ingested": 0}, 1)
+
+    r = await _call(tenant, "GET", "/knowledge/sources")
+    report = r.json()["items"][0]["accessReport"]
+    assert report["hiddenTotal"] == 3
+    assert report["hidden"] == []
+    assert report["reasonsFrom"] == "sync"
+    assert report["reasonsAt"] == (_AT - dt.timedelta(hours=1)).isoformat()
+
+
+async def test_a_newer_access_sweep_gives_the_reasons(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant, follow=True)
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, ds, "doc://gap", [], complete=False)
+        await _job(db, tenant, ds, {"ingested": 1, "access_gaps": {"site_group": 1}}, 3)
+        await _job(
+            db,
+            tenant,
+            ds,
+            {
+                "kind": ACCESS_SWEEP_JOB,
+                "swept": 4,
+                "hidden_missing": 1,
+                "access_gaps": {"permission_read_failed": 2},
+            },
+            1,
+        )
+
+    r = await _call(tenant, "GET", "/knowledge/sources")
+    report = r.json()["items"][0]["accessReport"]
+    assert report["hiddenTotal"] == 1
+    assert report["reasonsFrom"] == "sweep"
+    assert report["reasonsAt"] == (_AT - dt.timedelta(hours=1)).isoformat()
+    assert report["hidden"] == [
+        {"reason": "permission_read_failed", "count": 2},
+        {"reason": "access_missing", "count": 1},
+    ]
+
+
+async def test_an_access_sweep_records_the_connectors_access_gaps(
+    app_session: AppSessionFactory, resolver: _Resolver
+) -> None:
+    """The sweep keeps what the connector could not read like a sync does, so
+    its report can give the reasons once it is the newest run."""
+    from oc8.knowledge.connectors.base import DocumentAccess
+    from oc8.knowledge.ingest import apply_access_sweep, read_source_access
+
+    class _Sweeping(_Connector):
+        def __init__(self) -> None:
+            super().__init__(FOLLOWING_TYPE, carries=True)
+            self.auths: list[Any] = []
+            self.sweep_access = self._read
+
+        async def _read(self, config: Any, auth: Any, uris: list[str]) -> Any:
+            self.auths.append(auth)
+            yield uris[0], DocumentAccess(principals=frozenset({EVERYONE}), complete=True), None
+
+        def access_gaps(self, auth: Any) -> dict[str, int]:
+            assert auth is self.auths[0]  # the sweep's own context
+            return {"site_group": 1, "zero": 0}
+
+    contributions._catalogue[PLUGIN].connectors[FOLLOWING_TYPE] = _Sweeping()  # type: ignore[assignment]
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant, follow=True)
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, ds, "doc://a", [EVERYONE])
+        ds_id = ds.id
+
+    read = await read_source_access(tenant, ds_id)
+    assert read.error is None
+    assert read.gaps == {"site_group": 1}
+    async with app_session(tenant) as db:
+        ds = await db.get(m.DataSource, ds_id)
+        report = await apply_access_sweep(db, ds, read)
+    assert report.stats()["access_gaps"] == {"site_group": 1}
 
 
 async def test_a_sync_stores_the_connectors_access_gaps(

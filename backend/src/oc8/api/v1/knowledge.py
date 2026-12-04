@@ -33,7 +33,7 @@ from oc8.caching.department_cache import purge_tenant
 from oc8.capas.i18n import translations_for
 from oc8.config import get_settings
 from oc8.knowledge.access import Viewer, live_check, source_access_hint
-from oc8.knowledge.access_report import access_reports, carries_access
+from oc8.knowledge.access_report import FinishedRun, access_reports, carries_access
 from oc8.knowledge.browse import BrowseUnsupported, UnknownConnector, browse_draft
 from oc8.knowledge.chunks import bases_fed_by, linked_source_ids, list_chunks, list_documents
 from oc8.knowledge.connectors.base import ConnectorError
@@ -63,7 +63,7 @@ from oc8.knowledge.sources import SourceRejected, validate_source_config
 from oc8.knowledge.tombstone import CATEGORY as AUDIT_CATEGORY
 from oc8.knowledge.tombstone import (
     OPERATOR_DELETE,
-    _as_uuid,
+    as_uuid,
     restore_document,
     tombstone_base,
     tombstone_document,
@@ -144,6 +144,9 @@ class ConnectorCatalogDTO(CamelModel):
     #: The connector hands over who may read each document, so its sources
     #: can follow the source's own permissions (`followSourceAccess`).
     carries_access: bool = False
+    #: It can read every held document's permissions again (an access sweep):
+    #: turning `followSourceAccess` on then reads them right away.
+    sweeps_access: bool = False
 
 
 class VectorIndexCatalogDTO(CamelModel):
@@ -276,6 +279,7 @@ async def list_connectors(db: DbSession, principal: CurrentPrincipal) -> list[Co
                 missing=missing,
                 capa_id=capa_id,
                 carries_access=carries_access(connector),
+                sweeps_access=callable(getattr(connector, "sweep_access", None)),
             )
         )
     return out
@@ -728,7 +732,7 @@ async def list_sources(
         tenant_id=principal.tenant_id,
         sources=rows,
         carrying=carrying,
-        last_sync_stats=jobs.last_stats,
+        last_runs=jobs.last_runs,
     )
     return Page(
         items=[
@@ -754,6 +758,9 @@ class _SourceJobs:
     latest: dict[uuid.UUID, tuple[uuid.UUID, str]] = field(default_factory=dict)
     #: The status of each source's newest access sweep.
     sweep_status: dict[uuid.UUID, str] = field(default_factory=dict)
+    #: Each source's newest run that finished with something to report -- a
+    #: content sync or an access sweep -- for the access report's reasons.
+    last_runs: dict[uuid.UUID, FinishedRun] = field(default_factory=dict)
 
 
 async def _source_jobs(db: DbSession, source_ids: list[uuid.UUID]) -> _SourceJobs:
@@ -791,6 +798,28 @@ async def _source_jobs(db: DbSession, source_ids: list[uuid.UUID]) -> _SourceJob
         .order_by(*newest_first)
     )
     out.sweep_status = {sid: status for sid, status in sweeps.tuples().all()}
+    # A failed run's counts cover only what it got to, so reasons come from
+    # runs that finished (fully or partly).
+    for run_kind, is_kind in (
+        ("sync", kind.is_distinct_from(ACCESS_SWEEP_JOB)),
+        ("sweep", kind == ACCESS_SWEEP_JOB),
+    ):
+        reported = await db.execute(
+            select(job.data_source_id, job.stats, job.updated_at)
+            .where(
+                job.data_source_id.in_(source_ids),
+                job.status.in_(("succeeded", "partial")),
+                is_kind,
+            )
+            .distinct(job.data_source_id)
+            .order_by(job.data_source_id, job.updated_at.desc(), job.id.desc())
+        )
+        for sid, stats, finished_at in reported.tuples().all():
+            known = out.last_runs.get(sid)
+            if known is None or finished_at > known.finished_at:
+                out.last_runs[sid] = FinishedRun(
+                    kind=run_kind, finished_at=finished_at, stats=stats or {}
+                )
     return out
 
 
@@ -973,7 +1002,7 @@ async def _record_source_access_change(
         db,
         tenant_id=principal.tenant_id,
         actor_type="operator",
-        actor_id=_as_uuid(principal.subject),
+        actor_id=as_uuid(principal.subject),
         category=AUDIT_CATEGORY,
         action=SOURCE_ACCESS_CHANGED,
         resource={
@@ -1222,7 +1251,9 @@ async def list_kb_chunks(
         rows = shown
     hint = (
         await source_access_hint(
-            db, viewer=viewer, data_sources=await _following_sources_in(db, principal, kb_id)
+            db,
+            viewer=viewer,
+            data_sources=await _following_sources_in(db, principal.tenant_id, {kb_id}),
         )
         if access is not None
         else None
@@ -1240,14 +1271,16 @@ async def list_kb_chunks(
 
 
 async def _following_sources_in(
-    db: DbSession, principal: Principal, kb_id: uuid.UUID
+    db: DbSession, tenant_id: uuid.UUID, kb_ids: set[uuid.UUID]
 ) -> list[m.DataSource]:
-    """The live sources that follow access and hold stored lists in this base."""
+    """The live sources that follow access and hold stored lists in these bases."""
+    if not kb_ids:
+        return []
     held = (
         select(m.KbDocumentAccess.data_source_id)
         .where(
-            m.KbDocumentAccess.tenant_id == principal.tenant_id,
-            m.KbDocumentAccess.kb_id == kb_id,
+            m.KbDocumentAccess.tenant_id == tenant_id,
+            m.KbDocumentAccess.kb_id.in_(sorted(kb_ids)),
         )
         .distinct()
     )
@@ -1256,7 +1289,7 @@ async def _following_sources_in(
             await db.execute(
                 select(m.DataSource)
                 .where(
-                    m.DataSource.tenant_id == principal.tenant_id,
+                    m.DataSource.tenant_id == tenant_id,
                     m.DataSource.id.in_(held),
                     m.DataSource.follow_source_access.is_(True),
                     m.DataSource.deleted_at.is_(None),

@@ -89,6 +89,9 @@ export interface ConnectorCatalogEntry {
   // The connector hands over who may read each document, so its sources can
   // follow the source's own permissions.
   carriesAccess?: boolean;
+  // It can read every held document's permissions again: turning following
+  // on starts such a check right away.
+  sweepsAccess?: boolean;
 }
 
 /** A catalog entry with its label, description and config field titles in

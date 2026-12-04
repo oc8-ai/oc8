@@ -11,19 +11,26 @@ connector carries access lists (`carries_access`):
   learns which principal spelling means "the whole organisation"; it asks the
   same resolver retrieval asks, so the count is exactly what a run without a
   person sees;
-* `hidden` -- documents the last finished content sync stored hidden, by
-  reason: the connector's own `access_gaps` counts (`stats["access_gaps"]`)
-  and documents handed over without any list (`stats["access_missing"]`).
+* `hidden_total` -- documents nobody may open now, from the database: the
+  source's live documents without a complete stored list (an incomplete
+  list, or none yet). It holds after an incremental sync that read nothing;
+* `hidden` -- why, as the newest finished run says: a content sync or an
+  access sweep, whichever finished last (`reasons_from`, `reasons_at`). The
+  connector's own `access_gaps` counts (`stats["access_gaps"]`), and the
+  documents handed over without any list (a sync's `access_missing`, a
+  sweep's `hidden_missing`). A run only counts what it read, so the reasons
+  may cover fewer documents than `hidden_total`.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -42,21 +49,39 @@ def carries_access(connector: object) -> bool:
 class AccessReport:
     with_access: int
     org_wide: int
+    hidden_total: int
     hidden: list[tuple[str, int]]
+    #: Which run the reasons come from (`sync` | `sweep`) and when it finished.
+    reasons_from: str | None = None
+    reasons_at: dt.datetime | None = None
+
+
+@dataclass(frozen=True)
+class FinishedRun:
+    """The newest finished run of a source the reasons are read from."""
+
+    kind: str  # "sync" | "sweep"
+    finished_at: dt.datetime
+    stats: Mapping[str, Any]
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def hidden_reasons(stats: Mapping[str, Any] | None) -> list[tuple[str, int]]:
-    """(reason, documents) a sync's stats say it stored hidden, largest first;
-    reasons with no document are left out."""
+    """(reason, documents) a run's stats say it left hidden, largest first;
+    reasons with no document are left out. A sync's `access_missing` and a
+    sweep's `hidden_missing` (no list at all) both read as `access_missing`."""
     stats = stats or {}
     counts: dict[str, int] = {}
     gaps = stats.get("access_gaps")
     if isinstance(gaps, Mapping):
         for reason, count in gaps.items():
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-                counts[str(reason)] = count
-    missing = stats.get(ACCESS_MISSING)
-    if isinstance(missing, int) and not isinstance(missing, bool) and missing > 0:
+            if _count(count):
+                counts[str(reason)] = _count(count)
+    missing = _count(stats.get(ACCESS_MISSING)) + _count(stats.get("hidden_missing"))
+    if missing:
         counts[ACCESS_MISSING] = counts.get(ACCESS_MISSING, 0) + missing
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
 
@@ -74,7 +99,7 @@ async def access_reports(
     tenant_id: uuid.UUID,
     sources: Iterable[m.DataSource],
     carrying: Iterable[uuid.UUID],
-    last_sync_stats: Mapping[uuid.UUID, Mapping[str, Any]],
+    last_runs: Mapping[uuid.UUID, FinishedRun],
 ) -> dict[uuid.UUID, AccessReport]:
     """The report of each live source in `sources` that follows access and
     whose id is in `carrying`; the others get none."""
@@ -99,6 +124,34 @@ async def access_reports(
         .tuples()
         .all()
     )
+    # Hidden from everyone: a live document of the source that no base holds
+    # with a complete list.
+    chunk = m.KbChunk
+    covered = exists().where(
+        access.tenant_id == chunk.tenant_id,
+        access.kb_id == chunk.kb_id,
+        access.data_source_id == chunk.data_source_id,
+        access.source_uri == chunk.source_uri,
+        access.complete.is_(True),
+    )
+    hidden_total = dict(
+        (
+            await db.execute(
+                select(chunk.data_source_id, func.count(func.distinct(chunk.source_uri)))
+                .where(
+                    and_(
+                        chunk.tenant_id == tenant_id,
+                        chunk.data_source_id.in_(ids),
+                        chunk.deleted_at.is_(None),
+                        ~covered,
+                    )
+                )
+                .group_by(chunk.data_source_id)
+            )
+        )
+        .tuples()
+        .all()
+    )
     out: dict[uuid.UUID, AccessReport] = {}
     for ds in reported:
         org_wide = 0
@@ -116,9 +169,13 @@ async def access_reports(
                     )
                 ).first()
                 org_wide = int(row[1]) if row is not None else 0
+        run = last_runs.get(ds.id)
         out[ds.id] = AccessReport(
             with_access=int(with_access.get(ds.id, 0)),
             org_wide=org_wide,
-            hidden=hidden_reasons(last_sync_stats.get(ds.id)),
+            hidden_total=int(hidden_total.get(ds.id, 0)),
+            hidden=hidden_reasons(run.stats if run else None),
+            reasons_from=run.kind if run else None,
+            reasons_at=run.finished_at if run else None,
         )
     return out

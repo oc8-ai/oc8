@@ -128,7 +128,9 @@ export function SourceAccessSummary({
           )}
         </p>
       )}
-      {report && report.hidden.length > 0 && <HiddenReasons hidden={report.hidden} />}
+      {report && (report.hiddenTotal > 0 || report.hidden.length > 0) && (
+        <HiddenReasons report={report} />
+      )}
       <p>
         {source.lastAccessSweepAt || source.lastAccessSweepStatus
           ? fill(
@@ -151,35 +153,53 @@ export function SourceAccessSummary({
   );
 }
 
-function HiddenReasons({ hidden }: { hidden: AccessReport["hidden"] }) {
+/** How many documents nobody may open now (counted from the stored lists),
+ *  and why, as the newest finished sync or permission check counted it --
+ *  that run counts only what it read, so its reasons may cover fewer. */
+function HiddenReasons({ report }: { report: AccessReport }) {
   const t = useT();
-  const total = hidden.reduce((sum, entry) => sum + entry.count, 0);
+  const reasons = report.hidden
+    .map((entry) => `${hiddenReasonLabel(entry.reason, t)} (${entry.count})`)
+    .join(", ");
   return (
     <p className="text-[color:var(--status-warning)]">
-      {fill(t("{count} hidden from everyone: ", "{count} für niemanden sichtbar: "), {
-        count: String(total),
+      {fill(t("{count} hidden from everyone", "{count} für niemanden sichtbar"), {
+        count: String(report.hiddenTotal),
       })}
-      {hidden.map((entry) => `${hiddenReasonLabel(entry.reason, t)} (${entry.count})`).join(", ")}
+      {reasons &&
+        (report.reasonsAt
+          ? fill(t(" — from the last check on {time}: ", " — laut letzter Prüfung am {time}: "), {
+              time: new Date(report.reasonsAt).toLocaleString(),
+            })
+          : ": ")}
+      {reasons}
     </p>
   );
 }
 
 /** The switch in the source's edit drawer; offered only for a connector that
- *  carries access lists. Turning it on for a source that already holds
- *  documents says they stay hidden until their permissions are read. */
+ *  carries access lists. For a source that already holds documents, turning
+ *  it on says they stay hidden until their permissions are read (and, when
+ *  the connector can read them again, that saving starts that right away);
+ *  turning it off says who sees them then. */
 export function FollowSourceAccessToggle({
   checked,
   saved,
   holdsDocuments,
+  sweepsAccess,
   onChange,
 }: {
   checked: boolean;
   /** What the source has now, before this edit is saved. */
   saved: boolean;
   holdsDocuments: boolean;
+  /** The connector can read every held document's permissions again. */
+  sweepsAccess: boolean;
   onChange: (next: boolean) => void;
 }) {
   const t = useT();
+  const turningOn = checked && !saved;
+  const turningOff = !checked && saved;
   return (
     <div className="mt-4">
       <label className="flex items-center gap-2 text-sm">
@@ -191,14 +211,29 @@ export function FollowSourceAccessToggle({
         />
         {t("Follow source permissions", "Berechtigungen der Quelle übernehmen")}
       </label>
-      {checked && !saved && holdsDocuments && (
-        <div className="mt-2 flex gap-1.5 rounded-md border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 px-2.5 py-2 text-xs text-[color:var(--status-warning)]">
+      {(turningOn || turningOff) && holdsDocuments && (
+        <div
+          role="note"
+          className="mt-2 flex gap-1.5 rounded-md border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 px-2.5 py-2 text-xs text-[color:var(--status-warning)]"
+        >
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <p>
-            {t(
-              "Its documents stay hidden until their permissions have been read. Saving starts a permission check right away.",
-              "Die Dokumente bleiben verborgen, bis ihre Berechtigungen gelesen wurden. Speichern startet sofort eine Rechteprüfung.",
-            )}
+            {turningOn
+              ? t(
+                  "Its documents stay hidden until their permissions have been read.",
+                  "Die Dokumente bleiben verborgen, bis ihre Berechtigungen gelesen wurden.",
+                ) +
+                (sweepsAccess
+                  ? " " +
+                    t(
+                      "Saving starts a permission check right away.",
+                      "Speichern startet sofort eine Rechteprüfung.",
+                    )
+                  : "")
+              : t(
+                  "Turning this off shows these documents to everyone who can use this knowledge base.",
+                  "Wenn du das ausschaltest, sehen alle, die diese Wissensdatenbank nutzen dürfen, diese Dokumente.",
+                )}
           </p>
         </div>
       )}

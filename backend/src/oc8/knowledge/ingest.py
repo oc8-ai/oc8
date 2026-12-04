@@ -1241,6 +1241,9 @@ class SweepReport:
     hidden_missing: int = 0
     errors: int = 0
     error: str | None = None
+    #: The connector's own count of documents it read without a usable list,
+    #: per reason, like a content sync's `stats["access_gaps"]`.
+    access_gaps: dict[str, int] = field(default_factory=dict)
 
     def stats(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -1250,6 +1253,8 @@ class SweepReport:
             "hidden_missing": self.hidden_missing,
             "errors": self.errors,
         }
+        if self.access_gaps:
+            out["access_gaps"] = dict(self.access_gaps)
         if self.error is not None:
             out["error"] = self.error
         return out
@@ -1276,6 +1281,9 @@ class AccessRead:
     uris: list[str]
     answered: dict[str, tuple[DocumentAccess | None, str | None]] = field(default_factory=dict)
     error: str | None = None
+    #: Documents the connector read without a usable list, per reason
+    #: (`_access_gaps`), as far as it got.
+    gaps: dict[str, int] = field(default_factory=dict)
 
 
 async def _stored_lists(
@@ -1365,9 +1373,12 @@ async def read_source_access(tenant_id: uuid.UUID, data_source_id: uuid.UUID) ->
                 auth = SourceAuthContext(
                     db, tenant_id=tenant_id, connection_id=ds.oauth_connection_id
                 )
-                async for uri, access, content_hash in sweep(ds.config, auth, list(read.uris)):
-                    if uri in wanted:
-                        read.answered[uri] = (access, content_hash)
+                try:
+                    async for uri, access, content_hash in sweep(ds.config, auth, list(read.uris)):
+                        if uri in wanted:
+                            read.answered[uri] = (access, content_hash)
+                finally:
+                    read.gaps = _access_gaps(connector, auth)
         except Exception as exc:
             read.error = str(exc) or type(exc).__name__
             logger.warning("knowledge: access sweep of source %s failed: %s", ds.id, exc)
@@ -1381,7 +1392,7 @@ async def apply_access_sweep(
     (only after a read that did not fail). Under the source's exclusive access
     lock (`hold_source_access`), so it waits for any sync of the source in
     flight and measures against what that sync committed. Flush-only."""
-    report = SweepReport()
+    report = SweepReport(access_gaps=dict(read.gaps))
     if read.error is not None:
         report.errors += 1
         report.error = read.error

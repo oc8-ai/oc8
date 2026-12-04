@@ -713,6 +713,7 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
           checked={followAccess}
           saved={savedFollow}
           holdsDocuments={(source.docCount ?? 0) > 0}
+          sweepsAccess={!!connector.sweepsAccess}
           onChange={setFollowAccess}
         />
       )}
