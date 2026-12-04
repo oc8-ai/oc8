@@ -70,7 +70,13 @@ from oc8.agent.outward import (
     remember_delivery,
 )
 from oc8.agent.provenance import fence, shorten_long_strings
-from oc8.agent.run_files import RunFiles
+from oc8.agent.run_files import (
+    FilePath,
+    FileReferenceError,
+    RunFiles,
+    decode_file_paths,
+    pin_and_check_file_arguments,
+)
 from oc8.agent.tool_idempotency import (
     record_invocation,
     replayed_result,
@@ -114,6 +120,7 @@ from oc8.copilot.door import chat_door
 from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
+from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import note_focus, publish_run_content, record_activity
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
@@ -256,18 +263,39 @@ async def _with_integrations(
     )
 
 
-async def _remember_routes(db: DbSession, run: m.AgentRun, routes: dict[str, Route]) -> None:
+async def _remember_routes(
+    db: DbSession,
+    run: m.AgentRun,
+    routes: dict[str, Route],
+    file_arguments: dict[str, list[Any]] | None = None,
+) -> None:
     """Keep the routing table on the run, so a CALL need not rediscover it.
 
     Discovery costs a subprocess per connection. Paying that on every tool call
     -- on top of the subprocess the call itself needs -- would double the cost
     of every action for the sake of a mapping that cannot change mid-run.
+
+    Beside it, where each advertised tool takes a run file
+    (`file_arguments`, encoded as `NeutralTool.file_arguments`): a call pins
+    the files it names before it is decided (`_call_tool`).
     """
     await merge_context(
         db,
         run,
-        {"tool_routes": {name: [r.connection, r.tool] for name, r in routes.items()}},
+        {
+            "tool_routes": {name: [r.connection, r.tool] for name, r in routes.items()},
+            "tool_file_arguments": file_arguments or {},
+        },
     )
+
+
+def _remembered_file_paths(run: m.AgentRun, advertised: str) -> list[FilePath]:
+    """Where the tool the model called as `advertised` takes a run file, as
+    the run's last `tools/list` recorded it."""
+    remembered = run.context.get("tool_file_arguments")
+    if not isinstance(remembered, dict):
+        return []
+    return decode_file_paths(remembered.get(advertised))
 
 
 async def _routes(
@@ -520,8 +548,18 @@ async def _list_tools(
         {name: [t.name for t in tools] for name, tools in allowed.items()},
         reserved=CONTROL_TOOL_NAMES,
     )
-    await _remember_routes(db, run, routes)
     by_route = {(r.connection, r.tool): advertised for advertised, r in routes.items()}
+    await _remember_routes(
+        db,
+        run,
+        routes,
+        {
+            by_route[(conn_name, tool.name)]: list(tool.file_arguments)
+            for conn_name, tools in allowed.items()
+            for tool in tools
+            if getattr(tool, "file_arguments", None)
+        },
+    )
 
     out: list[dict[str, Any]] = []
     for conn_name, tools in allowed.items():
@@ -763,6 +801,9 @@ async def _call_tool(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     frame = dept.frame if dept is not None else {}
+    #: The name the model called the tool by: what `tools/list` recorded
+    #: its file arguments under.
+    advertised = name
     # The agent's behavioural config for THIS run: the version pinned at
     # intake, never the live row -- otherwise a narrowing tightened (or
     # loosened) between two tool calls changes what the same run may do.
@@ -1083,6 +1124,18 @@ async def _call_tool(
             f"ERROR: '{name}' is not available through the tool gateway", is_error=True
         )
 
+    # A file named by its name is pinned to its id, and a reference that
+    # resolves to no file this run may use (another run's id, a workspace
+    # path) is refused, before the call is decided: the decision, a held
+    # approval and the call that runs name one file, never "whatever carries
+    # this name later".
+    file_paths = _remembered_file_paths(run, advertised)
+    file_refusal: str | None = None
+    if file_paths:
+        try:
+            arguments = await pin_and_check_file_arguments(arguments, file_paths, RunFiles.of(run))
+        except FileReferenceError as exc:
+            file_refusal = str(exc)
     tc = ToolCall(id=str(uuid.uuid4()), name=name, arguments=arguments)
     decision = _authorize(
         agent,
@@ -1107,6 +1160,10 @@ async def _call_tool(
         edition_offer=edition,
         routed=routed,
     )
+    if file_refusal is not None:
+        # Refused before it is held: an approval of a call that cannot run
+        # would only ask a person for nothing.
+        decision = Decision(Effect.DENY, file_refusal)
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     decisions = await live_decisions(
@@ -1172,7 +1229,18 @@ async def _call_tool(
             action_type="tool_send",
             title=f"{agent.name} wants to call {tc.name}",
             detail=decision.reason,
-            payload={"tool": tc.name, "arguments": tc.arguments, "run_id": str(run.id)},
+            payload={
+                "tool": tc.name,
+                "arguments": tc.arguments,
+                "run_id": str(run.id),
+                # Every file the call names, where it goes, and -- rendered
+                # once the card is committed -- a preview (`oc8.previews.card`).
+                **(
+                    await held_file_terms(
+                        db, files=RunFiles.of(run), arguments=tc.arguments, paths=file_paths
+                    )
+                ),
+            },
             reason_code=decision.reason_code,
             reason_context=decision.context,
             record_url=(
