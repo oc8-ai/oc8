@@ -766,7 +766,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.44.0:** agent tests. Migration 0153 adds the tables
+- **Upgrading to 0.45.0:** agent tests. Migration 0153 adds the tables
   `agent_test_case`, `agent_test_suite_run` and `agent_test_result`, the column
   `agent.test_gate` (default `warn`) and the run source `rehearsal`. A new
   permission, `agent_test_gate:manage` ("Set the test gate"), is granted to
