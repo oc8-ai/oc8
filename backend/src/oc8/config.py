@@ -341,7 +341,7 @@ class Settings(BaseSettings):
     first; what does not fit is left out and named to the agent."""
     run_input_max_files: int = 20
     """Most files put into ``/workspace/input/``, with the same rule."""
-    run_tool_files_max_bytes: int = 50 * 1024 * 1024
+    run_tool_files_max_bytes: int = 25 * 1024 * 1024
     """Most bytes of fetched files one isolated-run response (a ``/tools``
     batch, or the ``/step`` that finishes a held call) hands the shell to
     write into ``/workspace/input/``. A file past it is still kept as a run

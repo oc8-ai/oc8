@@ -802,9 +802,10 @@ connections themselves.
   without a preview; it never blocks the decision. New settings (set them in
   the backend and worker environment; on Docker Compose through an override
   of `x-backend-env`):
-  `OC8_RUN_TOOL_FILES_MAX_BYTES` (default `52428800`, 50 MiB: fetched files one
-  tool response writes into `/workspace/input/`; a file past it stays a run
-  file and the agent is told to fetch it again on its own),
+  `OC8_RUN_TOOL_FILES_MAX_BYTES` (default `26214400`, 25 MiB -- one file of
+  the largest size: fetched files one tool response writes into
+  `/workspace/input/`; a file past it stays a run file and the agent is told
+  to fetch it again on its own),
   `OC8_RUN_WORKSPACE_FILES_MAX_COUNT` (default `100`) and
   `OC8_RUN_WORKSPACE_FILES_MAX_BYTES` (default `209715200`, 200 MiB: files an
   isolated run may hand back from its workspace for an upload),
