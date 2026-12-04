@@ -250,3 +250,23 @@ async def test_reingest_with_no_text_still_narrows_the_access_row(
             )
         (row,) = await _rows(db, kb.id)
         assert row.principals == ["p:a"]
+
+
+async def test_reingest_with_no_text_does_not_widen_the_access_row(
+    app_session: AppSessionFactory,
+) -> None:
+    """The old generation stays live when the new version has no text, so the
+    new version's wider list must not reach it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant, follow=True)
+        for content, who in (("v1 text", {"p:a"}), ("", {"p:a", "p:wide"})):
+            await ingest_raw_document(
+                db,
+                tenant_id=tenant,
+                data_source=ds,
+                kb_id=kb.id,
+                raw=_raw("doc://1", content, DocumentAccess(frozenset(who), True)),
+            )
+        (row,) = await _rows(db, kb.id)
+        assert row.principals == ["p:a"]

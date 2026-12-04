@@ -393,16 +393,26 @@ async def ingest_raw_document(
             source_uri=raw.source_uri,
         )
 
-    # Always, even when this version extracted to no chunks: the old generation
-    # stays live then, and it must be covered by the delivered version's list,
-    # not by the wider one of the version before.
-    await write_document_access(
-        db,
-        data_source=data_source,
-        kb_id=kb_id,
-        source_uri=raw.source_uri,
-        access=raw.access,
-    )
+    if chunks:
+        # The delivered list arrives with the generation it describes.
+        await write_document_access(
+            db,
+            data_source=data_source,
+            kb_id=kb_id,
+            source_uri=raw.source_uri,
+            access=raw.access,
+        )
+    else:
+        # This version extracted to nothing, so the old generation stays live.
+        # It must lose whoever the source dropped, but it may not gain whoever
+        # the new version is shared with: that list describes other content.
+        await _narrow_access(
+            db,
+            data_source=data_source,
+            kb_id=kb_id,
+            source_uri=raw.source_uri,
+            access=raw.access,
+        )
 
     for i, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=True)):
         db.add(
@@ -540,36 +550,39 @@ async def _narrow_access(
     )
 
 
-async def _apply_content_access(
+async def _apply_versioned_access(
     db: AsyncSession,
     *,
     data_source: m.DataSource,
-    raw: RawDocument,
+    source_uri: str,
+    access: DocumentAccess | None,
+    content_hash: str | None,
     held: dict[uuid.UUID, set[str | None]],
-) -> None:
-    """Apply a content change's list before its content is considered.
+) -> bool:
+    """Apply a list that belongs to one content version, to every base holding
+    the document.
 
-    A base already holding exactly this version gets the list in full -- it
-    describes what that base serves. Every other base only narrows; the full
-    list reaches it with the new generation, through `ingest_raw_document`.
+    Every base, not only the one being synced: a revoke left standing in a
+    second base until that base's own sync is a revoke that did not happen. A
+    base holding exactly `content_hash` gets the list in full -- it describes
+    what that base serves. Every other base, and every base when the version is
+    unknown (`None`), only narrows (`_narrow_access`): a wider list for another
+    version would show old content to people the source never showed it to. A
+    base without live chunks of the document gets no row. Returns whether any
+    base holds it.
     """
+    if not data_source.follow_source_access:
+        return False
     for base, versions in held.items():
-        if versions == {raw.content_hash}:
+        if content_hash is not None and versions == {content_hash}:
             await write_document_access(
-                db,
-                data_source=data_source,
-                kb_id=base,
-                source_uri=raw.source_uri,
-                access=raw.access,
+                db, data_source=data_source, kb_id=base, source_uri=source_uri, access=access
             )
         else:
             await _narrow_access(
-                db,
-                data_source=data_source,
-                kb_id=base,
-                source_uri=raw.source_uri,
-                access=raw.access,
+                db, data_source=data_source, kb_id=base, source_uri=source_uri, access=access
             )
+    return bool(held)
 
 
 async def _deletion_hold(
@@ -607,36 +620,6 @@ async def _deletion_hold(
                 f"lost them, use DELETE /knowledge/sources/{{id}}."
             )
     return None
-
-
-async def _apply_access_change(
-    db: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    data_source: m.DataSource,
-    source_uri: str,
-    access: DocumentAccess | None,
-    bases: list[uuid.UUID] | None = None,
-) -> bool:
-    """Rewrite the document's access list in every base that holds it.
-
-    Every base, not only the one being synced: the list describes the document,
-    and a revoke left standing in a second base until that base's own sync is a
-    revoke that did not happen. A base without live chunks of the document gets
-    no row -- a list for nothing would only be found again by a later ingest.
-    `bases` is the caller's `_bases_holding` answer when it already has one.
-    """
-    if not data_source.follow_source_access:
-        return False
-    if bases is None:
-        bases = await _bases_holding(
-            db, tenant_id=tenant_id, data_source=data_source, source_uri=source_uri
-        )
-    for base in bases:
-        await write_document_access(
-            db, data_source=data_source, kb_id=base, source_uri=source_uri, access=access
-        )
-    return bool(bases)
 
 
 async def _apply_deletion(
@@ -829,14 +812,21 @@ async def run_source_sync(
                             hold_token = True
                             continue
                         if item.kind == "access":
-                            # Access-only: the content every base holds is
-                            # the content this list describes.
-                            if await _apply_access_change(
+                            # Access-only, but a base may hold another version
+                            # than the one this list belongs to: only a base
+                            # holding `item.content_hash` takes it in full.
+                            if await _apply_versioned_access(
                                 db,
-                                tenant_id=tenant_id,
                                 data_source=data_source,
                                 source_uri=item.source_uri,
                                 access=item.access,
+                                content_hash=item.content_hash,
+                                held=await _held_versions(
+                                    db,
+                                    tenant_id=tenant_id,
+                                    data_source=data_source,
+                                    source_uri=item.source_uri,
+                                ),
                             ):
                                 stats["access_changed"] += 1
                             continue
@@ -848,7 +838,6 @@ async def run_source_sync(
                             errors.append(f"unusable change {item.kind!r} for {item.source_uri}")
                             hold_token = True
                             continue
-                        pending_deletes.pop(raw.source_uri, None)
                         stats["fetched"] += 1
                         held = await _held_versions(
                             db,
@@ -861,7 +850,14 @@ async def run_source_sync(
                         # The old chunks stay live in each of those cases and
                         # must not keep an audience the source has narrowed;
                         # nor may they gain one meant for the new content.
-                        await _apply_content_access(db, data_source=data_source, raw=raw, held=held)
+                        await _apply_versioned_access(
+                            db,
+                            data_source=data_source,
+                            source_uri=raw.source_uri,
+                            access=raw.access,
+                            content_hash=raw.content_hash,
+                            held=held,
+                        )
                         if raw.source_uri in suppressed:
                             stats["suppressed"] += 1
                             continue
@@ -871,6 +867,8 @@ async def run_source_sync(
                             # not spend the limit on it again, or it never
                             # advances.
                             stats["unchanged"] += 1
+                            # Re-created as exactly what this base holds.
+                            pending_deletes.pop(raw.source_uri, None)
                             continue
                         if limit is not None and taken >= limit:
                             # Past the limit the stream is still read to its
@@ -895,6 +893,11 @@ async def run_source_sync(
                             # transient one comes again with the window.
                             hold_token = hold_token or exc.transient
                             continue
+                        # Only a re-creation that landed cancels an earlier
+                        # deletion of the URI. Suppressed or refused for good,
+                        # the deletion stands; deferred or refused for now, the
+                        # token is held and both come again.
+                        pending_deletes.pop(raw.source_uri, None)
                         stats["ingested"] += 1
                         stats["chunks"] += n
                         if data_source.follow_source_access and raw.access is None:
@@ -1139,6 +1142,10 @@ def check_embedding_fits(embedding: list[float] | None, *, model: str) -> list[f
     """
     if embedding is None:
         return None
+    if not embedding:
+        # No vector at all is a refusal of this input, not a deployment whose
+        # model is the wrong size; delivering it again changes nothing.
+        raise IngestionError(f"the embedding model {model!r} returned an empty vector")
     if len(embedding) != EMBED_DIM:
         raise IngestionError(
             f"the embedding model {model!r} produces {len(embedding)}-dimension "

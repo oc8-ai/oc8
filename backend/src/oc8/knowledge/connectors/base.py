@@ -50,12 +50,20 @@ class SourceChange:
     included, and core re-ingests it. `access`: only who may read it changed;
     core rewrites the stored list (`access=None` stores it hidden, never open).
     `deleted`: the document is gone; core tombstones it as an absence.
+
+    A list never widens access to content it was not read for. For `access`,
+    set `content_hash` to the version the list was read with; a base holding
+    another version (or any base, without the hash) only narrows to it.
     """
 
     kind: Literal["content", "access", "deleted"]
     source_uri: str
     document: RawDocument | None = None
     access: DocumentAccess | None = None
+    #: For `access`: the content version (`RawDocument.content_hash`) the list
+    #: belongs to. A connector should supply it: only a base holding exactly
+    #: that version takes the list in full, and without it every base narrows.
+    content_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -234,10 +242,13 @@ class ChangeStreamConnector(Protocol):
     what the stream already applied, drops the token and runs `fetch` and
     `attest_listing`; any other exception fails the sync and keeps the old token.
 
-    A content change's `access` reaches a base in full only with the new
-    content, or where the base already holds exactly that version
-    (`content_hash`); before that core only narrows the stored list to it.
-    Deletions are applied when the stream ends, all or none.
+    A list reaches a base in full only together with the content it was read
+    for: with the new generation of a `content` change, or where the base
+    already holds exactly that `content_hash` (for an `access` change, the hash
+    the connector supplies on it -- supply it). Everywhere else core only
+    narrows the stored list to it. Deletions are applied when the stream ends,
+    all or none; a `content` change for the same URI cancels one only once it
+    is ingested (or is exactly what the base holds).
 
     `content_limit` is how many content changes one sync may ingest (`None`: no
     limit). Core asks the connector because it never reads a connector's
