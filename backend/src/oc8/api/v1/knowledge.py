@@ -6,15 +6,15 @@ import datetime as dt
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import Field
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
 from oc8.api.v1._listquery import apply_group_order, apply_search, paginate
 from oc8.api.v1._serializers import (
     browse_listing_to_dto,
@@ -28,9 +28,12 @@ from oc8.api.v1._serializers import (
 from oc8.audit.chain import append_event
 from oc8.auth.principal import Principal
 from oc8.auth.totp_gate import member_id_for_principal
-from oc8.authz.permissions import KNOWLEDGE, MANAGE, VIEW, perm
+from oc8.authz.authority import authority_for_principal
+from oc8.authz.permissions import AGENT, COPILOT_USE, KNOWLEDGE, MANAGE, VIEW, perm
+from oc8.authz.scope import HumanActor
 from oc8.caching.department_cache import purge_tenant
 from oc8.capas.i18n import translations_for
+from oc8.chat.reach import reachable_chat_agent
 from oc8.config import get_settings
 from oc8.knowledge.access import Viewer, live_check, source_access_hint
 from oc8.knowledge.access_report import FinishedRun, access_reports, carries_access
@@ -55,7 +58,7 @@ from oc8.knowledge.ingest import (
     ingest_document,
     reembed_knowledge_base,
 )
-from oc8.knowledge.retrieval import similar_chunks, source_access_condition
+from oc8.knowledge.retrieval import granted_kb_ids, similar_chunks, source_access_condition
 from oc8.knowledge.schedule import valid_cron
 from oc8.knowledge.scope_prune import FLAG as SCOPE_FLAG
 from oc8.knowledge.scope_prune import picker_changes, record_scope_change, scope_flag
@@ -1299,6 +1302,48 @@ async def _following_sources_in(
         )
         .scalars()
         .all()
+    )
+
+
+class AgentAccessHintDTO(CamelModel):
+    """For a person chatting with an agent: connect your own login here to see
+    what the agent's knowledge bases hold that is shared with you."""
+
+    source_access_hint: SourceAccessHintDTO | None = None
+
+
+@router.get("/knowledge/agents/{agent_id}/access-hint", response_model=AgentAccessHintDTO)
+async def agent_access_hint(
+    request: Request,
+    agent_id: uuid.UUID,
+    db: DbSession,
+    actor: Annotated[
+        HumanActor, Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE))
+    ],
+) -> AgentAccessHintDTO:
+    """Whether the caller lacks their own login at a source that follows
+    access in a base the agent searches. Admitted like the chat itself
+    (`reachable_chat_agent`), so every member who can talk to the agent can
+    ask, and nobody learns about an agent they cannot reach. It names only a
+    provider, nothing of the bases or documents."""
+    authority = await authority_for_principal(request, db, actor.principal)
+    agent = await reachable_chat_agent(
+        db, authority=authority, scope=actor.scope, agent_id=agent_id
+    )
+    if agent is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    sources = await _following_sources_in(
+        db, actor.principal.tenant_id, await granted_kb_ids(db, agent=agent)
+    )
+    hint = await source_access_hint(
+        db, viewer=Viewer(member_id=actor.member.id), data_sources=sources
+    )
+    return AgentAccessHintDTO(
+        source_access_hint=(
+            SourceAccessHintDTO(plugin=hint.plugin, connect_provider=hint.connect_provider)
+            if hint is not None
+            else None
+        )
     )
 
 

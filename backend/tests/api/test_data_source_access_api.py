@@ -636,6 +636,88 @@ async def test_no_hint_for_a_caller_who_is_nobody_in_particular(
     assert r.json()["sourceAccessHint"] is None
 
 
+async def _assistant_with(
+    app_session: AppSessionFactory, tenant: uuid.UUID, *, assistant: bool = True
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """An agent whose base holds a source that follows access; (agent, base)."""
+    async with app_session(tenant) as db:
+        dept = m.Department(
+            tenant_id=tenant, name=f"D {uuid.uuid4().hex[:6]}", frame={}, kind="assistant"
+        )
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(
+            tenant_id=tenant, department_id=dept.id, name="Agent", is_tenant_assistant=assistant
+        )
+        db.add(agent)
+        await db.flush()
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, await _source(db, tenant, follow=True), "doc://a", [EVERYONE])
+        db.add(
+            m.KnowledgeGrant(
+                tenant_id=tenant, kb_id=kb.id, grantee_type="agent", grantee_id=agent.id
+            )
+        )
+        await db.flush()
+        return agent.id, kb.id
+
+
+async def test_a_plain_member_gets_the_hint_for_the_agent_they_chat_with(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    """The chat is where a member meets knowledge; the base's own page needs
+    `knowledge:manage`, which a member does not hold."""
+    tenant = uuid.uuid4()
+    anna = await member(app_session, tenant, "anna")
+    agent_id, kb_id = await _assistant_with(app_session, tenant)
+    as_member = {"subject": "anna", "role": "member"}
+
+    page = await _call(tenant, "GET", f"/knowledge/bases/{kb_id}/chunks", **as_member)
+    assert page.status_code == 403
+
+    r = await _call(tenant, "GET", f"/knowledge/agents/{agent_id}/access-hint", **as_member)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"sourceAccessHint": {"plugin": PLUGIN, "connectProvider": CONNECT}}
+
+    resolver.connected.add(anna)
+    r = await _call(tenant, "GET", f"/knowledge/agents/{agent_id}/access-hint", **as_member)
+    assert r.json() == {"sourceAccessHint": None}
+
+
+async def test_no_agent_hint_for_an_agent_the_member_cannot_reach(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    await member(app_session, tenant, "anna")
+    agent_id, _ = await _assistant_with(app_session, tenant, assistant=False)
+    for target in (agent_id, uuid.uuid4()):
+        r = await _call(
+            tenant,
+            "GET",
+            f"/knowledge/agents/{target}/access-hint",
+            subject="anna",
+            role="member",
+        )
+        assert r.status_code == 404, r.text
+
+
+async def test_no_agent_hint_without_a_following_source(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    await member(app_session, tenant, "anna")
+    agent_id, _ = await _assistant_with(app_session, tenant)
+    async with app_session(tenant) as db:
+        ds = (
+            await db.execute(select(m.DataSource).where(m.DataSource.tenant_id == tenant))
+        ).scalar_one()
+        ds.follow_source_access = False
+    r = await _call(
+        tenant, "GET", f"/knowledge/agents/{agent_id}/access-hint", subject="anna", role="member"
+    )
+    assert r.json() == {"sourceAccessHint": None}
+
+
 # ------------------------------------------------------------------ the certificate
 
 _REPO_CAPAS = Path(__file__).resolve().parents[3] / "capas"

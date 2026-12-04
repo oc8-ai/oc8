@@ -9,6 +9,7 @@ import { useCallback, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { resolveTranslation, useLang, type Lang } from "@/lib/i18n";
+import type { SourceAccessHint } from "@/lib/mock-data";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -363,5 +364,23 @@ export function usePreviewSource() {
         `/knowledge/sources/${sourceId}/preview`,
         {},
       ),
+  });
+}
+
+// GET /knowledge/agents/{agentId}/access-hint -- for anyone who may chat with
+// the agent: a provider to connect when the caller lacks their own login at a
+// source that follows its permissions in a base the agent searches (they see
+// only what the whole organisation may until then). Never retried: the hint
+// is a nicety, a failure just leaves it out.
+export function useAgentAccessHint(agentId: string | null | undefined) {
+  return useQuery({
+    queryKey: ["knowledge", "agent-access-hint", agentId] as const,
+    queryFn: () =>
+      api.get<{ sourceAccessHint: SourceAccessHint | null }>(
+        `/knowledge/agents/${encodeURIComponent(agentId ?? "")}/access-hint`,
+      ),
+    enabled: !!agentId,
+    retry: false,
+    staleTime: 5 * 60_000,
   });
 }
