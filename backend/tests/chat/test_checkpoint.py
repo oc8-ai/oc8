@@ -488,3 +488,61 @@ async def test_checkpoints_are_tenant_isolated(app_session: AppSessionFactory) -
     async with app_session(b) as db:
         rows = (await db.execute(m.ChatCheckpoint.__table__.select())).all()
         assert rows == []
+
+
+async def _auto_session(
+    db: Any, tenant: uuid.UUID, *, label: str, tier_localities: tuple[str, ...]
+) -> tuple[m.ChatSession, m.Agent]:
+    """A chat whose agent runs on an Auto config labelled `label` whose
+    tiers have `tier_localities`."""
+    session = await _session(db, tenant)
+    agent = await db.get(m.Agent, session.agent_id)
+    tiers = [
+        m.ModelConfig(
+            tenant_id=tenant, provider="ollama", model=f"tier-{i}", locality=loc, params={}
+        )
+        for i, loc in enumerate(tier_localities)
+    ]
+    db.add_all(tiers)
+    await db.flush()
+    auto = m.ModelConfig(
+        tenant_id=tenant,
+        provider="auto",
+        model="router",
+        locality=label,
+        params={
+            "tiers": {
+                name: str(tier.id)
+                for name, tier in zip(("fast", "balanced", "strong"), tiers, strict=False)
+            }
+        },
+    )
+    db.add(auto)
+    await db.flush()
+    agent.model_config_id = auto.id
+    await db.flush()
+    return session, agent
+
+
+async def test_an_auto_model_with_only_local_tiers_checkpoints_as_local(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session, agent = await _auto_session(
+            db, tenant, label="cloud", tier_localities=("local", "local", "local")
+        )
+        locality = await checkpoint.session_model_locality(db, session=session, agent=agent)
+    assert locality == "local"
+
+
+async def test_an_auto_model_with_a_cloud_tier_checkpoints_as_cloud(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session, agent = await _auto_session(
+            db, tenant, label="local", tier_localities=("local", "cloud", "local")
+        )
+        locality = await checkpoint.session_model_locality(db, session=session, agent=agent)
+    assert locality == "cloud"
