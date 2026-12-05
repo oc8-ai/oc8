@@ -47,8 +47,8 @@ import { ScopePicker, type ScopeItem } from "@/components/knowledge/scope-picker
 import {
   FollowSourceAccessToggle,
   SourceAccessSummary,
-  sourceHoldsDocuments,
 } from "@/components/knowledge/source-access";
+import { sourceHoldsDocuments } from "@/lib/source-access";
 import { describeCron } from "@/lib/describe-cron";
 import {
   CONSENT_PREFIX,

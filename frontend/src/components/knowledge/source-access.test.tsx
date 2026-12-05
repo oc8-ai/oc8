@@ -18,8 +18,8 @@ import {
   FollowSourceAccessToggle,
   SourceAccessHintNotice,
   SourceAccessSummary,
-  sourceHoldsDocuments,
 } from "@/components/knowledge/source-access";
+import { sourceHoldsDocuments } from "@/lib/source-access";
 
 const FOLLOWING = {
   followSourceAccess: true,

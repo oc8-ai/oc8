@@ -206,17 +206,6 @@ function HiddenReasons({ report }: { report: AccessReport }) {
   );
 }
 
-/** Whether the source holds documents its switch would show or hide. The
- *  stored document count alone is not enough (it is recounted per sync and
- *  can read 0 while chunks are live): a following source's access report
- *  counts every live document, with a list or hidden. */
-export function sourceHoldsDocuments(
-  source: Pick<DataSource, "docCount" | "accessReport">,
-): boolean {
-  const report = source.accessReport;
-  return (source.docCount ?? 0) > 0 || (!!report && report.withAccess + report.hiddenTotal > 0);
-}
-
 /** The switch in the source's edit drawer; offered only for a connector that
  *  carries access lists. For a source that already holds documents, turning
  *  it on says they stay hidden until their permissions are read (and, when
