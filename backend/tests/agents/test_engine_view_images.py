@@ -578,3 +578,49 @@ async def test_a_resumed_leg_on_a_model_without_vision_gets_no_images(
     )
     assert "Images you viewed before the pause" not in " ".join(str(m.content) for m in sent)
     assert "carried_images" not in after
+
+
+async def test_an_image_viewed_in_the_turn_that_pauses_is_carried(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """view_images and ask_user in one turn: the run pauses inside the turn,
+    before its images are appended -- they are carried all the same."""
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=True, model="llava")).id
+        row = await _run_file(db, tenant, run, "logo.png", PNG + b"\x07" * 10, store)
+        model = _Model(
+            [
+                [
+                    ToolCall(id="c1", name="view_images", arguments={"paths": [str(row.id)]}),
+                    ToolCall(id="c2", name="ask_user", arguments={"question": "This one?"}),
+                ]
+            ]
+        )
+        _patch(monkeypatch, model, store)
+        parked = await run_agent(db, agent=agent, task_text="Look", tenant_id=tenant, run_id=run.id)
+        assert parked.status == "waiting_for_input", parked.output
+        await db.commit()
+
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent.id)
+        resumed = _Model([])
+        _patch(monkeypatch, resumed, store)
+        await run_agent(
+            db,
+            agent=agent,
+            task_text="Look\n\nClarifications:\nyes",
+            tenant_id=tenant,
+            run_id=run.id,
+        )
+
+    images = [
+        p
+        for msg in resumed.seen[0]["messages"]
+        if isinstance(msg.content, list)
+        for p in msg.content
+        if isinstance(p, ImagePart)
+    ]
+    assert [(p.viewed_path, p.data) for p in images] == [(str(row.id), PNG + b"\x07" * 10)]

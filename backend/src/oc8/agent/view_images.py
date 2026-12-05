@@ -539,17 +539,24 @@ def _as_parts(content: Sequence[Mapping[str, Any]]) -> list[ContentPart]:
     return parts
 
 
-def carry_viewed_image_parts(messages: Sequence[NeutralMessage]) -> list[dict[str, str]]:
-    """`carry_viewed_images` for the engine's messages: the newest
-    `KEEP_VIEWED_IMAGES` viewed images, base64 as the run context stores
-    them, none over `MAX_IMAGE_BYTES`."""
-    entries: list[dict[str, str]] = []
+def carry_viewed_image_parts(
+    messages: Sequence[NeutralMessage], unshown: Sequence[ViewedImage] = ()
+) -> list[dict[str, str]]:
+    """`carry_viewed_images` for the engine's messages, then the images of
+    the turn that paused (`unshown`, viewed but not appended yet): the newest
+    `KEEP_VIEWED_IMAGES`, base64 as the run context stores them, none over
+    `MAX_IMAGE_BYTES`."""
+    found: list[tuple[str | None, bytes]] = []
     for i, j in _viewed_part_slots(messages):
         part = messages[i].content[j]
         assert isinstance(part, ImagePart)
-        if len(part.data) > MAX_IMAGE_BYTES:
+        found.append((part.viewed_path, part.data))
+    found.extend((image.path, image.data) for image in unshown)
+    entries: list[dict[str, str]] = []
+    for path, data in found:
+        if len(data) > MAX_IMAGE_BYTES:
             continue
-        entry = _carried_entry(part.viewed_path, base64.b64encode(part.data).decode())
+        entry = _carried_entry(path, base64.b64encode(data).decode())
         if entry is not None:
             entries.append(entry)
     return entries[-KEEP_VIEWED_IMAGES:]
