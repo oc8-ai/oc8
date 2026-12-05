@@ -534,7 +534,8 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
     own requires_tools); an agent holding both capas' tools gets ONE skill per
     document type, from the capa first in name order; one holding a single
     capa's tools gets that capa's copy. Each capa's own files skill (no shared
-    source) reaches every agent holding that capa's tools."""
+    source), and microsoft365's Outlook skills, reach every agent holding
+    that capa's tools."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         for name in ("microsoft365", "google_workspace"):
@@ -581,16 +582,24 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
         await db.flush()
         loaded = await load_assigned_skills(db, agent=both, tenant_id=tenant)
         assert sorted(s.name for s in loaded) == sorted(
-            [f"{kind} (Google Workspace)" for kind in _KINDS] + list(_FILES.values())
+            [f"{kind} (Google Workspace)" for kind in _KINDS]
+            + list(_FILES.values())
+            + list(_OUTLOOK.values())
         )
         # Their files land where the shared source's own folders say.
-        assert sorted(s.definition.reference_root or "" for s in loaded) == [
-            f"google_workspace/skills/{slug}"
-            for slug in ("docx", "drive-files", "pdf", "pptx", "xlsx")
-        ] + ["microsoft365/skills/onedrive-files"]
+        assert sorted(s.definition.reference_root or "" for s in loaded) == sorted(
+            [
+                f"google_workspace/skills/{slug}"
+                for slug in ("docx", "drive-files", "pdf", "pptx", "xlsx")
+            ]
+            + ["microsoft365/skills/onedrive-files"]
+            + [f"microsoft365/skills/{slug}" for slug in _OUTLOOK]
+        )
         loaded = await load_assigned_skills(db, agent=only_ms, tenant_id=tenant)
         assert sorted(s.name for s in loaded) == sorted(
-            [f"{kind} (Microsoft 365)" for kind in _KINDS] + [_FILES["microsoft365"]]
+            [f"{kind} (Microsoft 365)" for kind in _KINDS]
+            + [_FILES["microsoft365"]]
+            + list(_OUTLOOK.values())
         )
 
 
@@ -599,6 +608,15 @@ _KINDS = ("Word documents", "PowerPoint decks", "Excel workbooks", "PDF files")
 _FILES = {
     "google_workspace": "Work on a Drive file",
     "microsoft365": "Work on a OneDrive or SharePoint file",
+}
+#: The Outlook mail skills microsoft365 ships (category mail), by folder.
+_OUTLOOK = {
+    "outlook-attachments": "Work with Outlook attachments",
+    "outlook-follow-up": "Follow up on sent Outlook mail",
+    "outlook-meeting-reply": "Answer a meeting request in Outlook",
+    "outlook-reply": "Reply in Outlook",
+    "outlook-thread-summary": "Summarise an Outlook thread",
+    "outlook-triage": "Triage Outlook mail",
 }
 
 
