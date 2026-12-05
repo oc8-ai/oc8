@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.hire import unusable_model_reason
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, require_scope, unguarded
-from oc8.api.v1._serializers import department_to_dto
+from oc8.api.v1._serializers import department_to_dto, oauth_connection_to_dto
 from oc8.api.v1._template_preview import (
     HireConnection,
     HireTriggerSettingsList,
@@ -95,13 +95,14 @@ from oc8.departments.personal_hire import (
     template_connections,
 )
 from oc8.departments.repo import live_department
+from oc8.knowledge.access_report import carries_access
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.sources import SourceRejected, validate_source_config
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.oauth.errors import OAuthError
 from oc8.oauth.provisioning import provision_oauth_connection, provisioned_fields
 from oc8.schemas.base import CamelModel
-from oc8.schemas.dto import DepartmentDTO
+from oc8.schemas.dto import DepartmentDTO, OAuthConnectionDTO
 from oc8.schemas.paging import Page
 from oc8.secrets.keyprovider import SecretStoreUnavailable
 from oc8.secrets.service import store_secret
@@ -349,6 +350,11 @@ class PluginSetupResult(CamelModel):
     # The login the setup chose, when the tool's bridge takes a login: the
     # row holds none of its values, so testing the row needs it named.
     credential_id: str | None = None
+    # The app login a setup with `oauth_provision` made or updated. A login
+    # that signs in with a certificate oc8 just generated is `needs_reauth`
+    # and carries the PUBLIC certificate to register; submitting the form
+    # again proves it. Never any secret or private key.
+    app_login: OAuthConnectionDTO | None = None
 
 
 _PLUGIN_SURFACES: dict[str, list[str]] = {
@@ -764,6 +770,7 @@ async def _apply_plugin_setup(
         # "app"), which differ once several fields are bundled behind one
         # credential (google_workspace/microsoft365).
         provisioned_key = field.key
+        secret_unset = False
         if field.kind == "credential":
             try:
                 credential_id = uuid.UUID(values[field.key])
@@ -797,11 +804,17 @@ async def _apply_plugin_setup(
                     f"setup field {field.key!r}: no such credential",
                 ) from exc
             except CredentialFieldNotSet as exc:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f"setup field {field.key!r}: credential {exc.credential_name!r} has no "
-                    f"value set for {exc.field_key!r}",
-                ) from exc
+                if secret_fields[0].required:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        f"setup field {field.key!r}: credential {exc.credential_name!r} has no "
+                        f"value set for {exc.field_key!r}",
+                    ) from exc
+                # An optional secret left empty (an app that signs in with a
+                # certificate has no client secret): its plain fields still
+                # ride along below, and nothing is stored for the secret.
+                resolved_value = ""
+                secret_unset = True
             # Every field the credential_type declares rides along
             # automatically -- written into `values` under the credential
             # type's OWN field key, exactly as if each had been its own
@@ -842,6 +855,8 @@ async def _apply_plugin_setup(
             provisioned_key = secret_fields[0].key
         else:
             resolved_value = values[field.key]
+        if secret_unset:
+            continue
         if provisioned_key in provisioned:
             # The OAuth provisioner stores its own copy under the OAuth
             # connection's own ref (see provisioned_fields' docstring) -- a
@@ -984,20 +999,20 @@ async def _apply_plugin_setup(
         }
     )
 
+    app_login: m.OAuthConnection | None = None
     if setup.oauth_provision is not None:
-        cfg["oauth_connection_id"] = str(
-            await _provision_from_setup(
-                db,
-                manifest=manifest,
-                provision=setup.oauth_provision,
-                values=values,
-                # The KEYS the browser actually sent, not the full set of
-                # declared fields: only a field the admin submitted -- even
-                # empty -- may be read as "clear this".
-                submitted=set(body.values),
-                tenant_id=principal.tenant_id,
-            )
+        app_login = await _provision_from_setup(
+            db,
+            manifest=manifest,
+            provision=setup.oauth_provision,
+            values=values,
+            # The KEYS the browser actually sent, not the full set of
+            # declared fields: only a field the admin submitted -- even
+            # empty -- may be read as "clear this".
+            submitted=set(body.values),
+            tenant_id=principal.tenant_id,
         )
+        cfg["oauth_connection_id"] = str(app_login.id)
         # Stale-value safety, same discipline as the env/secret_env merge above:
         # drop any PREVIOUSLY-written delegated entries before adding this
         # submission's set, so shrinking the identity list on a resubmit
@@ -1045,10 +1060,13 @@ async def _apply_plugin_setup(
             await choose_for_department(db, chosen.credential, target_department_id)
         else:
             await enable_for_department(db, chosen.credential, None)
+    # Built before the commit, which unbinds the tenant the row was read under.
+    app_login_dto = oauth_connection_to_dto(app_login) if app_login is not None else None
     await db.commit()
     return PluginSetupResult(
         connection_id=str(conn.id),
         credential_id=str(chosen.credential.id) if chosen is not None else None,
+        app_login=app_login_dto,
     )
 
 
@@ -1261,7 +1279,7 @@ async def _provision_from_setup(
     values: dict[str, str],
     submitted: set[str],
     tenant_id: uuid.UUID,
-) -> uuid.UUID:
+) -> m.OAuthConnection:
     """The `[plugin.setup.oauth_provision]` half of a setup submission.
 
     Still no vendor logic in core: the manifest names a provider core already
@@ -1283,7 +1301,13 @@ async def _provision_from_setup(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
     if not (provision.connector_type and provision.site_ids_field):
-        return oauth_conn.id
+        return oauth_conn
+    if oauth_conn.status != "active":
+        # Provisioned, but not yet able to sign in -- a certificate generated by
+        # this very submission, which the far side cannot know until the admin
+        # registers it. A source validated now could only fail; the next
+        # submission, once the connection is proven, creates it.
+        return oauth_conn
 
     config_key = provision.source_ids_config_key
     existing = (
@@ -1322,7 +1346,7 @@ async def _provision_from_setup(
             existing.config = config
             existing.connected = False
             await db.flush()
-        return oauth_conn.id
+        return oauth_conn
 
     # The same two checks POST /knowledge/sources runs, for the same reason:
     # a connector_type no plugin contributes would otherwise become a dead row,
@@ -1331,7 +1355,7 @@ async def _provision_from_setup(
     # distinguishes "the secret is valid" from "the Graph permissions were
     # admin-consented", which minting a token cannot tell apart.
     try:
-        await validate_source_config(
+        connector = await validate_source_config(
             db,
             tenant_id=tenant_id,
             connector_type=provision.connector_type,
@@ -1356,10 +1380,13 @@ async def _provision_from_setup(
                 classification="internal",
                 oauth_connection_id=oauth_conn.id,
                 connected=True,
+                # A new source follows the source's permissions from the start
+                # when its connector hands them over (`POST /knowledge/sources`).
+                follow_source_access=carries_access(connector),
             )
         )
     await db.flush()
-    return oauth_conn.id
+    return oauth_conn
 
 
 async def _configure_without_connection(

@@ -37,7 +37,9 @@ class OAuthConnection(Base, PkMixin, TenantMixin, TimestampMixin):
     # this column existed used the 3-legged authorization_code dance, so that
     # stays the default -- a client_credentials row (Microsoft app-only Graph
     # auth) or a service_account row (Google's JWT-bearer assertion grant) is
-    # always created with this set explicitly. See get_access_token's grant_type
+    # always created with this set explicitly. A client_certificate row is a
+    # client_credentials app that signs a client assertion with its own key
+    # instead of sending a secret (oauth/certificates.py). See get_access_token's grant_type
     # branch (oauth/tokens.py) for what each value actually does at mint time.
     grant_type: Mapped[str] = mapped_column(Text, nullable=False, default="authorization_code")
     # Only set for provider="microsoft": Microsoft's own token endpoint is
@@ -72,7 +74,8 @@ class OAuthConnection(Base, PkMixin, TenantMixin, TimestampMixin):
         ),
         CheckConstraint(
             "grant_type IN "
-            "('authorization_code','client_credentials','service_account','device_code')",
+            "('authorization_code','client_credentials','client_certificate',"
+            "'service_account','device_code')",
             name="ck_oauth_conn_grant_type",
         ),
     )

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, unguarded
+from oc8.api.v1._serializers import oauth_connection_to_dto
 from oc8.api.v1.connections import _oauth_dto, caller_member, may_manage_integrations
 from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, VIEW, perm
 from oc8.config import get_settings
@@ -63,17 +64,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
-    return OAuthConnectionDTO(
-        id=str(conn.id),
-        provider=conn.provider,
-        account_label=conn.account_label,
-        scopes=list(conn.scopes or []),
-        status=conn.status,
-        client_source=conn.client_source,
-        expires_at=str(conn.expires_at) if conn.expires_at else None,
-        created_at=str(conn.created_at),
-    )
+#: Also what the plugin setup form answers with (`api/v1/capas.py`).
+_to_dto = oauth_connection_to_dto
 
 
 def _frontend_redirect(**params: str) -> RedirectResponse:
@@ -242,6 +234,10 @@ async def create_service_connection(
                 "azure_tenant_id": body.azure_tenant_id,
                 "client_id": body.client_id,
                 "client_secret": body.client_secret,
+                # This endpoint only takes a secret: a given one is always
+                # used (switching a certificate connection back), and an
+                # empty one is refused rather than read as "certificate".
+                "auth_method": "client_secret",
             },
         )
     except OAuthError as exc:

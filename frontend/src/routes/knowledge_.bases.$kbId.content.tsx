@@ -20,6 +20,8 @@ import { ApiError } from "@/lib/api";
 import { urlId } from "@/lib/ids";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { fill } from "@/components/connections/texts";
+import { SourceAccessHintNotice } from "@/components/knowledge/source-access";
 
 const CHUNKS_PAGE_SIZE = 20;
 
@@ -124,6 +126,7 @@ export function KbContentView({ kbId }: { kbId: string }) {
         }}
         className="mb-3 w-full rounded-md border border-border bg-panel px-3 py-1.5 text-sm"
       />
+      <SourceAccessHintNotice hint={chunksPage?.sourceAccessHint} />
       <Panel className="flex h-[70vh] gap-4 p-0">
         <aside
           className={cn(
@@ -206,7 +209,21 @@ export function KbContentView({ kbId }: { kbId: string }) {
             <p className="py-4 text-sm text-muted-foreground">
               {t("No chunks found.", "Keine Chunks gefunden.")}
             </p>
-          ) : (
+          ) : null}
+          {!chunksLoading &&
+            !chunksPermissionDenied &&
+            (chunksPage?.hiddenBySourceAccess ?? 0) > 0 && (
+              <p className="mb-3 text-xs text-muted-foreground">
+                {fill(
+                  t(
+                    "{count} chunks not shown: the source does not let you read them.",
+                    "{count} Chunks nicht angezeigt: Die Quelle gibt sie für dich nicht frei.",
+                  ),
+                  { count: String(chunksPage?.hiddenBySourceAccess ?? 0) },
+                )}
+              </p>
+            )}
+          {chunksLoading || chunksPermissionDenied || chunks.length === 0 ? null : (
             <div className="space-y-3">
               {chunks.map((chunk) => (
                 <div key={chunk.id} className="rounded-md border border-border p-3">

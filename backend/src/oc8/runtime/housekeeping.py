@@ -21,6 +21,7 @@ from oc8.chat.temporary import purge_all_temporary_chats
 from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
 from oc8.knowledge.reconcile import sweep_knowledge_deletions
+from oc8.knowledge.schedule import run_source_schedules
 from oc8.notifications.service import prune_read_notifications
 from oc8.records.registry import prune_expired_links
 from oc8.runtime.reconcile import (
@@ -81,7 +82,9 @@ async def run_worker_housekeeping() -> None:
     9. delete member notifications read more than 90 days ago;
     10. delete usage-limit counts of windows that are long over;
     11. delete temporary chats idle for a day (a tab closed without leaving
-        them); their runs, approvals, audit events and usage records stay.
+        them); their runs, approvals, audit events and usage records stay;
+    12. queue the knowledge source syncs and access sweeps that are due
+        (`knowledge.schedule`); the ingestion worker runs them.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own
@@ -98,6 +101,7 @@ async def run_worker_housekeeping() -> None:
     await _run("prune_read_notifications", prune_read_notifications)
     await _run("prune_usage_counters", prune_all_usage_counters)
     await _run("purge_temporary_chats", purge_all_temporary_chats)
+    await _run("run_source_schedules", run_source_schedules)
 
 
 __all__ = ["run_worker_housekeeping", "run_worker_startup"]

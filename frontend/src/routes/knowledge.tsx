@@ -45,6 +45,12 @@ import {
 import { CredentialPicker } from "@/components/credential-picker";
 import { ScopePicker, type ScopeItem } from "@/components/knowledge/scope-picker";
 import {
+  FollowSourceAccessToggle,
+  SourceAccessSummary,
+} from "@/components/knowledge/source-access";
+import { sourceHoldsDocuments } from "@/lib/source-access";
+import { describeCron } from "@/lib/describe-cron";
+import {
   CONSENT_PREFIX,
   JOB_TERMINAL_STATUSES,
   type ConnectorCatalogEntry,
@@ -261,6 +267,7 @@ export function SourcesTab({
 }) {
   const t = useT();
   const syncSource = useSyncSource();
+  const { data: connectors = [] } = useKnowledgeConnectors();
   const [editingSourceId, setEditingSourceId] = useState<string | null>(null);
   // Task 20 fix-round: resolve the sync-target KB fallback against a
   // *separate*, generously-paged fetch of KnowledgeBases -- not the `bases`
@@ -374,7 +381,10 @@ export function SourcesTab({
               <dl className="mt-4 grid grid-cols-2 gap-2 text-xs">
                 <Stat label="Last sync" value={s.lastSync ?? "—"} />
                 <Stat label="Documents" value={s.docCount ? s.docCount.toLocaleString() : "—"} />
-                <Stat label="Schedule" value={s.schedule ?? "—"} />
+                <Stat
+                  label="Schedule"
+                  value={s.scheduleCron ? describeCron(s.scheduleCron, t) : "—"}
+                />
                 <Stat
                   label="Sensitivity"
                   value={sens ? <span style={{ color: sens.color }}>{sens.label}</span> : "—"}
@@ -389,6 +399,13 @@ export function SourcesTab({
               )}
 
               {!archived && <SyncReport skipped={s.lastSyncSkipped} notes={s.lastSyncNotes} />}
+
+              {!archived && (
+                <SourceAccessSummary
+                  source={s}
+                  provider={connectors.find((c) => c.typeId === s.kind)?.requiresOauth}
+                />
+              )}
 
               {!archived && (
                 <div className="mt-4 flex items-center gap-2">
@@ -509,6 +526,8 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>(
     source.sensitivity ?? "internal",
   );
+  const savedFollow = source.followSourceAccess ?? false;
+  const [followAccess, setFollowAccess] = useState(savedFollow);
   // Only credential-typed config keys are editable here -- bucket/prefix/etc.
   // stay out of reach through this drawer, same as the backend's own
   // deliberately-narrow PATCH contract (connector_type and the rest of
@@ -545,6 +564,8 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
         name: name.trim(),
         classification: sensitivity,
         ...(Object.keys(config).length > 0 ? { config } : {}),
+        // Sent only when changed: the server audits each change.
+        ...(followAccess !== savedFollow ? { followSourceAccess: followAccess } : {}),
       },
       {
         onSuccess: () => {
@@ -692,6 +713,15 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
             </div>
           );
         })}
+      {connector?.carriesAccess && (
+        <FollowSourceAccessToggle
+          checked={followAccess}
+          saved={savedFollow}
+          holdsDocuments={sourceHoldsDocuments(source)}
+          sweepsAccess={!!connector.sweepsAccess}
+          onChange={setFollowAccess}
+        />
+      )}
       {saveError && (
         <div className="mt-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {saveError}

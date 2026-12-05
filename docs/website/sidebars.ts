@@ -30,6 +30,7 @@ const sidebars: SidebarsConfig = {
         'user/ui/flows',
         'user/ui/capas',
         'user/ui/knowledge',
+        'user/ui/knowledge-source-access',
         'user/ui/activity',
         'user/ui/costs',
         {

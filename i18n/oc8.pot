@@ -5,6 +5,9 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid " — from the last check on {time}: "
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -47,7 +50,13 @@ msgstr ""
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
+msgid "{count} chunks not shown: the source does not let you read them."
+msgstr ""
+
 msgid "{count} departments"
+msgstr ""
+
+msgid "{count} hidden from everyone"
 msgstr ""
 
 msgid "{count} tool selected"
@@ -105,6 +114,9 @@ msgid "{tools}: {name} can use it once the department turns it on in its tool se
 msgstr ""
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
+msgstr ""
+
+msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
 msgstr ""
 
 msgid "/do carry out the plan above"
@@ -261,6 +273,18 @@ msgid "Access & roles"
 msgstr ""
 
 msgid "access and tools"
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
 msgstr ""
 
 msgid "Access saved."
@@ -1181,6 +1205,9 @@ msgstr ""
 msgid "Category"
 msgstr ""
 
+msgid "Certificate copied."
+msgstr ""
+
 msgid "Change"
 msgstr ""
 
@@ -1376,6 +1403,9 @@ msgstr ""
 msgid "Cited sources"
 msgstr ""
 
+msgid "classic site group"
+msgstr ""
+
 msgid "Clear the assignment — their token decides again"
 msgstr ""
 
@@ -1533,6 +1563,12 @@ msgid "Connect model"
 msgstr ""
 
 msgid "Connect now →"
+msgstr ""
+
+msgid "Connect your Microsoft account to see documents shared with you."
+msgstr ""
+
+msgid "Connect your own account at this source to see documents shared with you."
 msgstr ""
 
 msgid "Connect your own MCP server or a REST API."
@@ -2585,6 +2621,9 @@ msgstr ""
 msgid "Download"
 msgstr ""
 
+msgid "Download .cer"
+msgstr ""
+
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr ""
 
@@ -3047,6 +3086,9 @@ msgstr ""
 msgid "Follow default"
 msgstr ""
 
+msgid "Follow source permissions"
+msgstr ""
+
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr ""
 
@@ -3470,6 +3512,9 @@ msgstr ""
 msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
+msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
 msgid "its model configuration"
 msgstr ""
 
@@ -3546,6 +3591,9 @@ msgid "Last action"
 msgstr ""
 
 msgid "Last checked {time}"
+msgstr ""
+
+msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
@@ -3816,6 +3864,9 @@ msgid "Manages agents"
 msgstr ""
 
 msgid "manual"
+msgstr ""
+
+msgid "manual sync"
 msgstr ""
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
@@ -4385,6 +4436,12 @@ msgstr ""
 msgid "No output."
 msgstr ""
 
+msgid "No permission check yet."
+msgstr ""
+
+msgid "no permissions delivered"
+msgstr ""
+
 msgid "No person"
 msgstr ""
 
@@ -4691,6 +4748,9 @@ msgstr ""
 msgid "Office"
 msgstr ""
 
+msgid "ok"
+msgstr ""
+
 msgid "OK"
 msgstr ""
 
@@ -4719,6 +4779,9 @@ msgid "once"
 msgstr ""
 
 msgid "Once"
+msgstr ""
+
+msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
 msgid "One sentence"
@@ -5010,6 +5073,9 @@ msgid "Permanently remove this department and every agent in it."
 msgstr ""
 
 msgid "Permission"
+msgstr ""
+
+msgid "permissions unreadable"
 msgstr ""
 
 msgid "Person"
@@ -5789,6 +5855,9 @@ msgstr ""
 msgid "Saving failed. Please try again."
 msgstr ""
 
+msgid "Saving starts a permission check right away."
+msgstr ""
+
 msgid "Saving…"
 msgstr ""
 
@@ -6231,6 +6300,9 @@ msgid "Since"
 msgstr ""
 
 msgid "Since creation"
+msgstr ""
+
+msgid "site user without directory id"
 msgstr ""
 
 msgid "Skill assigned"
@@ -6728,6 +6800,9 @@ msgstr ""
 msgid "The call worked."
 msgstr ""
 
+msgid "The certificate is not accepted yet. Check the upload and try again."
+msgstr ""
+
 msgid "The chat was not changed. Try again."
 msgstr ""
 
@@ -7139,6 +7214,9 @@ msgstr ""
 msgid "This connection is not set up yet. Please contact your administrator."
 msgstr ""
 
+msgid "This connection stops working until the certificate is verified."
+msgstr ""
+
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
 msgstr ""
 
@@ -7361,6 +7439,12 @@ msgstr ""
 msgid "Throttle — slow requests"
 msgstr ""
 
+msgid "Thumbprint (SHA-1)"
+msgstr ""
+
+msgid "Thumbprint (SHA-256)"
+msgstr ""
+
 msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
@@ -7538,6 +7622,9 @@ msgstr ""
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr ""
 
+msgid "Turning this off shows these documents to everyone who can use this knowledge base."
+msgstr ""
+
 msgid "Turning your dictation into text …"
 msgstr ""
 
@@ -7629,6 +7716,9 @@ msgid "Updating…"
 msgstr ""
 
 msgid "Upload file"
+msgstr ""
+
+msgid "Upload this certificate to your app registration (Certificates & secrets)."
 msgstr ""
 
 msgid "Uploading …"

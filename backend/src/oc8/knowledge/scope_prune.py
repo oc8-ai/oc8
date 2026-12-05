@@ -56,7 +56,7 @@ from oc8.auth.principal import Principal
 from oc8.knowledge.chunks import live_chunks
 from oc8.knowledge.connectors.base import Attestation, AuthContext, SourceListing
 from oc8.knowledge.connectors.report import report_note
-from oc8.knowledge.tombstone import CATEGORY, SCOPE_CHANGED, _as_uuid, tombstone_document
+from oc8.knowledge.tombstone import CATEGORY, SCOPE_CHANGED, as_uuid, tombstone_document
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,7 @@ async def record_scope_change(
         db,
         tenant_id=principal.tenant_id,
         actor_type="operator",
-        actor_id=_as_uuid(principal.subject),
+        actor_id=as_uuid(principal.subject),
         category=CATEGORY,
         action=SCOPE_CHANGED_EVENT,
         resource={

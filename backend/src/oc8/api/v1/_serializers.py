@@ -14,13 +14,16 @@ from oc8 import models as m
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
+from oc8.knowledge.access_report import AccessReport
 from oc8.knowledge.browse import BrowseListing
 from oc8.knowledge.chunks import ChunkRow, DocumentSummary
 from oc8.knowledge.retrieval import SimilarChunkRow
 from oc8.modelrouter.registry import canonical_provider
 from oc8.modelrouter.speech import capability_of
 from oc8.models.core import DEPARTMENT_KIND_STANDARD
+from oc8.oauth import certificates
 from oc8.schemas.dto import (
+    AccessReportDTO,
     ActivityDTO,
     AgentDTO,
     AgentVersionDTO,
@@ -36,6 +39,7 @@ from oc8.schemas.dto import (
     DirectAccessChosenAgentDTO,
     DirectAccessInfoDTO,
     HeldFileDTO,
+    HiddenAccessDTO,
     IngestionJobDTO,
     IntegrationDTO,
     KbChunkDTO,
@@ -43,6 +47,7 @@ from oc8.schemas.dto import (
     KnowledgeDocumentDTO,
     MemberDTO,
     ModelDTO,
+    OAuthConnectionDTO,
     QuestionDTO,
     QuestionOptionDTO,
     RecordLinkDTO,
@@ -746,6 +751,9 @@ def datasource_to_dto(
     d: m.DataSource,
     last_job_stats: dict[str, Any] | None = None,
     latest_job: tuple[uuid.UUID, str] | None = None,
+    *,
+    last_access_sweep_status: str | None = None,
+    access_report: AccessReport | None = None,
 ) -> DataSourceDTO:
     cfg: dict[str, Any] = d.config or {}
     stats = last_job_stats or {}
@@ -772,6 +780,30 @@ def datasource_to_dto(
         latest_job_status=latest_job[1] if latest_job else None,
         deleted_at=d.deleted_at.isoformat() if d.deleted_at else None,
         config=cfg,
+        schedule_cron=d.schedule_cron,
+        access_schedule_cron=d.access_schedule_cron,
+        follow_source_access=bool(d.follow_source_access),
+        last_access_sweep_at=(
+            d.last_access_sweep_at.isoformat() if d.last_access_sweep_at else None
+        ),
+        last_access_sweep_status=last_access_sweep_status,
+        access_report=(
+            AccessReportDTO(
+                with_access=access_report.with_access,
+                org_wide=access_report.org_wide,
+                hidden_total=access_report.hidden_total,
+                reasons_from=access_report.reasons_from,
+                reasons_at=(
+                    access_report.reasons_at.isoformat() if access_report.reasons_at else None
+                ),
+                hidden=[
+                    HiddenAccessDTO(reason=reason, count=count)
+                    for reason, count in access_report.hidden
+                ],
+            )
+            if access_report is not None
+            else None
+        ),
     )
 
 
@@ -881,4 +913,29 @@ def browse_listing_to_dto(
             for e in listing.entries
         ],
         truncated=listing.truncated,
+    )
+
+
+def oauth_connection_to_dto(conn: m.OAuthConnection) -> OAuthConnectionDTO:
+    certificate_pem = (conn.provider_metadata or {}).get("certificate_pem")
+    details = (
+        certificates.describe(certificate_pem)
+        if conn.grant_type == "client_certificate" and isinstance(certificate_pem, str)
+        else None
+    )
+    return OAuthConnectionDTO(
+        id=str(conn.id),
+        provider=conn.provider,
+        account_label=conn.account_label,
+        scopes=list(conn.scopes or []),
+        status=conn.status,
+        client_source=conn.client_source,
+        expires_at=str(conn.expires_at) if conn.expires_at else None,
+        created_at=str(conn.created_at),
+        grant_type=conn.grant_type,
+        # An unreadable certificate is shown as none at all, never half-shown.
+        certificate_pem=certificate_pem if details is not None else None,
+        certificate_thumbprint=details.thumbprint if details else None,
+        certificate_thumbprint_s256=details.thumbprint_s256 if details else None,
+        certificate_expires_at=details.expires_at.isoformat() if details else None,
     )

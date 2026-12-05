@@ -82,7 +82,7 @@ def _not_of_a_temporary_chat(name: str, tenant_id: uuid.UUID) -> list[ColumnElem
         source.c.tenant_id == tenant_id,
         source.c.config["chat_session_id"].astext.in_(temporary_text),
     )
-    if name in ("kb_chunk", "knowledge_grant"):
+    if name in ("kb_chunk", "knowledge_grant", "kb_document_access"):
         return [table.c.kb_id.notin_(temporary_kbs)]
     if name == "data_source":
         return [table.c.id.notin_(temporary_sources)]

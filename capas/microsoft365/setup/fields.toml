@@ -3,15 +3,30 @@ description = "Requires an Azure AD app registration with admin-consented Graph 
 submit_label = "Save & test"
 
 # Required: nothing on this form is prefilled from an existing connection,
-# and this one field carries the Azure AD tenant ID, client ID, and client
-# secret together -- leaving it blank on a resubmit would silently wipe all
-# three from an already-working connection instead of leaving it unchanged.
+# and this one field carries the Azure AD tenant ID, client ID, and (for
+# client-secret sign-in) client secret together -- leaving it blank on a
+# resubmit would silently wipe them from an already-working connection
+# instead of leaving it unchanged.
 [[fields]]
 key = "app"
 label = "Microsoft 365 app registration"
 kind = "credential"
 credential_type = "ms365_app"
-help = "Azure AD tenant ID, application (client) ID, and client secret, resolved from the shared credentials store only while the bridge starts."
+help = "Azure AD tenant ID, application (client) ID, and — for client-secret sign-in only — the client secret, resolved from the shared credentials store only while the bridge starts."
+
+# How the app proves itself to Microsoft. "certificate" (recommended, and
+# required for SharePoint's own REST API): oc8 generates the key pair on the
+# first submit and shows the public certificate to upload to the app
+# registration; the private key stays in oc8's secret store. Submit again once
+# it is uploaded. "client_secret": the secret saved on the app registration
+# credential. Left empty, an existing connection keeps its method.
+[[fields]]
+key = "auth_method"
+label = "Sign-in method"
+kind = "select"
+options = ["certificate", "client_secret"]
+required = false
+help = "certificate (recommended): oc8 creates a certificate for you to upload to the app registration (Certificates & secrets), then you submit again. client_secret: uses the client secret saved on the app registration."
 
 # Which department's agents get these tools. Without it the connection is
 # created with department_id = NULL, and runtime/executor.py's connection

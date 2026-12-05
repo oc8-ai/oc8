@@ -69,7 +69,15 @@ _WRITE = re.compile(r"^\s*(UPDATE|INSERT INTO|DELETE FROM)\s+(\w+)", re.IGNORECA
 #: `kb_chunk` is not here: it is always first (every path reads and writes the
 #: chunks before it touches anything else) and its rows are per-document, so
 #: ordering it against itself is a different question from this one.
-_RANK = {"data_source": 0, "knowledge_base": 1, "ADVISORY": 2, "audit_event": 3}
+#: `SOURCE_ACCESS` is the source's access lock (`ingest.hold_source_access`),
+#: which a sync and the access sweep take before any row.
+_RANK = {
+    "SOURCE_ACCESS": -1,
+    "data_source": 0,
+    "knowledge_base": 1,
+    "ADVISORY": 2,
+    "audit_event": 3,
+}
 
 
 def _trace(db: Any, out: list[str]) -> Callable[[], None]:
@@ -83,7 +91,9 @@ def _trace(db: Any, out: list[str]) -> Callable[[], None]:
     engine = db.get_bind().engine
 
     def before(conn: Any, cur: Any, statement: str, *args: Any) -> None:
-        if "pg_advisory_xact_lock" in statement:
+        if "knowledge_source_access" in statement:
+            name = "SOURCE_ACCESS"
+        elif "pg_advisory_xact_lock" in statement:
             name = "ADVISORY"
         else:
             hit = _WRITE.match(statement)
@@ -383,7 +393,7 @@ async def test_every_path_takes_data_source_then_knowledge_base_then_the_audit_l
         _assert_ordered(label, order)
     # Not vacuous: the two paths the reproduction paired must really have taken
     # both row locks, or "they agree" would only mean "neither did anything".
-    assert orders["sync"][:2] == ["data_source", "knowledge_base"], orders["sync"]
+    assert orders["sync"][:3] == ["SOURCE_ACCESS", "data_source", "knowledge_base"], orders["sync"]
     assert orders["operator document delete"][:2] == ["data_source", "knowledge_base"], orders[
         "operator document delete"
     ]
@@ -563,3 +573,41 @@ async def test_the_mark_the_sweep_kills_on_is_re_read_where_it_writes(
             now=dt.datetime.now(tz=dt.UTC),
         )
         assert erased is not None and erased.chunks == 1
+
+
+async def test_access_rows_of_several_bases_are_written_in_base_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two syncs of one source into different bases both write the access rows
+    of every base holding a document (`_apply_versioned_access`, also the
+    sweep's and the narrowing's path). In opposite orders they would deadlock
+    on those rows, so every writer takes the bases in id order."""
+    from oc8.knowledge import ingest
+
+    written: list[uuid.UUID] = []
+
+    async def record(db: Any, *, kb_id: uuid.UUID, **_: Any) -> None:
+        written.append(kb_id)
+
+    monkeypatch.setattr(ingest, "write_document_access", record)
+    monkeypatch.setattr(ingest, "_narrow_access", record)
+    bases = sorted(uuid.uuid4() for _ in range(4))
+    # Full for two bases, narrowing for the others: one order across both.
+    held: dict[uuid.UUID, set[str | None]] = {
+        bases[3]: {"v1"},
+        bases[0]: {"v0"},
+        bases[2]: {"v1"},
+        bases[1]: {None},
+    }
+    source = m.DataSource(id=uuid.uuid4(), tenant_id=uuid.uuid4(), follow_source_access=True)
+
+    await ingest._apply_versioned_access(
+        None,  # type: ignore[arg-type]
+        data_source=source,
+        source_uri="doc://a",
+        access=None,
+        content_hash="v1",
+        held=held,
+    )
+
+    assert written == bases

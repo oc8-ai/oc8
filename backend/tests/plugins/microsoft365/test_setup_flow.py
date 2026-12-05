@@ -34,7 +34,7 @@ async def _ms365_app_credential(
     *,
     azure_tenant_id: str = "tenant-guid",
     client_id: str = "app-client-id",
-    client_secret: str = "shh",
+    client_secret: str | None = "shh",
     name: str = "Test app registration",
 ) -> str:
     """The setup form's `app` field now bundles the whole Azure AD app
@@ -51,7 +51,8 @@ async def _ms365_app_credential(
             field_values={
                 "azure_tenant_id": azure_tenant_id,
                 "client_id": client_id,
-                "client_secret": client_secret,
+                # None: an app that signs in with a certificate has no secret.
+                **({"client_secret": client_secret} if client_secret is not None else {}),
             },
         )
         return str(cred.id)
@@ -691,5 +692,80 @@ async def test_a_tools_only_setup_succeeds_once_graph_answers(
             mcp_conn = await db.get(m.McpConnection, uuid.UUID(answer.json()["connectionId"]))
             assert mcp_conn is not None
             assert mcp_conn.config["oauth_connection_id"] == str(oauth_conn.id)
+    finally:
+        oauth_http.set_transport_override(None)
+
+
+async def test_a_certificate_setup_waits_for_the_upload_then_connects_both_halves(
+    app_session: AppSessionFactory,
+) -> None:
+    """Signing in with a certificate: the app registration holds no secret, so
+    the credential carries none. The first submission generates the key pair
+    and cannot prove it yet (the far side has never seen the certificate), so
+    nothing is minted and no knowledge source is made. Submitting again once
+    the certificate is registered proves it and connects the knowledge base."""
+    posted: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "login.microsoftonline.com" in str(request.url):
+            posted.append(dict(httpx.QueryParams(request.content.decode())))
+            return httpx.Response(200, json={"access_token": "at1", "expires_in": 3600})
+        return httpx.Response(200, json={"value": []})
+
+    oauth_http.set_transport_override(httpx.MockTransport(handler))
+    tenant = uuid.uuid4()
+    try:
+        plugin_id = await _install_and_enable(app_session, tenant)
+        values = {
+            "app": await _ms365_app_credential(app_session, tenant, client_secret=None),
+            "auth_method": "certificate",
+            "site_ids": "site1",
+        }
+        first = await _submit(plugin_id, tenant, values)
+        assert first.status_code == 200, first.text
+        assert posted == []
+
+        async with app_session(tenant) as db:
+            oauth_conn = (
+                await db.execute(
+                    select(m.OAuthConnection).where(m.OAuthConnection.tenant_id == tenant)
+                )
+            ).scalar_one()
+            assert oauth_conn.grant_type == "client_certificate"
+            assert oauth_conn.status == "needs_reauth"
+            cert_pem = oauth_conn.provider_metadata["certificate_pem"]
+            assert "BEGIN CERTIFICATE" in cert_pem
+            names = set(
+                (await db.execute(select(m.Secret.name).where(m.Secret.tenant_id == tenant)))
+                .scalars()
+                .all()
+            )
+            assert not any(name.startswith("plugin:microsoft365:") for name in names)
+            sources = (
+                (await db.execute(select(m.DataSource).where(m.DataSource.tenant_id == tenant)))
+                .scalars()
+                .all()
+            )
+            assert sources == []
+
+        second = await _submit(plugin_id, tenant, values)
+        assert second.status_code == 200, second.text
+        assert len(posted) == 1
+        assert "client_secret" not in posted[0]
+        assert "client_assertion" in posted[0]
+
+        async with app_session(tenant) as db:
+            oauth_conn = (
+                await db.execute(
+                    select(m.OAuthConnection).where(m.OAuthConnection.tenant_id == tenant)
+                )
+            ).scalar_one()
+            assert oauth_conn.status == "active"
+            assert oauth_conn.provider_metadata["certificate_pem"] == cert_pem
+            source = (
+                await db.execute(select(m.DataSource).where(m.DataSource.tenant_id == tenant))
+            ).scalar_one()
+            assert source.oauth_connection_id == oauth_conn.id
+            assert source.config["siteIds"] == ["site1"]
     finally:
         oauth_http.set_transport_override(None)

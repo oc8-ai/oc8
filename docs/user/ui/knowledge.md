@@ -41,6 +41,10 @@ Vector-index capa → ★ Knowledge (connect existing index) → same grants / r
 Secrets for remote indexes live under [Credentials](credentials.md) — never
 paste API keys or database passwords into the knowledge base config.
 
+A SharePoint or OneDrive source can **follow source permissions**, so each
+document reaches only the people SharePoint lets read it. See
+[Source permissions](knowledge-source-access.md).
+
 ## Where work goes next
 
 | Situation | Next |
@@ -53,3 +57,4 @@ paste API keys or database passwords into the knowledge base config.
 
 - [Key concepts — Knowledge base](../key-concepts.mdx#knowledge-base)
 - [Agents](agents.md)
+- [Source permissions](knowledge-source-access.md)

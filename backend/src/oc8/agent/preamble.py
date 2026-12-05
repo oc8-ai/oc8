@@ -65,6 +65,7 @@ from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
 from oc8.copilot.member_skills import member_loaded_skills
 from oc8.copilot.notes import member_behind_run_task
+from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import granted_kb_ids, lending_departments, retrieve_kb_context
 from oc8.memory.router import retrieve_context
 from oc8.metering.usage import usage_member_id
@@ -745,6 +746,8 @@ async def build_run_preamble(
         frame=frame,
         model_locality=model_locality,
         lenders=lenders,
+        # Only the person this answer goes back to; anyone else is nobody.
+        viewer=await viewer_for_run(db, run),
     )
     if kb_ctx:
         _per_turn(kb_ctx)

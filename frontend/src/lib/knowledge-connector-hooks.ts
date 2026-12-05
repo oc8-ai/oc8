@@ -9,6 +9,7 @@ import { useCallback, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { resolveTranslation, useLang, type Lang } from "@/lib/i18n";
+import type { SourceAccessHint } from "@/lib/mock-data";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -86,6 +87,12 @@ export interface ConnectorCatalogEntry {
   labelTranslations?: Record<string, string>;
   descriptionTranslations?: Record<string, string>;
   fieldTranslations?: Record<string, Record<string, Record<string, string>>>;
+  // The connector hands over who may read each document, so its sources can
+  // follow the source's own permissions.
+  carriesAccess?: boolean;
+  // It can read every held document's permissions again: turning following
+  // on starts such a check right away.
+  sweepsAccess?: boolean;
 }
 
 /** A catalog entry with its label, description and config field titles in
@@ -191,6 +198,9 @@ export interface OAuthConnection {
   provider: string;
   accountLabel: string;
   status: string;
+  // `authorization_code` (a person's sign-in), `client_credentials` (an app
+  // login with a client secret), `client_certificate` (... with a certificate).
+  grantType?: string;
 }
 
 export function useKnowledgeConnectors() {
@@ -248,10 +258,11 @@ export function useEmbeddingModels() {
   });
 }
 
-export function useOAuthConnections() {
+export function useOAuthConnections({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: ["oauth", "connections"],
     queryFn: () => api.get<OAuthConnection[]>("/oauth/connections"),
+    enabled,
   });
 }
 
@@ -271,11 +282,9 @@ export function useCreateSource() {
 }
 
 // PATCH /knowledge/sources/{id} -- deliberately narrow, matching the
-// backend's UpdateSourceRequest: name and classification only. Not
-// connectorType/config (a different, riskier operation) and not
-// scheduleCron -- the backend column it writes to is never read back by
-// datasource_to_dto (which reads config.schedule instead), so exposing an
-// editor for it here would silently appear to do nothing.
+// backend's UpdateSourceRequest: name, classification, a merged config, and
+// whether the source's own permissions are followed (audited server-side,
+// and refused for a connector that does not carry them). Not connectorType.
 export function useUpdateSource() {
   const qc = useQueryClient();
   return useMutation({
@@ -287,6 +296,8 @@ export function useUpdateSource() {
       name?: string;
       classification?: string;
       config?: Record<string, unknown>;
+      followSourceAccess?: boolean;
+      accessScheduleCron?: string;
     }) => api.patch<DataSource>(`/knowledge/sources/${sourceId}`, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: SOURCES_KEY }),
   });
@@ -353,5 +364,23 @@ export function usePreviewSource() {
         `/knowledge/sources/${sourceId}/preview`,
         {},
       ),
+  });
+}
+
+// GET /knowledge/agents/{agentId}/access-hint -- for anyone who may chat with
+// the agent: a provider to connect when the caller lacks their own login at a
+// source that follows its permissions in a base the agent searches (they see
+// only what the whole organisation may until then). Never retried: the hint
+// is a nicety, a failure just leaves it out.
+export function useAgentAccessHint(agentId: string | null | undefined) {
+  return useQuery({
+    queryKey: ["knowledge", "agent-access-hint", agentId] as const,
+    queryFn: () =>
+      api.get<{ sourceAccessHint: SourceAccessHint | null }>(
+        `/knowledge/agents/${encodeURIComponent(agentId ?? "")}/access-hint`,
+      ),
+    enabled: !!agentId,
+    retry: false,
+    staleTime: 5 * 60_000,
   });
 }

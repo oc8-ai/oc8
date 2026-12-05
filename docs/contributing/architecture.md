@@ -129,6 +129,46 @@ task of its own; a shared service account's session is lent to one run at a
 time and kept warm between runs, keyed on the connection and a fingerprint of
 its launch environment.
 
+## Knowledge that follows source access
+
+Core never learns what a source's permissions mean. A connector hands over
+opaque principal strings, and core only compares them. The seams, all in
+`knowledge/` and `capas/contributions.py`:
+
+- **The access list.** `RawDocument.access` is a `DocumentAccess(principals,
+  complete)`. A source that follows access (`DataSource.follow_source_access`,
+  opt-in, offered only when the connector declares `carries_access`) stores it
+  per document and base in `kb_document_access`. An incomplete list, a missing
+  row or `access=None` grants nothing. A list widens access only together with
+  the content version it was read for; everywhere else it only narrows.
+- **The principal resolver.** A capa registers a `PrincipalResolver` with
+  `add_principal_resolver` for the connector types it contributes.
+  `knowledge/access.py` asks it which principals a viewer holds for a source.
+  The viewer is the person a run's answer goes back to (`viewer_for_run`: a
+  live chat or Copilot turn, or a delegation traced back to one), else nobody,
+  who still holds the tenant-wide principals. Retrieval filters candidates
+  inside the query, and the admin chunk browser filters the same way. No
+  resolver, a failing one or one from a plugin the tenant may not use gives
+  the empty set.
+- **The live access verifier.** A capa may register an `AccessVerifier` with
+  `add_access_verifier`. Right before answering a person, `live_check` asks it,
+  with that person's own login, whether they can still open the top 10
+  documents, within a 2-second budget. It only narrows: once it runs, only a
+  confirmed "readable" keeps a hit.
+- **The change stream and the access sweep.** A connector may offer
+  `changes()`, which yields typed `SourceChange`s (`content`, `access`,
+  `deleted`) and ends with an opaque `SyncToken`. A `content` change may name
+  its version (`content_hash`) and carry a `load` instead of the document:
+  core calls it only for a version it will ingest, so an unchanged or deferred
+  file is never downloaded. Core stores the token only after a complete pass,
+  and `ResyncRequired` falls back to a full `fetch` with `attest_listing`. A connector whose stream misses permission changes offers
+  `sweep_access()` (`AccessSweepingConnector`): core passes every URI it holds
+  live, and a URI the connector does not yield is hidden, never deleted.
+- **The source scheduler.** `knowledge/schedule.py`, run from the housekeeping
+  tick, queues a content sync when a source's `schedule_cron` is due and an
+  access sweep when `access_schedule_cron` (nightly by default) is due. It
+  never queues a second job for the same source, base and kind.
+
 ## Multi-tenancy
 
 Every tenant-scoped table is protected by Postgres row-level security,

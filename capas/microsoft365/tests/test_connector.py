@@ -45,6 +45,8 @@ _evict()
 
 pytestmark = pytest.mark.asyncio
 
+_DELTA_LINK = "https://graph.microsoft.com/v1.0/drives/d1/root/delta?token=t1"
+
 
 class _FakeAuth:
     """A stand-in `AuthContext`. `secret` is never called by this connector
@@ -52,7 +54,7 @@ class _FakeAuth:
     plugin's own package resolves for mypy, an incomplete stub is a real
     type error rather than a silently-`Any` one."""
 
-    async def token(self) -> str:
+    async def token(self, scope: str | None = None) -> str:
         return "fake-graph-token"
 
     async def secret(self, ref: str) -> str:
@@ -88,10 +90,21 @@ async def test_attest_listing_is_authoritative_and_enumerates_every_page() -> No
                 200,
                 json={
                     "value": [{"id": "f1", "name": "a.txt", "file": {}}],
-                    "@odata.nextLink": "https://graph.microsoft.com/v1.0/drives/d1/root/children?page2=1",
+                    "@odata.nextLink": "https://graph.microsoft.com/v1.0/drives/d1/root/delta?page2=1",
                 },
             )
-        return httpx.Response(200, json={"value": [{"id": "f2", "name": "b.txt", "file": {}}]})
+        return httpx.Response(
+            200,
+            json={
+                "value": [
+                    {"id": "f2", "name": "b.txt", "file": {}},
+                    # Folders and removed items are no files the source holds.
+                    {"id": "sub", "name": "Reports", "folder": {"childCount": 0}},
+                    {"id": "f3", "deleted": {"state": "deleted"}},
+                ],
+                "@odata.deltaLink": _DELTA_LINK,
+            },
+        )
 
     oauth_http.set_transport_override(httpx.MockTransport(handler))
     try:
@@ -126,14 +139,15 @@ async def test_attest_listing_raises_on_api_error_rather_than_returning_empty() 
 async def test_fetch_yields_text_files_and_skips_unsupported_types() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
                 json={
                     "value": [
                         {"id": "f1", "name": "a.txt", "file": {"mimeType": "text/plain"}},
                         {"id": "f2", "name": "b.png", "file": {"mimeType": "image/png"}},
-                    ]
+                    ],
+                    "@odata.deltaLink": _DELTA_LINK,
                 },
             )
         if url.endswith("/items/f1/content"):
@@ -156,21 +170,31 @@ async def test_fetch_yields_text_files_and_skips_unsupported_types() -> None:
 
 
 async def test_fetch_skips_a_file_already_seen_by_content_hash() -> None:
-    import hashlib
-
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
-                json={"value": [{"id": "f1", "name": "a.txt", "file": {"mimeType": "text/plain"}}]},
+                json={
+                    "value": [
+                        {
+                            "id": "f1",
+                            "name": "a.txt",
+                            "file": {
+                                "mimeType": "text/plain",
+                                "hashes": {"quickXorHash": "same-version"},
+                            },
+                        }
+                    ],
+                    "@odata.deltaLink": _DELTA_LINK,
+                },
             )
-        return httpx.Response(200, content=b"same content", headers={"content-type": "text/plain"})
+        raise AssertionError(f"a version already held is not read again: {url}")
 
     oauth_http.set_transport_override(httpx.MockTransport(handler))
     try:
         c = Microsoft365FilesConnector()
-        digest = hashlib.sha256(b"same content").hexdigest()
+        digest = "qx:same-version"
         docs = [
             doc async for doc in c.fetch({"driveIds": ["d1"]}, {"hashes": [digest]}, _FakeAuth())
         ]
@@ -191,7 +215,7 @@ async def test_fetch_extracts_text_from_a_word_document(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
                 json={
@@ -203,7 +227,8 @@ async def test_fetch_extracts_text_from_a_word_document(tmp_path: Path) -> None:
                                 "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"  # noqa: E501
                             },
                         }
-                    ]
+                    ],
+                    "@odata.deltaLink": _DELTA_LINK,
                 },
             )
         return httpx.Response(200, content=docx_bytes)
@@ -218,6 +243,9 @@ async def test_fetch_extracts_text_from_a_word_document(tmp_path: Path) -> None:
     assert len(docs) == 1
     assert "First paragraph." in docs[0].content
     assert "Second paragraph." in docs[0].content
+    # Already text: handed on as text, or core would try to unzip it.
+    assert docs[0].content_type == "text/plain"
+    assert docs[0].metadata["mimeType"].endswith("wordprocessingml.document")
 
 
 async def test_fetch_extracts_text_from_an_excel_workbook(tmp_path: Path) -> None:
@@ -233,7 +261,7 @@ async def test_fetch_extracts_text_from_an_excel_workbook(tmp_path: Path) -> Non
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
                 json={
@@ -245,7 +273,8 @@ async def test_fetch_extracts_text_from_an_excel_workbook(tmp_path: Path) -> Non
                                 "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"  # noqa: E501
                             },
                         }
-                    ]
+                    ],
+                    "@odata.deltaLink": _DELTA_LINK,
                 },
             )
         return httpx.Response(200, content=xlsx_bytes)
@@ -281,10 +310,13 @@ async def test_fetch_follows_the_302_graph_answers_a_content_download_with() -> 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         hops.append((url, request.headers.get("authorization")))
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
-                json={"value": [{"id": "f1", "name": "a.txt", "file": {"mimeType": "text/plain"}}]},
+                json={
+                    "value": [{"id": "f1", "name": "a.txt", "file": {"mimeType": "text/plain"}}],
+                    "@odata.deltaLink": _DELTA_LINK,
+                },
             )
         if url.endswith("/items/f1/content"):
             return httpx.Response(
@@ -307,8 +339,11 @@ async def test_fetch_follows_the_302_graph_answers_a_content_download_with() -> 
     assert followed[0][1] is None, "the Graph bearer token leaked to the redirect target"
 
 
-async def test_fetch_skips_an_unreadable_office_file_instead_of_aborting_the_sync() -> None:
+async def test_fetch_keeps_an_unreadable_office_file_as_no_text_instead_of_aborting() -> None:
     """One corrupt .docx used to take the whole sync down with it.
+
+    It now comes as a version with no text: core keeps what the base holds but
+    narrows its access to this version's.
 
     The connector's own stated policy is skip-and-count; a password-protected
     or truncated Office file is exactly the case that policy is for, and it is
@@ -319,14 +354,15 @@ async def test_fetch_skips_an_unreadable_office_file_instead_of_aborting_the_syn
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
                 json={
                     "value": [
                         {"id": "bad", "name": "broken.docx", "file": {"mimeType": docx_mime}},
                         {"id": "good", "name": "a.txt", "file": {"mimeType": "text/plain"}},
-                    ]
+                    ],
+                    "@odata.deltaLink": _DELTA_LINK,
                 },
             )
         if url.endswith("/items/bad/content"):
@@ -340,7 +376,10 @@ async def test_fetch_skips_an_unreadable_office_file_instead_of_aborting_the_syn
     finally:
         oauth_http.set_transport_override(None)
 
-    assert [d.title for d in docs] == ["a.txt"]
+    assert [(d.title, d.content, d.content_type) for d in docs] == [
+        ("broken.docx", "", "text/plain"),
+        ("a.txt", "readable text", "text/plain"),
+    ]
 
 
 async def test_fetch_extracts_text_from_a_powerpoint_deck(tmp_path: Path) -> None:
@@ -355,7 +394,7 @@ async def test_fetch_extracts_text_from_a_powerpoint_deck(tmp_path: Path) -> Non
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if url.endswith("/root/children"):
+        if url.endswith("/root/delta"):
             return httpx.Response(
                 200,
                 json={
@@ -367,7 +406,8 @@ async def test_fetch_extracts_text_from_a_powerpoint_deck(tmp_path: Path) -> Non
                                 "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation"  # noqa: E501
                             },
                         }
-                    ]
+                    ],
+                    "@odata.deltaLink": _DELTA_LINK,
                 },
             )
         return httpx.Response(200, content=pptx_bytes)

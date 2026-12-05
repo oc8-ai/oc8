@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, exists, func, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -27,6 +27,35 @@ from oc8 import models as m
 def live_chunks() -> Select[tuple[m.KbChunk]]:
     """Chunks that are still answerable. Narrow this; do not rebuild it."""
     return select(m.KbChunk).where(m.KbChunk.deleted_at.is_(None))
+
+
+async def documents_without_complete_access(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    """Per source, its live documents that no base holds with a complete
+    stored access list -- an incomplete one, or none at all: nobody may open
+    them while the source follows access. One grouped query."""
+    if not data_source_ids:
+        return {}
+    chunk, access = m.KbChunk, m.KbDocumentAccess
+    covered = exists().where(
+        access.tenant_id == chunk.tenant_id,
+        access.kb_id == chunk.kb_id,
+        access.data_source_id == chunk.data_source_id,
+        access.source_uri == chunk.source_uri,
+        access.complete.is_(True),
+    )
+    rows = await db.execute(
+        live_chunks()
+        .with_only_columns(chunk.data_source_id, func.count(func.distinct(chunk.source_uri)))
+        .where(
+            chunk.tenant_id == tenant_id,
+            chunk.data_source_id.in_(data_source_ids),
+            not_(covered),
+        )
+        .group_by(chunk.data_source_id)
+    )
+    return {sid: int(count) for sid, count in rows.tuples().all()}
 
 
 async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]]:
@@ -49,6 +78,38 @@ async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]
     for kb_id, source_id in rows:
         out.setdefault(kb_id, []).append(source_id)
     return out
+
+
+async def live_source_uris(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source_id: uuid.UUID
+) -> list[str]:
+    """Every document the source has live in any base, by URI, sorted."""
+    rows = await db.execute(
+        select(m.KbChunk.source_uri)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source_id,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return sorted(rows.scalars().all())
+
+
+async def bases_fed_by(
+    db: AsyncSession, *, tenant_id: uuid.UUID, data_source_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """The bases where the source has at least one live chunk."""
+    rows = await db.execute(
+        select(m.KbChunk.kb_id)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source_id,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return set(rows.scalars().all())
 
 
 @dataclass(frozen=True)
@@ -77,6 +138,7 @@ async def list_documents(
     include_deleted: bool = False,
     limit: int = 200,
     offset: int = 0,
+    access: ColumnElement[bool] | None = None,
 ) -> list[DocumentSummary]:
     """What a knowledge base holds, one row per document.
 
@@ -99,6 +161,10 @@ async def list_documents(
     had never gone anywhere. A group with a live chunk in it is a live document:
     it reports its live chunk count and no deletion at all, and the tombstone
     columns describe only groups where nothing answers any more.
+
+    `access` is what the caller may open at the source
+    (`retrieval.source_access_condition`): a hidden document's path is hidden
+    too, deleted generations included. None filters nothing.
     """
     live = func.count().filter(m.KbChunk.deleted_at.is_(None)).label("live_chunks")
     grouped = (
@@ -120,6 +186,8 @@ async def list_documents(
         .limit(limit)
         .offset(offset)
     )
+    if access is not None:
+        grouped = grouped.where(access)
     if not include_deleted:
         grouped = grouped.where(m.KbChunk.deleted_at.is_(None))
 
@@ -151,6 +219,7 @@ class ChunkRow:
     classification: str
     chunk_metadata: dict[str, Any]
     created_at: dt.datetime
+    data_source_id: uuid.UUID | None = None
 
 
 async def list_chunks(
@@ -162,10 +231,23 @@ async def list_chunks(
     source_uri: str | None = None,
     limit: int = 20,
     offset: int = 0,
-) -> tuple[list[ChunkRow], int]:
+    access: ColumnElement[bool] | None = None,
+) -> tuple[list[ChunkRow], int, int]:
     """Live chunks in one KB, newest-first, optionally filtered by document
-    (`source_uri`) or a case-insensitive substring of `content`."""
-    stmt = live_chunks().where(m.KbChunk.tenant_id == tenant_id, m.KbChunk.kb_id == kb_id)
+    (`source_uri`) or a case-insensitive substring of `content`.
+
+    `access` is what the caller may open at the source
+    (`retrieval.source_access_condition`); None filters nothing. Returns the
+    page, the total shown and how many live chunks of the base `access` hides
+    (counted over the whole base, ignoring `search` and `source_uri`)."""
+    base = live_chunks().where(m.KbChunk.tenant_id == tenant_id, m.KbChunk.kb_id == kb_id)
+    hidden = 0
+    if access is not None:
+        hidden = (
+            await db.execute(select(func.count()).select_from(base.where(not_(access)).subquery()))
+        ).scalar_one()
+        base = base.where(access)
+    stmt = base
     if source_uri:
         stmt = stmt.where(m.KbChunk.source_uri == source_uri)
     if search:
@@ -173,15 +255,20 @@ async def list_chunks(
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     stmt = stmt.order_by(m.KbChunk.created_at.desc(), m.KbChunk.id).limit(limit).offset(offset)
     rows = (await db.execute(stmt)).scalars().all()
-    return [
-        ChunkRow(
-            id=c.id,
-            kb_id=c.kb_id,
-            source_uri=c.source_uri,
-            content=c.content,
-            classification=c.classification,
-            chunk_metadata=c.chunk_metadata,
-            created_at=c.created_at,
-        )
-        for c in rows
-    ], total
+    return (
+        [
+            ChunkRow(
+                id=c.id,
+                kb_id=c.kb_id,
+                source_uri=c.source_uri,
+                content=c.content,
+                classification=c.classification,
+                chunk_metadata=c.chunk_metadata,
+                created_at=c.created_at,
+                data_source_id=c.data_source_id,
+            )
+            for c in rows
+        ],
+        total,
+        hidden,
+    )
