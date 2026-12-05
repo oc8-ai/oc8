@@ -45,18 +45,26 @@ _evict()
 pytestmark = pytest.mark.asyncio
 
 
-def test_declares_the_eleven_mail_tools() -> None:
+def test_declares_the_nineteen_mail_tools() -> None:
     names = {t.name for t in TOOLS}
     assert names == {
         "mail_search",
         "mail_get",
         "mail_send",
         "mail_reply",
+        "mail_reply_all",
+        "mail_forward",
         "mail_create_draft",
+        "mail_update_draft",
+        "mail_send_draft",
         "mail_move",
         "mail_delete",
         "mail_list_folders",
+        "mail_list_messages",
+        "mail_get_thread",
         "mail_mark_read",
+        "mail_flag",
+        "mail_categorize",
         "mail_list_attachments",
         "mail_get_attachment",
     }
@@ -145,8 +153,15 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
 
     async def record(path: str, *a: object, **k: object) -> dict[str, Any]:
         seen.append(path)
-        # Answers mail_get_attachment as well as the listing tools.
-        return {"value": [], "@odata.type": "#microsoft.graph.fileAttachment"}
+        # Answers mail_get_attachment, the drafts and the thread as well as
+        # the listing tools.
+        return {
+            "value": [],
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "id": "d1",
+            "isDraft": True,
+            "conversationId": "c1",
+        }
 
     for verb in ("get", "post", "patch", "delete"):
         monkeypatch.setattr(graph, verb, record)
@@ -160,6 +175,10 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
         "to": ["a@example.com"],
         "destinationFolderId": "folder1",
         "attachmentId": "a1",
+        "draftId": "d1",
+        "recipients": [],
+        "status": "flagged",
+        "categories": ["Red"],
     }
     for name, handler in CALL_HANDLERS.items():
         await handler(dict(args))

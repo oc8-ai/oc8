@@ -1,0 +1,235 @@
+"""HTML for Outlook mail bodies, with the standard library only.
+
+`sanitize_html` keeps an allow-list of tags and attributes and drops the rest:
+no scripts or styles, no event handlers, links only to http, https and mailto,
+and images only from a `cid:` (an inline attachment) or from a source the
+caller allows, which is the quoted original's own images. An agent cannot add
+a remote image (a tracking pixel) to a mail it writes.
+
+`html_to_text` reads a body as plain text, for the model and for a signature
+appended to a text mail.
+"""
+
+from __future__ import annotations
+
+import re
+from html import escape
+from html.parser import HTMLParser
+
+#: Allowed tags -> the attributes each may keep.
+_ALLOWED: dict[str, frozenset[str]] = {
+    **{
+        tag: frozenset()
+        for tag in (
+            "p",
+            "br",
+            "div",
+            "span",
+            "b",
+            "strong",
+            "i",
+            "em",
+            "u",
+            "ul",
+            "ol",
+            "li",
+            "table",
+            "tr",
+            "thead",
+            "tbody",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "blockquote",
+        )
+    },
+    "a": frozenset({"href", "title"}),
+    "img": frozenset({"src", "alt", "width", "height"}),
+    "td": frozenset({"colspan", "rowspan"}),
+    "th": frozenset({"colspan", "rowspan"}),
+}
+_VOID = frozenset({"br", "img"})
+#: Dropped together with everything inside them.
+_DROP_CONTENT = frozenset(
+    {
+        "script",
+        "style",
+        "head",
+        "title",
+        "iframe",
+        "object",
+        "embed",
+        "noscript",
+        "template",
+        "svg",
+        "math",
+        "textarea",
+        "select",
+        "frameset",
+        "noembed",
+    }
+)
+_SAFE_HREF = re.compile(r"(?i)^(?:https?://|mailto:)")
+_CONTROL = re.compile(r"[\x00-\x20\x7f]")
+_TAG = re.compile(r"<[a-zA-Z][^>]*>")
+
+
+class _Sanitizer(HTMLParser):
+    def __init__(self, image_sources: frozenset[str]) -> None:
+        super().__init__(convert_charrefs=True)
+        self._images = image_sources
+        self._out: list[str] = []
+        self._open: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _DROP_CONTENT:
+            self._skip += 1
+            return
+        if self._skip or tag not in _ALLOWED:
+            return
+        kept = self._attributes(tag, attrs)
+        if kept is None:
+            return
+        rendered = "".join(f' {name}="{escape(value, quote=True)}"' for name, value in kept)
+        self._out.append(f"<{tag}{rendered}>")
+        if tag not in _VOID:
+            self._open.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _DROP_CONTENT:
+            return
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID and self._open and self._open[-1] == tag:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _DROP_CONTENT:
+            self._skip = max(0, self._skip - 1)
+            return
+        if self._skip or tag not in self._open:
+            return
+        while self._open:
+            name = self._open.pop()
+            self._out.append(f"</{name}>")
+            if name == tag:
+                break
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip:
+            self._out.append(escape(data, quote=False))
+
+    def _attributes(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> list[tuple[str, str]] | None:
+        """The attributes kept, or None when the element itself goes (an
+        image from a source nobody allowed)."""
+        allowed = _ALLOWED[tag]
+        kept: list[tuple[str, str]] = []
+        for name, raw in attrs:
+            value = (raw or "").strip()
+            if name not in allowed:
+                continue
+            if name == "href" and not (_SAFE_HREF.match(value) and not _CONTROL.search(value)):
+                continue
+            if name == "src":
+                continue
+            kept.append((name, value))
+        if tag == "img":
+            src = next(((raw or "").strip() for name, raw in attrs if name == "src"), "")
+            if not (src.lower().startswith("cid:") or (src and src in self._images)):
+                return None
+            kept.insert(0, ("src", src))
+        return kept
+
+    def result(self) -> str:
+        self.close()
+        return "".join(self._out) + "".join(f"</{tag}>" for tag in reversed(self._open))
+
+
+def sanitize_html(html: str, image_sources: frozenset[str] = frozenset()) -> str:
+    """`html` cut down to the allow-list. `image_sources` are the remote
+    image sources that may stay (those of the quoted original)."""
+    parser = _Sanitizer(image_sources)
+    parser.feed(html)
+    return parser.result()
+
+
+class _Images(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.sources: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "img":
+            for name, value in attrs:
+                if name == "src" and value and value.strip():
+                    self.sources.add(value.strip())
+
+
+def image_sources(html: str) -> frozenset[str]:
+    """Every image source an HTML body shows."""
+    parser = _Images()
+    parser.feed(html)
+    parser.close()
+    return frozenset(parser.sources)
+
+
+class _Text(HTMLParser):
+    _BLOCKS = frozenset(
+        {
+            "p",
+            "div",
+            "br",
+            "li",
+            "tr",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "table",
+            "hr",
+            "blockquote",
+        }
+    )
+    _SKIP = frozenset({"script", "style", "head", "title"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._SKIP:
+            self._skip += 1
+        elif tag in self._BLOCKS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._SKIP:
+            self._skip = max(0, self._skip - 1)
+        elif tag in self._BLOCKS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip:
+            self.parts.append(data)
+
+
+def html_to_text(html: str) -> str:
+    parser = _Text()
+    parser.feed(html)
+    parser.close()
+    lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def text_to_html(text: str) -> str:
+    return escape(text, quote=False).replace("\r\n", "\n").replace("\n", "<br>")
+
+
+def looks_like_html(text: str) -> bool:
+    return bool(_TAG.search(text))

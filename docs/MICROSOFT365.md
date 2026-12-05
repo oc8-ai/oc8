@@ -198,6 +198,7 @@ Capas → **Microsoft 365** → *Connect Microsoft 365*.
 | **Sign-in method** | `certificate` (default, needed for SharePoint permissions) or `client_secret` |
 | **Department** | which department's agents get these tools |
 | **Default mailbox** | see below — optional, but usually wanted |
+| **Mail signature** | optional — see [The mail signature](#the-mail-signature) |
 | **SharePoint site IDs** | from step 5, or leave empty |
 
 **Department is not decoration.** Agents are given tools by department. A
@@ -311,6 +312,35 @@ oversight — for a setup where every call should name its target.
 
 The Teams channel listing tool is unaffected: a channel is addressed by team and
 channel ID and has no mailbox.
+
+---
+
+## The mail signature
+
+**Mail signature** on the form is added once at the end of every new mail,
+reply, reply-all and forward the agent writes (`mail_send`, `mail_reply`,
+`mail_reply_all`, `mail_forward`, `mail_create_draft`, `mail_update_draft`).
+It is never added twice: a body that already holds it is left alone.
+
+- Plain text or simple HTML. HTML is cut down to the same allow-list as an HTML
+  mail body (no scripts, styles or event handlers); its own images may stay,
+  so a logo can be linked. On a plain-text mail an HTML signature is added as
+  its text.
+- The field is one line: write `\n` for a line break, e.g.
+  `Best regards\nAnna Example\nContoso GmbH`.
+- It is one signature per connection, kept as the bridge's `MAIL_SIGNATURE`
+  environment variable. Leave the field empty for none.
+
+HTML mail bodies (`html: true`) keep only simple formatting: paragraphs, line
+breaks, bold/italic/underline, lists, tables, headings, quotes, links to
+`http`, `https` and `mailto`, and images from an inline attachment (`cid:`)
+or already shown by the quoted original. Anything else, remote images (a
+tracking pixel) included, is removed before the mail is sent.
+
+Reply-all (`mail_reply_all`) and sending a stored draft (`mail_send_draft`)
+take `recipients`, every address the mail goes to. The call is refused, and
+nothing sent, unless it matches whom the mail would really reach, so an
+approval card always shows everyone a mail goes to.
 
 ---
 

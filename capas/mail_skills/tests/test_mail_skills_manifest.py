@@ -72,7 +72,14 @@ def test_the_scheduled_runs_name_their_skills() -> None:
 _OUTWARD = {
     "email": {"mail_send", "mail_reply", "mail_forward"},
     "google_workspace": {"gmail_send", "gmail_reply", "calendar_respond_to_invite"},
-    "microsoft365": {"mail_send", "mail_reply", "calendar_respond_to_invite"},
+    "microsoft365": {
+        "mail_send",
+        "mail_reply",
+        "mail_reply_all",
+        "mail_forward",
+        "mail_send_draft",
+        "calendar_respond_to_invite",
+    },
 }
 
 
@@ -88,3 +95,18 @@ def test_the_mail_assistant_asks_before_anything_leaves() -> None:
         assert "modify" not in policy["approval_actions"], key
         assert outward <= set(policy["only"]), key
         assert not any("delete" in tool for tool in policy["only"]), key
+
+
+def test_the_mail_assistant_files_and_reads_outlook_mail_unasked() -> None:
+    template = _manifest("personal_mail_assistant").agent_template
+    assert template is not None
+    policy = template.narrowing["tools"]["microsoft365"]
+    unasked = {
+        "mail_list_messages",
+        "mail_get_thread",
+        "mail_update_draft",
+        "mail_flag",
+        "mail_categorize",
+    }
+    assert unasked <= set(policy["only"])
+    assert not unasked & set(policy["approval_actions"])

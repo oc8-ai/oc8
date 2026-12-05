@@ -75,3 +75,41 @@ async def test_mail_search_cannot_reach_another_mailbox(
     monkeypatch.setattr(graph, "get", fake_get)
     with pytest.raises(RuntimeError):
         await mail.mail_search({"query": "x", "userId": "boss@contoso.com"})
+
+
+@pytest.mark.asyncio
+async def test_every_mail_tool_works_on_me_for_a_personal_token(
+    personal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newer mail tools too: each addresses the person's own mailbox."""
+    seen: list[str] = []
+
+    async def record(path: str, *a: object, **k: object) -> dict[str, Any]:
+        seen.append(path)
+        return {
+            "value": [],
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "id": "d1",
+            "isDraft": True,
+            "conversationId": "c1",
+        }
+
+    for verb in ("get", "post", "patch", "delete"):
+        monkeypatch.setattr(graph, verb, record)
+    args = {
+        "query": "q",
+        "messageId": "m1",
+        "draftId": "d1",
+        "subject": "s",
+        "body": "b",
+        "to": ["a@example.com"],
+        "recipients": [],
+        "destinationFolderId": "folder1",
+        "attachmentId": "a1",
+        "status": "flagged",
+        "categories": ["Red"],
+    }
+    for name, handler in mail.CALL_HANDLERS.items():
+        seen.clear()
+        await handler(dict(args))
+        assert seen and all(p.startswith("/me/") for p in seen), (name, seen)

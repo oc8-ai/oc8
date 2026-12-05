@@ -4,12 +4,26 @@ into the SDK's own `types.TextContent`, not this module's job.
 
 Every path is built by `_user.user_base`: `/users/{id}/...` for an app-only
 token, `/me/...` for a person's own. `_user.py` says why.
+
+Bodies are text unless a call asks for `html`; an HTML body is cut down to an
+allow-list first (`mail_html.sanitize_html`). The mailbox signature
+(`MAIL_SIGNATURE`, the setup's `signature_html` field) is appended once to
+every new mail, reply and forward these tools write.
+
+Reply-all and sending a stored draft reach people no other argument names, so
+both take `recipients`: every address the mail goes to, checked against what
+Graph would send it to. The approval card shows the call's arguments, so a
+mismatch is refused before anything leaves.
 """
 
 from __future__ import annotations
 
 import base64
+import os
+import re
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from email.utils import parseaddr
 from typing import Any
 from urllib.parse import quote
 
@@ -18,6 +32,33 @@ from mcp.types import Tool
 from .. import graph
 from .._user import USER_ID_PROPERTY, user_base
 from ..files import ATTACHMENTS_SCHEMA, FileContent, attachment_files
+from ..mail_html import (
+    html_to_text,
+    image_sources,
+    looks_like_html,
+    sanitize_html,
+    text_to_html,
+)
+
+#: Set by the core from the setup form's `signature_html` field. HTML or text;
+#: the form is one line, so a line break is written as `\n`.
+SIGNATURE_ENV = "MAIL_SIGNATURE"
+
+#: What a listing returns per message: enough to choose one, not its body.
+_LIGHT_FIELDS = "id,subject,from,receivedDateTime,isRead,hasAttachments,conversationId,bodyPreview"
+#: One message, read whole.
+_MESSAGE_FIELDS = (
+    "id,subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,"
+    "receivedDateTime,sentDateTime,isRead,isDraft,importance,flag,categories,"
+    "hasAttachments,conversationId,webLink,body"
+)
+_IMPORTANCE = ("low", "normal", "high")
+_FLAG_STATUS = ("flagged", "complete", "notFlagged")
+_ORDER = ("receivedDateTime desc", "receivedDateTime asc")
+#: Graph refuses `$orderby` on a property its `$filter` does not start with;
+#: this clause holds for every message and puts receivedDateTime first.
+_ANY_TIME = "receivedDateTime ge 1900-01-01T00:00:00Z"
+_BODY_OPEN = re.compile(r"<body[^>]*>", re.IGNORECASE)
 
 
 def _segment(value: object, label: str) -> str:
@@ -40,25 +81,300 @@ def _graph_attachments(args: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _bool(args: dict[str, Any], key: str) -> bool | None:
+    value = args.get(key)
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise RuntimeError(f"`{key}` must be true or false.")
+
+
+def _top(value: object, default: int, cap: int) -> int:
+    try:
+        number = int(str(value)) if value not in (None, "") else default
+    except ValueError:
+        number = default
+    return max(1, min(number, cap))
+
+
+def _odata(value: str) -> str:
+    """A string literal inside a `$filter`."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _instant(value: object, label: str) -> datetime:
+    """An ISO 8601 date or time, in UTC (no zone means UTC)."""
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(f"`{label}` must be an ISO 8601 date or time.")
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise RuntimeError(
+            f"`{label}` must be an ISO 8601 date or time, e.g. 2026-12-01T08:00:00Z."
+        ) from exc
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+# --- recipients ------------------------------------------------------------
+
+
+def _recipients(value: object, label: str) -> list[dict[str, Any]]:
+    """Addresses (`a@x.com` or `Ann <a@x.com>`) as Graph recipients."""
+    if value is None:
+        return []
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list):
+        raise RuntimeError(f"`{label}` must be a list of email addresses.")
+    found: list[dict[str, Any]] = []
+    for item in items:
+        name, address = parseaddr(item.strip()) if isinstance(item, str) else ("", "")
+        if "@" not in address:
+            raise RuntimeError(f"`{label}` holds something that is not an email address: {item!r}")
+        entry: dict[str, str] = {"address": address}
+        if name:
+            entry["name"] = name
+        found.append({"emailAddress": entry})
+    return found
+
+
+def _extras(args: dict[str, Any]) -> dict[str, Any]:
+    """cc, bcc and importance, as message properties, when given."""
+    extras: dict[str, Any] = {}
+    for key, prop in (("cc", "ccRecipients"), ("bcc", "bccRecipients")):
+        listed = _recipients(args.get(key), key)
+        if listed:
+            extras[prop] = listed
+    importance = args.get("importance")
+    if importance not in (None, ""):
+        if importance not in _IMPORTANCE:
+            raise RuntimeError("`importance` must be low, normal or high.")
+        extras["importance"] = importance
+    return extras
+
+
+def _addresses(recipients: list[dict[str, Any]]) -> set[str]:
+    return {
+        str(r["emailAddress"]["address"]).casefold()
+        for r in recipients
+        if isinstance(r, dict)
+        and isinstance(r.get("emailAddress"), dict)
+        and r["emailAddress"].get("address")
+    }
+
+
+def _declared(args: dict[str, Any]) -> set[str]:
+    value = args.get("recipients")
+    if not isinstance(value, list):
+        raise RuntimeError(
+            "`recipients` is required: every address the mail goes to (to, cc and bcc)."
+        )
+    return _addresses(_recipients(value, "recipients"))
+
+
+def _check_recipients(message: dict[str, Any], declared: set[str], what: str) -> None:
+    """Refuse when Graph would send `message` to anyone `recipients` did not
+    name, or not to someone it did."""
+    actual: set[str] = set()
+    for prop in ("toRecipients", "ccRecipients", "bccRecipients"):
+        listed = message.get(prop)
+        if isinstance(listed, list):
+            actual |= _addresses(listed)
+    if actual != declared:
+        raise RuntimeError(
+            f"Nothing was sent: {what} goes to {', '.join(sorted(actual)) or 'nobody'}, "
+            f"but `recipients` named {', '.join(sorted(declared)) or 'nobody'}. Call again "
+            "with `recipients` set to exactly these addresses, so the approval shows "
+            "everyone it reaches."
+        )
+
+
+# --- bodies and the signature ----------------------------------------------
+
+
+def _signature() -> str:
+    return os.environ.get(SIGNATURE_ENV, "").replace("\\n", "\n").strip()
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _signature_text(signature: str) -> str:
+    return html_to_text(signature) if looks_like_html(signature) else signature
+
+
+def _signed_text(content: str) -> str:
+    """`content` with the signature at the end, unless it already holds it."""
+    signature = _signature()
+    if not signature:
+        return content
+    text = _signature_text(signature)
+    if _plain(text) in _plain(content):
+        return content
+    return f"{content.rstrip()}\n\n{text}" if content.strip() else text
+
+
+def _signed_html(content: str) -> str:
+    signature = _signature()
+    if not signature:
+        return content
+    if _plain(_signature_text(signature)) in _plain(html_to_text(content)):
+        return content
+    # The operator wrote it, so its own images (a logo) may stay.
+    rendered = (
+        sanitize_html(signature, image_sources(signature))
+        if looks_like_html(signature)
+        else text_to_html(signature)
+    )
+    return f"{content}<br><div>{rendered}</div>"
+
+
+def _body(args: dict[str, Any]) -> dict[str, str]:
+    content = str(args.get("body") or "")
+    if _bool(args, "html"):
+        return {"contentType": "HTML", "content": _signed_html(sanitize_html(content))}
+    return {"contentType": "Text", "content": _signed_text(content)}
+
+
+def _mapping(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _light_draft(message: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": message.get("id"),
+        "subject": message.get("subject"),
+        "webLink": message.get("webLink"),
+        "status": "draft",
+    }
+
+
+# --- reading -----------------------------------------------------------------
+
+
 async def mail_search(args: dict[str, Any]) -> Any:
     base = user_base(args)
-    result = await graph.get(f"{base}/messages", params={"$search": f'"{args["query"]}"'})
+    result = await graph.get(
+        f"{base}/messages",
+        params={"$search": f'"{args["query"]}"', "$select": _LIGHT_FIELDS},
+    )
     return result.get("value", [])
 
 
 async def mail_get(args: dict[str, Any]) -> Any:
+    form = args.get("format") or "text"
+    if form not in ("text", "html"):
+        raise RuntimeError('`format` must be "text" or "html".')
     base = user_base(args)
     message = _segment(args.get("messageId"), "messageId")
-    return await graph.get(f"{base}/messages/{message}")
+    found = await graph.get(f"{base}/messages/{message}", params={"$select": _MESSAGE_FIELDS})
+    body = found.get("body")
+    if (
+        form == "text"
+        and isinstance(body, dict)
+        and str(body.get("contentType", "")).lower() == "html"
+    ):
+        found["body"] = {
+            "contentType": "text",
+            "content": html_to_text(str(body.get("content") or "")),
+        }
+    return found
+
+
+def _filters(given: object) -> list[str]:
+    if given in (None, ""):
+        return []
+    if not isinstance(given, dict):
+        raise RuntimeError("`filter` must be an object.")
+    clauses: list[str] = []
+    if given.get("since") not in (None, ""):
+        since = _instant(given["since"], "filter.since")
+        clauses.append(f"receivedDateTime ge {since.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    sender = given.get("from")
+    if sender not in (None, ""):
+        if not isinstance(sender, str):
+            raise RuntimeError("`filter.from` must be an email address.")
+        clauses.append(f"from/emailAddress/address eq {_odata(sender.strip())}")
+    unread = _bool(given, "unread")
+    if unread is not None:
+        clauses.append(f"isRead eq {'false' if unread else 'true'}")
+    attached = _bool(given, "hasAttachments")
+    if attached is not None:
+        clauses.append(f"hasAttachments eq {'true' if attached else 'false'}")
+    flagged = _bool(given, "flagged")
+    if flagged is not None:
+        clauses.append(f"flag/flagStatus {'eq' if flagged else 'ne'} 'flagged'")
+    return clauses
+
+
+async def mail_list_messages(args: dict[str, Any]) -> Any:
+    folder = _segment(str(args.get("folder") or "inbox"), "folder")
+    order = args.get("orderby") or _ORDER[0]
+    if order not in _ORDER:
+        raise RuntimeError('`orderby` must be "receivedDateTime desc" or "receivedDateTime asc".')
+    clauses = _filters(args.get("filter"))
+    base = user_base(args)
+    params = {
+        "$select": _LIGHT_FIELDS,
+        "$top": str(_top(args.get("top"), 25, 50)),
+        "$orderby": order,
+    }
+    if clauses:
+        if not clauses[0].startswith("receivedDateTime "):
+            clauses.insert(0, _ANY_TIME)
+        params["$filter"] = " and ".join(clauses)
+    result = await graph.get(f"{base}/mailFolders/{folder}/messages", params=params)
+    return result.get("value", [])
+
+
+async def mail_get_thread(args: dict[str, Any]) -> Any:
+    conversation = args.get("conversationId")
+    if not conversation and not args.get("messageId"):
+        raise RuntimeError("`conversationId` or `messageId` is required.")
+    base = user_base(args)
+    if not conversation:
+        message = _segment(args.get("messageId"), "messageId")
+        found = await graph.get(
+            f"{base}/messages/{message}", params={"$select": "id,conversationId"}
+        )
+        conversation = found.get("conversationId")
+        if not conversation:
+            raise RuntimeError("Microsoft Graph named no conversation for this message.")
+    result = await graph.get(
+        f"{base}/messages",
+        params={
+            "$filter": f"{_ANY_TIME} and conversationId eq {_odata(str(conversation))}",
+            # The latest ones, should the thread be longer than `top`.
+            "$orderby": "receivedDateTime desc",
+            "$top": str(_top(args.get("top"), 25, 25)),
+            "$select": f"{_LIGHT_FIELDS},uniqueBody",
+        },
+    )
+    messages = [m for m in result.get("value", []) if isinstance(m, dict)]
+    for item in messages:
+        unique = item.get("uniqueBody")
+        if isinstance(unique, dict):
+            content = str(unique.get("content") or "")
+            html = str(unique.get("contentType", "")).lower() == "html"
+            item["uniqueBody"] = html_to_text(content) if html else content.strip()
+    return sorted(messages, key=lambda m: str(m.get("receivedDateTime") or ""))
+
+
+# --- writing -----------------------------------------------------------------
 
 
 async def mail_send(args: dict[str, Any]) -> Any:
     files = _graph_attachments(args)
+    extras = _extras(args)
     base = user_base(args)
     message: dict[str, Any] = {
         "subject": args["subject"],
-        "body": {"contentType": "Text", "content": args["body"]},
-        "toRecipients": [{"emailAddress": {"address": addr}} for addr in args["to"]],
+        "body": _body(args),
+        "toRecipients": _recipients(args["to"], "to"),
+        **extras,
     }
     if files:
         message["attachments"] = files
@@ -66,28 +382,194 @@ async def mail_send(args: dict[str, Any]) -> Any:
     return {"status": "sent"}
 
 
+async def _discard(base: str, draft: str) -> None:
+    """Remove a reply draft that was not sent; a failure here is not news."""
+    try:
+        await graph.delete(f"{base}/messages/{draft}")
+    except Exception:  # the original error is the one to report
+        pass
+
+
+def _into_body(quoted: str, mine: str) -> str:
+    """`mine` at the top of the quoted draft's body."""
+    opened = _BODY_OPEN.search(quoted)
+    if opened is None:
+        return f"{mine}<br>{quoted}"
+    return f"{quoted[: opened.end()]}{mine}<br>{quoted[opened.end() :]}"
+
+
+async def _send_reply_draft(
+    base: str,
+    draft: dict[str, Any],
+    draft_id: str,
+    args: dict[str, Any],
+    changes: dict[str, Any],
+    files: list[dict[str, Any]],
+) -> None:
+    """Finish a reply draft Graph created (it holds the quoted original) and
+    send it. With `html`, the agent's part goes at the top of the body; the
+    only remote images it may show are the quoted original's own."""
+    patch = dict(changes)
+    if _bool(args, "html"):
+        body = _mapping(draft.get("body"))
+        quoted = str(body.get("content") or "")
+        if str(body.get("contentType", "")).lower() != "html":
+            quoted = text_to_html(quoted)
+        mine = _signed_html(sanitize_html(str(args.get("body") or ""), image_sources(quoted)))
+        patch["body"] = {"contentType": "HTML", "content": _into_body(quoted, mine)}
+    if patch:
+        await graph.patch(f"{base}/messages/{draft_id}", patch)
+    for file in files:
+        await graph.post(f"{base}/messages/{draft_id}/attachments", file)
+    await graph.post(f"{base}/messages/{draft_id}/send")
+
+
 async def mail_reply(args: dict[str, Any]) -> Any:
     files = _graph_attachments(args)
+    extras = _extras(args)
+    html = _bool(args, "html")
     base = user_base(args)
     message = _segment(args.get("messageId"), "messageId")
-    body: dict[str, Any] = {"comment": args["body"]}
-    if files:
-        body["message"] = {"attachments": files}
-    await graph.post(f"{base}/messages/{message}/reply", body)
+    if not html:
+        body: dict[str, Any] = {"comment": _signed_text(str(args.get("body") or ""))}
+        changes = dict(extras)
+        if files:
+            changes["attachments"] = files
+        if changes:
+            body["message"] = changes
+        await graph.post(f"{base}/messages/{message}/reply", body)
+        return {"status": "sent"}
+    draft = await graph.post(f"{base}/messages/{message}/createReply")
+    draft_id = _segment(draft.get("id"), "id of the reply draft")
+    try:
+        await _send_reply_draft(base, draft, draft_id, args, extras, files)
+    except Exception:
+        await _discard(base, draft_id)
+        raise
+    return {"status": "sent"}
+
+
+async def mail_reply_all(args: dict[str, Any]) -> Any:
+    files = _graph_attachments(args)
+    declared = _declared(args)
+    extras = _extras({"importance": args.get("importance")})
+    html = _bool(args, "html")
+    base = user_base(args)
+    message = _segment(args.get("messageId"), "messageId")
+    create = None if html else {"comment": _signed_text(str(args.get("body") or ""))}
+    draft = await graph.post(f"{base}/messages/{message}/createReplyAll", create)
+    draft_id = _segment(draft.get("id"), "id of the reply draft")
+    try:
+        _check_recipients(draft, declared, "this reply-all")
+        await _send_reply_draft(base, draft, draft_id, args, extras, files)
+    except Exception:
+        await _discard(base, draft_id)
+        raise
+    return {"status": "sent"}
+
+
+async def mail_forward(args: dict[str, Any]) -> Any:
+    to = _recipients(args.get("to"), "to")
+    if not to:
+        raise RuntimeError("`to` needs at least one email address.")
+    cc = _recipients(args.get("cc"), "cc")
+    base = user_base(args)
+    message = _segment(args.get("messageId"), "messageId")
+    body: dict[str, Any] = {
+        "toRecipients": to,
+        "comment": _signed_text(str(args.get("comment") or "")),
+    }
+    if cc:
+        body["message"] = {"ccRecipients": cc}
+    await graph.post(f"{base}/messages/{message}/forward", body)
     return {"status": "sent"}
 
 
 async def mail_create_draft(args: dict[str, Any]) -> Any:
     files = _graph_attachments(args)
+    extras = _extras(args)
     base = user_base(args)
     draft: dict[str, Any] = {
         "subject": args["subject"],
-        "body": {"contentType": "Text", "content": args["body"]},
-        "toRecipients": [{"emailAddress": {"address": addr}} for addr in args.get("to", [])],
+        "body": _body(args),
+        "toRecipients": _recipients(args.get("to", []), "to"),
+        **extras,
     }
     if files:
         draft["attachments"] = files
-    return await graph.post(f"{base}/messages", draft)
+    return _light_draft(await graph.post(f"{base}/messages", draft))
+
+
+async def _draft(base: str, draft: str, fields: str) -> dict[str, Any]:
+    found = await graph.get(f"{base}/messages/{draft}", params={"$select": fields})
+    if found.get("isDraft") is not True:
+        raise RuntimeError("This message is not a draft: a sent or received mail stays as it is.")
+    return found
+
+
+async def mail_update_draft(args: dict[str, Any]) -> Any:
+    base = user_base(args)
+    draft_id = _segment(args.get("draftId"), "draftId")
+    html = bool(_bool(args, "html"))
+    found = await _draft(base, draft_id, "id,isDraft,body" if html else "id,isDraft")
+    changes: dict[str, Any] = {}
+    if "subject" in args:
+        changes["subject"] = str(args.get("subject") or "")
+    if "body" in args:
+        if html:
+            # Images the draft already shows (a quoted original) may stay.
+            current = _mapping(found.get("body"))
+            shown = image_sources(str(current.get("content") or ""))
+            content = _signed_html(sanitize_html(str(args.get("body") or ""), shown))
+            changes["body"] = {"contentType": "HTML", "content": content}
+        else:
+            changes["body"] = _body(args)
+    if "to" in args:
+        changes["toRecipients"] = _recipients(args.get("to"), "to")
+    for key, prop in (("cc", "ccRecipients"), ("bcc", "bccRecipients")):
+        if key in args:
+            changes[prop] = _recipients(args.get(key), key)
+    changes.update(_extras({"importance": args.get("importance")}))
+    if not changes:
+        raise RuntimeError("Nothing to change: pass subject, body, to, cc, bcc or importance.")
+    return _light_draft(await graph.patch(f"{base}/messages/{draft_id}", changes))
+
+
+async def mail_send_draft(args: dict[str, Any]) -> Any:
+    declared = _declared(args)
+    base = user_base(args)
+    draft_id = _segment(args.get("draftId"), "draftId")
+    found = await _draft(base, draft_id, "id,isDraft,toRecipients,ccRecipients,bccRecipients")
+    _check_recipients(found, declared, "this draft")
+    await graph.post(f"{base}/messages/{draft_id}/send")
+    return {"status": "sent"}
+
+
+async def mail_flag(args: dict[str, Any]) -> Any:
+    status = args.get("status")
+    if status not in _FLAG_STATUS:
+        raise RuntimeError("`status` must be flagged, complete or notFlagged.")
+    flag: dict[str, Any] = {"flagStatus": status}
+    if args.get("dueDateTime") not in (None, ""):
+        due = _instant(args["dueDateTime"], "dueDateTime")
+        # Graph takes a due date only together with a start date.
+        start = min(datetime.now(UTC), due)
+        flag["startDateTime"] = {"dateTime": start.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"}
+        flag["dueDateTime"] = {"dateTime": due.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"}
+    base = user_base(args)
+    message = _segment(args.get("messageId"), "messageId")
+    updated = await graph.patch(f"{base}/messages/{message}", {"flag": flag})
+    return {"id": updated.get("id"), "flag": updated.get("flag")}
+
+
+async def mail_categorize(args: dict[str, Any]) -> Any:
+    categories = args.get("categories")
+    if not isinstance(categories, list) or not all(isinstance(c, str) for c in categories):
+        raise RuntimeError("`categories` must be a list of category names (empty clears them).")
+    base = user_base(args)
+    message = _segment(args.get("messageId"), "messageId")
+    updated = await graph.patch(f"{base}/messages/{message}", {"categories": categories})
+    return {"id": updated.get("id"), "categories": updated.get("categories")}
 
 
 async def mail_list_attachments(args: dict[str, Any]) -> Any:
@@ -160,148 +642,239 @@ _MAILBOX = (
     "default mailbox when `userId` is omitted."
 )
 
+_ADDRESSES: dict[str, Any] = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": "Email addresses, e.g. a@example.com or Ann Doe <a@example.com>.",
+}
+_IMPORTANCE_PROPERTY: dict[str, Any] = {"type": "string", "enum": list(_IMPORTANCE)}
+_HTML_PROPERTY: dict[str, Any] = {
+    "type": "boolean",
+    "description": (
+        "Write `body` as HTML (default: plain text). Only simple formatting is kept: "
+        "no scripts, styles or remote images."
+    ),
+}
+_RECIPIENTS_PROPERTY: dict[str, Any] = {
+    **_ADDRESSES,
+    "description": (
+        "Every address the mail goes to (to, cc and bcc), exactly. Refused, and nothing "
+        "sent, when it differs from whom the mail would reach."
+    ),
+}
+_COMPOSE: dict[str, Any] = {
+    "cc": _ADDRESSES,
+    "bcc": _ADDRESSES,
+    "importance": _IMPORTANCE_PROPERTY,
+    "html": _HTML_PROPERTY,
+}
+_SIGNED = " The mailbox signature is added when one is configured."
+
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> Tool:
+    return Tool(
+        name=name,
+        description=description + _MAILBOX,
+        inputSchema={
+            "type": "object",
+            "properties": {**properties, **USER_ID_PROPERTY},
+            "required": required,
+        },
+    )
+
+
+_MESSAGE_ID = {"messageId": {"type": "string"}}
 
 TOOLS: list[Tool] = [
-    Tool(
-        name="mail_search",
-        description="Search a mailbox for messages matching a query." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {"query": {"type": "string"}, **USER_ID_PROPERTY},
-            "required": ["query"],
-        },
+    _tool(
+        "mail_search",
+        "Search a mailbox for messages matching a query. Returns light fields; open one "
+        "with mail_get.",
+        {"query": {"type": "string"}},
+        ["query"],
     ),
-    Tool(
-        name="mail_get",
-        description="Get one message by id." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {"messageId": {"type": "string"}, **USER_ID_PROPERTY},
-            "required": ["messageId"],
-        },
-    ),
-    Tool(
-        name="mail_list_attachments",
-        description="List a message's attachments: id, name, type and size." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {"messageId": {"type": "string"}, **USER_ID_PROPERTY},
-            "required": ["messageId"],
-        },
-    ),
-    Tool(
-        name="mail_get_attachment",
-        description=(
-            "Fetch one attachment of a message, with an id from mail_list_attachments. It is "
-            "kept as a file of this run, whose id the result names: pass that id to attach "
-            "it elsewhere." + _MAILBOX
-        ),
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "messageId": {"type": "string"},
-                "attachmentId": {"type": "string"},
-                **USER_ID_PROPERTY,
+    _tool(
+        "mail_list_messages",
+        "List the newest messages of one folder, lightly (no bodies), optionally "
+        "filtered. `folder` is a well-known name (inbox, sentitems, drafts, archive) or "
+        "a folder id from mail_list_folders.",
+        {
+            "folder": {"type": "string", "default": "inbox"},
+            "top": {"type": "integer", "minimum": 1, "maximum": 50, "default": 25},
+            "filter": {
+                "type": "object",
+                "properties": {
+                    "from": {"type": "string", "description": "Sender address."},
+                    "unread": {"type": "boolean"},
+                    "since": {"type": "string", "description": "ISO 8601 date or time."},
+                    "hasAttachments": {"type": "boolean"},
+                    "flagged": {"type": "boolean"},
+                },
             },
-            "required": ["messageId", "attachmentId"],
+            "orderby": {"type": "string", "enum": list(_ORDER)},
         },
+        [],
     ),
-    Tool(
-        name="mail_send",
-        description="Send a new email." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "to": {"type": "array", "items": {"type": "string"}},
-                "subject": {"type": "string"},
-                "body": {"type": "string"},
-                "attachments": ATTACHMENTS_SCHEMA,
-                **USER_ID_PROPERTY,
-            },
-            "required": ["to", "subject", "body"],
+    _tool(
+        "mail_get_thread",
+        "All messages of one conversation, oldest first, each with only its own new "
+        "text (`uniqueBody`). Give `conversationId`, or a `messageId` of the thread.",
+        {
+            "conversationId": {"type": "string"},
+            "messageId": {"type": "string"},
+            "top": {"type": "integer", "minimum": 1, "maximum": 25, "default": 25},
         },
+        [],
     ),
-    Tool(
-        name="mail_reply",
-        description="Reply to an existing message." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "messageId": {"type": "string"},
-                "body": {"type": "string"},
-                "attachments": ATTACHMENTS_SCHEMA,
-                **USER_ID_PROPERTY,
-            },
-            "required": ["messageId", "body"],
+    _tool(
+        "mail_get",
+        'Get one message by id, with its body as plain text. Ask `format: "html"` '
+        "only when the formatting itself matters.",
+        {**_MESSAGE_ID, "format": {"type": "string", "enum": ["text", "html"]}},
+        ["messageId"],
+    ),
+    _tool(
+        "mail_list_attachments",
+        "List a message's attachments: id, name, type and size.",
+        _MESSAGE_ID,
+        ["messageId"],
+    ),
+    _tool(
+        "mail_get_attachment",
+        "Fetch one attachment of a message, with an id from mail_list_attachments. It is "
+        "kept as a file of this run, whose id the result names: pass that id to attach "
+        "it elsewhere.",
+        {**_MESSAGE_ID, "attachmentId": {"type": "string"}},
+        ["messageId", "attachmentId"],
+    ),
+    _tool(
+        "mail_send",
+        "Send a new email." + _SIGNED,
+        {
+            "to": _ADDRESSES,
+            "subject": {"type": "string"},
+            "body": {"type": "string"},
+            **_COMPOSE,
+            "attachments": ATTACHMENTS_SCHEMA,
         },
+        ["to", "subject", "body"],
     ),
-    Tool(
-        name="mail_create_draft",
-        description="Create a draft email without sending it." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "to": {"type": "array", "items": {"type": "string"}},
-                "subject": {"type": "string"},
-                "body": {"type": "string"},
-                "attachments": ATTACHMENTS_SCHEMA,
-                **USER_ID_PROPERTY,
-            },
-            "required": ["subject", "body"],
+    _tool(
+        "mail_reply",
+        "Reply to the sender of a message, quoting it; `cc`/`bcc` add people." + _SIGNED,
+        {
+            **_MESSAGE_ID,
+            "body": {"type": "string"},
+            **_COMPOSE,
+            "attachments": ATTACHMENTS_SCHEMA,
         },
+        ["messageId", "body"],
     ),
-    Tool(
-        name="mail_move",
-        description="Move a message to a different folder." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "messageId": {"type": "string"},
-                "destinationFolderId": {"type": "string"},
-                **USER_ID_PROPERTY,
-            },
-            "required": ["messageId", "destinationFolderId"],
+    _tool(
+        "mail_reply_all",
+        "Reply to the sender and everyone else on a message, quoting it. `recipients` "
+        "lists every address it reaches: the message's from, toRecipients and "
+        "ccRecipients (see mail_get), without this mailbox's own address." + _SIGNED,
+        {
+            **_MESSAGE_ID,
+            "body": {"type": "string"},
+            "recipients": _RECIPIENTS_PROPERTY,
+            "importance": _IMPORTANCE_PROPERTY,
+            "html": _HTML_PROPERTY,
+            "attachments": ATTACHMENTS_SCHEMA,
         },
+        ["messageId", "body", "recipients"],
     ),
-    Tool(
-        name="mail_delete",
-        description="Delete a message." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {"messageId": {"type": "string"}, **USER_ID_PROPERTY},
-            "required": ["messageId"],
+    _tool(
+        "mail_forward",
+        "Forward a message, with its attachments, to new recipients, with an optional "
+        "comment above it." + _SIGNED,
+        {**_MESSAGE_ID, "to": _ADDRESSES, "cc": _ADDRESSES, "comment": {"type": "string"}},
+        ["messageId", "to"],
+    ),
+    _tool(
+        "mail_create_draft",
+        "Create a draft email without sending it." + _SIGNED,
+        {
+            "to": _ADDRESSES,
+            "subject": {"type": "string"},
+            "body": {"type": "string"},
+            **_COMPOSE,
+            "attachments": ATTACHMENTS_SCHEMA,
         },
+        ["subject", "body"],
     ),
-    Tool(
-        name="mail_list_folders",
-        description="List a mailbox's folders." + _MAILBOX,
-        inputSchema={"type": "object", "properties": {**USER_ID_PROPERTY}},
-    ),
-    Tool(
-        name="mail_mark_read",
-        description="Mark a message read or unread." + _MAILBOX,
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "messageId": {"type": "string"},
-                "isRead": {"type": "boolean"},
-                **USER_ID_PROPERTY,
-            },
-            "required": ["messageId"],
+    _tool(
+        "mail_update_draft",
+        "Change a draft: only the fields given change; `body` replaces the whole body, "
+        "and `to`/`cc`/`bcc` replace that list.",
+        {
+            "draftId": {"type": "string"},
+            "subject": {"type": "string"},
+            "body": {"type": "string"},
+            "to": _ADDRESSES,
+            **_COMPOSE,
         },
+        ["draftId"],
+    ),
+    _tool(
+        "mail_send_draft",
+        "Send a draft as it is. `recipients` lists every address the draft goes to "
+        "(its to, cc and bcc).",
+        {"draftId": {"type": "string"}, "recipients": _RECIPIENTS_PROPERTY},
+        ["draftId", "recipients"],
+    ),
+    _tool(
+        "mail_move",
+        "Move a message to a different folder.",
+        {**_MESSAGE_ID, "destinationFolderId": {"type": "string"}},
+        ["messageId", "destinationFolderId"],
+    ),
+    _tool("mail_delete", "Delete a message.", _MESSAGE_ID, ["messageId"]),
+    _tool("mail_list_folders", "List a mailbox's folders.", {}, []),
+    _tool(
+        "mail_mark_read",
+        "Mark a message read or unread.",
+        {**_MESSAGE_ID, "isRead": {"type": "boolean"}},
+        ["messageId"],
+    ),
+    _tool(
+        "mail_flag",
+        "Flag a message for follow-up, mark the flag complete, or clear it.",
+        {
+            **_MESSAGE_ID,
+            "status": {"type": "string", "enum": list(_FLAG_STATUS)},
+            "dueDateTime": {"type": "string", "description": "ISO 8601, UTC when no zone."},
+        },
+        ["messageId", "status"],
+    ),
+    _tool(
+        "mail_categorize",
+        "Set a message's categories (Outlook colour categories, by name); an empty list "
+        "clears them.",
+        {**_MESSAGE_ID, "categories": {"type": "array", "items": {"type": "string"}}},
+        ["messageId", "categories"],
     ),
 ]
 
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "mail_search": mail_search,
+    "mail_list_messages": mail_list_messages,
+    "mail_get_thread": mail_get_thread,
     "mail_get": mail_get,
     "mail_send": mail_send,
     "mail_reply": mail_reply,
+    "mail_reply_all": mail_reply_all,
+    "mail_forward": mail_forward,
     "mail_create_draft": mail_create_draft,
+    "mail_update_draft": mail_update_draft,
+    "mail_send_draft": mail_send_draft,
     "mail_move": mail_move,
     "mail_delete": mail_delete,
     "mail_list_folders": mail_list_folders,
     "mail_mark_read": mail_mark_read,
+    "mail_flag": mail_flag,
+    "mail_categorize": mail_categorize,
     "mail_list_attachments": mail_list_attachments,
     "mail_get_attachment": mail_get_attachment,
 }

@@ -1,0 +1,620 @@
+"""Outlook mail beyond send/reply: cc/bcc, HTML bodies, the mailbox signature,
+reply-all, forward, drafts, flags, categories, folder listings and threads.
+
+Every call goes through graph.py's real client with an `httpx.MockTransport`
+underneath (as tests/test_graph_client.py does), so the URL, query and JSON
+asserted here are what Graph would receive."""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _evict() -> None:
+    names = {"connector", "mcp_bridge"}
+    prefixes = ("connector.", "mcp_bridge.")
+    for stale in [n for n in sys.modules if n in names or n.startswith(prefixes)]:
+        del sys.modules[stale]
+
+
+_evict()
+sys.path.insert(0, str(PLUGIN_ROOT))
+from mcp_bridge._user import DEFAULT_USER_ENV  # noqa: E402
+from mcp_bridge.mail_html import html_to_text, sanitize_html  # noqa: E402
+from mcp_bridge.tools.mail import CALL_HANDLERS, SIGNATURE_ENV, TOOLS  # noqa: E402
+
+sys.path.remove(str(PLUGIN_ROOT))
+_evict()
+
+pytestmark = pytest.mark.asyncio
+BASE = "/users/info@contoso.com"
+
+
+@dataclass
+class Call:
+    method: str
+    path: str
+    params: dict[str, str]
+    body: Any
+
+
+Responder = Callable[[Call], Any]
+
+
+class FakeGraph:
+    """Records every request; answers from `routes` ((method, path) -> JSON
+    or a callable taking the call), and `{}` otherwise."""
+
+    def __init__(self) -> None:
+        self.calls: list[Call] = []
+        self.routes: dict[tuple[str, str], Any] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode().split("?", 1)[0].removeprefix("/v1.0")
+        body = json.loads(request.content) if request.content else None
+        call = Call(request.method, path, dict(request.url.params), body)
+        self.calls.append(call)
+        answer = self.routes.get((request.method, path), {})
+        if callable(answer):
+            answer = answer(call)
+        if answer is None:
+            return httpx.Response(202)
+        return httpx.Response(200, json=answer)
+
+    def only(self, method: str, path: str) -> Call:
+        found = [c for c in self.calls if c.method == method and c.path == path]
+        assert len(found) == 1, (method, path, self.calls)
+        return found[0]
+
+    def paths(self) -> list[tuple[str, str]]:
+        return [(c.method, c.path) for c in self.calls]
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> FakeGraph:
+    graph = FakeGraph()
+    real = httpx.AsyncClient
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(graph)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.setenv("GRAPH_ACCESS_TOKEN", "graph-token")
+    monkeypatch.setenv(DEFAULT_USER_ENV, "info@contoso.com")
+    monkeypatch.delenv("OC8_OAUTH_GRANT", raising=False)
+    monkeypatch.delenv(SIGNATURE_ENV, raising=False)
+    return graph
+
+
+def _addresses(recipients: list[dict[str, Any]]) -> list[str]:
+    return [r["emailAddress"]["address"] for r in recipients]
+
+
+# --- the surface -----------------------------------------------------------
+
+
+def test_the_new_tools_are_declared_with_handlers() -> None:
+    names = {t.name for t in TOOLS}
+    assert {
+        "mail_forward",
+        "mail_reply_all",
+        "mail_list_messages",
+        "mail_get_thread",
+        "mail_send_draft",
+        "mail_update_draft",
+        "mail_flag",
+        "mail_categorize",
+    } <= names
+    assert set(CALL_HANDLERS) == names
+
+
+def test_composing_tools_take_cc_bcc_importance_and_html() -> None:
+    schemas = {t.name: t.input_schema["properties"] for t in TOOLS}
+    for name in ("mail_send", "mail_reply", "mail_create_draft"):
+        for key in ("cc", "bcc", "importance", "html"):
+            assert key in schemas[name], (name, key)
+    assert schemas["mail_send"]["importance"]["enum"] == ["low", "normal", "high"]
+
+
+def test_reply_all_and_send_draft_name_whom_they_reach() -> None:
+    """The approval card shows a call's arguments: a reply-all or a stored
+    draft reaches people none of its arguments would otherwise name."""
+    required = {t.name: t.input_schema.get("required", []) for t in TOOLS}
+    assert "recipients" in required["mail_reply_all"]
+    assert "recipients" in required["mail_send_draft"]
+
+
+# --- send / draft ----------------------------------------------------------
+
+
+async def test_mail_send_carries_cc_bcc_and_importance(fake: FakeGraph) -> None:
+    await CALL_HANDLERS["mail_send"](
+        {
+            "to": ["a@example.com"],
+            "cc": ["Bea Doe <b@example.com>"],
+            "bcc": ["c@example.com"],
+            "subject": "Hello",
+            "body": "World",
+            "importance": "high",
+        }
+    )
+    message = fake.only("POST", f"{BASE}/sendMail").body["message"]
+    assert _addresses(message["toRecipients"]) == ["a@example.com"]
+    assert message["ccRecipients"] == [
+        {"emailAddress": {"address": "b@example.com", "name": "Bea Doe"}}
+    ]
+    assert _addresses(message["bccRecipients"]) == ["c@example.com"]
+    assert message["importance"] == "high"
+    assert message["body"] == {"contentType": "Text", "content": "World"}
+
+
+async def test_an_unknown_importance_is_refused(fake: FakeGraph) -> None:
+    with pytest.raises(RuntimeError, match="importance"):
+        await CALL_HANDLERS["mail_send"](
+            {"to": ["a@example.com"], "subject": "s", "body": "b", "importance": "urgent"}
+        )
+    assert fake.calls == []
+
+
+async def test_a_text_body_stays_text(fake: FakeGraph) -> None:
+    await CALL_HANDLERS["mail_send"](
+        {"to": ["a@example.com"], "subject": "s", "body": "<b>not markup</b>"}
+    )
+    body = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]
+    assert body == {"contentType": "Text", "content": "<b>not markup</b>"}
+
+
+async def test_an_html_body_is_sanitised(fake: FakeGraph) -> None:
+    await CALL_HANDLERS["mail_send"](
+        {
+            "to": ["a@example.com"],
+            "subject": "s",
+            "html": True,
+            "body": (
+                '<p onclick="steal()">Hi <b>there</b></p><script>alert(1)</script>'
+                '<img src="https://tracker.example/p.gif" onerror="x()">'
+                '<img src="cid:logo">'
+                '<a href="javascript:alert(1)">bad</a> <a href="https://ok.example/x">ok</a>'
+                "<style>p{}</style>"
+            ),
+        }
+    )
+    body = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]
+    assert body["contentType"] == "HTML"
+    content = body["content"]
+    assert "<p>Hi <b>there</b></p>" in content
+    for gone in ("script", "alert", "onclick", "onerror", "tracker.example", "javascript", "style"):
+        assert gone not in content, gone
+    assert '<img src="cid:logo">' in content
+    assert '<a href="https://ok.example/x">ok</a>' in content
+    assert "<a>bad</a>" in content
+
+
+async def test_create_draft_carries_cc_and_returns_a_light_result(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages")] = {
+        "id": "d1",
+        "subject": "s",
+        "webLink": "https://outlook.office.com/d1",
+        "body": {"contentType": "text", "content": "x" * 5000},
+    }
+    result = await CALL_HANDLERS["mail_create_draft"](
+        {"to": ["a@example.com"], "cc": ["b@example.com"], "subject": "s", "body": "b"}
+    )
+    draft = fake.only("POST", f"{BASE}/messages").body
+    assert _addresses(draft["ccRecipients"]) == ["b@example.com"]
+    assert result == {
+        "id": "d1",
+        "subject": "s",
+        "webLink": "https://outlook.office.com/d1",
+        "status": "draft",
+    }
+
+
+# --- the signature ---------------------------------------------------------
+
+
+async def test_the_signature_is_appended_to_a_new_mail(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Best regards\\nAnna Example")
+    await CALL_HANDLERS["mail_send"]({"to": ["a@example.com"], "subject": "s", "body": "Hi."})
+    content = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]["content"]
+    assert content == "Hi.\n\nBest regards\nAnna Example"
+
+
+async def test_the_signature_is_not_appended_twice(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Best regards\\nAnna Example")
+    await CALL_HANDLERS["mail_send"](
+        {"to": ["a@example.com"], "subject": "s", "body": "Hi.\n\nBest regards\nAnna Example"}
+    )
+    content = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]["content"]
+    assert content.count("Anna Example") == 1
+
+
+async def test_an_html_signature_on_a_text_mail_becomes_text(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "<p>Best regards<br><b>Anna</b></p>")
+    await CALL_HANDLERS["mail_send"]({"to": ["a@example.com"], "subject": "s", "body": "Hi."})
+    content = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]["content"]
+    assert content == "Hi.\n\nBest regards\nAnna"
+
+
+async def test_the_signature_on_an_html_mail_is_html_and_appended_once(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "<p>Best regards<br><b>Anna</b><script>x()</script></p>")
+    await CALL_HANDLERS["mail_create_draft"](
+        {"to": ["a@example.com"], "subject": "s", "body": "<p>Hi.</p>", "html": True}
+    )
+    content = fake.only("POST", f"{BASE}/messages").body["body"]["content"]
+    assert content.startswith("<p>Hi.</p>")
+    assert content.count("<b>Anna</b>") == 1
+    assert "script" not in content
+
+
+# --- reply / reply-all / forward -------------------------------------------
+
+
+async def test_a_text_reply_carries_cc_bcc_and_the_signature(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    await CALL_HANDLERS["mail_reply"](
+        {"messageId": "m1", "body": "Thanks.", "cc": ["b@example.com"], "bcc": ["c@example.com"]}
+    )
+    sent = fake.only("POST", f"{BASE}/messages/m1/reply").body
+    assert sent["comment"] == "Thanks.\n\nAnna"
+    assert _addresses(sent["message"]["ccRecipients"]) == ["b@example.com"]
+    assert _addresses(sent["message"]["bccRecipients"]) == ["c@example.com"]
+
+
+_QUOTED = (
+    "<html><head><style>p{}</style></head><body><div>From: Ben</div>"
+    '<img src="https://cdn.example/logo.png"><p>Original</p></body></html>'
+)
+
+
+async def test_an_html_reply_keeps_the_quote_and_only_the_quotes_images(
+    fake: FakeGraph,
+) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = {
+        "id": "r1",
+        "body": {"contentType": "html", "content": _QUOTED},
+    }
+    fake.routes[("POST", f"{BASE}/messages/r1/send")] = None
+    await CALL_HANDLERS["mail_reply"](
+        {
+            "messageId": "m1",
+            "html": True,
+            "importance": "low",
+            "body": (
+                '<p>See <img src="https://cdn.example/logo.png"> and '
+                '<img src="https://evil.example/pixel.gif"></p>'
+            ),
+        }
+    )
+    patched = fake.only("PATCH", f"{BASE}/messages/r1").body
+    content = patched["body"]["content"]
+    assert patched["body"]["contentType"] == "HTML"
+    assert patched["importance"] == "low"
+    assert "evil.example" not in content
+    # The agent's part comes first, inside the body, and keeps the image the
+    # quoted original already shows; the quote itself is untouched.
+    assert content.index("<p>See") < content.index("From: Ben")
+    assert content.startswith(
+        '<html><head><style>p{}</style></head><body><p>See <img src="https://cdn.example/logo.png">'
+    )
+    assert content.endswith('<img src="https://cdn.example/logo.png"><p>Original</p></body></html>')
+    assert fake.paths()[-1] == ("POST", f"{BASE}/messages/r1/send")
+    assert ("POST", f"{BASE}/messages/m1/reply") not in fake.paths()
+
+
+def _reply_all_draft(call: Call) -> dict[str, Any]:
+    return {
+        "id": "ra1",
+        "toRecipients": [{"emailAddress": {"address": "Ben@Example.com"}}],
+        "ccRecipients": [{"emailAddress": {"address": "carla@example.com"}}],
+        "body": {"contentType": "html", "content": "<html><body>quoted</body></html>"},
+    }
+
+
+async def test_reply_all_sends_when_the_recipients_match(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    fake.routes[("POST", f"{BASE}/messages/m1/createReplyAll")] = _reply_all_draft
+    fake.routes[("POST", f"{BASE}/messages/ra1/send")] = None
+    result = await CALL_HANDLERS["mail_reply_all"](
+        {
+            "messageId": "m1",
+            "body": "Agreed.",
+            "recipients": ["carla@example.com", "Ben <ben@example.com>"],
+        }
+    )
+    assert result == {"status": "sent"}
+    created = fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body
+    assert created["comment"] == "Agreed.\n\nAnna"
+    assert fake.paths()[-1] == ("POST", f"{BASE}/messages/ra1/send")
+
+
+async def test_reply_all_to_anyone_unshown_sends_nothing(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReplyAll")] = _reply_all_draft
+    with pytest.raises(RuntimeError) as exc:
+        await CALL_HANDLERS["mail_reply_all"](
+            {"messageId": "m1", "body": "Agreed.", "recipients": ["ben@example.com"]}
+        )
+    assert "carla@example.com" in str(exc.value)
+    assert ("DELETE", f"{BASE}/messages/ra1") in fake.paths()
+    assert not any(path.endswith("/send") for _, path in fake.paths())
+
+
+async def test_forward_names_its_recipients_and_signs(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    result = await CALL_HANDLERS["mail_forward"](
+        {"messageId": "m1", "to": ["x@example.com"], "cc": ["y@example.com"], "comment": "FYI"}
+    )
+    assert result == {"status": "sent"}
+    sent = fake.only("POST", f"{BASE}/messages/m1/forward").body
+    assert _addresses(sent["toRecipients"]) == ["x@example.com"]
+    assert _addresses(sent["message"]["ccRecipients"]) == ["y@example.com"]
+    assert sent["comment"] == "FYI\n\nAnna"
+
+
+async def test_forward_needs_a_recipient(fake: FakeGraph) -> None:
+    with pytest.raises(RuntimeError, match="to"):
+        await CALL_HANDLERS["mail_forward"]({"messageId": "m1", "to": []})
+    assert fake.calls == []
+
+
+# --- drafts ----------------------------------------------------------------
+
+
+def _draft(is_draft: bool) -> dict[str, Any]:
+    return {
+        "id": "d1",
+        "isDraft": is_draft,
+        "toRecipients": [{"emailAddress": {"address": "a@example.com"}}],
+        "ccRecipients": [],
+        "bccRecipients": [{"emailAddress": {"address": "b@example.com"}}],
+    }
+
+
+async def test_send_draft_sends_when_the_recipients_match(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True)
+    fake.routes[("POST", f"{BASE}/messages/d1/send")] = None
+    result = await CALL_HANDLERS["mail_send_draft"](
+        {"draftId": "d1", "recipients": ["b@example.com", "A@example.com"]}
+    )
+    assert result == {"status": "sent"}
+    assert "isDraft" in fake.only("GET", f"{BASE}/messages/d1").params["$select"]
+    assert fake.paths()[-1] == ("POST", f"{BASE}/messages/d1/send")
+
+
+async def test_send_draft_refuses_unshown_recipients_and_sent_mail(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True)
+    with pytest.raises(RuntimeError, match=r"b@example\.com"):
+        await CALL_HANDLERS["mail_send_draft"]({"draftId": "d1", "recipients": ["a@example.com"]})
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(False)
+    with pytest.raises(RuntimeError, match="not a draft"):
+        await CALL_HANDLERS["mail_send_draft"](
+            {"draftId": "d1", "recipients": ["a@example.com", "b@example.com"]}
+        )
+    assert not any(path.endswith("/send") for _, path in fake.paths())
+
+
+async def test_update_draft_patches_only_a_draft(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True)
+    fake.routes[("PATCH", f"{BASE}/messages/d1")] = {"id": "d1", "subject": "New", "body": {}}
+    result = await CALL_HANDLERS["mail_update_draft"](
+        {"draftId": "d1", "subject": "New", "body": "Text", "cc": ["c@example.com"]}
+    )
+    patched = fake.only("PATCH", f"{BASE}/messages/d1").body
+    assert patched == {
+        "subject": "New",
+        "body": {"contentType": "Text", "content": "Text"},
+        "ccRecipients": [{"emailAddress": {"address": "c@example.com"}}],
+    }
+    assert result["id"] == "d1" and "body" not in result
+
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(False)
+    with pytest.raises(RuntimeError, match="not a draft"):
+        await CALL_HANDLERS["mail_update_draft"]({"draftId": "d1", "subject": "x"})
+    assert len([p for p in fake.paths() if p[0] == "PATCH"]) == 1
+
+
+# --- flags and categories --------------------------------------------------
+
+
+async def test_flag_sets_status_and_due_date(fake: FakeGraph) -> None:
+    fake.routes[("PATCH", f"{BASE}/messages/m1")] = {"id": "m1", "flag": {"flagStatus": "flagged"}}
+    result = await CALL_HANDLERS["mail_flag"](
+        {"messageId": "m1", "status": "flagged", "dueDateTime": "2026-12-10T09:00:00"}
+    )
+    patched = fake.only("PATCH", f"{BASE}/messages/m1").body
+    assert patched["flag"]["flagStatus"] == "flagged"
+    assert patched["flag"]["dueDateTime"] == {
+        "dateTime": "2026-12-10T09:00:00",
+        "timeZone": "UTC",
+    }
+    assert "startDateTime" in patched["flag"]
+    assert result == {"id": "m1", "flag": {"flagStatus": "flagged"}}
+
+
+async def test_flag_refuses_an_unknown_status(fake: FakeGraph) -> None:
+    with pytest.raises(RuntimeError, match="status"):
+        await CALL_HANDLERS["mail_flag"]({"messageId": "m1", "status": "urgent"})
+    assert fake.calls == []
+
+
+async def test_categorize_sets_the_categories(fake: FakeGraph) -> None:
+    fake.routes[("PATCH", f"{BASE}/messages/m1")] = {"id": "m1", "categories": ["Red"]}
+    result = await CALL_HANDLERS["mail_categorize"]({"messageId": "m1", "categories": ["Red"]})
+    assert fake.only("PATCH", f"{BASE}/messages/m1").body == {"categories": ["Red"]}
+    assert result == {"id": "m1", "categories": ["Red"]}
+
+
+# --- reading, lightly ------------------------------------------------------
+
+_LIGHT = {
+    "id",
+    "subject",
+    "from",
+    "receivedDateTime",
+    "isRead",
+    "hasAttachments",
+    "conversationId",
+    "bodyPreview",
+}
+
+
+async def test_list_messages_reads_one_folder_lightly(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/inbox/messages")] = {"value": [{"id": "m1"}]}
+    result = await CALL_HANDLERS["mail_list_messages"]({"top": 500})
+    call = fake.only("GET", f"{BASE}/mailFolders/inbox/messages")
+    assert set(call.params["$select"].split(",")) >= _LIGHT
+    assert "body" not in call.params["$select"].split(",")
+    assert call.params["$top"] == "50"
+    assert call.params["$orderby"] == "receivedDateTime desc"
+    assert result == [{"id": "m1"}]
+
+
+async def test_list_messages_filters(fake: FakeGraph) -> None:
+    await CALL_HANDLERS["mail_list_messages"](
+        {
+            "folder": "Archive/2026",
+            "top": 5,
+            "filter": {
+                "from": "o'neil@example.com",
+                "unread": True,
+                "since": "2026-12-01T00:00:00Z",
+                "hasAttachments": True,
+                "flagged": True,
+            },
+        }
+    )
+    call = fake.calls[-1]
+    assert call.path == f"{BASE}/mailFolders/Archive%2F2026/messages"
+    assert call.params["$top"] == "5"
+    clauses = call.params["$filter"].split(" and ")
+    # Graph needs the $orderby property first in $filter.
+    assert clauses[0] == "receivedDateTime ge 2026-12-01T00:00:00Z"
+    assert "from/emailAddress/address eq 'o''neil@example.com'" in clauses
+    assert "isRead eq false" in clauses
+    assert "hasAttachments eq true" in clauses
+    assert "flag/flagStatus eq 'flagged'" in clauses
+
+
+async def test_list_messages_refuses_a_bad_since(fake: FakeGraph) -> None:
+    with pytest.raises(RuntimeError, match="since"):
+        await CALL_HANDLERS["mail_list_messages"]({"filter": {"since": "yesterday' or 1 eq 1"}})
+    assert fake.calls == []
+
+
+async def test_get_thread_by_message_is_oldest_first_with_unique_bodies(
+    fake: FakeGraph,
+) -> None:
+    fake.routes[("GET", f"{BASE}/messages/m2")] = {"id": "m2", "conversationId": "c'1"}
+    fake.routes[("GET", f"{BASE}/messages")] = {
+        "value": [
+            {
+                "id": "m2",
+                "receivedDateTime": "2026-12-02T00:00:00Z",
+                "uniqueBody": {"contentType": "html", "content": "<p>Second</p>"},
+            },
+            {
+                "id": "m1",
+                "receivedDateTime": "2026-12-01T00:00:00Z",
+                "uniqueBody": {"contentType": "html", "content": "<p>First</p>"},
+            },
+        ]
+    }
+    result = await CALL_HANDLERS["mail_get_thread"]({"messageId": "m2", "top": 99})
+    listing = fake.only("GET", f"{BASE}/messages")
+    assert "conversationId eq 'c''1'" in listing.params["$filter"]
+    assert listing.params["$top"] == "25"
+    fields = set(listing.params["$select"].split(","))
+    assert fields >= _LIGHT | {"uniqueBody"}
+    assert "body" not in fields
+    assert [m["id"] for m in result] == ["m1", "m2"]
+    assert result[0]["uniqueBody"] == "First"
+
+
+async def test_get_thread_needs_a_conversation_or_message(fake: FakeGraph) -> None:
+    with pytest.raises(RuntimeError, match="conversationId"):
+        await CALL_HANDLERS["mail_get_thread"]({})
+
+
+async def test_mail_get_selects_fields_and_returns_text(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/messages/m1")] = {
+        "id": "m1",
+        "body": {"contentType": "html", "content": "<p>Hello</p><script>x</script><p>World</p>"},
+    }
+    result = await CALL_HANDLERS["mail_get"]({"messageId": "m1"})
+    call = fake.only("GET", f"{BASE}/messages/m1")
+    assert "body" in call.params["$select"].split(",")
+    assert "uniqueBody" not in call.params["$select"]
+    assert result["body"] == {"contentType": "text", "content": "Hello\n\nWorld"}
+
+
+async def test_mail_get_returns_html_on_request(fake: FakeGraph) -> None:
+    html = "<p>Hello</p>"
+    fake.routes[("GET", f"{BASE}/messages/m1")] = {
+        "id": "m1",
+        "body": {"contentType": "html", "content": html},
+    }
+    result = await CALL_HANDLERS["mail_get"]({"messageId": "m1", "format": "html"})
+    assert result["body"] == {"contentType": "html", "content": html}
+
+
+async def test_mail_search_selects_light_fields(fake: FakeGraph) -> None:
+    await CALL_HANDLERS["mail_search"]({"query": "invoice"})
+    call = fake.only("GET", f"{BASE}/messages")
+    assert call.params["$search"] == '"invoice"'
+    assert set(call.params["$select"].split(",")) >= _LIGHT
+    assert "body" not in call.params["$select"].split(",")
+
+
+# --- the sanitiser on its own ---------------------------------------------
+
+
+def test_sanitiser_keeps_the_allow_list_and_drops_the_rest() -> None:
+    dirty = (
+        '<div><h2>T</h2><table><thead><tr><th colspan="2">h</th></tr></thead>'
+        '<tbody><tr><td style="x" rowspan="1">c</td></tr></tbody></table>'
+        '<ul><li>a</li></ul><blockquote>q</blockquote><iframe src="x">in</iframe>'
+        '<a href=" JaVaScRiPt:alert(1)">j</a><a href="mailto:a@example.com">m</a>'
+        '<img src="data:image/png;base64,AAAA"><span onmouseover="x">s</span></div>'
+    )
+    clean = sanitize_html(dirty)
+    assert clean == (
+        '<div><h2>T</h2><table><thead><tr><th colspan="2">h</th></tr></thead>'
+        '<tbody><tr><td rowspan="1">c</td></tr></tbody></table>'
+        "<ul><li>a</li></ul><blockquote>q</blockquote>"
+        '<a>j</a><a href="mailto:a@example.com">m</a>'
+        "<span>s</span></div>"
+    )
+
+
+def test_sanitiser_escapes_text_and_closes_what_it_opened() -> None:
+    assert sanitize_html("<p>1 &lt; 2 <b>bold") == "<p>1 &lt; 2 <b>bold</b></p>"
+    assert sanitize_html("<p>a</b></p>") == "<p>a</p>"
+
+
+def test_html_to_text_drops_markup() -> None:
+    assert html_to_text("<p>A&amp;B</p><style>x</style><br>C") == "A&B\n\nC"
