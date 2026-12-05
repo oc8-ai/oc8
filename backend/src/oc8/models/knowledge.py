@@ -17,7 +17,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from oc8.db.base import Base, TimestampMixin
@@ -82,6 +82,19 @@ class DataSource(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: Human-readable reason for the last "failed" sync. null once
     #: `last_sync_status` is "ok" again, or before the first sync ever ran.
     last_sync_error: Mapped[str | None] = mapped_column(Text)
+    #: Opt-in: when true, retrieval of this source's documents is limited to the
+    #: people the source itself lets read them (`KbDocumentAccess`). Off by
+    #: default, so existing sources keep their behaviour until an admin opts in.
+    follow_source_access: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default=text("false")
+    )
+    #: When the access lists are refreshed on their own, apart from content syncs.
+    access_schedule_cron: Mapped[str | None] = mapped_column(Text)
+    #: When `schedule_cron` last fired (`knowledge.schedule`). null = never;
+    #: the schedule then counts from the source's creation.
+    last_scheduled_sync_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When the access schedule last fired, likewise.
+    last_access_sweep_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(
@@ -155,6 +168,39 @@ class KnowledgeBase(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin)
             unique=True,
             postgresql_where=text("chat_session_id IS NOT NULL AND deleted_at IS NULL"),
         ),
+    )
+
+
+class KbDocumentAccess(Base, PkMixin, TenantMixin):
+    """Who the source lets read one document: its access list, per document.
+
+    Keyed like a document: (kb_id, data_source_id, source_uri). `principals` are
+    opaque strings the connector produced; core only compares them. `complete`
+    says the list is the whole truth -- a row that is not complete grants
+    nothing, so an unreadable or partial list fails closed.
+    """
+
+    __tablename__ = "kb_document_access"
+
+    kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    data_source_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    source_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    principals: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), nullable=False, default=list, server_default=text("'{}'")
+    )
+    complete: Mapped[bool] = mapped_column(nullable=False, default=False)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: dt.datetime.now(dt.UTC),
+        server_default=text("now()"),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "kb_id", "data_source_id", "source_uri", name="uq_kb_document_access_document"
+        ),
+        Index("ix_kb_document_access_principals", "principals", postgresql_using="gin"),
     )
 
 

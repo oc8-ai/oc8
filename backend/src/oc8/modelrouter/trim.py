@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from oc8.modelrouter.http_errors import _NEGATIVE_MAX_TOKENS
 from oc8.modelrouter.streaming import estimate_tokens
-from oc8.modelrouter.types import NeutralMessage, TextPart
+from oc8.modelrouter.types import ImagePart, NeutralMessage, TextPart
 
 #: Said in the transcript itself, in the place the dropped turns were, so the
 #: model can tell the difference between "this never happened" and "I no longer
@@ -32,22 +32,27 @@ NOTICE = (
 )
 
 
+#: What one image counts for in the budget estimate, whatever its size.
+IMAGE_TOKENS = 1500
+
+
 def _cost(message: NeutralMessage) -> int:
     # `content` is a plain string in the common case, but may also be a list
     # of content parts (text mixed with images -- see `oc8.modelrouter.types.
-    # ContentPart`). Only the `TextPart` entries count toward this rough
-    # budget estimate; an `ImagePart`'s own token cost is real but not needed
-    # for a "does this roughly fit" heuristic, so it is simply not counted
-    # here rather than crashing (`text = message.content or ""` followed by
-    # `text += ...` blows up with a `TypeError` the moment `content` is a
-    # non-empty list, since `or` binds `text` to the list itself).
+    # ContentPart`). An image is charged a flat `IMAGE_TOKENS`: providers bill
+    # one by its pixels, not its bytes, and a rough flat figure is what lets a
+    # transcript full of viewed images still be trimmed instead of passing for
+    # free (counting the base64 would overcharge it a hundredfold).
+    images = 0
     if isinstance(message.content, str):
         text = message.content
     else:
         text = "".join(part.text for part in message.content if isinstance(part, TextPart))
+        images = sum(1 for part in message.content if isinstance(part, ImagePart))
     for call in message.tool_calls:
         text += call.name + str(call.arguments)
-    return estimate_tokens(text) + 4  # per-message overhead the wire format adds
+    # +4: per-message overhead the wire format adds.
+    return estimate_tokens(text) + images * IMAGE_TOKENS + 4
 
 
 def trim_to_budget(

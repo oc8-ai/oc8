@@ -29,6 +29,7 @@ Start here if Flows and Handoffs feel abstract:
 | Flows | [flows.md](flows.md) |
 | Capas | [capas.md](capas.md) |
 | Knowledge | [knowledge.md](knowledge.md) |
+| Knowledge — source permissions | [knowledge-source-access.md](knowledge-source-access.md) |
 | Activity | [activity.md](activity.md) |
 | Costs | [costs.md](costs.md) |
 

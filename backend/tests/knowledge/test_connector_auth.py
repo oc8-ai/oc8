@@ -75,7 +75,7 @@ async def test_sync_passes_an_auth_context_for_oauth_sources(
     tenant = uuid.uuid4()
 
     async def _fake_token(
-        db: Any, *, tenant_id: uuid.UUID, connection_id: uuid.UUID
+        db: Any, *, tenant_id: uuid.UUID, connection_id: uuid.UUID, scope: str | None = None
     ) -> str:
         return "token-abc"
 

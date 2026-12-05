@@ -364,3 +364,62 @@ async def test_list_sources_cross_tenant_isolation(app_session: AppSessionFactor
             assert r.status_code == 200, r.text
             assert r.json()["items"] == []
             assert r.json()["totalCount"] == 0
+
+
+@pytest.mark.parametrize("field", ["scheduleCron", "accessScheduleCron"])
+async def test_patch_source_refuses_an_unreadable_schedule(
+    app_session: AppSessionFactory, field: str
+) -> None:
+    """The scheduler could never fire it: refused at the edge, row untouched."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant, name="Keep Name")
+        source_id = ds.id
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with _client(app) as c:
+            r = await c.patch(
+                f"/api/v1/knowledge/sources/{source_id}",
+                json={field: "every night", "name": "Renamed"},
+                headers=_headers(tenant),
+            )
+            assert r.status_code == 400, r.text
+            assert field in r.text and "cron expression" in r.text
+
+    async with app_session(tenant) as db:
+        reloaded = await db.get(m.DataSource, source_id)
+        assert reloaded is not None
+        assert reloaded.name == "Keep Name"
+        assert reloaded.schedule_cron is None
+        assert reloaded.access_schedule_cron is None
+
+
+async def test_patch_source_sets_and_clears_the_access_schedule(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant)
+        source_id = ds.id
+
+    app = create_app()
+    async with LifespanManager(app):
+        async with _client(app) as c:
+            r = await c.patch(
+                f"/api/v1/knowledge/sources/{source_id}",
+                json={"accessScheduleCron": "0 6 * * *"},
+                headers=_headers(tenant),
+            )
+            assert r.status_code == 200, r.text
+            async with app_session(tenant) as db:
+                assert (await db.get(m.DataSource, source_id)).access_schedule_cron == "0 6 * * *"
+            r = await c.patch(
+                f"/api/v1/knowledge/sources/{source_id}",
+                json={"accessScheduleCron": ""},
+                headers=_headers(tenant),
+            )
+            assert r.status_code == 200, r.text
+
+    async with app_session(tenant) as db:
+        assert (await db.get(m.DataSource, source_id)).access_schedule_cron is None

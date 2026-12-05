@@ -173,7 +173,7 @@ async def apply_model_override(
     pinned one -- only when that model is still a chat-enabled model of the
     tenant. Every runtime reads its model through `resolve_version`, so this one
     seam is what makes the in-process engine, the isolated control plane and
-    both gateways agree (and what `control_tools._model_locality` judges
+    both gateways agree (and what `control_tools.pinned_model_locality` judges
     retrieval by)."""
     requested = _requested_override(run)
     if requested is None:

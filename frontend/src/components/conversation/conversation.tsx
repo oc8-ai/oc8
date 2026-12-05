@@ -56,6 +56,8 @@ import { resetPython } from "@/lib/python-reset";
 import { useWatchRuns } from "@/lib/live/provider";
 import type { ReasoningLevel } from "@/lib/reasoning-levels";
 import { useWebChoice, useWebSearchAvailable } from "@/lib/web-search";
+import { useAgentAccessHint } from "@/lib/knowledge-connector-hooks";
+import { SourceAccessHintNotice } from "@/components/knowledge/source-access";
 import { cn } from "@/lib/utils";
 
 import { SidePanelProvider } from "@/edition/slots";
@@ -415,6 +417,9 @@ function ConversationBody(props: ConversationProps) {
   const mayViewBudget = useCan()("budget:view");
   // Also fetched once a conversation is under way, so the "budget is nearly
   // used" reply chip can appear before anyone types /budget.
+  // The agent's bases hold documents shared with people by name, and this
+  // person has not connected their own login there: say so above the composer.
+  const accessHint = useAgentAccessHint(props.agentId).data?.sourceAccessHint ?? null;
   const { data: budget } = useBudgetStatus(null, {
     enabled: showBudget || (mayViewBudget && conv.turns.length > 0),
   });
@@ -1482,8 +1487,9 @@ function ConversationBody(props: ConversationProps) {
               : undefined
           }
           above={
-            modeAbove || pinnedAbove || questionAbove || props.composerAbove ? (
+            modeAbove || pinnedAbove || questionAbove || accessHint || props.composerAbove ? (
               <>
+                {accessHint && <SourceAccessHintNotice hint={accessHint} />}
                 {modeAbove}
                 {pinnedAbove}
                 {questionAbove}

@@ -13,8 +13,8 @@ Row-level security and grants as for the Copilot skill tables (0151).
 Downgrading drops the three tables and the column, and removes rehearsal
 runs so the old source check can be restored.
 
-Revision ID: 0153
-Revises: 0152
+Revision ID: 0155
+Revises: 0154
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0153"
-down_revision: str | None = "0152"
+revision: str = "0155"
+down_revision: str | None = "0154"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.agent import cache_flow, mcp_warm
+from oc8.agent import cache_flow, mcp_warm, view_images
 from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     ENTER_AGENT_MODE,
@@ -34,6 +34,7 @@ from oc8.agent.control_tools import (
     MAX_DELEGATION_DEPTH,  # re-exported for tests/coding/test_engine_delegation.py
     MEMORY_WRITE,
     READ_RESOURCE,
+    ControlOutcome,
     audit_edition_call,
     audited_decision,
     execute_control_tool,
@@ -123,6 +124,7 @@ from oc8.agent.harness.wrap_up import (
     is_empty_step,
     is_followup,
     no_answer,
+    route_terms,
     step_limit_wrap_up_applies,
     wrap_up_applies,
     wrap_up_messages,
@@ -220,6 +222,7 @@ from oc8.modelrouter import (
 from oc8.modelrouter.accumulate import StreamTiming, accumulate_stream
 from oc8.modelrouter.auto_router import (
     AutoRouterError,
+    auto_locality,
     cascade_should_escalate,
     cascade_verify_enabled,
     escalate_auto_router,
@@ -227,7 +230,6 @@ from oc8.modelrouter.auto_router import (
     record_preference_label,
     remember_agent_route,
     resolve_auto_config,
-    tier_map,
 )
 from oc8.modelrouter.keys import resolve_model_base_url
 from oc8.modelrouter.sampling import (
@@ -858,23 +860,20 @@ async def run_agent(
         # Virtual Auto ModelConfig: keep the policy row and resolve a concrete
         # target before each completion (session latch + one-way escalation).
         auto_cfg: m.ModelConfig | None = model_config if is_auto_config(model_config) else None
-        # What the Auto router judges: the person's own message of a chat turn
-        # (`task_text` carries pinned context and a mode directive on top of
-        # it), else the task text of a run nobody typed. A chat turn sent
-        # with nothing typed is judged as nothing typed -- by the size of its
-        # files alone -- never by what the run appended.
-        _route_ctx = (run_row.context if run_row is not None else None) or {}
-        route_turn_text = (
-            str(_route_ctx.get("turn_message") or "")
-            if "turn_message" in _route_ctx
-            else (fallback_terms(_route_ctx)[0] or task_text)
+        # What the Auto router judges (`route_terms`, shared with the isolated
+        # runtime): the person's own message of a chat turn (`task_text`
+        # carries pinned context and a mode directive on top of it), else the
+        # task text of a run nobody typed; a chat turn ignores the agent's
+        # remembered tier.
+        _route = route_terms(
+            run_row.context if run_row is not None else None,
+            source=run_row.source if run_row is not None else None,
+            task_text=task_text,
         )
-        # The text held by files sent with this turn (`chat.files_kb`).
-        route_attached_chars = int(_route_ctx.get("attached_chars") or 0)
-        # A chat turn is judged on its own: the agent's tier remembered from
-        # earlier runs is neither applied to it nor learned from it.
-        # Nor is a rehearsal (test run): it learns nothing about the agent.
-        route_affinity = not (run_row is not None and run_row.source == "chat") and not hooks_off
+        route_turn_text = _route.turn_text
+        route_attached_chars = _route.attached_chars
+        # A rehearsal (test run) learns nothing about the agent either.
+        route_affinity = _route.use_affinity and not hooks_off
         cascade_flag = {"attempted": False, "escalated": False}
         # Mutated in place each step so nested completions see an escalation
         # without rebinding the names they close over.
@@ -886,7 +885,8 @@ async def run_agent(
         elif auto_cfg is not None:
             provider = auto_cfg.provider
             model = auto_cfg.model
-            model_locality = auto_cfg.locality
+            # The router may pick any tier: local only when every tier is.
+            model_locality = await auto_locality(db, auto_cfg)
         else:
             provider = (agent.presentation or {}).get("provider", settings.default_model_provider)
             model = settings.default_model
@@ -896,24 +896,10 @@ async def run_agent(
         # request, so that is what decides whether an attached image can be
         # sent along with it. Resolved here, right alongside the same
         # model_config lookup, rather than deep inside build_run_preamble.
-        if auto_cfg is not None:
-            supports_vision = False
-            try:
-                for cfg_id in tier_map(auto_cfg).values():
-                    tier_cfg = await db.get(m.ModelConfig, cfg_id)
-                    if tier_cfg is not None and bool(
-                        (tier_cfg.params or {}).get("supports_vision", False)
-                    ):
-                        supports_vision = True
-                        break
-            except AutoRouterError:
-                supports_vision = False
-        else:
-            supports_vision = (
-                bool(model_config.params.get("supports_vision", False))
-                if model_config is not None
-                else False
-            )
+        # For an Auto config, whether any of its tiers sees images.
+        supports_vision = await view_images.model_sees_images(
+            db, auto_cfg if auto_cfg is not None else model_config
+        )
         task_images = [
             ImagePart(
                 data=await s3.get_object(entry["bucket_key"]),
@@ -1309,6 +1295,20 @@ async def run_agent(
             resume=resume,
         )
         messages: list[NeutralMessage] = list(preamble.messages)
+
+        def _needs_vision_of(msgs: list[NeutralMessage]) -> bool:
+            """Whether a completion of `msgs` must reach a model that sees
+            images: the task's own -- which the preamble attaches only for a
+            model that sees them (`supports_vision`) -- or one the agent
+            viewed (view_images). Task images a model without vision never
+            gets must not strip its fallbacks that cannot see either."""
+            return (bool(task_images) and supports_vision) or view_images.holds_viewed_image_parts(
+                msgs
+            )
+
+        def _needs_vision() -> bool:
+            return _needs_vision_of(messages)
+
         if run_id is not None:
             # Inputs an earlier leg of this run already received: a leg starts
             # from a fresh conversation, and the stamped rows are the durable
@@ -1503,6 +1503,9 @@ async def run_agent(
                     # The in-process engine is the one runtime with no
                     # /workspace mount of its own -- see offered_tools' docstring.
                     offer_write_output_file=True,
+                    # No /workspace either: view_images names the run's files.
+                    offer_view_images=supports_vision,
+                    view_images_from=view_images.FROM_RUN_FILES,
                     chat_mode=chat_mode,
                     copilot_door=(
                         door_of(run_row.context)
@@ -1947,6 +1950,7 @@ async def run_agent(
                             ),
                             request_id=req_id,
                             contains_restricted=contains_restricted,
+                            needs_vision=_needs_vision(),
                         ),
                         on_text=_live_token_delta,
                     )
@@ -2474,36 +2478,68 @@ async def run_agent(
                 )
                 harness.state.tool_catalog = catalog
                 if auto_cfg is not None:
-                    try:
-                        model_config, _route = await resolve_auto_config(
+                    route_error: AutoRouterError | None = None
+                    routed_cfg: m.ModelConfig | None = None
+
+                    async def _route_to_tier(
+                        msgs: list[NeutralMessage],
+                        routing_cfg: m.ModelConfig = auto_cfg,
+                        offered: list[NeutralTool] = resolved_tools,
+                    ) -> m.ModelConfig:
+                        cfg, _decision = await resolve_auto_config(
                             db,
-                            auto_cfg,
+                            routing_cfg,
                             tenant_id=tenant_id,
                             agent_id=agent.id,
                             run=run_row,
                             agent=agent,
-                            messages=messages,
-                            tools=resolved_tools,
+                            messages=msgs,
+                            tools=offered,
                             turn_text=route_turn_text,
                             attached_chars=route_attached_chars,
                             use_affinity=route_affinity,
-                            needs_vision=bool(task_images),
+                            needs_vision=_needs_vision_of(msgs),
                             contains_restricted=contains_restricted,
                         )
+                        return cfg
+
+                    try:
+                        routed_cfg = await _route_to_tier(messages)
                     except AutoRouterError as exc:
+                        route_error = exc
+                        # Is it the images the agent viewed? Route again
+                        # without them: when a tier takes that, vision was the
+                        # reason, and each becomes a note the model reads (an
+                        # error, never a silent drop). Otherwise the run fails
+                        # with the router's own reason, the messages untouched.
+                        without = list(messages)
+                        if (
+                            _needs_vision_of(messages)
+                            and view_images.drop_viewed_image_parts(
+                                without, view_images.NO_VISION_TIER
+                            )
+                            and not _needs_vision_of(without)
+                        ):
+                            try:
+                                routed_cfg = await _route_to_tier(without)
+                            except AutoRouterError as again:
+                                route_error = again
+                            else:
+                                messages[:] = without
+                    if routed_cfg is None:
                         task.state = "failed"
                         await record_activity(
                             db,
                             tenant_id=tenant_id,
                             agent_id=agent.id,
                             status="warning",
-                            message=f"{agent.name}: auto router misconfigured: {exc}",
+                            message=f"{agent.name}: auto router misconfigured: {route_error}",
                         )
                         return RunResult(
                             task.id,
                             agent.id,
                             "failed",
-                            f"Auto model router misconfigured: {exc}",
+                            f"Auto model router misconfigured: {route_error}",
                             tool_trace,
                             steps,
                             pending_runs,
@@ -2512,6 +2548,7 @@ async def run_agent(
                             step_timings,
                             contains_restricted=contains_restricted,
                         )
+                    model_config = routed_cfg
                     provider = model_config.provider
                     model = model_config.model
                     model_locality = model_config.locality
@@ -2560,6 +2597,7 @@ async def run_agent(
                             params=sampling_params,
                             request_id=req_id,
                             contains_restricted=contains_restricted,
+                            needs_vision=_needs_vision(),
                         ),
                         on_text=_live_token_delta if publish else None,
                         on_reasoning=_live_reasoning_delta if publish else None,
@@ -2755,7 +2793,7 @@ async def run_agent(
                             turn_text=route_turn_text,
                             attached_chars=route_attached_chars,
                             use_affinity=route_affinity,
-                            needs_vision=bool(task_images),
+                            needs_vision=_needs_vision(),
                             contains_restricted=contains_restricted,
                         )
                         if bumped is None:
@@ -3179,6 +3217,10 @@ async def run_agent(
                     call_value_spec = merged
                 step_had_tool_error = False
                 step_tool_wait_ms = 0
+                # Images view_images showed this turn, appended as ONE user
+                # message after the last tool result (no provider takes an
+                # image in a tool result).
+                turn_viewed: list[view_images.ViewedImage] = []
                 # Spec §3.5: a turn's LEADING run of ALLOW-decision, read-tier,
                 # non-control, non-outward tool calls dispatches concurrently
                 # (bounded) when this connection's caps say the model can
@@ -3575,7 +3617,7 @@ async def run_agent(
                                     turn_text=route_turn_text,
                                     attached_chars=route_attached_chars,
                                     use_affinity=route_affinity,
-                                    needs_vision=bool(task_images),
+                                    needs_vision=_needs_vision(),
                                     contains_restricted=contains_restricted,
                                 )
                                 if bumped is not None:
@@ -4021,9 +4063,40 @@ async def run_agent(
                             if access_identity is not None
                             else ""
                         )
+                        # view_images reads the run's files here, the
+                        # engine's stand-in for what the isolated shell does
+                        # with /workspace; the dispatch checks them again. A
+                        # call that is not allowed (a mode's refusal) reads
+                        # nothing: the dispatch answers it with the denial.
+                        view_local: dict[str, Any] | None = None
+                        view_refusal: str | None = None
+                        if (
+                            simulated is None
+                            and tc.name == view_images.VIEW_IMAGES
+                            and auth_tc.name == tc.name
+                            and decision.effect is Effect.ALLOW
+                        ):
+                            run_files = current_run_files()
+                            if not any(t.name == tc.name for t in _offered()):
+                                view_refusal = (
+                                    "view_images is not available here: it needs a model "
+                                    "that can see images."
+                                )
+                            elif run_files is None:
+                                view_refusal = "view_images needs a run with files."
+                            else:
+                                read = await view_images.read_run_images(
+                                    db, run_files, tc.arguments
+                                )
+                                if isinstance(read, str):
+                                    view_refusal = read
+                                else:
+                                    view_local = read
                         control = (
                             None
                             if simulated is not None
+                            else ControlOutcome(output=f"ERROR: {view_refusal}")
+                            if view_refusal is not None
                             else await execute_control_tool(
                                 db,
                                 tenant_id=tenant_id,
@@ -4043,6 +4116,7 @@ async def run_agent(
                                 ],
                                 edition_offer=edition,
                                 direct_read_conn=direct_read_conn,
+                                local_result=view_local,
                             )
                         )
                         if control is not None:
@@ -4070,6 +4144,9 @@ async def run_agent(
                                 )
                                 output = simulated.output
                                 control.suspend = None
+                            if control.images:
+                                # Shown after every tool result of the turn.
+                                turn_viewed.extend(control.images)
                             if control.output.startswith("ERROR:"):
                                 tool_error = ToolError(
                                     kind="control",
@@ -4627,7 +4704,7 @@ async def run_agent(
                                 turn_text=route_turn_text,
                                 attached_chars=route_attached_chars,
                                 use_affinity=route_affinity,
-                                needs_vision=bool(task_images),
+                                needs_vision=_needs_vision(),
                                 contains_restricted=contains_restricted,
                             )
                             if bumped is not None:
@@ -4738,6 +4815,17 @@ async def run_agent(
                         if checkpoint is not None:
                             checkpoint_trace_delta = []
                             tokens_since_checkpoint = 0
+
+                if turn_viewed:
+                    messages.append(
+                        NeutralMessage(
+                            role="user",
+                            content=view_images.viewed_images_parts(
+                                view_images.queue_viewed_images([], turn_viewed)
+                            ),
+                        )
+                    )
+                    view_images.cap_viewed_image_parts(messages)
 
                 if cached_result is None and step_had_tool_error:
                     await cache_flow.invalidate(key)

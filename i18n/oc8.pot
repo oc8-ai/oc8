@@ -5,6 +5,9 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+msgid " — from the last check on {time}: "
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -47,7 +50,13 @@ msgstr ""
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
+msgid "{count} chunks not shown: the source does not let you read them."
+msgstr ""
+
 msgid "{count} departments"
+msgstr ""
+
+msgid "{count} hidden from everyone"
 msgstr ""
 
 msgid "{count} tool selected"
@@ -105,6 +114,9 @@ msgid "{tools}: {name} can use it once the department turns it on in its tool se
 msgstr ""
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
+msgstr ""
+
+msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
 msgstr ""
 
 msgid "/do carry out the plan above"
@@ -263,6 +275,18 @@ msgstr ""
 msgid "access and tools"
 msgstr ""
 
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
 msgid "Access saved."
 msgstr ""
 
@@ -318,6 +342,9 @@ msgid "Add a model configuration"
 msgstr ""
 
 msgid "Add a passkey"
+msgstr ""
+
+msgid "Add a test case first."
 msgstr ""
 
 msgid "Add another provider"
@@ -608,6 +635,9 @@ msgstr ""
 msgid "Amount (USD)"
 msgstr ""
 
+msgid "An agent can have at most 50 test cases."
+msgstr ""
+
 msgid "An agent has at most {n} triggers on one event."
 msgstr ""
 
@@ -626,6 +656,9 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
+msgid "an earlier configuration"
+msgstr ""
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr ""
 
@@ -642,6 +675,9 @@ msgid "Another tool already has this name."
 msgstr ""
 
 msgid "Answer"
+msgstr ""
+
+msgid "Answer and tool results are only visible to people who may see this agent's runs."
 msgstr ""
 
 msgid "Answer feedback"
@@ -813,6 +849,9 @@ msgid "Archive file"
 msgstr ""
 
 msgid "Archive flow?"
+msgstr ""
+
+msgid "Archive test case"
 msgstr ""
 
 msgid "Archived"
@@ -1082,6 +1121,9 @@ msgstr ""
 msgid "Block — hard stop"
 msgstr ""
 
+msgid "Block publishing"
+msgstr ""
+
 msgid "Browse content →"
 msgstr ""
 
@@ -1179,6 +1221,9 @@ msgid "Cascade verify"
 msgstr ""
 
 msgid "Category"
+msgstr ""
+
+msgid "Certificate copied."
 msgstr ""
 
 msgid "Change"
@@ -1376,6 +1421,9 @@ msgstr ""
 msgid "Cited sources"
 msgstr ""
 
+msgid "classic site group"
+msgstr ""
+
 msgid "Clear the assignment — their token decides again"
 msgstr ""
 
@@ -1533,6 +1581,12 @@ msgid "Connect model"
 msgstr ""
 
 msgid "Connect now →"
+msgstr ""
+
+msgid "Connect your Microsoft account to see documents shared with you."
+msgstr ""
+
+msgid "Connect your own account at this source to see documents shared with you."
 msgstr ""
 
 msgid "Connect your own MCP server or a REST API."
@@ -1964,6 +2018,9 @@ msgstr ""
 msgid "Could not update your name."
 msgstr ""
 
+msgid "Couldn't archive the test case"
+msgstr ""
+
 msgid "Couldn't assign knowledge base"
 msgstr ""
 
@@ -1971,6 +2028,9 @@ msgid "Couldn't assign skill"
 msgstr ""
 
 msgid "Couldn't cancel run"
+msgstr ""
+
+msgid "Couldn't change the test gate"
 msgstr ""
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
@@ -2051,6 +2111,9 @@ msgstr ""
 msgid "Couldn't save instructions"
 msgstr ""
 
+msgid "Couldn't save the test case"
+msgstr ""
+
 msgid "Couldn't save the trigger"
 msgstr ""
 
@@ -2064,6 +2127,9 @@ msgid "Couldn't share the dashboard"
 msgstr ""
 
 msgid "Couldn't start run"
+msgstr ""
+
+msgid "Couldn't start the tests"
 msgstr ""
 
 msgid "Couldn't turn the skill off"
@@ -2178,6 +2244,9 @@ msgid "Cross-department handoffs — contracts, gates, provenance."
 msgstr ""
 
 msgid "CSV downloaded to your device."
+msgstr ""
+
+msgid "current configuration"
 msgstr ""
 
 msgid "Current model"
@@ -2585,6 +2654,9 @@ msgstr ""
 msgid "Download"
 msgstr ""
 
+msgid "Download .cer"
+msgstr ""
+
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr ""
 
@@ -2595,6 +2667,9 @@ msgid "Download failed."
 msgstr ""
 
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
+msgstr ""
+
+msgid "Draft not tested yet"
 msgstr ""
 
 msgid "Draft with copilot"
@@ -2700,6 +2775,9 @@ msgid "Edit queued message"
 msgstr ""
 
 msgid "Edit skill"
+msgstr ""
+
+msgid "Edit test case"
 msgstr ""
 
 msgid "Edit: {name}"
@@ -2903,6 +2981,9 @@ msgstr ""
 msgid "Expand sidebar"
 msgstr ""
 
+msgid "Expectation"
+msgstr ""
+
 msgid "Expired"
 msgstr ""
 
@@ -3045,6 +3126,9 @@ msgid "Folders"
 msgstr ""
 
 msgid "Follow default"
+msgstr ""
+
+msgid "Follow source permissions"
 msgstr ""
 
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
@@ -3470,6 +3554,9 @@ msgstr ""
 msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
+msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
 msgid "its model configuration"
 msgstr ""
 
@@ -3486,6 +3573,9 @@ msgid "Its skills and the tools the department offers."
 msgstr ""
 
 msgid "Judge against this department's model"
+msgstr ""
+
+msgid "Judge's reason"
 msgstr ""
 
 msgid "Judging against your number for this look only — nothing is saved."
@@ -3548,7 +3638,13 @@ msgstr ""
 msgid "Last checked {time}"
 msgstr ""
 
+msgid "Last permission check: {when} · {status}"
+msgstr ""
+
 msgid "Last run"
+msgstr ""
+
+msgid "Last run · "
 msgstr ""
 
 msgid "Last skipped {time}: {reason}"
@@ -3818,6 +3914,9 @@ msgstr ""
 msgid "manual"
 msgstr ""
 
+msgid "manual sync"
+msgstr ""
+
 msgid "Map each complexity tier to an existing model config. At least one is required."
 msgstr ""
 
@@ -3873,6 +3972,9 @@ msgid "Memory deleted"
 msgstr ""
 
 msgid "Message"
+msgstr ""
+
+msgid "Message to the agent"
 msgstr ""
 
 msgid "Messages to this run"
@@ -4142,6 +4244,9 @@ msgstr ""
 msgid "New task"
 msgstr ""
 
+msgid "New test case"
+msgstr ""
+
 msgid "New trigger"
 msgstr ""
 
@@ -4385,6 +4490,12 @@ msgstr ""
 msgid "No output."
 msgstr ""
 
+msgid "No permission check yet."
+msgstr ""
+
+msgid "no permissions delivered"
+msgstr ""
+
 msgid "No person"
 msgstr ""
 
@@ -4449,6 +4560,9 @@ msgid "No tasks yet — start one below."
 msgstr ""
 
 msgid "No template matches your search."
+msgstr ""
+
+msgid "No test cases yet. Add one to check what the agent answers."
 msgstr ""
 
 msgid "No token usage in this period."
@@ -4550,6 +4664,9 @@ msgstr ""
 msgid "Not enabled"
 msgstr ""
 
+msgid "Not every test passes. You can still publish."
+msgstr ""
+
 msgid "not for people"
 msgstr ""
 
@@ -4563,6 +4680,9 @@ msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr ""
 
 msgid "Not restored:"
+msgstr ""
+
+msgid "Not run yet"
 msgstr ""
 
 msgid "not set"
@@ -4691,6 +4811,9 @@ msgstr ""
 msgid "Office"
 msgstr ""
 
+msgid "ok"
+msgstr ""
+
 msgid "OK"
 msgstr ""
 
@@ -4721,6 +4844,9 @@ msgstr ""
 msgid "Once"
 msgstr ""
 
+msgid "Once it is uploaded, verify it: oc8 signs in with it once."
+msgstr ""
+
 msgid "One sentence"
 msgstr ""
 
@@ -4740,6 +4866,9 @@ msgid "Only members who set up a second factor will be asked for it; the others 
 msgstr ""
 
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
+msgstr ""
+
+msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
 msgid "Only the beginning of the answer is shown."
@@ -4931,6 +5060,9 @@ msgstr ""
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
 
+msgid "Passed"
+msgstr ""
+
 msgid "Passkey or security key"
 msgstr ""
 
@@ -5010,6 +5142,9 @@ msgid "Permanently remove this department and every agent in it."
 msgstr ""
 
 msgid "Permission"
+msgstr ""
+
+msgid "permissions unreadable"
 msgstr ""
 
 msgid "Person"
@@ -5213,10 +5348,16 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
+msgid "Publish gate"
+msgstr ""
+
 msgid "Published"
 msgstr ""
 
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Publishing is blocked until all tests pass"
 msgstr ""
 
 msgid "Push"
@@ -5675,6 +5816,9 @@ msgstr ""
 msgid "Run agent"
 msgstr ""
 
+msgid "Run all"
+msgstr ""
+
 msgid "Run details"
 msgstr ""
 
@@ -5696,10 +5840,16 @@ msgstr ""
 msgid "Run test call"
 msgstr ""
 
+msgid "Run tests"
+msgstr ""
+
 msgid "running"
 msgstr ""
 
 msgid "Running"
+msgstr ""
+
+msgid "Running · "
 msgstr ""
 
 msgid "Running a command"
@@ -5756,6 +5906,9 @@ msgstr ""
 msgid "Save sampling settings"
 msgstr ""
 
+msgid "Save test case"
+msgstr ""
+
 msgid "Save the schedule again"
 msgstr ""
 
@@ -5787,6 +5940,9 @@ msgid "Saved presets"
 msgstr ""
 
 msgid "Saving failed. Please try again."
+msgstr ""
+
+msgid "Saving starts a permission check right away."
 msgstr ""
 
 msgid "Saving…"
@@ -6227,10 +6383,16 @@ msgstr ""
 msgid "Similar chunks"
 msgstr ""
 
+msgid "simulated"
+msgstr ""
+
 msgid "Since"
 msgstr ""
 
 msgid "Since creation"
+msgstr ""
+
+msgid "site user without directory id"
 msgstr ""
 
 msgid "Skill assigned"
@@ -6599,6 +6761,9 @@ msgstr ""
 msgid "Test an MCP connection"
 msgstr ""
 
+msgid "Test case"
+msgstr ""
+
 msgid "Test connection"
 msgstr ""
 
@@ -6608,7 +6773,31 @@ msgstr ""
 msgid "Test now"
 msgstr ""
 
+msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
 msgid "Testing…"
+msgstr ""
+
+msgid "Tests"
+msgstr ""
+
+msgid "Tests are already running."
+msgstr ""
+
+msgid "Tests are not available for this runtime"
+msgstr ""
+
+msgid "Tests check the agent's configuration; documents and skill files are not covered."
+msgstr ""
+
+msgid "Tests could not run"
+msgstr ""
+
+msgid "tests running"
+msgstr ""
+
+msgid "Tests running…"
 msgstr ""
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -6726,6 +6915,9 @@ msgid "The call could not be made."
 msgstr ""
 
 msgid "The call worked."
+msgstr ""
+
+msgid "The certificate is not accepted yet. Check the upload and try again."
 msgstr ""
 
 msgid "The chat was not changed. Try again."
@@ -7121,6 +7313,9 @@ msgstr ""
 msgid "This cannot be undone."
 msgstr ""
 
+msgid "This case has not run yet."
+msgstr ""
+
 msgid "This chat belongs to "
 msgstr ""
 
@@ -7137,6 +7332,9 @@ msgid "This connection is in no department, so no agent gets its tools yet. Some
 msgstr ""
 
 msgid "This connection is not set up yet. Please contact your administrator."
+msgstr ""
+
+msgid "This connection stops working until the certificate is verified."
 msgstr ""
 
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
@@ -7361,6 +7559,12 @@ msgstr ""
 msgid "Throttle — slow requests"
 msgstr ""
 
+msgid "Thumbprint (SHA-1)"
+msgstr ""
+
+msgid "Thumbprint (SHA-256)"
+msgstr ""
+
 msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
@@ -7454,6 +7658,9 @@ msgstr ""
 msgid "tool access and guardrails"
 msgstr ""
 
+msgid "Tool calls"
+msgstr ""
+
 msgid "tools"
 msgstr ""
 
@@ -7536,6 +7743,9 @@ msgid "Turn on for this agent"
 msgstr ""
 
 msgid "Turned off for this department: the agent can use it once the department turns it on."
+msgstr ""
+
+msgid "Turning this off shows these documents to everyone who can use this knowledge base."
 msgstr ""
 
 msgid "Turning your dictation into text …"
@@ -7631,6 +7841,9 @@ msgstr ""
 msgid "Upload file"
 msgstr ""
 
+msgid "Upload this certificate to your app registration (Certificates & secrets)."
+msgstr ""
+
 msgid "Uploading …"
 msgstr ""
 
@@ -7659,6 +7872,9 @@ msgid "USD per 1M tokens — managed by your platform operator"
 msgstr ""
 
 msgid "Use a backup code"
+msgstr ""
+
+msgid "Use as test case"
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
@@ -7883,6 +8099,9 @@ msgstr ""
 msgid "Wants to change something in {connection}"
 msgstr ""
 
+msgid "Warn when publishing"
+msgstr ""
+
 msgid "warning"
 msgstr ""
 
@@ -7941,6 +8160,9 @@ msgid "Weekly on {day} at {time}"
 msgstr ""
 
 msgid "Weekly oversight report"
+msgstr ""
+
+msgid "What a good answer does"
 msgstr ""
 
 msgid "What are you working on for me?"
@@ -8004,6 +8226,9 @@ msgid "When it works"
 msgstr ""
 
 msgid "When it works, then go live."
+msgstr ""
+
+msgid "When tests fail"
 msgstr ""
 
 msgid "when this agent runs"
@@ -8091,6 +8316,18 @@ msgid "Working…"
 msgstr ""
 
 msgid "Workspace starting"
+msgstr ""
+
+msgid "would ask for approval"
+msgstr ""
+
+msgid "would ask for web access"
+msgstr ""
+
+msgid "would ask the user"
+msgstr ""
+
+msgid "would need a connected account"
 msgstr ""
 
 msgid "Write the steps your Copilot should follow."

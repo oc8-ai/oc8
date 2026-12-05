@@ -22,6 +22,7 @@ from oc8.chat.temporary import purge_all_temporary_chats
 from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
 from oc8.knowledge.reconcile import sweep_knowledge_deletions
+from oc8.knowledge.schedule import run_source_schedules
 from oc8.notifications.service import prune_read_notifications
 from oc8.records.registry import prune_expired_links
 from oc8.runtime.reconcile import (
@@ -86,6 +87,8 @@ async def run_worker_housekeeping() -> None:
     12. grade test runs that ended ungraded and fail test suites running for
         more than 30 minutes -- after 1, so a test run closed this tick is
         graded now.
+    13. queue the knowledge source syncs and access sweeps that are due
+        (`knowledge.schedule`); the ingestion worker runs them.
 
     Only the run queue gets these -- an ingestion job has no containers, no
     agent to free and no evidence on disk. A sandbox runtime syncs its own
@@ -103,6 +106,7 @@ async def run_worker_housekeeping() -> None:
     await _run("prune_usage_counters", prune_all_usage_counters)
     await _run("purge_temporary_chats", purge_all_temporary_chats)
     await _run("sweep_agent_test_suites", sweep_all_suites)
+    await _run("run_source_schedules", run_source_schedules)
 
 
 __all__ = ["run_worker_housekeeping", "run_worker_startup"]

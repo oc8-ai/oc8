@@ -155,6 +155,7 @@ def test_the_setup_form_survived_the_split_intact() -> None:
     assert manifest.setup.title == "Connect Microsoft 365"
     assert [f.key for f in manifest.setup.fields] == [
         "app",
+        "auth_method",
         "department",
         "default_user",
         "site_ids",
@@ -164,6 +165,11 @@ def test_the_setup_form_survived_the_split_intact() -> None:
     assert manifest.setup.oauth_provision.provider == "microsoft"
     assert manifest.setup.oauth_provision.connector_type == "microsoft365_files"
     assert manifest.setup.oauth_provision.drive_ids_field == "drive_ids"
+    auth_method = next(f for f in manifest.setup.fields if f.key == "auth_method")
+    assert auth_method.kind == "select"
+    assert auth_method.options == ["certificate", "client_secret"]
+    # Left empty, an existing connection keeps its sign-in method.
+    assert not auth_method.required
 
 
 def test_the_five_presets_and_five_library_entries_survived_the_split() -> None:
@@ -212,7 +218,7 @@ def test_guardrail_only_lists_reference_real_tool_names() -> None:
 
 
 def test_the_capa_version() -> None:
-    assert _manifest().version == "1.5.0"
+    assert _manifest().version == "1.8.0"
 
 
 def test_it_declares_mail_received_as_a_polled_event_on_the_default_mailbox() -> None:

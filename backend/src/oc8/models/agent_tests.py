@@ -1,6 +1,6 @@
 """Agent tests: the cases an owner keeps for an agent, the suite runs that
 replay them against a pinned version, and one result per case and run
-(migration 0153). Read and written only through `oc8.agent_tests`."""
+(migration 0155). Read and written only through `oc8.agent_tests`."""
 
 from __future__ import annotations
 

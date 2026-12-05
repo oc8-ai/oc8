@@ -111,7 +111,9 @@ async def test_base_source_ids_reflect_real_ingested_sources(
             assert r.status_code == 200, r.text
             assert r.json()["sourceIds"] == []
 
-            r = await client.get("/api/v1/knowledge/bases", headers=headers)
+            # The tenant is shared with other test files, so the base may sit
+            # past the first default page.
+            r = await client.get("/api/v1/knowledge/bases?limit=200", headers=headers)
             assert r.status_code == 200, r.text
             listed = next(b for b in r.json()["items"] if b["id"] == kb_id)
             assert listed["sourceIds"] == []
@@ -133,7 +135,9 @@ async def test_base_source_ids_reflect_real_ingested_sources(
             assert r.status_code == 200, r.text
             assert r.json()["sourceIds"] == upload_response_source_ids
 
-            r = await client.get("/api/v1/knowledge/bases", headers=headers)
+            # The tenant is shared with other test files, so the base may sit
+            # past the first default page.
+            r = await client.get("/api/v1/knowledge/bases?limit=200", headers=headers)
             assert r.status_code == 200, r.text
             listed = next(b for b in r.json()["items"] if b["id"] == kb_id)
             assert listed["sourceIds"] == upload_response_source_ids

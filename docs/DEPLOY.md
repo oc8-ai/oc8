@@ -766,7 +766,7 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.45.0:** agent tests. Migration 0153 adds the tables
+- **Upgrading to 0.47.0:** agent tests. Migration 0155 adds the tables
   `agent_test_case`, `agent_test_suite_run` and `agent_test_result`, the column
   `agent.test_gate` (default `warn`) and the run source `rehearsal`. A new
   permission, `agent_test_gate:manage` ("Set the test gate"), is granted to
@@ -776,6 +776,162 @@ connections themselves.
   runs cost tokens like any run. Claude Code, Codex and plugin runtimes do not
   support tests; for them the gate does nothing. See
   [Agent tests](user/agent-tests.md).
+- **Upgrading to 0.46.0:** two migrations (`0153`, `0154`). A knowledge
+  source can now follow the source's own permissions: a SharePoint or
+  OneDrive document reaches only the people SharePoint lets read it. See
+  [Source permissions](user/ui/knowledge-source-access.md) for what people
+  see, and [Connecting Microsoft 365](MICROSOFT365.md#knowledge-that-follows-sharepoint-permissions)
+  for the app registration. `0153` adds the `kb_document_access` table (one
+  access list per document and base) and four `data_source` columns
+  (`follow_source_access`, `access_schedule_cron`, `last_scheduled_sync_at`,
+  `last_access_sweep_at`); `0154` lets an app login sign in with a
+  certificate (`grant_type = 'client_certificate'`). The `microsoft365` capa
+  is 1.8.0.
+  One-time effects of the upgrade -- check them before you upgrade:
+  - **Every Microsoft 365 document is ingested once more.** A SharePoint or
+    OneDrive document's content hash is now Microsoft's own file hash
+    (`quickXorHash`, else the `cTag`), not a digest of the extracted text,
+    so the first sync of each Microsoft 365 source after the upgrade
+    re-ingests every document once. Budget the embedding cost and time for
+    it. Later syncs read only what changed (Graph drive delta, which is now
+    recursive: subfolders were never read before).
+  - **Source schedules now run.** `schedule_cron` on a data source was
+    stored but never executed: sources synced only when someone pressed
+    *Sync*. The housekeeping tick now queues a sync per knowledge base the
+    source feeds when its schedule is due. After the upgrade every source
+    with a schedule set starts syncing on it. There is no burst: a schedule
+    that never fired is only stamped on its first tick and counts from then,
+    and a worker back from downtime fires each schedule once, not once per
+    missed slot. A source never synced into a base is not scheduled -- its
+    first sync stays manual. Clear the schedule on a source you do not want
+    synced automatically. Schedules are read in the organisation's timezone.
+  - **Existing Microsoft 365 sources do not follow permissions yet.**
+    *Follow source permissions* is opt-in per data source: the migration
+    leaves every existing source off, so knowledge does not vanish on
+    upgrade, and existing sources keep returning every document to every
+    agent that may search the base, as before. New Microsoft 365 sources
+    start with it on. Turning it on for a source that already holds
+    documents starts a permission check and a content sync of every
+    knowledge base the source feeds right away; until oc8 has read a
+    document's permissions, that document is hidden from everyone. A
+    document ingested before 0.46.0 has no recorded version, so the check
+    cannot vouch for it: it appears once the sync has read it again. Each
+    sync reads at most the source's `maxFiles` documents, so on a large
+    source documents appear over several syncs (on its schedule, or start
+    them by hand). Turning it off deletes the source's stored permission
+    lists; turned on again, documents stay hidden until their permissions
+    have been read again. Chunks ingested before oc8 recorded which source
+    produced them (no `data_source_id`) are not covered by source
+    permissions until they are ingested again.
+  - **Office and JSON files from SharePoint and OneDrive are now ingested.**
+    Word, Excel, PowerPoint and JSON files from these sources failed to
+    ingest before (their text was extracted, but handed on under the
+    original file type, which the ingest pipeline then refused). The first
+    sync after the upgrade adds them, together with the re-ingest above.
+  To follow SharePoint permissions, the app registration needs:
+  - **A certificate instead of a client secret.** SharePoint's own REST
+    API, which oc8 reads for classic site groups (Owners, Members,
+    Visitors), accepts only certificate-issued app tokens. The setup form's
+    *Sign-in method* is `certificate` by default and takes two steps:
+    1. Submit the form. oc8 creates the key pair and shows the public
+       certificate (copy or download `.cer`, both thumbprints, the expiry).
+       The private key stays in oc8's secret store and is never shown.
+    2. Upload the certificate to the app registration (*Certificates &
+       secrets* → *Certificates* → *Upload certificate*), then click
+       *Verify*: oc8 signs in once with it and saves the connection.
+    Switching an existing client-secret connection to a certificate stops it
+    working until the certificate is verified. With a client secret, every
+    site-group read is refused and the documents shared only through a site
+    group stay hidden (reason *classic site group*).
+  - **Read-only application permissions, then admin consent again:**
+    Microsoft Graph `Sites.Read.All` and `Files.Read.All` (content, the
+    delta stream and each file's `/permissions`), `GroupMember.Read.All`
+    (a person's groups through `transitiveMemberOf`, and Microsoft 365 group
+    owners), `User.Read.All` (a person's `userType`, so a guest never counts
+    as "everyone in the organisation", and the object id behind a SharePoint
+    site user); and **SharePoint** (the *Office 365 SharePoint Online* API,
+    not Graph) `Sites.Read.All` for the site-group reads. Click *Grant admin
+    consent* after adding them. oc8 needs **no** `Sites.FullControl.All` and
+    no write permission for this.
+  - **People connect their own Microsoft account.** A person sees a document
+    shared with them, or with one of their groups, only once they have
+    connected their own Microsoft account in the source's tenant on the
+    Connections page ([Letting people connect their Microsoft or Google
+    account](#letting-people-connect-their-microsoft-or-google-account)).
+    Without it they see the documents the whole organisation may read. Runs
+    that answer no person (scheduled, triggered, manual, handoff and flow
+    runs) see only those as well.
+  How fast a change reaches oc8:
+  - **Content** (new, edited, deleted or moved files): within the source's
+    sync schedule. 15 minutes is recommended.
+  - **Permissions** (a share added or removed, a site group changed): by
+    the next permission check, every night at 03:00 organisation time, or on
+    the source's own `access_schedule_cron`. Without the
+    `Sites.FullControl.All` permission Graph's delta stream does not report
+    sharing changes, so the nightly check is what picks them up. Group
+    membership changes in Entra reach a person within 10 minutes.
+  - **People with their own Microsoft login** get a live check on top:
+    right before an answer, oc8 asks Microsoft with that person's own login
+    whether they can still open each of the top 10 documents, within 2
+    seconds. A revoke applies at once; a document the check cannot confirm
+    (error, timeout, throttling) is left out of that answer.
+  Also note:
+  - **Agent tools are not filtered.** Following permissions applies to
+    knowledge retrieval only. An agent whose Microsoft 365 tools run on a
+    shared or service login reads what that login can read. Give agents
+    per-person logins where tools must respect each person's access.
+  - **An external vector index is not searched for a base that holds a
+    source following permissions**, because it cannot filter by access.
+  - The data source card shows how many documents carry permissions, how
+    many the whole organisation may read, how many are hidden from everyone
+    and why (classic site group, site user without a directory id,
+    permissions unreadable, no permissions delivered), and the last
+    permission check.
+- **Upgrading to 0.45.0:** no migration. Agents can now look at images, and
+  build decks on a company template. Isolated runs get a local tool,
+  `view_images` (up to 4 `/workspace` images per call; PNG, JPEG or WebP,
+  at most 2 MiB and 8000 pixels on a side each, checked in the shell and
+  again on the server -- Anthropic refuses an image over 5 MB of base64 and
+  a request over 32 MB); in-process runs get it too and pass run-file
+  references. It is offered only when the model can see: set
+  `supports_vision` on the model config, or, for an Auto config, on at
+  least one of its tiers. The images reach the model as a user message
+  after the tool results. The newest 4 viewed images stay in the run's
+  context -- counting those queued for the next step -- and older ones are
+  replaced by a note. Context trimming counts 1500 tokens per image. Stored
+  run context can therefore hold up to 4 viewed images, about 11 MB of
+  base64 at the worst case (4 x 2 MiB): size the database and the run-state
+  storage with that in mind.
+  Also check, before you enable this:
+  - **Behaviour change: isolated Auto configs are now routed on every step.**
+    Before 0.45.0 an isolated run did not route an Auto config: the step
+    went to the router's local fallback (`ollama` with the model name
+    `router`) and failed unless model fallbacks were set. It now picks a
+    tier per step the same way the in-process engine does (per-turn rules
+    for chat, and `needs_vision` when images are present). Tier choices and
+    metering now show the routed model, so cost reports for isolated Auto
+    agents will change. Note:
+    - Routed tiers may be cloud models: isolated Auto agents that used to
+      run on the local fallback can now cost money.
+    - Restricted runs need a local tier. An Auto config counts as local
+      only when every tier is local; otherwise restricted knowledge is left
+      out of the run's context, and a step that carries restricted material
+      is routed to a local tier. When no tier can take a step, the run
+      fails with "Auto model router misconfigured: ...".
+    - An Auto config with at least one vision tier now also gets the task's
+      own images (chat attachments) on isolated runs.
+  - **Isolated runs now take a model's locality from its *Locality* setting**,
+    as in-process runs already did, not from the provider name. A local
+    model (an Ollama config, for example) left at the default *cloud* label
+    no longer gets restricted knowledge in its context on isolated runs:
+    set its locality to *local* in the model catalog.
+  - **Rebuild or re-pull the isolated runtime images.** The shell that
+    reads the images and enforces their limits is baked into the image; an
+    older image cannot serve `view_images`.
+  - **Previews and render checks leave charts blank.** The hardened renderer
+    (no network, short-lived sandbox) does not draw charts, so a chart shows
+    as an empty area in approval previews and in the agent's own render
+    check. The file itself is unaffected.
 - **Upgrading to 0.44.0:** no migration. Agents can now work on an office
   file where it lives -- OneDrive, a SharePoint library or Google Drive --
   and put the result back, without the file's bytes ever reaching the model.

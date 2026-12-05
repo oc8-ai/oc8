@@ -1,4 +1,4 @@
-"""Migration 0153 on a database that ran an earlier draft of it: the case
+"""Migration 0155 on a database that ran an earlier draft of it: the case
 table then lacks `input_by` and `expectation_by`, and one draft had
 `content_by`. Upgrading fills both without ever crediting a writer it cannot
 know (fails closed), requires them and drops `content_by`; downgrading
@@ -15,11 +15,11 @@ import sqlalchemy as sa
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 
-_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0153_agent_tests.py"
+_PATH = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0155_agent_tests.py"
 
 
 def _module() -> Any:
-    spec = importlib.util.spec_from_file_location("oc8_migration_0153", _PATH)
+    spec = importlib.util.spec_from_file_location("oc8_migration_0155", _PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

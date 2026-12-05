@@ -22,7 +22,13 @@ tombstoned now and reduced by the sweep only after a grace window, during which
 
 **THE LOCK ORDER, and it is the same one everywhere in this slice:**
 
-    kb_chunk  ->  data_source  ->  knowledge_base  ->  the tenant audit lock
+    (source access lock)  ->  kb_chunk  ->  data_source  ->  knowledge_base
+        ->  the tenant audit lock
+
+The source access lock (`ingest.hold_source_access`) is taken only by a sync
+and the access sweep, before anything else. The sweep reads its connector --
+token refreshes, which lock `oauth_connection`, included -- in a transaction
+that has ended before it asks for that lock.
 
 Every path that removes knowledge takes these in that order, and each object only
 counts the FIRST time it is acquired. `recompute_freshness` is where the middle
@@ -284,6 +290,17 @@ async def tombstone_document(
     await db.execute(update(m.KbChunk).where(m.KbChunk.id.in_(ids)).values(**values))
 
     if reason != SUPERSEDED:
+        # A document that left retrieval keeps no access list. Superseding is
+        # skipped: the re-ingest that supersedes rewrites the row itself, in the
+        # same transaction, on every delivery.
+        access_scope = [
+            m.KbDocumentAccess.tenant_id == tenant_id,
+            m.KbDocumentAccess.kb_id == kb_id,
+            m.KbDocumentAccess.source_uri == source_uri,
+        ]
+        if data_source_id is not None:
+            access_scope.append(m.KbDocumentAccess.data_source_id == data_source_id)
+        await db.execute(delete(m.KbDocumentAccess).where(*access_scope))
         # Superseding runs once per changed document inside a sync, and
         # `run_source_sync` recomputes once at the end. Recomputing here as well
         # would put one aggregate over the widest table in the schema between
@@ -321,7 +338,7 @@ async def tombstone_document(
             # licensed it -- or the system, when no admin is on record.
             resource["deleted_reason"] = reason
             actor_type = "operator" if originating_operator else "system"
-            actor_id = _as_uuid(originating_operator)
+            actor_id = as_uuid(originating_operator)
         event = await append_event(
             db,
             tenant_id=tenant_id,
@@ -347,7 +364,7 @@ async def tombstone_document(
     )
 
 
-def _as_uuid(value: str | None) -> uuid.UUID | None:
+def as_uuid(value: str | None) -> uuid.UUID | None:
     """`audit_event.actor_id` is a uuid column; a subject that is not one is
     still named, as `responsible_id`."""
     if not value:
@@ -692,6 +709,20 @@ async def _reduce_scope(
     erasure that left an already-superseded generation's text readable in the
     same base would not be an erasure.
     """
+    # No foreign keys: an access row is deleted with the documents it describes,
+    # found by any chunk of theirs in this scope (reduced or not).
+    await db.execute(
+        delete(m.KbDocumentAccess).where(
+            select(m.KbChunk.id)
+            .where(
+                *scope,
+                m.KbChunk.kb_id == m.KbDocumentAccess.kb_id,
+                m.KbChunk.data_source_id == m.KbDocumentAccess.data_source_id,
+                m.KbChunk.source_uri == m.KbDocumentAccess.source_uri,
+            )
+            .exists()
+        )
+    )
     rows = (
         await db.execute(
             select(m.KbChunk.kb_id, m.KbChunk.source_uri, m.KbChunk.data_source_id)

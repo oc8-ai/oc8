@@ -29,6 +29,10 @@ class TextPart:
 class ImagePart:
     data: bytes
     content_type: str  # e.g. "image/png"
+    #: The workspace path of an image the agent looked at with `view_images`
+    #: (`oc8.agent.view_images`); None for an image of the task itself. Only
+    #: the run's transcript budget reads it -- adapters send the bytes alone.
+    viewed_path: str | None = None
 
 
 ContentPart = TextPart | ImagePart

@@ -26,7 +26,7 @@ license: Complete terms in LICENSE.txt
 - **Tools:** run commands and your own scripts with `run_shell` (cwd `/workspace`). Use `run_program` only when the program also has to call the connected tools.
 - **Scripts** are read-only under `/skills/docx/scripts/`; run them by absolute path and write their output elsewhere.
 - **Nothing to install, no internet.** `docx` (npm), `python-docx`, `lxml`, `defusedxml`, LibreOffice and Poppler are preinstalled. There is no `pandoc` and no `zip` command; use the commands below.
-- **You cannot see images here.** Check renders by their text (`pdftotext`) and page count (`pdfinfo`).
+- **Seeing the document:** check renders by their text (`pdftotext`) and page count (`pdfinfo`); only when `view_images` is in your tools can you also look at them (see Verify).
 
 ## Working loop
 
@@ -45,7 +45,39 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Creating with docx-js — gotchas
 
-`docx` is preinstalled: write the script to `/workspace/tmp/make.js`, `require('docx')` directly and run it with `node`. The model knows the API; these are the footguns:
+`docx` is preinstalled: write the script to `/workspace/tmp/make.js` (a file, not `node -e`), `require('docx')` directly and run it with `node /workspace/tmp/make.js`. Start from this skeleton, which runs as is; content always goes into `sections: [{ children: [...] }]`:
+
+```js
+const fs = require("fs");
+const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType,
+        Table, TableRow, TableCell, WidthType } = require("docx");
+
+const cell = (text, width) => new TableCell({
+  width: { size: width, type: WidthType.DXA },
+  children: [new Paragraph({ children: [new TextRun(text)] })],
+});
+
+const doc = new Document({
+  styles: { default: { document: { run: { font: "Arial", size: 22 } } } },
+  sections: [{
+    properties: {},
+    children: [
+      new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun("Title")] }),
+      new Paragraph({ alignment: AlignmentType.RIGHT, children: [new TextRun("Date")] }),
+      new Paragraph({ children: [new TextRun({ text: "Bold", bold: true }), new TextRun(" and plain.")] }),
+      new Table({
+        width: { size: 9000, type: WidthType.DXA },
+        columnWidths: [6000, 3000],
+        rows: [new TableRow({ children: [cell("Item", 6000), cell("Amount", 3000)] })],
+      }),
+    ],
+  }],
+});
+
+Packer.toBuffer(doc).then((buf) => fs.writeFileSync("/workspace/tmp/out.docx", buf));
+```
+
+If the same error comes back twice, stop retrying that call: read the message, change the approach. The footguns:
 
 - **Page size defaults to A4.** For US Letter set `page: { size: { width: 12240, height: 15840 } }` (DXA; 1440 = 1″).
 - **Landscape:** pass portrait dimensions and `orientation: PageOrientation.LANDSCAPE` — docx-js swaps width/height internally.
@@ -70,6 +102,8 @@ python /skills/docx/scripts/office/validate.py /workspace/output/out.docx
 cd /workspace/tmp && python /skills/docx/scripts/office/soffice.py --headless --convert-to pdf /workspace/output/out.docx
 pdfinfo out.pdf | grep Pages; pdftotext -layout out.pdf - | head -80
 ```
+
+When `view_images` is in your tools, also `pdftoppm -r 60 -png -l 2 /workspace/tmp/out.pdf /workspace/tmp/page` and view the first pages; fix what looks wrong.
 
 `validate.py` prints `XSD schemas not available; ran structural checks only` here: the schema files are not shipped; every other check runs.
 

@@ -144,7 +144,7 @@ def upload_bytes_of(args: dict[str, Any]) -> tuple[bytes, str | None, str | None
     if file not in (None, "") and content not in (None, ""):
         raise RuntimeError("Pass either `file` or `content`, not both.")
     if file in (None, ""):
-        if content is None:
+        if content in (None, ""):
             raise RuntimeError(
                 "Pass `file` (a workspace path or a run file id) or `content` (text)."
             )

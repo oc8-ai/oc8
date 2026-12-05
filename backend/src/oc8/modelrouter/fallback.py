@@ -241,6 +241,7 @@ async def stream_completion_with_fallback(
     params: ModelParams,
     request_id: uuid.UUID,
     contains_restricted: bool,
+    needs_vision: bool = False,
 ) -> AsyncIterator[CompletionChunk]:
     """Streaming counterpart of complete_with_fallback (§9.4).
 
@@ -251,12 +252,21 @@ async def stream_completion_with_fallback(
     client, and falling over to the next
     provider would append a second, overlapping answer to the same response. So
     after the first chunk the exception propagates and the caller ends the stream.
+
+    `needs_vision`: the messages carry an image, so a fallback whose model
+    cannot see one is skipped -- it would drop or refuse the image.
     """
     with get_tracer().start_as_current_span("model.stream") as span:
         span.set_attribute("provider", no_config_provider if primary is None else primary.provider)
         span.set_attribute("model", no_config_model if primary is None else primary.model)
 
         chain = await _chain(db, primary) if primary is not None else []
+        if needs_vision:
+            chain = [
+                c
+                for i, c in enumerate(chain)
+                if i == 0 or bool((c.params or {}).get("supports_vision", False))
+            ]
 
         # No ModelConfig means no chain to draw from -- exactly one attempt, the
         # same as complete_with_fallback.

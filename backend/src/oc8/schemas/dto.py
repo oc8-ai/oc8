@@ -658,6 +658,29 @@ class SkillDTO(CamelModel):
     guardrails_translations: dict[str, list[str]] = {}
 
 
+class HiddenAccessDTO(CamelModel):
+    #: `site_group` | `site_user_without_id` | `permission_read_failed` |
+    #: `other` (as the connector counts them) | `access_missing`.
+    reason: str
+    count: int
+
+
+class AccessReportDTO(CamelModel):
+    """A following source's access lists (`oc8.knowledge.access_report`)."""
+
+    #: Documents with a complete stored access list.
+    with_access: int
+    #: Of those, the ones the whole organisation may open.
+    org_wide: int
+    #: Live documents nobody may open now: no complete stored list.
+    hidden_total: int = 0
+    #: Why, as the newest finished run counted it (it counts only what it read).
+    hidden: list[HiddenAccessDTO] = []
+    #: That run: `sync` | `sweep`, and when it finished.
+    reasons_from: str | None = None
+    reasons_at: str | None = None
+
+
 class DataSourceDTO(CamelModel):
     id: str
     kind: str
@@ -702,6 +725,29 @@ class DataSourceDTO(CamelModel):
     #: Lets the edit UI show/change which credential a source uses without
     #: reopening its full config for editing.
     config: dict[str, Any] = {}
+    #: When content syncs run on their own (a cron expression), and when a
+    #: source that follows access has its lists swept (null: nightly).
+    schedule_cron: str | None = None
+    access_schedule_cron: str | None = None
+    #: Whether retrieval shows this source's documents only to the people the
+    #: source itself lets read them.
+    follow_source_access: bool = False
+    #: When the access schedule last fired, and how its newest sweep job is
+    #: doing (`queued` | `running` | `succeeded` | `failed`; null before the first).
+    last_access_sweep_at: str | None = None
+    last_access_sweep_status: str | None = None
+    #: What the stored access lists come to; null unless the source follows
+    #: access and its connector carries access lists.
+    access_report: AccessReportDTO | None = None
+
+
+class SourceAccessHintDTO(CamelModel):
+    """The caller sees only organisation-wide documents of a source in view
+    because their own login there is missing: connecting `connect_provider`
+    would show them what is shared with them."""
+
+    plugin: str
+    connect_provider: str
 
 
 class KnowledgeDocumentDTO(CamelModel):
@@ -727,6 +773,16 @@ class KbChunkDTO(CamelModel):
     classification: str
     chunk_metadata: dict[str, Any]
     created_at: str
+
+
+class KbChunkPageDTO(Page[KbChunkDTO]):
+    """The chunk list, plus how many live chunks of the base the caller may
+    not open at the source."""
+
+    hidden_by_source_access: int = 0
+    #: Set when the caller lacks their own login at a source in view that
+    #: follows access (`oc8.knowledge.access.source_access_hint`).
+    source_access_hint: SourceAccessHintDTO | None = None
 
 
 class SimilarChunkDTO(CamelModel):
@@ -2251,6 +2307,16 @@ class OAuthConnectionDTO(CamelModel):
     client_source: str
     expires_at: str | None = None
     created_at: str
+    grant_type: str = "authorization_code"
+    #: Only for a connection that signs in with a certificate: the PUBLIC
+    #: certificate to register with the identity provider, its SHA-1
+    #: thumbprint as admin portals list it (upper-case hex), its SHA-256
+    #: thumbprint (base64url, the `x5t#S256` value) and when it expires. The
+    #: private key never leaves the secret store.
+    certificate_pem: str | None = None
+    certificate_thumbprint: str | None = None
+    certificate_thumbprint_s256: str | None = None
+    certificate_expires_at: str | None = None
 
 
 class ConnectableIntegrationDTO(CamelModel):

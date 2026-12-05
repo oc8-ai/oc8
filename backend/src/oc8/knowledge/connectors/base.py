@@ -8,14 +8,27 @@ new connector needs a core change to be reconcilable.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 
 class ConnectorError(Exception):
     """Raised for unknown connector type, invalid config, or a blocked fetch."""
+
+
+@dataclass(frozen=True)
+class DocumentAccess:
+    """Who the source lets read one document, as opaque strings core only compares.
+
+    `complete` says `principals` is the whole list. A connector that could not
+    read all of it says so rather than handing over a partial one: an incomplete
+    list grants nothing.
+    """
+
+    principals: frozenset[str]
+    complete: bool
 
 
 @dataclass
@@ -26,6 +39,60 @@ class RawDocument:
     content_type: str
     content_hash: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    access: DocumentAccess | None = None
+
+
+@dataclass(frozen=True)
+class SourceChange:
+    """One thing that changed at the source since the last sync token.
+
+    `content`: the document is new or edited; `document` carries it, `access`
+    included, and core re-ingests it. Or, instead of `document`, `content_hash`
+    names the version and `load` reads it: core calls `load` only for a version
+    it will ingest -- not one the base already holds with that hash, not one
+    past `content_limit` -- so an unchanged or deferred document is never
+    downloaded, nor its access read (the access sweep reads that). `access`:
+    only who may read it changed;
+    core rewrites the stored list (`access=None` stores it hidden, never open).
+    `deleted`: the document is gone; core tombstones it as an absence.
+
+    A list never widens access to content it was not read for. For `access`,
+    set `content_hash` to the version the list was read with; a base holding
+    another version (or any base, without the hash) only narrows to it.
+    """
+
+    kind: Literal["content", "access", "deleted"]
+    source_uri: str
+    document: RawDocument | None = None
+    access: DocumentAccess | None = None
+    #: For `access`: the content version (`RawDocument.content_hash`) the list
+    #: belongs to. A connector should supply it: only a base holding exactly
+    #: that version takes the list in full, and without it every base narrows.
+    #: For a `content` change with `load`: the version `load` will return.
+    content_hash: str | None = None
+    #: For `content`, in place of `document`: reads the document, its access
+    #: included. Called at most once, while the stream is suspended at this
+    #: change. None from it: the document is not ingested after all.
+    load: Callable[[], Awaitable[RawDocument | None]] | None = None
+
+
+@dataclass(frozen=True)
+class SyncToken:
+    """Where the next change stream continues from. The last item a stream yields.
+
+    Opaque to core: it stores `value` per knowledge base and hands it back as
+    `cursor["sync"]`, but only after a pass that delivered every change.
+    """
+
+    value: dict[str, Any]
+
+
+class ResyncRequired(Exception):
+    """The source cannot continue from the stored sync token (expired, reset).
+
+    Core drops the token and runs a full `fetch` pass, with `attest_listing`,
+    instead. The next stream then starts with no token.
+    """
 
 
 @dataclass
@@ -83,12 +150,14 @@ class AuthContext(Protocol):
     """What a connector uses to authenticate.
 
     `token()` hands out an OAuth access token that is always fresh -- refresh is
-    invisible to connectors. `secret(ref)` reaches a non-OAuth credential (an S3
-    access key, say) from the tenant's secret store BY REFERENCE, so the source
-    config carries the reference and never the value.
+    invisible to connectors. `token(scope=...)` asks for one of another resource
+    than the connection's default; a connection that cannot mint it raises.
+    `secret(ref)` reaches a non-OAuth credential (an S3 access key, say) from
+    the tenant's secret store BY REFERENCE, so the source config carries the
+    reference and never the value.
     """
 
-    async def token(self) -> str: ...
+    async def token(self, scope: str | None = None) -> str: ...
     async def secret(self, ref: str) -> str: ...
     async def credential(self, credential_id: str, field_key: str) -> str: ...
 
@@ -163,6 +232,82 @@ class AttestingConnector(Protocol):
     async def attest_listing(
         self, config: dict[str, Any], auth: AuthContext | None = None
     ) -> SourceListing: ...
+
+
+class ChangeStreamConnector(Protocol):
+    """The OPTIONAL change-stream half of the seam, resolved by `getattr` like
+    `attest_listing`. A connector with `changes` is synced by what changed
+    instead of by a full `fetch`.
+
+    `changes` yields `SourceChange`s and ends with one `SyncToken`. The `cursor`
+    it gets is the source cursor with `cursor["sync"]` set to the token value
+    stored for the knowledge base being synced, or without `"sync"` when there
+    is none -- then the stream starts from the beginning, enumerates everything,
+    and core runs `attest_listing` after it as it does after a full `fetch`.
+
+    Core keeps the token only when the stream ended normally in it and nothing
+    in it must come again: no content change deferred by `content_limit` or
+    refused for a transient reason (the embedder unavailable), no unusable
+    item, and no flood of deletions refused as implausible. A content change
+    refused for good (too large, unsupported, no text) counts as processed, so
+    one bad file cannot hold a source for ever. Raising `ResyncRequired` keeps
+    what the stream already applied, drops the token and runs `fetch` and
+    `attest_listing`; any other exception fails the sync and keeps the old token.
+
+    A list reaches a base in full only together with the content it was read
+    for: with the new generation of a `content` change, or where the base
+    already holds exactly that `content_hash` (for an `access` change, the hash
+    the connector supplies on it -- supply it). Everywhere else core only
+    narrows the stored list to it. Deletions are applied when the stream ends,
+    all or none; a `content` change for the same URI cancels one only once it
+    is ingested (or is exactly what the base holds).
+
+    `content_limit` is how many content changes one sync may ingest (`None`: no
+    limit). Core asks the connector because it never reads a connector's
+    config. Access changes and deletions are never limited.
+
+    A stream that reads everything again (no token, or one held after a
+    deferral) should yield `content` changes with `content_hash` and `load`
+    rather than a downloaded `document`: core decides what is unchanged or
+    deferred before anything is downloaded.
+    """
+
+    def changes(
+        self,
+        config: dict[str, Any],
+        cursor: dict[str, Any] | None,
+        auth: AuthContext | None = None,
+    ) -> AsyncIterator[SourceChange | SyncToken]: ...
+
+    def content_limit(self, config: dict[str, Any]) -> int | None: ...
+
+
+class AccessSweepingConnector(Protocol):
+    """The OPTIONAL access-sweep half of the seam, resolved by `getattr` like
+    `changes`. A source that follows access and whose connector has
+    `sweep_access` gets every stored document's list read again on its access
+    schedule (`DataSource.access_schedule_cron`, nightly by default): a source
+    whose change stream does not carry sharing changes loses a revoke no other
+    way.
+
+    Core passes the URI of every document it holds live from the source, in any
+    base. For each it can read, the connector yields `(uri, access,
+    content_hash)`: the list as it is now and the content version it is read
+    against, `RawDocument.content_hash` of the CURRENT source version, never
+    reused from a previous read. It must read the list again even when the
+    version is unchanged, since a list changes without the content changing.
+    Core applies each like an `access` change: in full only to a base holding
+    exactly that version, elsewhere it only narrows.
+
+    A URI it does not yield (gone, unreadable, outside the configured scope) is
+    hidden in every base until a later read gives it a list -- never deleted:
+    deletion stays with the change stream and reconciliation. Raising fails the
+    sweep; what it yielded before is applied and nothing is hidden.
+    """
+
+    def sweep_access(
+        self, config: dict[str, Any], auth: AuthContext | None, uris: list[str]
+    ) -> AsyncIterator[tuple[str, DocumentAccess | None, str | None]]: ...
 
 
 @dataclass(frozen=True)
