@@ -62,8 +62,11 @@ class _Resolver:
     family = ACL_TYPE
 
     def __init__(self) -> None:
+        #: A member listed here is one the source itself confirms (their own
+        #: login there); anyone else is unconfirmed.
         self.by_member: dict[uuid.UUID, set[str]] = {}
         self.calls = 0
+        self.verified_only: list[bool] = []
 
     async def principals_for(
         self,
@@ -72,9 +75,12 @@ class _Resolver:
         tenant_id: uuid.UUID,
         member_id: uuid.UUID | None,
         data_source: m.DataSource,
+        verified_only: bool,
     ) -> frozenset[str]:
         self.calls += 1
-        out = {EVERYONE}
+        self.verified_only.append(verified_only)
+        confirmed = member_id is not None and member_id in self.by_member
+        out = {EVERYONE} if confirmed or not verified_only else set()
         if member_id is not None:
             out |= self.by_member.get(member_id, set())
         return frozenset(out)
@@ -129,6 +135,9 @@ class _World:
             connector_type=ACL_TYPE,
             name="following",
             follow_source_access=True,
+            # Most tests here are about who holds which principal, not about
+            # the switch: organisation-wide documents reach everyone.
+            org_wide_without_sign_in=True,
         )
         self.plain = m.DataSource(
             tenant_id=self.tenant, connector_type=ACL_TYPE, name="plain", follow_source_access=False
@@ -457,7 +466,11 @@ async def test_a_resolver_failing_on_sql_hides_only_its_own_source(
     async with app_session(tenant) as db:
         w = await _world(db, tenant)
         healthy = m.DataSource(
-            tenant_id=tenant, connector_type=other_type, name="ok", follow_source_access=True
+            tenant_id=tenant,
+            connector_type=other_type,
+            name="ok",
+            follow_source_access=True,
+            org_wide_without_sign_in=True,
         )
         db.add(healthy)
         await db.flush()
@@ -696,3 +709,56 @@ async def test_viewer_for_run_is_tenant_only_for_a_delegation_from_a_scheduled_r
         run = await db.get(m.AgentRun, sub_run)
         assert run is not None and run.source == "delegation"
         assert await viewer_for_run(db, run) == Viewer(member_id=None)
+
+
+# --- org_wide_without_sign_in: who sees organisation-wide documents ---
+
+
+@pytest.mark.parametrize("org_wide", [False, True])
+async def test_org_wide_documents_without_sign_in_follow_the_switch(
+    app_session: AppSessionFactory, resolver: _Resolver, org_wide: bool
+) -> None:
+    """Off: a run without a person and a member the source does not confirm
+    see nothing restricted; a confirmed member still does. On: all of them
+    see the organisation-wide documents."""
+    tenant, anna, lena = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    resolver.by_member[anna] = {"user:anna"}
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        w.following.org_wide_without_sign_in = org_wide
+        await db.flush()
+        await w.doc("company wide handbook", source=w.following, principals=[EVERYONE])
+        await w.doc("anna own memo", source=w.following, principals=["user:anna"])
+        await w.doc("plain source text", source=w.plain)
+        nobody = await w.search(None)
+        unconfirmed = await w.search(Viewer(member_id=lena))
+        confirmed = await w.search(Viewer(member_id=anna))
+    assert ("company wide handbook" in nobody) is org_wide
+    assert ("company wide handbook" in unconfirmed) is org_wide
+    assert "company wide handbook" in confirmed
+    assert "anna own memo" in confirmed
+    assert "anna own memo" not in nobody + unconfirmed
+    for ctx in (nobody, unconfirmed, confirmed):
+        assert "plain source text" in ctx
+    assert set(resolver.verified_only) == {not org_wide}
+
+
+async def test_visible_principals_takes_verified_only_from_the_source(
+    app_session: AppSessionFactory, resolver: _Resolver
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        nobody = Viewer(member_id=None)
+        w.following.org_wide_without_sign_in = False
+        off = await access.visible_principals(db, viewer=nobody, data_source=w.following)
+        w.following.org_wide_without_sign_in = True
+        on = await access.visible_principals(db, viewer=nobody, data_source=w.following)
+        # An explicit answer wins over the source's setting.
+        asked = await access.visible_principals(
+            db, viewer=nobody, data_source=w.following, verified_only=True
+        )
+    assert off == frozenset()
+    assert on == {EVERYONE}
+    assert asked == frozenset()
+    assert resolver.verified_only == [True, False, True]

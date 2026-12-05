@@ -50,19 +50,47 @@ this; your administrator sets them up once — see
 
 | Who the answer goes to | What they find |
 |---|---|
-| A person who **connected their own Microsoft account** (Connections page) in the source's tenant | the documents shared with them, with any of their groups, or with the whole organisation |
-| A person **without** their own Microsoft connection | only documents the whole organisation may read |
+| A person who **connected their own Microsoft account** (Connections page) in the source's tenant, as a **member** there | the documents shared with them, with any of their groups, or with the whole organisation |
 | A person whose own Microsoft connection is a **guest** account in the source's tenant | only documents shared with them or their groups — never those for "everyone in the organisation" |
-| **No person**: scheduled, triggered, manual, handoff and flow runs | only documents the whole organisation may read |
+| A person **without** their own Microsoft connection | nothing of this source — or, with *Show organisation-wide documents to everyone* on, the documents the whole organisation may read |
+| **No person**: scheduled, triggered, manual, handoff and flow runs | nothing of this source — or, with *Show organisation-wide documents to everyone* on, the documents the whole organisation may read |
 
 A run "answers a person" only in a live chat or Copilot turn, or in a
 delegation started from one. Other runs post to channels, mail and boards that
-other people read, so they see what everyone may.
+other people read, so they see at most what everyone may (see
+[Organisation-wide documents without a sign-in](#organisation-wide-documents-without-a-sign-in)).
 
 **Connect your own account to see documents shared with you.** oc8 knows who
 you are in Microsoft 365 only from your own sign-in, never from your e-mail
 address. When a source in the chat's knowledge holds documents you might not
 see, the chat shows a hint with a link to the Connections page.
+
+## Organisation-wide documents without a sign-in
+
+Under *Follow source permissions*, while it is on, the edit drawer offers
+**Show organisation-wide documents to everyone**. It decides who sees the
+documents SharePoint shares with the whole organisation ("everyone except
+external users", or a link for the whole organisation).
+
+- **Off (the default).** Organisation-wide documents reach only people whose
+  own Microsoft login confirms them as members of the organisation. Without
+  their own login, oc8 cannot tell a colleague from a B2B guest, so a person
+  without one sees nothing of this source until they connect their Microsoft
+  account — the chat's connect hint tells them. Runs without a person
+  (scheduled agents, triggers, handoffs, flows) see nothing of this source
+  either. The data source card says so: *Organisation-wide documents: only
+  for people with their own Microsoft login.*
+- **On.** Every person in oc8 and every run without a person sees the
+  organisation-wide documents, as before oc8 0.48.0. That includes **guests
+  in oc8 who have not connected their own Microsoft account**: turning it on
+  warns about this. Choose it when everyone who uses oc8 belongs to your
+  organisation, or when a scheduled agent must answer from those documents.
+
+A person with their own Microsoft login is not affected either way: a member
+sees the organisation-wide documents, a guest never does. The card's count of
+documents "visible to the whole organisation" counts the documents shared that
+way, whichever way the switch is set. Changing the switch is recorded in the
+audit log and needs the same permission as editing the source.
 
 Admins browsing a base's chunks follow the same rule: they see only the
 documents they may open themselves, and a line says how many were not shown.

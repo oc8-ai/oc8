@@ -88,6 +88,13 @@ class DataSource(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     follow_source_access: Mapped[bool] = mapped_column(
         nullable=False, default=False, server_default=text("false")
     )
+    #: Whether a following source's organisation-wide documents reach everyone:
+    #: off (the default), only a person whose own login at the source confirms
+    #: them as a member of the organisation sees them -- not members without
+    #: their own login, and not runs without a person. On, all of those do.
+    org_wide_without_sign_in: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default=text("false")
+    )
     #: When the access lists are refreshed on their own, apart from content syncs.
     access_schedule_cron: Mapped[str | None] = mapped_column(Text)
     #: When `schedule_cron` last fired (`knowledge.schedule`). null = never;

@@ -12,8 +12,11 @@ needs:
   answer channels other people read, so they view as nobody.
 * `visible_principals` -- the principals a viewer holds for one source,
   from the `PrincipalResolver` the capa that contributes the source's
-  connector registered for that connector type. Nobody (`member_id=None`)
-  still holds the tenant-wide principals.
+  connector registered for that connector type. Nobody (`member_id=None`) holds
+  the tenant-wide principals only when the source shows its
+  organisation-wide documents without a sign-in
+  (`DataSource.org_wide_without_sign_in`); otherwise only a person the source
+  itself confirms as a member does (`verified_only`).
 
 Everything fails closed: no resolver, a resolver from a plugin that does not
 contribute the connector, a plugin this tenant may not use, or a resolver
@@ -71,6 +74,12 @@ class PrincipalResolver(Protocol):
     the tenant-wide principals only. A person it cannot map gets the
     tenant-wide principals only, never a guess.
 
+    `verified_only` (core decides it, from `DataSource.org_wide_without_sign_in`):
+    grant the tenant-wide principals only to a person the source itself
+    confirms as a member of the organisation. Then `member_id=None` and a
+    person it cannot map get the empty set; a mapped person keeps exactly what
+    the source says they hold.
+
     Optionally it also answers `connect_hint(db, *, tenant_id, member_id,
     data_source) -> str | None`, resolved by `getattr` (`source_access_hint`):
     the provider id of the login the person would have to connect to be mapped
@@ -85,6 +94,7 @@ class PrincipalResolver(Protocol):
         tenant_id: uuid.UUID,
         member_id: uuid.UUID | None,
         data_source: m.DataSource,
+        verified_only: bool,
     ) -> frozenset[str]: ...
 
 
@@ -185,10 +195,22 @@ async def _verifier_for(db: AsyncSession, data_source: m.DataSource) -> AccessVe
 
 
 async def visible_principals(
-    db: AsyncSession, *, viewer: Viewer, data_source: m.DataSource
+    db: AsyncSession,
+    *,
+    viewer: Viewer,
+    data_source: m.DataSource,
+    verified_only: bool | None = None,
 ) -> frozenset[str]:
     """The principals `viewer` holds for `data_source`'s access lists. Empty
-    when no usable resolver serves the source's connector, or it fails."""
+    when no usable resolver serves the source's connector, or it fails.
+
+    `verified_only` is passed to the resolver; None (every reader of documents)
+    means the source's own setting: tenant-wide principals only for a confirmed
+    member unless the source shows organisation-wide documents without a
+    sign-in. Only a question about the documents rather than a person (the
+    access report's organisation-wide count) passes False."""
+    if verified_only is None:
+        verified_only = not data_source.org_wide_without_sign_in
     resolver = await _resolver_for(db, data_source)
     if resolver is None:
         return frozenset()
@@ -201,6 +223,7 @@ async def visible_principals(
                 tenant_id=data_source.tenant_id,
                 member_id=viewer.member_id,
                 data_source=data_source,
+                verified_only=verified_only,
             )
     except Exception:
         logger.exception(

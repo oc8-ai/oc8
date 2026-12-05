@@ -923,19 +923,26 @@ async def update_source(
     follow = body.follow_source_access
     if follow is not None and follow == ds.follow_source_access:
         follow = None
+    # Likewise who sees its organisation-wide documents: a read-time setting,
+    # so it touches no stored list.
+    org_wide = body.org_wide_without_sign_in
+    if org_wide is not None and org_wide == ds.org_wide_without_sign_in:
+        org_wide = None
     follow_connector: Any = None
-    if follow:
-        try:
-            follow_connector = await resolve_connector(
-                db, tenant_id=principal.tenant_id, type_id=ds.connector_type
-            )
-        except ConnectorError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    for label, turned_on in (("followSourceAccess", follow), ("orgWideWithoutSignIn", org_wide)):
+        if not turned_on:
+            continue
+        if follow_connector is None:
+            try:
+                follow_connector = await resolve_connector(
+                    db, tenant_id=principal.tenant_id, type_id=ds.connector_type
+                )
+            except ConnectorError as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
         if not carries_access(follow_connector):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                "followSourceAccess: this source's connector does not say who may read "
-                "its documents",
+                f"{label}: this source's connector does not say who may read its documents",
             )
     if follow is not None:
         # Both ways, before any other write (the order a sync takes: its access
@@ -986,6 +993,9 @@ async def update_source(
         ds.schedule_cron = body.schedule_cron or None
     if body.access_schedule_cron is not None:
         ds.access_schedule_cron = body.access_schedule_cron or None
+    if org_wide is not None:
+        await _record_source_org_wide_change(db, principal=principal, data_source=ds, to=org_wide)
+        ds.org_wide_without_sign_in = org_wide
     sweep_job: m.IngestionJob | None = None
     sync_jobs: list[m.IngestionJob] = []
     if follow is not None:
@@ -1036,6 +1046,34 @@ async def _record_source_access_change(
         },
         decision="allow",
         reason="an operator changed whether the source's permissions are followed",
+        principal=principal,
+    )
+
+
+SOURCE_ORG_WIDE_CHANGED = "knowledge.source_org_wide_changed"
+
+
+async def _record_source_org_wide_change(
+    db: DbSession, *, principal: Principal, data_source: m.DataSource, to: bool
+) -> None:
+    """Stage the audit event for turning `org_wide_without_sign_in` on or off."""
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=as_uuid(principal.subject),
+        category=AUDIT_CATEGORY,
+        action=SOURCE_ORG_WIDE_CHANGED,
+        resource={
+            "data_source_id": str(data_source.id),
+            "from": bool(data_source.org_wide_without_sign_in),
+            "to": to,
+        },
+        decision="allow",
+        reason=(
+            "an operator changed whether the source's organisation-wide documents "
+            "reach people and runs its own login does not confirm"
+        ),
         principal=principal,
     )
 

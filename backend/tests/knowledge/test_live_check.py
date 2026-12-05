@@ -315,8 +315,14 @@ async def test_sources_without_a_login_take_no_slots(
     tenant, anna = uuid.uuid4(), uuid.uuid4()
     async with app_session(tenant) as db:
         w = await _world(db, tenant)
+        # Anna has no own login here: she sees its organisation-wide documents
+        # only because the source shows them without a sign-in.
         elsewhere = m.DataSource(
-            tenant_id=tenant, connector_type=ACL_TYPE, name="elsewhere", follow_source_access=True
+            tenant_id=tenant,
+            connector_type=ACL_TYPE,
+            name="elsewhere",
+            follow_source_access=True,
+            org_wide_without_sign_in=True,
         )
         db.add(elsewhere)
         await db.flush()

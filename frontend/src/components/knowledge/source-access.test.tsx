@@ -16,10 +16,11 @@ vi.mock("@/lib/i18n", async (importOriginal) => {
 
 import {
   FollowSourceAccessToggle,
+  OrgWideWithoutSignInToggle,
   SourceAccessHintNotice,
   SourceAccessSummary,
 } from "@/components/knowledge/source-access";
-import { sourceHoldsDocuments } from "@/lib/source-access";
+import { offersOrgWideSwitch, sourceHoldsDocuments } from "@/lib/source-access";
 
 const FOLLOWING = {
   followSourceAccess: true,
@@ -52,7 +53,7 @@ describe("SourceAccessSummary", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("40 documents with permissions, 12 visible to the whole organisation."),
+      screen.getByText("40 documents with permissions, 12 shared with the whole organisation."),
     ).toBeInTheDocument();
     // The total is the stored count; the reasons are the newest run's, dated.
     const at = new Date("2026-12-03T02:00:00Z").toLocaleString();
@@ -255,5 +256,100 @@ describe("sourceHoldsDocuments", () => {
       }),
     ).toBe(false);
     expect(sourceHoldsDocuments({ docCount: undefined, accessReport: null })).toBe(false);
+  });
+});
+
+describe("organisation-wide documents without a sign-in", () => {
+  beforeEach(() => {
+    lang = "en";
+  });
+
+  it("is offered only while following is on, for a connector that carries permissions", () => {
+    expect(offersOrgWideSwitch({ carriesAccess: true }, true)).toBe(true);
+    expect(offersOrgWideSwitch({ carriesAccess: true }, false)).toBe(false);
+    expect(offersOrgWideSwitch({ carriesAccess: false }, true)).toBe(false);
+    expect(offersOrgWideSwitch({}, true)).toBe(false);
+    expect(offersOrgWideSwitch(undefined, true)).toBe(false);
+  });
+
+  it("is labelled, explains both states and warns about guests only when turned on", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <OrgWideWithoutSignInToggle
+        checked={false}
+        saved={false}
+        provider="microsoft"
+        onChange={onChange}
+      />,
+    );
+    const box = screen.getByRole("checkbox", {
+      name: "Show organisation-wide documents to everyone",
+    });
+    expect(box).not.toBeChecked();
+    expect(
+      screen.getByText(
+        "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    fireEvent.click(box);
+    expect(onChange).toHaveBeenCalledWith(true);
+
+    rerender(
+      <OrgWideWithoutSignInToggle checked saved={false} provider="microsoft" onChange={onChange} />,
+    );
+    expect(
+      screen.getByText(
+        "Guests in oc8 without their own Microsoft login will see these documents too.",
+      ),
+    ).toBeInTheDocument();
+    // Already on when the drawer opened: nothing new to warn about.
+    rerender(<OrgWideWithoutSignInToggle checked saved provider="microsoft" onChange={onChange} />);
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("speaks German", () => {
+    lang = "de";
+    render(
+      <OrgWideWithoutSignInToggle checked saved={false} provider="microsoft" onChange={vi.fn()} />,
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Organisationsweite Dokumente allen zeigen" }),
+    ).toBeChecked();
+    expect(
+      screen.getByText(
+        "Aus: Dokumente, die für die ganze Organisation freigegeben sind, sehen nur Personen, deren eigenes Microsoft-Konto sie als Mitglied bestätigt. Personen ohne eigenes Konto, Gäste und Läufe ohne Person (etwa geplante Agenten) sehen sie nicht. An: Alle Mitglieder und alle Läufe ohne Person sehen sie.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Auch Gäste in oc8 ohne eigenes Microsoft-Konto sehen diese Dokumente dann.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("names the restriction on the card while the switch is off", () => {
+    const line = "Organisation-wide documents: only for people with their own Microsoft login.";
+    const { rerender } = render(<SourceAccessSummary source={FOLLOWING} provider="microsoft" />);
+    expect(screen.getByText(line)).toBeInTheDocument();
+    rerender(
+      <SourceAccessSummary
+        source={{ ...FOLLOWING, orgWideWithoutSignIn: true }}
+        provider="microsoft"
+      />,
+    );
+    expect(screen.queryByText(line)).not.toBeInTheDocument();
+    lang = "de";
+    rerender(
+      <SourceAccessSummary
+        source={{ ...FOLLOWING, orgWideWithoutSignIn: false }}
+        provider="microsoft"
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Organisationsweite Dokumente: nur für Personen mit eigenem Microsoft-Konto.",
+      ),
+    ).toBeInTheDocument();
   });
 });

@@ -801,6 +801,7 @@ def datasource_to_dto(
         schedule_cron=d.schedule_cron,
         access_schedule_cron=d.access_schedule_cron,
         follow_source_access=bool(d.follow_source_access),
+        org_wide_without_sign_in=bool(d.org_wide_without_sign_in),
         last_access_sweep_at=(
             d.last_access_sweep_at.isoformat() if d.last_access_sweep_at else None
         ),

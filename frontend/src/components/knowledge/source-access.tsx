@@ -18,6 +18,12 @@ interface ProviderCopy {
   /** The card line when the source has its own permission schedule. */
   scheduledLine: (t: Translate) => string;
   connect: (t: Translate) => string;
+  /** What the "organisation-wide documents to everyone" switch does, both ways. */
+  orgWideHelp: (t: Translate) => string;
+  /** Said when that switch is being turned on. */
+  orgWideWarning: (t: Translate) => string;
+  /** The card line while that switch is off. */
+  orgWideOffLine: (t: Translate) => string;
 }
 
 const PROVIDER_COPY: Record<string, ProviderCopy> = {
@@ -37,6 +43,21 @@ const PROVIDER_COPY: Record<string, ProviderCopy> = {
         "Connect your Microsoft account to see documents shared with you.",
         "Verbinde dein Microsoft-Konto, um Dokumente zu sehen, die für dich freigegeben sind.",
       ),
+    orgWideHelp: (t) =>
+      t(
+        "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them.",
+        "Aus: Dokumente, die für die ganze Organisation freigegeben sind, sehen nur Personen, deren eigenes Microsoft-Konto sie als Mitglied bestätigt. Personen ohne eigenes Konto, Gäste und Läufe ohne Person (etwa geplante Agenten) sehen sie nicht. An: Alle Mitglieder und alle Läufe ohne Person sehen sie.",
+      ),
+    orgWideWarning: (t) =>
+      t(
+        "Guests in oc8 without their own Microsoft login will see these documents too.",
+        "Auch Gäste in oc8 ohne eigenes Microsoft-Konto sehen diese Dokumente dann.",
+      ),
+    orgWideOffLine: (t) =>
+      t(
+        "Organisation-wide documents: only for people with their own Microsoft login.",
+        "Organisationsweite Dokumente: nur für Personen mit eigenem Microsoft-Konto.",
+      ),
   },
 };
 
@@ -55,6 +76,21 @@ const GENERIC_COPY: ProviderCopy = {
     t(
       "Connect your own account at this source to see documents shared with you.",
       "Verbinde dein eigenes Konto bei dieser Quelle, um Dokumente zu sehen, die für dich freigegeben sind.",
+    ),
+  orgWideHelp: (t) =>
+    t(
+      "Off: documents shared with the whole organisation are shown only to people whose own login at the source confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them.",
+      "Aus: Dokumente, die für die ganze Organisation freigegeben sind, sehen nur Personen, deren eigenes Konto bei der Quelle sie als Mitglied bestätigt. Personen ohne eigenes Konto, Gäste und Läufe ohne Person (etwa geplante Agenten) sehen sie nicht. An: Alle Mitglieder und alle Läufe ohne Person sehen sie.",
+    ),
+  orgWideWarning: (t) =>
+    t(
+      "Guests in oc8 without their own login at the source will see these documents too.",
+      "Auch Gäste in oc8 ohne eigenes Konto bei der Quelle sehen diese Dokumente dann.",
+    ),
+  orgWideOffLine: (t) =>
+    t(
+      "Organisation-wide documents: only for people with their own login at the source.",
+      "Organisationsweite Dokumente: nur für Personen mit eigenem Konto bei der Quelle.",
     ),
 };
 
@@ -126,6 +162,7 @@ export function SourceAccessSummary({
   source: Pick<
     DataSource,
     | "followSourceAccess"
+    | "orgWideWithoutSignIn"
     | "scheduleCron"
     | "accessScheduleCron"
     | "accessReport"
@@ -146,12 +183,13 @@ export function SourceAccessSummary({
         <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
         <span>{accessLine(source, provider, t)}</span>
       </p>
+      {!source.orgWideWithoutSignIn && <p>{copyFor(provider).orgWideOffLine(t)}</p>}
       {report && (
         <p>
           {fill(
             t(
-              "{withAccess} documents with permissions, {orgWide} visible to the whole organisation.",
-              "{withAccess} Dokumente mit Berechtigungen, {orgWide} für die ganze Organisation sichtbar.",
+              "{withAccess} documents with permissions, {orgWide} shared with the whole organisation.",
+              "{withAccess} Dokumente mit Berechtigungen, {orgWide} für die ganze Organisation freigegeben.",
             ),
             { withAccess: String(report.withAccess), orgWide: String(report.orgWide) },
           )}
@@ -264,6 +302,52 @@ export function FollowSourceAccessToggle({
                   "Wenn du das ausschaltest, sehen alle, die diese Wissensdatenbank nutzen dürfen, diese Dokumente.",
                 )}
           </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Under the follow switch, while it is on: whether organisation-wide
+ *  documents reach everyone in oc8 and runs without a person, or only people
+ *  whose own login at the source confirms them as members. Turning it on
+ *  warns that guests without their own login see them too. */
+export function OrgWideWithoutSignInToggle({
+  checked,
+  saved,
+  provider,
+  onChange,
+}: {
+  checked: boolean;
+  /** What the source has now, before this edit is saved. */
+  saved: boolean;
+  provider?: string | null;
+  onChange: (next: boolean) => void;
+}) {
+  const t = useT();
+  const copy = copyFor(provider);
+  return (
+    <div className="mt-3 ml-6">
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          className="h-4 w-4 accent-[color:var(--primary)]"
+        />
+        {t(
+          "Show organisation-wide documents to everyone",
+          "Organisationsweite Dokumente allen zeigen",
+        )}
+      </label>
+      <p className="mt-1 text-xs text-muted-foreground">{copy.orgWideHelp(t)}</p>
+      {checked && !saved && (
+        <div
+          role="note"
+          className="mt-2 flex gap-1.5 rounded-md border border-[color:var(--status-warning)]/40 bg-[color:var(--status-warning)]/10 px-2.5 py-2 text-xs text-[color:var(--status-warning)]"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <p>{copy.orgWideWarning(t)}</p>
         </div>
       )}
     </div>

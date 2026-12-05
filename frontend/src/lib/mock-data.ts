@@ -1214,6 +1214,9 @@ export interface DataSource {
   accessScheduleCron?: string | null;
   /** Documents are shown only to the people the source lets read them. */
   followSourceAccess?: boolean;
+  /** Organisation-wide documents reach everyone and runs without a person,
+   *  not only people whose own login at the source confirms them. */
+  orgWideWithoutSignIn?: boolean;
   /** When the permission schedule last fired, and its newest check's status. */
   lastAccessSweepAt?: string | null;
   lastAccessSweepStatus?: "queued" | "running" | "succeeded" | "partial" | "failed" | null;
