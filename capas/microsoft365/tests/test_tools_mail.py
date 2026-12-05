@@ -45,7 +45,7 @@ _evict()
 pytestmark = pytest.mark.asyncio
 
 
-def test_declares_the_nineteen_mail_tools() -> None:
+def test_declares_the_twenty_mail_tools() -> None:
     names = {t.name for t in TOOLS}
     assert names == {
         "mail_search",
@@ -55,6 +55,7 @@ def test_declares_the_nineteen_mail_tools() -> None:
         "mail_reply_all",
         "mail_forward",
         "mail_create_draft",
+        "mail_create_reply_draft",
         "mail_update_draft",
         "mail_send_draft",
         "mail_move",

@@ -13,6 +13,6 @@ approval_actions = []
 approval_eur = ""
 only = [
     "mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment",
-    "mail_list_messages", "mail_get_thread", "mail_create_draft", "mail_update_draft", "mail_move",
+    "mail_list_messages", "mail_get_thread", "mail_create_draft", "mail_create_reply_draft", "mail_update_draft", "mail_move",
     "mail_mark_read", "mail_flag", "mail_categorize",
 ]

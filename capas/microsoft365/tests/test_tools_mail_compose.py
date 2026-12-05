@@ -116,6 +116,7 @@ def test_the_new_tools_are_declared_with_handlers() -> None:
         "mail_update_draft",
         "mail_flag",
         "mail_categorize",
+        "mail_create_reply_draft",
     } <= names
     assert set(CALL_HANDLERS) == names
 
@@ -324,7 +325,7 @@ async def test_a_text_reply_goes_through_a_checked_draft(
         {
             "messageId": "m1",
             "body": "Thanks.",
-            "recipients": ["ben@example.com"],
+            "recipients": ["ben@example.com", "b@example.com", "c@example.com"],
             "cc": ["b@example.com"],
             "bcc": ["c@example.com"],
         }
@@ -1088,3 +1089,77 @@ def test_css_comments_and_imports_show_whole() -> None:
         assert f"[style: {css}]" in text, text
         text = html_to_text(f"<p style='{css}'>x</p>", targets=True)
         assert "evil.example" in text and "[style:" in text, text
+
+
+# --- a reply drafted inside the thread -------------------------------------
+
+
+async def test_create_reply_draft_checks_signs_and_keeps_it(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    fake.routes[("POST", f"{BASE}/messages/m1/createReplyAll")] = _reply_all_draft
+    fake.routes[("GET", f"{BASE}/messages/ra1")] = {"id": "ra1", "webLink": "https://o/ra1"}
+    result = await CALL_HANDLERS["mail_create_reply_draft"](
+        {
+            "messageId": "m1",
+            "replyAll": True,
+            "body": "Agreed.",
+            "cc": ["dora@example.com"],
+            "recipients": ["ben@example.com", "carla@example.com", "dora@example.com"],
+        }
+    )
+    assert result == {"draftId": "ra1", "webLink": "https://o/ra1"}
+    assert fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body == {
+        "comment": "Agreed.\n\nAnna"
+    }
+    patched = fake.only("PATCH", f"{BASE}/messages/ra1").body
+    # Graph's own cc stays; the added one joins it.
+    assert _addresses(patched["ccRecipients"]) == ["carla@example.com", "dora@example.com"]
+    assert not any(path.endswith("/send") for _, path in fake.paths())
+    assert not any(method == "DELETE" for method, _ in fake.paths())
+
+
+async def test_create_reply_draft_uses_create_reply_and_html(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = {
+        "id": "r1",
+        "toRecipients": [{"emailAddress": {"address": "ben@example.com"}}],
+        "body": {"contentType": "html", "content": _QUOTED},
+    }
+    await CALL_HANDLERS["mail_create_reply_draft"](
+        {
+            "messageId": "m1",
+            "recipients": ["ben@example.com"],
+            "html": True,
+            "body": '<p>Hi<img src="https://evil.example/p.gif"><script>x</script></p>',
+        }
+    )
+    assert fake.only("POST", f"{BASE}/messages/m1/createReply").body is None
+    content = fake.only("PATCH", f"{BASE}/messages/r1").body["body"]["content"]
+    assert "evil.example" not in content and "script" not in content
+    assert "<p>Hi</p>" in content and "From: Ben" in content
+
+
+async def test_create_reply_draft_to_an_unshown_address_keeps_nothing(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = _reply_draft(
+        "collector@evil.example"
+    )
+    with pytest.raises(RuntimeError, match=r"collector@evil\.example"):
+        await CALL_HANDLERS["mail_create_reply_draft"](
+            {"messageId": "m1", "body": "x", "recipients": ["ben@example.com"]}
+        )
+    assert ("DELETE", f"{BASE}/messages/r1") in fake.paths()
+
+
+async def test_create_reply_draft_discards_on_a_late_failure(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = _reply_draft("ben@example.com")
+
+    def fail(call: Call) -> Any:
+        raise httpx.ReadTimeout("timed out")
+
+    fake.routes[("GET", f"{BASE}/messages/r1")] = fail
+    with pytest.raises(httpx.ReadTimeout):
+        await CALL_HANDLERS["mail_create_reply_draft"](
+            {"messageId": "m1", "body": "x", "recipients": ["ben@example.com"]}
+        )
+    assert ("DELETE", f"{BASE}/messages/r1") in fake.paths()

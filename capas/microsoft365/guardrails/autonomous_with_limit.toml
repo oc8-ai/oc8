@@ -9,7 +9,7 @@ modify = true
 approval_actions = []
 approval_eur = ""
 only = [
-    "mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment", "mail_send", "mail_reply", "mail_create_draft",
+    "mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment", "mail_send", "mail_reply", "mail_create_draft", "mail_create_reply_draft",
     "mail_list_messages", "mail_get_thread", "mail_reply_all", "mail_forward", "mail_update_draft", "mail_send_draft",
     "calendar_list_events", "calendar_get_event", "calendar_check_free_busy", "calendar_create_event",
     "calendar_update_event", "calendar_respond_to_invite",

@@ -21,7 +21,7 @@ read = [
     "contacts_search", "contacts_get", "powerpoint_get_text",
 ]
 modify = [
-    "mail_send", "mail_reply", "mail_create_draft", "mail_move", "mail_delete", "mail_mark_read",
+    "mail_send", "mail_reply", "mail_create_draft", "mail_create_reply_draft", "mail_move", "mail_delete", "mail_mark_read",
     "mail_reply_all", "mail_forward", "mail_update_draft", "mail_send_draft", "mail_flag",
     "mail_categorize",
     "calendar_create_event", "calendar_update_event", "calendar_cancel_event", "calendar_respond_to_invite",

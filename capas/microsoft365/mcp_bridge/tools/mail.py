@@ -455,36 +455,70 @@ async def _finish_reply_draft(
         await graph.post(f"{base}/messages/{draft_id}/attachments", file)
 
 
-async def _reply(args: dict[str, Any], action: str, what: str, changes: dict[str, Any]) -> Any:
-    """Reply through a draft: Graph creates it with the recipients it would
-    use (the sender, or a Reply-To), which must be exactly `recipients`, the
-    addresses the approval card showed. A draft that fails before `/send` is
-    removed again; once `/send` was called it is the mail, and stays."""
+def _with_added(draft: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """`changes` with its cc/bcc added to those the reply draft already has,
+    so a reply-all keeps everyone Graph put on it."""
+    merged = dict(changes)
+    for prop in ("ccRecipients", "bccRecipients"):
+        if prop in merged:
+            current = draft.get(prop)
+            merged[prop] = [*(current if isinstance(current, list) else []), *merged[prop]]
+    return merged
+
+
+async def _reply_draft(args: dict[str, Any], action: str, what: str) -> tuple[str, str]:
+    """A reply draft Graph creates (it holds the quoted original and the
+    recipients Graph would use: the sender or a Reply-To, and for reply-all
+    everyone on the mail), with the call's cc/bcc added, body and attachments.
+    Everyone it then reaches must be exactly `recipients`, the addresses the
+    approval card showed. Removed again on any failure here."""
     files = _graph_attachments(args)
     message = _segment(args.get("messageId"), "messageId")
     declared = _declared(args)
+    changes = _extras(args)
     html = _bool(args, "html")
     base = user_base(args)
     create = None if html else {"comment": _signed_text(str(args.get("body") or ""))}
     draft = await graph.post(f"{base}/messages/{message}/{action}", create)
     draft_id = _segment(draft.get("id"), "id of the reply draft")
     try:
-        _check_recipients(draft, declared, what)
+        changes = _with_added(draft, changes)
+        _check_recipients({**draft, **changes}, declared, what)
         await _finish_reply_draft(base, draft, draft_id, args, changes, files)
     except Exception:
         await _discard(base, draft_id)
         raise
+    return base, draft_id
+
+
+async def _reply(args: dict[str, Any], action: str, what: str) -> Any:
+    """Reply and send. Once `/send` was called the draft is the mail, and
+    stays, whatever the call answers."""
+    base, draft_id = await _reply_draft(args, action, what)
     await graph.post(f"{base}/messages/{draft_id}/send")
     return {"status": "sent"}
 
 
 async def mail_reply(args: dict[str, Any]) -> Any:
-    return await _reply(args, "createReply", "this reply", _extras(args))
+    return await _reply(args, "createReply", "this reply")
 
 
 async def mail_reply_all(args: dict[str, Any]) -> Any:
-    changes = _extras({"importance": args.get("importance")})
-    return await _reply(args, "createReplyAll", "this reply-all", changes)
+    return await _reply(args, "createReplyAll", "this reply-all")
+
+
+async def mail_create_reply_draft(args: dict[str, Any]) -> Any:
+    """A reply inside the thread, kept as a draft: sent later, if at all,
+    with mail_send_draft, which binds what it says."""
+    reply_all = bool(_bool(args, "replyAll"))
+    action = "createReplyAll" if reply_all else "createReply"
+    base, draft_id = await _reply_draft(args, action, "this reply draft")
+    try:
+        found = await graph.get(f"{base}/messages/{draft_id}", params={"$select": "id,webLink"})
+    except Exception:
+        await _discard(base, draft_id)
+        raise
+    return {"draftId": draft_id, "webLink": found.get("webLink")}
 
 
 async def mail_forward(args: dict[str, Any]) -> Any:
@@ -877,7 +911,8 @@ TOOLS: list[Tool] = [
         "mail_reply",
         "Reply to the sender of a message, quoting it; `cc`/`bcc` add people. Read the "
         "message with mail_get first: the reply goes to its replyTo when it has one, "
-        "else to its from, and `recipients` lists exactly that." + _SIGNED,
+        "else to its from; `recipients` lists exactly that plus any `cc`/`bcc` you "
+        "add." + _SIGNED,
         {
             **_MESSAGE_ID,
             "body": {"type": "string"},
@@ -891,13 +926,13 @@ TOOLS: list[Tool] = [
         "mail_reply_all",
         "Reply to the sender and everyone else on a message, quoting it. `recipients` "
         "lists every address it reaches: the message's replyTo (or from), toRecipients "
-        "and ccRecipients (see mail_get), without this mailbox's own address." + _SIGNED,
+        "and ccRecipients (see mail_get), without this mailbox's own address, plus any "
+        "`cc`/`bcc` you add." + _SIGNED,
         {
             **_MESSAGE_ID,
             "body": {"type": "string"},
             "recipients": _RECIPIENTS_PROPERTY,
-            "importance": _IMPORTANCE_PROPERTY,
-            "html": _HTML_PROPERTY,
+            **_COMPOSE,
             "attachments": ATTACHMENTS_SCHEMA,
         },
         ["messageId", "body", "recipients"],
@@ -920,6 +955,25 @@ TOOLS: list[Tool] = [
             "attachments": ATTACHMENTS_SCHEMA,
         },
         ["subject", "body"],
+    ),
+    _tool(
+        "mail_create_reply_draft",
+        "Draft a reply inside a message's thread without sending it, quoting the "
+        "original; `replyAll` answers everyone on it. Read the message with mail_get "
+        "first: `recipients` lists exactly whom it reaches (replyTo, or from; for "
+        "replyAll also toRecipients and ccRecipients, without this mailbox's own "
+        "address; plus any `cc`/`bcc` you add). Send it later with mail_send_draft." + _SIGNED,
+        {
+            **_MESSAGE_ID,
+            "replyAll": {"type": "boolean", "default": False},
+            "recipients": _RECIPIENTS_PROPERTY,
+            "body": {"type": "string"},
+            "cc": _ADDRESSES,
+            "bcc": _ADDRESSES,
+            "html": _HTML_PROPERTY,
+            "attachments": ATTACHMENTS_SCHEMA,
+        },
+        ["messageId", "recipients", "body"],
     ),
     _tool(
         "mail_update_draft",
@@ -1008,6 +1062,7 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "mail_reply_all": mail_reply_all,
     "mail_forward": mail_forward,
     "mail_create_draft": mail_create_draft,
+    "mail_create_reply_draft": mail_create_reply_draft,
     "mail_update_draft": mail_update_draft,
     "mail_send_draft": mail_send_draft,
     "mail_move": mail_move,

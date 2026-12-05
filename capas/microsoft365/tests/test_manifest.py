@@ -309,12 +309,15 @@ def test_the_new_mail_tools_are_classified() -> None:
         "mail_reply_all",
         "mail_send_draft",
         "mail_update_draft",
+        "mail_create_reply_draft",
         "mail_flag",
         "mail_categorize",
     } <= set(conn.scopes["modify"])
     assert conn.config["irreversible_tools"] == _OUTWARD_MAIL
     # Flags and categories reach nobody.
-    assert not {"mail_flag", "mail_categorize"} & set(conn.config["outward_tools"])
+    assert not {"mail_flag", "mail_categorize", "mail_create_reply_draft"} & set(
+        conn.config["outward_tools"]
+    )
     # Who each call reaches, for the one-message-per-person guard: every
     # argument that names an address.
     assert conn.config["focus_spec"]["outward_fields"] == {
@@ -332,7 +335,7 @@ def test_presets_that_list_mail_tools_list_the_new_ones() -> None:
     siblings = {
         "mail_search": ["mail_list_messages", "mail_get_thread"],
         "mail_send": ["mail_forward", "mail_reply_all", "mail_send_draft"],
-        "mail_create_draft": ["mail_update_draft"],
+        "mail_create_draft": ["mail_update_draft", "mail_create_reply_draft"],
         "mail_mark_read": ["mail_flag", "mail_categorize"],
     }
     for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml")):
