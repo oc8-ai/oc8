@@ -3,11 +3,13 @@
 Core asks the resolver once per search and source (`oc8.knowledge.access`):
 
 * **Nobody** (`member_id=None`) holds ``ms:tenant:<tid>`` only, the tenant read
-  from the source's own app token.
+  from the source's own app token -- and nothing at all when core asks
+  `verified_only` (the source's `org_wide_without_sign_in` is off).
 * **A person** is known only through their own active Microsoft sign-in in the
   source's tenant: its subject ``{tid}:{oid}`` names their Entra object id.
   E-mail is not an identity, and an organisation sign-in or another member's
-  never stands in for theirs. Without one they hold the tenant principal only.
+  never stands in for theirs. Without one they hold the tenant principal only,
+  or nothing when `verified_only`: oc8 cannot tell them from a B2B guest.
 * With one, Graph is read with the **source's** app login (never the person's
   token): ``/users/{oid}`` for the user type and ``/users/{oid}/transitiveMemberOf``
   for every group, every page. A member holds ``ms:user:<oid>``, each
@@ -17,6 +19,9 @@ Core asks the resolver once per search and source (`oc8.knowledge.access`):
 * Fail closed: a user Graph no longer has, a Graph error, a member offboarded
   in oc8, an app token without a tenant -- the empty set. An error is logged
   and not remembered.
+
+`verified_only` changes nothing for a person with their own sign-in: Graph's
+``userType`` already decides whether they hold the tenant principal.
 
 Graph answers are cached in process for `CACHE_TTL` seconds per (oc8 tenant,
 member, source tenant, oid), at most `CACHE_MAX` entries. The sign-in is looked
@@ -207,6 +212,7 @@ class MicrosoftPrincipalResolver:
         tenant_id: uuid.UUID,
         member_id: uuid.UUID | None,
         data_source: m.DataSource,
+        verified_only: bool,
     ) -> frozenset[str]:
         auth = SourceAuthContext(
             db, tenant_id=tenant_id, connection_id=data_source.oauth_connection_id
@@ -223,7 +229,10 @@ class MicrosoftPrincipalResolver:
             )
             return frozenset()
         tid = tid.lower()
-        tenant_wide = frozenset({f"ms:tenant:{tid}"})
+        # Unconfirmed: nobody in particular, or a person without their own
+        # sign-in, who may as well be a guest. `verified_only` grants them
+        # nothing; otherwise "everyone in the organisation".
+        tenant_wide = frozenset() if verified_only else frozenset({f"ms:tenant:{tid}"})
         if member_id is None:
             return tenant_wide
 

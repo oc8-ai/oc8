@@ -75,10 +75,21 @@ class _Resolver:
     def __init__(self) -> None:
         #: Members with their own login at the source: no hint for them.
         self.connected: set[uuid.UUID] = set()
+        #: When set, `verified_only` is honoured: nobody in particular then
+        #: holds nothing. Off, everyone holds `EVERYONE` as before.
+        self.strict = False
 
     async def principals_for(
-        self, db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID | None, data_source: Any
+        self,
+        db: Any,
+        *,
+        tenant_id: uuid.UUID,
+        member_id: uuid.UUID | None,
+        data_source: Any,
+        verified_only: bool,
     ) -> frozenset[str]:
+        if self.strict and verified_only and member_id not in self.connected:
+            return frozenset()
         return frozenset({EVERYONE})
 
     async def connect_hint(
@@ -147,7 +158,12 @@ async def _call(
 
 
 async def _source(
-    db: Any, tenant: uuid.UUID, connector_type: str = FOLLOWING_TYPE, *, follow: bool = False
+    db: Any,
+    tenant: uuid.UUID,
+    connector_type: str = FOLLOWING_TYPE,
+    *,
+    follow: bool = False,
+    org_wide: bool = False,
 ) -> m.DataSource:
     ds = m.DataSource(
         tenant_id=tenant,
@@ -155,6 +171,7 @@ async def _source(
         name=connector_type,
         connected=True,
         follow_source_access=follow,
+        org_wide_without_sign_in=org_wide,
     )
     db.add(ds)
     await db.flush()
@@ -209,14 +226,15 @@ async def _doc(
     await db.flush()
 
 
-async def _audit(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[dict[str, Any]]:
+async def _audit(
+    app_session: AppSessionFactory,
+    tenant: uuid.UUID,
+    action: str = "knowledge.source_access_changed",
+) -> list[dict[str, Any]]:
     async with app_session(tenant) as db:
         rows = await db.execute(
             select(m.AuditEvent.resource)
-            .where(
-                m.AuditEvent.tenant_id == tenant,
-                m.AuditEvent.action == "knowledge.source_access_changed",
-            )
+            .where(m.AuditEvent.tenant_id == tenant, m.AuditEvent.action == action)
             .order_by(m.AuditEvent.seq)
         )
         return list(rows.scalars().all())
@@ -459,6 +477,119 @@ async def test_access_schedule_cron_round_trips(
         tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"accessScheduleCron": ""}
     )
     assert cleared.json()["accessScheduleCron"] is None
+
+
+# ------------------------------------------- organisation-wide without sign-in
+
+ORG_WIDE_CHANGED = "knowledge.source_org_wide_changed"
+
+
+async def test_org_wide_switch_round_trips_and_is_audited_on_change_only(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        source_id = (await _source(db, tenant, follow=True)).id
+
+    listed = await _call(tenant, "GET", "/knowledge/sources")
+    (row,) = listed.json()["items"]
+    assert row["orgWideWithoutSignIn"] is False
+
+    path = f"/knowledge/sources/{source_id}"
+    on = await _call(tenant, "PATCH", path, json={"orgWideWithoutSignIn": True})
+    assert on.status_code == 200, on.text
+    assert on.json()["orgWideWithoutSignIn"] is True
+    again = await _call(tenant, "PATCH", path, json={"orgWideWithoutSignIn": True})
+    renamed = await _call(tenant, "PATCH", path, json={"name": "x"})
+    assert again.status_code == 200 and renamed.status_code == 200
+    assert renamed.json()["orgWideWithoutSignIn"] is True
+    off = await _call(tenant, "PATCH", path, json={"orgWideWithoutSignIn": False})
+    assert off.status_code == 200, off.text
+    assert off.json()["orgWideWithoutSignIn"] is False
+
+    assert await _audit(app_session, tenant, ORG_WIDE_CHANGED) == [
+        {"data_source_id": str(source_id), "from": False, "to": True},
+        {"data_source_id": str(source_id), "from": True, "to": False},
+    ]
+    # Read-time only: no stored list is touched, nothing is queued, and the
+    # follow switch's own event is not raised.
+    assert queue.enqueued == []
+    assert await _audit(app_session, tenant) == []
+
+
+async def test_org_wide_switch_is_refused_for_a_connector_without_access_lists(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        source_id = (await _source(db, tenant, PLAIN_TYPE)).id
+
+    refused = await _call(
+        tenant,
+        "PATCH",
+        f"/knowledge/sources/{source_id}",
+        json={"orgWideWithoutSignIn": True, "name": "renamed"},
+    )
+    assert refused.status_code == 400, refused.text
+    assert "orgWideWithoutSignIn" in refused.text
+    async with app_session(tenant) as db:
+        ds = await db.get(m.DataSource, source_id)
+        assert ds is not None
+        assert ds.org_wide_without_sign_in is False and ds.name == PLAIN_TYPE
+    assert await _audit(app_session, tenant, ORG_WIDE_CHANGED) == []
+
+
+async def test_org_wide_switch_needs_the_permission_to_edit_the_source(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        source_id = (await _source(db, tenant, follow=True)).id
+
+    denied = await _call(
+        tenant,
+        "PATCH",
+        f"/knowledge/sources/{source_id}",
+        json={"orgWideWithoutSignIn": True},
+        role="member",
+    )
+    assert denied.status_code == 403, denied.text
+    async with app_session(tenant) as db:
+        ds = await db.get(m.DataSource, source_id)
+        assert ds is not None and ds.org_wide_without_sign_in is False
+    assert await _audit(app_session, tenant, ORG_WIDE_CHANGED) == []
+
+
+async def test_the_org_wide_count_does_not_change_with_the_switch(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    """It counts which documents are shared with the whole organisation, not
+    who sees them: with the switch off nobody in particular sees none of them,
+    and the count stays."""
+    resolver.strict = True
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb = await _base(db, tenant)
+        off = await _source(db, tenant, follow=True)
+        on = await _source(db, tenant, follow=True, org_wide=True)
+        for ds in (off, on):
+            await _doc(db, tenant, kb, ds, f"doc://{ds.id}/handbook", [EVERYONE])
+            await _doc(db, tenant, kb, ds, f"doc://{ds.id}/memo", ["user:anna"])
+        ids = {off.id: "off", on.id: "on"}
+        off_id, kb_id = off.id, kb.id
+
+    r = await _call(tenant, "GET", "/knowledge/sources")
+    counts = {
+        ids[uuid.UUID(row["id"])]: (
+            row["accessReport"]["withAccess"],
+            row["accessReport"]["orgWide"],
+        )
+        for row in r.json()["items"]
+    }
+    assert counts == {"off": (2, 1), "on": (2, 1)}
+    visible = await _visible(app_session, tenant, kb_id)
+    assert not any(uri.startswith(f"doc://{off_id}") for uri in visible)
+    assert [uri for uri in visible if uri.endswith("handbook")] != []
 
 
 # ------------------------------------------------------------------ the report

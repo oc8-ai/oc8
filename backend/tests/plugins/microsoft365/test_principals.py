@@ -228,7 +228,7 @@ async def test_member_with_a_connection_gets_user_groups_and_tenant(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:user:{ALICE}", f"ms:group:{G1}", f"ms:tenant:{TID}"}
@@ -252,7 +252,7 @@ async def test_group_pages_are_followed_and_non_groups_skipped(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:user:{ALICE}", f"ms:group:{G1}", f"ms:group:{G2}", f"ms:tenant:{TID}"}
@@ -271,7 +271,7 @@ async def test_a_guest_gets_no_tenant_principal(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:user:{ALICE}", f"ms:group:{G1}"}
@@ -288,7 +288,7 @@ async def test_a_user_without_a_user_type_gets_no_tenant_principal(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:user:{ALICE}"}
@@ -308,7 +308,7 @@ async def test_guest_connection_from_another_tenant_is_ignored(
         await _sign_in(db, tenant, alice.id, f"{OTHER_TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:tenant:{TID}"}
@@ -328,7 +328,7 @@ async def test_the_connection_in_the_source_tenant_wins_among_several(
         await _sign_in(db, tenant, alice.id, f"{OTHER_TID}:{BOB}", label="elsewhere")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:user:{ALICE}", f"ms:tenant:{TID}"}
@@ -347,7 +347,7 @@ async def test_an_uppercase_tenant_in_the_subject_still_matches(
         await _sign_in(db, tenant, alice.id, f"{upper}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:user:{ALICE}", f"ms:tenant:{upper.lower()}"}
@@ -362,7 +362,9 @@ async def test_an_uppercase_tenant_in_the_app_token_is_lowercased(
     async with app_session(tenant) as db:
         ds = await _org(db, tenant)
 
-        got = await _resolver().principals_for(db, tenant_id=tenant, member_id=None, data_source=ds)
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=None, data_source=ds, verified_only=False
+        )
 
     assert got == {f"ms:tenant:{upper.lower()}"}
 
@@ -379,7 +381,7 @@ async def test_member_without_a_connection_gets_tenant_only(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}", status="needs_reauth", label="x")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:tenant:{TID}"}
@@ -399,7 +401,7 @@ async def test_another_members_connection_is_never_used(
         await _sign_in(db, tenant, bob.id, f"{TID}:{BOB}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:tenant:{TID}"}
@@ -422,7 +424,7 @@ async def test_shared_and_app_connections_are_ignored(
         )
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == {f"ms:tenant:{TID}"}
@@ -434,7 +436,9 @@ async def test_no_member_gets_tenant_only(app_session: AppSessionFactory, graph:
     async with app_session(tenant) as db:
         ds = await _org(db, tenant)
 
-        got = await _resolver().principals_for(db, tenant_id=tenant, member_id=None, data_source=ds)
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=None, data_source=ds, verified_only=False
+        )
 
     assert got == {f"ms:tenant:{TID}"}
     assert graph.requests == []
@@ -448,7 +452,9 @@ async def test_an_app_token_without_a_tenant_gives_nothing(
     async with app_session(tenant) as db:
         ds = await _org(db, tenant)
 
-        got = await _resolver().principals_for(db, tenant_id=tenant, member_id=None, data_source=ds)
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=None, data_source=ds, verified_only=False
+        )
 
     assert got == frozenset()
 
@@ -466,12 +472,12 @@ async def test_a_graph_error_gives_nothing(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
         # Not remembered: the next call asks Graph again.
         graph.fail = None
         again = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == frozenset()
@@ -492,7 +498,7 @@ async def test_an_off_graph_next_link_gives_nothing_and_is_never_followed(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == frozenset()
@@ -510,7 +516,7 @@ async def test_a_deleted_directory_user_gives_nothing(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert got == frozenset()
@@ -529,10 +535,10 @@ async def test_an_offboarded_member_gets_nothing(
         await db.flush()
 
         got = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
         unknown = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=uuid.uuid4(), data_source=ds
+            db, tenant_id=tenant, member_id=uuid.uuid4(), data_source=ds, verified_only=False
         )
 
     assert got == frozenset()
@@ -553,7 +559,7 @@ async def test_principals_are_cached_for_ten_minutes(
         await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         first = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
         assert len(graph.requests) == 2
 
@@ -561,7 +567,7 @@ async def test_principals_are_cached_for_ten_minutes(
         graph.member_of[ALICE] = [[_group(G2)]]
         now[0] += 599
         cached = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
         assert cached == first
         assert len(graph.requests) == 2
@@ -569,7 +575,7 @@ async def test_principals_are_cached_for_ten_minutes(
         # After ten minutes: asked again.
         now[0] += 2
         fresh = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert first == {f"ms:user:{ALICE}", f"ms:group:{G1}", f"ms:tenant:{TID}"}
@@ -591,12 +597,12 @@ async def test_a_disconnected_sign_in_stops_counting_at_once(
         conn = await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
 
         first = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
         conn.status = "revoked"
         await db.flush()
         after = await _resolver().principals_for(
-            db, tenant_id=tenant, member_id=alice.id, data_source=ds
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=False
         )
 
     assert f"ms:group:{G1}" in first
@@ -690,11 +696,13 @@ async def test_a_login_that_cannot_sign_in_is_warned_about_once_without_a_traceb
         caplog.set_level(logging.DEBUG, logger="oc8.plugin.microsoft365.connector")
         for _ in range(3):
             got = await _resolver().principals_for(
-                db, tenant_id=tenant, member_id=None, data_source=ds
+                db, tenant_id=tenant, member_id=None, data_source=ds, verified_only=False
             )
             assert got == frozenset()
         now[0] += principals_module.WARN_EVERY
-        await _resolver().principals_for(db, tenant_id=tenant, member_id=None, data_source=ds)
+        await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=None, data_source=ds, verified_only=False
+        )
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 2
@@ -702,3 +710,121 @@ async def test_a_login_that_cannot_sign_in_is_warned_about_once_without_a_traceb
     assert "certificate not verified" in warnings[0].getMessage()
     debug = [r for r in caplog.records if r.levelno == logging.DEBUG and r.exc_info]
     assert len(debug) == 4
+
+
+# --- verified_only: organisation-wide documents only for confirmed members ---
+
+
+async def test_verified_only_gives_nobody_nothing(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=None, data_source=ds, verified_only=True
+        )
+
+    assert got == frozenset()
+    assert graph.requests == []
+
+
+async def test_verified_only_gives_a_member_without_own_sign_in_nothing(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    # Without her own sign-in oc8 cannot tell Alice from a B2B guest.
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        bob = await _member(db, tenant, "bob")
+        await _sign_in(db, tenant, bob.id, f"{TID}:{BOB}")
+        await _sign_in(db, tenant, alice.id, f"{OTHER_TID}:{ALICE}", label="elsewhere")
+
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=True
+        )
+
+    assert got == frozenset()
+    assert graph.requests == []
+
+
+async def test_verified_only_keeps_a_confirmed_member_whole(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    graph.users[ALICE] = {"id": ALICE, "userType": "Member"}
+    graph.member_of[ALICE] = [[_group(G1)]]
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
+
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=True
+        )
+
+    assert got == {f"ms:user:{ALICE}", f"ms:group:{G1}", f"ms:tenant:{TID}"}
+
+
+async def test_verified_only_gives_a_signed_in_guest_no_tenant_principal(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    graph.users[ALICE] = {"id": ALICE, "userType": "Guest"}
+    graph.member_of[ALICE] = [[_group(G1)]]
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
+
+        got = await _resolver().principals_for(
+            db, tenant_id=tenant, member_id=alice.id, data_source=ds, verified_only=True
+        )
+
+    assert got == {f"ms:user:{ALICE}", f"ms:group:{G1}"}
+
+
+async def test_the_cache_does_not_carry_one_mode_into_the_other(
+    app_session: AppSessionFactory, graph: _Graph
+) -> None:
+    # Only Graph's answer is cached; whether an unconfirmed person gets the
+    # tenant principal is decided on every call.
+    graph.users[ALICE] = {"id": ALICE, "userType": "Member"}
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        alice = await _member(db, tenant, "alice")
+        bob = await _member(db, tenant, "bob")
+        await _sign_in(db, tenant, alice.id, f"{TID}:{ALICE}")
+
+        calls = []
+        for verified_only in (False, True, False):
+            calls.append(
+                (
+                    await _resolver().principals_for(
+                        db,
+                        tenant_id=tenant,
+                        member_id=alice.id,
+                        data_source=ds,
+                        verified_only=verified_only,
+                    ),
+                    await _resolver().principals_for(
+                        db,
+                        tenant_id=tenant,
+                        member_id=bob.id,
+                        data_source=ds,
+                        verified_only=verified_only,
+                    ),
+                )
+            )
+
+    alice_all = {f"ms:user:{ALICE}", f"ms:tenant:{TID}"}
+    assert calls == [
+        (alice_all, {f"ms:tenant:{TID}"}),
+        (alice_all, frozenset()),
+        (alice_all, {f"ms:tenant:{TID}"}),
+    ]
+    # Graph was read once for Alice: the cache served both modes.
+    assert graph.paths.count(f"/users/{ALICE}") == 1
