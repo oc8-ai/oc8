@@ -349,7 +349,11 @@ takes the draft's `subject`, `body` (its text as `mail_get` shows a draft:
 every address it links to as `[link: url]` — href, action, formaction, cite,
 longdesc — and every one it loads as `[resource: url]` — src, each srcset
 entry, background, poster, data, a `<link>`, CSS `url(...)` and `@import` —
-written where the element starts), its `attachments` as `name (size bytes)`
+written where the element starts; text in `<head>` and inside Outlook's
+conditional comments shows too, a `<meta http-equiv="refresh">` target shows as
+`[link: …]`, an iframe's `srcdoc` as `[resource: …]`, and CSS with escapes,
+`image()` or `image-set()` whole as `[style: …]`), its `attachments` as
+`name (size bytes)`
 (also listed by `mail_get` for a draft), and its `replyTo` and `importance`
 when set; it is refused when the stored draft says anything else. An HTML draft keeps only the
 images of the mail it quotes: the newest sent or received mail of its

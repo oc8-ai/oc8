@@ -197,11 +197,23 @@ def image_sources(html: str) -> frozenset[str]:
 _LINK_ATTRIBUTES = frozenset({"href", "xlink:href", "action", "formaction", "cite", "longdesc"})
 #: ... or loads (`[resource: …]`).
 _RESOURCE_ATTRIBUTES = frozenset({"src", "srcset", "background", "poster", "data"})
-_CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)|@import\s+(['"])(.*?)\3""", re.IGNORECASE)
+_CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)|@import\s*(['"])(.*?)\3""", re.IGNORECASE)
+#: CSS this module does not read URLs out of: escapes and image functions.
+#: Such a value is shown whole, as `[style: …]`.
+_OPAQUE_CSS = re.compile(r"\\|image-set\(|image\(", re.IGNORECASE)
+#: `<!--[if mso]>…<![endif]-->`: Outlook renders what is inside.
+_CONDITIONAL = re.compile(r"^\[if[^\]]*\]>(.*?)(?:<!\[endif\])?$", re.IGNORECASE | re.DOTALL)
 
 
 def _css_urls(css: str) -> list[str]:
     return [(m.group(2) or m.group(4) or "").strip() for m in _CSS_URL.finditer(css)]
+
+
+def _css_targets(css: str) -> list[str]:
+    shown = [f"[resource: {url}]" for url in _css_urls(css) if url]
+    if _OPAQUE_CSS.search(css):
+        shown.append(f"[style: {' '.join(css.split())}]")
+    return shown
 
 
 def _srcset_urls(value: str) -> list[str]:
@@ -228,6 +240,9 @@ class _Text(HTMLParser):
         }
     )
     _SKIP = frozenset({"script", "style", "head", "title"})
+    #: With `targets`, text in head and title shows too: a mail client may
+    #: render it, and a stray `<head><p>` must not hide words.
+    _SKIP_TARGETS = frozenset({"script", "style"})
 
     def __init__(self, targets: bool = False) -> None:
         super().__init__(convert_charrefs=True)
@@ -243,7 +258,7 @@ class _Text(HTMLParser):
             self._show_targets(tag, attrs)
         if tag == "style":
             self._style += 1
-        if tag in self._SKIP:
+        if tag in self._skipped():
             self._skip += 1
         elif tag in self._BLOCKS:
             self.parts.append("\n")
@@ -257,29 +272,53 @@ class _Text(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "style":
             self._style = max(0, self._style - 1)
-        if tag in self._SKIP:
+        if tag in self._skipped():
             self._skip = max(0, self._skip - 1)
         elif tag in self._BLOCKS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
         if self._targets and self._style:
-            self.parts.extend(f"[resource: {url}]" for url in _css_urls(data) if url)
+            self.parts.extend(_css_targets(data))
         if not self._skip:
             self.parts.append(data)
 
+    def _skipped(self) -> frozenset[str]:
+        return self._SKIP_TARGETS if self._targets else self._SKIP
+
+    def handle_comment(self, data: str) -> None:
+        """A conditional comment's content, read like the rest of the mail."""
+        if not self._targets:
+            return
+        found = _CONDITIONAL.match(data.strip())
+        if found is None:
+            return
+        inner = _Text(targets=True)
+        inner.feed(found.group(1))
+        inner.close()
+        self.parts.extend(inner.parts)
+
     def _show_targets(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        for name, raw in _first_of_each(attrs):
+        first = _first_of_each(attrs)
+        refresh = any(
+            name == "http-equiv" and (value or "").strip().lower() == "refresh"
+            for name, value in first
+        )
+        for name, raw in first:
             value = (raw or "").strip()
             if not value:
                 continue
-            if name in _LINK_ATTRIBUTES and tag != "link":
+            if tag == "meta" and refresh and name == "content":
+                self.parts.append(f"[link: {value}]")
+            elif name == "srcdoc":
+                self.parts.append(f"[resource: {' '.join(value.split())}]")
+            elif name in _LINK_ATTRIBUTES and tag != "link":
                 self.parts.append(f"[link: {value}]")
             elif name in _LINK_ATTRIBUTES or name in _RESOURCE_ATTRIBUTES:
                 urls = _srcset_urls(value) if name == "srcset" else [value]
                 self.parts.extend(f"[resource: {url}]" for url in urls)
             elif name == "style":
-                self.parts.extend(f"[resource: {url}]" for url in _css_urls(value) if url)
+                self.parts.extend(_css_targets(value))
 
 
 def html_to_text(html: str, targets: bool = False) -> str:

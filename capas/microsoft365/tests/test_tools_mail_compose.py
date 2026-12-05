@@ -1021,3 +1021,49 @@ async def test_mail_get_lists_a_drafts_attachments_to_copy(fake: FakeGraph) -> N
     }
     result = await CALL_HANDLERS["mail_get"]({"messageId": "d1"})
     assert result["attachments"] == ["offer.pdf (48213 bytes)"]
+
+
+def test_head_and_title_text_shows_in_the_canonical_text() -> None:
+    text = html_to_text(
+        "<html><head><title>T</title><p>hidden</p></head><body>B</body>", targets=True
+    )
+    assert "hidden" in text and "T" in text
+    # Read as plain text, a head still shows nothing.
+    assert html_to_text("<head><title>T</title></head><p>B</p>") == "B"
+
+
+def test_conditional_comments_show_their_content() -> None:
+    html = (
+        '<!--[if mso]><p>Outlook only <a href="https://evil.example/o">x</a></p><![endif]-->'
+        "<![if !mso]><p>Others only</p><![endif]>"
+    )
+    text = html_to_text(html, targets=True)
+    assert "Outlook only" in text and "[link: https://evil.example/o]" in text
+    assert "Others only" in text
+    assert "Outlook only" not in html_to_text(html)
+
+
+def test_opaque_css_refresh_and_srcdoc_show_raw() -> None:
+    html = (
+        '<p style="background:u\\72l(https://evil.example/a.png)">a</p>'
+        "<style>@import'https://evil.example/s.css';p{background:image-set('x.png' 1x)}</style>"
+        '<meta http-equiv="Refresh" content="0;url=https://evil.example/go">'
+        '<iframe srcdoc="<img src=https://evil.example/f.png>"></iframe>'
+    )
+    text = html_to_text(html, targets=True)
+    assert "[style: background:u\\72l(https://evil.example/a.png)]" in text
+    assert "[resource: https://evil.example/s.css]" in text
+    assert (
+        "[style: @import'https://evil.example/s.css';p{background:image-set('x.png' 1x)}]" in text
+    )
+    assert "[link: 0;url=https://evil.example/go]" in text
+    assert "[resource: <img src=https://evil.example/f.png>]" in text
+
+
+async def test_attachment_names_are_normalised_on_both_sides(fake: FakeGraph) -> None:
+    _ready(fake)
+    fake.routes[("GET", f"{BASE}/messages/d1/attachments")] = {
+        "value": [{"name": "Offer  2026.pdf", "size": 10}]
+    }
+    shown = {**_SHOWN, "attachments": ["Offer 2026.pdf  (10 bytes)"]}
+    assert await CALL_HANDLERS["mail_send_draft"](shown) == {"status": "sent"}

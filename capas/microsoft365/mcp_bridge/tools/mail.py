@@ -298,7 +298,8 @@ async def mail_get(args: dict[str, Any]) -> Any:
 
 
 def _attachment_entry(name: object, size: object) -> str:
-    return f"{str(name or '').strip()} ({size if isinstance(size, int) else 0} bytes)"
+    label = " ".join(str(name or "").split())
+    return f"{label} ({size if isinstance(size, int) else 0} bytes)"
 
 
 async def _attachment_entries(base: str, message: str) -> list[str]:
