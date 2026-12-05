@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
@@ -59,7 +59,7 @@ from oc8.knowledge.ingest import (
     reembed_knowledge_base,
 )
 from oc8.knowledge.retrieval import granted_kb_ids, similar_chunks, source_access_condition
-from oc8.knowledge.schedule import valid_cron
+from oc8.knowledge.schedule import content_sync_jobs, valid_cron
 from oc8.knowledge.scope_prune import FLAG as SCOPE_FLAG
 from oc8.knowledge.scope_prune import picker_changes, record_scope_change, scope_flag
 from oc8.knowledge.sources import SourceRejected, validate_source_config
@@ -937,6 +937,20 @@ async def update_source(
                 "followSourceAccess: this source's connector does not say who may read "
                 "its documents",
             )
+    if follow is not None:
+        # Both ways, before any other write (the order a sync takes: its access
+        # rows, then the source row). Turned off, nothing keeps the lists
+        # current, so turned on again they could be wider than the source by
+        # then; and a sync or sweep in flight across the switch may still
+        # write one after this. Each document is hidden until its permissions
+        # are read again. In this request's transaction, with the flag and its
+        # audit event.
+        await db.execute(
+            delete(m.KbDocumentAccess).where(
+                m.KbDocumentAccess.tenant_id == ds.tenant_id,
+                m.KbDocumentAccess.data_source_id == ds.id,
+            )
+        )
     if body.config is not None:
         # Validated BEFORE anything is applied, so a refusal leaves the row
         # exactly as it was: the edit drawer must not be able to save a config
@@ -973,24 +987,31 @@ async def update_source(
     if body.access_schedule_cron is not None:
         ds.access_schedule_cron = body.access_schedule_cron or None
     sweep_job: m.IngestionJob | None = None
+    sync_jobs: list[m.IngestionJob] = []
     if follow is not None:
         await _record_source_access_change(db, principal=principal, data_source=ds, to=follow)
         ds.follow_source_access = follow
         if follow and callable(getattr(follow_connector, "sweep_access", None)):
             sweep_job = await _queue_access_sweep(db, ds)
+        if follow:
+            # And a content sync per base: content ingested before its version
+            # was recorded (`chunk_metadata["content_hash"]`) cannot take a
+            # swept list in full, so only its re-ingest gives it one.
+            sync_jobs = await content_sync_jobs(db, ds, now=dt.datetime.now(tz=dt.UTC))
+            db.add_all(sync_jobs)
     await db.flush()
     # Build the DTO from the in-memory object, not a post-commit re-fetch: a
     # commit here unbinds the tenant GUC that RLS relies on (see create_source,
     # sync_source), so any SELECT issued after it would 500 or return nothing.
     dto = datasource_to_dto(ds, last_access_sweep_status=sweep_job.status if sweep_job else None)
     await db.commit()
-    if sweep_job is not None:
+    for job in ([sweep_job] if sweep_job is not None else []) + sync_jobs:
         try:
-            await get_ingestion_queue().enqueue(run_id=sweep_job.id, tenant_id=principal.tenant_id)
+            await get_ingestion_queue().enqueue(run_id=job.id, tenant_id=principal.tenant_id)
         except Exception:
             # The job stays queued; the schedule fails it once stale and queues
             # the next one (`knowledge.schedule`).
-            logger.warning("could not enqueue access sweep %s", sweep_job.id, exc_info=True)
+            logger.warning("could not enqueue ingestion job %s", job.id, exc_info=True)
     return dto
 
 
@@ -1022,9 +1043,10 @@ async def _record_source_access_change(
 async def _queue_access_sweep(db: DbSession, ds: m.DataSource) -> m.IngestionJob | None:
     """Queue a read of the permissions of everything the source already holds,
     right after it starts following access. Until then those documents have no
-    stored list and stay hidden; a content sync would not help, since it skips
-    content it already holds. None when it holds nothing yet (the first sync
-    reads them) or a sweep is already queued or running."""
+    stored list and stay hidden; a content sync skips content it already holds
+    (it is queued too, for content held without its version). None when it
+    holds nothing yet (the first sync reads them) or a sweep is already queued
+    or running."""
     if not await bases_fed_by(db, tenant_id=ds.tenant_id, data_source_id=ds.id):
         return None
     active = await db.scalar(

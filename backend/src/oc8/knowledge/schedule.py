@@ -149,6 +149,21 @@ async def _live_internal_bases(db: AsyncSession, ds: m.DataSource) -> list[uuid.
     return sorted(rows.scalars().all())
 
 
+async def content_sync_jobs(
+    db: AsyncSession, ds: m.DataSource, *, now: dt.datetime
+) -> list[m.IngestionJob]:
+    """One queued content sync per live internal base the source feeds, except
+    a base with one queued or running already. Not added to the session; the
+    caller adds them and enqueues each once it has committed."""
+    active = await _active_kinds(db, ds, now=now)
+    busy = {job.kb_id for job, kind in active if kind is None}
+    return [
+        m.IngestionJob(tenant_id=ds.tenant_id, data_source_id=ds.id, kb_id=kb_id, status="queued")
+        for kb_id in await _live_internal_bases(db, ds)
+        if kb_id not in busy
+    ]
+
+
 async def _connector(db: AsyncSession, ds: m.DataSource) -> Any | None:
     """The source's connector when it can run now, else None: not resolvable
     (a plugin this tenant no longer has), or needing an OAuth connection the
@@ -188,18 +203,7 @@ async def _schedule_source(
                 ds.last_scheduled_sync_at = now  # counts from here; fires nothing
             elif _due(ds.schedule_cron, timezone=timezone, last=ds.last_scheduled_sync_at, now=now):
                 ds.last_scheduled_sync_at = now
-                active = await _active_kinds(db, ds, now=now)
-                busy = {job.kb_id for job, kind in active if kind is None}
-                for kb_id in await _live_internal_bases(db, ds):
-                    if kb_id not in busy:
-                        jobs.append(
-                            m.IngestionJob(
-                                tenant_id=tenant_id,
-                                data_source_id=ds.id,
-                                kb_id=kb_id,
-                                status="queued",
-                            )
-                        )
+                jobs.extend(await content_sync_jobs(db, ds, now=now))
 
         if ds.follow_source_access and callable(getattr(connector, "sweep_access", None)):
             cron = ds.access_schedule_cron or DEFAULT_ACCESS_SCHEDULE

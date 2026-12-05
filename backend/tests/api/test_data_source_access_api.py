@@ -16,16 +16,18 @@ import httpx
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.knowledge import access
+from oc8.knowledge.access import TENANT_ONLY
 from oc8.knowledge.connectors import registry
-from oc8.knowledge.connectors.base import ValidationResult
-from oc8.knowledge.ingest import ACCESS_SWEEP_JOB
+from oc8.knowledge.connectors.base import DocumentAccess, ValidationResult
+from oc8.knowledge.ingest import ACCESS_SWEEP_JOB, AccessRead, apply_access_sweep
+from oc8.knowledge.retrieval import source_access_condition
 from oc8.main import create_app
 from oc8.oauth import http as oauth_http
 from oc8.secrets.service import resolve_secret
@@ -176,7 +178,11 @@ async def _doc(
     principals: list[str] | None,
     *,
     complete: bool = True,
+    content_hash: str | None = None,
 ) -> None:
+    metadata: dict[str, Any] = {"chunk_index": 0}
+    if content_hash is not None:
+        metadata["content_hash"] = content_hash
     db.add(
         m.KbChunk(
             tenant_id=tenant,
@@ -185,7 +191,7 @@ async def _doc(
             embedding=[0.0] * 768,
             source_uri=uri,
             data_source_id=ds.id,
-            chunk_metadata={"chunk_index": 0},
+            chunk_metadata=metadata,
         )
     )
     if principals is not None:
@@ -249,6 +255,83 @@ async def test_toggle_is_audited(
     ]
 
 
+async def _rows(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[tuple[str, list[str]]]:
+    async with app_session(tenant) as db:
+        rows = await db.execute(
+            select(m.KbDocumentAccess.source_uri, m.KbDocumentAccess.principals).where(
+                m.KbDocumentAccess.tenant_id == tenant
+            )
+        )
+        return [(uri, sorted(who)) for uri, who in rows.all()]
+
+
+async def _visible(
+    app_session: AppSessionFactory, tenant: uuid.UUID, kb_id: uuid.UUID
+) -> list[str]:
+    """What nobody in particular finds in the base: here, whoever the
+    resolver names `EVERYONE`."""
+    async with app_session(tenant) as db:
+        condition = await source_access_condition(
+            db, tenant_id=tenant, kb_ids={kb_id}, viewer=TENANT_ONLY
+        )
+        query = select(m.KbChunk.source_uri).where(
+            m.KbChunk.tenant_id == tenant, m.KbChunk.kb_id == kb_id
+        )
+        if condition is not None:
+            query = query.where(condition)
+        return sorted((await db.execute(query)).scalars().all())
+
+
+async def test_turned_off_and_on_again_a_document_waits_for_its_permissions(
+    app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
+) -> None:
+    """Nothing keeps the lists current while the switch is off. Kept, they
+    would come back on wider than the source by then: here the source took
+    the document away from everyone in between."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _source(db, tenant, follow=True)
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, ds, "doc://a", [EVERYONE], content_hash="v1")
+        source_id, kb_id = ds.id, kb.id
+    assert await _rows(app_session, tenant) == [("doc://a", [EVERYONE])]
+    assert await _visible(app_session, tenant, kb_id) == ["doc://a"]
+
+    off = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"followSourceAccess": False}
+    )
+    assert off.status_code == 200, off.text
+    assert await _rows(app_session, tenant) == []
+    assert await _visible(app_session, tenant, kb_id) == ["doc://a"]
+
+    # Meanwhile the source narrows the document to Anna alone.
+    on = await _call(
+        tenant, "PATCH", f"/knowledge/sources/{source_id}", json={"followSourceAccess": True}
+    )
+    assert on.status_code == 200, on.text
+    assert await _rows(app_session, tenant) == []
+    assert await _visible(app_session, tenant, kb_id) == []
+
+    # The permission check reads the narrowed list: still hidden from everyone.
+    async with app_session(tenant) as db:
+        clock = await db.scalar(select(func.clock_timestamp()))
+        source = await db.get(m.DataSource, source_id)
+        assert source is not None
+        await apply_access_sweep(
+            db,
+            source,
+            AccessRead(
+                started=clock,
+                uris=["doc://a"],
+                answered={"doc://a": (DocumentAccess(frozenset({"user:anna"}), True), "v1")},
+            ),
+        )
+    assert await _rows(app_session, tenant) == [("doc://a", ["user:anna"])]
+    assert await _visible(app_session, tenant, kb_id) == []
+    events = await _audit(app_session, tenant)
+    assert [e["to"] for e in events] == [False, True]
+
+
 async def test_toggle_is_not_offered_for_a_connector_without_access_lists(
     app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
 ) -> None:
@@ -282,13 +365,16 @@ async def test_turning_it_on_reads_the_permissions_of_what_the_source_holds(
     app_session: AppSessionFactory, resolver: _Resolver, queue: _Queue
 ) -> None:
     """A content sync skips content it already holds, so held documents would
-    stay hidden until the nightly sweep: turning it on queues a sweep now."""
+    stay hidden until the nightly sweep: turning it on queues a sweep now. And
+    a content sync per base, for content held without its version (ingested
+    before 0.46.0), which no swept list may open: only its re-ingest can."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         held = await _source(db, tenant)
         empty = await _source(db, tenant)
-        await _doc(db, tenant, await _base(db, tenant), held, "doc://a", None)
-        held_id, empty_id = held.id, empty.id
+        kb = await _base(db, tenant)
+        await _doc(db, tenant, kb, held, "doc://a", None)
+        held_id, empty_id, kb_id = held.id, empty.id, kb.id
 
     r = await _call(
         tenant, "PATCH", f"/knowledge/sources/{held_id}", json={"followSourceAccess": True}
@@ -308,10 +394,14 @@ async def test_turning_it_on_reads_the_permissions_of_what_the_source_holds(
             .scalars()
             .all()
         )
-    assert [(j.data_source_id, j.kb_id, j.status, j.stats) for j in jobs] == [
-        (held_id, None, "queued", {"kind": ACCESS_SWEEP_JOB})
+    assert sorted(
+        ((j.data_source_id, j.kb_id, j.status, j.stats) for j in jobs),
+        key=lambda j: j[1] is not None,
+    ) == [
+        (held_id, None, "queued", {"kind": ACCESS_SWEEP_JOB}),
+        (held_id, kb_id, "queued", {}),
     ]
-    assert queue.enqueued == [jobs[0].id]
+    assert sorted(queue.enqueued) == sorted(j.id for j in jobs)
 
 
 async def test_access_schedule_cron_round_trips(
