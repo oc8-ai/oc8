@@ -354,6 +354,9 @@ msgstr "Modelconfiguratie toevoegen"
 msgid "Add a passkey"
 msgstr "Passkey toevoegen"
 
+msgid "Add a test case first."
+msgstr ""
+
 msgid "Add another provider"
 msgstr "Nog een provider toevoegen"
 
@@ -652,6 +655,9 @@ msgstr "Bedrag"
 msgid "Amount (USD)"
 msgstr "Bedrag (USD)"
 
+msgid "An agent can have at most 50 test cases."
+msgstr ""
+
 msgid "An agent has at most {n} triggers on one event."
 msgstr ""
 
@@ -670,6 +676,11 @@ msgstr "Er wordt nog een antwoord gegenereerd — stuur alleen tekst of wacht."
 msgid "An answer is still running — wait for it to finish."
 msgstr "Er wordt nog een antwoord gegenereerd — wacht tot het klaar is."
 
+#, fuzzy
+#| msgid "Add a model configuration"
+msgid "an earlier configuration"
+msgstr "Modelconfiguratie toevoegen"
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Een endpoint leest of wijzigt, niet beide:"
 
@@ -687,6 +698,9 @@ msgstr "Een andere tool heeft deze naam al."
 
 msgid "Answer"
 msgstr "Antwoord"
+
+msgid "Answer and tool results are only visible to people who may see this agent's runs."
+msgstr ""
 
 msgid "Answer feedback"
 msgstr "Feedback op antwoorden"
@@ -862,6 +876,11 @@ msgstr "Archiefbestand"
 
 msgid "Archive flow?"
 msgstr "Flow archiveren?"
+
+#, fuzzy
+#| msgid "Archive file"
+msgid "Archive test case"
+msgstr "Archiefbestand"
 
 msgid "Archived"
 msgstr "Gearchiveerd"
@@ -1131,6 +1150,11 @@ msgstr "Blokkeren"
 
 msgid "Block — hard stop"
 msgstr "Blokkeren — harde stop"
+
+#, fuzzy
+#| msgid "After publishing"
+msgid "Block publishing"
+msgstr "Na publicatie"
 
 msgid "Browse content →"
 msgstr "Inhoud bekijken →"
@@ -2042,6 +2066,11 @@ msgstr "De instelling voor persoonlijke afdelingen kon niet worden bijgewerkt."
 msgid "Could not update your name."
 msgstr "Je naam bijwerken mislukt."
 
+#, fuzzy
+#| msgid "Couldn't remove the share"
+msgid "Couldn't archive the test case"
+msgstr "Delen verwijderen mislukt"
+
 msgid "Couldn't assign knowledge base"
 msgstr "Kennisbank toewijzen mislukt"
 
@@ -2050,6 +2079,11 @@ msgstr "Skill toewijzen mislukt"
 
 msgid "Couldn't cancel run"
 msgstr "Run annuleren mislukt"
+
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Couldn't change the test gate"
+msgstr "Skill aanmaken mislukt."
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
 msgstr ""
@@ -2129,6 +2163,11 @@ msgstr "Vangrails opslaan mislukt"
 msgid "Couldn't save instructions"
 msgstr "Instructies opslaan mislukt"
 
+#, fuzzy
+#| msgid "Couldn't save the trigger"
+msgid "Couldn't save the test case"
+msgstr "Trigger opslaan mislukt"
+
 msgid "Couldn't save the trigger"
 msgstr "Trigger opslaan mislukt"
 
@@ -2145,6 +2184,11 @@ msgstr "Je dashboard delen mislukt"
 
 msgid "Couldn't start run"
 msgstr "Run starten mislukt"
+
+#, fuzzy
+#| msgid "Could not start the test"
+msgid "Couldn't start the tests"
+msgstr "Test starten mislukt"
 
 #, fuzzy
 #| msgid "Could not restore the skill."
@@ -2265,6 +2309,11 @@ msgstr "Overdrachten tussen afdelingen — contracten, poorten, herkomst."
 
 msgid "CSV downloaded to your device."
 msgstr "CSV is naar je apparaat gedownload."
+
+#, fuzzy
+#| msgid "Configuration"
+msgid "current configuration"
+msgstr "Configuratie"
 
 msgid "Current model"
 msgstr "Huidig model"
@@ -2688,6 +2737,11 @@ msgstr "Downloaden mislukt."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloadt elke agent, afdeling, runhistorie en kennisitem van dit bedrijf als één bestand."
 
+#, fuzzy
+#| msgid "not used yet"
+msgid "Draft not tested yet"
+msgstr "nog niet gebruikt"
+
 msgid "Draft with copilot"
 msgstr "Opstellen met Copilot"
 
@@ -2794,6 +2848,11 @@ msgstr "Bewerk het bericht in de wachtrij"
 
 msgid "Edit skill"
 msgstr "Skill bewerken"
+
+#, fuzzy
+#| msgid "Edit message"
+msgid "Edit test case"
+msgstr "Bericht bewerken"
 
 #, fuzzy
 #| msgid "Edit model"
@@ -2997,6 +3056,11 @@ msgstr "Bestaande persoonlijke afdelingen"
 
 msgid "Expand sidebar"
 msgstr "Zijbalk uitklappen"
+
+#, fuzzy
+#| msgid "Execution"
+msgid "Expectation"
+msgstr "Uitvoering"
 
 msgid "Expired"
 msgstr "Verlopen"
@@ -3613,6 +3677,9 @@ msgstr "De agent kan functies gebruiken die de afdeling niet aanbiedt: {names}."
 msgid "Judge against this department's model"
 msgstr "Beoordelen tegen het model van de afdeling"
 
+msgid "Judge's reason"
+msgstr ""
+
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Beoordelen tegen een getal alleen om te kijken — er wordt niets opgeslagen."
 
@@ -3677,6 +3744,11 @@ msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
+msgstr "Laatste run"
+
+#, fuzzy
+#| msgid "Last run"
+msgid "Last run · "
 msgstr "Laatste run"
 
 msgid "Last skipped {time}: {reason}"
@@ -4012,6 +4084,11 @@ msgstr "Herinnering verwijderd"
 msgid "Message"
 msgstr "Bericht"
 
+#, fuzzy
+#| msgid "Messages to this run"
+msgid "Message to the agent"
+msgstr "Berichten aan deze run"
+
 msgid "Messages to this run"
 msgstr "Berichten aan deze run"
 
@@ -4281,6 +4358,11 @@ msgid "New tab"
 msgstr "Nieuw tabblad"
 
 msgid "New task"
+msgstr "Nieuwe taak"
+
+#, fuzzy
+#| msgid "New task"
+msgid "New test case"
 msgstr "Nieuwe taak"
 
 #, fuzzy
@@ -4612,6 +4694,11 @@ msgstr "Nog geen taken — start er hieronder een."
 msgid "No template matches your search."
 msgstr "Geen tools komen overeen met je zoekopdracht."
 
+#, fuzzy
+#| msgid "No limits set yet. Add one to protect your budget."
+msgid "No test cases yet. Add one to check what the agent answers."
+msgstr "Nog geen limieten ingesteld. Voeg er een toe om je budget te beschermen."
+
 msgid "No token usage in this period."
 msgstr "Geen tokens gebruikt in deze periode."
 
@@ -4711,6 +4798,9 @@ msgstr "Niet afgeleverd: deze run handelt nu namens iemand anders"
 msgid "Not enabled"
 msgstr "Niet ingeschakeld"
 
+msgid "Not every test passes. You can still publish."
+msgstr ""
+
 msgid "not for people"
 msgstr "niet voor mensen"
 
@@ -4725,6 +4815,11 @@ msgstr "Nog niet vernieuwd — klik op Vernieuwen om de door de provider gerappo
 
 msgid "Not restored:"
 msgstr "Niet hersteld:"
+
+#, fuzzy
+#| msgid "Not shared yet"
+msgid "Not run yet"
+msgstr "Nog niet gedeeld"
 
 msgid "not set"
 msgstr "niet ingesteld"
@@ -4916,6 +5011,9 @@ msgstr "Alleen leden die een tweede factor hebben ingesteld, moeten die gebruike
 
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle embeddings via de lokale Ollama-instantie, dus een cloudmodel zou direct falen zodra een document wordt ingelezen."
+
+msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
 
 msgid "Only the beginning of the answer is shown."
 msgstr "Alleen het begin van het antwoord wordt getoond."
@@ -5117,6 +5215,11 @@ msgstr "Pagina "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
+
+#, fuzzy
+#| msgid "Password"
+msgid "Passed"
+msgstr "Wachtwoord"
 
 msgid "Passkey or security key"
 msgstr "Passkey of beveiligingssleutel"
@@ -5415,11 +5518,19 @@ msgstr "Openbaar"
 msgid "Publish"
 msgstr "Publiceren"
 
+#, fuzzy
+#| msgid "Published"
+msgid "Publish gate"
+msgstr "Gepubliceerd"
+
 msgid "Published"
 msgstr "Gepubliceerd"
 
 msgid "Published configuration · newest first"
 msgstr "Gepubliceerde configuratie · nieuwste eerst"
+
+msgid "Publishing is blocked until all tests pass"
+msgstr ""
 
 msgid "Push"
 msgstr "Push"
@@ -5881,6 +5992,11 @@ msgstr "Run"
 msgid "Run agent"
 msgstr "Agent starten"
 
+#, fuzzy
+#| msgid "Run test call"
+msgid "Run all"
+msgstr "Testaanroep uitvoeren"
+
 msgid "Run details"
 msgstr "Rundetails"
 
@@ -5902,10 +6018,20 @@ msgstr "Scripts uitvoeren"
 msgid "Run test call"
 msgstr "Testaanroep uitvoeren"
 
+#, fuzzy
+#| msgid "Run test call"
+msgid "Run tests"
+msgstr "Testaanroep uitvoeren"
+
 msgid "running"
 msgstr "bezig"
 
 msgid "Running"
+msgstr "Actief"
+
+#, fuzzy
+#| msgid "Running"
+msgid "Running · "
 msgstr "Actief"
 
 msgid "Running a command"
@@ -5961,6 +6087,11 @@ msgstr "Huidige indeling opslaan als preset"
 
 msgid "Save sampling settings"
 msgstr "Samplinginstellingen opslaan"
+
+#, fuzzy
+#| msgid "Save title"
+msgid "Save test case"
+msgstr "Titel opslaan"
 
 msgid "Save the schedule again"
 msgstr "Sla het schema opnieuw op"
@@ -6444,6 +6575,9 @@ msgstr "Inloggen…"
 msgid "Similar chunks"
 msgstr "Vergelijkbare chunks"
 
+msgid "simulated"
+msgstr ""
+
 msgid "Since"
 msgstr "Sinds"
 
@@ -6835,6 +6969,11 @@ msgstr "Testen"
 msgid "Test an MCP connection"
 msgstr "Een MCP-koppeling testen"
 
+#, fuzzy
+#| msgid "Test failed"
+msgid "Test case"
+msgstr "Test mislukt"
+
 msgid "Test connection"
 msgstr "Koppeling testen"
 
@@ -6844,7 +6983,43 @@ msgstr "Test mislukt"
 msgid "Test now"
 msgstr "Nu testen"
 
+msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
 msgid "Testing…"
+msgstr "Testen…"
+
+#, fuzzy
+#| msgid "Test"
+msgid "Tests"
+msgstr "Testen"
+
+#, fuzzy
+#| msgid "Already running"
+msgid "Tests are already running."
+msgstr "Draait al"
+
+#, fuzzy
+#| msgid "Step detail is not available for this run."
+msgid "Tests are not available for this runtime"
+msgstr "Stapdetails zijn niet beschikbaar voor deze run."
+
+msgid "Tests check the agent's configuration; documents and skill files are not covered."
+msgstr ""
+
+#, fuzzy
+#| msgid "Python could not run: "
+msgid "Tests could not run"
+msgstr "Python kon niet worden uitgevoerd: "
+
+#, fuzzy
+#| msgid "Keep running"
+msgid "tests running"
+msgstr "Laten doorlopen"
+
+#, fuzzy
+#| msgid "Testing…"
+msgid "Tests running…"
 msgstr "Testen…"
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -7370,6 +7545,11 @@ msgstr "Deze aanroep kan gegevens in de API wijzigen."
 msgid "This cannot be undone."
 msgstr "Dit kan niet ongedaan worden gemaakt."
 
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "This case has not run yet."
+msgstr "Deze agent heeft nog geen bestanden gemaakt."
+
 msgid "This chat belongs to "
 msgstr "Deze chat hoort bij "
 
@@ -7714,6 +7894,11 @@ msgstr "Tool"
 msgid "tool access and guardrails"
 msgstr "toegang tot tools en vangrails"
 
+#, fuzzy
+#| msgid "Avg. tool call"
+msgid "Tool calls"
+msgstr "Gem. toolaanroep"
+
 msgid "tools"
 msgstr "tools"
 
@@ -7936,6 +8121,9 @@ msgstr "USD per 1M tokens — beheerd door de platformoperator"
 
 msgid "Use a backup code"
 msgstr "Back-upcode gebruiken"
+
+msgid "Use as test case"
+msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
 msgstr "Gebruik in een toolnaam alleen letters, cijfers, _ en - (maximaal 64)."
@@ -8161,6 +8349,11 @@ msgstr "Wacht op je antwoord"
 msgid "Wants to change something in {connection}"
 msgstr "Wil iets wijzigen in {connection}"
 
+#, fuzzy
+#| msgid "After publishing"
+msgid "Warn when publishing"
+msgstr "Na publicatie"
+
 msgid "warning"
 msgstr "waarschuwing"
 
@@ -8226,6 +8419,9 @@ msgstr "Wekelijks op {day} om {time}"
 
 msgid "Weekly oversight report"
 msgstr "Wekelijks toezichtsrapport"
+
+msgid "What a good answer does"
+msgstr ""
 
 msgid "What are you working on for me?"
 msgstr "Waar werk je voor me aan?"
@@ -8295,6 +8491,11 @@ msgstr "Wanneer het werkt"
 #| msgid "Rules, then go live."
 msgid "When it works, then go live."
 msgstr "Stel de regels in en ga live."
+
+#, fuzzy
+#| msgid "The test call failed."
+msgid "When tests fail"
+msgstr "De testaanroep is mislukt."
 
 msgid "when this agent runs"
 msgstr "wanneer deze agent draait"
@@ -8390,6 +8591,24 @@ msgstr "Bezig…"
 
 msgid "Workspace starting"
 msgstr "Werkruimte wordt gestart"
+
+#, fuzzy
+#| msgid "Send for approval"
+msgid "would ask for approval"
+msgstr "Ter goedkeuring versturen"
+
+msgid "would ask for web access"
+msgstr ""
+
+#, fuzzy
+#| msgid "Could not send the answer"
+msgid "would ask the user"
+msgstr "Antwoord versturen mislukt"
+
+#, fuzzy
+#| msgid "No member has connected an account yet."
+msgid "would need a connected account"
+msgstr "Nog geen enkel lid heeft een account gekoppeld."
 
 msgid "Write the steps your Copilot should follow."
 msgstr ""
