@@ -7,6 +7,9 @@ msgstr ""
 "X-Native-Name: Deutsch\n"
 "X-Flag: 🇩🇪\n"
 
+msgid " — from the last check on {time}: "
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr " (öffnet in neuem Tab)"
 
@@ -55,10 +58,16 @@ msgstr ""
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
+msgid "{count} chunks not shown: the source does not let you read them."
+msgstr ""
+
 #, fuzzy
 #| msgid "No department"
 msgid "{count} departments"
 msgstr "Keine Abteilung"
+
+msgid "{count} hidden from everyone"
+msgstr ""
 
 #, fuzzy
 #| msgid "Everything: selected"
@@ -125,6 +134,9 @@ msgid "{tools}: {name} can use it once the department turns it on in its tool se
 msgstr ""
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
+msgstr ""
+
+msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
 msgstr ""
 
 msgid "/do carry out the plan above"
@@ -292,6 +304,18 @@ msgstr "Zugriff & Rollen"
 
 msgid "access and tools"
 msgstr "Zugriff und Tools"
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
 
 msgid "Access saved."
 msgstr "Zugang gespeichert."
@@ -1295,6 +1319,11 @@ msgstr "Cascade-Verify"
 msgid "Category"
 msgstr "Kategorie"
 
+#, fuzzy
+#| msgid "Verification failed"
+msgid "Certificate copied."
+msgstr "Prüfung fehlgeschlagen"
+
 msgid "Change"
 msgstr "Ändern"
 
@@ -1510,6 +1539,9 @@ msgstr "Chunks · Suchergebnisse"
 msgid "Cited sources"
 msgstr "Quellen"
 
+msgid "classic site group"
+msgstr ""
+
 msgid "Clear the assignment — their token decides again"
 msgstr "Zuweisung entfernen — dann entscheidet wieder ihr Token"
 
@@ -1680,6 +1712,12 @@ msgstr "Modell verbinden"
 
 msgid "Connect now →"
 msgstr "Jetzt verbinden →"
+
+msgid "Connect your Microsoft account to see documents shared with you."
+msgstr ""
+
+msgid "Connect your own account at this source to see documents shared with you."
+msgstr ""
 
 msgid "Connect your own MCP server or a REST API."
 msgstr "Verbinde deinen eigenen MCP-Server oder eine REST-API."
@@ -2849,6 +2887,11 @@ msgstr "Erledigt."
 msgid "Download"
 msgstr "Herunterladen"
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download .cer"
+msgstr "Herunterladen"
+
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr "Lade oben zuerst eine aktuelle Sicherung herunter — die Wiederherstellung ist unwiderruflich, und das ist der Weg zurück, falls dabei etwas schiefgeht."
 
@@ -3347,6 +3390,11 @@ msgstr "Ordner"
 msgid "Follow default"
 msgstr "Standard"
 
+#, fuzzy
+#| msgid "Needs your permission"
+msgid "Follow source permissions"
+msgstr "Braucht deine Erlaubnis"
+
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "Für persönliche Notizen einen Agenten öffnen und zum Tab „Gedächtnis\" wechseln."
 
@@ -3802,6 +3850,9 @@ msgstr ""
 msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
+msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
 msgid "its model configuration"
 msgstr "seine Modellkonfiguration"
 
@@ -3884,6 +3935,9 @@ msgid "Last action"
 msgstr "Letzte Aktion"
 
 msgid "Last checked {time}"
+msgstr ""
+
+msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
@@ -4170,6 +4224,11 @@ msgid "Manages agents"
 msgstr "Verwaltet Agenten"
 
 msgid "manual"
+msgstr "manuell"
+
+#, fuzzy
+#| msgid "manual"
+msgid "manual sync"
 msgstr "manuell"
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
@@ -4804,6 +4863,14 @@ msgid "No output."
 msgstr "Output"
 
 #, fuzzy
+#| msgid "No departments yet."
+msgid "No permission check yet."
+msgstr "Noch keine Departments."
+
+msgid "no permissions delivered"
+msgstr ""
+
+#, fuzzy
 #| msgid "Person"
 msgid "No person"
 msgstr "Person"
@@ -5157,6 +5224,11 @@ msgstr "Anlegen"
 msgid "Office"
 msgstr "Büro"
 
+#, fuzzy
+#| msgid "Look"
+msgid "ok"
+msgstr "Ansehen"
+
 msgid "OK"
 msgstr "OK"
 
@@ -5194,6 +5266,9 @@ msgstr "einmalig"
 
 msgid "Once"
 msgstr "Einmalig"
+
+msgid "Once it is uploaded, verify it: oc8 signs in with it once."
+msgstr ""
 
 msgid "One sentence"
 msgstr "Ein Satz"
@@ -5521,6 +5596,11 @@ msgstr "Diese Abteilung und alle Agenten darin dauerhaft entfernen."
 
 msgid "Permission"
 msgstr "Berechtigung"
+
+#, fuzzy
+#| msgid "unreadable"
+msgid "permissions unreadable"
+msgstr "nicht lesbar"
 
 msgid "Person"
 msgstr "Person"
@@ -6369,6 +6449,9 @@ msgstr "Gespeicherte Presets"
 msgid "Saving failed. Please try again."
 msgstr "Das Speichern ist fehlgeschlagen. Bitte versuch es erneut."
 
+msgid "Saving starts a permission check right away."
+msgstr ""
+
 msgid "Saving…"
 msgstr "Speichern …"
 
@@ -6862,6 +6945,9 @@ msgstr "Seit"
 
 msgid "Since creation"
 msgstr "Seit Erstellung"
+
+msgid "site user without directory id"
+msgstr ""
 
 msgid "Skill assigned"
 msgstr "Skill zugewiesen"
@@ -7410,6 +7496,11 @@ msgstr "Der Aufruf war nicht möglich."
 msgid "The call worked."
 msgstr "Der Aufruf hat funktioniert."
 
+#, fuzzy
+#| msgid "The project could not be saved. Check the name and try again."
+msgid "The certificate is not accepted yet. Check the upload and try again."
+msgstr "Das Projekt konnte nicht gespeichert werden. Prüf den Namen und versuch es noch einmal."
+
 msgid "The chat was not changed. Try again."
 msgstr "Der Chat wurde nicht geändert. Versuch es noch einmal."
 
@@ -7865,6 +7956,9 @@ msgstr "Diese Verbindung ist in keiner Abteilung, deshalb bekommt noch kein Agen
 msgid "This connection is not set up yet. Please contact your administrator."
 msgstr "Diese Verbindung ist noch nicht eingerichtet. Bitte wende dich an deinen Administrator."
 
+msgid "This connection stops working until the certificate is verified."
+msgstr ""
+
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
 msgstr "Die Basis-URL dieser Verbindung enthält eine Anmeldung. Lösche diese Verbindung und lege sie mit der Anmeldung in den Anmeldefeldern neu an."
 
@@ -8113,6 +8207,12 @@ msgstr "Drosseln"
 msgid "Throttle — slow requests"
 msgstr "Drosseln — Anfragen bremsen"
 
+msgid "Thumbprint (SHA-1)"
+msgstr ""
+
+msgid "Thumbprint (SHA-256)"
+msgstr ""
+
 msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
@@ -8316,6 +8416,9 @@ msgstr "Was treibt diesen Agenten an?"
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Agents in dieser Abteilung bekommen seine Tools, Agents in anderen Abteilungen nicht."
 
+msgid "Turning this off shows these documents to everyone who can use this knowledge base."
+msgstr ""
+
 msgid "Turning your dictation into text …"
 msgstr ""
 
@@ -8420,6 +8523,9 @@ msgstr "Wird aktualisiert …"
 
 msgid "Upload file"
 msgstr "Datei hochladen"
+
+msgid "Upload this certificate to your app registration (Certificates & secrets)."
+msgstr ""
 
 msgid "Uploading …"
 msgstr "Wird hochgeladen …"

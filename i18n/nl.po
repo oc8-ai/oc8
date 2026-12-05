@@ -13,6 +13,9 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
 "X-Generator: Weblate 2026.11.1\n"
 
+msgid " — from the last check on {time}: "
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr " (opent in een nieuw tabblad)"
 
@@ -57,8 +60,14 @@ msgstr ""
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr "{connection} geeft geen bedrag door; een drempelwaarde in euro's boven de €0 is daarom nooit van toepassing"
 
+msgid "{count} chunks not shown: the source does not let you read them."
+msgstr ""
+
 msgid "{count} departments"
 msgstr "{count} afdelingen"
+
+msgid "{count} hidden from everyone"
+msgstr ""
 
 msgid "{count} tool selected"
 msgstr "{count} tool geselecteerd"
@@ -116,6 +125,9 @@ msgstr "{tools}: {name} kan dit gebruiken zodra de afdeling het inschakelt in de
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
 msgstr "{tools}: {name} kan ze gebruiken zodra de afdeling ze inschakelt in de instellingen voor tools."
+
+msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
+msgstr ""
 
 msgid "/do carry out the plan above"
 msgstr "/do voer het plan hierboven uit"
@@ -272,6 +284,18 @@ msgstr "Toegang en rollen"
 
 msgid "access and tools"
 msgstr "toegang en tools"
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
 
 msgid "Access saved."
 msgstr "Toegang opgeslagen."
@@ -1207,6 +1231,11 @@ msgstr "Cascade-verificatie"
 msgid "Category"
 msgstr "Categorie"
 
+#, fuzzy
+#| msgid "Verification failed"
+msgid "Certificate copied."
+msgstr "Verificatie mislukt"
+
 msgid "Change"
 msgstr "Wijzigen"
 
@@ -1408,6 +1437,9 @@ msgstr "Chunks · zoekresultaten"
 msgid "Cited sources"
 msgstr "Geciteerde bronnen"
 
+msgid "classic site group"
+msgstr ""
+
 msgid "Clear the assignment — their token decides again"
 msgstr "Toewijzing wissen — hun token bepaalt weer"
 
@@ -1566,6 +1598,12 @@ msgstr "Model koppelen"
 
 msgid "Connect now →"
 msgstr "Nu koppelen →"
+
+msgid "Connect your Microsoft account to see documents shared with you."
+msgstr ""
+
+msgid "Connect your own account at this source to see documents shared with you."
+msgstr ""
 
 msgid "Connect your own MCP server or a REST API."
 msgstr "Verbind je eigen MCP-server of een REST-API."
@@ -2633,6 +2671,11 @@ msgstr "Klaar."
 msgid "Download"
 msgstr "Downloaden"
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download .cer"
+msgstr "Downloaden"
+
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr "Download hierboven eerst een nieuwe back-up — herstellen is onomkeerbaar en dit is je herstelroute als het misgaat."
 
@@ -3105,6 +3148,11 @@ msgstr "Mappen"
 msgid "Follow default"
 msgstr "Standaardinstelling volgen"
 
+#, fuzzy
+#| msgid "Needs your permission"
+msgid "Follow source permissions"
+msgstr "Heeft je toestemming nodig"
+
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "Open voor persoonlijke notities een agent en ga naar het tabblad \"Geheugen\"."
 
@@ -3542,6 +3590,9 @@ msgstr "Dit gaat in zodra je deze versie publiceert."
 msgid "Its approval threshold is above the department's {amount} €."
 msgstr "De goedkeuringsdrempel is hoger dan die van de afdeling ({amount} €)."
 
+msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
 msgid "its model configuration"
 msgstr "zijn modelconfiguratie"
 
@@ -3621,6 +3672,9 @@ msgstr "Laatste actie"
 
 msgid "Last checked {time}"
 msgstr "Laatst gecontroleerd op {time}"
+
+msgid "Last permission check: {when} · {status}"
+msgstr ""
 
 msgid "Last run"
 msgstr "Laatste run"
@@ -3894,6 +3948,11 @@ msgid "Manages agents"
 msgstr "Beheert agents"
 
 msgid "manual"
+msgstr "handmatig"
+
+#, fuzzy
+#| msgid "manual"
+msgid "manual sync"
 msgstr "handmatig"
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
@@ -4475,6 +4534,14 @@ msgstr ""
 msgid "No output."
 msgstr "Geen output."
 
+#, fuzzy
+#| msgid "No personal departments yet."
+msgid "No permission check yet."
+msgstr "Nog geen persoonlijke afdelingen."
+
+msgid "no permissions delivered"
+msgstr ""
+
 msgid "No person"
 msgstr "Geen persoon"
 
@@ -4789,6 +4856,11 @@ msgstr "Deze agent aanmaken"
 msgid "Office"
 msgstr "Kantoor"
 
+#, fuzzy
+#| msgid "Look"
+msgid "ok"
+msgstr "Kijk"
+
 msgid "OK"
 msgstr "OK"
 
@@ -4820,6 +4892,9 @@ msgstr "eenmalig"
 
 msgid "Once"
 msgstr "Eenmalig"
+
+msgid "Once it is uploaded, verify it: oc8 signs in with it once."
+msgstr ""
 
 msgid "One sentence"
 msgstr "Eén zin"
@@ -5123,6 +5198,11 @@ msgstr "Verwijder deze afdeling en elke agent erin definitief."
 
 msgid "Permission"
 msgstr "Machtiging"
+
+#, fuzzy
+#| msgid "unreadable"
+msgid "permissions unreadable"
+msgstr "onleesbaar"
 
 msgid "Person"
 msgstr "Persoon"
@@ -5915,6 +5995,9 @@ msgstr "Opgeslagen presets"
 msgid "Saving failed. Please try again."
 msgstr "Opslaan mislukt. Probeer het opnieuw."
 
+msgid "Saving starts a permission check right away."
+msgstr ""
+
 msgid "Saving…"
 msgstr "Opslaan…"
 
@@ -6366,6 +6449,9 @@ msgstr "Sinds"
 
 msgid "Since creation"
 msgstr "Sinds aanmaak"
+
+msgid "site user without directory id"
+msgstr ""
 
 msgid "Skill assigned"
 msgstr "Skill toegewezen"
@@ -6880,6 +6966,11 @@ msgstr "De aanroep kon niet worden gedaan."
 msgid "The call worked."
 msgstr "De aanroep is gelukt."
 
+#, fuzzy
+#| msgid "The project could not be saved. Check the name and try again."
+msgid "The certificate is not accepted yet. Check the upload and try again."
+msgstr "Het project kon niet worden opgeslagen. Controleer de naam en probeer het opnieuw."
+
 msgid "The chat was not changed. Try again."
 msgstr "De chat is niet gewijzigd. Probeer het opnieuw."
 
@@ -7297,6 +7388,9 @@ msgstr "Deze verbinding zit in geen enkele afdeling, dus nog geen agent krijgt h
 msgid "This connection is not set up yet. Please contact your administrator."
 msgstr "Deze koppeling is nog niet ingericht. Neem contact op met je beheerder."
 
+msgid "This connection stops working until the certificate is verified."
+msgstr ""
+
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
 msgstr "De basis-URL van deze verbinding bevat een login. Verwijder deze verbinding en maak haar opnieuw aan met de login in de loginvelden."
 
@@ -7521,6 +7615,12 @@ msgstr "Afremmen"
 msgid "Throttle — slow requests"
 msgstr "Afremmen — vertraag verzoeken"
 
+msgid "Thumbprint (SHA-1)"
+msgstr ""
+
+msgid "Thumbprint (SHA-256)"
+msgstr ""
+
 msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
@@ -7708,6 +7808,9 @@ msgstr "Wie is deze agent?"
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Uitgeschakeld voor deze afdeling. De agent kan dit gebruiken zodra de afdeling het inschakelt."
 
+msgid "Turning this off shows these documents to everyone who can use this knowledge base."
+msgstr ""
+
 msgid "Turning your dictation into text …"
 msgstr "Je dictaat wordt omgezet naar tekst …"
 
@@ -7800,6 +7903,9 @@ msgstr "Bijwerken…"
 
 msgid "Upload file"
 msgstr "Bestand uploaden"
+
+msgid "Upload this certificate to your app registration (Certificates & secrets)."
+msgstr ""
 
 msgid "Uploading …"
 msgstr "Uploaden …"
