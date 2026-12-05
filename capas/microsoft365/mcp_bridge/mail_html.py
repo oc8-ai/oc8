@@ -198,9 +198,12 @@ _LINK_ATTRIBUTES = frozenset({"href", "xlink:href", "action", "formaction", "cit
 #: ... or loads (`[resource: …]`).
 _RESOURCE_ATTRIBUTES = frozenset({"src", "srcset", "background", "poster", "data"})
 _CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)|@import\s*(['"])(.*?)\3""", re.IGNORECASE)
-#: CSS this module does not read URLs out of: escapes and image functions.
-#: Such a value is shown whole, as `[style: …]`.
-_OPAQUE_CSS = re.compile(r"\\|image-set\(|image\(", re.IGNORECASE)
+#: CSS this module does not read URLs out of: escapes, image functions,
+#: comments (`@import/**/"x"`, `url(/*)*/x)`) and any `@import`. Such a
+#: value is shown whole, as `[style: …]`.
+_OPAQUE_CSS = re.compile(r"\\|image-set\(|image\(|/\*|@import", re.IGNORECASE)
+#: How deep conditional comments are read; anything deeper shows as raw text.
+_MAX_CONDITIONAL_DEPTH = 3
 #: `<!--[if mso]>…<![endif]-->`: Outlook renders what is inside.
 _CONDITIONAL = re.compile(r"^\[if[^\]]*\]>(.*?)(?:<!\[endif\])?$", re.IGNORECASE | re.DOTALL)
 
@@ -244,12 +247,13 @@ class _Text(HTMLParser):
     #: render it, and a stray `<head><p>` must not hide words.
     _SKIP_TARGETS = frozenset({"script", "style"})
 
-    def __init__(self, targets: bool = False) -> None:
+    def __init__(self, targets: bool = False, depth: int = 0) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self._skip = 0
         self._style = 0
         self._targets = targets
+        self._depth = depth
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self._targets:
@@ -293,7 +297,11 @@ class _Text(HTMLParser):
         found = _CONDITIONAL.match(data.strip())
         if found is None:
             return
-        inner = _Text(targets=True)
+        if self._depth >= _MAX_CONDITIONAL_DEPTH:
+            # Nested past any real mail: shown as it is, never parsed deeper.
+            self.parts.append(f"[style: {' '.join(found.group(1).split())}]")
+            return
+        inner = _Text(targets=True, depth=self._depth + 1)
         inner.feed(found.group(1))
         inner.close()
         self.parts.extend(inner.parts)

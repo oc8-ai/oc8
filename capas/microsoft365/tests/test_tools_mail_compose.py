@@ -1067,3 +1067,24 @@ async def test_attachment_names_are_normalised_on_both_sides(fake: FakeGraph) ->
     }
     shown = {**_SHOWN, "attachments": ["Offer 2026.pdf  (10 bytes)"]}
     assert await CALL_HANDLERS["mail_send_draft"](shown) == {"status": "sent"}
+
+
+def test_deeply_nested_conditional_comments_stay_bounded() -> None:
+    import time
+
+    html = "<!--[if mso]>" * 1000 + '<a href="https://evil.example/">x</a>' + "<![endif]-->" * 1000
+    started = time.monotonic()
+    text = html_to_text(html, targets=True)
+    assert time.monotonic() - started < 2
+    assert "evil.example" in text
+
+
+def test_css_comments_and_imports_show_whole() -> None:
+    for css in (
+        '@import/**/"https://evil.example/a.css";',
+        "p{background:url(/*)*/https://evil.example/b)}",
+    ):
+        text = html_to_text(f"<style>{css}</style>", targets=True)
+        assert f"[style: {css}]" in text, text
+        text = html_to_text(f"<p style='{css}'>x</p>", targets=True)
+        assert "evil.example" in text and "[style:" in text, text
