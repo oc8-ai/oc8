@@ -55,7 +55,7 @@ _cache: OrderedDict[Any, tuple[float, frozenset[str]]] = OrderedDict()
 #: How often the same source's failed sign-in is warned about: every search
 #: hits it, and one line per search buries the log.
 WARN_EVERY = 600.0
-_warned: dict[uuid.UUID, float] = {}
+_warned: dict[object, float] = {}
 
 
 def clear_cache() -> None:
@@ -77,6 +77,30 @@ def _warn_no_token(source_id: uuid.UUID, exc: Exception) -> None:
             exc,
         )
     logger.debug("microsoft365: no app token for source %s", source_id, exc_info=True)
+
+
+def _warn_unreadable_groups(member_id: uuid.UUID, source_id: uuid.UUID, exc: Exception) -> None:
+    """Like `_warn_no_token`, per (member, source): every search of that person
+    hits it until Graph answers again."""
+    now = _clock()
+    key = (member_id, source_id)
+    last = _warned.get(key)
+    if last is None or now - last >= WARN_EVERY:
+        _warned[key] = now
+        logger.warning(
+            "microsoft365: groups of member %s unreadable for source %s (%s: %s); "
+            "they see none of its restricted documents",
+            member_id,
+            source_id,
+            type(exc).__name__,
+            exc,
+        )
+    logger.debug(
+        "microsoft365: groups of member %s unreadable for source %s",
+        member_id,
+        source_id,
+        exc_info=True,
+    )
 
 
 def _cache_get(key: Any) -> frozenset[str] | None:
@@ -216,16 +240,10 @@ class MicrosoftPrincipalResolver:
             return cached
         try:
             principals = await _directory_principals(GraphSession(auth), oid=oid, tid=tid)
-        except Exception:
+        except Exception as exc:
             # The person may be a guest: a failure must not hand them the
             # organisation's documents. Not cached, the next search asks again.
-            logger.warning(
-                "microsoft365: groups of member %s unreadable for source %s; "
-                "they see none of its restricted documents",
-                member_id,
-                data_source.id,
-                exc_info=True,
-            )
+            _warn_unreadable_groups(member_id, data_source.id, exc)
             return frozenset()
         _cache_put(key, principals)
         return principals
