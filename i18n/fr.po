@@ -7,6 +7,9 @@ msgstr ""
 "X-Native-Name: Français\n"
 "X-Flag: 🇫🇷\n"
 
+msgid " — from the last check on {time}: "
+msgstr ""
+
 #, fuzzy
 msgid " (opens in a new tab)"
 msgstr " (s'ouvre dans un nouvel onglet)"
@@ -60,9 +63,15 @@ msgstr ""
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
+msgid "{count} chunks not shown: the source does not let you read them."
+msgstr ""
+
 #, fuzzy
 msgid "{count} departments"
 msgstr "Aucun département"
+
+msgid "{count} hidden from everyone"
+msgstr ""
 
 #, fuzzy
 msgid "{count} tool selected"
@@ -126,6 +135,9 @@ msgid "{tools}: {name} can use it once the department turns it on in its tool se
 msgstr ""
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
+msgstr ""
+
+msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
 msgstr ""
 
 #, fuzzy
@@ -320,6 +332,18 @@ msgstr "Accès et rôles"
 #, fuzzy
 msgid "access and tools"
 msgstr "accès et outils"
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
 
 #, fuzzy
 msgid "Access saved."
@@ -1517,6 +1541,10 @@ msgid "Category"
 msgstr "Catégorie"
 
 #, fuzzy
+msgid "Certificate copied."
+msgstr "Échec de la vérification"
+
+#, fuzzy
 msgid "Change"
 msgstr "Modifier"
 
@@ -1770,6 +1798,9 @@ msgstr "Chunks · résultats de recherche"
 msgid "Cited sources"
 msgstr "Sources citées"
 
+msgid "classic site group"
+msgstr ""
+
 #, fuzzy
 msgid "Clear the assignment — their token decides again"
 msgstr "Supprimer l'attribution : le jeton de la personne décide à nouveau"
@@ -1976,6 +2007,12 @@ msgstr "Connecter un modèle"
 #, fuzzy
 msgid "Connect now →"
 msgstr "Connecter maintenant →"
+
+msgid "Connect your Microsoft account to see documents shared with you."
+msgstr ""
+
+msgid "Connect your own account at this source to see documents shared with you."
+msgstr ""
 
 #, fuzzy
 msgid "Connect your own MCP server or a REST API."
@@ -3363,6 +3400,10 @@ msgid "Download"
 msgstr "Télécharger"
 
 #, fuzzy
+msgid "Download .cer"
+msgstr "Télécharger"
+
+#, fuzzy
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr "Téléchargez d'abord une sauvegarde récente ci-dessus : la restauration est irréversible, et c'est la voie de récupération en cas de problème."
 
@@ -3966,6 +4007,10 @@ msgid "Follow default"
 msgstr "par défaut"
 
 #, fuzzy
+msgid "Follow source permissions"
+msgstr "Nécessite ton autorisation"
+
+#, fuzzy
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "Pour des notes personnelles, ouvrez un agent et passez à l'onglet « Mémoire »."
 
@@ -4508,6 +4553,9 @@ msgstr ""
 msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
+msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
 #, fuzzy
 msgid "its model configuration"
 msgstr "sa configuration de modèle"
@@ -4608,6 +4656,9 @@ msgid "Last action"
 msgstr "Dernière action"
 
 msgid "Last checked {time}"
+msgstr ""
+
+msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 #, fuzzy
@@ -4961,6 +5012,10 @@ msgstr "Gère les agents"
 
 #, fuzzy
 msgid "manual"
+msgstr "manuel"
+
+#, fuzzy
+msgid "manual sync"
 msgstr "manuel"
 
 #, fuzzy
@@ -5702,6 +5757,13 @@ msgid "No output."
 msgstr "Sortie"
 
 #, fuzzy
+msgid "No permission check yet."
+msgstr "Aucun département pour l'instant."
+
+msgid "no permissions delivered"
+msgstr ""
+
+#, fuzzy
 msgid "No person"
 msgstr "Personne"
 
@@ -6100,6 +6162,10 @@ msgid "Office"
 msgstr "Bureau"
 
 #, fuzzy
+msgid "ok"
+msgstr "Aperçu"
+
+#, fuzzy
 msgid "OK"
 msgstr "OK"
 
@@ -6138,6 +6204,9 @@ msgstr "une fois"
 #, fuzzy
 msgid "Once"
 msgstr "Une fois"
+
+msgid "Once it is uploaded, verify it: oc8 signs in with it once."
+msgstr ""
 
 #, fuzzy
 msgid "One sentence"
@@ -6502,6 +6571,10 @@ msgstr "Supprimer définitivement le département et tous ses agents."
 #, fuzzy
 msgid "Permission"
 msgstr "Autorisation"
+
+#, fuzzy
+msgid "permissions unreadable"
+msgstr "illisible"
 
 #, fuzzy
 msgid "Person"
@@ -7511,6 +7584,9 @@ msgstr "Préréglages enregistrés"
 msgid "Saving failed. Please try again."
 msgstr "Échec de l'enregistrement. Veuillez réessayer."
 
+msgid "Saving starts a permission check right away."
+msgstr ""
+
 #, fuzzy
 msgid "Saving…"
 msgstr "Enregistrement…"
@@ -8088,6 +8164,9 @@ msgstr "Depuis"
 #, fuzzy
 msgid "Since creation"
 msgstr "Depuis la création"
+
+msgid "site user without directory id"
+msgstr ""
 
 #, fuzzy
 msgid "Skill assigned"
@@ -8726,6 +8805,10 @@ msgid "The call worked."
 msgstr "L'appel a fonctionné."
 
 #, fuzzy
+msgid "The certificate is not accepted yet. Check the upload and try again."
+msgstr "Le projet n'a pas pu être enregistré. Vérifiez le nom et réessayez."
+
+#, fuzzy
 msgid "The chat was not changed. Try again."
 msgstr "Le chat n'a pas été modifié. Réessayez."
 
@@ -9257,6 +9340,9 @@ msgstr "Cette connexion n'est dans aucun service, aucun agent ne reçoit donc en
 msgid "This connection is not set up yet. Please contact your administrator."
 msgstr "Cette connexion n'est pas encore configurée. Veuillez contacter votre administrateur."
 
+msgid "This connection stops working until the certificate is verified."
+msgstr ""
+
 #, fuzzy
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
 msgstr "L'URL de base de cette connexion contient un identifiant. Supprimez cette connexion et recréez-la avec l'identifiant dans les champs de connexion."
@@ -9541,6 +9627,12 @@ msgstr "Limiter le débit"
 msgid "Throttle — slow requests"
 msgstr "Limiter le débit : ralentir les requêtes"
 
+msgid "Thumbprint (SHA-1)"
+msgstr ""
+
+msgid "Thumbprint (SHA-256)"
+msgstr ""
+
 msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
@@ -9769,6 +9861,9 @@ msgstr "Qu'est-ce qui fait fonctionner cet agent ?"
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Les agents de ce département reçoivent ses outils ; ceux des autres départements, non."
 
+msgid "Turning this off shows these documents to everyone who can use this knowledge base."
+msgstr ""
+
 msgid "Turning your dictation into text …"
 msgstr ""
 
@@ -9890,6 +9985,9 @@ msgstr "Mise à jour…"
 #, fuzzy
 msgid "Upload file"
 msgstr "Téléverser un fichier"
+
+msgid "Upload this certificate to your app registration (Certificates & secrets)."
+msgstr ""
 
 #, fuzzy
 msgid "Uploading …"

@@ -7,6 +7,9 @@ msgstr ""
 "X-Native-Name: Dansk\n"
 "X-Flag: 🇩🇰\n"
 
+msgid " — from the last check on {time}: "
+msgstr ""
+
 msgid " (opens in a new tab)"
 msgstr ""
 
@@ -53,10 +56,16 @@ msgstr ""
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr ""
 
+msgid "{count} chunks not shown: the source does not let you read them."
+msgstr ""
+
 #, fuzzy
 #| msgid "No department"
 msgid "{count} departments"
 msgstr "Ingen afdeling"
+
+msgid "{count} hidden from everyone"
+msgstr ""
 
 #, fuzzy
 #| msgid "select none"
@@ -125,6 +134,9 @@ msgid "{tools}: {name} can use it once the department turns it on in its tool se
 msgstr ""
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
+msgstr ""
+
+msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
 msgstr ""
 
 msgid "/do carry out the plan above"
@@ -290,6 +302,18 @@ msgstr "Adgang & roller"
 
 msgid "access and tools"
 msgstr "adgang og tools"
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
+msgstr ""
+
+msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
+msgstr ""
 
 #, fuzzy
 #| msgid "Preset saved"
@@ -1353,6 +1377,11 @@ msgstr ""
 msgid "Category"
 msgstr "Kategori"
 
+#, fuzzy
+#| msgid "Verification failed"
+msgid "Certificate copied."
+msgstr "Verificering mislykkedes"
+
 msgid "Change"
 msgstr "Ændr"
 
@@ -1600,6 +1629,9 @@ msgstr "Chunks · søgeresultater"
 msgid "Cited sources"
 msgstr "Redigér datakilde"
 
+msgid "classic site group"
+msgstr ""
+
 msgid "Clear the assignment — their token decides again"
 msgstr "Fjern tildelingen — så afgør deres token igen"
 
@@ -1790,6 +1822,12 @@ msgstr "Forbind model"
 #| msgid "Connect model"
 msgid "Connect now →"
 msgstr "Forbind model"
+
+msgid "Connect your Microsoft account to see documents shared with you."
+msgstr ""
+
+msgid "Connect your own account at this source to see documents shared with you."
+msgstr ""
 
 msgid "Connect your own MCP server or a REST API."
 msgstr ""
@@ -3063,6 +3101,11 @@ msgstr "Færdig"
 msgid "Download"
 msgstr "Download"
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download .cer"
+msgstr "Download"
+
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr "Download først en frisk backup ovenfor — gendannelse kan ikke fortrydes, og dette er vejen tilbage, hvis noget går galt."
 
@@ -3583,6 +3626,9 @@ msgstr ""
 msgid "Follow default"
 msgstr "Standard"
 
+msgid "Follow source permissions"
+msgstr ""
+
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "For personlige noter: åbn en agent og skift til fanen \"Hukommelse\"."
 
@@ -4060,6 +4106,9 @@ msgstr ""
 msgid "Its approval threshold is above the department's {amount} €."
 msgstr ""
 
+msgid "Its documents stay hidden until their permissions have been read."
+msgstr ""
+
 #, fuzzy
 #| msgid "Add a model configuration"
 msgid "its model configuration"
@@ -4146,6 +4195,9 @@ msgid "Last action"
 msgstr "Sidste handling"
 
 msgid "Last checked {time}"
+msgstr ""
+
+msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
@@ -4446,6 +4498,11 @@ msgstr "Administrerer agenter"
 #, fuzzy
 #| msgid "Enter manually"
 msgid "manual"
+msgstr "Indtast manuelt"
+
+#, fuzzy
+#| msgid "Enter manually"
+msgid "manual sync"
 msgstr "Indtast manuelt"
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
@@ -5117,6 +5174,14 @@ msgstr ""
 msgid "No output."
 msgstr "Output"
 
+#, fuzzy
+#| msgid "No departments yet."
+msgid "No permission check yet."
+msgstr "Endnu ingen afdelinger."
+
+msgid "no permissions delivered"
+msgstr ""
+
 msgid "No person"
 msgstr ""
 
@@ -5485,6 +5550,11 @@ msgstr "Opret agent"
 msgid "Office"
 msgstr "Kontor"
 
+#, fuzzy
+#| msgid "Look"
+msgid "ok"
+msgstr "Se"
+
 msgid "OK"
 msgstr "OK"
 
@@ -5519,6 +5589,9 @@ msgid "once"
 msgstr ""
 
 msgid "Once"
+msgstr ""
+
+msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
 msgid "One sentence"
@@ -5865,6 +5938,11 @@ msgstr "Fjern permanent denne afdeling og alle agenter i den."
 
 msgid "Permission"
 msgstr "Tilladelse"
+
+#, fuzzy
+#| msgid "Enable"
+msgid "permissions unreadable"
+msgstr "Aktivér"
 
 msgid "Person"
 msgstr ""
@@ -6773,6 +6851,9 @@ msgstr "Gemte presets"
 msgid "Saving failed. Please try again."
 msgstr "Login mislykkedes. Prøv igen."
 
+msgid "Saving starts a permission check right away."
+msgstr ""
+
 msgid "Saving…"
 msgstr "Gemmer…"
 
@@ -7308,6 +7389,9 @@ msgstr ""
 
 msgid "Since creation"
 msgstr "Siden oprettelse"
+
+msgid "site user without directory id"
+msgstr ""
 
 msgid "Skill assigned"
 msgstr "Skill tildelt"
@@ -7874,6 +7958,9 @@ msgstr "Rollelisten kunne ikke indlæses."
 msgid "The call worked."
 msgstr ""
 
+msgid "The certificate is not accepted yet. Check the upload and try again."
+msgstr ""
+
 msgid "The chat was not changed. Try again."
 msgstr ""
 
@@ -8355,6 +8442,9 @@ msgstr ""
 msgid "This connection is not set up yet. Please contact your administrator."
 msgstr ""
 
+msgid "This connection stops working until the certificate is verified."
+msgstr ""
+
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
 msgstr ""
 
@@ -8615,6 +8705,12 @@ msgstr "Begræns"
 msgid "Throttle — slow requests"
 msgstr "Begræns — brems forespørgsler"
 
+msgid "Thumbprint (SHA-1)"
+msgstr ""
+
+msgid "Thumbprint (SHA-256)"
+msgstr ""
+
 msgid "Tick a skill above to release it. The others stay unnamed for people."
 msgstr ""
 
@@ -8824,6 +8920,9 @@ msgstr "Hvad driver denne agent?"
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr ""
 
+msgid "Turning this off shows these documents to everyone who can use this knowledge base."
+msgstr ""
+
 msgid "Turning your dictation into text …"
 msgstr ""
 
@@ -8934,6 +9033,9 @@ msgstr "Opdaterer…"
 #| msgid "Download failed."
 msgid "Upload file"
 msgstr "Download mislykkedes."
+
+msgid "Upload this certificate to your app registration (Certificates & secrets)."
+msgstr ""
 
 #, fuzzy
 #| msgid "Uploading…"
