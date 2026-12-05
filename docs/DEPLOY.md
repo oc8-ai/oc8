@@ -801,8 +801,18 @@ connections themselves.
     upgrade, and existing sources keep returning every document to every
     agent that may search the base, as before. New Microsoft 365 sources
     start with it on. Turning it on for a source that already holds
-    documents starts a permission check right away; until it has read a
-    document's permissions, that document is hidden from everyone.
+    documents starts a permission check and a content sync of every
+    knowledge base the source feeds right away; until oc8 has read a
+    document's permissions, that document is hidden from everyone. A
+    document ingested before 0.46.0 has no recorded version, so the check
+    cannot vouch for it: it appears once the sync has read it again. Each
+    sync reads at most the source's `maxFiles` documents, so on a large
+    source documents appear over several syncs (on its schedule, or start
+    them by hand). Turning it off deletes the source's stored permission
+    lists; turned on again, documents stay hidden until their permissions
+    have been read again. Chunks ingested before oc8 recorded which source
+    produced them (no `data_source_id`) are not covered by source
+    permissions until they are ingested again.
   - **Office and JSON files from SharePoint and OneDrive are now ingested.**
     Word, Excel, PowerPoint and JSON files from these sources failed to
     ingest before (their text was extracted, but handed on under the

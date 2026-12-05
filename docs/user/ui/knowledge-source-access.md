@@ -30,10 +30,17 @@ permissions.
   0.46.0 start with it off, so nothing vanished on the upgrade; turn it on per
   source.
 - **Turning it on for a source that already holds documents** starts a
-  permission check right away. Until it has read a document's permissions,
-  that document is hidden from everyone.
+  permission check and a sync right away. Until oc8 has read a document's
+  permissions, that document is hidden from everyone. A document ingested
+  before oc8 0.46.0 gets its permissions only when the sync reads it again;
+  each sync reads up to the source's `maxFiles` setting, so on a large source
+  the documents appear over several syncs (on its schedule, or start them by
+  hand).
 - **Turning it off** makes every document of the source visible to every agent
-  that may search the base again.
+  that may search the base again, and forgets the stored permissions. Turned
+  on again later, every document is hidden until its permissions have been
+  read again, so nothing comes back with permissions that have since been
+  taken away.
 
 The Microsoft 365 app needs a certificate and a few read-only permissions for
 this; your administrator sets them up once — see
@@ -103,7 +110,9 @@ reasons from the last sync or permission check:
 
 A document is hidden from everyone as soon as one of its grants cannot be
 resolved, even when the others can: oc8 never shows a document on a partial
-list.
+list. The one exception is a document another grant already opens to the
+whole organisation: no unresolved grant can make that list wider, so it stays
+visible to everyone in the organisation.
 
 ## Related
 
