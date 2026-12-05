@@ -30,6 +30,7 @@ from oc8.knowledge.ingest import ACCESS_SWEEP_JOB, AccessRead, apply_access_swee
 from oc8.knowledge.retrieval import source_access_condition
 from oc8.main import create_app
 from oc8.oauth import http as oauth_http
+from oc8.oauth.errors import OAuthReauthRequired
 from oc8.secrets.service import resolve_secret
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
@@ -330,6 +331,38 @@ async def test_turned_off_and_on_again_a_document_waits_for_its_permissions(
     assert await _visible(app_session, tenant, kb_id) == []
     events = await _audit(app_session, tenant)
     assert [e["to"] for e in events] == [False, True]
+
+
+async def test_creating_a_source_whose_login_cannot_sign_in_is_refused_in_words(
+    app_session: AppSessionFactory,
+    resolver: _Resolver,
+    queue: _Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection waiting for re-authorisation (a certificate not verified
+    yet, say) raises out of the connector's `validate`: a 400 that says what
+    to do, not a 500."""
+
+    async def refuse(self: Any, config: Any, auth: Any = None) -> ValidationResult:
+        raise OAuthReauthRequired("connection needs re-authorisation")
+
+    monkeypatch.setattr(_Connector, "validate", refuse)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb_id = (await _base(db, tenant)).id
+
+    r = await _call(
+        tenant,
+        "POST",
+        "/knowledge/sources",
+        json={"connectorType": FOLLOWING_TYPE, "name": "sp", "config": {}, "kbId": str(kb_id)},
+    )
+    assert r.status_code == 400, r.text
+    assert "cannot sign in" in r.json()["detail"]
+    async with app_session(tenant) as db:
+        assert (
+            await db.scalar(select(m.DataSource.id).where(m.DataSource.tenant_id == tenant))
+        ) is None
 
 
 async def test_toggle_is_not_offered_for_a_connector_without_access_lists(

@@ -28,6 +28,7 @@ from oc8.knowledge.connectors.base import Connector
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.registry import resolve_connector
 from oc8.knowledge.scope_prune import empty_pickers
+from oc8.oauth.errors import OAuthReauthRequired
 
 
 class SourceRejected(Exception):
@@ -62,10 +63,19 @@ async def validate_source_config(
         )
     # validate() must see the credentials, or a connector that needs any
     # would reject every source at creation time.
-    result = await connector.validate(
-        config,
-        SourceAuthContext(db, tenant_id=tenant_id, connection_id=oauth_connection_id),
-    )
+    try:
+        result = await connector.validate(
+            config,
+            SourceAuthContext(db, tenant_id=tenant_id, connection_id=oauth_connection_id),
+        )
+    except OAuthReauthRequired as exc:
+        # The connection cannot sign in yet (setup not finished, e.g. a
+        # certificate not verified) or any more: the admin's to fix, in
+        # words, not a server error.
+        raise SourceRejected(
+            "the source's login cannot sign in: finish its setup (for example, verify "
+            "the certificate) or reconnect it on the Connections page first"
+        ) from exc
     if not result.ok:
         raise SourceRejected(result.error or "invalid config")
     if connector.requires_oauth is not None and oauth_connection_id is None:
