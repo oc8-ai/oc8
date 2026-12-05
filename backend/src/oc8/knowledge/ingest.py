@@ -908,7 +908,8 @@ async def run_source_sync(
                             pending_deletes[item.source_uri] = None
                             continue
                         raw = item.document
-                        if item.kind != "content" or raw is None:
+                        load = item.load if raw is None else None
+                        if item.kind != "content" or (raw is None and load is None):
                             errors.append(f"unusable change {item.kind!r} for {item.source_uri}")
                             hold_token = True
                             continue
@@ -917,8 +918,37 @@ async def run_source_sync(
                             db,
                             tenant_id=tenant_id,
                             data_source=data_source,
-                            source_uri=raw.source_uri,
+                            source_uri=raw.source_uri if raw is not None else item.source_uri,
                         )
+                        if load is not None:
+                            # Decided before the document is read: an
+                            # unchanged, suppressed or deferred version is
+                            # never downloaded, nor its access read. Those
+                            # old chunks keep their list until the access
+                            # sweep reads it again (the stream may not carry
+                            # sharing changes anyway).
+                            if item.source_uri in suppressed:
+                                stats["suppressed"] += 1
+                                continue
+                            if item.content_hash is not None and held.get(kb_id) == {
+                                item.content_hash
+                            }:
+                                stats["unchanged"] += 1
+                                pending_deletes.pop(item.source_uri, None)
+                                continue
+                            if limit is not None and taken >= limit:
+                                stats["deferred"] += 1
+                                continue
+                            raw = await load()
+                            if raw is not None and raw.source_uri != item.source_uri:
+                                errors.append(
+                                    f"change for {item.source_uri} loaded {raw.source_uri}"
+                                )
+                                hold_token = True
+                                continue
+                        if raw is None:
+                            # `load` found nothing to ingest after all.
+                            continue
                         # Before anything below can pass the content over --
                         # suppressed, unchanged, deferred, refused by ingest.
                         # The old chunks stay live in each of those cases and

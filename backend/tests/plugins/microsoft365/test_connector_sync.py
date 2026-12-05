@@ -216,3 +216,66 @@ async def test_office_files_ingest_and_an_unreadable_version_narrows_access(
         assert access[plan] == (sorted([f"ms:user:{ALICE}", f"ms:user:{BOB}"]), True)
         # ... but its audience lost Bob, and the newcomer never reached it.
         assert access[report] == ([f"ms:user:{ALICE}"], True)
+
+
+async def test_only_what_core_will_ingest_is_downloaded(app_session: AppSessionFactory) -> None:
+    """A stream without a token walks the whole drive, and with more files
+    than `maxFiles` the token is held, so every run walks it again. An
+    unchanged file must cost neither a download nor a permission read, a
+    deferred one neither; a changed one is read once."""
+    reads: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == f"{GRAPH}/drives/d1/root/delta":
+            items = []
+            for item_id in ("a", "b", "c"):
+                item = _item(item_id, f"{item_id}1")
+                item["file"]["mimeType"] = "text/plain"
+                items.append(item)
+            return httpx.Response(200, json={"value": items, "@odata.deltaLink": FIRST_LINK})
+        if url.endswith("/permissions"):
+            reads.append(url.rsplit("/items/", 1)[1])
+            return httpx.Response(200, json={"value": [{"grantedToV2": {"user": {"id": ALICE}}}]})
+        if url.endswith("/content"):
+            reads.append(url.rsplit("/items/", 1)[1])
+            return httpx.Response(200, content=b"text of " + url.encode())
+        return httpx.Response(404, json={"error": {"code": "itemNotFound"}})
+
+    oauth_http.set_transport_override(httpx.MockTransport(handler))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T"))
+        await db.flush()
+        kb = m.KnowledgeBase(
+            tenant_id=tenant,
+            name="KB",
+            embedding_model="nomic-embed-text",
+            classification="internal",
+        )
+        ds = m.DataSource(
+            tenant_id=tenant,
+            connector_type=TYPE_ID,
+            name="sharepoint",
+            config={"driveIds": ["d1"], "maxFiles": 1},
+            connected=True,
+            follow_source_access=True,
+        )
+        db.add_all([kb, ds])
+        await db.flush()
+
+        first = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert first.status == "succeeded", first.stats
+        assert (first.stats["ingested"], first.stats["deferred"]) == (1, 2), first.stats
+        assert first.stats["sync_token"] == "held"
+        assert reads == ["a/content", "a/permissions"]
+
+        reads.clear()
+        second = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+        assert second.status == "succeeded", second.stats
+        assert (
+            second.stats["unchanged"],
+            second.stats["ingested"],
+            second.stats["deferred"],
+        ) == (1, 1, 1), second.stats
+        assert reads == ["b/content", "b/permissions"]

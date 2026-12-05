@@ -893,3 +893,95 @@ async def test_a_permanent_refusal_in_a_full_pass_still_narrows_access(
         assert rows[(kb.id, "doc://1")] == ["p:narrow"]
         assert rows[(kb2.id, "doc://1")] == ["p:narrow"]
         assert [c for c in await _chunks(db, kb.id, "doc://1") if c.deleted_at is None]
+
+
+def _lazy(
+    uri: str, content: str, loads: list[str], access: DocumentAccess | None = None
+) -> SourceChange:
+    """A content change that names its version and reads the document only
+    when core asks, recording each read in `loads`."""
+    raw = _raw(uri, content, access)
+
+    async def load() -> RawDocument:
+        loads.append(uri)
+        return raw
+
+    return SourceChange(kind="content", source_uri=uri, content_hash=raw.content_hash, load=load)
+
+
+async def test_a_lazy_change_is_read_only_when_it_will_be_ingested(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream without a token walks the whole source again each run (and a
+    deferral holds the token): reading every unchanged or deferred document
+    each time would download the source over and over."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        await ingest_raw_document(
+            db,
+            tenant_id=tenant,
+            data_source=ds,
+            kb_id=kb.id,
+            raw=_raw("doc://same", "same", _access("p:a")),
+        )
+        loads: list[str] = []
+        stub = _StreamStub(
+            [
+                _lazy("doc://same", "same", loads, _access("p:a")),
+                _lazy("doc://new", "new", loads, _access("p:b")),
+                # Past the limit of one: deferred, never read.
+                _lazy("doc://later", "later", loads, _access("p:c")),
+                SyncToken(value={"next": "t"}),
+            ],
+            limit=1,
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        assert loads == ["doc://new"]
+        assert (
+            job.stats["unchanged"],
+            job.stats["ingested"],
+            job.stats["deferred"],
+            job.stats["sync_token"],
+        ) == (1, 1, 1, "held")
+        assert await _access_rows(db, ds) == {
+            (kb.id, "doc://same"): ["p:a"],
+            (kb.id, "doc://new"): ["p:b"],
+        }
+
+
+async def test_content_held_without_its_version_is_ingested_again(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chunks written before the version was recorded have no
+    `content_hash`: never unchanged, so the stream reads and ingests them
+    again, and the list arrives with the new generation."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        kb, ds = await _setup(db, tenant)
+        db.add(
+            m.KbChunk(
+                tenant_id=tenant,
+                data_source_id=ds.id,
+                kb_id=kb.id,
+                content="legacy",
+                embedding=[1.0] * EMBED_DIM,
+                source_uri="doc://old",
+                chunk_metadata={"chunk_index": 0},
+            )
+        )
+        await db.flush()
+        loads: list[str] = []
+        stub = _StreamStub(
+            [_lazy("doc://old", "current", loads, _access("p:a")), SyncToken(value={})]
+        )
+        monkeypatch.setitem(registry._CONNECTORS, STUB, stub)
+        job = await run_source_sync(db, tenant_id=tenant, data_source=ds, kb_id=kb.id)
+
+        assert loads == ["doc://old"]
+        assert (job.stats["ingested"], job.stats["unchanged"]) == (1, 0)
+        live = [c.content for c in await _chunks(db, kb.id, "doc://old") if c.deleted_at is None]
+        assert live == ["current"]
+        assert await _access_rows(db, ds) == {(kb.id, "doc://old"): ["p:a"]}

@@ -8,7 +8,7 @@ new connector needs a core change to be reconcilable.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -47,7 +47,12 @@ class SourceChange:
     """One thing that changed at the source since the last sync token.
 
     `content`: the document is new or edited; `document` carries it, `access`
-    included, and core re-ingests it. `access`: only who may read it changed;
+    included, and core re-ingests it. Or, instead of `document`, `content_hash`
+    names the version and `load` reads it: core calls `load` only for a version
+    it will ingest -- not one the base already holds with that hash, not one
+    past `content_limit` -- so an unchanged or deferred document is never
+    downloaded, nor its access read (the access sweep reads that). `access`:
+    only who may read it changed;
     core rewrites the stored list (`access=None` stores it hidden, never open).
     `deleted`: the document is gone; core tombstones it as an absence.
 
@@ -63,7 +68,12 @@ class SourceChange:
     #: For `access`: the content version (`RawDocument.content_hash`) the list
     #: belongs to. A connector should supply it: only a base holding exactly
     #: that version takes the list in full, and without it every base narrows.
+    #: For a `content` change with `load`: the version `load` will return.
     content_hash: str | None = None
+    #: For `content`, in place of `document`: reads the document, its access
+    #: included. Called at most once, while the stream is suspended at this
+    #: change. None from it: the document is not ingested after all.
+    load: Callable[[], Awaitable[RawDocument | None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -255,6 +265,11 @@ class ChangeStreamConnector(Protocol):
     `content_limit` is how many content changes one sync may ingest (`None`: no
     limit). Core asks the connector because it never reads a connector's
     config. Access changes and deletions are never limited.
+
+    A stream that reads everything again (no token, or one held after a
+    deferral) should yield `content` changes with `content_hash` and `load`
+    rather than a downloaded `document`: core decides what is unchanged or
+    deferred before anything is downloaded.
     """
 
     def changes(

@@ -8,6 +8,7 @@ follow Graph's documented `driveItem` delta answers: folders and the root carry
 from __future__ import annotations
 
 import base64
+import dataclasses
 import gc
 import json
 import sys
@@ -124,10 +125,21 @@ def _serve(delta_pages: dict[str, dict[str, Any]]) -> Callable[[httpx.Request], 
     return handler
 
 
+async def _read(stream: Any) -> list[SourceChange | SyncToken]:
+    """The stream with every file read, as core reads one it will ingest:
+    while the stream waits at that change."""
+    out: list[SourceChange | SyncToken] = []
+    async for item in stream:
+        if isinstance(item, SourceChange) and item.load is not None:
+            item = dataclasses.replace(item, document=await item.load(), load=None)
+        out.append(item)
+    return out
+
+
 async def _drain(
     connector: Microsoft365FilesConnector, config: dict[str, Any], cursor: dict[str, Any] | None
 ) -> list[SourceChange | SyncToken]:
-    return [item async for item in connector.changes(config, cursor, FakeAuth())]
+    return await _read(connector.changes(config, cursor, FakeAuth()))
 
 
 async def test_connector_declares_access_and_its_content_limit() -> None:
@@ -279,7 +291,7 @@ async def test_a_failed_permission_read_hides_the_file_and_is_reported(graph: An
     graph(handler)
     c = Microsoft365FilesConnector()
     auth = FakeAuth()
-    items = [i async for i in c.changes({"driveIds": ["d1"]}, None, auth)]
+    items = await _read(c.changes({"driveIds": ["d1"]}, None, auth))
     change = items[0]
     assert isinstance(change, SourceChange) and change.document is not None
     assert change.document.access == DocumentAccess(frozenset(), complete=False)
@@ -362,7 +374,7 @@ async def test_a_run_is_forgotten_with_its_auth(graph: Any) -> None:
     )
     c = Microsoft365FilesConnector()
     auth = FakeAuth()
-    items = [i async for i in c.changes({"driveIds": ["d1"]}, None, auth)]
+    items = await _read(c.changes({"driveIds": ["d1"]}, None, auth))
     assert items and auth in connector_module._RUNS
     before = len(connector_module._RUNS)
     del auth, items
@@ -414,3 +426,54 @@ async def test_a_transient_download_failure_aborts_the_stream(graph: Any, status
     graph(handler)
     with pytest.raises(ConnectorError):
         await _drain(Microsoft365FilesConnector(), {"driveIds": ["d1"]}, None)
+
+
+async def test_a_file_is_read_only_when_core_asks(graph: Any) -> None:
+    """The stream names each file's version; its content and permissions are
+    read by `load`, which core calls only for a version it will ingest."""
+    calls = graph(
+        _serve(
+            {
+                f"{GRAPH}/drives/d1/root/delta": {
+                    "value": [_file("f1", "a.txt", qx="qx-f1"), _file("f2", "b.txt", qx="qx-f2")],
+                    "@odata.deltaLink": DELTA_LINK,
+                }
+            }
+        )
+    )
+    c = Microsoft365FilesConnector()
+    auth = FakeAuth()  # core holds the run's context for the whole sync
+    items = [i async for i in c.changes({"driveIds": ["d1"]}, None, auth)]
+
+    changes = [i for i in items if isinstance(i, SourceChange)]
+    assert [(i.source_uri, i.content_hash, i.document) for i in changes] == [
+        (f"{GRAPH}/drives/d1/items/f1", "qx:qx-f1", None),
+        (f"{GRAPH}/drives/d1/items/f2", "qx:qx-f2", None),
+    ]
+    assert calls == [f"{GRAPH}/drives/d1/root/delta"]
+
+    load = changes[1].load
+    assert load is not None
+    doc = await load()
+    assert doc is not None and doc.content == "text of f2" and doc.content_hash == "qx:qx-f2"
+    assert calls[1:] == [
+        f"{GRAPH}/drives/d1/items/f2/content",
+        f"{GRAPH}/drives/d1/items/f2/permissions",
+    ]
+
+
+async def test_a_file_type_never_ingested_is_not_offered(graph: Any) -> None:
+    image = _file("img", "photo.png")
+    image["file"]["mimeType"] = "image/png"
+    graph(
+        _serve(
+            {
+                f"{GRAPH}/drives/d1/root/delta": {
+                    "value": [image],
+                    "@odata.deltaLink": DELTA_LINK,
+                }
+            }
+        )
+    )
+    items = await _drain(Microsoft365FilesConnector(), {"driveIds": ["d1"]}, None)
+    assert items == [SyncToken({"deltaLinks": {"d1": DELTA_LINK}})]

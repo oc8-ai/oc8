@@ -34,6 +34,7 @@ grant, re-mint) included -- `AuthContext` doesn't care which.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import logging
@@ -185,6 +186,12 @@ def _content_hash(item: dict[str, Any]) -> str | None:
     if isinstance(ctag, str) and ctag:
         return f"ctag:{ctag}"
     return None
+
+
+def _ingestible(item: dict[str, Any]) -> bool:
+    """Whether the file's type is one this connector reads text from."""
+    mime = str((item.get("file") or {}).get("mimeType", ""))
+    return mime in DOWNLOAD_AS_TEXT or mime in _OFFICE_MIME_TYPES
 
 
 def _in_drive(item: dict[str, Any], drive_id: str) -> bool:
@@ -419,7 +426,13 @@ class Microsoft365FilesConnector:
         """Every change since the stored token, for every configured drive,
         then the token to continue from. A file whose type is never ingested
         is passed over; one that is read to no text still comes, so its new
-        version's access reaches what the base holds."""
+        version's access reaches what the base holds.
+
+        A file comes as its content hash and a `load` core calls only for a
+        version it will ingest: without a token (and after a deferral, which
+        holds it) the stream walks the whole drive again, and downloading and
+        reading the permissions of every unchanged file each time would cost
+        a sync per file the drive holds."""
         headers = await _auth_header(auth)
         assert auth is not None
         run = _run_for(auth)
@@ -449,13 +462,18 @@ class Microsoft365FilesConnector:
                         if "folder" not in item and "package" not in item:
                             yield SourceChange(kind="deleted", source_uri=uri)
                         continue
-                    if not _is_file(item):
+                    if not _is_file(item) or not _ingestible(item):
                         continue
-                    doc = await self._document(
-                        run, drive_id, item, _content_hash(item)
+                    # Read only when core asks: it skips a version a base
+                    # already holds, and one past `content_limit`, before
+                    # anything is downloaded or its permissions are read.
+                    digest = _content_hash(item)
+                    yield SourceChange(
+                        kind="content",
+                        source_uri=uri,
+                        content_hash=digest,
+                        load=functools.partial(self._document, run, drive_id, item, digest),
                     )
-                    if doc is not None:
-                        yield SourceChange(kind="content", source_uri=uri, document=doc)
                 if delta_link is not None:
                     links[drive_id] = delta_link
         yield SyncToken({"deltaLinks": links})

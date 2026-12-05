@@ -157,9 +157,11 @@ opaque principal strings, and core only compares them. The seams, all in
   confirmed "readable" keeps a hit.
 - **The change stream and the access sweep.** A connector may offer
   `changes()`, which yields typed `SourceChange`s (`content`, `access`,
-  `deleted`) and ends with an opaque `SyncToken`. Core stores the token only
-  after a complete pass, and `ResyncRequired` falls back to a full `fetch` with
-  `attest_listing`. A connector whose stream misses permission changes offers
+  `deleted`) and ends with an opaque `SyncToken`. A `content` change may name
+  its version (`content_hash`) and carry a `load` instead of the document:
+  core calls it only for a version it will ingest, so an unchanged or deferred
+  file is never downloaded. Core stores the token only after a complete pass,
+  and `ResyncRequired` falls back to a full `fetch` with `attest_listing`. A connector whose stream misses permission changes offers
   `sweep_access()` (`AccessSweepingConnector`): core passes every URI it holds
   live, and a URI the connector does not yield is hidden, never deleted.
 - **The source scheduler.** `knowledge/schedule.py`, run from the housekeeping
