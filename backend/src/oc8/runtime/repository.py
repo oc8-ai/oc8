@@ -242,6 +242,12 @@ class RunRepository:
             # the terminal state is COMMITTED: a rolled-back transition leaves
             # a run that may still resume. Best-effort; see delete_run_state.
             _delete_state_after_commit(self._s, tenant_id=run.tenant_id, run_id=run.id)
+            # The images a paused leg kept for its resume (up to a few MB of
+            # base64): an ended run never resumes. Same transaction.
+            from oc8.agent.view_images import CARRIED_KEY, PENDING_KEY
+            from oc8.runtime.run_context import drop_context_keys
+
+            await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY])
         if dst is RunState.FAILED and run.source != "rehearsal":
             # Past the already-terminal return above, so once per run that
             # FAILS, whichever of the executor's sites or closers got here,
