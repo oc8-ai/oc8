@@ -44,10 +44,10 @@ async def _agent_v1_v2(app_session: AppSessionFactory, tenant: uuid.UUID) -> uui
         )
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent, note="v1")
+        await publish_version(db, agent, note="v1", origin="system")
         agent.mission = "second"
         await db.flush()
-        await publish_version(db, agent, note="v2")
+        await publish_version(db, agent, note="v2", origin="system")
         agent.mission = "third"
         await db.flush()
         return agent.id

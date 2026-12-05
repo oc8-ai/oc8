@@ -71,7 +71,7 @@ async def owned_world(
             row = m.Agent(tenant_id=tenant, department_id=dept.id, name="Helper", mission="m")
             db.add(row)
             await db.flush()
-            await publish_version(db, row)
+            await publish_version(db, row, origin="system")
             agent_id = row.id
 
     credential_id: uuid.UUID | None = None

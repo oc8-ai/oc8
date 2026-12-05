@@ -113,6 +113,14 @@ def create_app(
         version=__version__,
         lifespan=lifespan,
     )
+    # The publish gate of agent tests. Registered with the app rather than at
+    # import, so a test that empties the hook registry gets it back with the
+    # next app; `register_test_gate` is idempotent, since the registry refuses
+    # a second registration of a name. The worker registers it the same way
+    # (`oc8.runtime.worker.run_worker`): every process that publishes has it.
+    from oc8.agent_tests.gate import register_test_gate
+
+    register_test_gate()
     # Agent ideas editions contribute (GET /copilot/agent-ideas reads them).
     app.state.agent_templates = collect_edition_templates(edition_extensions)
     # UI catalogs editions ship (GET /i18n/core merges them under core's).

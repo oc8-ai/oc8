@@ -33,6 +33,17 @@ describe("toastForEvent and finished runs (E2E D)", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it("stays quiet for a rehearsal (test run): its result is on the Tests tab", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    toastForEvent(runEnded({ agent_id: "a3", state: "done", source: "rehearsal" }));
+    toastForEvent(runEnded({ agent_id: "a3", state: "failed", source: "rehearsal" }));
+    toastForEvent(runEnded({ agent_id: "a3", state: "interrupted", source: "rehearsal" }));
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
   it("toasts a background run in the reader's language", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-09T10:00:00Z"));

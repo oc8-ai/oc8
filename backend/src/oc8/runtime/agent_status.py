@@ -81,6 +81,12 @@ def remember_claimed_status(db: AsyncSession, agent: m.Agent) -> None:
     _expectations(db)[agent.id] = agent.status
 
 
+def leave_status_alone(db: AsyncSession, agent: m.Agent) -> None:
+    """This run never writes the agent's status: a rehearsal (test run) is not
+    the agent at work, so it neither shows it running nor frees it after."""
+    _expectations(db)[agent.id] = None
+
+
 def expected_status(db: AsyncSession, agent: m.Agent) -> str | None:
     """What this run may overwrite: the tracked value, or -- for a session that
     never claimed (the engine called directly) -- the status as loaded."""

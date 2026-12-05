@@ -9,6 +9,7 @@ import {
   Copy,
   RotateCcw,
   ThumbsDown,
+  ClipboardCheck,
   ThumbsUp,
 } from "lucide-react";
 
@@ -18,8 +19,11 @@ import { RunComponents } from "@/components/run-record-card";
 import { ConnectionRequiredNotice } from "@/components/connections/connection-required-notice";
 import { ToolNotices } from "@/components/connections/tool-notices";
 import { ToolDeniedNotice } from "@/components/connections/tool-denied-notice";
+import { AgentTestCaseForm, Modal } from "@/components/agent-tests-tab";
 import { useMessageFeedback, useTurnRun } from "@/lib/conversation-api";
-import { sourcesOf, type RunActivityDTO } from "@/lib/hooks-chat";
+import { useAgent } from "@/lib/hooks-agent-detail";
+import { useGovernance, useMayManageAgent } from "@/lib/governance-hooks";
+import { sourcesOf, useChatMessages, type RunActivityDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
 
 import { ActionButton } from "./action-button";
@@ -42,6 +46,59 @@ const WAITING_ON_PERSON = new Set(["waiting_for_input", "waiting_for_approval"])
 /** The breathing mark stays at least this long once shown, so an answer
  *  whose first word comes right away does not flash it for a frame. */
 export const PRESENCE_MIN_MS = 400;
+
+/** After the viewer's own thumbs-down: turn the question this answer replied to
+ *  into a test case of the agent that answered. Rendered only once the viewer
+ *  rated down, so the agent and the transcript are looked up only then. Nothing
+ *  is saved until the form is confirmed. */
+function UseAsTestCase({
+  agentId,
+  sessionId,
+  messageId,
+  replyToId,
+}: {
+  agentId: string;
+  sessionId: string | null;
+  messageId: string;
+  replyToId: string | null;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const { data: agent } = useAgent(agentId);
+  const mayManageDept = useMayManageAgent()(agent?.departmentId);
+  // The owner of a personal agent writes it without agent:manage: their seat in
+  // that department carries ownerPermissions (backend authorize_agent_write).
+  const { data: governance } = useGovernance();
+  const ownsIt = !!governance?.seats?.some(
+    (s) => s.departmentId === agent?.departmentId && !!s.ownerPermissions?.length,
+  );
+  const mayManage = !agent?.contentHidden && (mayManageDept || ownsIt);
+  const { data: messages } = useChatMessages(sessionId);
+  const question = messages?.find((m) => m.id === replyToId && m.role === "user")?.content;
+  if (!mayManage || !question) return null;
+  return (
+    <>
+      <ActionButton
+        label={t("Use as test case", "Als Testfall übernehmen")}
+        onClick={() => setOpen(true)}
+      >
+        <ClipboardCheck className="size-4" />
+      </ActionButton>
+      {open && (
+        <Modal title={t("New test case", "Neuer Testfall")} onClose={() => setOpen(false)}>
+          <AgentTestCaseForm
+            agentId={agentId}
+            initial={{ title: question.slice(0, 80), input: question }}
+            source="feedback"
+            sourceMessageId={messageId}
+            onSaved={() => setOpen(false)}
+            onCancel={() => setOpen(false)}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}
 
 export function AssistantTurn({
   sessionId,
@@ -288,6 +345,14 @@ export function AssistantTurn({
                   >
                     <ThumbsDown className="size-4" />
                   </ActionButton>
+                  {rating === "down" && run?.agentId && (
+                    <UseAsTestCase
+                      agentId={run.agentId}
+                      sessionId={sessionId}
+                      messageId={message.id}
+                      replyToId={turn.replyToId}
+                    />
+                  )}
                 </>
               )}
             </>

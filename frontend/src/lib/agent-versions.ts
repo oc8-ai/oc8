@@ -30,6 +30,14 @@ export interface AgentVersionSummary {
   isCurrent: boolean;
   /** Set when this version came from a rollback, naming the version it copied. */
   rolledBackFrom: number | null;
+  /** The newest rehearsal suite run against this version; null when none ran
+   *  (and always null in a publish or rollback response). */
+  testSummary?: {
+    state: "queued" | "running" | "done" | "failed";
+    passed: number;
+    failed: number;
+    errored: number;
+  } | null;
 }
 
 /** Mirrors backend `AgentVersionDTO`. */

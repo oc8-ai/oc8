@@ -485,7 +485,9 @@ async def _sync_model_config(db: AsyncSession, agent: m.Agent, *, tenant_id: uui
     # NoChangesToPublish only if the row had drifted from its version and this
     # switch brought it back -- then the version already says what it should.
     with contextlib.suppress(NoChangesToPublish):
-        await publish_version(db, agent, note="model follows the copilot model setting")
+        await publish_version(
+            db, agent, note="model follows the copilot model setting", origin="system"
+        )
 
 
 def _sha(text: str) -> str:
@@ -520,7 +522,9 @@ async def _sync_mission(db: AsyncSession, agent: m.Agent) -> None:
     _store_mission_sha(agent, shipped_sha)
     await db.flush()
     with contextlib.suppress(NoChangesToPublish):
-        await publish_version(db, agent, note="mission follows the built-in copilot mission")
+        await publish_version(
+            db, agent, note="mission follows the built-in copilot mission", origin="system"
+        )
 
 
 async def get_or_create_assistant(db: AsyncSession, *, tenant_id: uuid.UUID) -> m.Agent:
@@ -564,7 +568,7 @@ async def get_or_create_assistant(db: AsyncSession, *, tenant_id: uuid.UUID) -> 
             await db.flush()
             # v1 inside the same savepoint, so a lost race (or a failed
             # publish) unwinds the version together with the agent row.
-            await publish_version(db, agent)
+            await publish_version(db, agent, origin="system")
 
             # Same convention as capas/service.py's department-with-a-lead
             # creation: collab/intake.py's route_to_team_lead reads

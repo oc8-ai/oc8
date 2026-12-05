@@ -156,6 +156,11 @@ AGENT_VERSION: Final = "agent_version"
 #: `integration:manage`.
 CONNECTION: Final = "connection"
 
+#: What happens when an agent's tests fail at publish (`agent.test_gate`:
+#: warn or block). Its own resource because the switch governs publishing,
+#: not the agent's behaviour, and is not part of the version payload.
+AGENT_TEST_GATE: Final = "agent_test_gate"
+
 
 def perm(resource: str, action: str) -> str:
     return f"{resource}:{action}"
@@ -189,6 +194,12 @@ AUDIT_VERIFY: Final = perm(AUDIT, "verify")
 #: changes nothing about production until this permission is exercised, and
 #: that gap is the only place a compliance gate or an eval gate can stand.
 AGENT_VERSION_PUBLISH: Final = perm(AGENT_VERSION, "publish")
+
+#: Switch an agent's test gate between warning and blocking. Not the publish
+#: right: the person who publishes must not be the one who can turn off the
+#: check that may refuse the publish. Held by whoever governs the agent's
+#: guardrails -- department managers and administrators.
+AGENT_TEST_GATE_MANAGE: Final = perm(AGENT_TEST_GATE, MANAGE)
 
 #: Reading, and answering, a parked question. `clarification:view` is swept into
 #: `_VIEW_EVERYTHING` by ending in `:view`; `clarification:answer` is not a view
@@ -307,6 +318,7 @@ ALL_PERMISSIONS: Final[frozenset[str]] = frozenset(
         perm(STATISTICS, VIEW),
         perm(AGENT_VERSION, VIEW),
         AGENT_VERSION_PUBLISH,
+        AGENT_TEST_GATE_MANAGE,
         BACKUP_EXPORT,
         BACKUP_RESTORE,
     }
@@ -530,6 +542,12 @@ NEVER_DELEGATABLE: Final[dict[str, str]] = {
         "the route carries a departmental term a seat can narrow, the same "
         "graduation every :manage is waiting on"
     ),
+    AGENT_TEST_GATE_MANAGE: (
+        "switching block to warn lets a refused configuration be published; a "
+        "tenant-defined role that could switch it could route around the eval "
+        "gate the same way agent_version:publish could. EXIT: the same "
+        "graduation every :manage is waiting on"
+    ),
     # ---- the agent's vocabulary, which is not a human right at all
     TOOL_READ: (
         "tool rights are the AGENT's term in the tool decision; a person never "
@@ -649,6 +667,9 @@ _DEPT_MANAGER: Final[frozenset[str]] = _OPERATOR | {
     # who can -- and the person they would have to ask is the org admin, which
     # is the bottleneck the department roles exist to remove.
     AGENT_VERSION_PUBLISH,
+    # Whoever configures the department's agents decides whether their tests
+    # warn or block; an operator, who only runs them, does not.
+    AGENT_TEST_GATE_MANAGE,
 }
 
 #: Read-only, and the only role that reaches the audit trail. Deliberately holds
@@ -811,6 +832,7 @@ PERSONAL_OWNER_PERMISSIONS: Final[frozenset[str]] = frozenset(
         RUN_CONTROL,
         perm(AGENT_VERSION, VIEW),
         AGENT_VERSION_PUBLISH,
+        AGENT_TEST_GATE_MANAGE,
         perm(TRIGGER, VIEW),
         perm(TRIGGER, MANAGE),
         perm(SKILL, VIEW),

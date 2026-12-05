@@ -236,6 +236,15 @@ async def _user_mode(
     db: AsyncSession, *, run: m.AgentRun | None, integration: Integration, acting: ActingPerson
 ) -> LoginChoice:
     if run is not None and acting.member_id is not None:
+        # Deferred: agent.rehearsal reaches the control tools, which import this.
+        from oc8.agent.rehearsal import withholds_personal_accounts
+
+        if await withholds_personal_accounts(db, run):
+            # A rehearsal of a case someone else wrote: the starter's own
+            # account is not lent to it (the call is simulated, wouldAsk
+            # "account"). The plain "not connected" reason, so the model is
+            # not told it is being tested.
+            raise ConnectionRequired(integration, "not_connected")
         await _require_schedule_confirmed(db, run, integration, acting.member_id)
     access = await _user(db, integration, acting)
     return LoginChoice(access.credential, "own", None, oauth_connection=access.oauth_connection)

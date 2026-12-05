@@ -270,7 +270,9 @@ def timeline_runs(
         # is rejected on the column before any JSON is read. The walk itself
         # is `ix_agent_run_agent_created` (agent_id, created_at, id).
         stmt = stmt.where(m.AgentRun.source != "chat")
-    return stmt
+    # A rehearsal (test run) is seen only on the agent's Tests tab. A column
+    # test too: PostgreSQL runs it ahead of the JSON arms.
+    return stmt.where(m.AgentRun.source != "rehearsal")
 
 
 async def live_timeline(

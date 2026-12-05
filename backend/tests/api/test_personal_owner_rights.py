@@ -65,9 +65,9 @@ async def _equip(app_session: AppSessionFactory, tenant: uuid.UUID, agent_id: uu
     async with app_session(tenant) as db:
         agent = await db.get(m.Agent, agent_id)
         assert agent is not None
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent.mission = "The mission of v2."
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent.mission = "A changed mission, not yet published."
         waiting = m.AgentRun(
             tenant_id=tenant,

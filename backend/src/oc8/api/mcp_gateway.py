@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -51,7 +51,10 @@ from oc8.agent.control_tools import (
     execute_control_tool,
     has_readable_context,
 )
+from oc8.agent.elicitation import ElicitationNeeded
 from oc8.agent.engine import _authorize, _call_sig
+from oc8.agent.harness.stages.b_authorize import is_core_call
+from oc8.agent.harness.stages.b_risk_tier import classify_tier
 from oc8.agent.harness.stages.b_usage_limit import (
     record_limit_refusal,
     reserve_usage,
@@ -70,6 +73,7 @@ from oc8.agent.outward import (
     remember_delivery,
 )
 from oc8.agent.provenance import fence, shorten_long_strings
+from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
 from oc8.agent.run_files import (
     FilePath,
     FileReferenceError,
@@ -121,7 +125,7 @@ from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
 from oc8.previews.card import held_file_terms
-from oc8.realtime.emit import note_focus, publish_run_content, record_activity
+from oc8.realtime.emit import keep_off_the_feed, note_focus, publish_run_content, record_activity
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
@@ -190,6 +194,9 @@ async def _caller(
     run = await db.get(m.AgentRun, run_id)
     if run is None or run.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    if is_rehearsal(run):
+        # A test run leaves no line in the activity feed.
+        keep_off_the_feed(db)
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
@@ -383,7 +390,15 @@ async def _env(
     listing: bool = False,
 ) -> McpLaunchEnv:
     # The run decides whose account the bridge gets (connections/access.py).
-    return await run_mcp_env(db, run=run, conn=conn, tool=tool, listing=listing)
+    # A rehearsal asks nobody to connect an account: the call is simulated.
+    return await run_mcp_env(
+        db,
+        run=run,
+        conn=conn,
+        tool=tool,
+        listing=listing,
+        record=not is_rehearsal(run),
+    )
 
 
 # ------------------------------------------------------------------ initialize
@@ -822,6 +837,30 @@ async def _call_tool(
     #: skips every core branch below and is decided by the frame like any
     #: other tool of that connection -- never by the core tool's allowance.
     routed = False
+    #: The name the model called, before a route rewrites it.
+    advertised = name
+    #: A test run (agent/rehearsal.py): only provably read-only calls run; the
+    #: rest is answered with a simulated result, after the policy decision (a
+    #: denial stays a denial) and before an approval is raised or a call made.
+    rehearsal = is_rehearsal(run)
+
+    def _rehearse(
+        *,
+        edition_call: bool = False,
+        skill: bool = False,
+        tier: Callable[[], str] = lambda: "read",
+        needs_approval: bool = False,
+    ) -> Simulated | None:
+        if not rehearsal:
+            return None
+        return decide_dispatch(
+            advertised,
+            edition=edition_call,
+            skill=skill,
+            tier=tier,
+            needs_approval=needs_approval,
+        )
+
     if conns:
         routes = await _routes(db, run, agent, dept, conns)
         route = resolve(name, routes)
@@ -860,6 +899,8 @@ async def _call_tool(
             return _tool_result(f"ERROR: {mode_denial}", is_error=True)
 
     if core_call and name in skill_tool_names:
+        if (sim := _rehearse(skill=True)) is not None:
+            return _tool_result(sim.output)
         skill = next(s for s in assigned if s.tool_name == name)
         if skill in active:
             # The procedure again -- same reasoning as in control_tools.py.
@@ -900,6 +941,9 @@ async def _call_tool(
         )
 
     if core_call and name == ASK_USER.name:
+        if (sim := _rehearse()) is not None:
+            # Nobody answers during a test run; the run is never parked.
+            return _tool_result(sim.output)
         from oc8.chat.questions import (
             QuestionError,
             is_plain,
@@ -1016,6 +1060,10 @@ async def _call_tool(
             # Defence in depth: the tool was withheld from tools/list above, so
             # a call arriving here means a harness cached an older list.
             return _tool_result(f"ERROR: {core_decision.reason or 'denied'}", is_error=True)
+        if (
+            sim := _rehearse(needs_approval=core_decision.effect is Effect.REQUIRE_APPROVAL)
+        ) is not None:
+            return _tool_result(sim.output)
         outcome = await execute_control_tool(
             db,
             tenant_id=run.tenant_id,
@@ -1087,6 +1135,17 @@ async def _call_tool(
             skill_tool_names=skill_tool_names,
             edition=edition,
         )
+        if (
+            edition_decision.effect is not Effect.DENY
+            and (
+                sim := _rehearse(
+                    edition_call=True,
+                    needs_approval=edition_decision.effect is Effect.REQUIRE_APPROVAL,
+                )
+            )
+            is not None
+        ):
+            return _tool_result(sim.output)
         edition_outcome = await execute_control_tool(
             db,
             tenant_id=run.tenant_id,
@@ -1120,6 +1179,8 @@ async def _call_tool(
         # refusal instead of falling through to the generic tool-routing
         # pipeline below, which would misread it as an ordinary connection
         # tool.
+        if (sim := _rehearse()) is not None:
+            return _tool_result(sim.output)
         return _tool_result(
             f"ERROR: '{name}' is not available through the tool gateway", is_error=True
         )
@@ -1281,6 +1342,27 @@ async def _call_tool(
             "Do not retry and do not work around it.",
             is_error=True,
         )
+
+    # Also without a connection: a policy may still ask for an approval, and
+    # with no scopes the call tiers as a side effect and is simulated.
+    if (
+        decision.effect is not Effect.DENY
+        and (
+            sim := _rehearse(
+                tier=lambda: classify_tier(
+                    tc.name,
+                    scopes=scopes,
+                    config=cfg,
+                    annotations=None,
+                    arguments=tc.arguments,
+                    core=is_core_call(tc.name, routed=routed),
+                ),
+                needs_approval=decision.effect is Effect.REQUIRE_APPROVAL,
+            )
+        )
+        is not None
+    ):
+        return _tool_result(sim.output)
 
     if decision.effect is Effect.REQUIRE_APPROVAL:
         return await _ask(decision)
@@ -1452,6 +1534,9 @@ async def _call_tool(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
         )
         await usage_hold.settle(succeeded=False)
+        if rehearsal:
+            # Nothing recorded: a test run asks nobody to connect an account.
+            return _tool_result(human_wait("account").output)
         return _tool_result(str(exc), is_error=True)
     except Exception as exc:  # surface to the model, not as a broken server
         await _audit_result(
@@ -1468,6 +1553,9 @@ async def _call_tool(
     if approved_call:
         if await claim_approval(db, run, decisions, _call_sig(tc)) is None:
             await usage_hold.settle(succeeded=False)
+            if rehearsal:
+                # A rehearsal never asks a person: the lost approval is simulated.
+                return _tool_result(human_wait("approval").output)
             return await _ask(held_decision)
         await db.commit()
         await _rebind_tenant(db, run.tenant_id)
@@ -1513,6 +1601,10 @@ async def _call_tool(
         await _audit_result(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
         )
+        if rehearsal and isinstance(exc, ElicitationNeeded):
+            # The tool asked a person mid-call; nobody answers during a test run.
+            await usage_hold.settle(succeeded=False)
+            return _tool_result(human_wait("user").output)
         # A call that reached the tool counts, even if it failed or timed out:
         # the far system may have acted first. Only a session that never
         # opened gives the count back.

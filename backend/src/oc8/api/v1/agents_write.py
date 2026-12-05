@@ -31,6 +31,7 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.agents.versioning import (
     AwaitingHireApproval,
     NoChangesToPublish,
+    PublishOrigin,
     apply_payload,
     draft_status,
     missing_references,
@@ -172,6 +173,7 @@ async def _clip_restored_narrowing(
             agent,
             note="restored within the personal department's frame",
             published_by=actor.member.id,
+            origin="system",
         )
     except NoChangesToPublish:
         return
@@ -478,7 +480,7 @@ async def create_agent(
     # assignment, so a caller-requested runtime is already reflected in the
     # snapshot, and before the audit event below (skills_write.py's
     # create_skill follows the same create-and-publish-atomically shape).
-    await publish_version(db, agent, published_by=actor.member.id, at_hire=True)
+    await publish_version(db, agent, published_by=actor.member.id, at_hire=True, origin="person")
     # Ruling FR-I2: in a department with an owner the agent starts from the
     # skills it was created with; one an administrator adds later waits.
     await record_created_skills(db, agent)
@@ -1478,6 +1480,7 @@ async def _publish_or_refuse(
     note: str | None,
     published_by: uuid.UUID,
     current_no: int | None,
+    origin: PublishOrigin,
     meta: dict[str, Any] | None = None,
 ) -> m.AgentVersion:
     """`publish_version` with its two refusals translated to HTTP. Shared by
@@ -1498,7 +1501,9 @@ async def _publish_or_refuse(
         db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS})
     )
     try:
-        version = await publish_version(db, agent, note=note, published_by=published_by, meta=meta)
+        version = await publish_version(
+            db, agent, note=note, published_by=published_by, meta=meta, origin=origin
+        )
     except AwaitingHireApproval as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "agent awaiting hire approval") from exc
     except NoChangesToPublish as exc:
@@ -1611,6 +1616,7 @@ async def publish_agent_version(
         # attribution column in the schema names the member row.
         published_by=actor.member.id,
         current_no=current_no,
+        origin="person",
     )
     await db.flush()
     return agent_version_to_dto(version, current_version_id=agent.current_version_id)
@@ -1785,6 +1791,7 @@ async def rollback_agent_version(
         note=f"Rollback to v{version_no}",
         published_by=actor.member.id,
         current_no=current_no,
+        origin="rollback",
         # The reserved `_meta` key, which `payload_hash` excludes -- see
         # META_KEY in agents/versioning.py. Inside the hash it would break the
         # no-op 409 for every agent that has ever been rolled back.

@@ -75,7 +75,7 @@ async def test_apply_payload_restores_every_scalar_column(
         agent.is_team_lead = True
         agent.runtime_ref = "nanoclaw"
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         agent.mission = "v2 mission"
         agent.role_title = "v2 role"
@@ -113,7 +113,7 @@ async def test_apply_payload_restores_a_uuid_column_and_a_null_one(
         await db.flush()
         agent.model_config_id = model.id
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         agent.model_config_id = None
         await db.flush()
@@ -153,7 +153,7 @@ async def test_apply_payload_restores_the_pinned_skill_versions(
             )
         )
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         # Drop the first, add the second, publish v2.
         rows = (
@@ -177,7 +177,7 @@ async def test_apply_payload_restores_the_pinned_skill_versions(
         )
         agent.mission = "v2"
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
 
         await apply_payload(db, agent, version_payload(v1))
         await db.flush()
@@ -208,7 +208,7 @@ async def test_apply_payload_restores_knowledge_grants_both_ways(
             )
         )
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         db.add(
             m.KnowledgeGrant(
@@ -248,7 +248,7 @@ async def test_apply_payload_never_touches_a_department_grant(
             )
         )
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         await apply_payload(db, agent, version_payload(v1))
         await db.flush()
@@ -324,7 +324,7 @@ async def test_apply_payload_disables_a_skill_assigned_after_the_target(
     tenant = uuid.UUID(str(ACME_TENANT_ID))
     async with app_session(tenant) as db:
         agent = await _make_agent(db, tenant)
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         later = await _skill_version(db, tenant)
         row = m.SkillAssignment(
@@ -358,7 +358,7 @@ async def test_apply_payload_revives_a_soft_deleted_assignment_instead_of_insert
         )
         db.add(row)
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         row.deleted_at = dt.datetime.now(tz=dt.UTC)
         row.enabled = False
@@ -401,7 +401,7 @@ async def test_apply_payload_never_touches_department_or_tenant_skill_assignment
         )
         db.add_all([dept_row, tenant_row])
         await db.flush()
-        v1 = await publish_version(db, agent)
+        v1 = await publish_version(db, agent, origin="system")
 
         await apply_payload(db, agent, version_payload(v1))
         await db.flush()

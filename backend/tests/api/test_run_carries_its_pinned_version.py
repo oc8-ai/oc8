@@ -55,10 +55,10 @@ async def test_a_pinned_run_reports_its_version_number(
         )
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent.mission = "m2"
         await db.flush()
-        v2 = await publish_version(db, agent)
+        v2 = await publish_version(db, agent, origin="system")
         run = m.AgentRun(
             tenant_id=tenant,
             agent_id=agent.id,
@@ -97,7 +97,7 @@ async def test_a_historical_run_reports_null_rather_than_guessing(
         )
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="done", agent_version_id=None)
         db.add(run)
         await db.flush()
@@ -176,10 +176,10 @@ async def test_the_chat_run_detail_route_fills_the_same_field(
         )
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent.mission = "m2"
         await db.flush()
-        v2 = await publish_version(db, agent)
+        v2 = await publish_version(db, agent, origin="system")
         agent_id = agent.id
 
     app = create_app()

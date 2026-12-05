@@ -60,6 +60,8 @@ async def list_reports(
             m.AgentRun.tenant_id == actor.principal.tenant_id,
             m.AgentRun.agent_id.in_(agent_ids),
             m.AgentRun.state == "done",
+            # A rehearsal's cards are test output, not a report.
+            m.AgentRun.source != "rehearsal",
             has_components,
         )
         .order_by(m.AgentRun.updated_at.desc())

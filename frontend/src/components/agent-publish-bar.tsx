@@ -11,11 +11,12 @@
 // client-side idea of "dirty" would eventually offer a button the API rejects.
 
 import { useState } from "react";
-import { AlertCircle, GitCompare, Loader2, Rocket, X } from "lucide-react";
+import { AlertCircle, GitCompare, Loader2, Play, Rocket, X } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { useMayInDepartment } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
+import { useAgentTests, useStartTestSuite, type AgentTestSuite } from "@/lib/agent-tests";
 import {
   useAgentDraftStatus,
   useAgentVersionDiff,
@@ -130,6 +131,38 @@ function describeMissingReferences(
   return parts.length > 0 ? parts.join(", ") : t("something", "etwas");
 }
 
+function blockedText(t: (en: string, de: string) => string): string {
+  return t(
+    "Publishing is blocked until all tests pass",
+    "Veröffentlichen ist gesperrt, bis alle Tests bestehen",
+  );
+}
+
+/** What the draft's own suite says: its hash matched the current draft, so the
+ *  numbers are about exactly what Publish would ship. */
+function testLine(
+  draft: AgentTestSuite | null,
+  t: (en: string, de: string) => string,
+  /** Block mode: every active case must have passed in THIS suite. A case
+   *  added since has not run against this draft (backend gate.py). */
+  allCasesPassedHere: boolean,
+) {
+  const untested = { text: t("Draft not tested yet", "Entwurf noch nicht getestet"), ok: false };
+  if (!draft) return untested;
+  if (draft.state === "failed") {
+    return { text: t("Tests could not run", "Tests konnten nicht laufen"), ok: false };
+  }
+  if (draft.state === "queued" || draft.state === "running") {
+    return { text: t("Tests running…", "Tests laufen…"), ok: false };
+  }
+  if (draft.failed + draft.errored === 0 && !allCasesPassedHere) return untested;
+  const n = draft.passed + draft.failed + draft.errored;
+  return {
+    text: t(`Tests: ${draft.passed}/${n} passed`, `Tests: ${draft.passed}/${n} bestanden`),
+    ok: draft.state === "done" && draft.failed + draft.errored === 0 && draft.passed > 0,
+  };
+}
+
 /** Turns the backend's structured 409/422 bodies into a sentence that says what
  *  to DO. A generic "couldn't publish"/"couldn't roll back" is the failure this
  *  exists to avoid: the refusals have different remedies (refetch, change
@@ -153,6 +186,9 @@ export function describePublishError(err: unknown, t: (en: string, de: string) =
       "Nothing has changed since the running version.",
       "Seit der laufenden Version hat sich nichts geändert.",
     );
+  }
+  if (code === "publish_hook_rejected" && detail?.hook === "agent_tests") {
+    return blockedText(t);
   }
   if (code === "publish_hook_rejected") {
     const reason = typeof detail?.reason === "string" ? detail.reason : "";
@@ -186,6 +222,12 @@ export function describePublishError(err: unknown, t: (en: string, de: string) =
   return err instanceof Error ? err.message : String(err);
 }
 
+function describeStartError(err: unknown, t: (en: string, de: string) => string): string {
+  const code = parseErrorDetail(err)?.error;
+  if (code === "suite_running") return t("Tests are already running.", "Tests laufen bereits.");
+  return err instanceof Error ? err.message : String(err);
+}
+
 export function AgentPublishBar({
   agentId,
   departmentId,
@@ -205,6 +247,8 @@ export function AgentPublishBar({
   const mayIn = useMayInDepartment();
   const { data: status } = useAgentDraftStatus(agentId, { enabled: !contentHidden });
   const publish = usePublishAgentVersion(agentId);
+  const { data: tests } = useAgentTests(agentId, { enabled: !contentHidden });
+  const startTests = useStartTestSuite(agentId);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [note, setNote] = useState("");
 
@@ -224,6 +268,19 @@ export function AgentPublishBar({
   if (contentHidden || !status?.dirty) return null;
 
   const count = status.changedFields.length;
+  // Hidden entirely when the runtime cannot rehearse or there is nothing to run.
+  const showTests = tests?.available === true && tests.cases.length > 0;
+  const draft = tests?.draftSuite ?? null;
+  const allCasesPassedHere =
+    !!draft &&
+    !!tests &&
+    tests.cases.every((c) => c.lastResult?.verdict === "pass" && c.lastResult.suiteId === draft.id);
+  const line = showTests ? testLine(draft, t, tests.gate === "warn" || allCasesPassedHere) : null;
+  const running = tests?.draftSuite?.state === "queued" || tests?.draftSuite?.state === "running";
+  // The block decision is the server's (`publishAllowed`, the publish hook's
+  // own rule), never re-derived here: the line above only reports results.
+  const blocked = showTests && tests.gate === "block" && !tests.publishAllowed;
+  const warned = showTests && tests.gate === "warn" && !line?.ok && !running;
 
   function submit() {
     publish.mutate(
@@ -269,7 +326,42 @@ export function AgentPublishBar({
             )}
           </span>
         </div>
+        {line && (
+          <div className="flex min-w-0 flex-col text-xs text-muted-foreground">
+            <span>{line.text}</span>
+            {blocked && (
+              <span className="text-destructive" title={tests?.blockReason ?? undefined}>
+                {blockedText(t)}
+              </span>
+            )}
+            {warned && (
+              <span className="text-[color:var(--status-warning)]">
+                {t(
+                  "Not every test passes. You can still publish.",
+                  "Nicht alle Tests bestehen. Du kannst trotzdem veröffentlichen.",
+                )}
+              </span>
+            )}
+          </div>
+        )}
         <div className="flex shrink-0 items-center gap-2">
+          {blocked && mayManage && (
+            <button
+              type="button"
+              onClick={() =>
+                startTests.mutate(undefined, {
+                  onError: (err) =>
+                    toast.error(t("Couldn't start the tests", "Tests nicht gestartet"), {
+                      description: describeStartError(err, t),
+                    }),
+                })
+              }
+              disabled={running || startTests.isPending}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" /> {t("Run tests", "Tests ausführen")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setReviewOpen(true)}
@@ -281,7 +373,8 @@ export function AgentPublishBar({
             <button
               type="button"
               onClick={submit}
-              disabled={publish.isPending}
+              disabled={publish.isPending || blocked}
+              title={blocked ? blockedText(t) : undefined}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:brightness-110 disabled:opacity-50"
             >
               {publish.isPending ? (
@@ -356,7 +449,7 @@ export function AgentPublishBar({
                     <button
                       type="button"
                       onClick={submit}
-                      disabled={publish.isPending}
+                      disabled={publish.isPending || blocked}
                       className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 disabled:opacity-50"
                     >
                       <Rocket className="h-4 w-4" /> {t("Publish", "Veröffentlichen")}

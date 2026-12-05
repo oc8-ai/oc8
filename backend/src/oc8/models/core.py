@@ -366,6 +366,9 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     # waiting for the owner when every confirmation is gone. None: never
     # confirmed by an owner.
     confirmed_skills: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # What a failing agent test does at publish: "warn" shows it, "block" stops
+    # the publish. Operational setting, not behaviour: never versioned.
+    test_gate: Mapped[str] = mapped_column(Text, nullable=False, server_default="warn")
 
     __table_args__ = (
         CheckConstraint(
@@ -377,6 +380,7 @@ class Agent(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
             "trust_level IN ('first_party','verified','community')",
             name="ck_agent_trust",
         ),
+        CheckConstraint("test_gate IN ('warn','block')", name="ck_agent_test_gate"),
         # One tenant Assistant per tenant, and the database is the one that
         # says so: `get_or_create_assistant` is check-then-insert with five
         # concurrent entrypoints, so without this two tabs on a fresh tenant

@@ -766,6 +766,16 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.47.0:** agent tests. Migration 0155 adds the tables
+  `agent_test_case`, `agent_test_suite_run` and `agent_test_result`, the column
+  `agent.test_gate` (default `warn`) and the run source `rehearsal`. A new
+  permission, `agent_test_gate:manage` ("Set the test gate"), is granted to
+  department managers, admins and the owner of a personal agent; it cannot be
+  delegated. Nothing changes for agents without test cases. Where a gate is
+  switched to `block`, publishing needs a passing test of the exact draft. Test
+  runs cost tokens like any run. Claude Code, Codex and plugin runtimes do not
+  support tests; for them the gate does nothing. See
+  [Agent tests](user/agent-tests.md).
 - **Upgrading to 0.46.0:** two migrations (`0153`, `0154`). A knowledge
   source can now follow the source's own permissions: a SharePoint or
   OneDrive document reaches only the people SharePoint lets read it. See

@@ -38,12 +38,12 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import ColumnElement, not_, or_, select, text
 
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.core import Agent, Department
 from oc8.models.identity import OrgMember
-from oc8.models.ops import Task
+from oc8.models.ops import REHEARSAL_TASK_KEY, Task
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_PERSON
 from oc8.tenants.activity import TenantInactive, tenant_may_run
@@ -121,6 +121,12 @@ def _row(task: Task, agent_name: str | None, department_name: str | None) -> Tas
     )
 
 
+def on_the_board() -> ColumnElement[bool]:
+    """Not the task of a rehearsal (test run): the run needs it as its anchor,
+    but it is no work of the agent's and is seen only on its Tests tab."""
+    return not_(Task.payload.has_key(REHEARSAL_TASK_KEY))
+
+
 async def visible_tasks(
     db: AsyncSession,
     *,
@@ -158,6 +164,7 @@ async def visible_tasks(
     stmt = stmt.where(
         Task.department_id.not_in(private),
         or_(Agent.department_id.is_(None), Agent.department_id.not_in(private)),
+        on_the_board(),
     )
 
     if department_id is not None:

@@ -168,7 +168,7 @@ async def _world(app_session: AppSessionFactory, settings: dict[str, Any] | None
         db.add_all([a1, a2, b1, o1])
         await db.flush()
         for agent in (a1, a2, b1, o1):
-            await publish_version(db, agent, note="v1")
+            await publish_version(db, agent, note="v1", origin="system")
         await set_budget(
             db,
             tenant_id=tenant,
@@ -660,8 +660,8 @@ async def test_resync_publishes_neither_a_pending_approval_nor_a_dirty_agent(
         )
         db.add_all([pending, dirty])
         await db.flush()
-        await publish_version(db, pending, note="v1", at_hire=True)
-        await publish_version(db, dirty, note="v1")
+        await publish_version(db, pending, note="v1", at_hire=True, origin="system")
+        await publish_version(db, dirty, note="v1", origin="system")
         dirty.mission = "an unpublished edit"  # a pending draft
         pending_id, dirty_id = pending.id, dirty.id
     async with _http() as c:

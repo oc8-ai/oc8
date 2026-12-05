@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.engine import CancelCheck, InboxCheck, RunResult, _max_steps, open_run_task
+from oc8.agent.rehearsal import is_rehearsal
 from oc8.agents.versioning import resolve_version
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
@@ -229,6 +230,8 @@ class DockerIsolatedRuntime:
             delegation_depth=delegation_depth,
             # A resume leg continues the suspended leg's task; see open_run_task.
             resume_task_id=run_row.task_id if run_row is not None else None,
+            # A rehearsal (test run) fires no plugin hook and stays off the board.
+            rehearsal=is_rehearsal(run_row),
         )
         task_id = task.id
 

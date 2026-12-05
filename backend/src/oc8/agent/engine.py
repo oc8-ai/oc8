@@ -142,6 +142,14 @@ from oc8.agent.offering import (
 )
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import Resume, build_run_preamble
+from oc8.agent.rehearsal import (
+    Simulated,
+    changing_call,
+    decide_dispatch,
+    human_wait,
+    is_rehearsal,
+)
+from oc8.agent.rehearsal import mark as mark_simulated
 from oc8.agent.run_files import (
     FileReferenceError,
     RunFiles,
@@ -178,6 +186,7 @@ from oc8.capas.claude_hooks.context import (
 from oc8.capas.claude_hooks.context import (
     task_created as claude_task_created,
 )
+from oc8.capas.claude_hooks.runner import DispatchResult, has_claude_hook
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.modes import AGENT, mode_from_context
 from oc8.chat.replay import chat_replay_of, prompt_cache_key
@@ -233,6 +242,7 @@ from oc8.modelrouter.sampling import (
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, with_prompt_cache_key
+from oc8.models.ops import REHEARSAL_TASK_KEY
 from oc8.observability import get_tracer, record_budget_exceeded, record_tool_call
 from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
@@ -455,6 +465,7 @@ async def open_run_task(
     parent_task_id: uuid.UUID | None = None,
     delegation_depth: int = 0,
     resume_task_id: uuid.UUID | None = None,
+    rehearsal: bool = False,
 ) -> m.Task:
     """Open the Task row a run works on, and flush it so it has an id.
 
@@ -484,12 +495,14 @@ async def open_run_task(
         "state": "in_progress",
         "created_by": agent.id,
     }
-    task_fields = await dispatch_filter(
-        HookCtx(tenant_id=tenant_id),
-        "task.before_create",
-        task_fields,
-        executor_default=InProcessExecutor(),
-    )
+    if not rehearsal:
+        # A rehearsal fires no plugin hook, a filter included (see run_agent).
+        task_fields = await dispatch_filter(
+            HookCtx(tenant_id=tenant_id),
+            "task.before_create",
+            task_fields,
+            executor_default=InProcessExecutor(),
+        )
     task = m.Task(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
@@ -503,9 +516,14 @@ async def open_run_task(
         # able to reset it to 0 and defeat it.
         parent_task_id=parent_task_id,
         delegation_depth=delegation_depth,
+        # Kept off every board and task list (`workspace.tasks.on_the_board`).
+        payload={REHEARSAL_TASK_KEY: True} if rehearsal else {},
     )
     db.add(task)
     await db.flush()
+    if rehearsal:
+        # A rehearsal fires no plugin hook (see run_agent).
+        return task
     await dispatch_claude_event(
         tenant_id,
         "TaskCreated",
@@ -640,7 +658,7 @@ async def _ask_for_startup_accounts(
     It is asked for when the model reaches for it (`_ask_when_reached`), and
     right away when the run has nothing else to work with -- or when the
     login must be connected again: that one is broken, not merely unused."""
-    if run is None or not missing:
+    if run is None or not missing or is_rehearsal(run):
         return
     expired = next((exc for exc in missing if exc.reason == "needs_reauth"), None)
     ask = expired or (None if opened_any else missing[0])
@@ -663,7 +681,12 @@ async def _ask_after_idle_run(
     connection. A plain chat turn, a run that got by on core tools, and a
     failed or interrupted run stay quiet -- "Connect now" on a "thanks" was
     the original complaint (E2E N3)."""
-    if run is None or status != "done" or (run.context or {}).get("connection_required"):
+    if (
+        run is None
+        or status != "done"
+        or (run.context or {}).get("connection_required")
+        or is_rehearsal(run)
+    ):
         return
     needed = [e for e in unavailable if isinstance(e.get("connection_required"), dict)]
     if not needed:
@@ -726,7 +749,7 @@ async def _ask_when_reached(
     """The model reached for a connection whose account is missing: now the
     person is asked to connect it (review of N3). Once per run -- the first
     call to action stands."""
-    if run is None or (run.context or {}).get("connection_required"):
+    if run is None or (run.context or {}).get("connection_required") or is_rehearsal(run):
         return
     for entry in unavailable:
         needed = entry.get("connection_required")
@@ -809,6 +832,15 @@ async def run_agent(
         run_row: m.AgentRun | None = (
             await db.get(m.AgentRun, run_id) if run_id is not None else None
         )
+        # A rehearsal (test run) fires no plugin hook: a hook's action (a shell
+        # command, an HTTP call) is an outside effect nobody can prove read-only.
+        hooks_off = is_rehearsal(run_row)
+
+        async def _claude_event(*args: Any, **kwargs: Any) -> DispatchResult:
+            if hooks_off:
+                return DispatchResult()
+            return await dispatch_claude_event(*args, **kwargs)
+
         # The slash command this turn was sent with, if any (chat/service.py
         # writes it into the run's context; oc8.chat.modes reads it back).
         chat_mode = mode_from_context(run_row.context if run_row is not None else None)
@@ -840,7 +872,8 @@ async def run_agent(
         )
         route_turn_text = _route.turn_text
         route_attached_chars = _route.attached_chars
-        route_affinity = _route.use_affinity
+        # A rehearsal (test run) learns nothing about the agent either.
+        route_affinity = _route.use_affinity and not hooks_off
         cascade_flag = {"attempted": False, "escalated": False}
         # Mutated in place each step so nested completions see an escalation
         # without rebinding the names they close over.
@@ -1173,6 +1206,7 @@ async def run_agent(
             parent_task_id=parent_task_id,
             delegation_depth=delegation_depth,
             resume_task_id=resume_task_id,
+            rehearsal=hooks_off,
         )
         # The conversation (else task chain) this run's record links are issued
         # in and checked against -- the executor computes the same one.
@@ -1523,6 +1557,8 @@ async def run_agent(
                 str(scope) for scope in (run_ctx or {}).get(WEB_SCOPES_CONTEXT_KEY) or []
             }
             web_consent = person_web_consent(run_ctx)
+            # A test run: only provably read-only calls execute (agent/rehearsal.py).
+            rehearsal = is_rehearsal(run_row)
             definition = agent.definition if isinstance(agent.definition, dict) else {}
             autonomy = autonomy_of(definition)
             raw_b5_grants = definition.get("b5_grants")
@@ -1546,6 +1582,41 @@ async def run_agent(
                     annotations=offered.annotations if offered is not None else None,
                     arguments=tc.arguments,
                     core=is_core_call(tc.name, routed=shown != tc.name),
+                )
+
+            def _simulate(
+                tc: ToolCall,
+                *,
+                scopes: dict[str, Any] | None,
+                config: dict[str, Any],
+                advertised: str | None = None,
+                needs_approval: bool = False,
+            ) -> Simulated | None:
+                """In a rehearsal, the simulated answer to this call instead of
+                running it; None runs it. Asked after the policy decision, so a
+                denial stays a denial. A call to a connection whose account is
+                missing would ask a person for it."""
+                if not rehearsal:
+                    return None
+                shown = advertised or tc.name
+                if shown != FIND_TOOLS.name and any(
+                    isinstance(entry.get("connection_required"), dict)
+                    and _reaches(entry, ToolCall(id=tc.id, name=shown, arguments=tc.arguments))
+                    for entry in startup_unavailable
+                ):
+                    return human_wait("account")
+                if has_claude_hook(tenant_id, "PreToolUse", tool_name=shown):
+                    # No hook runs in a rehearsal, so one that could block this
+                    # call is never asked: fail closed and do not run it.
+                    return changing_call()
+                return decide_dispatch(
+                    shown,
+                    edition=edition.claims(shown),
+                    skill=shown in skill_tool_names,
+                    tier=lambda: _call_tier(
+                        tc, scopes=scopes, config=config, advertised=advertised
+                    ),
+                    needs_approval=needs_approval,
                 )
 
             def _gate(
@@ -1940,7 +2011,7 @@ async def run_agent(
                         force=True,
                         contains_restricted=contains_restricted,
                     )
-                    await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+                    await _claude_event(tenant_id, "Stop", _hook_ctx())
                     return RunResult(
                         task.id,
                         agent.id,
@@ -2145,6 +2216,7 @@ async def run_agent(
                         # usage refusal or an approval lost to a racing request
                         # never reached the tool.
                         held_dispatched = replayed is not None
+                        held_sim: Simulated | None = None
                         if effect == "refuse":
                             finished = f"ERROR: {why}"
                         elif replayed is not None:
@@ -2160,6 +2232,13 @@ async def run_agent(
                                 originating_operator=originating_operator,
                             )
                             finished = held_hold.refusal
+                        elif rehearsal:
+                            # A rehearsal never parks; should a held call reach
+                            # one anyway, it is not run.
+                            if held_hold is not None:
+                                await held_hold.settle(succeeded=False)
+                            held_sim = human_wait("approval")
+                            finished = held_sim.output
                         elif not await _claim_at_dispatch(
                             "held", reserved.get("held") or "", parked_ctx
                         ):
@@ -2270,16 +2349,17 @@ async def run_agent(
                                 NeutralMessage(role="user", content=_direct.DIRECT_ACTION_NUDGE)
                             )
                         reserved.pop("held", None)  # claimed if it ran; free again if not
-                        tool_trace.append(
-                            {
-                                "tool": tool_name,
-                                "arguments": arguments,
-                                "result": str(finished)[:300],
-                                "step": 0,
-                                "connection": held_route[0],
-                                "state": call_state_for(str(finished), dispatched=held_dispatched),
-                            }
-                        )
+                        held_entry: dict[str, Any] = {
+                            "tool": tool_name,
+                            "arguments": arguments,
+                            "result": str(finished)[:300],
+                            "step": 0,
+                            "connection": held_route[0],
+                            "state": call_state_for(str(finished), dispatched=held_dispatched),
+                        }
+                        if held_sim is not None:
+                            held_entry = mark_simulated({**held_entry, "state": "done"}, held_sim)
+                        tool_trace.append(held_entry)
                         if held_dispatched:
                             # With the trace entry, so call and result commit together.
                             await audit_tool_result(
@@ -2303,7 +2383,7 @@ async def run_agent(
                         parked_ctx.pop("pending_elicitation", None)
                         parked.context = parked_ctx
                 if not session_state["started"]:
-                    await dispatch_claude_event(
+                    await _claude_event(
                         tenant_id,
                         "SessionStart",
                         session_start(prompt=task_text, **_hook_ctx()),
@@ -2362,7 +2442,7 @@ async def run_agent(
                     )
                     harness.state.ledger_sent_hash = ledger_hash
 
-                await dispatch_claude_event(
+                await _claude_event(
                     tenant_id,
                     "UserPromptSubmit",
                     user_prompt_submit(prompt=task_text, **_hook_ctx()),
@@ -2840,13 +2920,15 @@ async def run_agent(
                             f"cascade_verify:{verdict.via}"
                         ):
                             cascade_flag["escalated"] = True
-                            record_preference_label(
-                                auto_cfg,
-                                messages=resolved_messages,
-                                needs_strong=True,
-                                source=f"cascade:{verdict.via}",
-                                turn_text=route_turn_text,
-                            )
+                            # A rehearsal teaches the router nothing.
+                            if not rehearsal:
+                                record_preference_label(
+                                    auto_cfg,
+                                    messages=resolved_messages,
+                                    needs_strong=True,
+                                    source=f"cascade:{verdict.via}",
+                                    turn_text=route_turn_text,
+                                )
                             cascade_request_id = uuid.uuid4()
                             result, cascade_request_id = await _complete_with_overflow_retry(
                                 resolved_params,
@@ -2971,7 +3053,7 @@ async def run_agent(
                             force=True,
                             contains_restricted=contains_restricted,
                         )
-                        await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+                        await _claude_event(tenant_id, "Stop", _hook_ctx())
                         return RunResult(
                             task.id,
                             agent.id,
@@ -3044,7 +3126,8 @@ async def run_agent(
                     )
 
                     task.state = "done"
-                    if auto_cfg is not None:
+                    # A rehearsal teaches the router nothing.
+                    if auto_cfg is not None and not rehearsal:
                         # Task-success label: escalated runs needed strong;
                         # clean finishes teach weak_ok for similar prompts.
                         ar = (
@@ -3089,7 +3172,7 @@ async def run_agent(
                         force=True,
                         contains_restricted=contains_restricted,
                     )
-                    await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+                    await _claude_event(tenant_id, "Stop", _hook_ctx())
                     return RunResult(
                         task.id,
                         agent.id,
@@ -3189,6 +3272,12 @@ async def run_agent(
                         # An approved call is never prefetched: its approval
                         # is claimed before it runs, in the step loop below.
                         if pre_decision.effect is not Effect.ALLOW:
+                            break
+                        if (
+                            _simulate(_pre_tc, scopes=tool_scopes, config=connection_config)
+                            is not None
+                        ):
+                            # A rehearsal prefetches only calls it runs for real.
                             break
                         if (
                             classify_tier(
@@ -3458,7 +3547,7 @@ async def run_agent(
                             reason=audited.reason or None,
                             originating_operator=originating_operator,
                         )
-                        pre_hook = await dispatch_claude_event(
+                        pre_hook = await _claude_event(
                             tenant_id,
                             "PreToolUse",
                             tool_event(
@@ -3536,7 +3625,7 @@ async def run_agent(
                                     provider = model_config.provider
                                     model = model_config.model
                                     model_locality = model_config.locality
-                            await dispatch_claude_event(
+                            await _claude_event(
                                 tenant_id,
                                 "PostToolUseFailure",
                                 tool_result(
@@ -3623,6 +3712,22 @@ async def run_agent(
                             # Never ask a person to approve a call the usage
                             # limit would refuse once approved.
                             decision = Decision(Effect.DENY, usage_limit_reason(full))
+                        # A rehearsal decides here, after the policy (a denial
+                        # stays a denial) and before an approval is raised or
+                        # anything is dispatched.
+                        simulated: Simulated | None = (
+                            _simulate(
+                                auth_tc,
+                                scopes=call_scopes,
+                                config=call_config,
+                                advertised=tc.name,
+                                needs_approval=decision.effect is Effect.REQUIRE_APPROVAL,
+                            )
+                            if decision.effect is not Effect.DENY or ran_despite_denial
+                            else None
+                        )
+                        if simulated is not None:
+                            decision = Decision(Effect.ALLOW, "simulated in a rehearsal")
                         if decision.effect is Effect.REQUIRE_APPROVAL:
                             task.state = "waiting_for_approval"
                             # Not over a pause or stop somebody made during the run: the
@@ -3859,6 +3964,7 @@ async def run_agent(
                         gated_tool_name = tc.name
                         if (
                             decision.effect is Effect.ALLOW
+                            and simulated is None
                             and gate_verdict is not None
                             and should_clarify(
                                 tier=gate_verdict.tier,
@@ -3965,7 +4071,8 @@ async def run_agent(
                         view_local: dict[str, Any] | None = None
                         view_refusal: str | None = None
                         if (
-                            tc.name == view_images.VIEW_IMAGES
+                            simulated is None
+                            and tc.name == view_images.VIEW_IMAGES
                             and auth_tc.name == tc.name
                             and decision.effect is Effect.ALLOW
                         ):
@@ -3986,7 +4093,9 @@ async def run_agent(
                                 else:
                                     view_local = read
                         control = (
-                            ControlOutcome(output=f"ERROR: {view_refusal}")
+                            None
+                            if simulated is not None
+                            else ControlOutcome(output=f"ERROR: {view_refusal}")
                             if view_refusal is not None
                             else await execute_control_tool(
                                 db,
@@ -4028,6 +4137,13 @@ async def run_agent(
                             # different places. See oc8.agent.control_tools.
                             output = control.output
                             source = "oc8"
+                            if rehearsal and control.suspend is not None:
+                                # Nobody answers during a test run.
+                                simulated = human_wait(
+                                    "user" if control.suspend == "waiting_for_input" else "approval"
+                                )
+                                output = simulated.output
+                                control.suspend = None
                             if control.images:
                                 # Shown after every tool result of the turn.
                                 turn_viewed.extend(control.images)
@@ -4164,6 +4280,12 @@ async def run_agent(
                                     step_timings,
                                     contains_restricted=contains_restricted,
                                 )
+                        elif simulated is not None:
+                            # Recorded, not run: the model reads the simulated
+                            # result as the tool's answer.
+                            output = simulated.output
+                            source = "oc8"
+                            _tool_call_dispatched = False
                         elif decision.effect is Effect.DENY or server is None:
                             reason = decision.reason or "no tool server available"
                             output = f"ERROR: {reason}"
@@ -4352,38 +4474,44 @@ async def run_agent(
                                     try:
                                         output = await server.call(tc.name, tc.arguments)
                                     except ElicitationNeeded as exc:
-                                        if run_id is not None:
-                                            parked = await db.get(m.AgentRun, run_id)
-                                            if parked is not None:
-                                                parked_ctx = dict(parked.context or {})
-                                                parked_ctx["pending_elicitation"] = {
-                                                    # The connection this call ran
-                                                    # on, not the run's first one.
-                                                    "connection": call_key or "",
-                                                    "tool": tc.name,
-                                                    "arguments": dict(tc.arguments),
-                                                    "question": exc.message,
-                                                    **_skill_snapshot(),
-                                                }
-                                                parked.context = parked_ctx
-                                        # Not done yet: it runs (and counts)
-                                        # once the question is answered.
-                                        await usage_hold.settle(succeeded=False)
-                                        task.state = "waiting_for_input"
-                                        await _finish_step_timing(step_rec, step_tool_wait_ms)
-                                        return RunResult(
-                                            task.id,
-                                            agent.id,
-                                            "waiting_for_input",
-                                            exc.message,
-                                            tool_trace,
-                                            steps,
-                                            pending_runs,
-                                            rendered_components,
-                                            todos,
-                                            step_timings,
-                                            contains_restricted=contains_restricted,
-                                        )
+                                        if rehearsal:
+                                            # Nobody answers during a test run.
+                                            simulated = human_wait("user")
+                                            output = simulated.output
+                                            _tool_call_dispatched = False
+                                        else:
+                                            if run_id is not None:
+                                                parked = await db.get(m.AgentRun, run_id)
+                                                if parked is not None:
+                                                    parked_ctx = dict(parked.context or {})
+                                                    parked_ctx["pending_elicitation"] = {
+                                                        # The connection this call ran
+                                                        # on, not the run's first one.
+                                                        "connection": call_key or "",
+                                                        "tool": tc.name,
+                                                        "arguments": dict(tc.arguments),
+                                                        "question": exc.message,
+                                                        **_skill_snapshot(),
+                                                    }
+                                                    parked.context = parked_ctx
+                                            # Not done yet: it runs (and counts)
+                                            # once the question is answered.
+                                            await usage_hold.settle(succeeded=False)
+                                            task.state = "waiting_for_input"
+                                            await _finish_step_timing(step_rec, step_tool_wait_ms)
+                                            return RunResult(
+                                                task.id,
+                                                agent.id,
+                                                "waiting_for_input",
+                                                exc.message,
+                                                tool_trace,
+                                                steps,
+                                                pending_runs,
+                                                rendered_components,
+                                                todos,
+                                                step_timings,
+                                                contains_restricted=contains_restricted,
+                                            )
                                     except Exception as exc:  # surface tool errors to the model
                                         tool_error = classify_exception(
                                             exc,
@@ -4615,6 +4743,13 @@ async def run_agent(
                             _tool_call_entry["reason"] = denial_record_reason or (
                                 tool_error.message if tool_error is not None else None
                             )
+                        if simulated is not None:
+                            # Not run, not refused either: the run carried on
+                            # as if it had worked.
+                            _tool_call_entry.pop("reason", None)
+                            _tool_call_entry = mark_simulated(
+                                {**_tool_call_entry, "state": "done"}, simulated
+                            )
                         # Not dispatched (a refusal, a replay, a deny) -> the approval it
                         # set aside is free again for an identical call; dispatched, it
                         # was claimed already.
@@ -4655,7 +4790,7 @@ async def run_agent(
                         post_event = (
                             "PostToolUseFailure" if tool_error is not None else "PostToolUse"
                         )
-                        await dispatch_claude_event(
+                        await _claude_event(
                             tenant_id,
                             post_event,
                             tool_result(
@@ -4720,7 +4855,7 @@ async def run_agent(
                 force=True,
                 contains_restricted=contains_restricted,
             )
-            await dispatch_claude_event(tenant_id, "Stop", _hook_ctx())
+            await _claude_event(tenant_id, "Stop", _hook_ctx())
             return RunResult(
                 task.id,
                 agent.id,
@@ -4866,7 +5001,7 @@ async def run_agent(
                 return ended
             finally:
                 if session_state["started"]:
-                    await dispatch_claude_event(tenant_id, "SessionEnd", _hook_ctx())
+                    await _claude_event(tenant_id, "SessionEnd", _hook_ctx())
 
         # Every MCP call of this run keeps its binary results as this run's
         # files and resolves file arguments against them (agent/run_files.py).

@@ -182,7 +182,7 @@ async def test_an_approved_change_is_published_so_the_next_run_uses_it(
     actor = _actor(acme_tenant)
     async with app_session(acme_tenant) as db:
         agent = await _agent(db, acme_tenant)
-        await publish_version(db, agent, note="v1")
+        await publish_version(db, agent, note="v1", origin="system")
         mc = m.ModelConfig(tenant_id=acme_tenant, provider="anthropic", model="claude-sonnet-5")
         db.add(mc)
         await db.flush()
@@ -220,7 +220,7 @@ async def test_an_approved_change_does_not_publish_an_operators_pending_draft(
         agent = await _agent(db, acme_tenant)
         agent.role_title = "published"
         await db.flush()
-        await publish_version(db, agent, note="v1")
+        await publish_version(db, agent, note="v1", origin="system")
         agent.role_title = "an unfinished edit"
         await db.flush()
         proposal = await create_proposal(
@@ -252,7 +252,7 @@ async def test_a_change_held_in_a_draft_says_it_still_needs_publishing(
     actor = _actor(acme_tenant)
     async with app_session(acme_tenant) as db:
         agent = await _agent(db, acme_tenant)
-        await publish_version(db, agent, note="v1")
+        await publish_version(db, agent, note="v1", origin="system")
         agent.role_title = "an unfinished edit"
         await db.flush()
         proposal = await create_proposal(
@@ -275,7 +275,7 @@ async def test_a_change_published_on_its_own_needs_nothing_more(
     actor = _actor(acme_tenant)
     async with app_session(acme_tenant) as db:
         agent = await _agent(db, acme_tenant)
-        await publish_version(db, agent, note="v1")
+        await publish_version(db, agent, note="v1", origin="system")
         proposal = await create_proposal(
             db,
             actor,

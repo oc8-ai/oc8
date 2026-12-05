@@ -126,6 +126,7 @@ import {
 import { type Skill } from "@/lib/skills";
 import { AgentPublishBar } from "@/components/agent-publish-bar";
 import { AgentVersionsTab } from "@/components/agent-versions-tab";
+import { AgentTestsTab } from "@/components/agent-tests-tab";
 import { AgentRuntimePanel } from "@/components/agent-runtime-panel";
 import { LiveTimeline } from "@/components/conversation/live-timeline";
 import { urlId } from "@/lib/ids";
@@ -215,6 +216,7 @@ const TAB_IDS = [
   "memory",
   "history",
   "versions",
+  "tests",
 ] as const;
 type TabId = (typeof TAB_IDS)[number];
 
@@ -238,6 +240,7 @@ export function AgentTabBar({ tab, onSelect }: { tab: TabId; onSelect: (tab: Tab
     { id: "memory", label: t("Memory", "Gedächtnis") },
     { id: "history", label: t("History", "Verlauf") },
     { id: "versions", label: t("Versions", "Versionen") },
+    { id: "tests", label: t("Tests", "Tests") },
   ];
   const current = tab === "livelog" ? "live" : tab;
   return (
@@ -671,6 +674,11 @@ function AgentDetail() {
           departmentId={agent.departmentId}
           mayManage={mayManage}
         />
+      )}
+
+      {tab === "tests" && agent.contentHidden && <PrivateContentNotice />}
+      {tab === "tests" && !agent.contentHidden && (
+        <AgentTestsTab agentId={agent.id} mayManage={mayManage} />
       )}
     </div>
   );

@@ -704,7 +704,7 @@ async def test_the_run_follows_its_pinned_version_not_the_draft(
         async with app_session(w.tenant) as db:
             agent = await db.get(m.Agent, w.agent_id)
             assert agent is not None
-            await publish_version(db, agent)
+            await publish_version(db, agent, origin="person")
             agent.runtime_ref = draft
         async with app_session(w.tenant) as db:
             agent = await db.get(m.Agent, w.agent_id)
@@ -727,7 +727,7 @@ async def test_the_pinned_narrowing_decides_the_tools(app_session: AppSessionFac
     async with app_session(w.tenant) as db:
         agent = await db.get(m.Agent, w.agent_id)
         assert agent is not None
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="person")
         # Draft: the tool switched off -- not yet published.
         agent.narrowing = {"tools": {TOOL: {"enabled": False}}}
     async with app_session(w.tenant) as db:

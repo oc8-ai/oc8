@@ -176,4 +176,163 @@ describe("AgentPublishBar", () => {
     expect(await screen.findByRole("button", { name: /review/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /publish/i })).toBeNull();
   });
+
+  describe("test results", () => {
+    const dirty = { dirty: true, changedFields: ["mission"], currentVersionNo: 3 };
+    const suite = (over: Record<string, unknown> = {}) => ({
+      id: "s1",
+      state: "done",
+      passed: 8,
+      failed: 1,
+      errored: 0,
+      total: 9,
+      ...over,
+    });
+    const tests = (over: Record<string, unknown> = {}) => ({
+      available: true,
+      gate: "warn",
+      mayChangeGate: false,
+      cases: [{ id: "c1", lastResult: { verdict: "pass", suiteId: "s1" } }],
+      latestSuite: null,
+      draftSuite: suite(),
+      publishAllowed: true,
+      blockReason: null,
+      ...over,
+    });
+    /** What the backend's gate (`evaluate_block`) says for a refused draft. */
+    const refused = (blockReason = "1 of 9 tests did not pass.") => ({
+      publishAllowed: false,
+      blockReason,
+    });
+    function serve(testsBody: Record<string, unknown>) {
+      getMock.mockImplementation((url: string) =>
+        Promise.resolve(url.endsWith("/tests") ? testsBody : dirty),
+      );
+    }
+
+    it("shows the draft's result and only warns in warn mode", async () => {
+      serve(tests());
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests: 8/9 passed")).toBeTruthy();
+      expect(screen.getByText("Not every test passes. You can still publish.")).toBeTruthy();
+      const publish = screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement;
+      expect(publish.disabled).toBe(false);
+    });
+
+    it("says the draft is not tested yet", async () => {
+      serve(tests({ draftSuite: null }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Draft not tested yet")).toBeTruthy();
+    });
+
+    it("says tests are running", async () => {
+      serve(tests({ draftSuite: suite({ state: "running", passed: 2, failed: 0 }) }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests running…")).toBeTruthy();
+    });
+
+    it("shows nothing about tests when they are unavailable or there are no cases", async () => {
+      serve(tests({ available: false }));
+      const first = renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      await screen.findByText("1 unpublished change");
+      expect(screen.queryByText(/Tests: /)).toBeNull();
+      first.unmount();
+      serve(tests({ cases: [] }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      await screen.findByText("1 unpublished change");
+      expect(screen.queryByText(/Tests: /)).toBeNull();
+      expect(screen.queryByText("Draft not tested yet")).toBeNull();
+    });
+
+    it("disables Publish in block mode until the draft passes, and offers Run tests", async () => {
+      serve(tests({ gate: "block", ...refused() }));
+      postMock.mockResolvedValue({ id: "s2" });
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Publishing is blocked until all tests pass")).toBeTruthy();
+      const publish = screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement;
+      expect(publish.disabled).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Run tests" }));
+      await waitFor(() =>
+        expect(postMock).toHaveBeenCalledWith("/agents/ag-1/test-suites", undefined),
+      );
+    });
+
+    it("keeps Publish disabled in block mode while a case has not run against the draft", async () => {
+      serve(
+        tests({
+          gate: "block",
+          ...refused("This configuration has not been tested yet."),
+          draftSuite: suite({ id: "s1", passed: 1, failed: 0 }),
+          cases: [
+            { id: "c1", lastResult: { verdict: "pass", suiteId: "s1" } },
+            { id: "c2", lastResult: null },
+          ],
+        }),
+      );
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Draft not tested yet")).toBeTruthy();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(screen.getByRole("button", { name: "Run tests" })).toBeTruthy();
+    });
+
+    it("says a failed suite could not run and blocks in block mode", async () => {
+      serve(
+        tests({
+          gate: "block",
+          ...refused("This configuration has not been tested yet."),
+          draftSuite: suite({ state: "failed", passed: 0, failed: 0 }),
+        }),
+      );
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests could not run")).toBeTruthy();
+      expect(screen.queryByText(/0\/0/)).toBeNull();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+
+    it("enables Publish in block mode once every test passes", async () => {
+      serve(tests({ gate: "block", draftSuite: suite({ passed: 9, failed: 0 }) }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests: 9/9 passed")).toBeTruthy();
+      const publish = screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement;
+      expect(publish.disabled).toBe(false);
+      expect(screen.queryByRole("button", { name: "Run tests" })).toBeNull();
+    });
+
+    it("takes the block decision from the server, not from the results it shows", async () => {
+      // The results alone look fine; the server's gate still refuses.
+      serve(tests({ gate: "block", draftSuite: suite({ passed: 9, failed: 0 }), ...refused("x") }));
+      const first = renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests: 9/9 passed")).toBeTruthy();
+      expect(screen.getByText("Publishing is blocked until all tests pass")).toBeTruthy();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      first.unmount();
+      // And the other way round: the server allows, so Publish is enabled.
+      serve(tests({ gate: "block" }));
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      expect(await screen.findByText("Tests: 8/9 passed")).toBeTruthy();
+      expect(screen.queryByText("Publishing is blocked until all tests pass")).toBeNull();
+      expect(
+        (screen.getByRole("button", { name: /^publish$/i }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+
+    it("words a hook refusal from the test gate like the block text", async () => {
+      serve(tests({ draftSuite: suite({ passed: 9, failed: 0 }) }));
+      postMock.mockRejectedValue(
+        apiError(422, { error: "publish_hook_rejected", hook: "agent_tests", reason: "2 failed" }),
+      );
+      renderBar(<AgentPublishBar agentId="ag-1" mayManage={true} />);
+      fireEvent.click(await screen.findByRole("button", { name: /^publish$/i }));
+      await waitFor(() => expect(toastError).toHaveBeenCalled());
+      expect(toastError.mock.calls[0]?.[1]?.description).toBe(
+        "Publishing is blocked until all tests pass",
+      );
+    });
+  });
 });

@@ -20,8 +20,9 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -324,10 +325,27 @@ def draft_diff(published: dict[str, Any], working: dict[str, Any]) -> list[dict[
     return diff_payloads(_draft_view(published), _draft_view(working))
 
 
+#: Who a publish comes from. `person`: somebody chose to publish this draft
+#: (the publish route, a Copilot change a member applied). `system`: oc8 keeps
+#: an agent in step with something else (department tool cascade, Assistant
+#: sync, capa install). `rollback`: back to a version that was live before.
+#: Publish hooks read it (`current_publish_origin`) -- the test gate checks
+#: only a person's publish.
+PublishOrigin = Literal["person", "system", "rollback"]
+
+_publish_origin: ContextVar[PublishOrigin] = ContextVar("publish_origin", default="system")
+
+
+def current_publish_origin() -> PublishOrigin:
+    """The origin of the publish whose hooks are running."""
+    return _publish_origin.get()
+
+
 async def publish_version(
     db: AsyncSession,
     agent: m.Agent,
     *,
+    origin: PublishOrigin,
     note: str | None = None,
     published_by: uuid.UUID | None = None,
     meta: dict[str, Any] | None = None,
@@ -347,6 +365,8 @@ async def publish_version(
     Raises `AwaitingHireApproval` for an agent whose hire awaits approval,
     unless `at_hire` -- the v1 published as the agent is created, the one
     the approver decides on.
+
+    `origin` is required so every caller says who publishes (`PublishOrigin`).
     """
     if agent.status == "pending_approval" and not at_hire:
         raise AwaitingHireApproval(f"agent {agent.id} awaits hire approval")
@@ -400,7 +420,11 @@ async def publish_version(
     # rollback endpoint -- which is what makes a rollback "re-enter the publish
     # gate" (spec §2.7) rather than quietly skip it the way a `current_version_
     # id` repoint would have.
-    await run_publish_hooks(db, version)
+    token = _publish_origin.set(origin)
+    try:
+        await run_publish_hooks(db, version)
+    finally:
+        _publish_origin.reset(token)
     return version
 
 
@@ -428,6 +452,30 @@ async def resolved_payload(
     return payload
 
 
+async def _rehearsed_payload(
+    db: AsyncSession, run: m.AgentRun | None, agent: m.Agent
+) -> dict[str, Any] | None:
+    """The frozen payload of the suite a rehearsal run belongs to, or None for
+    any other run (and for a suite that is gone)."""
+    rehearsal = (run.context or {}).get("rehearsal") if run is not None else None
+    if run is None or run.source != "rehearsal" or not isinstance(rehearsal, dict):
+        return None
+    try:
+        suite_id = uuid.UUID(str(rehearsal.get("suite_run_id")))
+    except ValueError:
+        return None
+    suite = await db.get(m.AgentTestSuiteRun, suite_id)
+    if suite is None or suite.agent_id != agent.id:
+        return None
+    payload = {k: v for k, v in (suite.payload or {}).items() if k != META_KEY}
+    # Same gap-filling as a stored version (`resolved_payload`).
+    for col in _VERSIONED_COLUMNS:
+        if col not in payload:
+            val = getattr(agent, col)
+            payload[col] = str(val) if isinstance(val, uuid.UUID) else val
+    return payload
+
+
 async def resolve_version(
     db: AsyncSession, run: m.AgentRun | None, agent: m.Agent
 ) -> dict[str, Any]:
@@ -446,9 +494,15 @@ async def resolve_version(
 
     `run` may be None for a caller with no run behind it (a direct
     `run_agent` call in a test); that resolves exactly like an unpinned run.
+
+    A rehearsal (test run) executes the configuration its suite froze when it
+    started (`AgentTestSuiteRun.payload`), never the live draft: every case of
+    one suite tests the same thing.
     """
-    pinned = run.agent_version_id if run is not None else None
-    payload = await resolved_payload(db, agent, pinned or agent.current_version_id)
+    payload = await _rehearsed_payload(db, run, agent)
+    if payload is None:
+        pinned = run.agent_version_id if run is not None else None
+        payload = await resolved_payload(db, agent, pinned or agent.current_version_id)
     if payload is None:
         payload = await snapshot_agent(db, agent)
     # Deferred: oc8.chat reaches the runtime, which imports this module.

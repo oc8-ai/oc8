@@ -137,7 +137,7 @@ async def test_an_auto_router_run_keeps_each_tiers_own_level_through_an_escalati
         await db.flush()
         agent.model_config_id = auto.id
         agent.definition = {"model_params": {"effort": "high", "temperature": 0.2}}
-        version = await publish_version(db, agent)
+        version = await publish_version(db, agent, origin="system")
         # The live row is the operator's draft; a run must not read it.
         agent.definition = {"model_params": {"effort": "low", "temperature": 0.9}}
         await db.flush()

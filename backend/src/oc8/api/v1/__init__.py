@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from oc8.api.v1 import (
+    agent_tests,
     agent_tool_access,
     agents,
     agents_write,
@@ -81,6 +82,7 @@ api_router.include_router(onboarding.router, tags=["onboarding"])
 api_router.include_router(agents.router, tags=["agents"])
 api_router.include_router(agents_write.router, tags=["agents"])
 api_router.include_router(agent_tool_access.router, tags=["agents"])
+api_router.include_router(agent_tests.router, tags=["agents"])
 api_router.include_router(boards.router, tags=["boards"])
 api_router.include_router(catalog.router, tags=["catalog"])
 api_router.include_router(model_prices.router, tags=["catalog"])

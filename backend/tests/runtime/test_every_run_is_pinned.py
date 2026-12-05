@@ -39,8 +39,8 @@ async def _lead_and_sub(db: Any, tenant: uuid.UUID) -> tuple[m.Agent, m.Agent, m
     sub = m.Agent(tenant_id=tenant, department_id=dept.id, name="Ada", mission="original")
     db.add_all([lead, sub])
     await db.flush()
-    await publish_version(db, lead)
-    await publish_version(db, sub)
+    await publish_version(db, lead, origin="system")
+    await publish_version(db, sub, origin="system")
     task = m.Task(
         tenant_id=tenant,
         department_id=dept.id,
@@ -92,7 +92,7 @@ async def test_a_delegated_sub_run_is_pinned_and_a_later_publish_does_not_reach_
 
         # Published while the delegated run is queued/in flight.
         sub.mission = "changed mid-run"
-        await publish_version(db, sub)
+        await publish_version(db, sub, origin="system")
         pinned = await resolve_version(db, sub_run, sub)
     assert pinned["mission"] == "original"
 
@@ -122,7 +122,7 @@ async def test_a_lead_wake_run_is_pinned_and_a_later_publish_does_not_reach_it(
         assert wake.agent_version_id == lead.current_version_id
 
         lead.mission = "changed mid-run"
-        await publish_version(db, lead)
+        await publish_version(db, lead, origin="system")
         pinned = await resolve_version(db, wake, lead)
     assert pinned["mission"] == "lead"
 
@@ -233,7 +233,7 @@ async def test_the_executor_picks_the_runtime_of_the_pinned_version(
         )
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         run = await RunRepository(db).create(
             tenant_id=tenant, agent_id=agent.id, context={"task": "do it"}
         )

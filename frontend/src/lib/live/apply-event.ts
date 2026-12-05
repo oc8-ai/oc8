@@ -315,6 +315,16 @@ const patchers: Record<string, Patcher> = {
   // A notification row was created for this member (backend publishes only
   // {kind}): refetch the bell's count and list.
   "notification.created": (qc) => qc.invalidateQueries({ queryKey: notificationKeys.all }),
+  // A rehearsal suite changed state (backend agent_tests): refetch the Tests
+  // tab, that suite's detail and the versions list (its testSummary column).
+  "agent_test.suite": (qc, d) => {
+    const agentId = d.agent_id as string | undefined;
+    if (!agentId) return;
+    qc.invalidateQueries({ queryKey: ["agents", agentId, "tests"] });
+    const suiteId = d.suite_id as string | undefined;
+    if (suiteId) qc.invalidateQueries({ queryKey: ["agents", agentId, "test-suites", suiteId] });
+    qc.invalidateQueries({ queryKey: ["agents", agentId, "versions"] });
+  },
   "copilot.profile": (qc) => qc.invalidateQueries({ queryKey: ["copilot", "profile"] }),
   "copilot.responsibility": (qc) => {
     qc.invalidateQueries({ queryKey: ["copilot", "responsibilities"] });

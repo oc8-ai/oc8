@@ -54,7 +54,7 @@ async def _agent_with_versions(
         for n in range(count):
             agent.mission = f"m{n}"
             await db.flush()
-            await publish_version(db, agent, note=f"note-{n}")
+            await publish_version(db, agent, note=f"note-{n}", origin="system")
         return agent.id
 
 

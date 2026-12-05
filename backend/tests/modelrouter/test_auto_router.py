@@ -28,6 +28,7 @@ from oc8.modelrouter.auto_router import (
     remember_agent_route,
     resolve_auto_config,
     store_agent_affinity,
+    strongest_connected_tier,
     turn_signals,
 )
 from oc8.modelrouter.types import NeutralMessage, NeutralTool
@@ -963,3 +964,15 @@ async def test_the_decision_log_says_how_much_was_attached(
         assert concrete.id == strong.id
         assert decision.signals["attached_chars"] == 20_000
         assert decision.signals["turn_chars"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_strongest_connected_tier_skips_an_unconnected_one(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_llm_keys: None
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        auto, _fast, balanced, strong = await _seed_tiers(db, tenant)
+        assert (await strongest_connected_tier(db, auto, tenant_id=tenant)) is strong
+        monkeypatch.setattr(config.get_settings(), "anthropic_api_key", "", raising=False)
+        assert (await strongest_connected_tier(db, auto, tenant_id=tenant)) is balanced

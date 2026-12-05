@@ -1057,6 +1057,17 @@ class AgentInstructionHistoryDTO(CamelModel):
     next_before_seq: int | None = None
 
 
+class TestSummaryDTO(CamelModel):
+    """The tests of one version, as its Versions row shows them: the suite
+    linked to it (`agent_test_suite_run.agent_version_id`)."""
+
+    #: queued | running | done | failed
+    state: str
+    passed: int = 0
+    failed: int = 0
+    errored: int = 0
+
+
 class AgentVersionSummaryDTO(CamelModel):
     """One published agent version, as the Versions list renders it.
 
@@ -1081,6 +1092,9 @@ class AgentVersionSummaryDTO(CamelModel):
     #: (`agents.versioning.version_meta`), not out of a column -- a rollback is
     #: rare and a column for it would be null on almost every row.
     rolled_back_from: int | None = None
+    #: Null for a version no suite was linked to: published before tests
+    #: existed, by the system or a rollback, or with no test cases.
+    test_summary: TestSummaryDTO | None = None
 
 
 class AgentVersionDTO(AgentVersionSummaryDTO):
@@ -1090,6 +1104,85 @@ class AgentVersionDTO(AgentVersionSummaryDTO):
     #: Hex, not bytes and not base64: JSON has no bytes type, and hex is the
     #: spelling an operator can compare against `digest()` output in psql.
     payload_hash: str = ""
+
+
+class AgentTestResultDTO(CamelModel):
+    """One case's outcome in one suite. `answer` and `tool_calls` are read
+    off the rehearsal run the way the run detail reads them, and are filled
+    in a suite's detail only; a case's `last_result` leaves them empty.
+    Without run reach, see `details_hidden`."""
+
+    suite_id: str
+    case_id: str
+    title: str
+    #: pending | pass | fail | error
+    verdict: str
+    reason: str | None = None
+    run_id: str | None = None
+    answer: str | None = None
+    #: The run's tool calls verbatim, simulated ones marked `simulated` and,
+    #: for a human wait, `wouldAsk`. With `details_hidden`, each call is cut
+    #: to `{tool, state, step, simulated, wouldAsk}` (the keys it has).
+    tool_calls: list[dict[str, object]] = []
+    #: True when the caller may not read this agent's runs (`run:view` where
+    #: the agent is): `answer` and `reason` are null and the tool calls carry
+    #: no arguments or results -- a rehearsal reads live systems, and its
+    #: transcript is a run's transcript.
+    details_hidden: bool = False
+
+
+class AgentTestCaseDTO(CamelModel):
+    id: str
+    title: str
+    input: str
+    expectation: str
+    #: manual | feedback
+    source: str
+    #: The case's result in the newest suite that ran it.
+    last_result: AgentTestResultDTO | None = None
+
+
+class AgentTestSuiteDTO(CamelModel):
+    id: str
+    #: The version the suite is linked to; null for a draft suite not (yet)
+    #: published.
+    agent_version_id: str | None = None
+    #: manual | publish
+    trigger: str
+    #: queued | running | done | failed
+    state: str
+    passed: int = 0
+    failed: int = 0
+    errored: int = 0
+    #: Cases in the suite, graded or not.
+    total: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    started_by: str | None = None
+    started_at: str
+    finished_at: str | None = None
+    #: Filled by `GET /agents/{id}/test-suites/{suite_id}` only.
+    results: list[AgentTestResultDTO] = []
+
+
+class AgentTestsDTO(CamelModel):
+    """The Tests tab of one agent (`GET /agents/{id}/tests`)."""
+
+    #: False when the agent's runtime cannot rehearse: no suite can start.
+    available: bool
+    #: warn | block
+    gate: str
+    may_change_gate: bool = False
+    cases: list[AgentTestCaseDTO] = []
+    latest_suite: AgentTestSuiteDTO | None = None
+    #: The newest suite of the current draft's configuration (same payload
+    #: hash), which is what a publish now would be checked against.
+    draft_suite: AgentTestSuiteDTO | None = None
+    #: Whether a person may publish the current draft now, and if not, why --
+    #: the publish hook's own decision (`agent_tests.gate.evaluate_block`).
+    #: Only a `block` gate ever refuses: under `warn` this is always True.
+    publish_allowed: bool = True
+    block_reason: str | None = None
 
 
 class AgentVersionFieldDiffDTO(CamelModel):

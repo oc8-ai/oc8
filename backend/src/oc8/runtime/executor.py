@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.preamble import Resume
+from oc8.agent.rehearsal import REHEARSAL_SOURCE, is_rehearsal
 from oc8.agents.versioning import resolve_version
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
@@ -33,13 +34,14 @@ from oc8.connections.tool_connection import (
 )
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
-from oc8.realtime.emit import publish_agent_status, record_activity
+from oc8.realtime.emit import keep_off_the_feed, publish_agent_status, record_activity
 from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.adapter import RuntimeAdapter, runs_in_process
 from oc8.runtime.agent_status import (
     RunningGuard,
     expected_status,
+    leave_status_alone,
     mark_agent_running,
     remember_claimed_status,
     settle_agent_status,
@@ -51,7 +53,7 @@ from oc8.runtime.intake import publish_run
 from oc8.runtime.person import FOR_PERSON, SEVERAL_PEOPLE, person_behind
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
-from oc8.runtime.registry import resolve_runtime
+from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
 from oc8.runtime.run_inputs import has_pending_run_inputs, lock_run_inputs
@@ -618,6 +620,44 @@ async def _person_of_task_runs(
     return people.pop() if len(people) == 1 else SEVERAL_PEOPLE
 
 
+async def _act_as_rehearsing_member(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent
+) -> str | None:
+    """A rehearsal runs as the member who started its suite, exactly as a
+    member's own chat turn does: `originating_operator` (their subject) and
+    `on_behalf_of` (their member id, so their personal connections resolve).
+
+    Who that is comes from the suite row (`started_by`), never from the run's
+    context. Returns why the run cannot go on -- no such suite for this agent,
+    a frozen runtime that cannot rehearse, or nobody to act as -- or None once
+    the person is stamped.
+
+    The runtime is checked here again, against the ref the suite froze (what
+    `resolve_version` will hand the run), before any runtime is resolved: the
+    check at suite start saw the draft of that moment, and only a runtime that
+    simulates side effects may ever get a rehearsal."""
+    raw = ((run.context or {}).get("rehearsal") or {}).get("suite_run_id")
+    try:
+        suite_id = uuid.UUID(str(raw))
+    except ValueError:
+        return "rehearsal suite not found"
+    suite = await db.get(m.AgentTestSuiteRun, suite_id)
+    if suite is None or suite.tenant_id != run.tenant_id or suite.agent_id != run.agent_id:
+        return "rehearsal suite not found"
+    # Same gap-filling as `resolve_version`: a payload without the key runs
+    # on the live row's runtime.
+    frozen_ref = (suite.payload or {}).get("runtime_ref", agent.runtime_ref)
+    if not await runtime_supports_rehearsal(db, agent, runtime_ref=frozen_ref):
+        return "runtime cannot rehearse"
+    member = await db.get(m.OrgMember, suite.started_by) if suite.started_by else None
+    if member is None or member.tenant_id != run.tenant_id:
+        return "rehearsal suite has no member to run as"
+    await merge_context(
+        db, run, {"originating_operator": member.subject, "on_behalf_of": str(member.id)}
+    )
+    return None
+
+
 async def _acting_person(db: AsyncSession, run: m.AgentRun) -> ActingPerson:
     """The person a wake-up should keep acting for. A failed lookup must never
     stop a finished sub-run from waking its lead, so it only costs the person."""
@@ -1114,6 +1154,13 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 )
                 return
             run = claimed
+            # Gated on the server-set source alone: a rehearsal-source run
+            # whose context names no suite is no ordinary run either -- it
+            # fails below (`_act_as_rehearsing_member`), never runs for real.
+            if run.source == REHEARSAL_SOURCE:
+                # A test run leaves no line in the activity feed, whichever
+                # way it ends (`keep_off_the_feed`).
+                keep_off_the_feed(db)
 
             span.set_attribute("agent_id", str(run.agent_id))
             agent = await db.get(m.Agent, run.agent_id)
@@ -1137,6 +1184,19 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # The status this run may overwrite from here on: every later write
             # is a compare-and-set against it (`oc8.runtime.agent_status`).
             remember_claimed_status(db, agent)
+            if run.source == REHEARSAL_SOURCE:
+                # A test run is not the agent at work: its status stays as it
+                # is. It runs as the member who started the suite -- or not at
+                # all: never unattributed.
+                leave_status_alone(db, agent)
+                unattributed = await _act_as_rehearsing_member(db, run, agent)
+                if unattributed is not None:
+                    await merge_context(db, run, {"error": unattributed})
+                    await _end_queued_inputs(db, run, carry_over=False)
+                    await repo.transition(run, RunState.FAILED)
+                    logger.warning("run %s marked FAILED: %s", run_id, unattributed)
+                    record_run_outcome(RunState.FAILED.value)
+                    return
 
             if agent.deleted_at is not None:
                 # An archived agent does no more work. Deleting it cancels its
@@ -1491,7 +1551,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # Set by delegate_task (§7) when this run is a delegated sub-task, and by
             # the wake-up when a team lead is re-queued. Absent for an ordinary run.
             parent_raw = run.context.get("parent_task_id")
-            parent_task_id = uuid.UUID(str(parent_raw)) if parent_raw else None
+            # A rehearsal wakes no lead, whatever its context says.
+            parent_task_id = (
+                uuid.UUID(str(parent_raw)) if parent_raw and not is_rehearsal(run) else None
+            )
             delegation_depth = int(run.context.get("delegation_depth", 0))
             originating_operator = run.context.get("originating_operator")
             # Where the answer's record links were issued (`link_scope`); read
@@ -2178,6 +2241,15 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
         for pending_id in pending_runs:
             await publish_run(run_id=pending_id, tenant_id=tenant_id)
 
+        if run.source == REHEARSAL_SOURCE:
+            # A test run's ending is graded by the judge -- a model call, so
+            # in the background and in a session of its own, never inside
+            # this run's committed transaction. A no-op for a run that has
+            # not ended; housekeeping grades one whose grading never ran.
+            from oc8.agent_tests.suites import schedule_grading
+
+            schedule_grading(tenant_id=tenant_id, run_id=run.id)
+
         # Same reasoning as the publish loop above: a chat reply is sent
         # only once the record_assistant_reply write it reports on is
         # durably committed, never from inside the still-open transaction.
@@ -2222,6 +2294,9 @@ async def recover_reclaimed(message: RunMessage) -> None:
         run = await repo.get(run_id, for_update=True)
         if run is None or run.state in (RunState.DONE.value, RunState.FAILED.value):
             return
+        if run.source == REHEARSAL_SOURCE:
+            # A test run leaves no line in the activity feed, however it ends.
+            keep_off_the_feed(db)
         if run.state == RunState.RUNNING.value:
             # Read before anything writes this row: `updated_at` carries
             # onupdate=now(), so our own merge_context would refresh the very
@@ -2239,7 +2314,8 @@ async def recover_reclaimed(message: RunMessage) -> None:
                 return
             await merge_context(db, run, {"error": "lease lost: worker died mid-run"})
             agent = await db.get(m.Agent, run.agent_id)
-            if agent is not None:
+            # A rehearsal never showed its agent running: nothing to free.
+            if agent is not None and not is_rehearsal(run):
                 agent.status = "idle"
                 await publish_agent_status(agent)
             # No input arrives until this commits. The run is ours to end:

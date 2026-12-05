@@ -364,7 +364,7 @@ async def test_the_published_mission_counts_not_the_draft(
         sales = await _department(db, tenant, "Sales")
         anna = await _person(db, tenant, "anna", seats=[sales])
         agent = await _agent(db, tenant, sales, "Sales agent", "Pays salaries")
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent.mission = "Writes quotations"  # the draft, not yet published
         await db.flush()
 

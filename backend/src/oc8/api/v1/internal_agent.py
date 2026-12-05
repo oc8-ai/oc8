@@ -133,6 +133,8 @@ from oc8.agent.mcp_pool import never_reached_the_tool
 from oc8.agent.mcp_requirements import wrap_with_requirements
 from oc8.agent.outward import outward_target
 from oc8.agent.preamble import build_run_preamble
+from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehearsal
+from oc8.agent.rehearsal import mark as mark_simulated
 from oc8.agent.run_files import (
     FilePath,
     FileReferenceError,
@@ -211,6 +213,7 @@ from oc8.modelrouter.trim import overflow_tokens
 from oc8.modelrouter.types import ImagePart, ModelParams, TextPart, with_prompt_cache_key
 from oc8.previews.card import held_file_terms
 from oc8.realtime.emit import (
+    keep_off_the_feed,
     note_focus,
     publish_run_content,
     publish_run_reasoning_delta,
@@ -324,6 +327,9 @@ async def _run_for_token(
     run = await db.get(m.AgentRun, run_id)
     if run is None or run.tenant_id != principal.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    if is_rehearsal(run):
+        # A test run leaves no line in the activity feed.
+        keep_off_the_feed(db)
     return run
 
 
@@ -479,6 +485,34 @@ def _taken_tool_names(ctx: Mapping[str, Any], skills: Sequence[LoadedSkill]) -> 
 _LOCAL_TOOLS = ("run_shell", "run_program", VIEW_IMAGES)
 
 
+def _call_tier(
+    tc: ToolCall,
+    *,
+    advertised: str,
+    renamed: bool,
+    conn: m.McpConnection | None,
+    schemas: Any,
+) -> str:
+    """The call's risk tier, as the B gate tiers it (`_b_gate`)."""
+    schema = next(
+        (
+            raw
+            for raw in (schemas if isinstance(schemas, list) else [])
+            if isinstance(raw, dict) and raw.get("name") == advertised
+        ),
+        None,
+    )
+    annotations = schema.get("annotations") if schema is not None else None
+    return classify_tier(
+        tc.name,
+        scopes=_manifest_scopes(conn),
+        config=_mcp_params(conn) if conn is not None else {},
+        annotations=annotations if isinstance(annotations, dict) else None,
+        arguments=tc.arguments,
+        core=is_core_call(tc.name, routed=renamed),
+    )
+
+
 def _b_gate(
     harness: Harness,
     tc: ToolCall,
@@ -508,24 +542,8 @@ def _b_gate(
     """
     cfg = _mcp_params(conn) if conn is not None else {}
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
-    schema = next(
-        (
-            raw
-            for raw in (schemas if isinstance(schemas, list) else [])
-            if isinstance(raw, dict) and raw.get("name") == advertised
-        ),
-        None,
-    )
-    annotations = schema.get("annotations") if schema is not None else None
     core = is_core_call(tc.name, routed=renamed)
-    tier = classify_tier(
-        tc.name,
-        scopes=_manifest_scopes(conn),
-        config=cfg,
-        annotations=annotations if isinstance(annotations, dict) else None,
-        arguments=tc.arguments,
-        core=core,
-    )
+    tier = _call_tier(tc, advertised=advertised, renamed=renamed, conn=conn, schemas=schemas)
     definition = pinned["definition"] if isinstance(pinned["definition"], dict) else {}
     raw_grants = definition.get("b5_grants")
     grants = raw_grants if isinstance(raw_grants, list) else []
@@ -609,7 +627,12 @@ async def _local_allowed(
     A tool name is listed only when EVERY call of it in the step may run, so
     an older shell, which matches on names, never runs one that may not.
     `ctx`: the context this /step writes back whole, kept in step.
+
+    A rehearsal (test run) gets no go-ahead at all: the shell then posts each
+    local call unexecuted and /tools answers it with the simulated result.
     """
+    if is_rehearsal(run):
+        return [], []
     decisions = await live_decisions(db, context=ctx, tenant_id=run.tenant_id, task_id=run.task_id)
     names: list[str] = []
     ids: list[str] = []
@@ -1047,7 +1070,16 @@ async def _mcp_env(
     ctx: dict[str, Any] | None = None,
 ) -> McpLaunchEnv:
     # The run decides whose account the bridge gets (connections/access.py).
-    return await run_mcp_env(db, run=run, conn=conn, tool=tool, listing=listing, ctx=ctx)
+    # A rehearsal asks nobody to connect an account: the call is simulated.
+    return await run_mcp_env(
+        db,
+        run=run,
+        conn=conn,
+        tool=tool,
+        listing=listing,
+        ctx=ctx,
+        record=not is_rehearsal(run),
+    )
 
 
 # --------------------------------------------------------------------- step
@@ -1309,7 +1341,14 @@ async def _finish_elicitation(
         if conn is not None and tool
         else ("refuse", "", False)
     )
-    if effect == "run" and on_approval:
+    # A rehearsal never parks a call; should one reach here anyway, it is not
+    # run (as the in-process engine's held-call resume).
+    held_sim = (
+        human_wait("approval")
+        if is_rehearsal(run) and conn is not None and tool and effect != "refuse"
+        else None
+    )
+    if effect == "run" and on_approval and held_sim is None:
         if await claim_approval(db, run, decisions, held_sig, ctx=ctx) is None:
             # A racing request used the approval: a person is asked again.
             effect = "park"
@@ -1329,7 +1368,7 @@ async def _finish_elicitation(
             reason=why or None,
             originating_operator=ctx.get("originating_operator"),
         )
-    if conn is not None and tool and effect == "park":
+    if conn is not None and tool and effect == "park" and held_sim is None:
         await _park_held_call(
             db,
             run=run,
@@ -1353,6 +1392,8 @@ async def _finish_elicitation(
         output = "ERROR: the connection that asked for this answer is no longer available"
     elif refusal is not None:
         output = f"ERROR: {refusal}"
+    elif held_sim is not None:
+        output = held_sim.output
     else:
         # The same replay-safety as /tools (B9), keyed on the merged call: an
         # identical later call -- which the run-long approval would also let
@@ -1522,17 +1563,17 @@ async def _finish_elicitation(
     # The held re-run in the run's timeline, like any call. Into `ctx` -- which
     # /step writes back whole -- not appended in SQL, which that write-back
     # would overwrite.
-    ctx["toolCalls"] = [
-        *(ctx.get("toolCalls") or []),
-        {
-            "tool": tool,
-            "arguments": arguments,
-            "result": output[:300],
-            "step": int(ctx.get("steps", 0)),
-            "connection": connection_name or None,
-            "state": call_state_for(output, dispatched=dispatched),
-        },
-    ]
+    held_entry: dict[str, Any] = {
+        "tool": tool,
+        "arguments": arguments,
+        "result": output[:300],
+        "step": int(ctx.get("steps", 0)),
+        "connection": connection_name or None,
+        "state": call_state_for(output, dispatched=dispatched),
+    }
+    if held_sim is not None:
+        held_entry = mark_simulated({**held_entry, "state": "done"}, held_sim)
+    ctx["toolCalls"] = [*(ctx.get("toolCalls") or []), held_entry]
     if ran:
         # With the timeline entry, in this /step's transaction.
         await audit_tool_result(
@@ -2930,6 +2971,8 @@ class ToolResult(BaseModel):
     status: str  # ok | denied | waiting_for_approval | waiting_for_input
     output: str = ""
     spill: dict[str, str] | None = None  # {filename, content} for the shell mirror
+    #: A rehearsal's call that was recorded, not run (agent/rehearsal.py).
+    simulated: bool = False
     #: Only for a /tools call that sent `workspace_input`: the shell that will
     #: write them.
     files: list[WorkspaceFile] = []
@@ -2970,6 +3013,10 @@ async def _precompute_leading_reads(
     waits ahead of the per-call ledger commits.
     """
     if conn is None or len(calls) < 2:
+        return {}
+    if is_rehearsal(run):
+        # A rehearsal runs a call only once the rehearsal module allowed it,
+        # which happens per call in `_dispatch_one_tool`.
         return {}
     pinned_model_id = pinned_model_config_id(pinned)
     model_config = await db.get(m.ModelConfig, pinned_model_id) if pinned_model_id else None
@@ -3716,6 +3763,32 @@ async def _dispatch_one_tool(
         core_call=is_control_call and not is_edition_call and task is not None,
     )
     ran_despite_denial = bool(audit_terms)
+    # A test run (agent/rehearsal.py): decided here, after the policy (a denial
+    # stays a denial) and before an approval is raised or anything dispatched.
+    rehearsal = is_rehearsal(run)
+    simulated: Simulated | None = (
+        decide_dispatch(
+            body.name,
+            edition=is_edition_call,
+            skill=not renamed and tc.name in skill_tool_names,
+            tier=lambda: (
+                tier
+                or _call_tier(
+                    tc,
+                    advertised=body.name,
+                    renamed=renamed,
+                    conn=conn,
+                    schemas=ctx.get("tool_schemas", []),
+                )
+            ),
+            needs_approval=decision.effect is Effect.REQUIRE_APPROVAL,
+        )
+        if rehearsal and (decision.effect is not Effect.DENY or ran_despite_denial)
+        else None
+    )
+    if simulated is not None:
+        # Audited below as the policy decided it (`audited`).
+        decision = Decision(Effect.ALLOW, "simulated in a rehearsal")
 
     await append_event(
         db,
@@ -3874,6 +3947,7 @@ async def _dispatch_one_tool(
     gated_tool_name = tc.name
     if (
         decision.effect is Effect.ALLOW
+        and simulated is None
         and gate_verdict is not None
         and should_clarify(
             tier=gate_verdict.tier,
@@ -4013,7 +4087,9 @@ async def _dispatch_one_tool(
         f"{access_identity[0]} {access_identity[1]}" if access_identity is not None else ""
     )
     control = (
-        await execute_control_tool(
+        None
+        if simulated is not None
+        else await execute_control_tool(
             db,
             tenant_id=run.tenant_id,
             agent=agent,
@@ -4063,6 +4139,12 @@ async def _dispatch_one_tool(
             )
         suspend = control.suspend
         pending_questions = control.questions
+        if rehearsal and suspend is not None:
+            # Nobody answers during a test run.
+            simulated = human_wait("user" if suspend == "waiting_for_input" else "approval")
+            output = simulated.output
+            suspend = None
+            pending_questions = None
         if control.contains_restricted:
             # Read by every later /step's completion (see above): the router
             # then refuses a cloud model or fallback for this run.
@@ -4123,6 +4205,12 @@ async def _dispatch_one_tool(
                     "source": f"oc8/run/{run.id}",
                 },
             )
+    elif simulated is not None:
+        # Recorded, not run: the model reads the simulated result as the
+        # tool's answer.
+        output = simulated.output
+        source = "oc8"
+        dispatched = False
     elif decision.effect is Effect.DENY:
         reason = decision.reason or "denied"
         output = f"ERROR: {reason}"
@@ -4294,25 +4382,39 @@ async def _dispatch_one_tool(
                             files=RunFiles.of(run),
                         )
                 except ElicitationNeeded as exc:
-                    output = exc.message
-                    suspend = "waiting_for_input"
-                    ctx["pending_elicitation"] = {
-                        "connection": conn.name,
-                        "tool": tc.name,
-                        # The name the model saw: the re-run tiers the call with
-                        # the annotations listed under it, as /tools did.
-                        "advertised": body.name,
-                        "arguments": dict(tc.arguments),
-                        "question": exc.message,
-                        **_skill_snapshot(active_skills),
-                    }
+                    if rehearsal:
+                        # Nobody answers during a test run.
+                        simulated = human_wait("user")
+                        output = simulated.output
+                        reached_tool = False
+                        dispatched = False
+                    else:
+                        output = exc.message
+                        suspend = "waiting_for_input"
+                        ctx["pending_elicitation"] = {
+                            "connection": conn.name,
+                            "tool": tc.name,
+                            # The name the model saw: the re-run tiers the call
+                            # with the annotations listed under it, as /tools did.
+                            "advertised": body.name,
+                            "arguments": dict(tc.arguments),
+                            "question": exc.message,
+                            **_skill_snapshot(active_skills),
+                        }
                 except Exception as exc:  # surface to the model
-                    tool_error = classify_exception(
-                        exc,
-                        duration_s=(dt.datetime.now(dt.UTC) - started_at).total_seconds(),
-                    )
-                    output = f"ERROR: {exc}"
-                    reached_tool = reached_tool and not never_reached_the_tool(exc)
+                    if rehearsal and isinstance(exc, ConnectionRequired):
+                        # A missing account would ask the person to connect it.
+                        simulated = human_wait("account")
+                        output = simulated.output
+                        reached_tool = False
+                        dispatched = False
+                    else:
+                        tool_error = classify_exception(
+                            exc,
+                            duration_s=(dt.datetime.now(dt.UTC) - started_at).total_seconds(),
+                        )
+                        output = f"ERROR: {exc}"
+                        reached_tool = reached_tool and not never_reached_the_tool(exc)
             # A call that reached the tool counts, even if it failed: the far
             # system may have acted first. One waiting for an answer has not
             # happened yet and counts when it runs.
@@ -4322,7 +4424,8 @@ async def _dispatch_one_tool(
             # A precomputed read already ran; it still has to be remembered here.
             # An elicitation has not happened yet: the same call runs again once
             # the operator answers, so this question must not become the replay.
-            if suspend is None:
+            # Nor does a simulated answer, which never reached the tool.
+            if suspend is None and simulated is None:
                 await remember_outward(
                     db,
                     tenant_id=run.tenant_id,
@@ -4342,7 +4445,12 @@ async def _dispatch_one_tool(
         # After the replay record (it stays raw) and before shaping (the fence
         # wraps the links too); a replay passes here as well, so a resume sees
         # the same links.
-        if suspend is None and tool_error is None and not output.startswith("ERROR:"):
+        if (
+            suspend is None
+            and simulated is None
+            and tool_error is None
+            and not output.startswith("ERROR:")
+        ):
             output, issued = await enrich_and_remember(
                 db,
                 tenant_id=run.tenant_id,
@@ -4531,6 +4639,10 @@ async def _dispatch_one_tool(
         live_call["reason"] = denial_record_reason or (
             tool_error.message if tool_error is not None else None
         )
+    if simulated is not None:
+        # Not run, not refused either: the run carried on as if it had worked.
+        live_call.pop("reason", None)
+        live_call = mark_simulated({**live_call, "state": "done"}, simulated)
     if dispatched and suspend is None and (decision.effect is Effect.ALLOW or ran_despite_denial):
         # With the timeline entry and before the one commit below, so the call
         # and its result commit together. A suspended call (asked a question,
@@ -4569,6 +4681,7 @@ async def _dispatch_one_tool(
         status=("denied" if decision.effect is Effect.DENY and not ran_despite_denial else "ok"),
         output=output,
         spill=spill_payload,
+        simulated=simulated is not None,
         files=workspace_files,
     )
 

@@ -18,9 +18,32 @@ import {
   useAgentVersionDiff,
   useAgentVersions,
   useRollbackAgentVersion,
+  type AgentVersionSummary,
 } from "@/lib/agent-versions";
 
 type Intent = "diff" | "rollback";
+
+function TestBadge({ summary }: { summary: AgentVersionSummary["testSummary"] }) {
+  const t = useT();
+  if (!summary) return null;
+  const cls = "ml-2 rounded-full border px-2 py-0.5 text-[10px] font-medium";
+  if (summary.state === "queued" || summary.state === "running") {
+    return (
+      <span className={`${cls} border-border text-muted-foreground`}>
+        {t("tests running", "Tests laufen")}
+      </span>
+    );
+  }
+  const total = summary.passed + summary.failed + summary.errored;
+  const ok = summary.state === "done" && summary.failed + summary.errored === 0 && total > 0;
+  return (
+    <span
+      className={`${cls} ${ok ? "border-[color:var(--status-running)]/50 text-[color:var(--status-running)]" : "border-destructive/50 text-destructive"}`}
+    >
+      {`${ok ? "✓" : "✗"} ${summary.passed}/${total}`}
+    </span>
+  );
+}
 
 export function AgentVersionsTab({
   agentId,
@@ -132,6 +155,7 @@ export function AgentVersionsTab({
                         {t("running", "läuft")}
                       </span>
                     )}
+                    <TestBadge summary={version.testSummary ?? null} />
                   </td>
                   <td className="py-2 pr-3 whitespace-nowrap text-muted-foreground">
                     {new Date(version.publishedAt).toLocaleString()}

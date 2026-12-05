@@ -49,6 +49,8 @@ export function toastForEvent(e: RealtimeEvent, t: Translate = english): void {
     const state = e.data.state as string | undefined;
     if (state !== "done" && state !== "failed" && state !== "interrupted") return;
     if (isChatRun(e)) return;
+    // A rehearsal (an agent's test run): its result is on the Tests tab.
+    if (e.data.source === "rehearsal") return;
     if (!cooled(e.type)) return;
     if (state === "done") {
       toast.success(t("Agent run finished", "Agent-Run abgeschlossen"), {

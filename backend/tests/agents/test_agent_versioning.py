@@ -230,7 +230,7 @@ async def test_publish_version_creates_v1_and_points_current_version_id_at_it(
         await db.flush()
         assert agent.current_version_id is None
 
-        version = await publish_version(db, agent)
+        version = await publish_version(db, agent, origin="system")
         assert version.version_no == 1
         assert version.agent_id == agent.id
         assert agent.current_version_id == version.id
@@ -244,7 +244,7 @@ async def test_publish_version_increments_version_no_on_a_real_change(
         a = await db.get(m.Agent, agent.id)
         assert a is not None
         a.mission = "a brand new mission"
-        v2 = await publish_version(db, a)
+        v2 = await publish_version(db, a, origin="system")
         assert v2.version_no == 2
         assert a.current_version_id == v2.id
 
@@ -257,7 +257,7 @@ async def test_publish_version_raises_when_nothing_changed(
         a = await db.get(m.Agent, agent.id)
         assert a is not None
         with pytest.raises(NoChangesToPublish):
-            await publish_version(db, a)
+            await publish_version(db, a, origin="system")
 
 
 async def test_publish_version_writes_note_and_published_by(
@@ -273,7 +273,9 @@ async def test_publish_version_writes_note_and_published_by(
         db.add(agent)
         await db.flush()
 
-        version = await publish_version(db, agent, note="initial hire", published_by=publisher)
+        version = await publish_version(
+            db, agent, note="initial hire", published_by=publisher, origin="system"
+        )
         assert version.note == "initial hire"
         assert version.published_by == publisher
 
@@ -287,7 +289,7 @@ async def test_publish_version_audits_the_publish(app_session: AppSessionFactory
         agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Fresh")
         db.add(agent)
         await db.flush()
-        await publish_version(db, agent)
+        await publish_version(db, agent, origin="system")
         agent_id = agent.id
 
     async with app_session(tenant) as db:
@@ -317,7 +319,7 @@ async def test_resolve_version_uses_the_runs_pinned_version_when_set(
         assert a is not None
         v1_id = a.current_version_id
         a.mission = "v2 mission"
-        await publish_version(db, a)  # now current_version_id points at v2
+        await publish_version(db, a, origin="system")  # now current_version_id points at v2
 
         run = m.AgentRun(tenant_id=agent.tenant_id, agent_id=agent.id, agent_version_id=v1_id)
         db.add(run)
@@ -441,7 +443,7 @@ async def test_a_freshly_published_agent_is_not_dirty(app_session: AppSessionFac
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        await publish_version(db, a, note="v1")
+        await publish_version(db, a, note="v1", origin="system")
         status = await draft_status(db, a)
         assert status.dirty is False
         assert status.changed_fields == ()
@@ -455,7 +457,7 @@ async def test_editing_the_working_copy_makes_it_dirty_and_names_the_field(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        await publish_version(db, a, note="v1")
+        await publish_version(db, a, note="v1", origin="system")
         a.mission = "changed"
         await db.flush()
         status = await draft_status(db, a)
@@ -472,7 +474,7 @@ async def test_renaming_an_agent_never_makes_it_dirty(app_session: AppSessionFac
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        await publish_version(db, a, note="v1")
+        await publish_version(db, a, note="v1", origin="system")
         a.name = f"Renamed-{uuid.uuid4().hex[:8]}"
         await db.flush()
         status = await draft_status(db, a)
@@ -509,10 +511,10 @@ async def test_publish_meta_is_stored_but_excluded_from_the_hash(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        v1 = await publish_version(db, a, note="v1")
+        v1 = await publish_version(db, a, note="v1", origin="system")
         a.mission = "m2"
         await db.flush()
-        v2 = await publish_version(db, a, note="v2", meta={"rolled_back_from": 1})
+        v2 = await publish_version(db, a, note="v2", meta={"rolled_back_from": 1}, origin="system")
 
         assert v2.payload[META_KEY] == {"rolled_back_from": 1}
         assert version_meta(v2) == {"rolled_back_from": 1}
@@ -533,7 +535,7 @@ async def test_a_version_payload_still_holds_exactly_the_versioned_fields(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        version = await publish_version(db, a, meta={"rolled_back_from": 1})
+        version = await publish_version(db, a, meta={"rolled_back_from": 1}, origin="system")
         assert set(version_payload(version)) == VERSIONED_FIELDS
 
 
@@ -547,7 +549,7 @@ async def test_resolve_version_hands_a_runtime_no_metadata(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        version = await publish_version(db, a, meta={"rolled_back_from": 1})
+        version = await publish_version(db, a, meta={"rolled_back_from": 1}, origin="system")
         run = m.AgentRun(
             tenant_id=agent.tenant_id,
             agent_id=a.id,
@@ -576,7 +578,7 @@ async def test_an_auto_router_affinity_write_never_makes_the_agent_dirty(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        await publish_version(db, a, note="v1")
+        await publish_version(db, a, note="v1", origin="system")
         store_agent_affinity(a, tier="strong", config_id=uuid.uuid4())
         await db.flush()
 
@@ -588,7 +590,7 @@ async def test_an_auto_router_affinity_write_never_makes_the_agent_dirty(
         assert "auto_router_affinity" not in snap["definition"]
         assert snap["definition"] == {"max_steps": 5}
         with pytest.raises(NoChangesToPublish):
-            await publish_version(db, a, note="nothing to publish")
+            await publish_version(db, a, note="nothing to publish", origin="system")
 
 
 async def test_a_version_that_still_carries_an_affinity_does_not_read_as_dirty(
@@ -600,7 +602,7 @@ async def test_a_version_that_still_carries_an_affinity_does_not_read_as_dirty(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        v1 = await publish_version(db, a, note="v1")
+        v1 = await publish_version(db, a, note="v1", origin="system")
         affinity = {"tier": "balanced", "config_id": str(uuid.uuid4())}
         v1.payload = {
             **v1.payload,
@@ -620,7 +622,7 @@ async def test_a_rollback_keeps_the_live_affinity(app_session: AppSessionFactory
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        v1 = await publish_version(db, a, note="v1")
+        v1 = await publish_version(db, a, note="v1", origin="system")
         affinity = {"tier": "strong", "config_id": str(uuid.uuid4())}
         a.definition = {"max_steps": 9, "auto_router_affinity": affinity}
         await db.flush()
@@ -647,7 +649,7 @@ async def test_skill_and_knowledge_changes_are_live_so_never_unpublished(
     async with app_session(agent.tenant_id) as db:
         a = await db.get(m.Agent, agent.id)
         assert a is not None
-        await publish_version(db, a, note="v1")
+        await publish_version(db, a, note="v1", origin="system")
         sv, _ = await _make_two_skill_versions(db, agent.tenant_id)
         db.add(
             m.SkillAssignment(
@@ -689,10 +691,10 @@ async def test_nothing_is_published_over_a_pending_hire_but_its_own_v1(
         agent = await db.get(m.Agent, agent.id)
         assert agent is not None
         with pytest.raises(AwaitingHireApproval):
-            await publish_version(db, agent)
-        v1 = await publish_version(db, agent, at_hire=True)
+            await publish_version(db, agent, origin="system")
+        v1 = await publish_version(db, agent, at_hire=True, origin="system")
         assert v1.version_no == 1
         agent.mission = "something the approver never saw"
         await db.flush()
         with pytest.raises(AwaitingHireApproval):
-            await publish_version(db, agent)
+            await publish_version(db, agent, origin="system")

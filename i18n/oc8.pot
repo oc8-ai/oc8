@@ -344,6 +344,9 @@ msgstr ""
 msgid "Add a passkey"
 msgstr ""
 
+msgid "Add a test case first."
+msgstr ""
+
 msgid "Add another provider"
 msgstr ""
 
@@ -632,6 +635,9 @@ msgstr ""
 msgid "Amount (USD)"
 msgstr ""
 
+msgid "An agent can have at most 50 test cases."
+msgstr ""
+
 msgid "An agent has at most {n} triggers on one event."
 msgstr ""
 
@@ -650,6 +656,9 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
+msgid "an earlier configuration"
+msgstr ""
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr ""
 
@@ -666,6 +675,9 @@ msgid "Another tool already has this name."
 msgstr ""
 
 msgid "Answer"
+msgstr ""
+
+msgid "Answer and tool results are only visible to people who may see this agent's runs."
 msgstr ""
 
 msgid "Answer feedback"
@@ -837,6 +849,9 @@ msgid "Archive file"
 msgstr ""
 
 msgid "Archive flow?"
+msgstr ""
+
+msgid "Archive test case"
 msgstr ""
 
 msgid "Archived"
@@ -1104,6 +1119,9 @@ msgid "Block"
 msgstr ""
 
 msgid "Block — hard stop"
+msgstr ""
+
+msgid "Block publishing"
 msgstr ""
 
 msgid "Browse content →"
@@ -2000,6 +2018,9 @@ msgstr ""
 msgid "Could not update your name."
 msgstr ""
 
+msgid "Couldn't archive the test case"
+msgstr ""
+
 msgid "Couldn't assign knowledge base"
 msgstr ""
 
@@ -2007,6 +2028,9 @@ msgid "Couldn't assign skill"
 msgstr ""
 
 msgid "Couldn't cancel run"
+msgstr ""
+
+msgid "Couldn't change the test gate"
 msgstr ""
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
@@ -2087,6 +2111,9 @@ msgstr ""
 msgid "Couldn't save instructions"
 msgstr ""
 
+msgid "Couldn't save the test case"
+msgstr ""
+
 msgid "Couldn't save the trigger"
 msgstr ""
 
@@ -2100,6 +2127,9 @@ msgid "Couldn't share the dashboard"
 msgstr ""
 
 msgid "Couldn't start run"
+msgstr ""
+
+msgid "Couldn't start the tests"
 msgstr ""
 
 msgid "Couldn't turn the skill off"
@@ -2214,6 +2244,9 @@ msgid "Cross-department handoffs — contracts, gates, provenance."
 msgstr ""
 
 msgid "CSV downloaded to your device."
+msgstr ""
+
+msgid "current configuration"
 msgstr ""
 
 msgid "Current model"
@@ -2636,6 +2669,9 @@ msgstr ""
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr ""
 
+msgid "Draft not tested yet"
+msgstr ""
+
 msgid "Draft with copilot"
 msgstr ""
 
@@ -2739,6 +2775,9 @@ msgid "Edit queued message"
 msgstr ""
 
 msgid "Edit skill"
+msgstr ""
+
+msgid "Edit test case"
 msgstr ""
 
 msgid "Edit: {name}"
@@ -2940,6 +2979,9 @@ msgid "Existing personal departments"
 msgstr ""
 
 msgid "Expand sidebar"
+msgstr ""
+
+msgid "Expectation"
 msgstr ""
 
 msgid "Expired"
@@ -3533,6 +3575,9 @@ msgstr ""
 msgid "Judge against this department's model"
 msgstr ""
 
+msgid "Judge's reason"
+msgstr ""
+
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr ""
 
@@ -3597,6 +3642,9 @@ msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
+msgstr ""
+
+msgid "Last run · "
 msgstr ""
 
 msgid "Last skipped {time}: {reason}"
@@ -3926,6 +3974,9 @@ msgstr ""
 msgid "Message"
 msgstr ""
 
+msgid "Message to the agent"
+msgstr ""
+
 msgid "Messages to this run"
 msgstr ""
 
@@ -4191,6 +4242,9 @@ msgid "New tab"
 msgstr ""
 
 msgid "New task"
+msgstr ""
+
+msgid "New test case"
 msgstr ""
 
 msgid "New trigger"
@@ -4508,6 +4562,9 @@ msgstr ""
 msgid "No template matches your search."
 msgstr ""
 
+msgid "No test cases yet. Add one to check what the agent answers."
+msgstr ""
+
 msgid "No token usage in this period."
 msgstr ""
 
@@ -4607,6 +4664,9 @@ msgstr ""
 msgid "Not enabled"
 msgstr ""
 
+msgid "Not every test passes. You can still publish."
+msgstr ""
+
 msgid "not for people"
 msgstr ""
 
@@ -4620,6 +4680,9 @@ msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr ""
 
 msgid "Not restored:"
+msgstr ""
+
+msgid "Not run yet"
 msgstr ""
 
 msgid "not set"
@@ -4803,6 +4866,9 @@ msgid "Only members who set up a second factor will be asked for it; the others 
 msgstr ""
 
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
+msgstr ""
+
+msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
 msgid "Only the beginning of the answer is shown."
@@ -4992,6 +5058,9 @@ msgid "Pages"
 msgstr ""
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
+msgstr ""
+
+msgid "Passed"
 msgstr ""
 
 msgid "Passkey or security key"
@@ -5279,10 +5348,16 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
+msgid "Publish gate"
+msgstr ""
+
 msgid "Published"
 msgstr ""
 
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Publishing is blocked until all tests pass"
 msgstr ""
 
 msgid "Push"
@@ -5741,6 +5816,9 @@ msgstr ""
 msgid "Run agent"
 msgstr ""
 
+msgid "Run all"
+msgstr ""
+
 msgid "Run details"
 msgstr ""
 
@@ -5762,10 +5840,16 @@ msgstr ""
 msgid "Run test call"
 msgstr ""
 
+msgid "Run tests"
+msgstr ""
+
 msgid "running"
 msgstr ""
 
 msgid "Running"
+msgstr ""
+
+msgid "Running · "
 msgstr ""
 
 msgid "Running a command"
@@ -5820,6 +5904,9 @@ msgid "Save current layout as preset"
 msgstr ""
 
 msgid "Save sampling settings"
+msgstr ""
+
+msgid "Save test case"
 msgstr ""
 
 msgid "Save the schedule again"
@@ -6296,6 +6383,9 @@ msgstr ""
 msgid "Similar chunks"
 msgstr ""
 
+msgid "simulated"
+msgstr ""
+
 msgid "Since"
 msgstr ""
 
@@ -6671,6 +6761,9 @@ msgstr ""
 msgid "Test an MCP connection"
 msgstr ""
 
+msgid "Test case"
+msgstr ""
+
 msgid "Test connection"
 msgstr ""
 
@@ -6680,7 +6773,31 @@ msgstr ""
 msgid "Test now"
 msgstr ""
 
+msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
 msgid "Testing…"
+msgstr ""
+
+msgid "Tests"
+msgstr ""
+
+msgid "Tests are already running."
+msgstr ""
+
+msgid "Tests are not available for this runtime"
+msgstr ""
+
+msgid "Tests check the agent's configuration; documents and skill files are not covered."
+msgstr ""
+
+msgid "Tests could not run"
+msgstr ""
+
+msgid "tests running"
+msgstr ""
+
+msgid "Tests running…"
 msgstr ""
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -7196,6 +7313,9 @@ msgstr ""
 msgid "This cannot be undone."
 msgstr ""
 
+msgid "This case has not run yet."
+msgstr ""
+
 msgid "This chat belongs to "
 msgstr ""
 
@@ -7538,6 +7658,9 @@ msgstr ""
 msgid "tool access and guardrails"
 msgstr ""
 
+msgid "Tool calls"
+msgstr ""
+
 msgid "tools"
 msgstr ""
 
@@ -7749,6 +7872,9 @@ msgid "USD per 1M tokens — managed by your platform operator"
 msgstr ""
 
 msgid "Use a backup code"
+msgstr ""
+
+msgid "Use as test case"
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
@@ -7973,6 +8099,9 @@ msgstr ""
 msgid "Wants to change something in {connection}"
 msgstr ""
 
+msgid "Warn when publishing"
+msgstr ""
+
 msgid "warning"
 msgstr ""
 
@@ -8031,6 +8160,9 @@ msgid "Weekly on {day} at {time}"
 msgstr ""
 
 msgid "Weekly oversight report"
+msgstr ""
+
+msgid "What a good answer does"
 msgstr ""
 
 msgid "What are you working on for me?"
@@ -8094,6 +8226,9 @@ msgid "When it works"
 msgstr ""
 
 msgid "When it works, then go live."
+msgstr ""
+
+msgid "When tests fail"
 msgstr ""
 
 msgid "when this agent runs"
@@ -8181,6 +8316,18 @@ msgid "Working…"
 msgstr ""
 
 msgid "Workspace starting"
+msgstr ""
+
+msgid "would ask for approval"
+msgstr ""
+
+msgid "would ask for web access"
+msgstr ""
+
+msgid "would ask the user"
+msgstr ""
+
+msgid "would need a connected account"
 msgstr ""
 
 msgid "Write the steps your Copilot should follow."

@@ -225,7 +225,8 @@ async def test_builtin_entries_capabilities_and_default_flag_pinned_per_setting(
     (see the module docstring / `BUILTIN_IN_PROCESS_CAPABILITIES` /
     `BUILTIN_ISOLATED_CAPABILITIES` in oc8.runtime.registry):
     `oc8.isolated_shell` never reaches `oc8.agent.engine.maybe_checkpoint`,
-    so the isolated built-in must not claim "checkpoints". Both are ALWAYS
+    so the isolated built-in must not claim "checkpoints" (both declare "rehearsal").
+    Both are ALWAYS
     present regardless of the setting; only which one carries
     `is_default=True` moves with it."""
 
@@ -235,8 +236,8 @@ async def test_builtin_entries_capabilities_and_default_flag_pinned_per_setting(
     monkeypatch.setattr(runtimes_module, "get_settings", lambda: _Settings())
     entries = runtimes_module._builtin_entries()
     by_name = {e.name: e for e in entries}
-    assert by_name["oc8.agent-runtime"].capabilities == ["checkpoints", "skills"]
-    assert by_name["oc8.agent-runtime-isolated"].capabilities == ["skills"]
+    assert by_name["oc8.agent-runtime"].capabilities == ["checkpoints", "skills", "rehearsal"]
+    assert by_name["oc8.agent-runtime-isolated"].capabilities == ["skills", "rehearsal"]
     assert by_name["oc8.agent-runtime"].is_default is True
     assert by_name["oc8.agent-runtime-isolated"].is_default is False
 

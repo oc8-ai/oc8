@@ -28,6 +28,7 @@ from oc8.agents.publish_hooks import (
 )
 from oc8.agents.versioning import publish_version
 from oc8.constants import ACME_TENANT_ID
+from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -58,11 +59,13 @@ async def _make_agent(db: AsyncSession, tenant: uuid.UUID) -> m.Agent:
     return agent
 
 
-def test_core_registers_no_publish_hooks() -> None:
-    """The seam stays domain-neutral. A hook shipped in core would give the
-    registry an opinion about compliance or evaluation before either subsystem
-    exists, and would make every publish in every test depend on it."""
+def test_the_app_registers_only_the_test_gate() -> None:
+    """Importing the seam registers nothing; building the app registers the
+    agent-test gate, once however often it is built."""
     assert registered_publish_hooks() == ()
+    create_app()
+    create_app()
+    assert registered_publish_hooks() == ("agent_tests",)
 
 
 async def test_hooks_run_in_registration_order(app_session: AppSessionFactory) -> None:
@@ -121,7 +124,7 @@ async def test_a_raising_hook_fails_the_publish_and_no_version_lands(
     async with app_session(tenant) as db:
         agent = await _make_agent(db, tenant)
         agent_id = agent.id
-        before = await publish_version(db, agent, note="v1")
+        before = await publish_version(db, agent, note="v1", origin="system")
         assert before.version_no == 1
 
     # Registered only now: the hook must block v2, not the v1 publish that
@@ -133,7 +136,7 @@ async def test_a_raising_hook_fails_the_publish_and_no_version_lands(
         assert reloaded is not None
         reloaded.mission = "changed"
         with pytest.raises(PublishHookFailed) as caught:
-            await publish_version(db, reloaded, note="v2")
+            await publish_version(db, reloaded, note="v2", origin="system")
         assert caught.value.hook_name == "refuse"
         assert "policy says no" in str(caught.value)
         await db.rollback()
@@ -152,3 +155,23 @@ async def test_a_raising_hook_fails_the_publish_and_no_version_lands(
         reloaded = await db.get(m.Agent, agent_id)
         assert reloaded is not None
         assert reloaded.mission == "original"
+
+
+async def test_the_worker_registers_the_test_gate() -> None:
+    """The worker publishes too (a Copilot edit applied during an agent run):
+    without the gate there, block mode would not hold for it."""
+    from typing import Any
+
+    from oc8.runtime.worker import run_worker
+
+    class _IdleQueue:
+        async def claim_stale(self, **_k: Any) -> list[Any]:
+            return []
+
+        async def dequeue(self, **_k: Any) -> None:
+            return None
+
+    assert registered_publish_hooks() == ()
+    await run_worker(_IdleQueue(), once=True)  # type: ignore[arg-type]
+    await run_worker(_IdleQueue(), once=True)  # type: ignore[arg-type]
+    assert registered_publish_hooks() == ("agent_tests",)

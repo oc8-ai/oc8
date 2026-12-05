@@ -28,6 +28,7 @@ from oc8.runtime.adapter import EchoRuntimeStub, Oc8AgentRuntime, RuntimeAdapter
 
 RUNTIME_CAPABILITY_CHECKPOINTS = "checkpoints"
 RUNTIME_CAPABILITY_SKILLS = "skills"
+RUNTIME_CAPABILITY_REHEARSAL = "rehearsal"
 
 #: The two built-in runtimes, now independently selectable (not just a
 #: tenant-wide `agent_isolation` toggle) -- see `GET /runtimes`
@@ -56,8 +57,12 @@ LIVE_ROW = _LiveRow()
 # omits `checkpoints` from its own manifest for exactly this reason. A
 # built-in entry (or an assignment) claiming a capability the agent does not
 # actually get would be a picker -- and a capability check -- that lies.
-BUILTIN_IN_PROCESS_CAPABILITIES = [RUNTIME_CAPABILITY_CHECKPOINTS, RUNTIME_CAPABILITY_SKILLS]
-BUILTIN_ISOLATED_CAPABILITIES = [RUNTIME_CAPABILITY_SKILLS]
+BUILTIN_IN_PROCESS_CAPABILITIES = [
+    RUNTIME_CAPABILITY_CHECKPOINTS,
+    RUNTIME_CAPABILITY_SKILLS,
+    RUNTIME_CAPABILITY_REHEARSAL,
+]
+BUILTIN_ISOLATED_CAPABILITIES = [RUNTIME_CAPABILITY_SKILLS, RUNTIME_CAPABILITY_REHEARSAL]
 
 
 def _isolated_runtime() -> type[RuntimeAdapter]:
@@ -220,6 +225,27 @@ async def resolve_runtime_plugin(
     if resolved is None:
         raise RuntimeResolutionError(f"runtime {ref!r} is not installed/enabled for this tenant")
     return resolved
+
+
+async def runtime_supports_rehearsal(
+    db: AsyncSession,
+    agent: m.Agent,
+    *,
+    runtime_ref: _LiveRow | str | None = LIVE_ROW,
+) -> bool:
+    """Whether the agent's runtime honours rehearsal runs (simulating every
+    call that is not provably read-only). Only the two built-ins do: a plugin
+    runtime is refused even when its manifest declares `rehearsal`, because
+    that is a self-declaration nothing verifies, and a runtime that does not
+    actually simulate would execute real side effects.
+
+    `runtime_ref` overrides the live row's value -- the executor passes the
+    ref pinned in the suite's frozen payload, so a runtime switched after the
+    suite started cannot slip in. `db` stays in the signature so callers do
+    not change when a verified plugin contract exists."""
+    del db
+    ref = agent.runtime_ref if isinstance(runtime_ref, _LiveRow) else runtime_ref
+    return not ref or ref in _BUILTIN_RUNTIME_REFS
 
 
 def runs_shell_work(agent: m.Agent, *, runtime_ref: _LiveRow | str | None = LIVE_ROW) -> bool:

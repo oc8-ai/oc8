@@ -85,6 +85,9 @@ _ORIGIN_LABELS: dict[str, str] = {
     "event": "trigger",
     "manual": "manual run",
     "handoff": "handoff",
+    # A rehearsal (test run) is started by a member, like a manual run, and the
+    # agent is tested as it will run: it is not told it is being tested.
+    "rehearsal": "manual run",
 }
 
 

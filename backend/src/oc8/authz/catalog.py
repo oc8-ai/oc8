@@ -80,6 +80,13 @@ _PROSE: Final[dict[str, tuple[str, str, str, str]]] = {
         "View agents",
         "Sees every agent in the tenant, including its tool narrowing.",
     ),
+    "agent_test_gate:manage": (
+        "Testsperre festlegen",
+        "Legt fest, ob nicht bestandene Tests eines Agenten beim Veröffentlichen "
+        "nur warnen oder das Veröffentlichen sperren.",
+        "Set the test gate",
+        "Decides whether an agent's failing tests only warn at publishing or block it.",
+    ),
     "agent_version:publish": (
         "Konfiguration veröffentlichen",
         "Macht die bearbeitete Konfiguration eines Agenten zur laufenden Version "
