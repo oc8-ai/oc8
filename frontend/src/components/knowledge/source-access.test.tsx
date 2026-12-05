@@ -18,6 +18,7 @@ import {
   FollowSourceAccessToggle,
   SourceAccessHintNotice,
   SourceAccessSummary,
+  sourceHoldsDocuments,
 } from "@/components/knowledge/source-access";
 
 const FOLLOWING = {
@@ -234,5 +235,25 @@ describe("SourceAccessHintNotice", () => {
   it("says nothing without a hint", () => {
     const { container } = render(<SourceAccessHintNotice hint={null} />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("sourceHoldsDocuments", () => {
+  it("trusts the access report when the stored count reads 0", () => {
+    expect(sourceHoldsDocuments({ docCount: 0, accessReport: FOLLOWING.accessReport })).toBe(true);
+    expect(
+      sourceHoldsDocuments({
+        docCount: 0,
+        accessReport: { ...FOLLOWING.accessReport, withAccess: 0, hiddenTotal: 3 },
+      }),
+    ).toBe(true);
+    expect(sourceHoldsDocuments({ docCount: 2, accessReport: null })).toBe(true);
+    expect(
+      sourceHoldsDocuments({
+        docCount: 0,
+        accessReport: { ...FOLLOWING.accessReport, withAccess: 0, hiddenTotal: 0 },
+      }),
+    ).toBe(false);
+    expect(sourceHoldsDocuments({ docCount: undefined, accessReport: null })).toBe(false);
   });
 });

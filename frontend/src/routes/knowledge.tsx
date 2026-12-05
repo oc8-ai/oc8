@@ -47,7 +47,9 @@ import { ScopePicker, type ScopeItem } from "@/components/knowledge/scope-picker
 import {
   FollowSourceAccessToggle,
   SourceAccessSummary,
+  sourceHoldsDocuments,
 } from "@/components/knowledge/source-access";
+import { describeCron } from "@/lib/describe-cron";
 import {
   CONSENT_PREFIX,
   JOB_TERMINAL_STATUSES,
@@ -379,7 +381,10 @@ export function SourcesTab({
               <dl className="mt-4 grid grid-cols-2 gap-2 text-xs">
                 <Stat label="Last sync" value={s.lastSync ?? "—"} />
                 <Stat label="Documents" value={s.docCount ? s.docCount.toLocaleString() : "—"} />
-                <Stat label="Schedule" value={s.schedule ?? "—"} />
+                <Stat
+                  label="Schedule"
+                  value={s.scheduleCron ? describeCron(s.scheduleCron, t) : "—"}
+                />
                 <Stat
                   label="Sensitivity"
                   value={sens ? <span style={{ color: sens.color }}>{sens.label}</span> : "—"}
@@ -712,7 +717,7 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
         <FollowSourceAccessToggle
           checked={followAccess}
           saved={savedFollow}
-          holdsDocuments={(source.docCount ?? 0) > 0}
+          holdsDocuments={sourceHoldsDocuments(source)}
           sweepsAccess={!!connector.sweepsAccess}
           onChange={setFollowAccess}
         />
