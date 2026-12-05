@@ -150,12 +150,14 @@ from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
 from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_identity
+from oc8.agent.view_images import CARRIED_KEY as CARRIED_IMAGES_KEY
 from oc8.agent.view_images import (
     NO_VISION_TIER,
     VIEW_IMAGES,
     VISION_KEY,
     cap_stored_viewed_images,
     cap_viewed_images,
+    carried_images_content,
     config_sees_images,
     drop_viewed_images,
     holds_images,
@@ -2076,6 +2078,14 @@ async def _step(
                 # whole, over what the listing merged into the run.
                 ctx["tool_notices"] = listed_notices
         ctx["tool_schemas"] = tool_schemas_raw
+
+    # A resumed leg's first step: the images the run viewed before the pause
+    # (`oc8.runtime.isolated`), as one user message after the resume
+    # instruction -- shown only to a model that sees images, else dropped.
+    carried_images = ctx.pop(CARRIED_IMAGES_KEY, None)
+    if vision and (carried_content := carried_images_content(carried_images)):
+        transcript.append({"role": "user", "content": carried_content})
+        cap_stored_viewed_images(transcript, ctx.get(PENDING_IMAGES_KEY))
 
     # The images view_images queued during the last /tools: ONE user message,
     # after every tool result of that turn -- no provider takes an image in a

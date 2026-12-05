@@ -66,6 +66,9 @@ FROM_RUN_FILES = "run_files"
 #: waiting for the next step.
 VISION_KEY = "vision"
 PENDING_KEY = "pending_images"
+#: The run-context key for the images a leg viewed before it paused, shown
+#: again at the start of the leg that resumes it (`carried_images_content`).
+CARRIED_KEY = "carried_images"
 
 #: Said in place of a viewed image when no tier of an Auto config that can
 #: see images is available -- and only then.
@@ -314,6 +317,63 @@ def viewed_images_content(
     return content
 
 
+def _carried_entry(path: Any, raw: Any) -> dict[str, str] | None:
+    """One carried image `{path, content_type, data_b64}`, checked as a
+    shell's image is (`_refusal`), or None when it cannot be shown."""
+    checked = _refusal(raw)
+    if isinstance(checked, str):
+        return None
+    _data, content_type = checked
+    return {"path": str(path or ""), "content_type": content_type, "data_b64": str(raw)}
+
+
+def carry_viewed_images(transcript: Sequence[Any], pending: Any) -> list[dict[str, str]]:
+    """The newest `KEEP_VIEWED_IMAGES` images a leg viewed -- in its
+    transcript (JSON form), then those still queued -- to show again when
+    the run resumes on a fresh conversation."""
+    entries: list[dict[str, str]] = []
+    for i, j in _viewed_slots(transcript):
+        part = transcript[i]["content"][j]
+        entry = _carried_entry(part.get("path"), part.get("data"))
+        if entry is not None:
+            entries.append(entry)
+    for queued in pending if isinstance(pending, list) else []:
+        if isinstance(queued, Mapping) and queued.get("data_b64"):
+            entry = _carried_entry(queued.get("path"), queued.get("data_b64"))
+            if entry is not None:
+                entries.append(entry)
+    return entries[-KEEP_VIEWED_IMAGES:]
+
+
+def carried_images_content(carried: Any) -> list[dict[str, Any]]:
+    """The one user message, in the transcript's JSON form, that shows a
+    resumed leg the images its run viewed before the pause -- marked as
+    viewed images, so the transcript budget counts them. Empty when none
+    can be shown."""
+    entries = [
+        entry
+        for raw in (carried if isinstance(carried, list) else [])[-KEEP_VIEWED_IMAGES:]
+        if isinstance(raw, Mapping)
+        and (entry := _carried_entry(raw.get("path"), raw.get("data_b64"))) is not None
+    ]
+    if not entries:
+        return []
+    paths = ", ".join(entry["path"] for entry in entries)
+    return [
+        {"type": "text", "text": f"Images you viewed before the pause: {paths}"},
+        *(
+            {
+                "type": "image",
+                "data": entry["data_b64"],
+                "content_type": entry["content_type"],
+                "source": SOURCE,
+                "path": entry["path"],
+            }
+            for entry in entries
+        ),
+    ]
+
+
 def _viewed_slots(transcript: Sequence[Any]) -> list[tuple[int, int]]:
     slots: list[tuple[int, int]] = []
     for i, message in enumerate(transcript):
@@ -459,8 +519,13 @@ def viewed_images_parts(
 ) -> list[ContentPart]:
     """`viewed_images_content` as message parts: the one user message the
     engine appends after the turn's tool results."""
+    return _as_parts(viewed_images_content(pending, refusal))
+
+
+def _as_parts(content: Sequence[Mapping[str, Any]]) -> list[ContentPart]:
+    """Message content in the transcript's JSON form, as message parts."""
     parts: list[ContentPart] = []
-    for part in viewed_images_content(pending, refusal):
+    for part in content:
         if part.get("type") == "image":
             parts.append(
                 ImagePart(
@@ -472,6 +537,27 @@ def viewed_images_parts(
         else:
             parts.append(TextPart(text=str(part.get("text", ""))))
     return parts
+
+
+def carry_viewed_image_parts(messages: Sequence[NeutralMessage]) -> list[dict[str, str]]:
+    """`carry_viewed_images` for the engine's messages: the newest
+    `KEEP_VIEWED_IMAGES` viewed images, base64 as the run context stores
+    them, none over `MAX_IMAGE_BYTES`."""
+    entries: list[dict[str, str]] = []
+    for i, j in _viewed_part_slots(messages):
+        part = messages[i].content[j]
+        assert isinstance(part, ImagePart)
+        if len(part.data) > MAX_IMAGE_BYTES:
+            continue
+        entry = _carried_entry(part.viewed_path, base64.b64encode(part.data).decode())
+        if entry is not None:
+            entries.append(entry)
+    return entries[-KEEP_VIEWED_IMAGES:]
+
+
+def carried_images_parts(carried: Any) -> list[ContentPart]:
+    """`carried_images_content` as message parts, for the engine."""
+    return _as_parts(carried_images_content(carried))
 
 
 def _viewed_part_slots(messages: Sequence[NeutralMessage]) -> list[tuple[int, int]]:

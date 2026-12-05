@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.engine import CancelCheck, InboxCheck, RunResult, _max_steps, open_run_task
 from oc8.agent.rehearsal import is_rehearsal
+from oc8.agent.view_images import CARRIED_KEY, PENDING_KEY, carry_viewed_images
 from oc8.agents.versioning import resolve_version
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
@@ -312,12 +313,21 @@ class DockerIsolatedRuntime:
                 # tool result -- which providers reject. After an answer it
                 # would also never show the model the answer: the preamble,
                 # built from the task text, only runs on an empty transcript.
+                # What the agent looked at with view_images is not lost with
+                # the old conversation: the newest few images -- in it, or
+                # queued for its next step -- are shown again after the new
+                # leg's resume instruction (the first /step of the leg).
+                carried = carry_viewed_images(ctx.get("transcript") or [], ctx.get(PENDING_KEY))
+                if carried:
+                    ctx[CARRIED_KEY] = carried
+                else:
+                    ctx.pop(CARRIED_KEY, None)
                 ctx["transcript"] = []
                 ctx["steps"] = 0
                 ctx.pop("isolated_result", None)
                 # Images view_images queued for the old conversation would be
                 # flushed into the new one, after no call of it.
-                ctx.pop("pending_images", None)
+                ctx.pop(PENDING_KEY, None)
                 # And a fresh steps-left warning and same-tool streak, as the
                 # in-process engine's new Harness has on every leg: the leg
                 # before may have used both up.
