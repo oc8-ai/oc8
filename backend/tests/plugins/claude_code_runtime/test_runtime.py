@@ -935,6 +935,8 @@ async def test_the_run_token_is_never_put_on_the_command_line(
 
     token = spec.env["ANTHROPIC_AUTH_TOKEN"]
     assert token, "sanity: the run really does mint a token"
+    # The same token, for the command that pulls a fetched file (mcp_gateway).
+    assert spec.env["OC8_TOKEN"] == token
     assert not any(token in arg for arg in spec.command), "the JWT is exposed via docker inspect"
 
     assert not _MCP_CONFIG_PATH.startswith(_CLAUDE_CONFIG_DIR + "/"), (

@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from python_multipart.multipart import MultipartParser, parse_options_header
 from sqlalchemy import select, text
@@ -4731,6 +4731,48 @@ def _workspace_files(
             f"file id {entry.file_id}.]"
         )
     return placed, lines
+
+
+# ------------------------------------------------------------------ run files
+
+
+@router.get(
+    "/internal/agent/{run_id}/files/{file_id}",
+    dependencies=[Depends(unguarded("run-scoped agent token, verified by the route itself"))],
+)
+async def get_run_file(
+    run_id: uuid.UUID,
+    file_id: uuid.UUID,
+    db: DbSession,
+    principal: CurrentPrincipal,
+) -> Response:
+    """A file of the run, for its own sandbox to pull into its workspace.
+
+    A CLI runtime's tool results reach it through the tool gateway, which
+    cannot write into the sandbox; the gateway tells the agent the command
+    that fetches each kept file from here (`oc8.api.mcp_gateway`). Only a
+    file the run itself owns, never another run's or a chat's, and no larger
+    than an isolated run's placement allows (`run_tool_files_max_bytes`).
+    Served as an opaque download."""
+    run = await _run_for_token(run_id, db, principal)
+    if RunState(run.state) in TERMINAL:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
+    row = await db.get(m.FileAttachment, file_id)
+    if (
+        row is None
+        or row.tenant_id != run.tenant_id
+        or row.owner_type != "agent_run"
+        or row.owner_id != run.id
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    if row.size_bytes > get_settings().run_tool_files_max_bytes:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large to place")
+    raw = await s3.get_object(row.bucket_key)
+    return Response(
+        content=raw,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 # --------------------------------------------------------------------- finish

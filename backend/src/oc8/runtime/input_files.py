@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import re
+import shlex
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
@@ -169,3 +172,38 @@ def input_note(inputs: InputFiles) -> str | None:
             + "."
         )
     return "\n".join(lines) or None
+
+
+#: What a name in a fetch command may hold: it is spoken in a shell command
+#: the agent runs, and the name came from a tool -- a stranger.
+_COMMAND_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+#: The most characters of a fetched file's stem in its command name.
+_COMMAND_STEM_CHARS = 80
+#: The env var a CLI sandbox carries the run's own token in.
+TOKEN_ENV = "OC8_TOKEN"
+
+
+def fetched_input_name(filename: str, file_id: uuid.UUID) -> str:
+    """The name a fetched run file gets in a CLI sandbox's ``/workspace/input/``:
+    only ``[A-Za-z0-9._-]``, never hidden, and unique by construction -- the
+    gateway cannot list the sandbox -- through the file id's first block
+    (``report-01a24543.pdf``)."""
+    stem, ext = posixpath.splitext(_safe_name(filename))
+    stem = _COMMAND_NAME_UNSAFE.sub("_", stem).strip("._-")[:_COMMAND_STEM_CHARS] or _FALLBACK_NAME
+    ext = _COMMAND_NAME_UNSAFE.sub("", ext)[:16]
+    return f"{stem}-{file_id.hex[:8]}{ext if len(ext) > 1 else ''}"
+
+
+def fetch_command(*, url: str, path: str) -> str:
+    """One shell command that pulls the run file at `url` (the run's file
+    endpoint) to `path`, authorised by the run's token from the sandbox's env
+    (`TOKEN_ENV`) -- so neither the token nor the bytes ever appear in the
+    model's text. Python's standard library only: every CLI image has it."""
+    program = (
+        "import os,urllib.request as u;"
+        f"os.makedirs({posixpath.dirname(path)!r},exist_ok=True);"
+        f"q=u.Request({url!r},headers={{'Authorization':'Bearer '+os.environ[{TOKEN_ENV!r}]}});"
+        f"open({path!r},'wb').write(u.urlopen(q).read());"
+        f"print({path!r})"
+    )
+    return f"python3 -c {shlex.quote(program)}"

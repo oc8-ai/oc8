@@ -339,6 +339,9 @@ class OpencodeRuntime:
                 # itself could surface. Pointed inside the already-writable
                 # data dir, so it is saved and restored with the session.
                 "XDG_STATE_HOME": f"{_OPENCODE_DATA_DIR}/state",
+                # The run's token, for the command a tool result gives to pull
+                # a fetched file into /workspace/input (oc8.api.mcp_gateway).
+                "OC8_TOKEN": token,
                 **_QUIET_ENV,
             },
             workdir=WORKSPACE,

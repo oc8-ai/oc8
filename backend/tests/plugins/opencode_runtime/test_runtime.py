@@ -278,6 +278,8 @@ async def test_config_points_the_custom_provider_at_oc8s_gateway(
     config = json.loads(content)
     assert config["provider"]["oc8"]["npm"] == "@ai-sdk/openai-compatible"
     assert config["provider"]["oc8"]["options"]["baseURL"].endswith("/llm/v1")
+    # The same token in the env, for the command that pulls a fetched file.
+    assert spec.env["OC8_TOKEN"] == config["provider"]["oc8"]["options"]["apiKey"]
     assert config["mcp"]["oc8"]["type"] == "remote"
     token = config["provider"]["oc8"]["options"]["apiKey"]
     assert token and config["mcp"]["oc8"]["headers"]["Authorization"] == f"Bearer {token}"
