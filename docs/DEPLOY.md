@@ -766,6 +766,18 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.48.0:** organisation-wide documents without a sign-in.
+  Migration 0156 adds `data_source.org_wide_without_sign_in` (default off).
+  **Effect of the upgrade:** a source that already follows source permissions
+  stops showing its organisation-wide documents to members without their own
+  Microsoft login and to runs without a person (scheduled, triggered, handoff
+  and flow runs) — oc8 cannot tell those members from B2B guests. People with
+  their own Microsoft login are unaffected. Where everyone in oc8 belongs to
+  your organisation, or a scheduled agent must answer from those documents, an
+  admin turns on **Show organisation-wide documents to everyone** on the data
+  source (audited as `knowledge.source_org_wide_changed`). The `microsoft365`
+  capa is 1.9.0. See
+  [Source permissions](user/ui/knowledge-source-access.md#organisation-wide-documents-without-a-sign-in).
 - **Upgrading to 0.47.0:** agent tests. Migration 0155 adds the tables
   `agent_test_case`, `agent_test_suite_run` and `agent_test_result`, the column
   `agent.test_gate` (default `warn`) and the run source `rehearsal`. A new

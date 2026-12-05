@@ -262,7 +262,12 @@ write permission for this.
 page (see *Letting people connect their Microsoft or Google account* in
 [DEPLOY.md](DEPLOY.md)). oc8 knows who a person is in Microsoft 365 only from
 their own sign-in in the same tenant — never from their e-mail address. Without
-it, a person sees only the documents the whole organisation may read.
+it, oc8 cannot tell a member from a B2B guest, so by default the person — and
+every run without a person, such as a scheduled agent — sees nothing of the
+source. Turn on **Show organisation-wide documents to everyone** on the data
+source to let them see the documents the whole organisation may read (guests
+in oc8 without their own login then see them too); see
+[Source permissions](user/ui/knowledge-source-access.md#organisation-wide-documents-without-a-sign-in).
 
 **How fast changes reach oc8.**
 
