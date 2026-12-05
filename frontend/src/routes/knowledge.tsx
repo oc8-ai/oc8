@@ -46,9 +46,10 @@ import { CredentialPicker } from "@/components/credential-picker";
 import { ScopePicker, type ScopeItem } from "@/components/knowledge/scope-picker";
 import {
   FollowSourceAccessToggle,
+  OrgWideWithoutSignInToggle,
   SourceAccessSummary,
 } from "@/components/knowledge/source-access";
-import { sourceHoldsDocuments } from "@/lib/source-access";
+import { offersOrgWideSwitch, sourceHoldsDocuments } from "@/lib/source-access";
 import { describeCron } from "@/lib/describe-cron";
 import {
   CONSENT_PREFIX,
@@ -528,6 +529,8 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
   );
   const savedFollow = source.followSourceAccess ?? false;
   const [followAccess, setFollowAccess] = useState(savedFollow);
+  const savedOrgWide = source.orgWideWithoutSignIn ?? false;
+  const [orgWide, setOrgWide] = useState(savedOrgWide);
   // Only credential-typed config keys are editable here -- bucket/prefix/etc.
   // stay out of reach through this drawer, same as the backend's own
   // deliberately-narrow PATCH contract (connector_type and the rest of
@@ -566,6 +569,7 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
         ...(Object.keys(config).length > 0 ? { config } : {}),
         // Sent only when changed: the server audits each change.
         ...(followAccess !== savedFollow ? { followSourceAccess: followAccess } : {}),
+        ...(orgWide !== savedOrgWide ? { orgWideWithoutSignIn: orgWide } : {}),
       },
       {
         onSuccess: () => {
@@ -720,6 +724,14 @@ function SourceEditDrawer({ source, onClose }: { source: DataSource; onClose: ()
           holdsDocuments={sourceHoldsDocuments(source)}
           sweepsAccess={!!connector.sweepsAccess}
           onChange={setFollowAccess}
+        />
+      )}
+      {connector && offersOrgWideSwitch(connector, followAccess) && (
+        <OrgWideWithoutSignInToggle
+          checked={orgWide}
+          saved={savedOrgWide}
+          provider={connector.requiresOauth}
+          onChange={setOrgWide}
         />
       )}
       {saveError && (
