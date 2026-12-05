@@ -421,6 +421,9 @@ msgstr "Añadir una configuración de modelo"
 msgid "Add a passkey"
 msgstr "Añadir acceso"
 
+msgid "Add a test case first."
+msgstr ""
+
 #, fuzzy
 msgid "Add another provider"
 msgstr "Añadir otro proveedor"
@@ -794,6 +797,9 @@ msgstr "Importe"
 msgid "Amount (USD)"
 msgstr "Importe (USD)"
 
+msgid "An agent can have at most 50 test cases."
+msgstr ""
+
 msgid "An agent has at most {n} triggers on one event."
 msgstr ""
 
@@ -817,6 +823,10 @@ msgid "An answer is still running — wait for it to finish."
 msgstr "Aún se está escribiendo una respuesta. Inténtalo de nuevo cuando termine."
 
 #, fuzzy
+msgid "an earlier configuration"
+msgstr "Añadir una configuración de modelo"
+
+#, fuzzy
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Un endpoint o lee o modifica, no ambas cosas:"
 
@@ -838,6 +848,9 @@ msgstr "Otra herramienta ya tiene este nombre."
 #, fuzzy
 msgid "Answer"
 msgstr "Responder"
+
+msgid "Answer and tool results are only visible to people who may see this agent's runs."
+msgstr ""
 
 #, fuzzy
 msgid "Answer feedback"
@@ -1061,6 +1074,10 @@ msgstr "Archivar archivo"
 #, fuzzy
 msgid "Archive flow?"
 msgstr "¿Archivar el flujo?"
+
+#, fuzzy
+msgid "Archive test case"
+msgstr "Archivar archivo"
 
 #, fuzzy
 msgid "Archived"
@@ -1407,6 +1424,10 @@ msgstr "Bloquear"
 #, fuzzy
 msgid "Block — hard stop"
 msgstr "Bloquear: parada total"
+
+#, fuzzy
+msgid "Block publishing"
+msgstr "Después de publicar"
 
 #, fuzzy
 msgid "Browse content →"
@@ -2585,6 +2606,10 @@ msgid "Could not update your name."
 msgstr "No se pudo actualizar tu nombre."
 
 #, fuzzy
+msgid "Couldn't archive the test case"
+msgstr "No se pudo cambiar el nombre del agente"
+
+#, fuzzy
 msgid "Couldn't assign knowledge base"
 msgstr "No se pudo asignar la base de conocimiento"
 
@@ -2595,6 +2620,10 @@ msgstr "No se pudo asignar la habilidad"
 #, fuzzy
 msgid "Couldn't cancel run"
 msgstr "No se pudo cancelar la ejecución"
+
+#, fuzzy
+msgid "Couldn't change the test gate"
+msgstr "No se pudo crear la habilidad."
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
 msgstr ""
@@ -2700,6 +2729,10 @@ msgid "Couldn't save instructions"
 msgstr "No se pudieron guardar las instrucciones"
 
 #, fuzzy
+msgid "Couldn't save the test case"
+msgstr "No se pudo guardar el preajuste."
+
+#, fuzzy
 msgid "Couldn't save the trigger"
 msgstr "No se pudo guardar el preajuste."
 
@@ -2718,6 +2751,10 @@ msgstr "No se pudo guardar el diseño de tu panel"
 #, fuzzy
 msgid "Couldn't start run"
 msgstr "No se pudo iniciar la ejecución"
+
+#, fuzzy
+msgid "Couldn't start the tests"
+msgstr "No se pudo iniciar la prueba"
 
 #, fuzzy
 msgid "Couldn't turn the skill off"
@@ -2869,6 +2906,10 @@ msgstr "Traspasos entre departamentos: contratos, controles, procedencia."
 #, fuzzy
 msgid "CSV downloaded to your device."
 msgstr "CSV descargado en tu dispositivo."
+
+#, fuzzy
+msgid "current configuration"
+msgstr "Configuración"
 
 #, fuzzy
 msgid "Current model"
@@ -3420,6 +3461,10 @@ msgid "Downloads every agent, department, run history and knowledge item this co
 msgstr "Descarga en un solo archivo todos los agentes, departamentos, historiales de ejecuciones y elementos de conocimiento de esta empresa."
 
 #, fuzzy
+msgid "Draft not tested yet"
+msgstr "Aún no hay uso registrado."
+
+#, fuzzy
 msgid "Draft with copilot"
 msgstr "Redactar con Copilot"
 
@@ -3552,6 +3597,10 @@ msgstr ""
 #, fuzzy
 msgid "Edit skill"
 msgstr "Editar habilidad"
+
+#, fuzzy
+msgid "Edit test case"
+msgstr "Tu mensaje"
 
 #, fuzzy
 msgid "Edit: {name}"
@@ -3813,6 +3862,10 @@ msgstr "todos los departamentos"
 #, fuzzy
 msgid "Expand sidebar"
 msgstr "Expandir barra lateral"
+
+#, fuzzy
+msgid "Expectation"
+msgstr "Ejecución"
 
 #, fuzzy
 msgid "Expired"
@@ -4579,6 +4632,9 @@ msgstr ""
 msgid "Judge against this department's model"
 msgstr "Evaluar con el modelo de este departamento"
 
+msgid "Judge's reason"
+msgstr ""
+
 #, fuzzy
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Se evalúa con tu número solo para esta vista: no se guarda nada."
@@ -4663,6 +4719,10 @@ msgstr ""
 
 #, fuzzy
 msgid "Last run"
+msgstr "Última ejecución"
+
+#, fuzzy
+msgid "Last run · "
 msgstr "Última ejecución"
 
 #, fuzzy
@@ -5089,6 +5149,10 @@ msgid "Message"
 msgstr "Mensaje"
 
 #, fuzzy
+msgid "Message to the agent"
+msgstr "Mensajes a esta ejecución"
+
+#, fuzzy
 msgid "Messages to this run"
 msgstr "Mensajes a esta ejecución"
 
@@ -5433,6 +5497,10 @@ msgstr "Pestaña nueva"
 
 #, fuzzy
 msgid "New task"
+msgstr "Tarea nueva"
+
+#, fuzzy
+msgid "New test case"
 msgstr "Tarea nueva"
 
 #, fuzzy
@@ -5852,6 +5920,10 @@ msgid "No template matches your search."
 msgstr "Ninguna herramienta coincide con tu búsqueda."
 
 #, fuzzy
+msgid "No test cases yet. Add one to check what the agent answers."
+msgstr "Aún no hay límites definidos. Añade uno para proteger tu presupuesto."
+
+#, fuzzy
 msgid "No token usage in this period."
 msgstr "Aún no hay chats en este proyecto."
 
@@ -5977,6 +6049,9 @@ msgstr "No entregado: esta ejecución ahora actúa en nombre de otra persona"
 msgid "Not enabled"
 msgstr "No activado"
 
+msgid "Not every test passes. You can still publish."
+msgstr ""
+
 #, fuzzy
 msgid "not for people"
 msgstr "no para personas"
@@ -5995,6 +6070,10 @@ msgstr "Aún no se ha actualizado: haz clic en Actualizar para obtener el coste 
 #, fuzzy
 msgid "Not restored:"
 msgstr "No restaurado:"
+
+#, fuzzy
+msgid "Not run yet"
+msgstr "Aún no hay uso registrado."
 
 #, fuzzy
 msgid "not set"
@@ -6233,6 +6312,9 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Solo se ofrecen modelos locales: este despliegue enruta todos los embeddings por la instancia local de Ollama, así que un modelo en la nube fallaría en cuanto se ingiriera un documento."
 
+msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
+
 #, fuzzy
 msgid "Only the beginning of the answer is shown."
 msgstr "Solo se muestra el principio de la respuesta."
@@ -6469,6 +6551,10 @@ msgstr "Página "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
+
+#, fuzzy
+msgid "Passed"
+msgstr "Contraseña"
 
 msgid "Passkey or security key"
 msgstr ""
@@ -6840,12 +6926,19 @@ msgid "Publish"
 msgstr "Publicar"
 
 #, fuzzy
+msgid "Publish gate"
+msgstr "Publicado"
+
+#, fuzzy
 msgid "Published"
 msgstr "Publicado"
 
 #, fuzzy
 msgid "Published configuration · newest first"
 msgstr "Configuración publicada · más reciente primero"
+
+msgid "Publishing is blocked until all tests pass"
+msgstr ""
 
 msgid "Push"
 msgstr ""
@@ -7436,6 +7529,10 @@ msgid "Run agent"
 msgstr "Ejecutar agente"
 
 #, fuzzy
+msgid "Run all"
+msgstr "Ejecutar llamada de prueba"
+
+#, fuzzy
 msgid "Run details"
 msgstr "Detalles de la ejecución"
 
@@ -7463,11 +7560,19 @@ msgid "Run test call"
 msgstr "Ejecutar llamada de prueba"
 
 #, fuzzy
+msgid "Run tests"
+msgstr "Ejecutar llamada de prueba"
+
+#, fuzzy
 msgid "running"
 msgstr "en ejecución"
 
 #, fuzzy
 msgid "Running"
+msgstr "En ejecución"
+
+#, fuzzy
+msgid "Running · "
 msgstr "En ejecución"
 
 #, fuzzy
@@ -7541,6 +7646,10 @@ msgstr "Guardar el diseño actual como preajuste"
 #, fuzzy
 msgid "Save sampling settings"
 msgstr "Guardar ajustes de muestreo"
+
+#, fuzzy
+msgid "Save test case"
+msgstr "Guardar título"
 
 #, fuzzy
 msgid "Save the schedule again"
@@ -8157,6 +8266,9 @@ msgstr "Iniciando sesión…"
 msgid "Similar chunks"
 msgstr "Fragmentos similares"
 
+msgid "simulated"
+msgstr ""
+
 #, fuzzy
 msgid "Since"
 msgstr "Desde"
@@ -8642,6 +8754,10 @@ msgid "Test an MCP connection"
 msgstr "Probar una conexión MCP"
 
 #, fuzzy
+msgid "Test case"
+msgstr "Falló la prueba"
+
+#, fuzzy
 msgid "Test connection"
 msgstr "Probar conexión"
 
@@ -8653,8 +8769,38 @@ msgstr "Falló la prueba"
 msgid "Test now"
 msgstr "Probar ahora"
 
+msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
 #, fuzzy
 msgid "Testing…"
+msgstr "Probando…"
+
+#, fuzzy
+msgid "Tests"
+msgstr "Probar"
+
+#, fuzzy
+msgid "Tests are already running."
+msgstr "Ya en ejecución"
+
+#, fuzzy
+msgid "Tests are not available for this runtime"
+msgstr "El detalle de pasos no está disponible para esta ejecución."
+
+msgid "Tests check the agent's configuration; documents and skill files are not covered."
+msgstr ""
+
+#, fuzzy
+msgid "Tests could not run"
+msgstr "No se pudo hacer la llamada."
+
+#, fuzzy
+msgid "tests running"
+msgstr "Seguir ejecutando"
+
+#, fuzzy
+msgid "Tests running…"
 msgstr "Probando…"
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -9317,6 +9463,10 @@ msgid "This cannot be undone."
 msgstr "Esto no se puede deshacer."
 
 #, fuzzy
+msgid "This case has not run yet."
+msgstr "Este agente aún no ha generado ningún archivo."
+
+#, fuzzy
 msgid "This chat belongs to "
 msgstr "Este chat pertenece a "
 
@@ -9755,6 +9905,10 @@ msgid "tool access and guardrails"
 msgstr "acceso a herramientas y barreras de protección"
 
 #, fuzzy
+msgid "Tool calls"
+msgstr "Llamada media a herramienta"
+
+#, fuzzy
 msgid "tools"
 msgstr "Herramientas"
 
@@ -10028,6 +10182,9 @@ msgstr "USD por 1M de tokens: gestionado por el operador de tu plataforma"
 #, fuzzy
 msgid "Use a backup code"
 msgstr "Guarda tus códigos de respaldo"
+
+msgid "Use as test case"
+msgstr ""
 
 #, fuzzy
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
@@ -10308,6 +10465,10 @@ msgid "Wants to change something in {connection}"
 msgstr ""
 
 #, fuzzy
+msgid "Warn when publishing"
+msgstr "Después de publicar"
+
+#, fuzzy
 msgid "warning"
 msgstr "advertencia"
 
@@ -10384,6 +10545,9 @@ msgstr "Semanal los {day} a las {time}"
 #, fuzzy
 msgid "Weekly oversight report"
 msgstr "Informe semanal de supervisión"
+
+msgid "What a good answer does"
+msgstr ""
 
 #, fuzzy
 msgid "What are you working on for me?"
@@ -10463,6 +10627,10 @@ msgstr "Cuándo funciona"
 #, fuzzy
 msgid "When it works, then go live."
 msgstr "Cuándo funciona"
+
+#, fuzzy
+msgid "When tests fail"
+msgstr "La llamada de prueba falló."
 
 #, fuzzy
 msgid "when this agent runs"
@@ -10572,6 +10740,21 @@ msgstr "Trabajando…"
 #, fuzzy
 msgid "Workspace starting"
 msgstr "Iniciando el espacio de trabajo"
+
+#, fuzzy
+msgid "would ask for approval"
+msgstr "Enviar para aprobación"
+
+msgid "would ask for web access"
+msgstr ""
+
+#, fuzzy
+msgid "would ask the user"
+msgstr "No se pudo enviar la respuesta"
+
+#, fuzzy
+msgid "would need a connected account"
+msgstr "Ningún miembro ha conectado aún una cuenta."
 
 msgid "Write the steps your Copilot should follow."
 msgstr ""
