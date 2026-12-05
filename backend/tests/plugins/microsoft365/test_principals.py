@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import logging
 import sys
 import uuid
 from collections.abc import Iterator
@@ -23,6 +24,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.oauth import http as oauth_http
+from oc8.oauth.errors import OAuthReauthRequired
 from tests.conftest import AppSessionFactory
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[4] / "capas" / "microsoft365"
@@ -665,3 +667,38 @@ async def test_connect_hint_counts_only_a_sign_in_in_the_sources_directory(
         )
     assert foreign == "microsoft"
     assert home is None
+
+
+async def test_a_login_that_cannot_sign_in_is_warned_about_once_without_a_traceback(
+    app_session: AppSessionFactory,
+    graph: _Graph,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every search over the source hits it: one short warning per source and
+    ten minutes, the traceback only at debug level."""
+
+    async def refuse(self: Any, scope: str | None = None) -> str:
+        raise OAuthReauthRequired("certificate not verified")
+
+    monkeypatch.setattr(_AppAuth, "token", refuse)
+    now = [1000.0]
+    monkeypatch.setattr(principals_module, "_clock", lambda: now[0])
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ds = await _org(db, tenant)
+        caplog.set_level(logging.DEBUG, logger="oc8.plugin.microsoft365.connector")
+        for _ in range(3):
+            got = await _resolver().principals_for(
+                db, tenant_id=tenant, member_id=None, data_source=ds
+            )
+            assert got == frozenset()
+        now[0] += principals_module.WARN_EVERY
+        await _resolver().principals_for(db, tenant_id=tenant, member_id=None, data_source=ds)
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert all(r.exc_info is None for r in warnings)
+    assert "certificate not verified" in warnings[0].getMessage()
+    debug = [r for r in caplog.records if r.levelno == logging.DEBUG and r.exc_info]
+    assert len(debug) == 4
