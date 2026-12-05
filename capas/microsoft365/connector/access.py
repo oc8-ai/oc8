@@ -217,6 +217,10 @@ class AccessRun:
             self._gaps.setdefault(reason, set()).add(source_uri)
         return result
 
+    def note_gap(self, reason: str, source_uri: str) -> None:
+        """Count a document left hidden for `reason` outside a permission read."""
+        self._gaps.setdefault(reason, set()).add(source_uri)
+
     def report(self) -> dict[str, int]:
         return {reason: len(uris) for reason, uris in sorted(self._gaps.items())}
 

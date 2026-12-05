@@ -314,3 +314,44 @@ async def test_sweep_without_auth_is_a_connector_error() -> None:
     with pytest.raises(ConnectorError):
         async for _ in connector.sweep_access(CONFIG, None, [_uri("i1")]):
             pass
+
+
+async def test_one_unreadable_item_does_not_stop_the_sweep(graph: Any) -> None:
+    """A server error on one item's own read says nothing about the items
+    after it: that item is not yielded (core hides it) and counted, and the
+    sweep goes on, so the items sorted after it are still swept."""
+    tenant = _Tenant({"i1": "qx-1", "i2": "qx-2", "i3": "qx-3"}, ["alice"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1.0/drives/d1/items/i1":
+            return httpx.Response(500, text="boom")
+        if request.url.path == "/v1.0/drives/d1/items/i2":
+            return httpx.Response(200, text="not json")
+        return tenant(request)
+
+    graph(handler)
+    connector = Microsoft365FilesConnector()
+    auth = FakeAuth()
+    out = {
+        uri: (access, digest)
+        async for uri, access, digest in connector.sweep_access(
+            CONFIG, auth, [_uri("i1"), _uri("i2"), _uri("i3")]
+        )
+    }
+
+    assert set(out) == {_uri("i3")}
+    assert connector.access_gaps(auth) == {"permission_read_failed": 2}
+
+
+async def test_an_expired_token_fails_the_sweep(graph: Any) -> None:
+    tenant = _Tenant({"i1": "qx-1"}, ["alice"])
+    graph(
+        lambda request: (
+            httpx.Response(401, text="expired")
+            if request.url.path == "/v1.0/drives/d1/items/i1"
+            else tenant(request)
+        )
+    )
+
+    with pytest.raises(ConnectorError, match="401"):
+        await _sweep([_uri("i1")])

@@ -58,7 +58,14 @@ from oc8.knowledge.connectors.base import (
 )
 from oc8.oauth.http import get_client
 
-from .access import AccessRun, GraphSession, _file_uri, _parse_file_uri
+from .access import (
+    PERMISSION_READ_FAILED,
+    RETRY_STATUSES,
+    AccessRun,
+    GraphSession,
+    _file_uri,
+    _parse_file_uri,
+)
 from .principals import MicrosoftPrincipalResolver
 from .verify import MicrosoftAccessVerifier
 
@@ -489,9 +496,12 @@ class Microsoft365FilesConnector:
         is read again, once per sweep. Every item's `/permissions` is read,
         whatever its content hash. An item that is gone, on a drive the source
         does not configure, or not one of this connector's URIs is not yielded
-        (core hides it). A 429 or 503 is retried as `Retry-After` asks (at most
-        three attempts per request); one that persists, an expired token or
-        another server error raises, since it says nothing about the item."""
+        (core hides it). So is one whose own read fails otherwise (a server
+        error on that item, an unreadable answer): counted as
+        `permission_read_failed`, and the sweep goes on. A 429 or 503 is
+        retried as `Retry-After` asks (at most three attempts per request); one
+        that persists, or an expired token, raises, since it says nothing about
+        the item."""
         if auth is None:
             raise ConnectorError("microsoft365 requires an Azure AD app registration connection")
         headers = await _auth_header(auth)
@@ -509,9 +519,24 @@ class Microsoft365FilesConnector:
             )
             if resp.status_code in (403, 404, 410):
                 continue
-            if resp.status_code != 200:
+            if resp.status_code == 401 or resp.status_code in RETRY_STATUSES:
+                # The token or the whole library, not this item: the sweep fails.
                 raise _api_error(resp.status_code, resp.text)
-            meta = resp.json()
+            try:
+                meta = resp.json() if resp.status_code == 200 else None
+            except ValueError:
+                meta = None
+            if meta is None:
+                # This one item could not be read: not yielded, so core hides
+                # it, and counted; the sweep goes on to the items after it.
+                logger.warning(
+                    "microsoft365: access sweep could not read item %s in drive %s (HTTP %s)",
+                    item_id,
+                    drive_id,
+                    resp.status_code,
+                )
+                run.note_gap(PERMISSION_READ_FAILED, uri)
+                continue
             if not isinstance(meta, dict) or not _is_file(meta):
                 continue
             access = await run.access(drive_id=drive_id, item_id=item_id, source_uri=uri)
