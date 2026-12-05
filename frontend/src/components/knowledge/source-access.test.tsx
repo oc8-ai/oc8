@@ -92,6 +92,30 @@ describe("SourceAccessSummary", () => {
     expect(screen.getByText("Noch keine Rechteprüfung.")).toBeInTheDocument();
   });
 
+  it("names the source's own permission schedule instead of the nightly check", () => {
+    render(
+      <SourceAccessSummary
+        source={{ ...FOLLOWING, accessScheduleCron: "0 */4 * * *" }}
+        provider="microsoft"
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Access follows SharePoint permissions; content changes apply within every 15 minutes, permission changes by the next permission check (every 4 hours).",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("names the source's own permission schedule in German too", () => {
+    lang = "de";
+    render(<SourceAccessSummary source={{ ...FOLLOWING, accessScheduleCron: "30 2 * * *" }} />);
+    expect(
+      screen.getByText(
+        "Zugriff folgt den Berechtigungen der Quelle; Inhaltsänderungen gelten nach alle 15 Minuten, Rechteänderungen nach der nächsten Rechteprüfung (täglich um 2:30 Uhr).",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("shows nothing for a source that does not follow permissions", () => {
     const { container } = render(
       <SourceAccessSummary source={{ ...FOLLOWING, followSourceAccess: false }} />,

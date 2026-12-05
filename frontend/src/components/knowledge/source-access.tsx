@@ -13,7 +13,10 @@ import type { AccessReport, DataSource, SourceAccessHint } from "@/lib/mock-data
 type Translate = ReturnType<typeof useT>;
 
 interface ProviderCopy {
+  /** The card line with the nightly default permission check. */
   line: (t: Translate) => string;
+  /** The card line when the source has its own permission schedule. */
+  scheduledLine: (t: Translate) => string;
   connect: (t: Translate) => string;
 }
 
@@ -23,6 +26,11 @@ const PROVIDER_COPY: Record<string, ProviderCopy> = {
       t(
         "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check.",
         "Zugriff folgt den SharePoint-Berechtigungen; Inhaltsänderungen gelten nach {interval}, Rechteänderungen nach der nächsten nächtlichen Prüfung.",
+      ),
+    scheduledLine: (t) =>
+      t(
+        "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval}).",
+        "Zugriff folgt den SharePoint-Berechtigungen; Inhaltsänderungen gelten nach {interval}, Rechteänderungen nach der nächsten Rechteprüfung ({accessInterval}).",
       ),
     connect: (t) =>
       t(
@@ -37,6 +45,11 @@ const GENERIC_COPY: ProviderCopy = {
     t(
       "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check.",
       "Zugriff folgt den Berechtigungen der Quelle; Inhaltsänderungen gelten nach {interval}, Rechteänderungen nach der nächsten nächtlichen Prüfung.",
+    ),
+  scheduledLine: (t) =>
+    t(
+      "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval}).",
+      "Zugriff folgt den Berechtigungen der Quelle; Inhaltsänderungen gelten nach {interval}, Rechteänderungen nach der nächsten Rechteprüfung ({accessInterval}).",
     ),
   connect: (t) =>
     t(
@@ -55,6 +68,23 @@ function syncInterval(scheduleCron: string | null | undefined, t: Translate): st
   if (!scheduleCron) return t("manual sync", "manuellem Sync");
   const words = describeCron(scheduleCron, t);
   return words.charAt(0).toLowerCase() + words.slice(1);
+}
+
+/** The card line: the nightly copy for the default permission check, the
+ *  source's own permission schedule in words when it has one. */
+function accessLine(
+  source: { scheduleCron?: string | null; accessScheduleCron?: string | null },
+  provider: string | null | undefined,
+  t: Translate,
+): string {
+  const copy = copyFor(provider);
+  const interval = syncInterval(source.scheduleCron, t);
+  if (!source.accessScheduleCron) return fill(copy.line(t), { interval });
+  const words = describeCron(source.accessScheduleCron, t);
+  return fill(copy.scheduledLine(t), {
+    interval,
+    accessInterval: words.charAt(0).toLowerCase() + words.slice(1),
+  });
 }
 
 function hiddenReasonLabel(reason: string, t: Translate): string {
@@ -97,6 +127,7 @@ export function SourceAccessSummary({
     DataSource,
     | "followSourceAccess"
     | "scheduleCron"
+    | "accessScheduleCron"
     | "accessReport"
     | "lastAccessSweepAt"
     | "lastAccessSweepStatus"
@@ -113,9 +144,7 @@ export function SourceAccessSummary({
     >
       <p className="flex gap-1.5 text-foreground">
         <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-        <span>
-          {fill(copyFor(provider).line(t), { interval: syncInterval(source.scheduleCron, t) })}
-        </span>
+        <span>{accessLine(source, provider, t)}</span>
       </p>
       {report && (
         <p>
