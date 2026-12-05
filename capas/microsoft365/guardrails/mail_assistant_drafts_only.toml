@@ -5,7 +5,7 @@
 kind = "library"
 key = "mail_assistant_drafts_only"
 label = "Mail assistant, drafts only"
-summary = "Reads and drafts, but never sends on its own — mail_send and mail_reply are unreachable entirely, not merely approval-gated."
+summary = "Reads and drafts, but never sends on its own — mail_send, mail_reply, mail_reply_all, mail_forward and mail_send_draft are unreachable entirely, not merely approval-gated."
 use_case = "mail"
 read = true
 modify = true

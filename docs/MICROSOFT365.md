@@ -320,14 +320,17 @@ channel ID and has no mailbox.
 **Mail signature** on the form is added once at the end of every new mail,
 reply, reply-all and forward the agent writes (`mail_send`, `mail_reply`,
 `mail_reply_all`, `mail_forward`, `mail_create_draft`, `mail_update_draft`).
-It is never added twice: a body that already holds it is left alone.
+It is never added twice: a body that already ends with it is left alone (a
+signature with no text, an image only, is always added).
 
 - Plain text or simple HTML. HTML is cut down to the same allow-list as an HTML
   mail body (no scripts, styles or event handlers); its own images may stay,
   so a logo can be linked. On a plain-text mail an HTML signature is added as
   its text.
-- The field is one line: write `\n` for a line break, e.g.
-  `Best regards\nAnna Example\nContoso GmbH`.
+- The field is one line: in plain text write `\n` for a line break, e.g.
+  `Best regards\nAnna Example\nContoso GmbH`. In an HTML signature write
+  `<br>` (HTML ignores line breaks): `<p>Best regards<br><b>Anna Example</b></p>`.
+  A signature counts as HTML only when it uses one of the allowed tags.
 - It is one signature per connection, kept as the bridge's `MAIL_SIGNATURE`
   environment variable. Leave the field empty for none.
 
@@ -337,10 +340,14 @@ breaks, bold/italic/underline, lists, tables, headings, quotes, links to
 or already shown by the quoted original. Anything else, remote images (a
 tracking pixel) included, is removed before the mail is sent.
 
-Reply-all (`mail_reply_all`) and sending a stored draft (`mail_send_draft`)
+A reply (`mail_reply`, which goes to a mail's Reply-To when it has one),
+a reply-all (`mail_reply_all`) and sending a stored draft (`mail_send_draft`)
 take `recipients`, every address the mail goes to. The call is refused, and
 nothing sent, unless it matches whom the mail would really reach, so an
-approval card always shows everyone a mail goes to.
+approval card always shows everyone a mail goes to. `mail_send_draft` also
+takes the draft's `subject` and `body`, and is refused when the stored draft
+says something else. An HTML draft keeps only images that the sent or received
+mails of its conversation already show.
 
 ---
 

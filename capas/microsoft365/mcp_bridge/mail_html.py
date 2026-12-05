@@ -72,7 +72,11 @@ _DROP_CONTENT = frozenset(
 )
 _SAFE_HREF = re.compile(r"(?i)^(?:https?://|mailto:)")
 _CONTROL = re.compile(r"[\x00-\x20\x7f]")
-_TAG = re.compile(r"<[a-zA-Z][^>]*>")
+#: Markup this module keeps: text holding none of it is not HTML.
+_TAG = re.compile(
+    r"<\s*/?\s*(?:" + "|".join(sorted(_ALLOWED, key=len, reverse=True)) + r")(?:\s[^>]*)?/?>",
+    re.IGNORECASE,
+)
 
 
 class _Sanitizer(HTMLParser):

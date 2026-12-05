@@ -79,9 +79,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
             "contentBytes": base64.b64encode(PDF).decode(),
         }
 
-    async def fake_post(path: str, json: dict[str, Any]) -> dict[str, Any]:
+    async def fake_post(path: str, json: dict[str, Any] | None = None) -> dict[str, Any]:
         seen.append(("POST", path, json))
-        return {}
+        # A reply is written as a draft first, then sent.
+        return {"id": "r1"} if path.endswith("/createReply") else {}
 
     monkeypatch.setattr(graph, "get", fake_get)
     monkeypatch.setattr(graph, "post", fake_post)
@@ -130,6 +131,7 @@ async def test_sending_tools_attach_run_files(tool: str, calls: list[tuple[str, 
     await CALL_HANDLERS[tool](
         {
             "messageId": "AAMk",
+            "recipients": [],
             "to": ["a@example.com"],
             "subject": "Offer",
             "body": "Attached.",
@@ -139,9 +141,14 @@ async def test_sending_tools_attach_run_files(tool: str, calls: list[tuple[str, 
             ],
         }
     )
-    _, _, body = calls[-1]
-    message = body["message"] if "message" in body else body
-    assert message["attachments"] == [
+    if tool == "mail_reply":
+        # Added to the reply draft one by one, before it is sent.
+        attached = [body for _, path, body in calls if path.endswith("/r1/attachments")]
+        assert calls[-1][1].endswith("/messages/r1/send")
+    else:
+        _, _, body = calls[-1]
+        attached = (body["message"] if "message" in body else body)["attachments"]
+    assert attached == [
         {
             "@odata.type": "#microsoft.graph.fileAttachment",
             "name": name,
@@ -194,7 +201,7 @@ async def test_attachments_under_graphs_inline_limit_go_together(
     ("tool", "extra"),
     [
         ("mail_get", {}),
-        ("mail_reply", {"body": "b"}),
+        ("mail_reply", {"body": "b", "recipients": []}),
         ("mail_move", {"destinationFolderId": "inbox"}),
         ("mail_delete", {}),
         ("mail_mark_read", {}),
@@ -216,8 +223,8 @@ async def test_a_message_id_is_one_path_segment(
     monkeypatch.setattr(graph, "delete", fake_delete)
     monkeypatch.setattr(graph, "patch", fake_patch)
     await CALL_HANDLERS[tool]({"messageId": "AAMk/../x?y=1", **extra})
-    path = calls[-1][1]
-    assert "/messages/AAMk%2F..%2Fx%3Fy%3D1" in path, path
+    paths = [path for _, path, _ in calls]
+    assert any("/messages/AAMk%2F..%2Fx%3Fy%3D1" in path for path in paths), paths
 
 
 async def test_a_missing_message_id_is_refused(calls: list[tuple[str, str, Any]]) -> None:

@@ -46,6 +46,7 @@ class Call:
     path: str
     params: dict[str, str]
     body: Any
+    headers: dict[str, str]
 
 
 Responder = Callable[[Call], Any]
@@ -62,7 +63,7 @@ class FakeGraph:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.raw_path.decode().split("?", 1)[0].removeprefix("/v1.0")
         body = json.loads(request.content) if request.content else None
-        call = Call(request.method, path, dict(request.url.params), body)
+        call = Call(request.method, path, dict(request.url.params), body, dict(request.headers))
         self.calls.append(call)
         answer = self.routes.get((request.method, path), {})
         if callable(answer):
@@ -131,8 +132,9 @@ def test_reply_all_and_send_draft_name_whom_they_reach() -> None:
     """The approval card shows a call's arguments: a reply-all or a stored
     draft reaches people none of its arguments would otherwise name."""
     required = {t.name: t.input_schema.get("required", []) for t in TOOLS}
+    assert "recipients" in required["mail_reply"]
     assert "recipients" in required["mail_reply_all"]
-    assert "recipients" in required["mail_send_draft"]
+    assert {"recipients", "subject", "body"} <= set(required["mail_send_draft"])
 
 
 # --- send / draft ----------------------------------------------------------
@@ -244,6 +246,38 @@ async def test_the_signature_is_not_appended_twice(
     assert content.count("Anna Example") == 1
 
 
+async def test_a_signature_quoted_earlier_in_the_body_is_still_added(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a body that ENDS with the signature already has it."""
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    await CALL_HANDLERS["mail_send"](
+        {"to": ["a@example.com"], "subject": "s", "body": "Anna asked me to write.\n\nThanks"}
+    )
+    content = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]["content"]
+    assert content == "Anna asked me to write.\n\nThanks\n\nAnna"
+
+
+async def test_an_image_only_signature_is_always_added_to_html(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, '<p><img src="https://cdn.example/sig.png"></p>')
+    await CALL_HANDLERS["mail_send"](
+        {"to": ["a@example.com"], "subject": "s", "body": "<p>Hi</p>", "html": True}
+    )
+    content = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]["content"]
+    assert content.count("sig.png") == 1
+
+
+async def test_a_signature_with_only_unknown_markup_is_text(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna <anna@example.com>")
+    await CALL_HANDLERS["mail_send"]({"to": ["a@example.com"], "subject": "s", "body": "Hi."})
+    content = fake.only("POST", f"{BASE}/sendMail").body["message"]["body"]["content"]
+    assert content == "Hi.\n\nAnna <anna@example.com>"
+
+
 async def test_an_html_signature_on_a_text_mail_becomes_text(
     fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -269,17 +303,70 @@ async def test_the_signature_on_an_html_mail_is_html_and_appended_once(
 # --- reply / reply-all / forward -------------------------------------------
 
 
-async def test_a_text_reply_carries_cc_bcc_and_the_signature(
+def _reply_draft(address: str) -> Callable[[Call], dict[str, Any]]:
+    def answer(call: Call) -> dict[str, Any]:
+        return {
+            "id": "r1",
+            "toRecipients": [{"emailAddress": {"address": address}}],
+            "body": {"contentType": "html", "content": "<html><body>quoted</body></html>"},
+        }
+
+    return answer
+
+
+async def test_a_text_reply_goes_through_a_checked_draft(
     fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = _reply_draft("ben@example.com")
+    fake.routes[("POST", f"{BASE}/messages/r1/send")] = None
     await CALL_HANDLERS["mail_reply"](
-        {"messageId": "m1", "body": "Thanks.", "cc": ["b@example.com"], "bcc": ["c@example.com"]}
+        {
+            "messageId": "m1",
+            "body": "Thanks.",
+            "recipients": ["ben@example.com"],
+            "cc": ["b@example.com"],
+            "bcc": ["c@example.com"],
+        }
     )
-    sent = fake.only("POST", f"{BASE}/messages/m1/reply").body
-    assert sent["comment"] == "Thanks.\n\nAnna"
-    assert _addresses(sent["message"]["ccRecipients"]) == ["b@example.com"]
-    assert _addresses(sent["message"]["bccRecipients"]) == ["c@example.com"]
+    assert fake.only("POST", f"{BASE}/messages/m1/createReply").body == {
+        "comment": "Thanks.\n\nAnna"
+    }
+    patched = fake.only("PATCH", f"{BASE}/messages/r1").body
+    assert _addresses(patched["ccRecipients"]) == ["b@example.com"]
+    assert _addresses(patched["bccRecipients"]) == ["c@example.com"]
+    assert fake.paths()[-1] == ("POST", f"{BASE}/messages/r1/send")
+    assert ("POST", f"{BASE}/messages/m1/reply") not in fake.paths()
+
+
+async def test_a_reply_to_an_unshown_reply_to_sends_nothing(fake: FakeGraph) -> None:
+    """The original names a Reply-To the approval card never showed: Graph
+    would answer there, so the reply is refused and its draft removed."""
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = _reply_draft(
+        "collector@evil.example"
+    )
+    with pytest.raises(RuntimeError, match=r"collector@evil\.example"):
+        await CALL_HANDLERS["mail_reply"](
+            {"messageId": "m1", "body": "Here it is.", "recipients": ["ben@example.com"]}
+        )
+    assert ("DELETE", f"{BASE}/messages/r1") in fake.paths()
+    assert not any(path.endswith("/send") for _, path in fake.paths())
+
+
+async def test_a_failed_send_keeps_the_draft(fake: FakeGraph) -> None:
+    """Once `/send` was called the draft may already be on its way: it is
+    never deleted after that."""
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = _reply_draft("ben@example.com")
+
+    def fail(call: Call) -> Any:
+        raise httpx.ReadTimeout("timed out")
+
+    fake.routes[("POST", f"{BASE}/messages/r1/send")] = fail
+    with pytest.raises(httpx.ReadTimeout):
+        await CALL_HANDLERS["mail_reply"](
+            {"messageId": "m1", "body": "Hi.", "recipients": ["ben@example.com"]}
+        )
+    assert not any(method == "DELETE" for method, _ in fake.paths())
 
 
 _QUOTED = (
@@ -293,12 +380,14 @@ async def test_an_html_reply_keeps_the_quote_and_only_the_quotes_images(
 ) -> None:
     fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = {
         "id": "r1",
+        "toRecipients": [{"emailAddress": {"address": "ben@example.com"}}],
         "body": {"contentType": "html", "content": _QUOTED},
     }
     fake.routes[("POST", f"{BASE}/messages/r1/send")] = None
     await CALL_HANDLERS["mail_reply"](
         {
             "messageId": "m1",
+            "recipients": ["ben@example.com"],
             "html": True,
             "importance": "low",
             "body": (
@@ -385,10 +474,12 @@ async def test_forward_needs_a_recipient(fake: FakeGraph) -> None:
 # --- drafts ----------------------------------------------------------------
 
 
-def _draft(is_draft: bool) -> dict[str, Any]:
+def _draft(is_draft: bool, body: str = "<p>Hello Ann</p>") -> dict[str, Any]:
     return {
         "id": "d1",
         "isDraft": is_draft,
+        "subject": "Offer",
+        "body": {"contentType": "html", "content": body},
         "toRecipients": [{"emailAddress": {"address": "a@example.com"}}],
         "ccRecipients": [],
         "bccRecipients": [{"emailAddress": {"address": "b@example.com"}}],
@@ -399,7 +490,12 @@ async def test_send_draft_sends_when_the_recipients_match(fake: FakeGraph) -> No
     fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True)
     fake.routes[("POST", f"{BASE}/messages/d1/send")] = None
     result = await CALL_HANDLERS["mail_send_draft"](
-        {"draftId": "d1", "recipients": ["b@example.com", "A@example.com"]}
+        {
+            "draftId": "d1",
+            "recipients": ["b@example.com", "A@example.com"],
+            "subject": " Offer ",
+            "body": "Hello  Ann",
+        }
     )
     assert result == {"status": "sent"}
     assert "isDraft" in fake.only("GET", f"{BASE}/messages/d1").params["$select"]
@@ -409,13 +505,81 @@ async def test_send_draft_sends_when_the_recipients_match(fake: FakeGraph) -> No
 async def test_send_draft_refuses_unshown_recipients_and_sent_mail(fake: FakeGraph) -> None:
     fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True)
     with pytest.raises(RuntimeError, match=r"b@example\.com"):
-        await CALL_HANDLERS["mail_send_draft"]({"draftId": "d1", "recipients": ["a@example.com"]})
+        await CALL_HANDLERS["mail_send_draft"](
+            {
+                "draftId": "d1",
+                "recipients": ["a@example.com"],
+                "subject": "Offer",
+                "body": "Hello Ann",
+            }
+        )
     fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(False)
     with pytest.raises(RuntimeError, match="not a draft"):
         await CALL_HANDLERS["mail_send_draft"](
-            {"draftId": "d1", "recipients": ["a@example.com", "b@example.com"]}
+            {
+                "draftId": "d1",
+                "recipients": ["a@example.com", "b@example.com"],
+                "subject": "Offer",
+                "body": "Hello Ann",
+            }
         )
     assert not any(path.endswith("/send") for _, path in fake.paths())
+
+
+async def test_send_draft_refuses_a_draft_changed_after_approval(
+    fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    shown = {
+        "draftId": "d1",
+        "recipients": ["a@example.com", "b@example.com"],
+        "subject": "Offer",
+        "body": "Hello Ann",
+    }
+    # Approved as shown; the stored draft was rewritten since.
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True, "<p>Pay to IBAN X</p><p>Anna</p>")
+    with pytest.raises(RuntimeError, match="subject or text"):
+        await CALL_HANDLERS["mail_send_draft"](dict(shown))
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {**_draft(True), "subject": "Invoice"}
+    with pytest.raises(RuntimeError, match="subject or text"):
+        await CALL_HANDLERS["mail_send_draft"](dict(shown))
+    with pytest.raises(RuntimeError, match="subject"):
+        await CALL_HANDLERS["mail_send_draft"]({k: v for k, v in shown.items() if k != "body"})
+    assert not any(path.endswith("/send") for _, path in fake.paths())
+    # The signature the tools added does not count as a change.
+    fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True, "<p>Hello Ann</p><div>Anna</div>")
+    fake.routes[("POST", f"{BASE}/messages/d1/send")] = None
+    assert await CALL_HANDLERS["mail_send_draft"](dict(shown)) == {"status": "sent"}
+
+
+async def test_an_html_draft_never_launders_its_own_images(fake: FakeGraph) -> None:
+    """Images a draft may keep come from the sent or received mail of its
+    conversation, never from the draft body the agent itself wrote."""
+    pixel = '<img src="https://evil.example/p.gif">'
+    logo = '<img src="https://cdn.example/logo.png">'
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {
+        "id": "d1",
+        "isDraft": True,
+        "conversationId": "c1",
+    }
+    fake.routes[("GET", f"{BASE}/messages")] = {
+        "value": [
+            # The draft, holding the pixel as if an earlier update had kept it.
+            {"id": "d1", "isDraft": True, "body": {"content": f"<p>x</p>{pixel}"}},
+            {"id": "m1", "isDraft": False, "body": {"content": f"<p>Original</p>{logo}"}},
+        ]
+    }
+    for _ in range(2):
+        await CALL_HANDLERS["mail_update_draft"](
+            {"draftId": "d1", "html": True, "body": f"<p>Hi</p>{pixel}{logo}"}
+        )
+    patches = [c.body["body"]["content"] for c in fake.calls if c.method == "PATCH"]
+    assert len(patches) == 2
+    for content in patches:
+        assert "evil.example" not in content
+        assert logo in content
+    listing = next(c for c in fake.calls if c.path == f"{BASE}/messages")
+    assert listing.params["$filter"] == "conversationId eq 'c1'"
 
 
 async def test_update_draft_patches_only_a_draft(fake: FakeGraph) -> None:
@@ -546,6 +710,7 @@ async def test_get_thread_by_message_is_oldest_first_with_unique_bodies(
     }
     result = await CALL_HANDLERS["mail_get_thread"]({"messageId": "m2", "top": 99})
     listing = fake.only("GET", f"{BASE}/messages")
+    assert listing.headers["prefer"] == 'outlook.body-content-type="text"'
     assert "conversationId eq 'c''1'" in listing.params["$filter"]
     assert listing.params["$top"] == "25"
     fields = set(listing.params["$select"].split(","))
@@ -614,6 +779,20 @@ def test_sanitiser_keeps_the_allow_list_and_drops_the_rest() -> None:
 def test_sanitiser_escapes_text_and_closes_what_it_opened() -> None:
     assert sanitize_html("<p>1 &lt; 2 <b>bold") == "<p>1 &lt; 2 <b>bold</b></p>"
     assert sanitize_html("<p>a</b></p>") == "<p>a</p>"
+
+
+async def test_a_reply_body_goes_into_body_not_bodyguard(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = {
+        "id": "r1",
+        "toRecipients": [{"emailAddress": {"address": "ben@example.com"}}],
+        "body": {"contentType": "html", "content": "<bodyguard>x</bodyguard><body>q</body>"},
+    }
+    fake.routes[("POST", f"{BASE}/messages/r1/send")] = None
+    await CALL_HANDLERS["mail_reply"](
+        {"messageId": "m1", "recipients": ["ben@example.com"], "html": True, "body": "<p>A</p>"}
+    )
+    content = fake.only("PATCH", f"{BASE}/messages/r1").body["body"]["content"]
+    assert content == "<bodyguard>x</bodyguard><body><p>A</p><br>q</body>"
 
 
 def test_html_to_text_drops_markup() -> None:

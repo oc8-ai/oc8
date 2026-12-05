@@ -319,6 +319,7 @@ def test_the_new_mail_tools_are_classified() -> None:
     # argument that names an address.
     assert conn.config["focus_spec"]["outward_fields"] == {
         "mail_send": ["to", "cc", "bcc"],
+        "mail_reply": ["recipients", "cc", "bcc"],
         "mail_forward": ["to", "cc"],
         "mail_reply_all": ["recipients"],
         "mail_send_draft": ["recipients"],

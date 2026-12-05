@@ -92,6 +92,8 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
             "id": "d1",
             "isDraft": True,
             "conversationId": "c1",
+            "subject": "s",
+            "body": {"contentType": "text", "content": "b"},
         }
 
     for verb in ("get", "post", "patch", "delete"):

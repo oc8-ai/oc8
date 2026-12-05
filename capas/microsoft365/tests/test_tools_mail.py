@@ -161,6 +161,8 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
             "id": "d1",
             "isDraft": True,
             "conversationId": "c1",
+            "subject": "s",
+            "body": {"contentType": "text", "content": "b"},
         }
 
     for verb in ("get", "post", "patch", "delete"):

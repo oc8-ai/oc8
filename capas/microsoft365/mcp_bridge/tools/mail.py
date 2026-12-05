@@ -58,7 +58,7 @@ _ORDER = ("receivedDateTime desc", "receivedDateTime asc")
 #: Graph refuses `$orderby` on a property its `$filter` does not start with;
 #: this clause holds for every message and puts receivedDateTime first.
 _ANY_TIME = "receivedDateTime ge 1900-01-01T00:00:00Z"
-_BODY_OPEN = re.compile(r"<body[^>]*>", re.IGNORECASE)
+_BODY_OPEN = re.compile(r"<body(\s[^>]*)?>", re.IGNORECASE)
 
 
 def _segment(value: object, label: str) -> str:
@@ -202,17 +202,24 @@ def _plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _ends_with_signature(text: str, signature_text: str) -> bool:
+    """Whether `text` already ends with the signature. A signature without
+    text (an image only) never counts as present."""
+    wanted = _plain(signature_text)
+    return bool(wanted) and _plain(text).endswith(wanted)
+
+
 def _signature_text(signature: str) -> str:
     return html_to_text(signature) if looks_like_html(signature) else signature
 
 
 def _signed_text(content: str) -> str:
-    """`content` with the signature at the end, unless it already holds it."""
+    """`content` with the signature at the end, unless it already ends with it."""
     signature = _signature()
     if not signature:
         return content
     text = _signature_text(signature)
-    if _plain(text) in _plain(content):
+    if not text.strip() or _ends_with_signature(content, text):
         return content
     return f"{content.rstrip()}\n\n{text}" if content.strip() else text
 
@@ -221,7 +228,7 @@ def _signed_html(content: str) -> str:
     signature = _signature()
     if not signature:
         return content
-    if _plain(_signature_text(signature)) in _plain(html_to_text(content)):
+    if _ends_with_signature(html_to_text(content), _signature_text(signature)):
         return content
     # The operator wrote it, so its own images (a logo) may stay.
     rendered = (
@@ -352,6 +359,7 @@ async def mail_get_thread(args: dict[str, Any]) -> Any:
             "$top": str(_top(args.get("top"), 25, 25)),
             "$select": f"{_LIGHT_FIELDS},uniqueBody",
         },
+        headers={"Prefer": 'outlook.body-content-type="text"'},
     )
     messages = [m for m in result.get("value", []) if isinstance(m, dict)]
     for item in messages:
@@ -398,7 +406,7 @@ def _into_body(quoted: str, mine: str) -> str:
     return f"{quoted[: opened.end()]}{mine}<br>{quoted[opened.end() :]}"
 
 
-async def _send_reply_draft(
+async def _finish_reply_draft(
     base: str,
     draft: dict[str, Any],
     draft_id: str,
@@ -406,9 +414,10 @@ async def _send_reply_draft(
     changes: dict[str, Any],
     files: list[dict[str, Any]],
 ) -> None:
-    """Finish a reply draft Graph created (it holds the quoted original) and
-    send it. With `html`, the agent's part goes at the top of the body; the
-    only remote images it may show are the quoted original's own."""
+    """Finish a reply draft Graph created (it holds the quoted original),
+    without sending it. With `html`, the agent's part goes at the top of the
+    body; the only remote images it may show are the quoted original's own,
+    which Graph wrote into the draft, not the agent."""
     patch = dict(changes)
     if _bool(args, "html"):
         body = _mapping(draft.get("body"))
@@ -421,51 +430,38 @@ async def _send_reply_draft(
         await graph.patch(f"{base}/messages/{draft_id}", patch)
     for file in files:
         await graph.post(f"{base}/messages/{draft_id}/attachments", file)
+
+
+async def _reply(args: dict[str, Any], action: str, what: str, changes: dict[str, Any]) -> Any:
+    """Reply through a draft: Graph creates it with the recipients it would
+    use (the sender, or a Reply-To), which must be exactly `recipients`, the
+    addresses the approval card showed. A draft that fails before `/send` is
+    removed again; once `/send` was called it is the mail, and stays."""
+    files = _graph_attachments(args)
+    message = _segment(args.get("messageId"), "messageId")
+    declared = _declared(args)
+    html = _bool(args, "html")
+    base = user_base(args)
+    create = None if html else {"comment": _signed_text(str(args.get("body") or ""))}
+    draft = await graph.post(f"{base}/messages/{message}/{action}", create)
+    draft_id = _segment(draft.get("id"), "id of the reply draft")
+    try:
+        _check_recipients(draft, declared, what)
+        await _finish_reply_draft(base, draft, draft_id, args, changes, files)
+    except Exception:
+        await _discard(base, draft_id)
+        raise
     await graph.post(f"{base}/messages/{draft_id}/send")
+    return {"status": "sent"}
 
 
 async def mail_reply(args: dict[str, Any]) -> Any:
-    files = _graph_attachments(args)
-    extras = _extras(args)
-    html = _bool(args, "html")
-    base = user_base(args)
-    message = _segment(args.get("messageId"), "messageId")
-    if not html:
-        body: dict[str, Any] = {"comment": _signed_text(str(args.get("body") or ""))}
-        changes = dict(extras)
-        if files:
-            changes["attachments"] = files
-        if changes:
-            body["message"] = changes
-        await graph.post(f"{base}/messages/{message}/reply", body)
-        return {"status": "sent"}
-    draft = await graph.post(f"{base}/messages/{message}/createReply")
-    draft_id = _segment(draft.get("id"), "id of the reply draft")
-    try:
-        await _send_reply_draft(base, draft, draft_id, args, extras, files)
-    except Exception:
-        await _discard(base, draft_id)
-        raise
-    return {"status": "sent"}
+    return await _reply(args, "createReply", "this reply", _extras(args))
 
 
 async def mail_reply_all(args: dict[str, Any]) -> Any:
-    files = _graph_attachments(args)
-    declared = _declared(args)
-    extras = _extras({"importance": args.get("importance")})
-    html = _bool(args, "html")
-    base = user_base(args)
-    message = _segment(args.get("messageId"), "messageId")
-    create = None if html else {"comment": _signed_text(str(args.get("body") or ""))}
-    draft = await graph.post(f"{base}/messages/{message}/createReplyAll", create)
-    draft_id = _segment(draft.get("id"), "id of the reply draft")
-    try:
-        _check_recipients(draft, declared, "this reply-all")
-        await _send_reply_draft(base, draft, draft_id, args, extras, files)
-    except Exception:
-        await _discard(base, draft_id)
-        raise
-    return {"status": "sent"}
+    changes = _extras({"importance": args.get("importance")})
+    return await _reply(args, "createReplyAll", "this reply-all", changes)
 
 
 async def mail_forward(args: dict[str, Any]) -> Any:
@@ -507,19 +503,38 @@ async def _draft(base: str, draft: str, fields: str) -> dict[str, Any]:
     return found
 
 
+async def _thread_images(base: str, conversation: object) -> frozenset[str]:
+    """The images the conversation's sent or received mails show: what an
+    HTML draft may keep. Never a draft's own body, which the agent wrote; a
+    new draft, alone in its conversation, may show none."""
+    if not isinstance(conversation, str) or not conversation:
+        return frozenset()
+    result = await graph.get(
+        f"{base}/messages",
+        params={
+            "$filter": f"conversationId eq {_odata(conversation)}",
+            "$select": "id,isDraft,body",
+            "$top": "25",
+        },
+    )
+    shown: set[str] = set()
+    for item in result.get("value", []):
+        if isinstance(item, dict) and item.get("isDraft") is False:
+            shown |= image_sources(str(_mapping(item.get("body")).get("content") or ""))
+    return frozenset(shown)
+
+
 async def mail_update_draft(args: dict[str, Any]) -> Any:
     base = user_base(args)
     draft_id = _segment(args.get("draftId"), "draftId")
     html = bool(_bool(args, "html"))
-    found = await _draft(base, draft_id, "id,isDraft,body" if html else "id,isDraft")
+    found = await _draft(base, draft_id, "id,isDraft,conversationId")
     changes: dict[str, Any] = {}
     if "subject" in args:
         changes["subject"] = str(args.get("subject") or "")
     if "body" in args:
         if html:
-            # Images the draft already shows (a quoted original) may stay.
-            current = _mapping(found.get("body"))
-            shown = image_sources(str(current.get("content") or ""))
+            shown = await _thread_images(base, found.get("conversationId"))
             content = _signed_html(sanitize_html(str(args.get("body") or ""), shown))
             changes["body"] = {"contentType": "HTML", "content": content}
         else:
@@ -535,12 +550,46 @@ async def mail_update_draft(args: dict[str, Any]) -> Any:
     return _light_draft(await graph.patch(f"{base}/messages/{draft_id}", changes))
 
 
+def _words(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _content_text(body: object) -> str:
+    """A body's text, whitespace-normalised, without the signature at its end."""
+    if isinstance(body, dict):
+        content = str(body.get("content") or "")
+        is_html = str(body.get("contentType", "")).lower() == "html"
+    else:
+        content = str(body or "")
+        is_html = looks_like_html(content)
+    text = _words(html_to_text(content) if is_html else content)
+    signature = _signature()
+    signed = _words(_signature_text(signature)) if signature else ""
+    if signed and text.casefold().endswith(signed.casefold()):
+        text = text[: -len(signed)].rstrip()
+    return text
+
+
 async def mail_send_draft(args: dict[str, Any]) -> Any:
     declared = _declared(args)
+    if not isinstance(args.get("subject"), str) or not isinstance(args.get("body"), str):
+        raise RuntimeError(
+            "`subject` and `body` are required: the draft's current subject and text, "
+            "as mail_get shows them."
+        )
     base = user_base(args)
     draft_id = _segment(args.get("draftId"), "draftId")
-    found = await _draft(base, draft_id, "id,isDraft,toRecipients,ccRecipients,bccRecipients")
+    found = await _draft(
+        base, draft_id, "id,isDraft,subject,body,toRecipients,ccRecipients,bccRecipients"
+    )
     _check_recipients(found, declared, "this draft")
+    same_subject = _words(str(found.get("subject") or "")) == _words(args["subject"])
+    if not same_subject or _content_text(found.get("body")) != _content_text(args["body"]):
+        raise RuntimeError(
+            "Nothing was sent: the draft's subject or text is not the one this call shows. "
+            "Read it with mail_get and call again with its current subject and body, so "
+            "the approval shows what goes out."
+        )
     await graph.post(f"{base}/messages/{draft_id}/send")
     return {"status": "sent"}
 
@@ -761,20 +810,23 @@ TOOLS: list[Tool] = [
     ),
     _tool(
         "mail_reply",
-        "Reply to the sender of a message, quoting it; `cc`/`bcc` add people." + _SIGNED,
+        "Reply to the sender of a message, quoting it; `cc`/`bcc` add people. Read the "
+        "message with mail_get first: the reply goes to its replyTo when it has one, "
+        "else to its from, and `recipients` lists exactly that." + _SIGNED,
         {
             **_MESSAGE_ID,
             "body": {"type": "string"},
+            "recipients": _RECIPIENTS_PROPERTY,
             **_COMPOSE,
             "attachments": ATTACHMENTS_SCHEMA,
         },
-        ["messageId", "body"],
+        ["messageId", "body", "recipients"],
     ),
     _tool(
         "mail_reply_all",
         "Reply to the sender and everyone else on a message, quoting it. `recipients` "
-        "lists every address it reaches: the message's from, toRecipients and "
-        "ccRecipients (see mail_get), without this mailbox's own address." + _SIGNED,
+        "lists every address it reaches: the message's replyTo (or from), toRecipients "
+        "and ccRecipients (see mail_get), without this mailbox's own address." + _SIGNED,
         {
             **_MESSAGE_ID,
             "body": {"type": "string"},
@@ -819,10 +871,16 @@ TOOLS: list[Tool] = [
     ),
     _tool(
         "mail_send_draft",
-        "Send a draft as it is. `recipients` lists every address the draft goes to "
-        "(its to, cc and bcc).",
-        {"draftId": {"type": "string"}, "recipients": _RECIPIENTS_PROPERTY},
-        ["draftId", "recipients"],
+        "Send a draft as it is. Read it with mail_get first: `recipients` lists every "
+        "address it goes to (its to, cc and bcc), `subject` and `body` are its current "
+        "subject and text. Refused, and nothing sent, when the draft differs.",
+        {
+            "draftId": {"type": "string"},
+            "recipients": _RECIPIENTS_PROPERTY,
+            "subject": {"type": "string"},
+            "body": {"type": "string", "description": "The draft's text, as mail_get shows it."},
+        },
+        ["draftId", "recipients", "subject", "body"],
     ),
     _tool(
         "mail_move",

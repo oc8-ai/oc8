@@ -56,7 +56,7 @@ key = "signature_html"
 label = "Mail signature (optional, HTML or text; \\n for a line break)"
 kind = "text"
 required = false
-help = "Added once at the end of every mail, reply and forward the agent writes, never twice. Plain text or simple HTML (scripts and styles are removed). The field is one line: write \\n for a line break, e.g. Best regards\\nAnna Example."
+help = "Added once at the end of every mail, reply and forward the agent writes, never twice. Plain text or simple HTML (scripts and styles are removed; in HTML write <br> for a line break). The field is one line: in plain text write \\n for a line break, e.g. Best regards\\nAnna Example."
 
 [[fields]]
 key = "site_ids"
