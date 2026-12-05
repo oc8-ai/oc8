@@ -272,6 +272,15 @@ def runs_shell_work(agent: m.Agent, *, runtime_ref: _LiveRow | str | None = LIVE
     return bool(get_settings().agent_isolation)
 
 
+def runs_on_plugin(agent: m.Agent, *, runtime_ref: _LiveRow | str | None = LIVE_ROW) -> bool:
+    """Whether `agent`'s run executes on a runtime plugin (a CLI harness and
+    the like) rather than one of the two built-ins -- by `resolve_runtime`'s
+    rule, which treats any set ref other than a built-in as a plugin. Such a
+    run drives the tool gateway, never the isolated shell's internal API."""
+    ref = agent.runtime_ref if isinstance(runtime_ref, _LiveRow) else runtime_ref
+    return bool(ref) and ref not in _BUILTIN_RUNTIME_REFS
+
+
 async def resolve_runtime(
     db: AsyncSession,
     *,

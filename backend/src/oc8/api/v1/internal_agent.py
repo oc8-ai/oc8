@@ -247,7 +247,7 @@ from oc8.runtime.ended import (
     WRAP_UP_ANSWER_KEY,
 )
 from oc8.runtime.input_files import INPUT_PATH, unique_input_name
-from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
+from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_on_plugin, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.states import TERMINAL, RunState
@@ -332,6 +332,26 @@ async def _run_for_token(
     if is_rehearsal(run):
         # A test run leaves no line in the activity feed.
         keep_off_the_feed(db)
+    return run
+
+
+async def _isolated_run_for_token(
+    run_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+) -> m.AgentRun:
+    """`_run_for_token` for the endpoints only the isolated runtime's shell
+    drives (/step, /tool, /tools, POST /files, /finish). A runtime plugin's
+    sandbox (a CLI harness) holds a token of the same kind for the tool
+    gateway; it is refused here, by the runtime the run is PINNED to
+    (`runs_on_plugin`). Only plugin runtimes are handed such a token."""
+    run = await _run_for_token(run_id, db, principal)
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    pinned = await resolve_version(db, run, agent)
+    if runs_on_plugin(agent, runtime_ref=pinned.get("runtime_ref")):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "this run does not execute on the isolated runtime"
+        )
     return run
 
 
@@ -1686,7 +1706,7 @@ async def step(
     principal: CurrentPrincipal,
     body: StepBody | None = None,
 ) -> StepResult:
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     if run.phase in START_PHASES:
         # The shell is up and asking: the workspace has started.
         await clear_start_phase(run.tenant_id, run.id)
@@ -3193,7 +3213,7 @@ async def tool(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> ToolResult:
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, pinned = await _load(db, run)
@@ -3220,9 +3240,9 @@ async def tools(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> ToolsResult:
+    run = await _isolated_run_for_token(run_id, db, principal)
     if not body.calls:
         return ToolsResult(results=[])
-    run = await _run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, pinned = await _load(db, run)
@@ -3407,7 +3427,7 @@ async def put_workspace_file(
     under the same size cap and type allowlist as every other run file; and
     one run hands back at most `run_workspace_files_max_count` files and
     `run_workspace_files_max_bytes` bytes this way."""
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     if RunState(run.state) in TERMINAL:
         raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
     if not await tenant_may_run(run.tenant_id):
@@ -4793,7 +4813,7 @@ async def finish(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> dict[str, str]:
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     # The executor (which is driving the container) applies the state transition
     # from the RunResult it builds; here we only record the shell's verdict.
     run.context = {**run.context, "isolated_result": {"status": body.status, "output": body.output}}
