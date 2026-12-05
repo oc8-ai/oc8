@@ -55,6 +55,7 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "search_memory",
         "suggest_replies",
         "todo_write",
+        "view_images",
     }
 )
 
