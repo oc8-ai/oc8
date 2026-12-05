@@ -110,6 +110,7 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
         "attachmentId": "a1",
         "status": "flagged",
         "categories": ["Red"],
+        "attachments": [],
     }
     for name, handler in mail.CALL_HANDLERS.items():
         seen.clear()

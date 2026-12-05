@@ -201,21 +201,35 @@ class _Text(HTMLParser):
     )
     _SKIP = frozenset({"script", "style", "head", "title"})
 
-    def __init__(self) -> None:
+    def __init__(self, targets: bool = False) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self._skip = 0
+        self._targets = targets
+        self._links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self._SKIP:
             self._skip += 1
-        elif tag in self._BLOCKS:
+            return
+        if self._targets and not self._skip:
+            found = {name: (value or "").strip() for name, value in attrs}
+            if tag == "a":
+                self._links.append(found.get("href", ""))
+            elif tag == "img":
+                self.parts.append(f"[image: {found.get('src', '')}]")
+        if tag in self._BLOCKS:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self._SKIP:
             self._skip = max(0, self._skip - 1)
-        elif tag in self._BLOCKS:
+            return
+        if self._targets and tag == "a" and self._links:
+            href = self._links.pop()
+            if href:
+                self.parts.append(f" ({href})")
+        if tag in self._BLOCKS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
@@ -223,8 +237,11 @@ class _Text(HTMLParser):
             self.parts.append(data)
 
 
-def html_to_text(html: str) -> str:
-    parser = _Text()
+def html_to_text(html: str, targets: bool = False) -> str:
+    """`html` as plain text. With `targets`, every link keeps its target as
+    `text (href)` and every image shows as `[image: src]`: the form a draft
+    is read and confirmed in, so nothing a mail points at goes unseen."""
+    parser = _Text(targets)
     parser.feed(html)
     parser.close()
     lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]

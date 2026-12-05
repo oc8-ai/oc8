@@ -284,9 +284,12 @@ async def mail_get(args: dict[str, Any]) -> Any:
         and isinstance(body, dict)
         and str(body.get("contentType", "")).lower() == "html"
     ):
+        # A draft shows its link targets and images too: that text is what
+        # mail_send_draft is confirmed with.
+        targets = found.get("isDraft") is True
         found["body"] = {
             "contentType": "text",
-            "content": html_to_text(str(body.get("content") or "")),
+            "content": html_to_text(str(body.get("content") or ""), targets=targets),
         }
     return found
 
@@ -503,25 +506,30 @@ async def _draft(base: str, draft: str, fields: str) -> dict[str, Any]:
     return found
 
 
-async def _thread_images(base: str, conversation: object) -> frozenset[str]:
-    """The images the conversation's sent or received mails show: what an
-    HTML draft may keep. Never a draft's own body, which the agent wrote; a
-    new draft, alone in its conversation, may show none."""
+async def _original_images(base: str, conversation: object) -> frozenset[str]:
+    """The images the quoted original shows: what an HTML draft may keep.
+
+    Graph v1.0 names no "replied-to" message on a draft, so the original is
+    the newest sent or received (non-draft) mail of the draft's conversation,
+    which is the one Outlook quotes in a reply or forward. Never a draft's own
+    body, which the agent wrote; a new draft, alone in its conversation, may
+    show none."""
     if not isinstance(conversation, str) or not conversation:
         return frozenset()
     result = await graph.get(
         f"{base}/messages",
         params={
-            "$filter": f"conversationId eq {_odata(conversation)}",
-            "$select": "id,isDraft,body",
-            "$top": "25",
+            "$filter": f"{_ANY_TIME} and conversationId eq {_odata(conversation)}",
+            "$orderby": "receivedDateTime desc",
+            "$select": "id,isDraft,receivedDateTime,body",
+            "$top": "10",
         },
     )
-    shown: set[str] = set()
-    for item in result.get("value", []):
-        if isinstance(item, dict) and item.get("isDraft") is False:
-            shown |= image_sources(str(_mapping(item.get("body")).get("content") or ""))
-    return frozenset(shown)
+    sent = [m for m in result.get("value", []) if isinstance(m, dict) and m.get("isDraft") is False]
+    if not sent:
+        return frozenset()
+    newest = max(sent, key=lambda m: str(m.get("receivedDateTime") or ""))
+    return image_sources(str(_mapping(newest.get("body")).get("content") or ""))
 
 
 async def mail_update_draft(args: dict[str, Any]) -> Any:
@@ -534,7 +542,7 @@ async def mail_update_draft(args: dict[str, Any]) -> Any:
         changes["subject"] = str(args.get("subject") or "")
     if "body" in args:
         if html:
-            shown = await _thread_images(base, found.get("conversationId"))
+            shown = await _original_images(base, found.get("conversationId"))
             content = _signed_html(sanitize_html(str(args.get("body") or ""), shown))
             changes["body"] = {"contentType": "HTML", "content": content}
         else:
@@ -562,34 +570,76 @@ def _content_text(body: object) -> str:
     else:
         content = str(body or "")
         is_html = looks_like_html(content)
-    text = _words(html_to_text(content) if is_html else content)
+    text = _words(html_to_text(content, targets=True) if is_html else content)
     signature = _signature()
-    signed = _words(_signature_text(signature)) if signature else ""
+    signed = ""
+    if signature:
+        rendered = (
+            html_to_text(signature, targets=True) if looks_like_html(signature) else signature
+        )
+        signed = _words(rendered)
     if signed and text.casefold().endswith(signed.casefold()):
         text = text[: -len(signed)].rstrip()
     return text
 
 
 async def mail_send_draft(args: dict[str, Any]) -> Any:
+    """Send a draft only as the approval showed it: its recipients, reply-to,
+    subject, text (with every link target and image), attachments and
+    importance must all be the ones this call names."""
     declared = _declared(args)
     if not isinstance(args.get("subject"), str) or not isinstance(args.get("body"), str):
         raise RuntimeError(
             "`subject` and `body` are required: the draft's current subject and text, "
             "as mail_get shows them."
         )
+    names = args.get("attachments")
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise RuntimeError(
+            "`attachments` is required: the names of the draft's attachments, as "
+            "mail_list_attachments shows them, or an empty list."
+        )
+    reply_to = _addresses(_recipients(args.get("replyTo"), "replyTo"))
+    importance = args.get("importance") or "normal"
+    if importance not in _IMPORTANCE:
+        raise RuntimeError("`importance` must be low, normal or high.")
     base = user_base(args)
     draft_id = _segment(args.get("draftId"), "draftId")
     found = await _draft(
-        base, draft_id, "id,isDraft,subject,body,toRecipients,ccRecipients,bccRecipients"
+        base,
+        draft_id,
+        "id,isDraft,subject,body,importance,replyTo,toRecipients,ccRecipients,bccRecipients",
     )
     _check_recipients(found, declared, "this draft")
-    same_subject = _words(str(found.get("subject") or "")) == _words(args["subject"])
-    if not same_subject or _content_text(found.get("body")) != _content_text(args["body"]):
+    listed = await graph.get(
+        f"{base}/messages/{draft_id}/attachments", params={"$select": "name,size"}
+    )
+    attached = sorted(
+        str(item.get("name") or "") for item in listed.get("value", []) if isinstance(item, dict)
+    )
+    differs: list[str] = []
+    if _words(str(found.get("subject") or "")) != _words(args["subject"]):
+        differs.append("subject")
+    if _content_text(found.get("body")) != _content_text(args["body"]):
+        differs.append("text")
+    if attached != sorted(names):
+        differs.append(f"attachments ({', '.join(attached) or 'none'})")
+    reply = found.get("replyTo")
+    actual_reply_to = _addresses(reply) if isinstance(reply, list) else set()
+    if actual_reply_to != reply_to:
+        differs.append(f"reply-to ({', '.join(sorted(actual_reply_to)) or 'none'})")
+    actual_importance = str(found.get("importance") or "normal")
+    if actual_importance.lower() != importance:
+        differs.append(f"importance ({actual_importance})")
+    if differs:
         raise RuntimeError(
-            "Nothing was sent: the draft's subject or text is not the one this call shows. "
-            "Read it with mail_get and call again with its current subject and body, so "
-            "the approval shows what goes out."
+            f"Nothing was sent: the draft's {', '.join(differs)} is not what this call "
+            "shows. Read it with mail_get and mail_list_attachments and call again with "
+            "its current values, so the approval shows what goes out."
         )
+    # The draft could still change between this check and the send. Graph's
+    # POST /messages/{id}/send documents no If-Match (an `@odata.etag` or
+    # changeKey precondition), so none is sent; the window is this one call.
     await graph.post(f"{base}/messages/{draft_id}/send")
     return {"status": "sent"}
 
@@ -871,16 +921,30 @@ TOOLS: list[Tool] = [
     ),
     _tool(
         "mail_send_draft",
-        "Send a draft as it is. Read it with mail_get first: `recipients` lists every "
-        "address it goes to (its to, cc and bcc), `subject` and `body` are its current "
-        "subject and text. Refused, and nothing sent, when the draft differs.",
+        "Send a draft as it is. Read it with mail_get and mail_list_attachments first and "
+        "copy what they show: `recipients` (its to, cc and bcc), `subject`, `body`, "
+        "`attachments` (their names), and `replyTo` and `importance` when set. Refused, "
+        "and nothing sent, when the draft differs in any of them.",
         {
             "draftId": {"type": "string"},
             "recipients": _RECIPIENTS_PROPERTY,
             "subject": {"type": "string"},
-            "body": {"type": "string", "description": "The draft's text, as mail_get shows it."},
+            "body": {
+                "type": "string",
+                "description": (
+                    "The draft's text exactly as mail_get shows it, with links as "
+                    "`text (address)` and images as `[image: source]`."
+                ),
+            },
+            "attachments": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The names of the draft's attachments; [] when it has none.",
+            },
+            "replyTo": {**_ADDRESSES, "description": "The draft's replyTo addresses, if any."},
+            "importance": _IMPORTANCE_PROPERTY,
         },
-        ["draftId", "recipients", "subject", "body"],
+        ["draftId", "recipients", "subject", "body", "attachments"],
     ),
     _tool(
         "mail_move",

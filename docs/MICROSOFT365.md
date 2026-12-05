@@ -345,9 +345,12 @@ a reply-all (`mail_reply_all`) and sending a stored draft (`mail_send_draft`)
 take `recipients`, every address the mail goes to. The call is refused, and
 nothing sent, unless it matches whom the mail would really reach, so an
 approval card always shows everyone a mail goes to. `mail_send_draft` also
-takes the draft's `subject` and `body`, and is refused when the stored draft
-says something else. An HTML draft keeps only images that the sent or received
-mails of its conversation already show.
+takes the draft's `subject`, `body` (its text as `mail_get` shows a draft, with
+every link as `text (address)` and every image as `[image: source]`), the
+names of its `attachments`, and its `replyTo` and `importance` when set; it is
+refused when the stored draft says anything else. An HTML draft keeps only the
+images of the mail it quotes: the newest sent or received mail of its
+conversation (Graph names no replied-to message on a draft).
 
 ---
 

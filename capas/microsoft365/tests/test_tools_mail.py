@@ -181,6 +181,7 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
         "recipients": [],
         "status": "flagged",
         "categories": ["Red"],
+        "attachments": [],
     }
     for name, handler in CALL_HANDLERS.items():
         await handler(dict(args))

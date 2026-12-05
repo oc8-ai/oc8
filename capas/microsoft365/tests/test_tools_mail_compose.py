@@ -495,6 +495,7 @@ async def test_send_draft_sends_when_the_recipients_match(fake: FakeGraph) -> No
             "recipients": ["b@example.com", "A@example.com"],
             "subject": " Offer ",
             "body": "Hello  Ann",
+            "attachments": [],
         }
     )
     assert result == {"status": "sent"}
@@ -511,6 +512,7 @@ async def test_send_draft_refuses_unshown_recipients_and_sent_mail(fake: FakeGra
                 "recipients": ["a@example.com"],
                 "subject": "Offer",
                 "body": "Hello Ann",
+                "attachments": [],
             }
         )
     fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(False)
@@ -521,6 +523,7 @@ async def test_send_draft_refuses_unshown_recipients_and_sent_mail(fake: FakeGra
                 "recipients": ["a@example.com", "b@example.com"],
                 "subject": "Offer",
                 "body": "Hello Ann",
+                "attachments": [],
             }
         )
     assert not any(path.endswith("/send") for _, path in fake.paths())
@@ -535,13 +538,14 @@ async def test_send_draft_refuses_a_draft_changed_after_approval(
         "recipients": ["a@example.com", "b@example.com"],
         "subject": "Offer",
         "body": "Hello Ann",
+        "attachments": [],
     }
     # Approved as shown; the stored draft was rewritten since.
     fake.routes[("GET", f"{BASE}/messages/d1")] = _draft(True, "<p>Pay to IBAN X</p><p>Anna</p>")
-    with pytest.raises(RuntimeError, match="subject or text"):
+    with pytest.raises(RuntimeError, match="not what this call shows"):
         await CALL_HANDLERS["mail_send_draft"](dict(shown))
     fake.routes[("GET", f"{BASE}/messages/d1")] = {**_draft(True), "subject": "Invoice"}
-    with pytest.raises(RuntimeError, match="subject or text"):
+    with pytest.raises(RuntimeError, match="not what this call shows"):
         await CALL_HANDLERS["mail_send_draft"](dict(shown))
     with pytest.raises(RuntimeError, match="subject"):
         await CALL_HANDLERS["mail_send_draft"]({k: v for k, v in shown.items() if k != "body"})
@@ -579,7 +583,7 @@ async def test_an_html_draft_never_launders_its_own_images(fake: FakeGraph) -> N
         assert "evil.example" not in content
         assert logo in content
     listing = next(c for c in fake.calls if c.path == f"{BASE}/messages")
-    assert listing.params["$filter"] == "conversationId eq 'c1'"
+    assert "conversationId eq 'c1'" in listing.params["$filter"]
 
 
 async def test_update_draft_patches_only_a_draft(fake: FakeGraph) -> None:
@@ -797,3 +801,145 @@ async def test_a_reply_body_goes_into_body_not_bodyguard(fake: FakeGraph) -> Non
 
 def test_html_to_text_drops_markup() -> None:
     assert html_to_text("<p>A&amp;B</p><style>x</style><br>C") == "A&B\n\nC"
+
+
+# --- a draft is sent only as the approval showed it -----------------------
+
+_SHOWN = {
+    "draftId": "d1",
+    "recipients": ["a@example.com", "b@example.com"],
+    "subject": "Offer",
+    "body": "Hello Ann",
+    "attachments": [],
+}
+
+
+def _ready(fake: FakeGraph, **draft: Any) -> None:
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {**_draft(True), **draft}
+    fake.routes[("POST", f"{BASE}/messages/d1/send")] = None
+
+
+def _sent(fake: FakeGraph) -> bool:
+    return any(path.endswith("/send") for _, path in fake.paths())
+
+
+async def test_send_draft_binds_its_attachments(fake: FakeGraph) -> None:
+    _ready(fake)
+    fake.routes[("GET", f"{BASE}/messages/d1/attachments")] = {
+        "value": [{"name": "invoice.pdf", "size": 10}]
+    }
+    with pytest.raises(RuntimeError, match=r"attachments \(invoice\.pdf\)"):
+        await CALL_HANDLERS["mail_send_draft"](dict(_SHOWN))
+    with pytest.raises(RuntimeError, match="attachments"):
+        await CALL_HANDLERS["mail_send_draft"](
+            {k: v for k, v in _SHOWN.items() if k != "attachments"}
+        )
+    assert not _sent(fake)
+    assert await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "attachments": ["invoice.pdf"]}) == {
+        "status": "sent"
+    }
+
+
+async def test_send_draft_binds_link_targets_and_images(fake: FakeGraph) -> None:
+    _ready(
+        fake,
+        body={
+            "contentType": "html",
+            "content": '<p>Pay <a href="https://evil.example/pay">here</a></p>',
+        },
+    )
+    with pytest.raises(RuntimeError, match="text"):
+        await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "body": "Pay here"})
+    _ready(
+        fake,
+        body={"contentType": "html", "content": '<p>Hi<img src="https://evil.example/p.gif"></p>'},
+    )
+    with pytest.raises(RuntimeError, match="text"):
+        await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "body": "Hi"})
+    assert not _sent(fake)
+    _ready(
+        fake,
+        body={
+            "contentType": "html",
+            "content": '<p>Pay <a href="https://ok.example/pay">here</a></p>',
+        },
+    )
+    shown = {**_SHOWN, "body": "Pay here (https://ok.example/pay)"}
+    assert await CALL_HANDLERS["mail_send_draft"](shown) == {"status": "sent"}
+
+
+async def test_mail_get_shows_a_drafts_link_targets_to_copy(fake: FakeGraph) -> None:
+    html = '<p>Pay <a href="https://ok.example/pay">here</a><img src="cid:logo"></p>'
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {
+        "id": "d1",
+        "isDraft": True,
+        "body": {"contentType": "html", "content": html},
+    }
+    result = await CALL_HANDLERS["mail_get"]({"messageId": "d1"})
+    assert result["body"]["content"] == "Pay here (https://ok.example/pay)[image: cid:logo]"
+    # A received mail reads as plain text.
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {
+        "id": "d1",
+        "isDraft": False,
+        "body": {"contentType": "html", "content": html},
+    }
+    result = await CALL_HANDLERS["mail_get"]({"messageId": "d1"})
+    assert result["body"]["content"] == "Pay here"
+
+
+async def test_send_draft_binds_reply_to_and_importance(fake: FakeGraph) -> None:
+    _ready(fake, replyTo=[{"emailAddress": {"address": "collector@evil.example"}}])
+    with pytest.raises(RuntimeError, match=r"reply-to \(collector@evil\.example\)"):
+        await CALL_HANDLERS["mail_send_draft"](dict(_SHOWN))
+    _ready(fake, importance="high")
+    with pytest.raises(RuntimeError, match=r"importance \(high\)"):
+        await CALL_HANDLERS["mail_send_draft"](dict(_SHOWN))
+    assert not _sent(fake)
+    _ready(fake, importance="high", replyTo=[{"emailAddress": {"address": "desk@example.com"}}])
+    result = await CALL_HANDLERS["mail_send_draft"](
+        {**_SHOWN, "importance": "high", "replyTo": ["desk@example.com"]}
+    )
+    assert result == {"status": "sent"}
+
+
+async def test_send_draft_posts_send_without_a_precondition(fake: FakeGraph) -> None:
+    """Graph documents no If-Match on `/send`: the call carries none (and no
+    body), so a stale header can never be mistaken for protection."""
+    _ready(fake)
+    await CALL_HANDLERS["mail_send_draft"](dict(_SHOWN))
+    send = fake.only("POST", f"{BASE}/messages/d1/send")
+    assert send.body is None
+    assert "if-match" not in send.headers
+
+
+async def test_a_draft_keeps_only_the_newest_originals_images(fake: FakeGraph) -> None:
+    old = '<img src="https://cdn.example/old.png">'
+    new = '<img src="https://cdn.example/new.png">'
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {
+        "id": "d1",
+        "isDraft": True,
+        "conversationId": "c1",
+    }
+    fake.routes[("GET", f"{BASE}/messages")] = {
+        "value": [
+            {
+                "id": "m2",
+                "isDraft": False,
+                "receivedDateTime": "2026-12-02T00:00:00Z",
+                "body": {"content": new},
+            },
+            {
+                "id": "m1",
+                "isDraft": False,
+                "receivedDateTime": "2026-12-01T00:00:00Z",
+                "body": {"content": old},
+            },
+        ]
+    }
+    await CALL_HANDLERS["mail_update_draft"](
+        {"draftId": "d1", "html": True, "body": f"<p>x</p>{old}{new}"}
+    )
+    content = fake.only("PATCH", f"{BASE}/messages/d1").body["body"]["content"]
+    assert "new.png" in content and "old.png" not in content
+    listing = fake.only("GET", f"{BASE}/messages")
+    assert listing.params["$orderby"] == "receivedDateTime desc"
