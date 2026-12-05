@@ -582,10 +582,14 @@ async def _apply_versioned_access(
     base without live chunks of the document gets no row. A base in
     `narrow_only` only narrows whatever it holds (a list written there after
     this one was read). Returns whether any base holds it.
+
+    Bases are written in id order, as every writer of several bases' rows
+    does: two syncs of one source into different bases each write the rows of
+    both, and in opposite orders they could deadlock on them.
     """
     if not data_source.follow_source_access:
         return False
-    for base, versions in held.items():
+    for base, versions in sorted(held.items()):
         if content_hash is not None and versions == {content_hash} and base not in narrow_only:
             await write_document_access(
                 db, data_source=data_source, kb_id=base, source_uri=source_uri, access=access

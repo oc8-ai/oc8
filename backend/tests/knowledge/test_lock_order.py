@@ -573,3 +573,41 @@ async def test_the_mark_the_sweep_kills_on_is_re_read_where_it_writes(
             now=dt.datetime.now(tz=dt.UTC),
         )
         assert erased is not None and erased.chunks == 1
+
+
+async def test_access_rows_of_several_bases_are_written_in_base_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two syncs of one source into different bases both write the access rows
+    of every base holding a document (`_apply_versioned_access`, also the
+    sweep's and the narrowing's path). In opposite orders they would deadlock
+    on those rows, so every writer takes the bases in id order."""
+    from oc8.knowledge import ingest
+
+    written: list[uuid.UUID] = []
+
+    async def record(db: Any, *, kb_id: uuid.UUID, **_: Any) -> None:
+        written.append(kb_id)
+
+    monkeypatch.setattr(ingest, "write_document_access", record)
+    monkeypatch.setattr(ingest, "_narrow_access", record)
+    bases = sorted(uuid.uuid4() for _ in range(4))
+    # Full for two bases, narrowing for the others: one order across both.
+    held: dict[uuid.UUID, set[str | None]] = {
+        bases[3]: {"v1"},
+        bases[0]: {"v0"},
+        bases[2]: {"v1"},
+        bases[1]: {None},
+    }
+    source = m.DataSource(id=uuid.uuid4(), tenant_id=uuid.uuid4(), follow_source_access=True)
+
+    await ingest._apply_versioned_access(
+        None,  # type: ignore[arg-type]
+        data_source=source,
+        source_uri="doc://a",
+        access=None,
+        content_hash="v1",
+        held=held,
+    )
+
+    assert written == bases
