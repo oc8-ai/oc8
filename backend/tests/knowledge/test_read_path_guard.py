@@ -191,3 +191,51 @@ def test_live_chunks_is_only_used_by_listed_modules() -> None:
         "text to a person, filter with oc8.knowledge.retrieval.source_access_condition; then "
         "add the module to LIVE_CHUNKS_USERS and say why in the diff."
     )
+
+
+#: Every caller of `retrieve_kb_context`, by module and function. A new one is
+#: a new way for knowledge to reach an answer: it must be listed on purpose.
+RETRIEVAL_CALLERS = {
+    ("agent/preamble.py", "build_run_preamble"),
+    ("agent/control_tools.py", "_execute_search_chat_files"),
+    ("agent/control_tools.py", "execute_control_tool"),
+}
+
+
+def _is_viewer_for_run(value: ast.expr) -> bool:
+    return (
+        isinstance(value, ast.Await)
+        and isinstance(value.value, ast.Call)
+        and isinstance(value.value.func, ast.Name)
+        and value.value.func.id == "viewer_for_run"
+    )
+
+
+def test_retrieval_answers_to_the_run_s_viewer() -> None:
+    """The preamble, search_knowledge and search_chat_files filter by the
+    person the answer goes back to: `viewer_for_run`, which gives a run that
+    answers nobody live no person at all. Without `viewer=` retrieval sees
+    what nobody sees; with the run's acting person (`resolve_acting_person`)
+    a trigger acting for its creator would read their documents into a
+    channel everybody reads."""
+    found: set[tuple[str, str]] = set()
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for call in ast.walk(fn):
+                if not (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Name)
+                    and call.func.id == "retrieve_kb_context"
+                ):
+                    continue
+                where = (path.relative_to(SRC).as_posix(), fn.name)
+                found.add(where)
+                given = {k.arg: k.value for k in call.keywords}
+                assert "viewer" in given and _is_viewer_for_run(given["viewer"]), (
+                    f"{where[0]}:{call.lineno} ({where[1]}) calls retrieve_kb_context "
+                    "without `viewer=await viewer_for_run(...)`"
+                )
+    assert found == RETRIEVAL_CALLERS
