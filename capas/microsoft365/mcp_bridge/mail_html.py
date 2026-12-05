@@ -79,6 +79,18 @@ _TAG = re.compile(
 )
 
 
+def _first_of_each(attrs: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
+    """Each attribute once, as its first occurrence: a browser follows the
+    first `href` of `<a href="x" href="y">`, so that is the one to check."""
+    seen: set[str] = set()
+    first: list[tuple[str, str | None]] = []
+    for name, value in attrs:
+        if name not in seen:
+            seen.add(name)
+            first.append((name, value))
+    return first
+
+
 class _Sanitizer(HTMLParser):
     def __init__(self, image_sources: frozenset[str]) -> None:
         super().__init__(convert_charrefs=True)
@@ -130,6 +142,7 @@ class _Sanitizer(HTMLParser):
         """The attributes kept, or None when the element itself goes (an
         image from a source nobody allowed)."""
         allowed = _ALLOWED[tag]
+        attrs = _first_of_each(attrs)
         kept: list[tuple[str, str]] = []
         for name, raw in attrs:
             value = (raw or "").strip()
@@ -180,6 +193,21 @@ def image_sources(html: str) -> frozenset[str]:
     return frozenset(parser.sources)
 
 
+#: Attributes that hold a URL a mail links to (`[link: …]`) ...
+_LINK_ATTRIBUTES = frozenset({"href", "xlink:href", "action", "formaction", "cite", "longdesc"})
+#: ... or loads (`[resource: …]`).
+_RESOURCE_ATTRIBUTES = frozenset({"src", "srcset", "background", "poster", "data"})
+_CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)|@import\s+(['"])(.*?)\3""", re.IGNORECASE)
+
+
+def _css_urls(css: str) -> list[str]:
+    return [(m.group(2) or m.group(4) or "").strip() for m in _CSS_URL.finditer(css)]
+
+
+def _srcset_urls(value: str) -> list[str]:
+    return [part.split()[0] for part in value.split(",") if part.split()]
+
+
 class _Text(HTMLParser):
     _BLOCKS = frozenset(
         {
@@ -205,42 +233,65 @@ class _Text(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self._skip = 0
+        self._style = 0
         self._targets = targets
-        self._links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._targets:
+            # At the start tag, from every element (even one whose text is
+            # not shown): an element never closed cannot hide its target.
+            self._show_targets(tag, attrs)
+        if tag == "style":
+            self._style += 1
         if tag in self._SKIP:
             self._skip += 1
-            return
-        if self._targets and not self._skip:
-            found = {name: (value or "").strip() for name, value in attrs}
-            if tag == "a":
-                self._links.append(found.get("href", ""))
-            elif tag == "img":
-                self.parts.append(f"[image: {found.get('src', '')}]")
+        elif tag in self._BLOCKS:
+            self.parts.append("\n")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._targets:
+            self._show_targets(tag, attrs)
         if tag in self._BLOCKS:
             self.parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "style":
+            self._style = max(0, self._style - 1)
         if tag in self._SKIP:
             self._skip = max(0, self._skip - 1)
-            return
-        if self._targets and tag == "a" and self._links:
-            href = self._links.pop()
-            if href:
-                self.parts.append(f" ({href})")
-        if tag in self._BLOCKS:
+        elif tag in self._BLOCKS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
+        if self._targets and self._style:
+            self.parts.extend(f"[resource: {url}]" for url in _css_urls(data) if url)
         if not self._skip:
             self.parts.append(data)
 
+    def _show_targets(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for name, raw in _first_of_each(attrs):
+            value = (raw or "").strip()
+            if not value:
+                continue
+            if name in _LINK_ATTRIBUTES and tag != "link":
+                self.parts.append(f"[link: {value}]")
+            elif name in _LINK_ATTRIBUTES or name in _RESOURCE_ATTRIBUTES:
+                urls = _srcset_urls(value) if name == "srcset" else [value]
+                self.parts.extend(f"[resource: {url}]" for url in urls)
+            elif name == "style":
+                self.parts.extend(f"[resource: {url}]" for url in _css_urls(value) if url)
+
 
 def html_to_text(html: str, targets: bool = False) -> str:
-    """`html` as plain text. With `targets`, every link keeps its target as
-    `text (href)` and every image shows as `[image: src]`: the form a draft
-    is read and confirmed in, so nothing a mail points at goes unseen."""
+    """`html` as plain text.
+
+    With `targets`, every URL the mail links to or loads is shown where its
+    element starts, in a stable form: `[link: url]` for href, xlink:href,
+    action, formaction, cite and longdesc; `[resource: url]` for src, each
+    srcset entry, background, poster, data, a `<link>`'s href, and every CSS
+    `url(...)`/`@import` in a style attribute or `<style>` block. That is the
+    form a draft is read in (mail_get) and confirmed in (mail_send_draft), so
+    nothing a mail points at goes unseen."""
     parser = _Text(targets)
     parser.feed(html)
     parser.close()

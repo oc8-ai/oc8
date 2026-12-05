@@ -291,7 +291,26 @@ async def mail_get(args: dict[str, Any]) -> Any:
             "contentType": "text",
             "content": html_to_text(str(body.get("content") or ""), targets=targets),
         }
+    if found.get("isDraft") is True:
+        # What mail_send_draft is confirmed with, ready to copy.
+        found["attachments"] = await _attachment_entries(base, message)
     return found
+
+
+def _attachment_entry(name: object, size: object) -> str:
+    return f"{str(name or '').strip()} ({size if isinstance(size, int) else 0} bytes)"
+
+
+async def _attachment_entries(base: str, message: str) -> list[str]:
+    """A message's attachments as `name (size bytes)`, sorted."""
+    listed = await graph.get(
+        f"{base}/messages/{message}/attachments", params={"$select": "name,size"}
+    )
+    return sorted(
+        _attachment_entry(item.get("name"), item.get("size"))
+        for item in listed.get("value", [])
+        if isinstance(item, dict)
+    )
 
 
 def _filters(given: object) -> list[str]:
@@ -596,8 +615,8 @@ async def mail_send_draft(args: dict[str, Any]) -> Any:
     names = args.get("attachments")
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         raise RuntimeError(
-            "`attachments` is required: the names of the draft's attachments, as "
-            "mail_list_attachments shows them, or an empty list."
+            "`attachments` is required: the draft's attachments as `name (size bytes)`, "
+            "as mail_get shows them for a draft, or an empty list."
         )
     reply_to = _addresses(_recipients(args.get("replyTo"), "replyTo"))
     importance = args.get("importance") or "normal"
@@ -611,18 +630,13 @@ async def mail_send_draft(args: dict[str, Any]) -> Any:
         "id,isDraft,subject,body,importance,replyTo,toRecipients,ccRecipients,bccRecipients",
     )
     _check_recipients(found, declared, "this draft")
-    listed = await graph.get(
-        f"{base}/messages/{draft_id}/attachments", params={"$select": "name,size"}
-    )
-    attached = sorted(
-        str(item.get("name") or "") for item in listed.get("value", []) if isinstance(item, dict)
-    )
+    attached = await _attachment_entries(base, draft_id)
     differs: list[str] = []
     if _words(str(found.get("subject") or "")) != _words(args["subject"]):
         differs.append("subject")
     if _content_text(found.get("body")) != _content_text(args["body"]):
         differs.append("text")
-    if attached != sorted(names):
+    if attached != sorted(" ".join(n.split()) for n in names):
         differs.append(f"attachments ({', '.join(attached) or 'none'})")
     reply = found.get("replyTo")
     actual_reply_to = _addresses(reply) if isinstance(reply, list) else set()
@@ -921,10 +935,10 @@ TOOLS: list[Tool] = [
     ),
     _tool(
         "mail_send_draft",
-        "Send a draft as it is. Read it with mail_get and mail_list_attachments first and "
-        "copy what they show: `recipients` (its to, cc and bcc), `subject`, `body`, "
-        "`attachments` (their names), and `replyTo` and `importance` when set. Refused, "
-        "and nothing sent, when the draft differs in any of them.",
+        "Send a draft as it is. Read it with mail_get first and copy what it shows: "
+        "`recipients` (its to, cc and bcc), `subject`, `body`, `attachments`, and "
+        "`replyTo` and `importance` when set. Refused, and nothing sent, when the draft "
+        "differs in any of them.",
         {
             "draftId": {"type": "string"},
             "recipients": _RECIPIENTS_PROPERTY,
@@ -932,14 +946,18 @@ TOOLS: list[Tool] = [
             "body": {
                 "type": "string",
                 "description": (
-                    "The draft's text exactly as mail_get shows it, with links as "
-                    "`text (address)` and images as `[image: source]`."
+                    "The draft's text exactly as mail_get shows it, with every address "
+                    "it links to as `[link: url]` and every one it loads as "
+                    "`[resource: url]`."
                 ),
             },
             "attachments": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "The names of the draft's attachments; [] when it has none.",
+                "description": (
+                    "The draft's attachments as `name (size bytes)`, e.g. "
+                    "`offer.pdf (48213 bytes)`, as mail_get lists them; [] when none."
+                ),
             },
             "replyTo": {**_ADDRESSES, "description": "The draft's replyTo addresses, if any."},
             "importance": _IMPORTANCE_PROPERTY,

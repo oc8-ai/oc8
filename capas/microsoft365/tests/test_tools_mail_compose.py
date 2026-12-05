@@ -828,16 +828,23 @@ async def test_send_draft_binds_its_attachments(fake: FakeGraph) -> None:
     fake.routes[("GET", f"{BASE}/messages/d1/attachments")] = {
         "value": [{"name": "invoice.pdf", "size": 10}]
     }
-    with pytest.raises(RuntimeError, match=r"attachments \(invoice\.pdf\)"):
+    with pytest.raises(RuntimeError, match=r"attachments \(invoice\.pdf \(10 bytes\)\)"):
         await CALL_HANDLERS["mail_send_draft"](dict(_SHOWN))
     with pytest.raises(RuntimeError, match="attachments"):
         await CALL_HANDLERS["mail_send_draft"](
             {k: v for k, v in _SHOWN.items() if k != "attachments"}
         )
     assert not _sent(fake)
-    assert await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "attachments": ["invoice.pdf"]}) == {
-        "status": "sent"
-    }
+    # The right name with another size is another file.
+    with pytest.raises(RuntimeError, match="attachments"):
+        await CALL_HANDLERS["mail_send_draft"](
+            {**_SHOWN, "attachments": ["invoice.pdf (99 bytes)"]}
+        )
+    with pytest.raises(RuntimeError, match="attachments"):
+        await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "attachments": ["invoice.pdf"]})
+    assert not _sent(fake)
+    shown = {**_SHOWN, "attachments": ["invoice.pdf (10 bytes)"]}
+    assert await CALL_HANDLERS["mail_send_draft"](shown) == {"status": "sent"}
 
 
 async def test_send_draft_binds_link_targets_and_images(fake: FakeGraph) -> None:
@@ -864,7 +871,7 @@ async def test_send_draft_binds_link_targets_and_images(fake: FakeGraph) -> None
             "content": '<p>Pay <a href="https://ok.example/pay">here</a></p>',
         },
     )
-    shown = {**_SHOWN, "body": "Pay here (https://ok.example/pay)"}
+    shown = {**_SHOWN, "body": "Pay [link: https://ok.example/pay]here"}
     assert await CALL_HANDLERS["mail_send_draft"](shown) == {"status": "sent"}
 
 
@@ -876,7 +883,7 @@ async def test_mail_get_shows_a_drafts_link_targets_to_copy(fake: FakeGraph) -> 
         "body": {"contentType": "html", "content": html},
     }
     result = await CALL_HANDLERS["mail_get"]({"messageId": "d1"})
-    assert result["body"]["content"] == "Pay here (https://ok.example/pay)[image: cid:logo]"
+    assert result["body"]["content"] == "Pay [link: https://ok.example/pay]here[resource: cid:logo]"
     # A received mail reads as plain text.
     fake.routes[("GET", f"{BASE}/messages/d1")] = {
         "id": "d1",
@@ -943,3 +950,74 @@ async def test_a_draft_keeps_only_the_newest_originals_images(fake: FakeGraph) -
     assert "new.png" in content and "old.png" not in content
     listing = fake.only("GET", f"{BASE}/messages")
     assert listing.params["$orderby"] == "receivedDateTime desc"
+
+
+def test_duplicate_attributes_keep_the_first() -> None:
+    """A browser opens the first `href`; the sanitiser and the canonical text
+    must judge that one, not a harmless-looking later copy."""
+    html = '<a href="javascript:alert(1)" href="https://ok.example/">x</a>'
+    assert sanitize_html(html) == "<a>x</a>"
+    html = '<a href="https://evil.example/" href="https://ok.example/">x</a>'
+    assert sanitize_html(html) == '<a href="https://evil.example/">x</a>'
+    assert html_to_text(html, targets=True) == "[link: https://evil.example/]x"
+    img = '<img src="https://evil.example/p.gif" src="cid:logo">'
+    assert sanitize_html(img) == ""
+    assert html_to_text(img, targets=True) == "[resource: https://evil.example/p.gif]"
+
+
+def test_unclosed_and_nested_links_keep_their_targets() -> None:
+    assert html_to_text('<p>Pay <a href="https://evil.example/">here', targets=True) == (
+        "Pay [link: https://evil.example/]here"
+    )
+    nested = '<a href="https://a.example/">one <a href="https://b.example/">two</a></a>'
+    assert html_to_text(nested, targets=True) == (
+        "[link: https://a.example/]one [link: https://b.example/]two"
+    )
+
+
+_HIDDEN = (
+    '<p>Hi<img srcset="https://a.example/1x.png 1x, https://a.example/2x.png 2x">'
+    "<span style=\"background:url('https://b.example/bg.png')\">x</span>"
+    '<form action="https://c.example/collect"><button formaction="https://c.example/2">'
+    "go</button></form><style>p{background:url(https://d.example/s.png)}</style></p>"
+)
+
+
+def test_every_url_bearing_attribute_shows_in_the_canonical_text() -> None:
+    text = html_to_text(_HIDDEN, targets=True)
+    for shown in (
+        "[resource: https://a.example/1x.png]",
+        "[resource: https://a.example/2x.png]",
+        "[resource: https://b.example/bg.png]",
+        "[link: https://c.example/collect]",
+        "[link: https://c.example/2]",
+        "[resource: https://d.example/s.png]",
+    ):
+        assert shown in text, (shown, text)
+    # An element never closed still shows its target.
+    assert "[resource: https://e.example/v.mp4]" in html_to_text(
+        '<video poster="https://e.example/v.mp4">', targets=True
+    )
+
+
+async def test_a_changed_hidden_target_is_refused(fake: FakeGraph) -> None:
+    shown = {**_SHOWN, "body": html_to_text(_HIDDEN, targets=True)}
+    _ready(fake, body={"contentType": "html", "content": _HIDDEN})
+    assert await CALL_HANDLERS["mail_send_draft"](dict(shown)) == {"status": "sent"}
+    for before, after in (
+        ("https://a.example/2x.png", "https://evil.example/2x.png"),
+        ("https://b.example/bg.png", "https://evil.example/bg.png"),
+        ("https://c.example/collect", "https://evil.example/collect"),
+    ):
+        _ready(fake, body={"contentType": "html", "content": _HIDDEN.replace(before, after)})
+        with pytest.raises(RuntimeError, match="text"):
+            await CALL_HANDLERS["mail_send_draft"](dict(shown))
+
+
+async def test_mail_get_lists_a_drafts_attachments_to_copy(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/messages/d1")] = {"id": "d1", "isDraft": True}
+    fake.routes[("GET", f"{BASE}/messages/d1/attachments")] = {
+        "value": [{"name": "offer.pdf", "size": 48213}]
+    }
+    result = await CALL_HANDLERS["mail_get"]({"messageId": "d1"})
+    assert result["attachments"] == ["offer.pdf (48213 bytes)"]
