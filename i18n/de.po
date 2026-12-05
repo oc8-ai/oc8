@@ -380,6 +380,9 @@ msgstr "Modellkonfiguration anlegen"
 msgid "Add a passkey"
 msgstr "Zugang hinzufügen"
 
+msgid "Add a test case first."
+msgstr ""
+
 msgid "Add another provider"
 msgstr "Weiteren Anbieter hinzufügen"
 
@@ -700,6 +703,9 @@ msgstr "Betrag"
 msgid "Amount (USD)"
 msgstr "Betrag (USD)"
 
+msgid "An agent can have at most 50 test cases."
+msgstr ""
+
 msgid "An agent has at most {n} triggers on one event."
 msgstr ""
 
@@ -720,6 +726,11 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
 
+#, fuzzy
+#| msgid "Add a model configuration"
+msgid "an earlier configuration"
+msgstr "Modellkonfiguration anlegen"
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Ein Endpunkt liest oder ändert, nicht beides:"
 
@@ -737,6 +748,9 @@ msgstr "Ein anderes Tool hat schon diesen Namen."
 
 msgid "Answer"
 msgstr "Antwort"
+
+msgid "Answer and tool results are only visible to people who may see this agent's runs."
+msgstr ""
 
 #, fuzzy
 #| msgid "Answer sent"
@@ -928,6 +942,11 @@ msgstr "Archivdatei"
 
 msgid "Archive flow?"
 msgstr "Flow archivieren?"
+
+#, fuzzy
+#| msgid "Archive file"
+msgid "Archive test case"
+msgstr "Archivdatei"
 
 msgid "Archived"
 msgstr "Archiviert"
@@ -1215,6 +1234,11 @@ msgstr "Sperren"
 
 msgid "Block — hard stop"
 msgstr "Sperren — harter Stopp"
+
+#, fuzzy
+#| msgid "After publishing"
+msgid "Block publishing"
+msgstr "Nach Veröffentlichung"
 
 msgid "Browse content →"
 msgstr "Inhalt durchsuchen →"
@@ -2196,6 +2220,11 @@ msgstr "Copilot-Einstellungen konnten nicht aktualisiert werden."
 msgid "Could not update your name."
 msgstr "Name konnte nicht aktualisiert werden."
 
+#, fuzzy
+#| msgid "Couldn't rename the agent"
+msgid "Couldn't archive the test case"
+msgstr "Agent konnte nicht umbenannt werden"
+
 msgid "Couldn't assign knowledge base"
 msgstr "Wissensdatenbank konnte nicht zugewiesen werden"
 
@@ -2204,6 +2233,11 @@ msgstr "Skill konnte nicht zugewiesen werden"
 
 msgid "Couldn't cancel run"
 msgstr "Lauf konnte nicht abgebrochen werden"
+
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Couldn't change the test gate"
+msgstr "Skill konnte nicht erstellt werden."
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
 msgstr ""
@@ -2297,6 +2331,11 @@ msgstr "Anweisungen konnten nicht gespeichert werden"
 
 #, fuzzy
 #| msgid "Could not save the preset."
+msgid "Couldn't save the test case"
+msgstr "Preset konnte nicht gespeichert werden."
+
+#, fuzzy
+#| msgid "Could not save the preset."
 msgid "Couldn't save the trigger"
 msgstr "Preset konnte nicht gespeichert werden."
 
@@ -2315,6 +2354,11 @@ msgstr "Dein Dashboard-Layout konnte nicht gespeichert werden"
 
 msgid "Couldn't start run"
 msgstr "Lauf konnte nicht gestartet werden"
+
+#, fuzzy
+#| msgid "Could not start the test"
+msgid "Couldn't start the tests"
+msgstr "Konnte den Test nicht starten"
 
 #, fuzzy
 #| msgid "Could not restore the skill."
@@ -2439,6 +2483,11 @@ msgstr "Abteilungsübergreifende Übergaben — Verträge, Gates, Herkunft."
 
 msgid "CSV downloaded to your device."
 msgstr "CSV auf dein Gerät geladen."
+
+#, fuzzy
+#| msgid "Configuration"
+msgid "current configuration"
+msgstr "Konfiguration"
 
 #, fuzzy
 #| msgid "Currently"
@@ -2904,6 +2953,11 @@ msgstr "Download fehlgeschlagen."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Lädt jeden Agenten, jede Abteilung, jeden Lauf-Verlauf und jeden Wissenseintrag dieses Unternehmens als eine Datei herunter."
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "Draft not tested yet"
+msgstr "Noch kein Verbrauch erfasst."
+
 msgid "Draft with copilot"
 msgstr "Mit Copilot entwerfen"
 
@@ -3012,6 +3066,11 @@ msgstr ""
 
 msgid "Edit skill"
 msgstr "Skill bearbeiten"
+
+#, fuzzy
+#| msgid "Your message"
+msgid "Edit test case"
+msgstr "Deine Nachricht"
 
 #, fuzzy
 #| msgid "Edit model"
@@ -3225,6 +3284,11 @@ msgstr "alle Abteilungen"
 
 msgid "Expand sidebar"
 msgstr "Seitenleiste ausklappen"
+
+#, fuzzy
+#| msgid "Execution"
+msgid "Expectation"
+msgstr "Ausführung"
 
 msgid "Expired"
 msgstr "Abgelaufen"
@@ -3871,6 +3935,9 @@ msgstr ""
 msgid "Judge against this department's model"
 msgstr "Gegen das Modell dieser Abteilung prüfen"
 
+msgid "Judge's reason"
+msgstr ""
+
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Es wird nur für diese Ansicht gegen deine Zahl geprüft — nichts wird gespeichert."
 
@@ -3941,6 +4008,11 @@ msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
+msgstr "Letzter Lauf"
+
+#, fuzzy
+#| msgid "Last run"
+msgid "Last run · "
 msgstr "Letzter Lauf"
 
 #, fuzzy
@@ -4290,6 +4362,11 @@ msgstr "Erinnerung gelöscht"
 msgid "Message"
 msgstr "Nachricht"
 
+#, fuzzy
+#| msgid "Messages to this run"
+msgid "Message to the agent"
+msgstr "Nachrichten an diesen Lauf"
+
 msgid "Messages to this run"
 msgstr "Nachrichten an diesen Lauf"
 
@@ -4577,6 +4654,11 @@ msgid "New tab"
 msgstr "Neuer Tab"
 
 msgid "New task"
+msgstr "Neue Aufgabe"
+
+#, fuzzy
+#| msgid "New task"
+msgid "New test case"
 msgstr "Neue Aufgabe"
 
 #, fuzzy
@@ -4947,6 +5029,11 @@ msgid "No template matches your search."
 msgstr "Keine Tools passen zur Suche."
 
 #, fuzzy
+#| msgid "No limits set yet. Add one to protect your budget."
+msgid "No test cases yet. Add one to check what the agent answers."
+msgstr "Noch keine Limits gesetzt. Füge eines hinzu, um dein Budget zu schützen."
+
+#, fuzzy
 #| msgid "No chats in this project yet."
 msgid "No token usage in this period."
 msgstr "Noch keine Chats in diesem Projekt."
@@ -5061,6 +5148,9 @@ msgstr "Nicht zugestellt: Dieser Lauf handelt jetzt für jemand anderen"
 msgid "Not enabled"
 msgstr "Nicht aktiviert"
 
+msgid "Not every test passes. You can still publish."
+msgstr ""
+
 msgid "not for people"
 msgstr "nicht für Menschen"
 
@@ -5075,6 +5165,11 @@ msgstr "Noch nicht aktualisiert — auf „Aktualisieren“ klicken, um die vom 
 
 msgid "Not restored:"
 msgstr "Nicht wiederhergestellt:"
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "Not run yet"
+msgstr "Noch kein Verbrauch erfasst."
 
 msgid "not set"
 msgstr "nicht gesetzt"
@@ -5290,6 +5385,9 @@ msgstr ""
 
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Es werden nur On-Prem-Modelle angeboten: dieses Deployment leitet jedes Embedding über die lokale Ollama-Instanz, ein Cloud-Modell würde beim ersten Dokument fehlschlagen."
+
+msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
 
 msgid "Only the beginning of the answer is shown."
 msgstr "Es wird nur der Anfang der Antwort gezeigt."
@@ -5509,6 +5607,11 @@ msgstr "Seite "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
+
+#, fuzzy
+#| msgid "Password"
+msgid "Passed"
+msgstr "Passwort"
 
 msgid "Passkey or security key"
 msgstr ""
@@ -5827,11 +5930,19 @@ msgstr "Veröffentlichen"
 msgid "Publish"
 msgstr "Veröffentlichen"
 
+#, fuzzy
+#| msgid "Published"
+msgid "Publish gate"
+msgstr "Veröffentlicht"
+
 msgid "Published"
 msgstr "Veröffentlicht"
 
 msgid "Published configuration · newest first"
 msgstr "Veröffentlichte Konfiguration · neueste zuerst"
+
+msgid "Publishing is blocked until all tests pass"
+msgstr ""
 
 msgid "Push"
 msgstr ""
@@ -6331,6 +6442,11 @@ msgstr "Ausführen"
 msgid "Run agent"
 msgstr "Agent starten"
 
+#, fuzzy
+#| msgid "Run test call"
+msgid "Run all"
+msgstr "Testaufruf starten"
+
 msgid "Run details"
 msgstr "Laufdetails"
 
@@ -6352,10 +6468,20 @@ msgstr ""
 msgid "Run test call"
 msgstr "Testaufruf starten"
 
+#, fuzzy
+#| msgid "Run test call"
+msgid "Run tests"
+msgstr "Testaufruf starten"
+
 msgid "running"
 msgstr "läuft"
 
 msgid "Running"
+msgstr "Läuft"
+
+#, fuzzy
+#| msgid "Running"
+msgid "Running · "
 msgstr "Läuft"
 
 msgid "Running a command"
@@ -6411,6 +6537,11 @@ msgstr "Aktuelles Layout als Preset speichern"
 
 msgid "Save sampling settings"
 msgstr "Sampling-Einstellungen speichern"
+
+#, fuzzy
+#| msgid "Save title"
+msgid "Save test case"
+msgstr "Titel speichern"
 
 msgid "Save the schedule again"
 msgstr "Zeitplan erneut speichern"
@@ -6940,6 +7071,9 @@ msgstr "Melde mich an…"
 msgid "Similar chunks"
 msgstr "Ähnliche Chunks"
 
+msgid "simulated"
+msgstr ""
+
 msgid "Since"
 msgstr "Seit"
 
@@ -7355,6 +7489,11 @@ msgstr "Testen"
 msgid "Test an MCP connection"
 msgstr "Eine MCP-Verbindung testen"
 
+#, fuzzy
+#| msgid "Test failed"
+msgid "Test case"
+msgstr "Test fehlgeschlagen"
+
 msgid "Test connection"
 msgstr "Verbindung testen"
 
@@ -7364,7 +7503,43 @@ msgstr "Test fehlgeschlagen"
 msgid "Test now"
 msgstr "Jetzt testen"
 
+msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
 msgid "Testing…"
+msgstr "Teste…"
+
+#, fuzzy
+#| msgid "Test"
+msgid "Tests"
+msgstr "Testen"
+
+#, fuzzy
+#| msgid "Already running"
+msgid "Tests are already running."
+msgstr "Läuft bereits"
+
+#, fuzzy
+#| msgid "Step detail is not available for this run."
+msgid "Tests are not available for this runtime"
+msgstr "Für diesen Lauf liegen keine Einzelschritte vor."
+
+msgid "Tests check the agent's configuration; documents and skill files are not covered."
+msgstr ""
+
+#, fuzzy
+#| msgid "The call could not be made."
+msgid "Tests could not run"
+msgstr "Der Aufruf war nicht möglich."
+
+#, fuzzy
+#| msgid "Keep running"
+msgid "tests running"
+msgstr "Weiterlaufen lassen"
+
+#, fuzzy
+#| msgid "Testing…"
+msgid "Tests running…"
 msgstr "Teste…"
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -7938,6 +8113,11 @@ msgstr "Dieser Aufruf kann Daten in der API ändern."
 msgid "This cannot be undone."
 msgstr "Das kann nicht rückgängig gemacht werden."
 
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "This case has not run yet."
+msgstr "Dieser Agent hat noch keine Dateien erzeugt."
+
 msgid "This chat belongs to "
 msgstr "Dieser Chat gehört zu "
 
@@ -8311,6 +8491,11 @@ msgid "tool access and guardrails"
 msgstr "Tool-Zugriff und Guardrails"
 
 #, fuzzy
+#| msgid "Avg. tool call"
+msgid "Tool calls"
+msgstr "Ø Tool-Aufruf"
+
+#, fuzzy
 #| msgid "Tools"
 msgid "tools"
 msgstr "Tools"
@@ -8564,6 +8749,9 @@ msgstr "USD pro 1 Mio. Token — vom Plattformbetreiber gepflegt"
 #| msgid "Save your backup codes"
 msgid "Use a backup code"
 msgstr "Speicher deine Backup-Codes"
+
+msgid "Use as test case"
+msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
 msgstr "Verwende im Tool-Namen nur Buchstaben, Ziffern, _ und - (höchstens 64)."
@@ -8819,6 +9007,11 @@ msgstr "Wartet auf deine Antwort"
 msgid "Wants to change something in {connection}"
 msgstr ""
 
+#, fuzzy
+#| msgid "After publishing"
+msgid "Warn when publishing"
+msgstr "Nach Veröffentlichung"
+
 msgid "warning"
 msgstr "Warnung"
 
@@ -8891,6 +9084,9 @@ msgstr "Wöchentlich am {day} um {time}"
 msgid "Weekly oversight report"
 msgstr "Wöchentlicher Aufsichtsbericht"
 
+msgid "What a good answer does"
+msgstr ""
+
 msgid "What are you working on for me?"
 msgstr "Woran arbeitest du gerade für mich?"
 
@@ -8957,6 +9153,11 @@ msgstr "Wann er arbeitet"
 #| msgid "When it works"
 msgid "When it works, then go live."
 msgstr "Wann er arbeitet"
+
+#, fuzzy
+#| msgid "The test call failed."
+msgid "When tests fail"
+msgstr "Der Testaufruf ist fehlgeschlagen."
 
 msgid "when this agent runs"
 msgstr "wann dieser Agent läuft"
@@ -9048,6 +9249,24 @@ msgstr "Arbeitet …"
 
 msgid "Workspace starting"
 msgstr "Arbeitsumgebung startet"
+
+#, fuzzy
+#| msgid "Send for approval"
+msgid "would ask for approval"
+msgstr "Zur Freigabe senden"
+
+msgid "would ask for web access"
+msgstr ""
+
+#, fuzzy
+#| msgid "Could not send the answer"
+msgid "would ask the user"
+msgstr "Antwort konnte nicht gesendet werden"
+
+#, fuzzy
+#| msgid "No member has connected an account yet."
+msgid "would need a connected account"
+msgstr "Noch kein Mitglied hat ein Konto verbunden."
 
 msgid "Write the steps your Copilot should follow."
 msgstr ""

@@ -382,6 +382,9 @@ msgstr "Tilføj en modelkonfiguration"
 msgid "Add a passkey"
 msgstr "Adgang"
 
+msgid "Add a test case first."
+msgstr ""
+
 msgid "Add another provider"
 msgstr "Tilføj endnu en udbyder"
 
@@ -726,6 +729,9 @@ msgstr "Beløb"
 msgid "Amount (USD)"
 msgstr "Beløb (USD)"
 
+msgid "An agent can have at most 50 test cases."
+msgstr ""
+
 msgid "An agent has at most {n} triggers on one event."
 msgstr ""
 
@@ -746,6 +752,11 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
+#, fuzzy
+#| msgid "Add a model configuration"
+msgid "an earlier configuration"
+msgstr "Tilføj en modelkonfiguration"
+
 msgid "An endpoint either reads or modifies, not both:"
 msgstr ""
 
@@ -765,6 +776,9 @@ msgstr ""
 
 msgid "Answer"
 msgstr "Svar"
+
+msgid "Answer and tool results are only visible to people who may see this agent's runs."
+msgstr ""
 
 #, fuzzy
 #| msgid "Answer sent"
@@ -969,6 +983,11 @@ msgstr "Arkivfil"
 #, fuzzy
 #| msgid "Archive file"
 msgid "Archive flow?"
+msgstr "Arkivfil"
+
+#, fuzzy
+#| msgid "Archive file"
+msgid "Archive test case"
 msgstr "Arkivfil"
 
 msgid "Archived"
@@ -1263,6 +1282,9 @@ msgstr "Blokér"
 
 msgid "Block — hard stop"
 msgstr "Blokér — hårdt stop"
+
+msgid "Block publishing"
+msgstr ""
 
 msgid "Browse content →"
 msgstr "Gennemse indhold →"
@@ -2360,6 +2382,11 @@ msgstr "Kunne ikke opdatere mailserveren."
 msgid "Could not update your name."
 msgstr "Kunne ikke opdatere dit navn."
 
+#, fuzzy
+#| msgid "Couldn't rename the agent"
+msgid "Couldn't archive the test case"
+msgstr "Kunne ikke omdøbe agenten"
+
 msgid "Couldn't assign knowledge base"
 msgstr "Kunne ikke tildele vidensbase"
 
@@ -2368,6 +2395,11 @@ msgstr "Kunne ikke tildele skill"
 
 msgid "Couldn't cancel run"
 msgstr "Kunne ikke annullere kørsel"
+
+#, fuzzy
+#| msgid "Could not create the skill."
+msgid "Couldn't change the test gate"
+msgstr "Kunne ikke oprette skillen."
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
 msgstr ""
@@ -2467,6 +2499,11 @@ msgstr "Kunne ikke gemme instruktioner"
 
 #, fuzzy
 #| msgid "Could not save the preset."
+msgid "Couldn't save the test case"
+msgstr "Kunne ikke gemme preset."
+
+#, fuzzy
+#| msgid "Could not save the preset."
 msgid "Couldn't save the trigger"
 msgstr "Kunne ikke gemme preset."
 
@@ -2485,6 +2522,11 @@ msgstr "Kunne ikke gemme dit dashboard-layout"
 
 msgid "Couldn't start run"
 msgstr "Kunne ikke starte kørsel"
+
+#, fuzzy
+#| msgid "Could not run the test"
+msgid "Couldn't start the tests"
+msgstr "Kunne ikke køre testen"
 
 #, fuzzy
 #| msgid "Could not restore the skill."
@@ -2619,6 +2661,11 @@ msgstr "Overdragelser på tværs af afdelinger — kontrakter, gates, oprindelse
 
 msgid "CSV downloaded to your device."
 msgstr "CSV downloadet til Deres enhed."
+
+#, fuzzy
+#| msgid "Configuration"
+msgid "current configuration"
+msgstr "Konfiguration"
 
 #, fuzzy
 #| msgid "Currently"
@@ -3118,6 +3165,11 @@ msgstr "Download mislykkedes."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloader alle agenter, afdelinger, kørselshistorik og videnselementer i denne virksomhed som én fil."
 
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "Draft not tested yet"
+msgstr "Endnu intet forbrug registreret."
+
 msgid "Draft with copilot"
 msgstr "Udarbejd med copilot"
 
@@ -3236,6 +3288,11 @@ msgstr ""
 
 msgid "Edit skill"
 msgstr "Redigér skill"
+
+#, fuzzy
+#| msgid "Your access"
+msgid "Edit test case"
+msgstr "Deres adgang"
 
 #, fuzzy
 #| msgid "Edit model"
@@ -3451,6 +3508,11 @@ msgstr "alle afdelinger"
 
 msgid "Expand sidebar"
 msgstr ""
+
+#, fuzzy
+#| msgid "Execution"
+msgid "Expectation"
+msgstr "Udførelse"
 
 msgid "Expired"
 msgstr "Udløbet"
@@ -4129,6 +4191,9 @@ msgstr ""
 msgid "Judge against this department's model"
 msgstr "Vurdér mod denne afdelings model"
 
+msgid "Judge's reason"
+msgstr ""
+
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Vurderer kun mod dit tal i denne visning — intet gemmes."
 
@@ -4201,6 +4266,11 @@ msgid "Last permission check: {when} · {status}"
 msgstr ""
 
 msgid "Last run"
+msgstr "Sidste kørsel"
+
+#, fuzzy
+#| msgid "Last run"
+msgid "Last run · "
 msgstr "Sidste kørsel"
 
 msgid "Last skipped {time}: {reason}"
@@ -4568,6 +4638,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Stop this run"
+msgid "Message to the agent"
+msgstr "Stop denne kørsel"
+
+#, fuzzy
+#| msgid "Stop this run"
 msgid "Messages to this run"
 msgstr "Stop denne kørsel"
 
@@ -4867,6 +4942,11 @@ msgid "New tab"
 msgstr "Ny fane"
 
 msgid "New task"
+msgstr "Ny opgave"
+
+#, fuzzy
+#| msgid "New task"
+msgid "New test case"
 msgstr "Ny opgave"
 
 #, fuzzy
@@ -5261,6 +5341,11 @@ msgid "No template matches your search."
 msgstr "Ingen tools matcher din søgning."
 
 #, fuzzy
+#| msgid "No limits set yet. Add one to protect your budget."
+msgid "No test cases yet. Add one to check what the agent answers."
+msgstr "Endnu ingen limits sat. Tilføj en for at beskytte Deres budget."
+
+#, fuzzy
 #| msgid "No data for this filter."
 msgid "No token usage in this period."
 msgstr "Ingen data for dette filter."
@@ -5377,6 +5462,9 @@ msgstr ""
 msgid "Not enabled"
 msgstr "Ikke aktiveret"
 
+msgid "Not every test passes. You can still publish."
+msgstr ""
+
 msgid "not for people"
 msgstr "ikke til mennesker"
 
@@ -5391,6 +5479,11 @@ msgstr "Ikke opdateret endnu — klik på Opdatér for at hente udbyder-rapporte
 
 msgid "Not restored:"
 msgstr "Ikke gendannet:"
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "Not run yet"
+msgstr "Endnu intet forbrug registreret."
 
 #, fuzzy
 #| msgid "not set up"
@@ -5614,6 +5707,9 @@ msgstr ""
 
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Kun on-prem-modeller tilbydes: denne installation leder hvert embedding gennem den lokale Ollama-instans, så en cloud-model ville fejle i det øjeblik, et dokument indlæses."
+
+msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
 
 msgid "Only the beginning of the answer is shown."
 msgstr ""
@@ -5849,6 +5945,11 @@ msgstr "Side "
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr ""
+
+#, fuzzy
+#| msgid "Password"
+msgid "Passed"
+msgstr "Adgangskode"
 
 msgid "Passkey or security key"
 msgstr ""
@@ -6181,10 +6282,16 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
+msgid "Publish gate"
+msgstr ""
+
 msgid "Published"
 msgstr ""
 
 msgid "Published configuration · newest first"
+msgstr ""
+
+msgid "Publishing is blocked until all tests pass"
 msgstr ""
 
 msgid "Push"
@@ -6725,6 +6832,11 @@ msgstr "Kør"
 msgid "Run agent"
 msgstr "Omdøb agent"
 
+#, fuzzy
+#| msgid "Rename agent"
+msgid "Run all"
+msgstr "Omdøb agent"
+
 msgid "Run details"
 msgstr ""
 
@@ -6748,12 +6860,22 @@ msgstr ""
 msgid "Run test call"
 msgstr ""
 
+#, fuzzy
+#| msgid "Rename agent"
+msgid "Run tests"
+msgstr "Omdøb agent"
+
 msgid "running"
 msgstr "kører"
 
 #, fuzzy
 #| msgid "running"
 msgid "Running"
+msgstr "kører"
+
+#, fuzzy
+#| msgid "running"
+msgid "Running · "
 msgstr "kører"
 
 msgid "Running a command"
@@ -6811,6 +6933,11 @@ msgstr "Gem aktuelt layout som preset"
 
 msgid "Save sampling settings"
 msgstr "Gem sampling-indstillinger"
+
+#, fuzzy
+#| msgid "Saved presets"
+msgid "Save test case"
+msgstr "Gemte presets"
 
 msgid "Save the schedule again"
 msgstr ""
@@ -7384,6 +7511,9 @@ msgstr "Logger ind…"
 msgid "Similar chunks"
 msgstr "Lignende chunks"
 
+msgid "simulated"
+msgstr ""
+
 msgid "Since"
 msgstr ""
 
@@ -7809,6 +7939,11 @@ msgstr "Test"
 msgid "Test an MCP connection"
 msgstr "Test en MCP-forbindelse"
 
+#, fuzzy
+#| msgid "Test failed"
+msgid "Test case"
+msgstr "Test mislykkedes"
+
 msgid "Test connection"
 msgstr "Test forbindelse"
 
@@ -7820,7 +7955,43 @@ msgstr "Test mislykkedes"
 msgid "Test now"
 msgstr "Test"
 
+msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
 msgid "Testing…"
+msgstr "Tester…"
+
+#, fuzzy
+#| msgid "Test"
+msgid "Tests"
+msgstr "Test"
+
+#, fuzzy
+#| msgid "Already running"
+msgid "Tests are already running."
+msgstr "Kører allerede"
+
+#, fuzzy
+#| msgid "Models are now available for agents."
+msgid "Tests are not available for this runtime"
+msgstr "Modeller er nu tilgængelige for agenter."
+
+msgid "Tests check the agent's configuration; documents and skill files are not covered."
+msgstr ""
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "Tests could not run"
+msgstr "Rollelisten kunne ikke indlæses."
+
+#, fuzzy
+#| msgid "running"
+msgid "tests running"
+msgstr "kører"
+
+#, fuzzy
+#| msgid "Testing…"
+msgid "Tests running…"
 msgstr "Tester…"
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -8423,6 +8594,11 @@ msgid "This cannot be undone."
 msgstr "Dette kan ikke fortrydes."
 
 #, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "This case has not run yet."
+msgstr "Denne agent har endnu ikke produceret nogen filer."
+
+#, fuzzy
 #| msgid "This cannot be undone."
 msgid "This chat belongs to "
 msgstr "Dette kan ikke fortrydes."
@@ -8817,6 +8993,11 @@ msgid "tool access and guardrails"
 msgstr "tool-adgang og guardrails"
 
 #, fuzzy
+#| msgid "Avg. tool call"
+msgid "Tool calls"
+msgstr "Gns. tool-kald"
+
+#, fuzzy
 #| msgid "Tools"
 msgid "tools"
 msgstr "Tools"
@@ -9078,6 +9259,9 @@ msgstr "USD pr. 1 mio. tokens — redigerbar"
 #| msgid "Save your backup codes"
 msgid "Use a backup code"
 msgstr "Gem Deres backupkoder"
+
+msgid "Use as test case"
+msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
 msgstr ""
@@ -9349,6 +9533,9 @@ msgstr "Venter på dit svar"
 msgid "Wants to change something in {connection}"
 msgstr ""
 
+msgid "Warn when publishing"
+msgstr ""
+
 msgid "warning"
 msgstr "advarsel"
 
@@ -9423,6 +9610,9 @@ msgstr ""
 msgid "Weekly oversight report"
 msgstr "Ugentlig overvågningsrapport"
 
+msgid "What a good answer does"
+msgstr ""
+
 msgid "What are you working on for me?"
 msgstr ""
 
@@ -9495,6 +9685,11 @@ msgstr "Åbn mit arbejde"
 #| msgid "Open my work"
 msgid "When it works, then go live."
 msgstr "Åbn mit arbejde"
+
+#, fuzzy
+#| msgid "The last sync failed."
+msgid "When tests fail"
+msgstr "Den sidste synkronisering mislykkedes."
 
 msgid "when this agent runs"
 msgstr "hvornår denne agent kører"
@@ -9590,6 +9785,24 @@ msgstr "Eksporterer…"
 
 msgid "Workspace starting"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "would ask for approval"
+msgstr "Åbne godkendelser"
+
+msgid "would ask for web access"
+msgstr ""
+
+#, fuzzy
+#| msgid "Could not send the answer"
+msgid "would ask the user"
+msgstr "Kunne ikke sende svaret"
+
+#, fuzzy
+#| msgid "Could not connect tool"
+msgid "would need a connected account"
+msgstr "Kunne ikke forbinde tool"
 
 msgid "Write the steps your Copilot should follow."
 msgstr ""
