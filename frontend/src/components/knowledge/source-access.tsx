@@ -188,8 +188,8 @@ export function SourceAccessSummary({
         <p>
           {fill(
             t(
-              "{withAccess} documents with permissions, {orgWide} visible to the whole organisation.",
-              "{withAccess} Dokumente mit Berechtigungen, {orgWide} für die ganze Organisation sichtbar.",
+              "{withAccess} documents with permissions, {orgWide} shared with the whole organisation.",
+              "{withAccess} Dokumente mit Berechtigungen, {orgWide} für die ganze Organisation freigegeben.",
             ),
             { withAccess: String(report.withAccess), orgWide: String(report.orgWide) },
           )}

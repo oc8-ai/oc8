@@ -53,7 +53,7 @@ describe("SourceAccessSummary", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("40 documents with permissions, 12 visible to the whole organisation."),
+      screen.getByText("40 documents with permissions, 12 shared with the whole organisation."),
     ).toBeInTheDocument();
     // The total is the stored count; the reasons are the newest run's, dated.
     const at = new Date("2026-12-03T02:00:00Z").toLocaleString();

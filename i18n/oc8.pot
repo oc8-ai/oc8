@@ -116,7 +116,7 @@ msgstr ""
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
 msgstr ""
 
-msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
+msgid "{withAccess} documents with permissions, {orgWide} shared with the whole organisation."
 msgstr ""
 
 msgid "/do carry out the plan above"
