@@ -12,9 +12,12 @@ and the command -- never the bytes."""
 from __future__ import annotations
 
 import base64
+import os
 import re
 import shlex
+import subprocess
 import uuid
+from pathlib import Path
 from typing import Any
 
 import mcp.types as types
@@ -25,6 +28,7 @@ from httpx import ASGITransport, AsyncClient
 from oc8.agent.run_files import render_content
 from oc8.config import get_settings
 from oc8.main import create_app
+from oc8.runtime.input_files import fetch_command
 from oc8.storage.attachments import store_attachment_bytes
 from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _seed, _token
 from tests.conftest import AppSessionFactory
@@ -183,3 +187,56 @@ async def test_a_file_over_the_cap_is_not_placed_or_served(
     assert file_id
     code, _ = await _get(_token(tenant, agent_id, run_id), run_id, file_id.group(1))
     assert code == 413
+
+
+def _run_fetch(url: str, path: str) -> subprocess.CompletedProcess[str]:
+    """The command as the agent runs it: through a shell, with the token in
+    its env."""
+    return subprocess.run(
+        fetch_command(url=url, path=path),
+        shell=True,
+        env={**os.environ, "OC8_TOKEN": "t"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_the_command_places_what_it_fetched(tmp_path: Path) -> None:
+    source = tmp_path / "source.pdf"
+    source.write_bytes(PDF)
+    target = tmp_path / "input" / "report-01a24543.pdf"
+
+    done = _run_fetch(source.as_uri(), str(target))
+
+    assert done.returncode == 0, done.stderr
+    assert target.read_bytes() == PDF
+    assert "timeout=120" in fetch_command(url=source.as_uri(), path=str(target))
+
+
+def test_a_failed_fetch_leaves_no_file(tmp_path: Path) -> None:
+    target = tmp_path / "input" / "report-01a24543.pdf"
+
+    done = _run_fetch((tmp_path / "missing.pdf").as_uri(), str(target))
+
+    assert done.returncode != 0
+    assert not target.exists()
+
+
+async def test_a_finished_run_serves_no_file(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8 import models as m
+
+    tenant, agent_id, run_id, text = await _fetch(app_session, monkeypatch)
+    file_id = re.search(r"run file ([0-9a-f-]{36})", text)
+    assert file_id
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.state = "done"
+
+    code, _ = await _get(_token(tenant, agent_id, run_id), run_id, file_id.group(1))
+
+    assert code == 409

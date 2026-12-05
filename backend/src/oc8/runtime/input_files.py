@@ -181,6 +181,8 @@ _COMMAND_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _COMMAND_STEM_CHARS = 80
 #: The env var a CLI sandbox carries the run's own token in.
 TOKEN_ENV = "OC8_TOKEN"
+#: How long the fetch command waits for the run's file endpoint.
+FETCH_TIMEOUT_S = 120
 
 
 def fetched_input_name(filename: str, file_id: uuid.UUID) -> str:
@@ -201,9 +203,12 @@ def fetch_command(*, url: str, path: str) -> str:
     model's text. Python's standard library only: every CLI image has it."""
     program = (
         "import os,urllib.request as u;"
-        f"os.makedirs({posixpath.dirname(path)!r},exist_ok=True);"
         f"q=u.Request({url!r},headers={{'Authorization':'Bearer '+os.environ[{TOKEN_ENV!r}]}});"
-        f"open({path!r},'wb').write(u.urlopen(q).read());"
+        # Fetched whole before anything is written: a failed fetch leaves no
+        # empty file behind.
+        f"b=u.urlopen(q,timeout={FETCH_TIMEOUT_S}).read();"
+        f"os.makedirs({posixpath.dirname(path)!r},exist_ok=True);"
+        f"open({path!r},'wb').write(b);"
         f"print({path!r})"
     )
     return f"python3 -c {shlex.quote(program)}"
