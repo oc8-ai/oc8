@@ -842,6 +842,27 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.51.0:** agents can notify their person, and the mail
+  assistant watches deadlines. No migration.
+  - **New core tool `notify_owner`** for every agent except the Copilot: a
+    notification under the bell, by push and on connected messengers, of the
+    new kind "Messages from your agents" (each person can switch push and
+    messenger off in their profile). A web link in it may point only to a host
+    a connection of the agent declares (`notify_link_hosts` in a capa's tool
+    pack: Outlook and Gmail ship theirs). A messenger cleared below
+    `internal` (a channel's default ceiling is `public`), and every channel of
+    a run that read restricted material, gets only "<agent>: Eine Nachricht
+    wartet in oc8." and the bell link. Push above `internal` now gets
+    a neutral title and no body for every notification kind.
+  - **Telegram and WhatsApp replies** no longer show link previews.
+  - **Mail assistants hired before 0.51.0 keep what they were hired with**:
+    their triggers, mission and assigned skills. Hiring does not re-sync from
+    a newer template, and no tool does it later. The Outlook skill "Watch
+    deadlines in Outlook mail" reaches them on its own (it is assigned
+    automatically); for the rest the person, on the agent's page, adds a
+    schedule trigger `0 8,14 * * 1-5` with the deadline check task (Triggers),
+    assigns "Track deadlines" (Skills) and adds the deadline lines to the
+    mission -- or hires the assistant again.
 - **Upgrading to 0.50.0:** no migration. Tool packs can now receive pushed
   events through a webhook, `POST /api/v1/events/{capa}/webhook/{tenant_id}`,
   which must be reachable from the internet for a capa that uses it (the
