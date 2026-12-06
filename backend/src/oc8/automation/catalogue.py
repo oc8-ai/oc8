@@ -46,6 +46,9 @@ class AutomationEventDescriptor:
     #: for it (`oc8.events.sources`) or it is pushed to the capa's webhook
     #: (`oc8.events.webhooks`). The trigger editor offers it as its own tab.
     polled: bool = False
+    #: Pushed to the capa's webhook rather than polled: nothing is "checked",
+    #: a message arrives.
+    pushed: bool = False
     #: The settings a trigger on this event takes, in the editor's order.
     config: tuple[AutomationEventConfigField, ...] = ()
     #: The trigger editor's name for its tab; `label` when empty.
@@ -120,6 +123,7 @@ def _descriptor_from_manifest(plugin_name: str, value: Any) -> AutomationEventDe
         label=label or event_type,
         description=description,
         polled=polled or webhook,
+        pushed=webhook,
         config=tuple(
             AutomationEventConfigField(
                 key=field.key,

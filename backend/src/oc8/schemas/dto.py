@@ -2101,6 +2101,9 @@ class TriggerEventDTO(CamelModel):
     description_translations: dict[str, str] = {}
     #: Core polls an outside system for it; the trigger editor gives it a tab.
     polled: bool = False
+    #: Pushed to the capa's webhook instead of polled (`polled` is true too):
+    #: the status line speaks of messages, not checks.
+    pushed: bool = False
     #: For a polled event: the tool key whose fixed login the trigger listens
     #: on (`AgentToolAccess.tool_key`); None otherwise.
     tool_key: str | None = None
