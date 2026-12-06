@@ -120,12 +120,14 @@ oc8:
   # Proxies whose X-Forwarded-For the backend believes, comma-separated
   # addresses or CIDRs (OC8_TRUSTED_PROXIES). The default trusts the private
   # ranges, so the bundled Caddy pod (or your ingress controller) works out
-  # of the box. Narrow it to your cluster's pod CIDR, or better the CIDR the
-  # Caddy/ingress pods run in, when other workloads in the cluster can reach
-  # the backend Service directly: any address trusted here can choose its
-  # rate-limit bucket. Empty believes no one: every caller then shares the
-  # proxy's bucket. Only limits read it, never authentication. See
-  # docs/DEPLOY.md "Client addresses behind proxies".
+  # of the box; trusting no one would put every internet caller into one
+  # rate-limit bucket a forger can exhaust. Any address trusted here can
+  # choose its own bucket, so NARROW it to the CIDR the Caddy/ingress pods
+  # run in when other pods can reach the backend Service directly -- and
+  # ALWAYS when backend.containerSocket.enabled is on: sandbox containers
+  # then reach the backend NATed to a node address, inside these ranges.
+  # Only limits read it, never authentication. See docs/DEPLOY.md
+  # "Client addresses behind proxies".
   trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
   # Trusted proxies in front of the backend, the nearest included
   # (OC8_TRUSTED_PROXY_HOPS): 1 for Caddy alone, 2 with a load balancer that
@@ -185,9 +187,12 @@ caddy:
     type: LoadBalancer
     port: 80
     nodePort: null
-    # "Local" keeps the client's own address on a LoadBalancer or NodePort
-    # service (Kubernetes otherwise replaces it with a node's); needed for
-    # per-client limits behind oc8.trustedProxies. Empty keeps the default.
+    # Per-client limits need the client's own address. "Local" keeps it on
+    # a LoadBalancer or NodePort service (Kubernetes otherwise replaces it
+    # with a node's). Empty means "Local" for a LoadBalancer and the
+    # Kubernetes default otherwise; set "Cluster" to opt out. A load
+    # balancer that terminates connections needs the PROXY protocol or
+    # X-Forwarded-For instead (docs/DEPLOY.md).
     externalTrafficPolicy: ""
   resources: {}
 

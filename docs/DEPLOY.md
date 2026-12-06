@@ -394,20 +394,46 @@ The header is read from the right, so a client cannot choose its own address
 by sending one.
 
 **Docker Compose default.** Caddy sits alone on the `edge` network
-(`172.30.99.0/24`) at the fixed address `172.30.99.10`, and
+(`10.250.99.0/24`) at the fixed address `10.250.99.10`, and
 `OC8_TRUSTED_PROXIES` defaults to exactly that address. The private ranges as
 a whole are deliberately not trusted: agent containers also reach the
 backend, and any trusted address can pick its rate-limit bucket. If the
 subnet collides with a network on your host, set `OC8_EDGE_SUBNET` and
-`OC8_EDGE_CADDY_IP` together in `.env`.
+`OC8_EDGE_CADDY_IP` together in `.env`. The default lies outside the address
+pools Docker hands out itself (`172.17.0.0/16`-`172.31.0.0/16`,
+`192.168.0.0/16`).
+
+**More than one stack on a host** (a second install, an E2E stack started
+from a worktree with its own project name): every stack creates its own
+`edge` network, and two networks cannot share a subnet. Give every extra
+stack its own /24 by setting both variables in its `.env`, e.g.
+`OC8_EDGE_SUBNET=10.250.100.0/24` and `OC8_EDGE_CADDY_IP=10.250.100.10` for
+the second, `10.250.101.0/24` and `10.250.101.10` for the third. Otherwise
+the second `docker compose up` fails with "Pool overlaps with other one on
+this address space".
 
 **Helm default.** `oc8.trustedProxies` trusts the private ranges
 (`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`), so the bundled Caddy pod or an
-ingress controller works out of the box. Narrow it to the CIDR your
-Caddy/ingress pods run in when other workloads can reach the backend Service
-directly. A `LoadBalancer` or `NodePort` service replaces the client's
-address with a node's unless it has `externalTrafficPolicy: Local`
-(`caddy.service.externalTrafficPolicy`).
+ingress controller works out of the box. Trusting no one instead would put
+every caller from the internet into Caddy's one bucket, which a forger can
+exhaust for everyone: worse than the in-cluster risk this default carries.
+That risk: any pod that can reach the backend Service directly can choose
+its own rate-limit bucket. So narrow `oc8.trustedProxies` to the CIDR your
+Caddy or ingress pods run in when other workloads can reach the backend
+Service (no NetworkPolicy keeping them out). With
+`backend.containerSocket.enabled`, narrowing is required: agent sandbox
+containers then reach the backend NATed to the node's address, which the
+private ranges include. The install notes warn when the socket is on and the
+default is unchanged.
+
+The Caddy Service needs to keep the client's address for per-client limits.
+A `LoadBalancer` service does so with `externalTrafficPolicy: Local`, which
+the chart sets by default for that type (`caddy.service.externalTrafficPolicy`;
+set `Cluster` to opt out). With `Cluster`, a `NodePort` service, or a
+load balancer that terminates connections itself, Kubernetes or the load
+balancer replaces the client's address with its own unless it passes it on
+(the PROXY protocol, or `X-Forwarded-For` from an L7 load balancer, see
+below).
 
 **Change them when:**
 

@@ -955,3 +955,39 @@ async def test_a_webhook_source_that_routes_needs_both_halves() -> None:
     contrib.add_webhook_source(
         EVENT_TYPE, verify, parse, credential_type="t", routing_field="app_id", route=_route
     )
+
+
+async def test_a_retry_after_a_partial_intake_fires_only_the_agents_still_missing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two agents listen on the login; queuing the second one's run fails, so
+    the call answers 500. The retry skips the first agent (its run exists)
+    and queues the second's: one run each, never two."""
+    pushed, _fake = await _setup(app_session)
+    await _trigger(app_session, pushed)
+    second = await agent(
+        app_session, pushed.tenant, tool_key=pushed.tool_key, credential_id=pushed.credential_id
+    )
+    await _trigger(app_session, pushed, agent_id=second)
+    from oc8.events import sources as event_sources
+
+    real_fire = event_sources._fire
+    calls = {"n": 0}
+
+    async def flaky(*args: Any) -> bool:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("lost the database mid-intake")
+        return await real_fire(*args)
+
+    async with _http() as http:
+        monkeypatch.setattr(event_sources, "_fire", flaky)
+        failed = await _post(http, _url(pushed), _body({"id": "a-1"}))
+        after_failure = [r.agent_id for r in await _runs(app_session, pushed)]
+        retried = await _post(http, _url(pushed), _body({"id": "a-1"}))
+
+    assert failed.status_code == 500
+    assert after_failure == [pushed.agent_id]
+    assert retried.status_code == 200
+    runs = await _runs(app_session, pushed)
+    assert sorted(str(r.agent_id) for r in runs) == sorted([str(pushed.agent_id), str(second)])

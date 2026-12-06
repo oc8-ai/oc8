@@ -13,8 +13,9 @@ from oc8.api.deps import client_address
 from oc8.config import get_settings
 
 
-def _request(peer: str, forwarded: str | None = None) -> Request:
-    headers = [(b"x-forwarded-for", forwarded.encode())] if forwarded is not None else []
+def _request(peer: str, forwarded: str | list[str] | None = None) -> Request:
+    lines = [forwarded] if isinstance(forwarded, str) else (forwarded or [])
+    headers = [(b"x-forwarded-for", line.encode()) for line in lines]
     return Request(
         {"type": "http", "method": "POST", "path": "/", "headers": headers, "client": (peer, 1)}
     )
@@ -85,3 +86,10 @@ def test_a_forwarded_request_without_trusted_proxies_warns_once(
         client_address(_request("10.0.0.5", "198.51.100.8"))
     warnings = [r for r in caplog.records if "trusted_proxies is empty" in r.getMessage()]
     assert len(warnings) == 1
+
+
+def test_every_forwarded_line_is_read_in_order(proxies: None) -> None:
+    """A proxy that appends its own header line instead of extending the
+    client's: the last line's last entry is still the one it vouches for."""
+    got = client_address(_request("10.0.0.5", ["1.2.3.4", "198.51.100.7"]))
+    assert got == "198.51.100.7"

@@ -44,7 +44,7 @@ x-backend-env: &backend-env
   # address; nothing else -- not the agent containers, which also reach the
   # backend -- can claim it. Trusting the private ranges instead would let an
   # agent container pick the rate-limit bucket of any address.
-  OC8_TRUSTED_PROXIES: ${OC8_TRUSTED_PROXIES:-${OC8_EDGE_CADDY_IP:-172.30.99.10}/32}
+  OC8_TRUSTED_PROXIES: ${OC8_TRUSTED_PROXIES:-${OC8_EDGE_CADDY_IP:-10.250.99.10}/32}
   OC8_TRUSTED_PROXY_HOPS: ${OC8_TRUSTED_PROXY_HOPS:-1}
   # Private targets that live checks / website sources may reach (see .env.example).
   OC8_OUTBOUND_ALLOWED_PRIVATE: ${OC8_OUTBOUND_ALLOWED_PRIVATE:-}
@@ -481,7 +481,7 @@ services:
     # from exactly this address (OC8_TRUSTED_PROXIES).
     networks:
       edge:
-        ipv4_address: ${OC8_EDGE_CADDY_IP:-172.30.99.10}
+        ipv4_address: ${OC8_EDGE_CADDY_IP:-10.250.99.10}
     ports:
       - "${OC8_HTTP_PORT:-80}:80"
       - "${OC8_HTTPS_PORT:-443}:443"
@@ -539,13 +539,16 @@ networks:
   agents:
     internal: true
   # Between Caddy and what it proxies to (backend, frontend), with a fixed
-  # subnet so Caddy has a fixed address the backend can trust. Change
-  # OC8_EDGE_SUBNET and OC8_EDGE_CADDY_IP together if the subnet collides
-  # with a network of your host.
+  # subnet so Caddy has a fixed address the backend can trust. The default
+  # lies outside Docker's own address pools (172.17-31.x, 192.168.x), so it
+  # does not collide with networks Docker hands out itself. Change
+  # OC8_EDGE_SUBNET and OC8_EDGE_CADDY_IP together if it collides with a
+  # network of your host; every further stack on the same host needs its own
+  # /24 (docs/DEPLOY.md, "More than one stack on a host").
   edge:
     ipam:
       config:
-        - subnet: ${OC8_EDGE_SUBNET:-172.30.99.0/24}
+        - subnet: ${OC8_EDGE_SUBNET:-10.250.99.0/24}
 
 volumes:
   oc8-pgdata:

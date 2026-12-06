@@ -633,7 +633,10 @@ def client_address(request: Request) -> str:
             )
     if not trusted or not any(peer in network for network in trusted):
         return _rate_key(peer)
-    entries = [e for e in request.headers.get("x-forwarded-for", "").split(",") if e.strip()]
+    # Every header line, in order: a proxy may append a line of its own
+    # rather than extend the one it received.
+    lines = request.headers.getlist("x-forwarded-for")
+    entries = [e for line in lines for e in line.split(",") if e.strip()]
     if not entries:
         return _rate_key(peer)
     skip = max(settings.trusted_proxy_hops, 1) - 1
