@@ -375,14 +375,17 @@ Reading and marking tools need no approval. Sending tools (`mail_send`,
 `mail_reply`, `mail_reply_all`, `mail_forward`, `mail_send_draft`) are
 outward and cannot be undone, so they go through the approval card.
 
-### Six Outlook skills
+### Seven Outlook skills
 
-Agents with a Microsoft 365 connection get six skills automatically:
+Agents with a Microsoft 365 connection get seven skills automatically:
 **Triage Outlook mail**, **Reply in Outlook**, **Summarise an Outlook
 thread**, **Follow up on sent Outlook mail**, **Answer a meeting request in
-Outlook** and **Work with Outlook attachments**. No assignment step is
-needed. The meeting skill reads free/busy and invites, so the app needs
-calendar read access (`Calendars.ReadWrite` covers it); everything else
+Outlook**, **Work with Outlook attachments** and **Tidy up an Outlook
+mailbox**. No assignment step is needed. The meeting skill reads free/busy
+and invites, so the app needs calendar read access (`Calendars.ReadWrite`
+covers it). The clean-up skill surveys the inbox, proposes folders,
+categories and rules, then files mail in batches and never deletes any; it
+needs `MailboxSettings.ReadWrite` for categories and rules. Everything else
 needs `Mail.ReadWrite` and `Mail.Send`.
 
 ### What the approver sees

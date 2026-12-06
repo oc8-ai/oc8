@@ -29,6 +29,7 @@ SKILLS = {
     "outlook-follow-up": "Follow up on sent Outlook mail",
     "outlook-meeting-reply": "Answer a meeting request in Outlook",
     "outlook-attachments": "Work with Outlook attachments",
+    "outlook-clean-up": "Tidy up an Outlook mailbox",
 }
 #: Tools each skill is built around; it must name them.
 CORE_TOOLS = {
@@ -38,6 +39,16 @@ CORE_TOOLS = {
     "outlook-follow-up": ["mail_list_messages", "mail_get_thread", "mail_flag"],
     "outlook-meeting-reply": ["calendar_check_free_busy", "calendar_respond_to_invite"],
     "outlook-attachments": ["mail_get_attachment", "mail_list_attachments"],
+    "outlook-clean-up": [
+        "mail_list_messages",
+        "mail_list_folders",
+        "mail_list_categories",
+        "mail_list_rules",
+        "mail_create_folder",
+        "mail_move_many",
+        "mail_categorize_many",
+        "mail_create_rule",
+    ],
 }
 _TOOL_MENTION = re.compile(r"\b(?:mail|calendar)_[a-z_]+\b")
 
@@ -173,7 +184,7 @@ def test_the_parsed_tool_lists_are_the_bridge_s() -> None:
     assert {"calendar_check_free_busy", "calendar_respond_to_invite"} <= calendar
 
 
-def test_the_capa_ships_the_six_outlook_skills() -> None:
+def test_the_capa_ships_the_outlook_skills() -> None:
     skills = _skills()
     assert sorted(skills) == sorted(SKILLS)
     for slug, skill in skills.items():
@@ -222,6 +233,17 @@ def test_the_triage_skill_never_deletes() -> None:
     skill = _skills()["outlook-triage"]
     assert "mail_delete" not in skill.instruction
     assert any("Never delete" in rule for rule in skill.guardrails)
+
+
+def test_the_clean_up_skill_never_deletes_and_hands_new_mail_to_triage() -> None:
+    skill = _skills()["outlook-clean-up"]
+    assert "mail_delete(" not in skill.instruction
+    assert "mail_delete_rule" not in skill.instruction
+    assert any("Never delete" in rule for rule in skill.guardrails)
+    for word in ("Zu prüfen", "To review", "Triage Outlook mail", "approval", "memory"):
+        assert word in skill.instruction, word
+    for example in ("räum mein Postfach auf", "tidy up my inbox"):
+        assert example in skill.description, example
 
 
 def test_no_skill_name_or_slug_collides_with_another_capa() -> None:
