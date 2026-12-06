@@ -1,0 +1,52 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "{{APP_ID}}",
+  "developer": {
+    "name": "{{DEVELOPER}}",
+    "websiteUrl": "{{BASE_URL}}",
+    "privacyUrl": "{{BASE_URL}}",
+    "termsOfUseUrl": "{{BASE_URL}}"
+  },
+  "name": {
+    "short": "{{NAME}}",
+    "full": "{{NAME}} (oc8 agent)"
+  },
+  "description": {
+    "short": "An oc8 agent that answers in Teams.",
+    "full": "An oc8 agent as a bot: mention it in a channel or group chat, or write to it directly, and it answers in the thread. It reads the channels and chats it was added to."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#3B5BDB",
+  "bots": [
+    {
+      "botId": "{{APP_ID}}",
+      "scopes": ["personal", "team", "groupChat"],
+      "supportsFiles": false,
+      "isNotificationOnly": false
+    }
+  ],
+  "permissions": ["identity", "messageTeamMembers"],
+  "validDomains": ["{{DOMAIN}}"],
+  "webApplicationInfo": {
+    "id": "{{APP_ID}}",
+    "resource": "https://RscBasedStoreApp"
+  },
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        {"name": "ChannelMessage.Read.Group", "type": "Application"},
+        {"name": "ChannelSettings.Read.Group", "type": "Application"},
+        {"name": "TeamMember.Read.Group", "type": "Application"},
+        {"name": "TeamSettings.Read.Group", "type": "Application"},
+        {"name": "File.Read.Group", "type": "Application"},
+        {"name": "ChatMessage.Read.Chat", "type": "Application"},
+        {"name": "ChatMember.Read.Chat", "type": "Application"}
+      ]
+    }
+  }
+}
