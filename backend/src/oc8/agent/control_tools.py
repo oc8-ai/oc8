@@ -395,7 +395,7 @@ NOTIFY_OWNER = NeutralTool(
         "without waiting for a reply. oc8 decides who that is; you cannot name "
         "anyone. The title holds no confidential detail, no web address and no dot "
         "at all (write '12 Dec', not '12.12.'); a link goes in "
-        "`link`: an oc8 path or the record in a system you are connected to. At most "
+        "`link`: an oc8 path or a record's link exactly as a tool gave it to you. At most "
         "20 a day per person; the same message twice within an hour is sent once."
     ),
     parameters={
@@ -5079,10 +5079,6 @@ async def execute_control_tool(
                 run=notifying,
                 arguments=tc.arguments,
                 originating_operator=originating_operator,
-                frame=await _department_frame(db, agent),
-                narrowing=(
-                    (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
-                ),
             )
         except notify_owner.NotifyRefused as exc:
             return ControlOutcome(output=f"ERROR: {exc}")

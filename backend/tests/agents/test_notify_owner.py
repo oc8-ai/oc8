@@ -7,6 +7,7 @@ nothing the model wrote reaches a channel not cleared for it."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from collections.abc import Iterator
@@ -27,6 +28,8 @@ from oc8.config import get_settings
 from oc8.departments.personal import get_or_create_personal_department
 from oc8.modelrouter import ToolCall
 from oc8.notifications import delivery, service
+from oc8.records.links import enrich_and_remember, link_context
+from oc8.records.registry import link_scope
 from tests.conftest import AppSessionFactory
 
 MAIL_LINK = "https://outlook.office.com/mail/id/AAMkAD"
@@ -80,18 +83,17 @@ async def _world(
     if mailbox:
         frame = dict(dept.frame or {})
         dept.frame = {**frame, "tools": {**dict(frame.get("tools") or {}), "microsoft365": _RW}}
-        db.add(
-            m.McpConnection(
-                tenant_id=tenant,
-                name="microsoft365",
-                transport="stdio",
-                server_url="",
-                scopes=[],
-                config={"_plugin_name": "microsoft365", "_connection_key": "primary"},
-                connected=True,
-                health={},
-            )
+        connection = m.McpConnection(
+            tenant_id=tenant,
+            name="microsoft365",
+            transport="stdio",
+            server_url="",
+            scopes=[],
+            config={"_plugin_name": "microsoft365", "_connection_key": "primary"},
+            connected=True,
+            health={},
         )
+        db.add(connection)
         await db.flush()
     people = [owner.id] if personal else []
     if not personal:
@@ -130,9 +132,23 @@ async def _world(
         delegation_depth=0,
     )
     db.add(task)
-    run = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context=context or {})
+    run = m.AgentRun(
+        tenant_id=tenant, agent_id=agent.id, task_id=task.id, state="running", context=context or {}
+    )
     db.add(run)
     await db.flush()
+    if mailbox:
+        # The run read the thread: the mail's webLink came back from the tool
+        # and was issued into the record link registry, as at every call.
+        await enrich_and_remember(
+            db,
+            tenant_id=tenant,
+            scope=await link_scope(db, run=run),
+            ctx=link_context(connection),
+            tool_name="mail_get_thread",
+            arguments={"conversationId": "c1"},
+            output=json.dumps([{"id": "m1", "conversationId": "c1", "webLink": MAIL_LINK}]),
+        )
     return agent, task, run, people
 
 
@@ -319,56 +335,32 @@ def test_a_plain_title_passes() -> None:
 # ------------------------------------------------------------------ links
 
 
-async def _check(db: Any, agent: m.Agent, url: str, narrowing: Any = None) -> Any:
-    dept = await db.get(m.Department, agent.department_id)
-    assert dept is not None
-    return await notify_owner.check_link(
-        db,
-        tenant_id=agent.tenant_id,
-        frame=dept.frame,
-        narrowing=agent.narrowing if narrowing is None else narrowing,
-        url=url,
-    )
-
-
 @pytest.mark.asyncio
-async def test_a_link_must_be_where_a_connected_system_shows_its_records(
+async def test_a_link_a_tool_gave_the_run_is_accepted_and_nothing_else(
     app_session: AppSessionFactory,
 ) -> None:
-    """The rule a record link on an approval passes (`record_url`'s
-    `native_url_hosts`, declared by the capa); core names no vendor."""
+    """Only a record link this run was given by a tool result counts (the
+    record link registry): not another link on that host, not a wildcard or
+    user-content host the connection would also trust."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, _task, _run, _ = await _world(db, tenant)
-        assert (await _check(db, agent, MAIL_LINK)).allowed
-        refused = await _check(db, agent, "https://evil.example/x")
-        assert not refused.allowed and "outlook.office.com" in refused.hosts
-        # The narrowing switches the connection off: nothing is trusted.
-        off = {"tools": {"microsoft365": {**_RW, "enabled": False}}}
-        assert not (await _check(db, agent, MAIL_LINK, narrowing=off)).allowed
-
-
-@pytest.mark.asyncio
-async def test_only_a_trusted_capa_s_hosts_count(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A community capa cannot widen where an agent's notifications link."""
-    import dataclasses
-
-    from oc8.capas import discovery
-
-    real = discovery.find_plugin
-
-    def _community(plugin_id: str, paths: Any = None) -> Any:
-        found = real(plugin_id, paths)
-        return dataclasses.replace(found, trust="community") if found is not None else None
-
-    tenant = uuid.uuid4()
-    async with app_session(tenant) as db:
-        agent, _task, _run, _ = await _world(db, tenant)
-        assert (await _check(db, agent, MAIL_LINK)).allowed
-        monkeypatch.setattr(discovery, "find_plugin", _community)
-        assert not (await _check(db, agent, MAIL_LINK)).allowed
+        agent, task, run, _ = await _world(db, tenant)
+        # `_world` read the thread through the real link path: MAIL_LINK is issued.
+        assert await notify_owner.link_seen(db, tenant_id=tenant, run=run, url=MAIL_LINK)
+        for never_seen in (
+            "https://outlook.office.com/mail/id/OTHER",
+            "https://evil.sharepoint.com/personal/x/file.html",
+            "https://teams.microsoft.com/l/file/x",
+        ):
+            assert not await notify_owner.link_seen(db, tenant_id=tenant, run=run, url=never_seen)
+            out = await _call(db, tenant, agent, task, run, **{**_ARGS, "link": never_seen})
+            assert out.startswith("ERROR: `link` may be an oc8 path"), out
+        assert (await _call(db, tenant, agent, task, run, **_ARGS)).startswith("Sent")
+        # Another run never saw it.
+        other = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
+        db.add(other)
+        await db.flush()
+        assert not await notify_owner.link_seen(db, tenant_id=tenant, run=other, url=MAIL_LINK)
 
 
 @pytest.mark.asyncio
@@ -379,14 +371,13 @@ async def test_a_web_link_outside_the_agent_s_systems_is_refused(
     async with app_session(tenant) as db:
         agent, task, run, _ = await _world(db, tenant)
         out = await _call(db, tenant, agent, task, run, **{**_ARGS, "link": "https://evil.com/x"})
-        assert out.startswith("ERROR: `link` may point only"), out
-        assert "outlook.office.com" in out
+        assert out.startswith("ERROR: `link` may be an oc8 path"), out
         assert await _rows(db) == []
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, task, run, _ = await _world(db, tenant, mailbox=False)
         out = await _call(db, tenant, agent, task, run, **_ARGS)
-        assert out.startswith("ERROR: `link` may point only"), out
+        assert out.startswith("ERROR: `link` may be an oc8 path"), out
         # An oc8 path is always fine.
         ok = await _call(db, tenant, agent, task, run, **{**_ARGS, "link": "/my-work"})
         assert ok.startswith("Sent"), ok

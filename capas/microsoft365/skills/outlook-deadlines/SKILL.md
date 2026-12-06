@@ -52,7 +52,9 @@ moved, a flag and a category move with it.
 
 ## 3. Remind
 
-`notify_owner(title, text, link=<webLink from the thread>, urgency)` per deadline: what
+`notify_owner(title, text, link=<webLink>, urgency)` per deadline, the
+`webLink` exactly as `mail_get_thread` returned it in this run (any other
+link is refused): what
 is due, from whom, when, what is asked; `urgency="high"` on the day or
 overdue. Offer a draft only when the person asked or your instructions
 allow: `mail_get(messageId)` for `replyTo` or `from`, then

@@ -22,9 +22,9 @@ and follows up through its own responsibilities, one mechanism for that.
 
 What the model writes is untrusted (a mail it read may have written it):
 
-* a link is an oc8 path, or an https link to where a connection the agent
-  holds shows its own records (`record_url.native_url_hosts`, the rule a
-  record link on an approval passes; trusted capas only). Never anywhere else;
+* a link is an oc8 path, or exactly a record link a tool result gave this
+  run (the record link registry, `link_seen`). Never anywhere else, not
+  even another link on the same host;
 * a messenger gets the title, the link and the text with every URL in it
   removed; a messenger not cleared for the content, and every messenger of a
   run that read restricted material, gets a fixed line naming the agent and
@@ -56,7 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit.chain import append_event
-from oc8.authz.pdp import UsageLimit, effective_tool_policies
+from oc8.authz.pdp import UsageLimit
 from oc8.notifications.service import AGENT_MESSAGE, notify
 
 TOOL = "notify_owner"
@@ -188,63 +188,21 @@ def parse(arguments: Mapping[str, Any]) -> Message:
     raise NotifyRefused('`urgency` must be "normal" or "high".')
 
 
-@dataclass(frozen=True)
-class LinkCheck:
-    allowed: bool
-    #: What the agent's connections trust, for the refusal: host entries.
-    hosts: tuple[str, ...]
+async def link_seen(
+    db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun | None, url: str
+) -> bool:
+    """Whether a tool result already gave this run `url` as a record's own
+    link -- issued into the record link registry under the run's scope
+    (`records.links.enrich_and_remember`, e.g. a mail's webLink), the same
+    registry an answer's links are checked against. Compared by target
+    (`registry.canonical`), so a re-encoded spelling still matches; nothing
+    else is trusted, not even another link on the same host."""
+    from oc8.records.registry import link_scope, verified_links
 
-
-async def check_link(
-    db: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    frame: Mapping[str, Any],
-    narrowing: Mapping[str, Any],
-    url: str,
-) -> LinkCheck:
-    """Whether `url` points to a record of a system the agent is connected
-    to -- the same rule a record link on an approval passes
-    (`records.links.trusts_native_url`: the connection's base URL host or its
-    manifest's `record_url.native_url_hosts`). Only the tool keys the frame
-    and narrowing leave enabled, and only capas of a trusted tier
-    (`capas.loader.TRUSTED`): a community capa cannot widen where links go."""
-    from oc8.capas.discovery import find_plugin, resolve_tool_pack_connection
-    from oc8.capas.loader import TRUSTED
-    from oc8.connections.tool_connection import not_retired
-    from oc8.records.links import link_context_from, trusts_native_url
-
-    policies = effective_tool_policies(dict(frame), dict(narrowing))
-    keys = sorted(key for key, policy in policies.items() if policy.enabled)
-    if not keys:
-        return LinkCheck(False, ())
-    rows = (
-        await db.execute(
-            select(m.McpConnection).where(
-                m.McpConnection.tenant_id == tenant_id,
-                m.McpConnection.name.in_(keys),
-                m.McpConnection.credential_id.is_(None),
-                not_retired(),
-            )
-        )
-    ).scalars()
-    hosts: list[str] = []
-    for row in rows:
-        cfg = row.config if isinstance(row.config, dict) else {}
-        plugin = str(cfg.get("_plugin_name", ""))
-        found = find_plugin(plugin) if plugin else None
-        if found is None or found.trust not in TRUSTED:
-            continue
-        declared = resolve_tool_pack_connection(plugin, str(cfg.get("_connection_key", "")))
-        if declared is None:
-            continue
-        ctx = link_context_from(declared.record_url, config=cfg, defaults=declared.config)
-        if ctx is None:
-            continue
-        if trusts_native_url(url, ctx):
-            return LinkCheck(True, ())
-        hosts.extend(h for h in ctx.spec.native_url_hosts if h not in hosts)
-    return LinkCheck(False, tuple(hosts))
+    if run is None:
+        return False
+    scope = await link_scope(db, run=run)
+    return url in await verified_links(db, tenant_id=tenant_id, scope=scope, urls=[url])
 
 
 async def recipients(db: AsyncSession, *, agent: m.Agent, run: m.AgentRun | None) -> Audience:
@@ -350,12 +308,9 @@ async def send(
     run: m.AgentRun | None,
     arguments: Mapping[str, Any],
     originating_operator: str | None,
-    frame: Mapping[str, Any],
-    narrowing: Mapping[str, Any],
 ) -> str:
     """Deliver one notification; the model's tool result. Raises
-    `NotifyRefused` with the reason when nothing was sent. `frame` and
-    `narrowing` are the run's: they say which systems' links it may send."""
+    `NotifyRefused` with the reason when nothing was sent."""
     from oc8.departments.personal import withholds_content_from_trail
 
     if agent.is_tenant_assistant:
@@ -375,14 +330,11 @@ async def send(
                 "This agent works for no person, so its notifications go to its managers and "
                 "may link only to an oc8 path. Leave `link` out or give an oc8 path."
             )
-        checked = await check_link(
-            db, tenant_id=tenant_id, frame=frame, narrowing=narrowing, url=message.link
-        )
-        if not checked.allowed:
-            listed = ", ".join(checked.hosts) or "none"
+        if not await link_seen(db, tenant_id=tenant_id, run=run, url=message.link):
             raise NotifyRefused(
-                f"`link` may point only to an oc8 path or to a record in a system you are "
-                f"connected to (hosts: {listed}). Leave it out or use one of those."
+                "`link` may be an oc8 path, or a record's link exactly as a tool gave it to "
+                "you in this run (e.g. a mail's webLink); this one was not. Leave it out or "
+                "use that link."
             )
     now = dt.datetime.now(dt.UTC)
     subject = _subject(agent.id, message)

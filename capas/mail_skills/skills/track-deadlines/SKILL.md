@@ -42,6 +42,6 @@ For each line of the newest list:
 
 ## 5. Remind
 
-One `notify_owner` per deadline, so it reaches the owner now: title "Due Fri 12 Dec: Weber Bau", text who wants what, link to the mail, `urgency` high when due today or overdue. Without that tool, put it in your answer. Keep confidential detail out of the title.
+One `notify_owner` per deadline, so it reaches the owner now: title "Due Fri 12 Dec: Weber Bau", text who wants what, the mail's link exactly as a tool returned it in this run (no other web link is accepted), `urgency` high when due today or overdue. Without that tool, put it in your answer. Keep confidential detail out of the title.
 
 Offer a reply draft in the thread only when the owner asked for it or your instructions allow it, written with "Write in my style". Never send it. Nothing due: say so in one line.

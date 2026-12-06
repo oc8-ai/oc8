@@ -182,14 +182,6 @@ def _host_allowed(url: str, ctx: LinkContext) -> bool:
     return False
 
 
-def trusts_native_url(url: str, ctx: LinkContext) -> bool:
-    """Whether `url` points to where this connection shows its own records:
-    its base URL's host, or a declared `native_url_hosts` entry. The same
-    rule a record link on an approval passes; an agent's notification to its
-    person uses it too (`agent.notify_owner`)."""
-    return _host_allowed(url, ctx)
-
-
 def _placeholder(
     ctx: LinkContext, sources: list[str], args: Mapping[str, Any], item: Mapping[str, Any]
 ) -> str:
