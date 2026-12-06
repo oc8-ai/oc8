@@ -485,6 +485,11 @@ asked for before.
   option there, and the tools refuse to act on anything but one person's own
   sign-in. They also refuse, before calling Graph, when any of the five
   permissions is missing, and say how to fix it.
+- **Only the person's own tasks write as them.** Core tells the bridge
+  whether the run acts for the member who owns the sign-in. A binding its
+  owner confirmed may serve other members' runs, or runs that act for
+  nobody; there the read tools still work, but `teams_send_chat_as_me` and
+  `teams_post_channel_as_me` refuse before calling Graph.
 - **Existing connections reconnect.** Someone who connected before this
   release keeps their mail, calendar and files as they are; for the Teams
   tools they connect again with the box ticked.

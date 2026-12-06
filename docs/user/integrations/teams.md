@@ -319,6 +319,11 @@ Microsoft sign-in.
   than **25** other members, and when a member has no email address (for
   example some federated or external members): such a chat cannot be written
   to as the person.
+- **Only the person's own tasks write as them.** An agent bound to a
+  person's account (a binding they confirmed) can also run for other
+  members, or for nobody (a schedule, a trigger). Those runs may still use
+  the read tools, but the two write tools refuse: only a task that acts for
+  the account's owner posts in their name.
 - **One channel post as the person per task.** `teams_post_channel_as_me`
   names the team and channel by name as well as by id, and the bridge checks
   both. In a **shared channel**, people from other organisations are not

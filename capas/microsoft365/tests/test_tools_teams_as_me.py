@@ -120,6 +120,7 @@ def personal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OC8_OAUTH_ACCOUNT", "anna@contoso.com")
     monkeypatch.setenv("OC8_OAUTH_SCOPES", GRANTED)
     monkeypatch.setenv("OC8_OAUTH_OWNER", "person")
+    monkeypatch.setenv("OC8_OAUTH_ACTING_IS_OWNER", "1")
 
 
 def _send(**extra: Any) -> dict[str, Any]:
@@ -190,6 +191,33 @@ async def test_an_organisation_s_delegated_sign_in_is_refused(
     with pytest.raises(RuntimeError, match="whole organisation"):
         await CALL_HANDLERS[tool](dict(_ARGS[tool]))
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", WRITES)
+async def test_a_write_for_someone_else_s_run_is_refused_before_graph_is_called(
+    tool: str, fake: _Graph, personal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Anna's sign-in serving Bob's run (a binding she confirmed), or a run
+    for nobody: writing as Anna is refused."""
+    for acting in ("0", "", "true"):
+        monkeypatch.setenv("OC8_OAUTH_ACTING_IS_OWNER", acting)
+        with pytest.raises(RuntimeError, match="not acting for that person"):
+            await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    monkeypatch.delenv("OC8_OAUTH_ACTING_IS_OWNER")
+    with pytest.raises(RuntimeError, match="not acting for that person"):
+        await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", READS)
+async def test_a_read_for_someone_else_s_run_stays_allowed(
+    tool: str, fake: _Graph, personal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OC8_OAUTH_ACTING_IS_OWNER", "0")
+    await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    assert fake.calls
 
 
 @pytest.mark.asyncio

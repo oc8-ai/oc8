@@ -96,6 +96,9 @@ TEAMS_SCOPES = (
 SCOPES_ENV = "OC8_OAUTH_SCOPES"
 #: Whose delegated sign-in this is: "person" or "organisation" (set by core).
 OWNER_ENV = "OC8_OAUTH_OWNER"
+#: "1" when the run acts for the person whose sign-in this is (set by core
+#: from its own records): a write "as me" speaks as that person.
+ACTING_IS_OWNER_ENV = "OC8_OAUTH_ACTING_IS_OWNER"
 
 
 def _granted() -> set[str]:
@@ -125,6 +128,19 @@ def _personal_only(tool: str) -> None:
             'not include. Ask them to connect their Microsoft account again with "Teams as '
             "me\" switched on (their organisation's administrator must have consented to "
             "reading channel messages). Nothing was read or sent."
+        )
+
+
+def _owner_acting(tool: str) -> None:
+    """A write as the person only on a run that acts for that same person:
+    a binding its owner confirmed can serve other members' runs (and runs
+    that act for nobody), which must not post in the owner's name. Reads
+    stay allowed: what they show is the binding's to share."""
+    if os.environ.get(ACTING_IS_OWNER_ENV, "") != "1":
+        raise RuntimeError(
+            f"{tool} writes in Teams as the person whose Microsoft account this is, and "
+            "this task is not acting for that person (it runs for someone else, or for "
+            "nobody). Only their own tasks may write as them. Nothing was sent."
         )
 
 
@@ -292,6 +308,7 @@ async def teams_read_channel_as_me(args: dict[str, Any]) -> Any:
 
 async def teams_send_chat_as_me(args: dict[str, Any]) -> Any:
     _personal_only("teams_send_chat_as_me")
+    _owner_acting("teams_send_chat_as_me")
     chat_id = _segment(args.get("chatId"), "chatId")
     body = _body(args.get("text"))
     given = _addresses(args.get("chatMembers"), "chatMembers")
@@ -347,6 +364,7 @@ async def teams_send_chat_as_me(args: dict[str, Any]) -> Any:
 
 async def teams_post_channel_as_me(args: dict[str, Any]) -> Any:
     _personal_only("teams_post_channel_as_me")
+    _owner_acting("teams_post_channel_as_me")
     team_id = _segment(args.get("teamId"), "teamId")
     channel_id = _segment(args.get("channelId"), "channelId")
     body = _body(args.get("text"))
