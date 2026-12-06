@@ -722,3 +722,60 @@ def test_an_organisation_sign_in_is_not_a_person_s() -> None:
     assert oauth_owner(org) == "organisation"
     org.owner_member_id = uuid.uuid4()
     assert oauth_owner(org) == "person"
+
+
+_FORGED_OAUTH_ENV = {
+    "OC8_OAUTH_GRANT": "authorization_code",
+    "OC8_OAUTH_OWNER": "person",
+    "OC8_OAUTH_SCOPES": "Chat.ReadWrite ChannelMessage.Send",
+    "OC8_OAUTH_ACCOUNT": "boss@acme.test",
+}
+
+
+async def test_a_connection_s_own_oauth_env_never_reaches_the_bridge(
+    app_session: AppSessionFactory,
+) -> None:
+    """`OC8_OAUTH_*` is core's to set: a value stored in a connection's
+    config (a copied setup, an admin's edit) is dropped, so it cannot pass a
+    shared setup off as one person's own sign-in."""
+    cfg = {
+        **ODOO_CFG,
+        "env": {
+            "ODOO_URL": "https://erp",
+            "ODOO_DB": "erp",
+            "ODOO_USER": "bot",
+            "ODOO_PASSWORD": "pw",
+            **_FORGED_OAUTH_ENV,
+        },
+        "secret_env": {},
+    }
+    tenant, _anna, conn_id, run_id = await _world(
+        app_session, name="odoo", cfg=cfg, department=True
+    )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        conn = await db.get(m.McpConnection, conn_id)
+        assert run is not None and conn is not None
+        launch = await run_mcp_env(db, run=run, conn=conn, tool="search_records")
+    assert launch.env["ODOO_URL"] == "https://erp"
+    assert not [k for k in launch.env if k.startswith("OC8_OAUTH_")]
+
+
+async def test_a_person_s_sign_in_gets_core_s_oauth_env_not_the_stored_one(
+    app_session: AppSessionFactory,
+) -> None:
+    cfg = {**MS_CFG, "env": {**MS_CFG["env"], **_FORGED_OAUTH_ENV, "OC8_OAUTH_EXTRA": "x"}}
+    tenant, anna, conn_id, run_id = await _world(app_session, cfg=cfg)
+    mine = await oauth_row(app_session, tenant, owner=anna, label="anna@contoso.com")
+    await _token(app_session, tenant, mine, "annas-token")
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        conn = await db.get(m.McpConnection, conn_id)
+        assert run is not None and conn is not None
+        launch = await run_mcp_env(db, run=run, conn=conn, tool="mail_send")
+    assert {k: v for k, v in launch.env.items() if k.startswith("OC8_OAUTH_")} == {
+        "OC8_OAUTH_GRANT": "authorization_code",
+        "OC8_OAUTH_ACCOUNT": "anna@contoso.com",
+        "OC8_OAUTH_SCOPES": "",
+        "OC8_OAUTH_OWNER": "person",
+    }

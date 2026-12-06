@@ -58,6 +58,25 @@ OAUTH_SCOPES_ENV: Final = "OC8_OAUTH_SCOPES"
 OAUTH_OWNER_ENV: Final = "OC8_OAUTH_OWNER"
 
 
+#: Every `OC8_OAUTH_*` variable is core's to set: a value stored in a
+#: connection's own config (a copied setup, a manifest, an admin's edit) could
+#: otherwise pass an app grant off as one person's sign-in.
+_CORE_OAUTH_ENV_PREFIX: Final = "OC8_OAUTH_"
+
+
+def _without_core_oauth_env(cfg: dict[str, Any]) -> dict[str, Any]:
+    """`cfg` with every `OC8_OAUTH_*` key dropped from `env` and `secret_env`,
+    before core sets its own values."""
+    out = dict(cfg)
+    for key in ("env", "secret_env"):
+        raw = cfg.get(key)
+        if isinstance(raw, dict):
+            out[key] = {
+                k: v for k, v in raw.items() if not str(k).startswith(_CORE_OAUTH_ENV_PREFIX)
+            }
+    return out
+
+
 def oauth_owner(conn: m.OAuthConnection) -> Literal["person", "organisation"]:
     """`OAUTH_OWNER_ENV` for a delegated sign-in: one member's own account,
     or the organisation's (an admin signed in for everybody)."""
@@ -88,10 +107,9 @@ def _without_identity(conn: m.McpConnection) -> dict[str, Any]:
         str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
     )
     env = dict(declared.config.get("env") or {}) if declared is not None else {}
-    return {
-        "env": {str(k): v for k, v in env.items() if isinstance(v, str)},
-        "secret_env": {},
-    }
+    return _without_core_oauth_env(
+        {"env": {str(k): v for k, v in env.items() if isinstance(v, str)}, "secret_env": {}}
+    )
 
 
 async def require_enabled(db: AsyncSession, conn: m.McpConnection) -> None:
@@ -106,6 +124,7 @@ async def require_enabled(db: AsyncSession, conn: m.McpConnection) -> None:
 async def _effective(
     db: AsyncSession, cfg: dict[str, Any], access: ToolAccess, tenant_id: Any
 ) -> dict[str, Any]:
+    cfg = _without_core_oauth_env(cfg)
     if access.kind == "legacy":
         return cfg
     out = dict(cfg)
@@ -280,7 +299,12 @@ async def run_mcp_env(
         raise
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
-        env = await resolve_mcp_env(db, tenant_id=run.tenant_id, cfg=cfg, connection_name=conn.name)
+        env = await resolve_mcp_env(
+            db,
+            tenant_id=run.tenant_id,
+            cfg=_without_core_oauth_env(cfg),
+            connection_name=conn.name,
+        )
         return McpLaunchEnv(env, reusable=not has_oauth_ref(cfg))
     try:
         access = await resolve_tool_access(
