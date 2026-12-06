@@ -872,7 +872,7 @@ connections themselves.
   A new capa, `teams`, runs an agent as a Microsoft Teams bot that starts on a
   mention or a direct message (see [Microsoft Teams](user/integrations/teams.md));
   nothing changes until an organisation installs it. It needs its own Azure
-  Bot, not the one `teams_approvals` uses (now 1.0.3, which refuses a shared
+  Bot, not the one `teams_approvals` uses (now 1.0.2, which refuses a shared
   one). The `microsoft365` capa is 1.11.0: with the new **Teams as me**
   checkbox at connect, a person lets their agent read and write their Teams
   chats and channels as them. That option asks for five more delegated
