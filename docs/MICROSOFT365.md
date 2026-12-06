@@ -401,13 +401,15 @@ asks before them as well. Sending tools (`mail_send`, `mail_reply`,
 be undone, so the recommended preset and the personal mail assistant send
 them through the approval card.
 
-### Seven Outlook skills
+### Eight Outlook skills
 
-Agents with a Microsoft 365 connection get seven skills automatically:
+Agents with a Microsoft 365 connection get eight skills automatically:
 **Triage Outlook mail**, **Reply in Outlook**, **Summarise an Outlook
 thread**, **Follow up on sent Outlook mail**, **Answer a meeting request in
-Outlook**, **Work with Outlook attachments** and **Tidy up an Outlook
-mailbox**. No assignment step is needed. The meeting skill reads free/busy
+Outlook**, **Work with Outlook attachments**, **Tidy up an Outlook
+mailbox** and **Watch deadlines in Outlook mail**. No assignment step is needed.
+The deadline skill flags a received mail with its deadline (`mail_flag` with
+`dueDateTime`) and checks the thread for the person's reply before reminding. The meeting skill reads free/busy
 and invites, so the app needs calendar read access (`Calendars.ReadWrite`
 covers it). The clean-up skill surveys the inbox, proposes folders,
 categories and rules, then files mail in batches and never deletes any; it
