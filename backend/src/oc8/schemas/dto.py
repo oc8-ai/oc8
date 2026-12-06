@@ -2859,7 +2859,7 @@ class UnreadCountDTO(CamelModel):
 
 
 class NotificationSettingDTO(CamelModel):
-    kind: Literal["board.available", "run.failed", "approval.decided"]
+    kind: Literal["board.available", "run.failed", "approval.decided", "batch.finished"]
     push_enabled: bool = True
     messenger_enabled: bool = True
 

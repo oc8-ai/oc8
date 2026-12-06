@@ -30,7 +30,7 @@ from oc8.notifications import delivery
 
 logger = logging.getLogger(__name__)
 
-NotificationKind = Literal["board.available", "run.failed", "approval.decided"]
+NotificationKind = Literal["board.available", "run.failed", "approval.decided", "batch.finished"]
 #: `(en, de)`.
 Localized = tuple[str, str]
 

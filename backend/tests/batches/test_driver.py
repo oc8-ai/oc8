@@ -1,0 +1,646 @@
+"""The batch driver: rows run one after another, each recorded as its run
+ends; a row that needs a person is set aside while the next one runs; pause,
+resume, cancel, retry and the token cap; housekeeping catches up on a missed
+run ending and fails a row whose run vanished. Runs are driven to their end
+directly in the database, as `tests/agent_tests/test_suites.py` does."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select, text, update
+
+from oc8 import models as m
+from oc8.agents.versioning import publish_version
+from oc8.batches import driver
+from oc8.batches.context import RESULT_KEY
+from oc8.batches.driver import (
+    BatchStateError,
+    BatchUnavailable,
+    VersionChanged,
+    pause,
+    record_run,
+    rehearse,
+    resume,
+    retry_failed,
+    start,
+    sweep_batches,
+)
+from oc8.runtime.cancellation import record_operator_cancel
+from oc8.runtime.states import RunState
+from tests.conftest import AppSessionFactory
+from tests.factories import _make_agent
+
+# Starting a row puts its run on the queue (Redis).
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+
+async def _setup(
+    app_session: AppSessionFactory, rows: int, *, token_cap: int = 1_000_000
+) -> tuple[m.Agent, uuid.UUID, uuid.UUID]:
+    """An idle published agent, its batch's creator and a batch of `rows`."""
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = m.OrgMember(tenant_id=agent.tenant_id, subject="anna", subject_uuid=uuid.uuid4())
+        db.add(member)
+        await db.flush()
+        batch = m.AgentBatch(
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            created_by=member.id,
+            name="Leads Q1",
+            instruction="Rate {{Company}}",
+            columns=["Company"],
+            result_columns=[{"name": "Score", "description": "1 to 5", "type": "number"}],
+            token_cap=token_cap,
+            source_key="k",
+            source_filename="leads.csv",
+            source_content_type="text/csv",
+            row_count=rows,
+        )
+        db.add(batch)
+        await db.flush()
+        for i in range(rows):
+            db.add(
+                m.AgentBatchRow(
+                    tenant_id=agent.tenant_id,
+                    batch_id=batch.id,
+                    row_index=i,
+                    input={"Company": f"Company {i}"},
+                )
+            )
+        await db.flush()
+        return agent, member.id, batch.id
+
+
+async def _start(app_session: AppSessionFactory, agent: m.Agent, batch_id: uuid.UUID) -> None:
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        await start(db, batch=batch, agent=live)
+
+
+async def _runs(
+    app_session: AppSessionFactory, tenant: uuid.UUID, source: str = "batch"
+) -> list[m.AgentRun]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AgentRun)
+                    .where(m.AgentRun.source == source)
+                    .order_by(m.AgentRun.created_at, m.AgentRun.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _rows(
+    app_session: AppSessionFactory, tenant: uuid.UUID, batch_id: uuid.UUID, *, rehearsal: bool
+) -> list[m.AgentBatchRow]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AgentBatchRow)
+                    .where(
+                        m.AgentBatchRow.batch_id == batch_id,
+                        m.AgentBatchRow.rehearsal.is_(rehearsal),
+                    )
+                    .order_by(m.AgentBatchRow.row_index)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def _batch(app_session: AppSessionFactory, tenant: uuid.UUID, batch_id: uuid.UUID) -> Any:
+    async with app_session(tenant) as db:
+        return await db.get(m.AgentBatch, batch_id)
+
+
+async def _end(
+    app_session: AppSessionFactory,
+    run: m.AgentRun,
+    *,
+    state: RunState = RunState.DONE,
+    result: dict[str, Any] | None = None,
+    output: str = "Rated.",
+    tokens: int = 10,
+    extra: dict[str, Any] | None = None,
+    record: bool = True,
+) -> None:
+    """Move `run` to `state` in the database, then record it as the hook
+    would."""
+    async with app_session(run.tenant_id) as db:
+        current = await db.get(m.AgentRun, run.id)
+        assert current is not None
+        context = {
+            **(current.context or {}),
+            "output": output,
+            "stepTimings": [{"tokens_in": tokens, "tokens_out": 0}],
+            **(extra or {}),
+        }
+        if result is not None:
+            context[RESULT_KEY] = result
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == run.id)
+            .values(state=state.value, context=context)
+        )
+    if record:
+        async with app_session(run.tenant_id) as db:
+            await record_run(db, run.id)
+
+
+async def _notifications(
+    app_session: AppSessionFactory, tenant: uuid.UUID, kind: str
+) -> list[m.MemberNotification]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.MemberNotification).where(m.MemberNotification.kind == kind)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def test_start_runs_rows_one_at_a_time(app_session: AppSessionFactory) -> None:
+    agent, member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+
+    runs = await _runs(app_session, agent.tenant_id)
+    assert len(runs) == 1
+    (run,) = runs
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "running"
+    assert batch.started_at is not None
+    assert run.agent_version_id == batch.agent_version_id == agent.current_version_id
+    assert run.idempotency_key == f"batch:{batch_id}:{run.context['batch']['row_id']}:1"
+    assert run.context["on_behalf_of"] == str(member_id)
+    assert run.context["originating_operator"] == "anna"
+    assert run.context["batch"]["row_index"] == 0
+
+    await _end(app_session, run, result={"Score": 4})
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "running", "queued"]
+    assert rows[0].result == {"Score": 4}
+    assert rows[0].tokens == 10
+    assert rows[1].attempts == 1
+    assert len(await _runs(app_session, agent.tenant_id)) == 2
+
+
+async def test_waiting_row_moves_aside(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, first, state=RunState.WAITING_FOR_APPROVAL)
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["waiting", "running", "queued"]
+    for _ in range(2):
+        await _end(
+            app_session, (await _runs(app_session, agent.tenant_id))[-1], result={"Score": 1}
+        )
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["waiting", "done", "done"]
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "running"
+    assert len(await _runs(app_session, agent.tenant_id)) == 3
+
+    await _end(app_session, first, result={"Score": 5})
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "done", "done"]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "completed"
+    assert batch.finished_at is not None
+
+
+async def test_rejected_or_cancelled_run_fails_only_its_row(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (first,) = await _runs(app_session, agent.tenant_id)
+    # Row 0 waits on an approval, which then expires and fails its run.
+    await _end(app_session, first, state=RunState.WAITING_FOR_APPROVAL)
+    await _end(app_session, first, state=RunState.FAILED, extra={"error": "The approval expired"})
+    # Row 1's run is cancelled by an operator.
+    second = (await _runs(app_session, agent.tenant_id))[-1]
+    async with app_session(agent.tenant_id) as db:
+        run = await db.get(m.AgentRun, second.id)
+        assert run is not None
+        await record_operator_cancel(db, run=run, principal=None, actor_id=member_id)
+    await _end(
+        app_session,
+        second,
+        state=RunState.INTERRUPTED,
+        extra={"cancellation_kind": "operator_interrupted"},
+    )
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["failed", "failed", "running"]
+    assert rows[0].error == "The approval expired"
+    assert rows[1].error == "operator_interrupted"
+
+    await _end(app_session, (await _runs(app_session, agent.tenant_id))[-1], result={"Score": 3})
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "completed"
+
+
+async def test_done_without_result_fails_the_row(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 1)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, output="I could not")
+    (row,) = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert row.status == "failed"
+    assert row.error == "No result submitted: I could not"
+
+
+async def test_double_record_enqueues_once(app_session: AppSessionFactory) -> None:
+    """The run-end hook and the sweep can record the same run at once, on two
+    sessions: exactly one next row starts."""
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, result={"Score": 2}, record=False)
+
+    async def once() -> None:
+        async with app_session(agent.tenant_id) as db:
+            await record_run(db, run.id)
+
+    await asyncio.gather(once(), once())
+    assert len(await _runs(app_session, agent.tenant_id)) == 2
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "running", "queued"]
+    assert rows[0].tokens == 10
+    assert rows[1].attempts == 1
+
+
+async def test_token_cap_pauses_and_resume_needs_room(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 3, token_cap=100)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, result={"Score": 1}, tokens=150)
+
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "paused"
+    assert batch.pause_reason == "token_cap"
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        with pytest.raises(BatchStateError) as refused:
+            await resume(db, live)
+        assert refused.value.status == "token_cap"
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.AgentBatch).where(m.AgentBatch.id == batch_id).values(token_cap=1_000)
+        )
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await resume(db, live)
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "running"
+    assert batch.pause_reason is None
+    assert len(await _runs(app_session, agent.tenant_id)) == 2
+
+
+async def test_pause_stops_enqueuing_but_records(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await pause(db, live)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, result={"Score": 2})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "queued", "queued"]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", "manual")
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        with pytest.raises(BatchStateError):
+            await pause(db, live)
+
+
+async def _cancel_with_a_waiting_and_a_running_row(
+    app_session: AppSessionFactory, *, by_creator: bool
+) -> tuple[m.Agent, uuid.UUID, list[m.AgentRun]]:
+    agent, member_id, batch_id = await _setup(app_session, 4)
+    await _start(app_session, agent, batch_id)
+    (first,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, first, state=RunState.WAITING_FOR_APPROVAL)
+    runs = await _runs(app_session, agent.tenant_id)
+    assert len(runs) == 2
+    async with app_session(agent.tenant_id) as db:
+        canceller = member_id
+        if not by_creator:
+            admin = m.OrgMember(
+                tenant_id=agent.tenant_id, subject="admin", subject_uuid=uuid.uuid4()
+            )
+            db.add(admin)
+            await db.flush()
+            canceller = admin.id
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await driver.cancel(db, live, member_id=canceller, principal=None)
+    return agent, batch_id, runs
+
+
+@pytest.mark.parametrize("by_creator", [True, False])
+async def test_cancel_skips_the_rest_and_cancels_live_runs(
+    app_session: AppSessionFactory, by_creator: bool
+) -> None:
+    agent, batch_id, runs = await _cancel_with_a_waiting_and_a_running_row(
+        app_session, by_creator=by_creator
+    )
+    async with app_session(agent.tenant_id) as db:
+        cancelled = (
+            (
+                await db.execute(
+                    select(m.RunCancellation.run_id).where(
+                        m.RunCancellation.run_id.in_([r.id for r in runs])
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert set(cancelled) == {r.id for r in runs}
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped"] * 4
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "cancelled"
+    assert batch.cancelled_by is not None
+    assert batch.finished_at is not None
+    notes = await _notifications(app_session, agent.tenant_id, "batch.finished")
+    assert len(notes) == (0 if by_creator else 1)
+    if notes:
+        assert notes[0].title["en"] == "Batch 'Leads Q1' cancelled"
+        assert notes[0].body["en"] == "0 done, 0 failed, 4 skipped"
+
+    # A cancelled run ending afterwards changes nothing.
+    await _end(app_session, runs[1], state=RunState.INTERRUPTED)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped"] * 4
+    assert len(await _runs(app_session, agent.tenant_id)) == 2
+
+
+async def test_retry_failed_respects_three_attempts(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    for _ in range(2):
+        await _end(app_session, (await _runs(app_session, agent.tenant_id))[-1], output="no")
+    async with app_session(agent.tenant_id) as db:
+        rows = (
+            (
+                await db.execute(
+                    select(m.AgentBatchRow)
+                    .where(m.AgentBatchRow.batch_id == batch_id)
+                    .order_by(m.AgentBatchRow.row_index)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        rows[0].attempts = 3
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "completed"
+
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        assert await retry_failed(db, live) == 1
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["failed", "running"]
+    assert rows[1].error is None
+    assert rows[1].attempts == 2
+    runs = await _runs(app_session, agent.tenant_id)
+    assert len(runs) == 3
+    assert runs[-1].idempotency_key == f"batch:{batch_id}:{rows[1].id}:2"
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "running"
+
+
+async def test_rehearsal_then_ready_then_version_changed(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 5)
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        await rehearse(db, batch=batch, agent=live)
+    trial = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=True)
+    assert len(trial) == 3
+    assert [r.input for r in trial] == [{"Company": f"Company {i}"} for i in range(3)]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "rehearsing"
+    v1 = batch.agent_version_id
+    assert v1 == agent.current_version_id
+
+    for n in range(3):
+        runs = await _runs(app_session, agent.tenant_id, "rehearsal")
+        assert len(runs) == n + 1
+        assert runs[-1].context["rehearsal"] == {"batch_row_id": str(trial[n].id)}
+        await _end(app_session, runs[-1], result={"Score": n})
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "ready"
+    assert await _runs(app_session, agent.tenant_id) == []
+    trial = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=True)
+    assert [r.status for r in trial] == ["done"] * 3
+
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Agent, agent.id)
+        assert live is not None
+        live.mission = "Changed"
+        await db.flush()
+        v2 = await publish_version(db, live, origin="system")
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        with pytest.raises(VersionChanged) as changed:
+            await start(db, batch=batch, agent=live)
+        assert changed.value.rehearsed_version_id == v1
+        assert changed.value.current_version_id == v2.id
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        await start(db, batch=batch, agent=live, keep_rehearsed_version=True)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    assert run.agent_version_id == v1
+
+
+async def test_unpublished_and_foreign_runtime_refuse(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        live.current_version_id = None
+        with pytest.raises(BatchUnavailable) as unpublished:
+            await start(db, batch=batch, agent=live)
+        assert unpublished.value.reason == "unpublished"
+        await db.rollback()
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        live.runtime_ref = "plugin:acme"
+        with pytest.raises(BatchUnavailable) as foreign:
+            await rehearse(db, batch=batch, agent=live)
+        assert foreign.value.reason == "runtime"
+        await db.rollback()
+    assert await _runs(app_session, agent.tenant_id) == []
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "draft"
+
+
+async def test_a_row_never_runs_without_a_frozen_version(app_session: AppSessionFactory) -> None:
+    """Every row runs the version the batch was frozen to; a batch that lost
+    it fails rather than running whatever is current."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.AgentBatch).where(m.AgentBatch.id == batch_id).values(agent_version_id=None)
+        )
+    await _end(app_session, (await _runs(app_session, agent.tenant_id))[0], result={"Score": 1})
+
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "failed"]
+    assert rows[1].error == "batch has no frozen version"
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "failed"
+    assert batch.error == "batch has no frozen version"
+    (note,) = await _notifications(app_session, agent.tenant_id, "batch.finished")
+    assert note.title == {"en": "Batch 'Leads Q1' failed", "de": "Batch ‚Leads Q1‘ fehlgeschlagen"}  # noqa: RUF001
+
+
+async def test_sweep_recovers_a_missed_hook_and_a_stall(app_session: AppSessionFactory) -> None:
+    # A run that ended with nobody recording it.
+    agent, _member_id, missed_id = await _setup(app_session, 2)
+    await _start(app_session, agent, missed_id)
+    (missed,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, missed, result={"Score": 1}, record=False)
+    async with app_session(agent.tenant_id) as db:
+        await sweep_batches(db)
+    rows = await _rows(app_session, agent.tenant_id, missed_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "running"]
+
+    # A row whose run vanished, with no progress for 31 minutes; and a row
+    # waiting on a person for two hours.
+    stalled_agent, _m, stalled_id = await _setup(app_session, 3)
+    await _start(app_session, stalled_agent, stalled_id)
+    (waiter,) = await _runs(app_session, stalled_agent.tenant_id)
+    await _end(app_session, waiter, state=RunState.WAITING_FOR_INPUT)
+    now = dt.datetime.now(dt.UTC)
+    async with app_session(stalled_agent.tenant_id) as db:
+        await db.execute(
+            update(m.AgentBatchRow)
+            .where(m.AgentBatchRow.batch_id == stalled_id, m.AgentBatchRow.row_index == 1)
+            .values(agent_run_id=uuid.uuid4(), updated_at=now - dt.timedelta(minutes=31))
+        )
+        await db.execute(
+            update(m.AgentBatchRow)
+            .where(m.AgentBatchRow.batch_id == stalled_id, m.AgentBatchRow.row_index != 1)
+            .values(updated_at=now - dt.timedelta(hours=2))
+        )
+    async with app_session(stalled_agent.tenant_id) as db:
+        await sweep_batches(db)
+    rows = await _rows(app_session, stalled_agent.tenant_id, stalled_id, rehearsal=False)
+    assert [r.status for r in rows] == ["waiting", "failed", "running"]
+    assert rows[1].error == driver.STALLED
+    assert len(await _runs(app_session, stalled_agent.tenant_id)) == 3
+
+    # A fresh stall-free row is left alone.
+    async with app_session(stalled_agent.tenant_id) as db:
+        await sweep_batches(db)
+    rows = await _rows(app_session, stalled_agent.tenant_id, stalled_id, rehearsal=False)
+    assert [r.status for r in rows] == ["waiting", "failed", "running"]
+
+
+async def test_one_notification_per_batch(app_session: AppSessionFactory) -> None:
+    agent, member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    await _end(app_session, (await _runs(app_session, agent.tenant_id))[-1], output="no")
+    await _end(
+        app_session,
+        (await _runs(app_session, agent.tenant_id))[-1],
+        state=RunState.FAILED,
+        extra={"error": "boom"},
+    )
+    await _end(app_session, (await _runs(app_session, agent.tenant_id))[-1], result={"Score": 1})
+    # Recording again after the end changes nothing.
+    async with app_session(agent.tenant_id) as db:
+        await sweep_batches(db)
+
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "completed"
+    (note,) = await _notifications(app_session, agent.tenant_id, "batch.finished")
+    assert note.member_id == member_id
+    assert note.subject_id == batch_id
+    assert note.title == {"en": "Batch 'Leads Q1' finished", "de": "Batch ‚Leads Q1‘ beendet"}  # noqa: RUF001
+    assert note.body == {
+        "en": "1 done, 2 failed, 0 skipped",
+        "de": "1 erledigt, 2 fehlgeschlagen, 0 übersprungen",
+    }
+    assert note.link == f"/agents/{agent.id}?tab=batch&batchId={batch_id}"
+    assert await _notifications(app_session, agent.tenant_id, "run.failed") == []
+    async with app_session(agent.tenant_id) as db:
+        count = await db.scalar(select(func.count(m.MemberNotification.id)))
+    assert count == 1
+
+
+async def test_a_batch_run_ending_schedules_its_recording(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run-end hook: a batch row's run that ends or starts waiting asks
+    the driver to record it once the transition is committed."""
+    from oc8.runtime.repository import RunRepository
+
+    scheduled: list[uuid.UUID] = []
+    monkeypatch.setattr(
+        driver, "schedule_record", lambda *, tenant_id, run_id: scheduled.append(run_id)
+    )
+    agent, _member_id, batch_id = await _setup(app_session, 1)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentRun, run.id)
+        assert live is not None
+        repo = RunRepository(db)
+        await repo.transition(live, RunState.RUNNING)
+        await db.commit()
+        assert scheduled == []
+        await db.execute(
+            text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(agent.tenant_id)}
+        )
+        await repo.transition(live, RunState.WAITING_FOR_INPUT)
+        assert scheduled == []
+        await db.commit()
+        assert scheduled == [run.id]
+    plain = await _make_agent(app_session)
+    async with app_session(plain.tenant_id) as db:
+        other = m.AgentRun(
+            tenant_id=plain.tenant_id, agent_id=plain.id, state="running", context={}
+        )
+        db.add(other)
+        await db.flush()
+        await RunRepository(db).transition(other, RunState.DONE)
+        await db.commit()
+    assert scheduled == [run.id]
