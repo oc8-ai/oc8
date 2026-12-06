@@ -849,8 +849,10 @@ connections themselves.
     new kind "Messages from your agents" (each person can switch push and
     messenger off in their profile). A web link in it must be exactly a record
     link a tool result gave that run (the record link registry that answer
-    links are checked against, e.g. a mail's webLink); anything else must be
-    an oc8 path. A messenger cleared below
+    links are checked against, e.g. a mail's webLink), on a host that a
+    first-party or verified capa's connection the agent holds names exactly
+    in its `record_url.native_url_hosts` (no wildcard entries); anything else
+    must be an oc8 path. A messenger cleared below
     `internal` (a channel's default ceiling is `public`), and every channel of
     a run that read restricted material, gets only "<agent>: Eine Nachricht
     wartet in oc8." and the bell link. Push above `internal` now gets
