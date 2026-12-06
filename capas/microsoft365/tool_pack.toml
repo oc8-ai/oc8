@@ -18,6 +18,7 @@ read = [
     "files_list", "files_get_content", "files_download", "files_search", "sites_list",
     "word_get_text", "excel_read_range", "excel_list_worksheets",
     "teams_list_channels", "teams_list_chats",
+    "teams_my_chats", "teams_read_my_chat", "teams_my_teams", "teams_read_channel_as_me",
     "contacts_search", "contacts_get", "powerpoint_get_text",
 ]
 modify = [
@@ -30,10 +31,12 @@ modify = [
     "files_upload", "files_update_content", "files_delete",
     "word_replace_text", "excel_write_range", "excel_append_row",
     "powerpoint_replace_file",
+    "teams_send_chat_as_me", "teams_post_channel_as_me",
 ]
-# No Teams send tools: Graph has no application permission for posting a Teams
-# channel or chat message (delegated-only `ChannelMessage.Send`/`Chat.ReadWrite`),
-# so under this plugin's app-only grant they could only 403. See
+# Teams sends exist only "as me": Graph has no application permission for
+# posting a Teams channel or chat message (delegated-only
+# `ChannelMessage.Send`/`Chat.ReadWrite`), so the two `*_as_me` tools work on
+# a person's own sign-in and refuse the organisation's app grant. See
 # mcp_bridge/tools/teams.py's docstring and design doc §4.2.
 
 # How the bridge is launched. `-m mcp_bridge` needs the plugin's own directory
@@ -53,13 +56,13 @@ args = ["-m", "mcp_bridge"]
 # post_message: this lives inside `config`, not `scopes`, because that is
 # where the core's outward-tools reader (materialise.py, engine.py,
 # internal_agent.py, mcp_gateway.py, outward.py) actually looks for it.
-outward_tools = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft"]
+outward_tools = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft", "teams_send_chat_as_me", "teams_post_channel_as_me"]
 
 # An inbox rule is undone by deleting it, so creating one is neither
 # irreversible nor outward (forwarding rules are refused by the bridge);
 # deleting one is, like the other deletions, destructive.
 destructive_tools = ["mail_delete", "files_delete", "calendar_cancel_event", "mail_delete_rule"]
-irreversible_tools = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft"]
+irreversible_tools = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft", "teams_send_chat_as_me", "teams_post_channel_as_me"]
 read_before_write = true
 entity_lookup_tools = ["mail_search", "calendar_list_events"]
 

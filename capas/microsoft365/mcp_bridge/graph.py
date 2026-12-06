@@ -20,6 +20,8 @@ from typing import Any
 
 import httpx
 
+from ._user import is_personal
+
 API = "https://graph.microsoft.com/v1.0"
 
 #: `GET /drives/{id}/items/{id}/content` does NOT return the bytes. It answers
@@ -64,6 +66,16 @@ async def get(
         resp = await client.get(
             f"{API}{path}", headers={**_headers(), **(headers or {})}, params=params
         )
+    return _unwrap(resp)
+
+
+async def find(path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """`get`, but None when Graph answers 404: for checking that a chat,
+    channel or message exists before writing to it."""
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(f"{API}{path}", headers=_headers(), params=params)
+    if resp.status_code == 404:
+        return None
     return _unwrap(resp)
 
 
@@ -204,6 +216,14 @@ def _raise_for_status(resp: httpx.Response, what: str) -> None:
     status = resp.status_code
     if status < 400:
         return
+    if status in (401, 403) and is_personal():
+        # A person's own sign-in: their token holds only the permissions they
+        # consented to when they connected; newer ones need a new sign-in.
+        raise RuntimeError(
+            f"Microsoft refused this for the signed-in person (HTTP {status}) — they may "
+            f"have no access to it, or need to connect their Microsoft account again to "
+            f"grant newer permissions [{what}]"
+        )
     if status in (401, 403):
         raise RuntimeError(
             f"Microsoft Graph rejected the credentials (HTTP {status}) — check the app "

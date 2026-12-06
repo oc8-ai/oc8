@@ -91,8 +91,18 @@ def test_microsoft_delegated_endpoints_and_scopes() -> None:
         "Calendars.ReadWrite",
         "Files.ReadWrite.All",
         "Sites.Read.All",
+        # Teams as the signed-in person (the microsoft365 capa's `*_as_me` tools).
+        "Chat.ReadWrite",
+        "Chat.Create",
+        "ChannelMessage.Send",
+        "ChannelMessage.Read.All",
+        "Team.ReadBasic.All",
+        "Channel.ReadBasic.All",
     ):
         assert scope in MICROSOFT_TOOL_SCOPES
+    # Delegated only: an app-wide grant, or anything that reads every chat in
+    # the organisation, has no place in a person's own sign-in.
+    assert not any(s.endswith(".All") and s.startswith("Chat.") for s in MICROSOFT_TOOL_SCOPES)
 
 
 def test_google_tool_scopes_are_narrow_until_switched(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,6 +152,9 @@ async def test_a_delegated_microsoft_refresh_uses_the_organizations_endpoint(
         str(recorder.requests[0].url)
         == "https://login.microsoftonline.com/organizations/oauth2/v2.0/token"
     )
+    # A refresh asks for no scope: an existing grant keeps what the person
+    # consented to, so adding a tool scope never breaks it before they connect again.
+    assert b"scope" not in recorder.requests[0].content
 
 
 def _id_token(**claims: str) -> str:

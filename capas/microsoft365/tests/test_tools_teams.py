@@ -49,28 +49,35 @@ _USER_SCOPED = {"teams_list_chats", "contacts_search", "contacts_get"}
 pytestmark = pytest.mark.asyncio
 
 
-def test_declares_the_four_teams_and_contacts_tools() -> None:
+#: Teams as the signed-in person: a personal grant only (test_tools_teams_as_me.py).
+_AS_ME = {
+    "teams_my_chats",
+    "teams_read_my_chat",
+    "teams_my_teams",
+    "teams_read_channel_as_me",
+    "teams_send_chat_as_me",
+    "teams_post_channel_as_me",
+}
+
+
+def test_declares_the_teams_and_contacts_tools() -> None:
     names = {t.name for t in TOOLS}
-    assert names == {
-        "teams_list_channels",
-        "teams_list_chats",
-        "contacts_search",
-        "contacts_get",
-    }
+    others = {"teams_list_channels", "teams_list_chats", "contacts_search", "contacts_get"}
+    assert names == others | _AS_ME
     assert set(CALL_HANDLERS) == names
 
 
-def test_ships_no_teams_send_tool() -> None:
+def test_the_only_teams_send_tools_act_as_the_signed_in_person() -> None:
     """Graph has no APPLICATION permission for posting a Teams channel or chat
-    message -- `ChannelMessage.Send`/`Chat.ReadWrite` are delegated-only, and
-    this plugin's grant is `client_credentials` (design doc §4.1b). A send tool
-    here could only ever 403, so it must not exist: a tool that is present but
-    permanently broken is worse than an absent one, because the model will keep
-    trying it. Removed in final-review N1."""
+    message -- `ChannelMessage.Send`/`Chat.ReadWrite` are delegated-only. A
+    send tool for the organisation's `client_credentials` grant could only
+    ever 403, so the only ones are the `*_as_me` tools, which refuse that
+    grant outright (test_tools_teams_as_me.py)."""
     names = {t.name for t in TOOLS} | set(CALL_HANDLERS)
     assert "teams_post_channel_message" not in names
     assert "teams_send_chat_message" not in names
-    assert not any("send" in n or "post" in n for n in names), names
+    senders = {n for n in names if "send" in n or "post" in n}
+    assert senders == {"teams_send_chat_as_me", "teams_post_channel_as_me"}
 
 
 def test_only_the_user_scoped_tools_take_a_user_id() -> None:

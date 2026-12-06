@@ -126,9 +126,9 @@ def test_outward_tools_lives_in_config_not_scopes() -> None:
     manifest = _manifest()
     assert manifest.tool_pack is not None
     conn = manifest.tool_pack.connections[0]
-    # Mail only: Graph has no app-only permission for sending a Teams message,
-    # so this pack ships no Teams send tool at all (design doc §4.1b).
-    assert conn.config.get("outward_tools") == _OUTWARD_MAIL
+    # Graph has no app-only permission for sending a Teams message, so the
+    # only Teams sends act as the signed-in person (design doc §4.1b).
+    assert conn.config.get("outward_tools") == [*_OUTWARD_MAIL, *_OUTWARD_TEAMS_AS_ME]
     assert isinstance(conn.scopes, dict)
     assert "outward_tools" not in conn.scopes
 
@@ -296,6 +296,8 @@ def test_the_download_tool_is_a_read_and_in_every_preset_that_reads_files() -> N
 
 #: Every mail tool that reaches a person.
 _OUTWARD_MAIL = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft"]
+#: The Teams tools that post as the signed-in person.
+_OUTWARD_TEAMS_AS_ME = ["teams_send_chat_as_me", "teams_post_channel_as_me"]
 
 
 def test_the_new_mail_tools_are_classified() -> None:
@@ -313,7 +315,7 @@ def test_the_new_mail_tools_are_classified() -> None:
         "mail_flag",
         "mail_categorize",
     } <= set(conn.scopes["modify"])
-    assert conn.config["irreversible_tools"] == _OUTWARD_MAIL
+    assert conn.config["irreversible_tools"] == [*_OUTWARD_MAIL, *_OUTWARD_TEAMS_AS_ME]
     # Flags and categories reach nobody.
     assert not {"mail_flag", "mail_categorize", "mail_create_reply_draft"} & set(
         conn.config["outward_tools"]

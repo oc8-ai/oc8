@@ -34,6 +34,8 @@ def test_connection_config_declares_capability_seam_keys() -> None:
         "mail_reply_all",
         "mail_forward",
         "mail_send_draft",
+        "teams_send_chat_as_me",
+        "teams_post_channel_as_me",
     ]
     assert cfg.get("read_before_write") is True
     assert cfg.get("entity_lookup_tools") == ["mail_search", "calendar_list_events"]
