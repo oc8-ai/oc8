@@ -22,9 +22,9 @@ and follows up through its own responsibilities, one mechanism for that.
 
 What the model writes is untrusted (a mail it read may have written it):
 
-* a link is an oc8 path, or an https link to a host a connection the agent
-  holds declares (`ToolPackConnection.notify_link_hosts`: where that system
-  shows its own records). Never anywhere else;
+* a link is an oc8 path, or an https link to where a connection the agent
+  holds shows its own records (`record_url.native_url_hosts`, the rule a
+  record link on an approval passes; trusted capas only). Never anywhere else;
 * a messenger gets the title, the link and the text with every URL in it
   removed; a messenger not cleared for the content, and every messenger of a
   run that read restricted material, gets a fixed line naming the agent and
@@ -73,8 +73,18 @@ _MANAGERS_KEY = f"{TOOL}:managers"
 #: An oc8 path: one leading slash, never two (`//host` is another site), no
 #: backslash (browsers read it as a slash), no whitespace.
 _OC8_PATH = re.compile(r"^/(?![/\\])[^\s\\]*$")
-#: Any web address in the model's text, for messengers: removed there.
-_URL_IN_TEXT = re.compile(r"\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
+#: Any web address in the model's text, for messengers: removed there. A
+#: known scheme counts without `//` too (`http:16909060`, `tel:`, `mailto:`):
+#: messengers and markdown renderers link those.
+_KNOWN_SCHEME = r"\b(?:https?|ftp|file|tg|mailto|tel|sms|javascript|data|vbscript|ms-[a-z-]+):\S*"
+_URL_IN_TEXT = re.compile(rf"{_KNOWN_SCHEME}|\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S+", re.IGNORECASE)
+#: Markup a messenger may render around model text (a markdown link, an
+#: HTML tag): replaced by fullwidth look-alikes, which nothing renders.
+_MARKUP = str.maketrans(
+    {"[": "\uff3b", "]": "\uff3d", "(": "\uff08", ")": "\uff09", "<": "\uff1c", ">": "\uff1e"}
+)
+#: Not in a link: what would end or bend it inside markup or an attribute.
+_LINK_FORBIDDEN = frozenset("[]()<>\"'")
 _LINK_REMOVED = "[Link in oc8]"
 #: Every dot a host name may use: the full stop, the ideographic one
 #: (U+3002), and -- before NFKC folds them -- the fullwidth (U+FF0E) and
@@ -84,8 +94,8 @@ _LINK_REMOVED = "[Link in oc8]"
 _DOTS = re.compile("[.\u3002\uff0e\uff61]")
 _DOT_LEADER = "\u2024"
 #: A scheme in a title (with `_DOTS`): refused, as a title goes out on
-#: every channel.
-_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:/", re.IGNORECASE)
+#: every channel. Any `scheme:/`, and the known schemes without a slash.
+_SCHEME = re.compile(rf"[a-z][a-z0-9+.-]*:/|{_KNOWN_SCHEME}", re.IGNORECASE)
 #: Namespace of a notification's `subject_id`: one per agent, title and text,
 #: so the same message is one row and a different one is its own.
 _SUBJECT_NS = uuid.UUID("6b0d2f1e-5a3c-4d8e-9f71-2c4b8a9e0d13")
@@ -163,7 +173,9 @@ def parse(arguments: Mapping[str, Any]) -> Message:
         raise NotifyRefused(
             f"`text` is {len(text)} characters; at most {MAX_TEXT}. Shorten it and call again."
         )
-    if link and not (_OC8_PATH.match(link) or _https_host(link)):
+    if link and (
+        _LINK_FORBIDDEN.intersection(link) or not (_OC8_PATH.match(link) or _https_host(link))
+    ):
         raise NotifyRefused(
             "`link` must be an oc8 path starting with one '/', or an https link to the "
             "record in a system you are connected to (e.g. the mail); leave it out when "
@@ -176,23 +188,36 @@ def parse(arguments: Mapping[str, Any]) -> Message:
     raise NotifyRefused('`urgency` must be "normal" or "high".')
 
 
-async def link_hosts(
+@dataclass(frozen=True)
+class LinkCheck:
+    allowed: bool
+    #: What the agent's connections trust, for the refusal: host entries.
+    hosts: tuple[str, ...]
+
+
+async def check_link(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     frame: Mapping[str, Any],
     narrowing: Mapping[str, Any],
-) -> frozenset[str]:
-    """The hosts the agent's connections declare for notification links:
-    every tool key its frame and narrowing leave enabled, read off the
-    plugin manifest of that key's connection (`notify_link_hosts`)."""
-    from oc8.capas.discovery import resolve_tool_pack_connection
+    url: str,
+) -> LinkCheck:
+    """Whether `url` points to a record of a system the agent is connected
+    to -- the same rule a record link on an approval passes
+    (`records.links.trusts_native_url`: the connection's base URL host or its
+    manifest's `record_url.native_url_hosts`). Only the tool keys the frame
+    and narrowing leave enabled, and only capas of a trusted tier
+    (`capas.loader.TRUSTED`): a community capa cannot widen where links go."""
+    from oc8.capas.discovery import find_plugin, resolve_tool_pack_connection
+    from oc8.capas.loader import TRUSTED
     from oc8.connections.tool_connection import not_retired
+    from oc8.records.links import link_context_from, trusts_native_url
 
     policies = effective_tool_policies(dict(frame), dict(narrowing))
     keys = sorted(key for key, policy in policies.items() if policy.enabled)
     if not keys:
-        return frozenset()
+        return LinkCheck(False, ())
     rows = (
         await db.execute(
             select(m.McpConnection).where(
@@ -203,15 +228,23 @@ async def link_hosts(
             )
         )
     ).scalars()
-    hosts: set[str] = set()
+    hosts: list[str] = []
     for row in rows:
         cfg = row.config if isinstance(row.config, dict) else {}
-        declared = resolve_tool_pack_connection(
-            str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
-        )
-        if declared is not None:
-            hosts.update(declared.notify_link_hosts)
-    return frozenset(hosts)
+        plugin = str(cfg.get("_plugin_name", ""))
+        found = find_plugin(plugin) if plugin else None
+        if found is None or found.trust not in TRUSTED:
+            continue
+        declared = resolve_tool_pack_connection(plugin, str(cfg.get("_connection_key", "")))
+        if declared is None:
+            continue
+        ctx = link_context_from(declared.record_url, config=cfg, defaults=declared.config)
+        if ctx is None:
+            continue
+        if trusts_native_url(url, ctx):
+            return LinkCheck(True, ())
+        hosts.extend(h for h in ctx.spec.native_url_hosts if h not in hosts)
+    return LinkCheck(False, tuple(hosts))
 
 
 async def recipients(db: AsyncSession, *, agent: m.Agent, run: m.AgentRun | None) -> Audience:
@@ -265,7 +298,9 @@ def defused(text: str) -> str:
     links (or previews) a host the model wrote. The bell shows the text as
     it is: it links nothing."""
     text = unicodedata.normalize("NFKC", text)
-    return _DOTS.sub(_DOT_LEADER, _URL_IN_TEXT.sub(_LINK_REMOVED, text))
+    # Markup first, so the placeholder's own brackets stay as they are.
+    text = _URL_IN_TEXT.sub(_LINK_REMOVED, text.translate(_MARKUP))
+    return _DOTS.sub(_DOT_LEADER, text)
 
 
 async def _take(
@@ -340,10 +375,11 @@ async def send(
                 "This agent works for no person, so its notifications go to its managers and "
                 "may link only to an oc8 path. Leave `link` out or give an oc8 path."
             )
-        host = _https_host(message.link)
-        allowed = await link_hosts(db, tenant_id=tenant_id, frame=frame, narrowing=narrowing)
-        if host not in allowed:
-            listed = ", ".join(sorted(allowed)) or "none"
+        checked = await check_link(
+            db, tenant_id=tenant_id, frame=frame, narrowing=narrowing, url=message.link
+        )
+        if not checked.allowed:
+            listed = ", ".join(checked.hosts) or "none"
             raise NotifyRefused(
                 f"`link` may point only to an oc8 path or to a record in a system you are "
                 f"connected to (hosts: {listed}). Leave it out or use one of those."

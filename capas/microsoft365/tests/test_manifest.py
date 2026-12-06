@@ -412,15 +412,3 @@ def test_the_signature_reaches_the_bridge_as_plain_env() -> None:
     assert manifest.setup.mcp.env_fields["MAIL_SIGNATURE"] == "signature_html"
     field = next(f for f in manifest.setup.fields if f.key == "signature_html")
     assert field.kind == "text" and not field.required
-
-
-def test_a_notification_may_link_to_an_outlook_mail() -> None:
-    """Core reads these hosts for `notify_owner` links (a mail's webLink)."""
-    tool_pack = _manifest().tool_pack
-    assert tool_pack is not None
-    (conn,) = tool_pack.connections
-    assert conn.notify_link_hosts == [
-        "outlook.office.com",
-        "outlook.office365.com",
-        "outlook.live.com",
-    ]

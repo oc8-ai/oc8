@@ -7,10 +7,6 @@ key = "primary"
 name = "google_workspace"
 transport = "stdio"
 server_url = ""
-# Where an agent's notification to its person may link (core
-# `agent.notify_owner`): a Gmail message. Every other link in a notification
-# must be an oc8 path.
-notify_link_hosts = ["mail.google.com"]
 
 [connections.scopes]
 read = [

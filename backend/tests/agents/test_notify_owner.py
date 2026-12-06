@@ -235,6 +235,16 @@ def test_it_needs_no_approval_and_names_nobody() -> None:
         ({"title": "Angebot bis 12.12."}, "`title` must not contain"),
         ({"title": "Done."}, "`title` must not contain"),
         ({"title": "evil\u0301.\u0301example"}, "`title` must not contain"),
+        # Known schemes without `//`, and a markdown link around one.
+        ({"title": "[Bestätigen](http:16909060)"}, "`title` must not contain"),
+        ({"title": "Ruf an tel:+4930123"}, "`title` must not contain"),
+        ({"title": "Schreib an mailto:x"}, "`title` must not contain"),
+        # What would end or bend a link inside markup.
+        ({"link": "/agents/1?x=(y)"}, "`link` must be"),
+        ({"link": "/agents/<b>"}, "`link` must be"),
+        ({"link": '/agents/"x'}, "`link` must be"),
+        ({"link": "/agents/'x"}, "`link` must be"),
+        ({"link": "/agents/[x]"}, "`link` must be"),
         # "https://evil" in fullwidth letters: NFKC folds it first.
         (
             {"title": "Confirm at \uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0fevil"},
@@ -285,6 +295,22 @@ def test_no_bare_host_is_left_for_a_messenger_to_link(text: str) -> None:
     assert "\u2024" in out
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[Bestätigen](http:16909060)", "\uff3bBestätigen\uff3d\uff08[Link in oc8]"),
+        ("Open http:\\\\16909060 now", "Open [Link in oc8] now"),
+        ("Call tel:+4930123 now", "Call [Link in oc8] now"),
+        ("Write mailto:x@y now", "Write [Link in oc8] now"),
+        ("<a href=x>go</a>", "\uff1ca href=x\uff1ego\uff1c/a\uff1e"),
+    ],
+)
+def test_scheme_only_urls_and_markup_never_reach_a_messenger(text: str, expected: str) -> None:
+    """A known scheme counts without `//`; markdown and HTML brackets become
+    fullwidth look-alikes, which no messenger renders."""
+    assert notify_owner.defused(text) == expected
+
+
 def test_a_plain_title_passes() -> None:
     for title in ("Reply due today: Weber Bau", "Frist 12 Dec: Angebot", "Due Fri: Müller GmbH"):
         assert notify_owner.parse({**_ARGS, "title": title}).title == title
@@ -293,25 +319,56 @@ def test_a_plain_title_passes() -> None:
 # ------------------------------------------------------------------ links
 
 
+async def _check(db: Any, agent: m.Agent, url: str, narrowing: Any = None) -> Any:
+    dept = await db.get(m.Department, agent.department_id)
+    assert dept is not None
+    return await notify_owner.check_link(
+        db,
+        tenant_id=agent.tenant_id,
+        frame=dept.frame,
+        narrowing=agent.narrowing if narrowing is None else narrowing,
+        url=url,
+    )
+
+
 @pytest.mark.asyncio
-async def test_the_link_hosts_come_from_the_agent_s_connections(
+async def test_a_link_must_be_where_a_connected_system_shows_its_records(
     app_session: AppSessionFactory,
 ) -> None:
-    """The capa declares them (`notify_link_hosts`); core names no vendor."""
+    """The rule a record link on an approval passes (`record_url`'s
+    `native_url_hosts`, declared by the capa); core names no vendor."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, _task, _run, _ = await _world(db, tenant)
-        dept = await db.get(m.Department, agent.department_id)
-        assert dept is not None
-        hosts = await notify_owner.link_hosts(
-            db, tenant_id=tenant, frame=dept.frame, narrowing=agent.narrowing
-        )
-        assert {"outlook.office.com", "outlook.office365.com", "outlook.live.com"} <= hosts
-        # The narrowing switches the connection off: no hosts.
+        assert (await _check(db, agent, MAIL_LINK)).allowed
+        refused = await _check(db, agent, "https://evil.example/x")
+        assert not refused.allowed and "outlook.office.com" in refused.hosts
+        # The narrowing switches the connection off: nothing is trusted.
         off = {"tools": {"microsoft365": {**_RW, "enabled": False}}}
-        assert not await notify_owner.link_hosts(
-            db, tenant_id=tenant, frame=dept.frame, narrowing=off
-        )
+        assert not (await _check(db, agent, MAIL_LINK, narrowing=off)).allowed
+
+
+@pytest.mark.asyncio
+async def test_only_a_trusted_capa_s_hosts_count(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A community capa cannot widen where an agent's notifications link."""
+    import dataclasses
+
+    from oc8.capas import discovery
+
+    real = discovery.find_plugin
+
+    def _community(plugin_id: str, paths: Any = None) -> Any:
+        found = real(plugin_id, paths)
+        return dataclasses.replace(found, trust="community") if found is not None else None
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, _run, _ = await _world(db, tenant)
+        assert (await _check(db, agent, MAIL_LINK)).allowed
+        monkeypatch.setattr(discovery, "find_plugin", _community)
+        assert not (await _check(db, agent, MAIL_LINK)).allowed
 
 
 @pytest.mark.asyncio
@@ -615,18 +672,3 @@ async def test_a_restricted_run_sends_only_the_neutral_line(
     [payload] = pushed
     assert payload["title"] == "Mail assistant: Eine Nachricht wartet in oc8."
     assert payload["body"] == ""
-
-
-@pytest.mark.parametrize(
-    "host", ["https://mail.example.com", "*.example.com", "Mail.Example.com", "x", "a.b/c"]
-)
-def test_a_capa_declares_plain_host_names_only(host: str) -> None:
-    from pydantic import ValidationError
-
-    from oc8.capas.manifest import ToolPackConnection
-
-    with pytest.raises(ValidationError):
-        ToolPackConnection(name="mail", server_url="", notify_link_hosts=[host])
-    assert ToolPackConnection(
-        name="mail", server_url="", notify_link_hosts=["mail.example.com"]
-    ).notify_link_hosts == ["mail.example.com"]
