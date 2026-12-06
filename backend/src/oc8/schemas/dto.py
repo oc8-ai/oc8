@@ -2373,6 +2373,9 @@ class ConnectionDTO(CamelModel):
     #: A credential only: required field keys without a value.
     incomplete: list[str] = []
     used_by: ConnectionUsedByDTO = ConnectionUsedByDTO()
+    #: A sign-in only: the permissions it was granted (names, not tokens), so
+    #: a reconnect can keep the optional ones already switched on.
+    scopes: list[str] = []
 
 
 class CredentialCheckDTO(CamelModel):

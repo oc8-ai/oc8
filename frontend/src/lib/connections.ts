@@ -75,6 +75,8 @@ export interface Connection {
   /** A credential only: required field keys without a value. */
   incomplete?: string[];
   usedBy?: CredentialUsedBy;
+  /** A sign-in only: the permissions it was granted. */
+  scopes?: string[];
 }
 
 /** What uses a login: departments it is enabled for (or wired to) and

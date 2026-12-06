@@ -118,6 +118,7 @@ def _oauth_dto(
         grant_type=conn.grant_type,
         created_at=conn.created_at.isoformat(),
         created_by_name=names.get(conn.created_by_user_id) if conn.created_by_user_id else None,
+        scopes=[str(s) for s in (conn.scopes or [])],
     )
 
 

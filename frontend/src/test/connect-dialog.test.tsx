@@ -13,6 +13,7 @@ const create = vi.fn();
 const may = vi.fn();
 const capaIcon = vi.fn();
 const toastError = vi.fn();
+const mine = vi.fn();
 
 vi.mock("sonner", () => ({ toast: { error: (m: string) => toastError(m), success: vi.fn() } }));
 vi.mock("@/lib/hooks", async (importOriginal) => {
@@ -25,6 +26,7 @@ vi.mock("@/lib/connections", async (importOriginal) => {
   return {
     ...actual,
     useIntegrations: () => integrations(),
+    useMyConnections: () => mine(),
     useStartOAuth: () => ({ mutateAsync: start, isPending: false }),
     useCheckCredential: () => ({ mutateAsync: check, isPending: false }),
     useCreateCredentialConnection: () => ({ mutateAsync: create, isPending: false }),
@@ -86,6 +88,7 @@ function renderDialog(integration: string, redirect = vi.fn()) {
 
 describe("ConnectDialog", () => {
   beforeEach(() => {
+    mine.mockReturnValue({ data: [] });
     integrations.mockReturnValue({ data: [MS, ODOO], isLoading: false });
     may.mockReturnValue(false);
     capaIcon.mockReturnValue({ data: null });
@@ -132,6 +135,60 @@ describe("ConnectDialog", () => {
         scopeOptions: ["teams_as_me"],
       }),
     );
+  });
+
+  it("keeps an opt-in permission the current sign-in holds ticked on reconnect", async () => {
+    const TEAMS = {
+      key: "teams_as_me",
+      label: "Teams as me",
+      help: "",
+      scopes: ["Chat.ReadWrite", "ChannelMessage.Send"],
+    };
+    const signIn = {
+      id: "o1",
+      kind: "oauth",
+      provider: "microsoft",
+      owner: "me",
+      status: "active",
+      scopes: ["User.Read", "chat.readwrite", "ChannelMessage.Send"],
+    };
+    integrations.mockReturnValue({ data: [{ ...MS, scopeOptions: [TEAMS] }], isLoading: false });
+    mine.mockReturnValue({ data: [signIn] });
+    start.mockResolvedValue({ authorizationUrl: "https://x" });
+    renderDialog("microsoft365");
+    expect(screen.getByRole("checkbox", { name: /Teams as me/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with Microsoft" }));
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({
+        provider: "microsoft",
+        owner: "me",
+        scopeOptions: ["teams_as_me"],
+      }),
+    );
+  });
+
+  it("leaves it off when the current sign-in lacks one of its permissions", () => {
+    const TEAMS = {
+      key: "teams_as_me",
+      label: "Teams as me",
+      help: "",
+      scopes: ["Chat.ReadWrite", "ChannelMessage.Send"],
+    };
+    integrations.mockReturnValue({ data: [{ ...MS, scopeOptions: [TEAMS] }], isLoading: false });
+    mine.mockReturnValue({
+      data: [
+        {
+          id: "o1",
+          kind: "oauth",
+          provider: "microsoft",
+          owner: "me",
+          status: "active",
+          scopes: ["Chat.ReadWrite"],
+        },
+      ],
+    });
+    renderDialog("microsoft365");
+    expect(screen.getByRole("checkbox", { name: /Teams as me/ })).not.toBeChecked();
   });
 
   it("offers no opt-in permission for the organisation's sign-in", async () => {
@@ -234,6 +291,7 @@ describe("credential assistant required fields", () => {
   };
 
   beforeEach(() => {
+    mine.mockReturnValue({ data: [] });
     integrations.mockReturnValue({ data: [MS, REQUIRED_ODOO], isLoading: false });
     may.mockReturnValue(false);
     capaIcon.mockReturnValue({ data: null });
@@ -321,6 +379,7 @@ describe("returnErrorText", () => {
 
 describe("ConnectDialog fix round 1", () => {
   beforeEach(() => {
+    mine.mockReturnValue({ data: [] });
     integrations.mockReturnValue({ data: [MS, ODOO], isLoading: false });
     may.mockReturnValue(false);
     capaIcon.mockReturnValue({ data: null });

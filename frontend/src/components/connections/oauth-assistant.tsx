@@ -1,7 +1,14 @@
 import { Check } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { type Integration, type Owner, useStartOAuth } from "@/lib/connections";
+import {
+  type Connection,
+  type Integration,
+  type Owner,
+  type ScopeOption,
+  useMyConnections,
+  useStartOAuth,
+} from "@/lib/connections";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { benefits, providerName, startErrorText } from "./texts";
 
@@ -25,14 +32,17 @@ export function OAuthAssistant({
   // A person's own permissions ("as me"): never on the organisation's sign-in.
   const options = owner === "me" ? (integration.scopeOptions ?? []) : [];
   // Off by default: an extra permission may need an administrator's consent,
-  // and a plain sign-in must never depend on it.
-  const [chosen, setChosen] = useState<string[]>([]);
-  const toggle = (key: string, on: boolean) =>
-    setChosen((keys) => (on ? [...keys, key] : keys.filter((k) => k !== key)));
+  // and a plain sign-in must never depend on it. A reconnect starts with the
+  // options the person's current sign-in already holds, so connecting again
+  // never drops one silently.
+  const { data: mine = [] } = useMyConnections(options.length > 0);
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const isOn = (option: ScopeOption) => touched[option.key] ?? heldAlready(option, mine, provider);
+  const toggle = (key: string, on: boolean) => setTouched((now) => ({ ...now, [key]: on }));
 
   // Only what is on screen: a box ticked before switching to the
   // organisation's sign-in is not sent.
-  const picked = chosen.filter((key) => options.some((option) => option.key === key));
+  const picked = options.filter(isOn).map((option) => option.key);
 
   const signIn = async () => {
     try {
@@ -76,7 +86,7 @@ export function OAuthAssistant({
               <input
                 type="checkbox"
                 className="mt-1 size-4"
-                checked={chosen.includes(option.key)}
+                checked={isOn(option)}
                 onChange={(e) => toggle(option.key, e.target.checked)}
               />
               <span>
@@ -104,4 +114,15 @@ export function OAuthAssistant({
       </button>
     </div>
   );
+}
+
+/** Whether the person's own active sign-in with `provider` already holds
+ *  every permission of `option`. */
+function heldAlready(option: ScopeOption, mine: Connection[], provider: string): boolean {
+  return mine.some((conn) => {
+    if (conn.kind !== "oauth" || conn.provider !== provider || conn.owner !== "me") return false;
+    if (conn.status !== "active") return false;
+    const granted = new Set((conn.scopes ?? []).map((s) => s.toLowerCase()));
+    return option.scopes.every((scope) => granted.has(scope.toLowerCase()));
+  });
 }
