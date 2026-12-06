@@ -207,3 +207,58 @@ async def test_the_internal_agent_api_is_exempt_from_the_guard() -> None:
         assert "deny_agent_principals" not in guards, (
             f"{prefix} would refuse the very runtime it exists for"
         )
+
+
+#: The routes only the isolated runtime's shell drives, with a body each
+#: would accept from it.
+_ISOLATED_ONLY: list[tuple[str, str, dict[str, Any] | None]] = [
+    ("POST", "step", None),
+    ("POST", "tool", {"id": "c1", "name": "search_records", "arguments": {}}),
+    ("POST", "tools", {"calls": []}),
+    ("POST", "files", None),
+    ("POST", "finish", {"status": "done", "output": "x"}),
+]
+
+
+#: A plugin runtime by name, and by a Capa id (`resolve_runtime_plugin` takes both).
+_PLUGIN_REFS = ["claude_code_runtime", "0b6e3c1e-6f2d-4c49-9a57-3f1f8c2d7e10"]
+
+
+@pytest.mark.parametrize("runtime_ref", _PLUGIN_REFS)
+@pytest.mark.asyncio
+async def test_a_run_on_a_runtime_plugin_cannot_drive_the_isolated_endpoints(
+    app_session: AppSessionFactory, minio_url: str, runtime_ref: str
+) -> None:
+    """A CLI runtime's sandbox holds a `kind=agent`, `run:<id>` token too --
+    for the tool gateway. It must not drive the isolated shell's endpoints
+    (step the run, run its tools, finish it), only pull its own files."""
+    from oc8.storage.attachments import store_attachment_bytes
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _approval = await _seed(db, tenant)
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        agent.runtime_ref = runtime_ref
+        kept = await store_attachment_bytes(
+            db,
+            tenant_id=tenant,
+            owner_type="agent_run",
+            owner_id=run_id,
+            filename="report.pdf",
+            raw=b"%PDF-1.4 body",
+            content_type="application/pdf",
+        )
+    token = _agent_token(tenant, agent_id, run_id)
+    headers = {"Authorization": f"Bearer {token}"}
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            for method, route, body in _ISOLATED_ONLY:
+                r = await c.request(
+                    method, f"{INTERNAL_PREFIX}/{run_id}/{route}", json=body, headers=headers
+                )
+                assert r.status_code == 403, (route, r.status_code, r.text)
+            r = await c.get(f"{INTERNAL_PREFIX}/{run_id}/files/{kept.id}", headers=headers)
+            assert r.status_code == 200, r.text
+            assert r.content == b"%PDF-1.4 body"

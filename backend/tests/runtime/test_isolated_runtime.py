@@ -938,3 +938,140 @@ async def test_a_run_the_provider_will_not_serve_fails_with_the_reason(
     assert result.output == (
         "The monthly token quota for openai_compatible is used up until 2026-11-01."
     )
+
+
+def _viewed_transcript(*paths: str) -> list[dict[str, Any]]:
+    """A parked leg's transcript: the task, then one viewed image per path."""
+    from tests.api.test_internal_agent_view_images import _b64, _png
+
+    transcript: list[dict[str, Any]] = [{"role": "user", "content": "build the deck"}]
+    for n, path in enumerate(paths):
+        transcript.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": f"[view_images: {path}]"},
+                    {
+                        "type": "image",
+                        "data": _b64(_png(n)),
+                        "content_type": "image/png",
+                        "source": "view_images",
+                        "path": path,
+                    },
+                ],
+            }
+        )
+    return transcript
+
+
+async def _resume_viewed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, *, vision: bool
+) -> tuple[list[Any], dict[str, Any]]:
+    """A leg that viewed s0..s4 and queued s5 parks on an approval; the resume
+    leg's container takes one /step. Returns the messages that step sent the
+    model and the run context after it."""
+    from tests.api.test_internal_agent_view_images import (
+        _b64,
+        _client,
+        _Model,
+        _patch,
+        _png,
+        _vision_config,
+    )
+
+    tenant = uuid.uuid4()
+    parked = {
+        "task": "build the deck",
+        "steps": 4,
+        "transcript": _viewed_transcript(*(f"/workspace/tmp/s{n}.png" for n in range(5))),
+        "pending_images": [
+            {
+                "path": "/workspace/tmp/s5.png",
+                "content_type": "image/png",
+                "data_b64": _b64(_png(5)),
+            }
+        ],
+        "isolated_result": {"status": "waiting_for_approval", "output": "over threshold"},
+    }
+    agent_id, run_id = await _agent_and_run(app_session, tenant, context=parked)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        agent.model_config_id = (await _vision_config(db, tenant, vision=vision)).id
+
+    model = _Model()
+    _patch(monkeypatch, model)
+
+    async def shell() -> None:
+        async with _client(tenant, agent_id, run_id) as (step, _tools):
+            await step()
+
+    monkeypatch.setattr("oc8.runtime.isolated.get_sandbox_driver", lambda: _FakeDriver(shell))
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        await DockerIsolatedRuntime().execute(
+            db,
+            agent=agent,
+            task_text="FREIGEGEBEN: create_record",
+            tenant_id=tenant,
+            run_id=run_id,
+            pre_decided={"create_record\n{}": "approve"},
+        )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        context = dict(run.context)
+    return list(model.seen[0]["messages"]), context
+
+
+async def test_a_resume_leg_sees_the_images_its_run_viewed_before_the_pause(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.modelrouter.types import ImagePart, TextPart
+    from tests.api.test_internal_agent_view_images import _png
+
+    sent, context = await _resume_viewed(app_session, monkeypatch, vision=True)
+
+    resume_at = max(
+        i for i, msg in enumerate(sent) if "FREIGEGEBEN: create_record" in str(msg.content)
+    )
+    carried_at = next(
+        i
+        for i, msg in enumerate(sent)
+        if isinstance(msg.content, list)
+        and any(
+            isinstance(p, TextPart) and p.text.startswith("Images you viewed before the pause:")
+            for p in msg.content
+        )
+    )
+    assert carried_at > resume_at
+    assert sent[carried_at].role == "user"
+    images = [p for msg in sent if isinstance(msg.content, list) for p in msg.content]
+    images = [p for p in images if isinstance(p, ImagePart)]
+    # The newest four: s2..s4 from the transcript, then the queued s5.
+    assert [(p.viewed_path, p.data) for p in images] == [
+        (f"/workspace/tmp/s{n}.png", _png(n)) for n in (2, 3, 4, 5)
+    ]
+    label = sent[carried_at].content[0]
+    assert isinstance(label, TextPart)
+    assert "/workspace/tmp/s2.png" in label.text and "/workspace/tmp/s5.png" in label.text
+    assert "carried_images" not in context
+    assert "pending_images" not in context
+
+
+async def test_a_resume_leg_without_vision_drops_the_viewed_images(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.modelrouter.types import ImagePart
+
+    sent, context = await _resume_viewed(app_session, monkeypatch, vision=False)
+
+    assert not any(
+        isinstance(p, ImagePart)
+        for msg in sent
+        if isinstance(msg.content, list)
+        for p in msg.content
+    )
+    assert "Images you viewed before the pause" not in " ".join(str(m.content) for m in sent)
+    assert "carried_images" not in context

@@ -145,9 +145,13 @@ async def session_model_locality(
     db: AsyncSession, *, session: m.ChatSession, agent: m.Agent
 ) -> str:
     """The locality of the model the session's runs use, as the engine
-    derives it."""
+    derives it: an Auto config counts as local only when every tier is."""
+    from oc8.modelrouter.auto_router import config_locality
+
     config, provider, _model = await session_model_config(db, session=session, agent=agent)
-    return config.locality if config is not None else locality_for_provider(provider)
+    if config is None:
+        return locality_for_provider(provider)
+    return await config_locality(db, config)
 
 
 async def _session_model(

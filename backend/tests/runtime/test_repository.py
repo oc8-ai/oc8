@@ -88,3 +88,33 @@ async def test_a_second_closer_in_another_transaction_does_not_close_it_again(
         await RunRepository(slow).transition(stale, RunState.FAILED)
 
     assert released == [run_id], "the run was closed twice"
+
+
+async def test_a_cancelled_paused_run_keeps_no_viewed_images(
+    app_session: AppSessionFactory,
+) -> None:
+    """A leg that paused kept its viewed images for the resume; a run that
+    ends instead never resumes, so they go with the ending -- in the row, not
+    only in this session's copy, and the ORM does not write them back."""
+    from oc8.models.run import AgentRun
+
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    image = {"path": "/workspace/s.png", "content_type": "image/png", "data_b64": "iVBO"}
+    async with app_session(tenant) as s:
+        repo = RunRepository(s)
+        run = await repo.create(
+            tenant_id=tenant,
+            agent_id=uuid.uuid4(),
+            context={"task": "x", "carried_images": [image], "pending_images": [image]},
+        )
+        await repo.transition(run, RunState.RUNNING)
+        await repo.transition(run, RunState.WAITING_FOR_APPROVAL)
+        # Cancelled while it waits: a paused run is abandoned as failed.
+        await repo.transition(run, RunState.FAILED)
+        assert "carried_images" not in run.context and "pending_images" not in run.context
+        await s.flush()
+        run_id = run.id
+    async with app_session(tenant) as s:
+        stored = await s.get(AgentRun, run_id)
+        assert stored is not None
+        assert stored.context == {"task": "x"}

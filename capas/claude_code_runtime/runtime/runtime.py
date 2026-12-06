@@ -328,6 +328,9 @@ class ClaudeCodeRuntime:
             env={
                 "ANTHROPIC_BASE_URL": f"{settings.internal_base_url}/llm",
                 "ANTHROPIC_AUTH_TOKEN": token,
+                # The run's token, for the command a tool result gives to pull
+                # a fetched file into /workspace/input (oc8.api.mcp_gateway).
+                "OC8_TOKEN": token,
                 "HOME": _CONTAINER_HOME,
                 "CLAUDE_CONFIG_DIR": _CLAUDE_CONFIG_DIR,
                 **_QUIET_ENV,
