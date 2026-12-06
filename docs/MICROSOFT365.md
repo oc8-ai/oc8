@@ -492,7 +492,8 @@ asked for before.
   `teams_post_channel_as_me` refuse before calling Graph.
 - **Existing connections reconnect.** Someone who connected before this
   release keeps their mail, calendar and files as they are; for the Teams
-  tools they connect again with the box ticked.
+  tools they connect again with the box ticked. Once a sign-in holds the
+  option, the dialog starts with the box ticked on every later reconnect.
 - **Who a chat message reaches is on the approval card.**
   `teams_send_chat_as_me` takes `chatMembers`: the email address of every
   other member of the chat, which the bridge compares with the chat's real

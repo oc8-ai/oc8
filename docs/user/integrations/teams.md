@@ -101,7 +101,10 @@ permission is missing.
 ### 4. In oc8
 
 1. **Capas** → install and enable **Microsoft Teams** → setup: add a login
-   with the App ID, the client secret and the tenant id. **Save & test**
+   with the App ID, the client secret and the tenant id. The tenant id is
+   the Directory (tenant) ID, a GUID; a domain such as
+   `contoso.onmicrosoft.com` is refused, because Teams names the tenant by
+   its GUID in every message. **Save & test**
    asks Microsoft for a Bot Framework token and a Graph token with them and
    sends nothing.
 2. **Give an agent the bot**: on the agent's **Access & Permissions** allow
@@ -313,7 +316,8 @@ Microsoft sign-in.
   asks for exactly what it asked for before.
 - **Existing connections must reconnect.** Someone who connected before must
   connect again with the box ticked; their mail and files keep working in the
-  meantime, and the Teams tools say what to do.
+  meantime, and the Teams tools say what to do. Once it is on, a later
+  reconnect starts with the box already ticked.
 - **A chat message names everyone it reaches.** `teams_send_chat_as_me` must
   list the email address of every other member of the chat, so the approval
   card shows who will read it. Guests and people from other organisations are
