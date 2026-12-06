@@ -178,6 +178,17 @@ async def test_the_verifier_uses_the_bot_framework_constants(teams_source: Modul
 # --- route -------------------------------------------------------------------
 
 
+async def test_a_login_keeping_the_app_id_in_upper_case_verifies_and_routes(
+    signer: Signer, teams_source: ModuleType
+) -> None:
+    """Azure shows the App ID in lowercase, a person may paste it in upper
+    case: both are the same bot."""
+    shouting = {**FIELDS, "app_id": APP_ID.upper()}
+    assert await teams_source.verify(signer.headers(), body(activity()), shouting) is True
+    upper = signer.headers(audience=APP_ID.upper())
+    assert teams_source.route(upper, b"{}") == APP_ID
+
+
 async def test_route_reads_the_claimed_app_id_without_verifying(
     signer: Signer, teams_source: ModuleType
 ) -> None:

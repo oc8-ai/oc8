@@ -663,6 +663,21 @@ async def test_a_routed_call_verifies_only_the_login_it_names(
     assert nowhere.status_code == 401
 
 
+async def test_a_routing_value_in_another_case_reaches_the_same_login(
+    app_session: AppSessionFactory,
+) -> None:
+    """An app id kept as `ANNA` and named `anna` by the call (or the other way
+    round) is the same login."""
+    pushed, fake = await _setup(app_session, routed=True)
+    await _trigger(app_session, pushed)
+
+    async with _http() as http:
+        got = await _post(http, _url(pushed), _body({"id": "a-1"}), route="AnNa")
+
+    assert got.status_code == 200
+    assert [c["username"] for c in fake.verified_with] == ["anna"]
+
+
 async def test_at_most_five_logins_are_tried(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -703,6 +718,14 @@ async def test_a_saved_login_may_not_share_a_routing_value(
                     name="Second anna",
                     credential_type=CREDENTIAL_TYPE,
                     field_values={"username": "anna", "password": "x"},
+                )
+            with pytest.raises(service.DuplicateRoutingValue):
+                await service.create_credential(
+                    db,
+                    tenant_id=pushed.tenant,
+                    name="Shouting anna",
+                    credential_type=CREDENTIAL_TYPE,
+                    field_values={"username": "ANNA", "password": "x"},
                 )
             # A person's own login is never routed to: no conflict.
             await service.create_credential(

@@ -66,7 +66,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 import redis.asyncio as redis
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from oc8 import models as m
@@ -523,7 +523,11 @@ async def _candidates(
         value = _route_of(source, headers, body)
         if value is None:
             return _Candidates(spec, source, ())
-        stmt = stmt.where(m.Credential.field_values[source.routing_field].astext == value)
+        # Case aside: an id typed in another case is the same login (the
+        # candidate is verified anyway).
+        stmt = stmt.where(
+            func.lower(m.Credential.field_values[source.routing_field].astext) == value.lower()
+        )
     ids = list(
         (
             await db.execute(

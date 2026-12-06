@@ -250,11 +250,11 @@ def route(headers: Mapping[str, str], body: bytes) -> str | None:
     claims = unverified_claims(token) if token else None
     aud = claims.get("aud") if claims else None
     if isinstance(aud, str) and aud:
-        return aud
+        return aud.lower()
     activity = _activity(body)
     recipient = str(((activity or {}).get("recipient") or {}).get("id") or "")
     if recipient.startswith("28:") and len(recipient) > 3:
-        return recipient[3:]
+        return recipient[3:].lower()
     return None
 
 
@@ -277,7 +277,10 @@ async def verify(headers: Mapping[str, str], body: bytes, credential: dict[str, 
     if recipient and recipient.lower() != f"28:{app_id}".lower():
         return False
     try:
-        claims = await VERIFIER.verify(token, audience=app_id)
+        # A GUID: the login may keep it in another case than the token's.
+        claims = await VERIFIER.verify(
+            token, audience=sorted({app_id, app_id.lower(), app_id.upper()})
+        )
     except SignedBearerRejected as exc:
         logger.info("rejected a Bot Framework token: %s", type(exc).__name__)
         return False

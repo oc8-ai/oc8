@@ -126,7 +126,8 @@ async def refuse_duplicate_routing(
         stmt = select(m.Credential.id).where(
             m.Credential.credential_type == credential_type,
             m.Credential.owner_member_id.is_(None),
-            m.Credential.field_values[key].astext == value,
+            # Case aside, as the webhook routes (`webhooks._candidates`).
+            func.lower(m.Credential.field_values[key].astext) == value.lower(),
         )
         if exclude is not None:
             stmt = stmt.where(m.Credential.id != exclude)
