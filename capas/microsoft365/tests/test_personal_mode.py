@@ -75,3 +75,71 @@ async def test_mail_search_cannot_reach_another_mailbox(
     monkeypatch.setattr(graph, "get", fake_get)
     with pytest.raises(RuntimeError):
         await mail.mail_search({"query": "x", "userId": "boss@contoso.com"})
+
+
+@pytest.mark.asyncio
+async def test_every_mail_tool_works_on_me_for_a_personal_token(
+    personal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newer mail tools too: each addresses the person's own mailbox."""
+    seen: list[str] = []
+
+    async def record(path: str, *a: object, **k: object) -> dict[str, Any]:
+        if path == "/$batch":
+            # The batch endpoint itself has no mailbox; each request in it does.
+            assert isinstance(a[0], dict)
+            requests = a[0]["requests"]
+            seen.extend(r["url"] for r in requests)
+            return {
+                "responses": [
+                    {"id": r["id"], "status": 200, "body": {"id": _well_known(r["url"])}}
+                    for r in requests
+                ]
+            }
+        seen.append(path)
+        return {
+            "value": [],
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "id": "d1",
+            # A draft, except the source of a reply or forward.
+            "isDraft": (k.get("params") or {}).get("$select") != "isDraft,subject",
+            "conversationId": "c1",
+            "subject": "s",
+            "body": {"contentType": "text", "content": "b"},
+            "parentFolderId": "wk-msgfolderroot",
+        }
+
+    for verb in ("get", "post", "patch", "delete"):
+        monkeypatch.setattr(graph, verb, record)
+    args = {
+        "query": "q",
+        "messageId": "m1",
+        "draftId": "d1",
+        "subject": "s",
+        "body": "b",
+        "to": ["a@example.com"],
+        "recipients": [],
+        "destinationFolderId": "folder1",
+        "attachmentId": "a1",
+        "status": "flagged",
+        "categories": ["Red"],
+        "attachments": [],
+        "messageIds": ["m1", "m2"],
+        "mode": "add",
+        "displayName": "Newsletter",
+        "conditions": {"senderContains": ["news@"]},
+        "actions": {"markAsRead": True},
+        "ruleId": "r1",
+    }
+    for name, handler in mail.CALL_HANDLERS.items():
+        seen.clear()
+        await handler(dict(args))
+        assert seen and all(p.startswith("/me/") for p in seen), (name, seen)
+
+
+def _well_known(url: str) -> str:
+    """A well-known folder's id, as the move's folder check resolves it; any
+    other request's own URL."""
+    if "/mailFolders/" not in url:
+        return url
+    return "wk-" + url.split("/mailFolders/", 1)[1].split("?", 1)[0]

@@ -5,10 +5,16 @@
 kind = "library"
 key = "mail_assistant_drafts_only"
 label = "Mail assistant, drafts only"
-summary = "Reads and drafts, but never sends on its own — mail_send and mail_reply are unreachable entirely, not merely approval-gated."
+summary = "Reads and drafts, but never sends on its own — mail_send, mail_reply, mail_reply_all, mail_forward and mail_send_draft are unreachable entirely, not merely approval-gated."
 use_case = "mail"
 read = true
 modify = true
 approval_actions = []
 approval_eur = ""
-only = ["mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment", "mail_create_draft", "mail_move", "mail_mark_read"]
+only = [
+    "mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment",
+    "mail_list_messages", "mail_get_thread", "mail_create_draft", "mail_create_reply_draft", "mail_update_draft", "mail_move",
+    "mail_mark_read", "mail_flag", "mail_categorize",
+    "mail_list_categories", "mail_list_rules", "mail_create_folder", "mail_move_many",
+    "mail_categorize_many", "mail_create_category",
+]

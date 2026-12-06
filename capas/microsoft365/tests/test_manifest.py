@@ -128,7 +128,7 @@ def test_outward_tools_lives_in_config_not_scopes() -> None:
     conn = manifest.tool_pack.connections[0]
     # Mail only: Graph has no app-only permission for sending a Teams message,
     # so this pack ships no Teams send tool at all (design doc §4.1b).
-    assert conn.config.get("outward_tools") == ["mail_send", "mail_reply"]
+    assert conn.config.get("outward_tools") == _OUTWARD_MAIL
     assert isinstance(conn.scopes, dict)
     assert "outward_tools" not in conn.scopes
 
@@ -158,6 +158,7 @@ def test_the_setup_form_survived_the_split_intact() -> None:
         "auth_method",
         "department",
         "default_user",
+        "signature_html",
         "site_ids",
         "drive_ids",
     ]
@@ -218,7 +219,7 @@ def test_guardrail_only_lists_reference_real_tool_names() -> None:
 
 
 def test_the_capa_version() -> None:
-    assert _manifest().version == "1.9.0"
+    assert _manifest().version == "1.10.0"
 
 
 def test_it_declares_mail_received_as_a_polled_event_on_the_default_mailbox() -> None:
@@ -291,3 +292,120 @@ def test_the_download_tool_is_a_read_and_in_every_preset_that_reads_files() -> N
             listing += 1
             assert "files_download" in only, f"guardrails/{path.name} lacks files_download"
     assert listing == 5
+
+
+#: Every mail tool that reaches a person.
+_OUTWARD_MAIL = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft"]
+
+
+def test_the_new_mail_tools_are_classified() -> None:
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    conn = manifest.tool_pack.connections[0]
+    assert isinstance(conn.scopes, dict)
+    assert {"mail_list_messages", "mail_get_thread"} <= set(conn.scopes["read"])
+    assert {
+        "mail_forward",
+        "mail_reply_all",
+        "mail_send_draft",
+        "mail_update_draft",
+        "mail_create_reply_draft",
+        "mail_flag",
+        "mail_categorize",
+    } <= set(conn.scopes["modify"])
+    assert conn.config["irreversible_tools"] == _OUTWARD_MAIL
+    # Flags and categories reach nobody.
+    assert not {"mail_flag", "mail_categorize", "mail_create_reply_draft"} & set(
+        conn.config["outward_tools"]
+    )
+    # Who each call reaches, for the one-message-per-person guard: every
+    # argument that names an address.
+    assert conn.config["focus_spec"]["outward_fields"] == {
+        "mail_send": ["to", "cc", "bcc"],
+        "mail_reply": ["recipients", "cc", "bcc"],
+        "mail_forward": ["to", "cc"],
+        "mail_reply_all": ["recipients"],
+        "mail_send_draft": ["recipients"],
+    }
+
+
+def test_presets_that_list_mail_tools_list_the_new_ones() -> None:
+    """A preset's `only` list that offers the older tool offers its newer
+    sibling too, so the new tools are not silently unreachable."""
+    siblings = {
+        "mail_search": ["mail_list_messages", "mail_get_thread"],
+        "mail_send": ["mail_forward", "mail_reply_all", "mail_send_draft"],
+        "mail_create_draft": ["mail_update_draft", "mail_create_reply_draft"],
+        "mail_mark_read": ["mail_flag", "mail_categorize"],
+        "mail_list_folders": ["mail_list_categories", "mail_list_rules"],
+        "mail_move": ["mail_move_many", "mail_create_folder"],
+        "mail_categorize": ["mail_categorize_many", "mail_create_category"],
+    }
+    for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml")):
+        only = tomllib.loads(path.read_text()).get("only", [])
+        for tool, newer in siblings.items():
+            if tool in only:
+                assert set(newer) <= set(only), (path.name, tool)
+    drafts = tomllib.loads(
+        (PLUGIN_ROOT / "guardrails" / "mail_assistant_drafts_only.toml").read_text()
+    )
+    assert not set(_OUTWARD_MAIL) & set(drafts["only"])
+    internal = tomllib.loads((PLUGIN_ROOT / "guardrails" / "internal_only.toml").read_text())
+    assert not set(_OUTWARD_MAIL) & set(internal["only"])
+
+
+#: A rule acts on all future mail; deleting one cannot be taken back.
+_RULE_CHANGES = {"mail_create_rule", "mail_delete_rule"}
+
+
+def test_the_clean_up_tools_are_classified() -> None:
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    conn = manifest.tool_pack.connections[0]
+    assert isinstance(conn.scopes, dict)
+    assert {"mail_list_categories", "mail_list_rules"} <= set(conn.scopes["read"])
+    assert {
+        "mail_create_folder",
+        "mail_move_many",
+        "mail_categorize_many",
+        "mail_create_category",
+        "mail_create_rule",
+        "mail_delete_rule",
+    } <= set(conn.scopes["modify"])
+    assert "mail_delete_rule" in conn.config["destructive_tools"]
+    # No rule reaches a person (forwarding is refused), and a rule can be removed.
+    assert not _RULE_CHANGES & set(conn.config["outward_tools"])
+    assert not _RULE_CHANGES & set(conn.config["irreversible_tools"])
+
+
+def test_every_preset_asks_before_a_rule_changes() -> None:
+    """A rule acts on all future mail: wherever one can be created or
+    deleted, a person approves it; elsewhere it is out of reach."""
+    for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml")):
+        entry = tomllib.loads(path.read_text())
+        if not entry.get("modify"):
+            continue
+        only = entry.get("only", [])
+        reachable = _RULE_CHANGES if not only else _RULE_CHANGES & set(only)
+        if reachable:
+            assert "modify" in entry["approval_actions"], (path.name, sorted(reachable))
+    drafts = _load_toml("guardrails/mail_assistant_drafts_only.toml")
+    assert {"mail_move_many", "mail_categorize_many", "mail_create_folder"} <= set(drafts["only"])
+    assert not _RULE_CHANGES & set(drafts["only"])
+    # "Never deletes, nor moves emails between folders": a rule that moves
+    # mail would break that promise, so no rule tool is reachable there.
+    no_deletions = _load_toml("guardrails/no_deletions.toml")
+    assert not _RULE_CHANGES & set(no_deletions["only"])
+    assert not {"mail_move", "mail_move_many"} & set(no_deletions["only"])
+    # Organising without moving: categories and folders, both.
+    assert {"mail_categorize_many", "mail_create_category", "mail_create_folder"} <= set(
+        no_deletions["only"]
+    )
+
+
+def test_the_signature_reaches_the_bridge_as_plain_env() -> None:
+    manifest = _manifest()
+    assert manifest.setup is not None and manifest.setup.mcp is not None
+    assert manifest.setup.mcp.env_fields["MAIL_SIGNATURE"] == "signature_html"
+    field = next(f for f in manifest.setup.fields if f.key == "signature_html")
+    assert field.kind == "text" and not field.required
