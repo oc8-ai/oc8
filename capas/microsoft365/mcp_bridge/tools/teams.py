@@ -15,12 +15,14 @@ it" discipline as `powerpoint.py`'s missing slide-level edit. Reading
 stays: `teams_list_channels`, `teams_list_chats` and the Contacts tools all
 have real application permissions.
 
-A person's OWN sign-in is the exception: their delegated token carries
-`Chat.ReadWrite`, `ChannelMessage.Send`, `ChannelMessage.Read.All` and
-`Team.ReadBasic.All` (oc8's Microsoft connect asks for them), so the `*_as_me`
-and `teams_my_*` tools below read and write Teams as that person. They refuse
-an app grant outright: posting as someone needs someone. Every write names
-its target in words (`chatMembers`, `teamName`, `channelName`), which the
+A person's OWN sign-in is the exception, when they connected it with "Teams
+as me" switched on (an opt-in: `ChannelMessage.Read.All` needs an
+administrator's consent, so a plain connect never asks for it). Their
+delegated token then carries `TEAMS_SCOPES`, and the `*_as_me` and
+`teams_my_*` tools below read and write Teams as that person. They refuse an
+app grant outright (posting as someone needs someone) and a personal grant
+without those permissions, naming the switch. Every write names
+its target (`chatMembers` addresses, `teamName`, `channelName`), which the
 approval card shows and the bridge checks against Graph before it posts, so
 a card can never show one chat and the message land in another. The text is
 escaped: the model cannot add markup or an `<at>` mention.
@@ -29,6 +31,7 @@ escaped: the model cannot add markup or an `<at>` mention.
 from __future__ import annotations
 
 import html
+import os
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -80,6 +83,24 @@ _TAG = re.compile(r"<[^>]{0,2000}>")
 _BREAK = re.compile(r"<\s*(br\s*/?|/p|/div|/li)\s*>", re.IGNORECASE)
 
 
+#: What "Teams as me" adds to a person's Microsoft connect (this capa's
+#: setup/oauth_provision.toml, `optional_scopes.teams_as_me`).
+TEAMS_SCOPES = (
+    "Chat.ReadWrite",
+    "ChannelMessage.Send",
+    "ChannelMessage.Read.All",
+    "Team.ReadBasic.All",
+    "Channel.ReadBasic.All",
+)
+#: The permissions the person granted, space-separated (set by core).
+SCOPES_ENV = "OC8_OAUTH_SCOPES"
+
+
+def _granted() -> set[str]:
+    # A Graph scope may come back as a full URI; its last segment is the name.
+    return {scope.rsplit("/", 1)[-1].casefold() for scope in os.environ.get(SCOPES_ENV, "").split()}
+
+
 def _personal_only(tool: str) -> None:
     if not is_personal():
         raise RuntimeError(
@@ -87,6 +108,14 @@ def _personal_only(tool: str) -> None:
             "Teams as that person. This connection is the organisation's app registration, "
             "which has no person to act as. Use the Teams bot's tools instead, or connect "
             "your own Microsoft account."
+        )
+    missing = [s for s in TEAMS_SCOPES if s.casefold() not in _granted()]
+    if missing:
+        raise RuntimeError(
+            f'{tool} needs "Teams as me", which this person\'s Microsoft connection does '
+            'not include. Ask them to connect their Microsoft account again with "Teams as '
+            "me\" switched on (their organisation's administrator must have consented to "
+            "reading channel messages). Nothing was read or sent."
         )
 
 
@@ -164,53 +193,40 @@ async def _my_id() -> str:
     return str((await graph.get("/me", params={"$select": "id"})).get("id") or "")
 
 
-#: How many of a chat's other members `chatMembers` names before "+N more".
-_MAX_NAMED = 10
+#: The most other members a chat may have for a message as the person: the
+#: approval card lists every one of them.
+MAX_CHAT_MEMBERS = 25
 
 
-def _norm(value: object) -> str:
-    return " ".join(str(value or "").split()).casefold()
+def _address(value: object) -> str:
+    return str(value or "").strip().casefold()
 
 
-def _others(chat: dict[str, Any], me: str) -> list[str]:
-    """The chat's other members, sorted. A member without a display name is
-    still counted, by address or as unknown: nobody receives a message the
-    card does not account for."""
-    names = [
-        str(m.get("displayName") or m.get("email") or "(unknown member)").strip()
-        for m in chat.get("members") or []
-        if m.get("userId") != me
-    ]
-    return sorted(names, key=str.casefold)
+def _people(chat: dict[str, Any], me: str) -> list[dict[str, Any]]:
+    """The chat's other members: name, address (email or UPN) and whether
+    they are external (a guest, or from another organisation than mine)."""
+    members = chat.get("members") or []
+    mine = next((m.get("tenantId") for m in members if m.get("userId") == me), None)
+    people = []
+    for m in members:
+        if m.get("userId") == me:
+            continue
+        roles = [str(r).casefold() for r in m.get("roles") or []]
+        tenant = m.get("tenantId")
+        people.append(
+            {
+                "name": m.get("displayName"),
+                "address": _address(m.get("email") or m.get("userPrincipalName")),
+                "external": "guest" in roles or bool(mine and tenant and tenant != mine),
+            }
+        )
+    return sorted(people, key=lambda p: (p["address"], str(p["name"] or "")))
 
 
-def _chat_members(chat: dict[str, Any], me: str) -> str:
-    """Who a chat message reaches, as the approval card shows it: the other
-    members' names, sorted, the first `_MAX_NAMED` and then "+N more". Never
-    the topic alone: anyone in a chat can rename it."""
-    others = _others(chat, me)
-    if not others:
-        return "(only you)"
-    rest = len(others) - _MAX_NAMED
-    named = ", ".join(others[:_MAX_NAMED])
-    return f"{named}, +{rest} more" if rest > 0 else named
-
-
-def _members_match(given: object, chat: dict[str, Any], me: str) -> bool:
-    """Whether `given` names exactly the chat's other members (in any order,
-    the "+N more" count included when there are more than `_MAX_NAMED`)."""
-    if _same(given, _chat_members(chat, me)):
-        return True
-    others = _others(chat, me)
-    parts = [_norm(p) for p in str(given or "").split(",") if _norm(p)]
-    if not others or not parts:
-        return False
-    rest = len(others) - _MAX_NAMED
-    if rest > 0:
-        if parts[-1] != f"+{rest} more":
-            return False
-        parts = parts[:-1]
-    return sorted(parts) == sorted(_norm(o) for o in others[:_MAX_NAMED])
+def _addresses(given: object, label: str) -> set[str]:
+    if not isinstance(given, list) or not all(isinstance(a, str) for a in given):
+        raise RuntimeError(f"`{label}` must be a list of email addresses.")
+    return {_address(a) for a in given if _address(a)}
 
 
 async def teams_my_chats(args: dict[str, Any]) -> Any:
@@ -219,12 +235,15 @@ async def teams_my_chats(args: dict[str, Any]) -> Any:
     result = await graph.get("/me/chats", params={"$expand": "members", "$top": _top(args)})
     chats = []
     for chat in result.get("value", []):
+        people = _people(chat, me)
         chats.append(
             {
                 "id": chat.get("id"),
-                "chatMembers": _chat_members(chat, me),
                 "topic": chat.get("topic"),
                 "chatType": chat.get("chatType"),
+                "members": people,
+                "chatMembers": [p["address"] for p in people],
+                "externalMembers": [p["address"] for p in people if p["external"]],
                 "lastUpdatedDateTime": chat.get("lastUpdatedDateTime"),
                 "webUrl": chat.get("webUrl"),
             }
@@ -266,18 +285,39 @@ async def teams_send_chat_as_me(args: dict[str, Any]) -> Any:
     _personal_only("teams_send_chat_as_me")
     chat_id = _segment(args.get("chatId"), "chatId")
     body = _body(args.get("text"))
+    given = _addresses(args.get("chatMembers"), "chatMembers")
+    given_external = _addresses(args.get("externalMembers") or [], "externalMembers")
     me = await _my_id()
     chat = await graph.find(f"/me/chats/{chat_id}", params={"$expand": "members"})
     if chat is None:
         raise RuntimeError(
             "No such chat among your chats; nothing was sent. Find it with teams_my_chats."
         )
-    members = _chat_members(chat, me)
-    if not _members_match(args.get("chatMembers"), chat, me):
+    people = _people(chat, me)
+    if len(people) > MAX_CHAT_MEMBERS:
         raise RuntimeError(
-            f"This chat's other members are “{members}”, not “{args.get('chatMembers')}”; "
-            "nothing was sent. Check it is the chat the person meant, then pass that as "
+            f"This chat has {len(people)} other members: too many people to show; post in "
+            "the channel or name a smaller chat. Nothing was sent."
+        )
+    if any(not p["address"] for p in people):
+        raise RuntimeError(
+            "A member of this chat has no email address to show for approval; nothing was sent."
+        )
+    # Addresses, never names or the topic: names repeat and hold commas, and
+    # anyone in the chat can rename it.
+    actual = {p["address"] for p in people}
+    external = {p["address"] for p in people if p["external"]}
+    if given != actual:
+        raise RuntimeError(
+            f"This chat's other members are {sorted(actual)}, not {sorted(given)}; nothing "
+            "was sent. Check it is the chat the person meant, then pass exactly those as "
             "chatMembers."
+        )
+    if given_external != external:
+        raise RuntimeError(
+            f"This chat's external members (guests, other organisations) are "
+            f"{sorted(external)}, not {sorted(given_external)}; nothing was sent. Pass "
+            "exactly those as externalMembers, so the approval shows them."
         )
     topic = args.get("chatTopic")
     if topic is not None and not _same(topic, chat.get("topic")):
@@ -289,7 +329,8 @@ async def teams_send_chat_as_me(args: dict[str, Any]) -> Any:
     return {
         "id": sent.get("id"),
         "chatId": args["chatId"],
-        "chatMembers": members,
+        "chatMembers": sorted(actual),
+        "externalMembers": sorted(external),
         "topic": chat.get("topic"),
         "sent": True,
     }
@@ -401,8 +442,9 @@ TOOLS: list[Tool] = [
     Tool(
         name="teams_my_chats",
         description=(
-            "List the signed-in person's Teams chats: id, chatMembers (the other members' "
-            f"names, sorted, the first {_MAX_NAMED} and then +N more), topic and type." + _AS_ME
+            "List the signed-in person's Teams chats: id, topic, type, the other members "
+            "(name, address, external), chatMembers (their addresses) and externalMembers "
+            "(guests and people of other organisations)." + _AS_ME
         ),
         inputSchema={"type": "object", "properties": {**_TOP_PROPERTY}},
     ),
@@ -443,20 +485,25 @@ TOOLS: list[Tool] = [
         name="teams_send_chat_as_me",
         description=(
             "Send a message into one of the signed-in person's chats, AS that person: "
-            "everyone in the chat sees it as written by them. chatMembers must be the "
-            "chat's chatMembers from teams_my_chats (the other members' names, not the "
-            "topic); it is checked before sending, so the approval shows who receives it." + _AS_ME
+            "everyone in the chat sees it as written by them. chatMembers must be every "
+            "other member's email address, externalMembers the guests and people of other "
+            "organisations among them, both as teams_my_chats lists them. They are checked "
+            "before sending, so the approval shows exactly who receives it. Chats with "
+            f"more than {MAX_CHAT_MEMBERS} other members are refused." + _AS_ME
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "chatId": {"type": "string"},
                 "chatMembers": {
-                    "type": "string",
-                    "description": (
-                        "The other members' names as teams_my_chats gives them, e.g. "
-                        '"Lea Braun, Tom Weber" (any order).'
-                    ),
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Every other member's email address.",
+                },
+                "externalMembers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The external members' addresses; omit when there are none.",
                 },
                 "chatTopic": {
                     "type": "string",

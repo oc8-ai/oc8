@@ -91,18 +91,24 @@ def test_microsoft_delegated_endpoints_and_scopes() -> None:
         "Calendars.ReadWrite",
         "Files.ReadWrite.All",
         "Sites.Read.All",
-        # Teams as the signed-in person (the microsoft365 capa's `*_as_me` tools).
-        "Chat.ReadWrite",
-        "Chat.Create",
-        "ChannelMessage.Send",
-        "ChannelMessage.Read.All",
-        "Team.ReadBasic.All",
-        "Channel.ReadBasic.All",
     ):
         assert scope in MICROSOFT_TOOL_SCOPES
-    # Delegated only: an app-wide grant, or anything that reads every chat in
-    # the organisation, has no place in a person's own sign-in.
-    assert not any(s.endswith(".All") and s.startswith("Chat.") for s in MICROSOFT_TOOL_SCOPES)
+    # Teams permissions are an opt-in (the microsoft365 capa's `teams_as_me`):
+    # `ChannelMessage.Read.All` needs an administrator's consent, and a default
+    # connect must never depend on one.
+    assert not any(s.startswith(("Chat", "Channel", "Team")) for s in MICROSOFT_TOOL_SCOPES)
+    assert MICROSOFT_TOOL_SCOPES == (
+        "openid",
+        "email",
+        "profile",
+        "offline_access",
+        "User.Read",
+        "Mail.ReadWrite",
+        "Mail.Send",
+        "Calendars.ReadWrite",
+        "Files.ReadWrite.All",
+        "Sites.Read.All",
+    )
 
 
 def test_google_tool_scopes_are_narrow_until_switched(monkeypatch: pytest.MonkeyPatch) -> None:

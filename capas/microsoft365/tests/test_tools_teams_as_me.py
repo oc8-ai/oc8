@@ -41,11 +41,16 @@ CHAT = {
     "topic": "Projekt X",
     "chatType": "group",
     "members": [
-        {"userId": ME, "displayName": "Anna Schmidt"},
-        {"userId": "u2", "displayName": "Tom Weber"},
-        {"userId": "u3", "displayName": "Lea Braun"},
+        {"userId": ME, "displayName": "Anna Schmidt", "email": "anna@contoso.com", "tenantId": "T"},
+        {"userId": "u2", "displayName": "Tom Weber", "email": "Tom@contoso.com", "tenantId": "T"},
+        {"userId": "u3", "displayName": "Lea Braun", "email": "lea@contoso.com", "tenantId": "T"},
     ],
 }
+MEMBERS = ["lea@contoso.com", "tom@contoso.com"]
+GRANTED = (
+    "openid User.Read Mail.Send Chat.ReadWrite ChannelMessage.Send ChannelMessage.Read.All "
+    "https://graph.microsoft.com/Team.ReadBasic.All Channel.ReadBasic.All"
+)
 TEAMS = {"value": [{"id": "team-1", "displayName": "Vertrieb"}]}
 CHANNEL = {"id": "19:chan@thread.tacv2", "displayName": "Angebote"}
 
@@ -113,10 +118,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Graph:
 def personal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OC8_OAUTH_GRANT", "authorization_code")
     monkeypatch.setenv("OC8_OAUTH_ACCOUNT", "anna@contoso.com")
+    monkeypatch.setenv("OC8_OAUTH_SCOPES", GRANTED)
 
 
 def _send(**extra: Any) -> dict[str, Any]:
-    return {"chatId": CHAT["id"], "chatMembers": "Lea Braun, Tom Weber", "text": "Hallo", **extra}
+    return {"chatId": CHAT["id"], "chatMembers": list(MEMBERS), "text": "Hallo", **extra}
 
 
 def _post(**extra: Any) -> dict[str, Any]:
@@ -152,10 +158,29 @@ async def test_an_app_grant_is_refused_before_graph_is_called(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", READS + WRITES)
+async def test_a_connect_without_teams_as_me_is_refused_before_graph_is_called(
+    tool: str, fake: _Graph, personal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Connected before "Teams as me" was switched on, or without it: the
+    tools say how to switch it on instead of failing at Microsoft."""
+    for granted in ("openid User.Read Mail.Send", "Chat.ReadWrite ChannelMessage.Send", ""):
+        monkeypatch.setenv("OC8_OAUTH_SCOPES", granted)
+        with pytest.raises(RuntimeError, match=r"Teams as me.*connect their Microsoft account"):
+            await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    monkeypatch.delenv("OC8_OAUTH_SCOPES")
+    with pytest.raises(RuntimeError, match="Teams as me"):
+        await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_my_chats_reads_me_and_labels_each_chat(fake: _Graph, personal: None) -> None:
     [chat] = await CALL_HANDLERS["teams_my_chats"]({"top": 10})
     assert ("GET", "/me/chats", {"$expand": "members", "$top": 10}) in fake.calls
-    assert chat["chatMembers"] == "Lea Braun, Tom Weber"
+    assert chat["chatMembers"] == MEMBERS
+    assert chat["externalMembers"] == []
+    assert [p["name"] for p in chat["members"]] == ["Lea Braun", "Tom Weber"]
     assert chat["topic"] == "Projekt X"
 
 
@@ -203,14 +228,16 @@ async def test_a_chat_message_is_escaped_text_with_no_mention(fake: _Graph, pers
         }
     }
     assert "mentions" not in body
-    assert result["chatMembers"] == "Lea Braun, Tom Weber"
+    assert result["chatMembers"] == MEMBERS
     assert ("FIND", "/me/chats/19%3Aabc%40thread.v2", {"$expand": "members"}) in fake.calls
 
 
 @pytest.mark.asyncio
-async def test_the_members_may_be_named_in_any_order(fake: _Graph, personal: None) -> None:
+async def test_the_members_may_be_listed_in_any_order_and_case(
+    fake: _Graph, personal: None
+) -> None:
     await CALL_HANDLERS["teams_send_chat_as_me"](
-        _send(chatMembers="tom weber,  Lea Braun", chatTopic="projekt x")
+        _send(chatMembers=[" TOM@contoso.com", "lea@contoso.com"], chatTopic="projekt x")
     )
     assert len(fake.posts) == 1
 
@@ -219,20 +246,110 @@ async def test_the_members_may_be_named_in_any_order(fake: _Graph, personal: Non
 @pytest.mark.parametrize(
     "members",
     [
-        # The topic is editable by anyone in the chat: it never stands for
-        # the people a message reaches.
-        "Projekt X",
-        "Tom Weber",
-        "Lea Braun, Tom Weber, Max Muster",
-        "",
+        # The topic and the names are editable and ambiguous: only addresses count.
+        ["Projekt X"],
+        ["Lea Braun", "Tom Weber"],
+        ["tom@contoso.com"],
+        ["lea@contoso.com", "tom@contoso.com", "max@contoso.com"],
+        [],
     ],
 )
-async def test_members_that_are_not_the_chat_s_send_nothing(
-    members: str, fake: _Graph, personal: None
+async def test_a_wrong_member_list_sends_nothing(
+    members: list[str], fake: _Graph, personal: None
 ) -> None:
-    with pytest.raises(RuntimeError, match="Lea Braun, Tom Weber") as exc:
+    with pytest.raises(RuntimeError, match=r"tom@contoso\.com") as exc:
         await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=members))
     assert "nothing was sent" in str(exc.value)
+    assert fake.posts == []
+
+
+@pytest.mark.asyncio
+async def test_a_member_list_must_be_a_list(fake: _Graph, personal: None) -> None:
+    with pytest.raises(RuntimeError, match="list of email addresses"):
+        await CALL_HANDLERS["teams_send_chat_as_me"](
+            _send(chatMembers="lea@contoso.com, tom@contoso.com")
+        )
+    assert fake.posts == []
+
+
+def _chat(*members: dict[str, Any], topic: str | None = None) -> dict[str, Any]:
+    me = {"userId": ME, "displayName": "Anna", "email": "anna@contoso.com", "tenantId": "T"}
+    return {"id": CHAT["id"], "topic": topic, "members": [me, *members]}
+
+
+@pytest.mark.asyncio
+async def test_names_with_commas_and_twins_are_told_apart_by_address(
+    fake: _Graph, personal: None
+) -> None:
+    chat = _chat(
+        {"userId": "a", "displayName": "Weber, Tom", "email": "tom.a@contoso.com", "tenantId": "T"},
+        {"userId": "b", "displayName": "Weber, Tom", "email": "tom.b@contoso.com", "tenantId": "T"},
+    )
+    fake.answers["/me/chats"] = {"value": [chat]}
+    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = chat
+    [listed] = await CALL_HANDLERS["teams_my_chats"]({})
+    assert listed["chatMembers"] == ["tom.a@contoso.com", "tom.b@contoso.com"]
+    with pytest.raises(RuntimeError, match=r"tom\.b@contoso\.com"):
+        await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=["tom.a@contoso.com"]))
+    assert fake.posts == []
+    await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=listed["chatMembers"]))
+    assert len(fake.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_guests_and_other_organisations_must_be_named_as_external(
+    fake: _Graph, personal: None
+) -> None:
+    chat = _chat(
+        {"userId": "u2", "displayName": "Tom", "email": "tom@contoso.com", "tenantId": "T"},
+        {"userId": "g", "displayName": "Gast", "email": "gast@extern.de", "roles": ["guest"]},
+        {"userId": "p", "displayName": "Partner", "email": "p@partner.com", "tenantId": "OTHER"},
+    )
+    fake.answers["/me/chats"] = {"value": [chat]}
+    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = chat
+    [listed] = await CALL_HANDLERS["teams_my_chats"]({})
+    assert listed["externalMembers"] == ["gast@extern.de", "p@partner.com"]
+    assert [p["external"] for p in listed["members"]] == [True, True, False]
+    everyone = listed["chatMembers"]
+    with pytest.raises(RuntimeError, match="external members"):
+        await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=everyone))
+    with pytest.raises(RuntimeError, match="external members"):
+        await CALL_HANDLERS["teams_send_chat_as_me"](
+            _send(chatMembers=everyone, externalMembers=["gast@extern.de"])
+        )
+    assert fake.posts == []
+    result = await CALL_HANDLERS["teams_send_chat_as_me"](
+        _send(chatMembers=everyone, externalMembers=["p@partner.com", "gast@extern.de"])
+    )
+    assert result["externalMembers"] == ["gast@extern.de", "p@partner.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_too_big_to_show_is_refused(fake: _Graph, personal: None) -> None:
+    people = [
+        {"userId": f"u{i}", "displayName": "P", "email": f"p{i}@contoso.com", "tenantId": "T"}
+        for i in range(26)
+    ]
+    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = _chat(*people)
+    with pytest.raises(RuntimeError, match="too many people to show"):
+        await CALL_HANDLERS["teams_send_chat_as_me"](
+            _send(chatMembers=[p["email"] for p in people])
+        )
+    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = _chat(*people[:25])
+    await CALL_HANDLERS["teams_send_chat_as_me"](
+        _send(chatMembers=[p["email"] for p in people[:25]])
+    )
+    assert len(fake.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_member_without_an_address_blocks_the_send(fake: _Graph, personal: None) -> None:
+    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = _chat(
+        {"userId": "u2", "displayName": "Tom", "email": "tom@contoso.com"},
+        {"userId": "x", "displayName": "No Mail"},
+    )
+    with pytest.raises(RuntimeError, match="no email address"):
+        await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=["tom@contoso.com"]))
     assert fake.posts == []
 
 
@@ -241,43 +358,6 @@ async def test_a_wrong_topic_sends_nothing(fake: _Graph, personal: None) -> None
     with pytest.raises(RuntimeError, match="Projekt X"):
         await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatTopic="Projekt Y"))
     assert fake.posts == []
-
-
-@pytest.mark.asyncio
-async def test_a_one_on_one_chat_names_the_other_person(fake: _Graph, personal: None) -> None:
-    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = {
-        "id": CHAT["id"],
-        "topic": None,
-        "chatType": "oneOnOne",
-        "members": [{"userId": ME, "displayName": "Anna"}, {"userId": "u2", "displayName": "Tom"}],
-    }
-    await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers="Tom"))
-    assert len(fake.posts) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_big_chat_names_ten_members_and_counts_the_rest(
-    fake: _Graph, personal: None
-) -> None:
-    members = [{"userId": ME, "displayName": "Anna"}]
-    members += [{"userId": f"u{i}", "displayName": f"Person {i:02d}"} for i in range(12)]
-    members.append({"userId": "guest", "email": "guest@example.com"})  # no display name
-    fake.answers["/me/chats"] = {"value": [{"id": CHAT["id"], "members": members}]}
-    fake.answers["/me/chats/19%3Aabc%40thread.v2"] = {"id": CHAT["id"], "members": members}
-    [chat] = await CALL_HANDLERS["teams_my_chats"]({})
-    named = ", ".join(f"Person {i:02d}" for i in range(10))
-    # 13 others: the guest is counted by address, sorted before the names.
-    assert (
-        chat["chatMembers"]
-        == "guest@example.com, " + ", ".join(f"Person {i:02d}" for i in range(9)) + ", +3 more"
-    )
-    with pytest.raises(RuntimeError, match=r"\+3 more"):
-        await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=named))
-    with pytest.raises(RuntimeError):
-        await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=named + ", +2 more"))
-    assert fake.posts == []
-    await CALL_HANDLERS["teams_send_chat_as_me"](_send(chatMembers=chat["chatMembers"]))
-    assert len(fake.posts) == 1
 
 
 @pytest.mark.asyncio

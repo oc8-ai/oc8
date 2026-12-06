@@ -88,6 +88,10 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
     mine = await oauth_row(app_session, tenant, owner=anna, label="anna@contoso.com")
     await _token(app_session, tenant, mine, "annas-token")
     async with app_session(tenant) as db:
+        row = await db.get(m.OAuthConnection, mine)
+        assert row is not None
+        row.scopes = ["User.Read", "Mail.Send"]
+    async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         conn = await db.get(m.McpConnection, conn_id)
         assert run is not None and conn is not None
@@ -103,6 +107,8 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
         "authorization_code",
         "anna@contoso.com",
     )
+    # What she granted, so a bridge can tell a missing permission apart.
+    assert launch.env["OC8_OAUTH_SCOPES"] == "User.Read Mail.Send"
     assert launch.reusable is False  # never a pooled bridge shared between two people
     assert [
         (e.resource["on_behalf_of"], e.resource["connection_id"], e.resource["access"])

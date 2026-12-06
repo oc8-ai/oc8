@@ -220,6 +220,17 @@ async def list_integrations(
                 available=item.available,
                 capa_id=str(item.capa_id),
                 permissions=list(item.permissions),
+                scope_options=[
+                    {
+                        "key": key,
+                        "label": option.label,
+                        "help": option.help,
+                        "label_translations": dict(option.label_translations),
+                        "help_translations": dict(option.help_translations),
+                        "scopes": list(option.scopes),
+                    }
+                    for key, option in integ.scope_options.items()
+                ],
             )
         )
     return out

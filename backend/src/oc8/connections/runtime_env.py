@@ -49,6 +49,9 @@ from oc8.runtime.run_context import merge_context
 #: Told to a bridge when its token is one person's own sign-in (not an app's).
 OAUTH_GRANT_ENV: Final = "OC8_OAUTH_GRANT"
 OAUTH_ACCOUNT_ENV: Final = "OC8_OAUTH_ACCOUNT"
+#: The permissions that person granted, space-separated: a bridge can say
+#: "switch this on and connect again" instead of failing at the provider.
+OAUTH_SCOPES_ENV: Final = "OC8_OAUTH_SCOPES"
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,7 @@ async def _effective(
             }
             env[OAUTH_GRANT_ENV] = "authorization_code"
             env[OAUTH_ACCOUNT_ENV] = access.oauth_connection.account_label
+            env[OAUTH_SCOPES_ENV] = " ".join(access.oauth_connection.scopes or [])
     else:
         assert access.credential is not None and access.integration is not None
         cred_type = await get_credential_type(

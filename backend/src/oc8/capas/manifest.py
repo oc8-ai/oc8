@@ -906,6 +906,33 @@ class SetupMcpSpec(BaseModel):
     department_field: str | None = None
 
 
+_SCOPE_OPTION_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_SCOPE_TOKEN = re.compile(r"^[A-Za-z0-9._:/\-]{1,200}$")
+
+
+class OAuthScopeOption(BaseModel):
+    """Permissions a person may add, when they connect their own account of
+    the capa's provider, by switching this option on. Off by default: the
+    provider's tool scopes alone are what every connect asks for. The capa's
+    declaration is the allow-list; nothing else can be added."""
+
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(min_length=1, max_length=120)
+    help: str = Field(default="", max_length=600)
+    #: The label and help in other languages, by language code ("de").
+    label_translations: dict[str, str] = {}
+    help_translations: dict[str, str] = {}
+    scopes: list[str] = Field(min_length=1, max_length=20)
+
+    @field_validator("scopes")
+    @classmethod
+    def _scopes_are_tokens(cls, v: list[str]) -> list[str]:
+        bad = [s for s in v if not _SCOPE_TOKEN.match(s)]
+        if bad:
+            raise ValueError(f"oauth scope option names an invalid scope: {bad[0]!r}")
+        return v
+
+
 class SetupOAuthProvision(BaseModel):
     """Declares that submitting this plugin's setup form must also provision an
     OAuthConnection, through core's existing provider registry rather than
@@ -961,6 +988,18 @@ class SetupOAuthProvision(BaseModel):
     # plugin needing delegated identities for a different scope set never has
     # to edit shared core code to get its own scope.
     delegated_scope: str = ""
+    # Opt-in permissions for a person's own connect of `provider`, keyed by a
+    # short option name (oc8.api.v1.oauth.start_oauth). Empty: every connect
+    # asks for the provider's tool scopes only.
+    optional_scopes: dict[str, OAuthScopeOption] = {}
+
+    @field_validator("optional_scopes")
+    @classmethod
+    def _option_keys(cls, v: dict[str, OAuthScopeOption]) -> dict[str, OAuthScopeOption]:
+        bad = [k for k in v if not _SCOPE_OPTION_KEY.match(k)]
+        if bad:
+            raise ValueError(f"invalid oauth scope option key: {bad[0]!r}")
+        return v
 
 
 class SetupValidationSpec(BaseModel):

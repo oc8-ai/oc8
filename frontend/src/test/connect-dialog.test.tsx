@@ -111,6 +111,29 @@ describe("ConnectDialog", () => {
     expect(start).toHaveBeenCalledWith({ provider: "microsoft", owner: "me" });
   });
 
+  it("asks for an opt-in permission only when it is switched on", async () => {
+    const TEAMS = {
+      key: "teams_as_me",
+      label: "Teams as me",
+      help: "Also read and write Teams as you.",
+      scopes: ["Chat.ReadWrite"],
+    };
+    integrations.mockReturnValue({ data: [{ ...MS, scopeOptions: [TEAMS] }], isLoading: false });
+    start.mockResolvedValue({ authorizationUrl: "https://x" });
+    renderDialog("microsoft365");
+    const box = screen.getByRole("checkbox", { name: /Teams as me/ });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with Microsoft" }));
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({
+        provider: "microsoft",
+        owner: "me",
+        scopeOptions: ["teams_as_me"],
+      }),
+    );
+  });
+
   it("lets an admin connect for the organisation", async () => {
     may.mockReturnValue(true);
     start.mockResolvedValue({ authorizationUrl: "https://x" });

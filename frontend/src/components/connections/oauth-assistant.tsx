@@ -1,7 +1,8 @@
 import { Check } from "lucide-react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { type Integration, type Owner, useStartOAuth } from "@/lib/connections";
-import { useT } from "@/lib/i18n";
+import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { benefits, providerName, startErrorText } from "./texts";
 
 const BUTTON =
@@ -17,13 +18,22 @@ export function OAuthAssistant({
   redirect?: (url: string) => void;
 }) {
   const t = useT();
+  const { lang } = useLang();
   const start = useStartOAuth();
   const provider = integration.provider ?? "microsoft";
   const name = providerName(provider);
+  const options = integration.scopeOptions ?? [];
+  // Off by default: an extra permission may need an administrator's consent,
+  // and a plain sign-in must never depend on it.
+  const [chosen, setChosen] = useState<string[]>([]);
+  const toggle = (key: string, on: boolean) =>
+    setChosen((keys) => (on ? [...keys, key] : keys.filter((k) => k !== key)));
 
   const signIn = async () => {
     try {
-      const { authorizationUrl } = await start.mutateAsync({ provider, owner });
+      const { authorizationUrl } = await start.mutateAsync(
+        chosen.length ? { provider, owner, scopeOptions: chosen } : { provider, owner },
+      );
       redirect(authorizationUrl);
     } catch (err) {
       toast.error(startErrorText(err, t));
@@ -53,6 +63,31 @@ export function OAuthAssistant({
           </li>
         ))}
       </ul>
+      {options.length > 0 && (
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">{t("Optional", "Optional")}</legend>
+          {options.map((option) => (
+            <label key={option.key} className="flex items-start gap-2.5 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 size-4"
+                checked={chosen.includes(option.key)}
+                onChange={(e) => toggle(option.key, e.target.checked)}
+              />
+              <span>
+                <span className="font-medium">
+                  {resolveTranslation(option.label, option.label_translations, lang)}
+                </span>
+                {option.help && (
+                  <span className="block text-xs text-muted-foreground">
+                    {resolveTranslation(option.help, option.help_translations, lang)}
+                  </span>
+                )}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <p className="text-xs text-muted-foreground">
         {t(
           `Your password stays with ${name}. You can disconnect at any time.`,

@@ -41,11 +41,10 @@ class OAuthProvider:
 #: the admin's own app registration (client_credentials).
 #:
 #: Scopes are asked for only at connect: a refresh sends none and keeps what
-#: the person consented to, so a scope added here reaches an existing grant
-#: only when the person connects again (until then the new tools answer 403).
-#: The Teams ones let the person's own agent read and write chats and
-#: channels as them; `ChannelMessage.Read.All` needs an administrator's
-#: consent in the person's organisation.
+#: the person consented to. Anything beyond this set (above all a scope that
+#: needs an administrator's consent, which would stop a whole organisation
+#: from connecting) is an opt-in a capa declares (`optional_scopes` of its
+#: `oauth_provision`) and a person switches on when connecting.
 MICROSOFT_TOOL_SCOPES: Final = (
     "openid",
     "email",
@@ -59,12 +58,6 @@ MICROSOFT_TOOL_SCOPES: Final = (
     "Calendars.ReadWrite",
     "Files.ReadWrite.All",
     "Sites.Read.All",
-    "Chat.ReadWrite",
-    "Chat.Create",
-    "ChannelMessage.Send",
-    "ChannelMessage.Read.All",
-    "Team.ReadBasic.All",
-    "Channel.ReadBasic.All",
 )
 
 #: No restricted scope: usable without a security assessment.

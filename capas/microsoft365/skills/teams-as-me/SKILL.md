@@ -15,9 +15,10 @@ guardrails:
 # Write in Teams as the person
 
 These tools act as the signed-in person: everyone sees the message as
-written by them. They work only on the person's own Microsoft sign-in; on
-the organisation's connection they refuse. A 403 means the person must
-connect their Microsoft account again.
+written by them. They work only on the person's own Microsoft sign-in,
+connected with "Teams as me" switched on. Refused for that reason: tell
+the person to connect their Microsoft account again with "Teams as me"
+switched on; do not retry.
 
 ## 1. As the person, or as the bot?
 
@@ -29,10 +30,11 @@ connect their Microsoft account again.
 
 ## 2. Find the chat or channel
 
-- Chats: `teams_my_chats(top)`. Each has an `id`, a `topic` and
-  `chatMembers` (the other members' names, ten at most, then "+N more").
-  Pick the chat by the people the person named, not by its topic: anyone
-  can rename a chat. Several fit, ask.
+- Chats: `teams_my_chats(top)`. Each has an `id`, a `topic`, its
+  `members` (name, address, external), `chatMembers` (their addresses) and
+  `externalMembers` (guests, other organisations). Pick the chat by the
+  people the person named, not by its topic: anyone can rename a chat.
+  Several fit, ask. Name external members to the person.
 - Channels: `teams_my_teams()`, then `teams_list_channels(teamId)` for the
   channel's id and name.
 
@@ -47,13 +49,14 @@ Never answer what you have not read.
 
 Write the text in the person's style and language, short, plain text (no
 markup, no @mentions; they are sent as typed). Show the draft. Then:
-- chat: `teams_send_chat_as_me(chatId, chatMembers, text)`, `chatMembers`
-  copied exactly from `teams_my_chats`;
+- chat: `teams_send_chat_as_me(chatId, chatMembers, externalMembers,
+  text)`, both lists copied exactly from `teams_my_chats` (more than 25
+  people: refused; suggest a channel);
 - channel: `teams_post_channel_as_me(teamId, teamName, channelId,
   channelName, text, replyToMessageId)`, `replyToMessageId` only to answer
   a thread.
-`chatMembers`, `teamName` and `channelName` are checked before sending and
-show on the approval card, so the person sees who receives it.
+The member lists, `teamName` and `channelName` are checked before sending
+and show on the approval card, so the person sees who receives it.
 
 ## Rules
 

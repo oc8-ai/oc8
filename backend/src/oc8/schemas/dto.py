@@ -2340,6 +2340,9 @@ class ConnectableIntegrationDTO(CamelModel):
     capa_id: str
     #: What making it available grants (the plugin's requested permissions).
     permissions: list[str] = []
+    #: Opt-in permissions a person may switch on when connecting their own
+    #: account: `{key, label, help, scopes}` (`StartOAuthRequest.scope_options`).
+    scope_options: list[dict[str, Any]] = []
 
 
 class ConnectionDTO(CamelModel):

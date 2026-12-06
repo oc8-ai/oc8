@@ -775,6 +775,11 @@ class StartOAuthRequest(CamelModel):
     scope_set: Literal["tools"] = "tools"
     owner: Literal["me", "organisation"] = "me"
     scopes: list[str] | None = None
+    #: Opt-in permission sets switched on for this connect, by the key an
+    #: installed capa declares for the provider (`optional_scopes`).
+    scope_options: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 class CreateConnectionCredentialRequest(CamelModel):

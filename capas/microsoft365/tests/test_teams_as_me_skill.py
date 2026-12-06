@@ -93,7 +93,9 @@ def test_every_call_it_writes_out_uses_this_bridge_s_arguments() -> None:
         unknown = set(names) - OURS[tool]
         assert not unknown, (tool, sorted(unknown))
     sends = dict(calls)
-    assert {"chatId", "chatMembers", "text"} <= set(sends["teams_send_chat_as_me"])
+    assert {"chatId", "chatMembers", "externalMembers", "text"} <= set(
+        sends["teams_send_chat_as_me"]
+    )
     assert {"teamName", "channelName", "replyToMessageId"} <= set(sends["teams_post_channel_as_me"])
 
 
