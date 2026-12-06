@@ -320,7 +320,13 @@ def test_the_deadline_skill_flags_with_a_due_date_and_tells_itself_from_follow_u
     listings = [names for tool, names in calls if tool == "mail_list_messages"]
     assert any("filter" in names for names in listings)
     assert '"flagged": true' in text
-    for word in ("Follow up on sent Outlook mail", "Track deadlines", "possible deadline"):
+    for word in (
+        "Follow up on sent Outlook mail",
+        "Track deadlines",
+        "possible deadline",
+        # The core tool that reaches the person now (`agent.notify_owner`).
+        "notify_owner(",
+    ):
         assert word in text, word
     assert "Follow up on sent Outlook mail" in skill.description
     assert any("never sent" in rule for rule in skill.guardrails)

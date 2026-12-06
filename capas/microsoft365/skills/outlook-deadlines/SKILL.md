@@ -43,8 +43,9 @@ present.
 
 ## 3. Remind
 
-One line each: what is due, from whom, when, the `webLink`, what is asked.
-Offer a draft only when the person asked or your instructions allow:
+`notify_owner(title, text, link=<webLink>, urgency)` per deadline: what
+is due, from whom, when, what is asked; `urgency="high"` on the day or
+overdue. Offer a draft only when the person asked or your instructions allow:
 `mail_get(messageId)` for `replyTo` or `from`, then
 `mail_create_reply_draft(messageId, recipients, body)` in their style,
 recipients exactly that address. Say it waits in Drafts.

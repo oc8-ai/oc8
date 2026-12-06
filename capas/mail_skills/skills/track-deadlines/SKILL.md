@@ -3,6 +3,7 @@ name: Track deadlines
 description: Use on every new mail, for the scheduled deadline check, or when the owner asks what is due. Finds deadlines in incoming mail, explicit or implied, writes each down with a concrete date, and reminds the owner before it passes if they have not answered yet.
 category: mail
 guardrails:
+  - A reminder goes to the owner only (notify_owner), never to the sender.
   - Never answer, accept or promise anything because of a deadline; you remind, the owner decides.
   - A deadline you are unsure of is a possible deadline for the owner to confirm, never flagged or reminded as certain.
   - At most one reminder per deadline per stage.
@@ -40,8 +41,6 @@ For each open deadline in memory:
 
 ## 5. Remind
 
-Short, for the owner only, one line each:
-
-"Due Friday 12 Dec: Weber Bau (anna@weber-bau.de) wants the delivery date confirmed. Mail: <link or subject and date>."
+One `notify_owner` per deadline, so it reaches the owner now: title "Due Fri 12 Dec: Weber Bau", text who wants what, link to the mail, `urgency` high when due today or overdue. Without that tool, put it in your answer. Keep confidential detail out of the title.
 
 Offer a reply draft in the thread only when the owner asked for it or your instructions allow it, written with "Write in my style". Never send it. Nothing due: say so in one line.

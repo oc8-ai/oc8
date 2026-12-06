@@ -69,6 +69,8 @@ def test_the_scheduled_runs_name_their_skills() -> None:
     assert "Daily summary" in crons[0].task_text
     assert "Follow up" in crons[1].task_text
     assert "Track deadlines" in crons[2].task_text
+    # A reminder reaches the owner now, not when they next open the agent.
+    assert "notify_owner" in crons[2].task_text
 
 
 def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> None:
@@ -83,12 +85,20 @@ def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> No
     assert 1500 <= len(skill.instruction.encode()) <= 3000
     # Tool-neutral: no tool of any one mailbox is named.
     assert not re.search(r"\b(?:mail|gmail)_[a-z_]+\(", skill.instruction)
-    for word in ("bis 12.12.", "by end of week", "Angebot gilt 14 Tage", "possible", "overdue"):
+    for word in (
+        "bis 12.12.",
+        "by end of week",
+        "Angebot gilt 14 Tage",
+        "possible",
+        "overdue",
+        "notify_owner",
+    ):
         assert word in skill.instruction, word
     assert "Possible deadlines" in skills["Daily summary"].instruction
     template = _manifest("personal_mail_assistant").agent_template
     assert template is not None
     assert '"Track deadlines"' in template.mission
+    assert "notify_owner" in template.mission
     events = [t for t in template.triggers if t.kind == "event"]
     assert events and all("deadline" in t.task_text for t in events)
 

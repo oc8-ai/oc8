@@ -51,7 +51,8 @@ marks as done or reminded in the last 7 days, and auto-replies.
 ## 4. Report
 
 One list: who, about what, since when, and that the reminder waits in
-Drafts. Nothing open: say so in one line.
+Drafts; in a scheduled run also once by `notify_owner`. Nothing open: say
+so in one line.
 
 ## Rules
 
