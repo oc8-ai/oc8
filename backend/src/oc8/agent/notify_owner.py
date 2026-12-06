@@ -75,6 +75,17 @@ _OC8_PATH = re.compile(r"^/(?![/\\])[^\s\\]*$")
 #: Any web address in the model's text, for messengers: removed there.
 _URL_IN_TEXT = re.compile(r"\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
 _LINK_REMOVED = "[Link in oc8]"
+#: A dot between two word characters: what makes `evil.example/x` or
+#: `anna@weber-bau.de` a host a messenger links on its own. Replaced by
+#: ONE DOT LEADER (U+2024), which reads as a dot and links nothing.
+_WORD_DOT = re.compile(r"(?<=\w)\.(?=\w)")
+_DOT_LEADER = "\u2024"
+#: Anything a title must not hold: a scheme, `www.`, or a host-like
+#: `label.tld`. A title goes out on every channel, so it is refused rather
+#: than rewritten.
+_URL_LIKE = re.compile(
+    r"[a-z][a-z0-9+.-]*://|\bwww\.|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.IGNORECASE
+)
 #: Namespace of a notification's `subject_id`: one per agent, title and text,
 #: so the same message is one row and a different one is its own.
 _SUBJECT_NS = uuid.UUID("6b0d2f1e-5a3c-4d8e-9f71-2c4b8a9e0d13")
@@ -134,6 +145,11 @@ def parse(arguments: Mapping[str, Any]) -> Message:
     if len(title) > MAX_TITLE:
         raise NotifyRefused(
             f"`title` is {len(title)} characters; at most {MAX_TITLE}. Shorten it and call again."
+        )
+    if _URL_LIKE.search(title):
+        raise NotifyRefused(
+            "`title` must not contain a web address or anything like one (a scheme, www., "
+            "or name.tld). Put the link in `link` and call again."
         )
     if not text:
         raise NotifyRefused("`text` is required: what the person should know or do.")
@@ -238,9 +254,11 @@ def _absolute(path: str) -> str:
 
 
 def defused(text: str) -> str:
-    """The text for a messenger: every web address removed, so a chat app
-    neither links nor previews one the model wrote."""
-    return _URL_IN_TEXT.sub(_LINK_REMOVED, text)
+    """Model-written text for a messenger or push: every web address
+    removed, and every dot between word characters turned into a dot
+    leader, so no chat app links (or previews) a bare host the model wrote.
+    The bell shows the text as it is: it links nothing."""
+    return _WORD_DOT.sub(_DOT_LEADER, _URL_IN_TEXT.sub(_LINK_REMOVED, text))
 
 
 async def _take(
@@ -359,6 +377,7 @@ async def send(
         classification="restricted" if restricted else "internal",
         messenger_text=neutral if restricted else full,
         neutral_text=neutral,
+        push_body=defused(message.text),
     )
     withheld = await withholds_content_from_trail(db, agent.id)
     await append_event(

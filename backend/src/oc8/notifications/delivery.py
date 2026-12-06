@@ -41,6 +41,7 @@ async def deliver(
     classification: str,
     messenger_text: str | None = None,
     neutral_text: str | None = None,
+    push_body: str | None = None,
 ) -> None:
     members = list(member_ids)
     title_de, body_de = title[1], body[1]
@@ -87,7 +88,13 @@ async def deliver(
                     db,
                     tenant_id=tenant_id,
                     member_ids=push_to,
-                    payload=_push_payload(title_de, body_de, link, classification, neutral_text),
+                    payload=_push_payload(
+                        title_de,
+                        body_de if push_body is None else push_body,
+                        link,
+                        classification,
+                        neutral_text,
+                    ),
                 )
         except Exception:
             logger.warning("notification push failed (kind=%s)", kind, exc_info=True)

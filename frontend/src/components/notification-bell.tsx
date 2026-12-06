@@ -101,7 +101,9 @@ export function NotificationBell() {
                   <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-medium">{n.title}</div>
-                    <div className="text-xs text-muted-foreground">{n.body}</div>
+                    <div className="whitespace-pre-line text-xs text-muted-foreground">
+                      {n.body}
+                    </div>
                     <div className="mt-0.5 text-[10px] text-muted-foreground">
                       {relativeTime(n.createdAt, t)}
                     </div>

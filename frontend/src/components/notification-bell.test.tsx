@@ -122,6 +122,26 @@ describe("NotificationBell", () => {
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/notifications/read-all"));
   });
 
+  it("shows an agent message as plain text, its link on a line of its own", async () => {
+    const message = {
+      ...item("n3"),
+      kind: "agent.message",
+      body: {
+        en: "Reply due today.\n\nhttps://outlook.office.com/mail/1",
+        de: "Reply due today.\n\nhttps://outlook.office.com/mail/1",
+      },
+    };
+    setup(1, [message]);
+    fireEvent.pointerDown(await screen.findByLabelText("Notifications"), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const body = await screen.findByText(/Reply due today\./);
+    // Line breaks kept; the URL is text, never a link.
+    expect(body.className).toContain("whitespace-pre-line");
+    expect(body.querySelector("a")).toBeNull();
+  });
+
   it("shows the empty state", async () => {
     setup(0, []);
     fireEvent.pointerDown(await screen.findByLabelText("Notifications"), {

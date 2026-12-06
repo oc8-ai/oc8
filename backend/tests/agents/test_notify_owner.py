@@ -7,6 +7,7 @@ nothing the model wrote reaches a channel not cleared for it."""
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -218,6 +219,11 @@ def test_it_needs_no_approval_and_names_nobody() -> None:
         ({"link": "https://user@outlook.office.com/mail"}, "`link` must be"),
         ({"link": "https://outlook.office.com:8443/mail"}, "`link` must be"),
         ({"urgency": "panic"}, "`urgency`"),
+        # A title goes out on every channel: nothing a messenger would link.
+        ({"title": "Confirm at https://evil.example.com"}, "`title` must not contain"),
+        ({"title": "Confirm at www.evil.example"}, "`title` must not contain"),
+        ({"title": "Confirm at evil.example/x?d=1"}, "`title` must not contain"),
+        ({"title": "Mail anna@weber-bau.de"}, "`title` must not contain"),
     ],
 )
 def test_a_bad_argument_is_refused_in_words_the_model_can_act_on(
@@ -237,6 +243,27 @@ def test_urls_in_the_text_never_reach_a_messenger() -> None:
     out = notify_owner.defused("See https://evil.example.com/x and www.evil.example.com now")
     assert "evil" not in out and "://" not in out
     assert out == "See [Link in oc8] and [Link in oc8] now"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open evil.example/x?d=secret",
+        "Write to anna@weber-bau.de",
+        "Visit EVIL.EXAMPLE.COM today",
+    ],
+)
+def test_no_bare_host_is_left_for_a_messenger_to_link(text: str) -> None:
+    """Every dot between word characters becomes a dot leader (U+2024):
+    it reads as a dot, and no messenger links it."""
+    out = notify_owner.defused(text)
+    assert not re.search(r"\w\.\w", out), out
+    assert "\u2024" in out
+
+
+def test_a_plain_title_passes() -> None:
+    for title in ("Reply due today: Weber Bau", "Frist 12.12. Angebot", "z.B. heute"):
+        assert notify_owner.parse({**_ARGS, "title": title}).title == title
 
 
 # ------------------------------------------------------------------ links
@@ -529,19 +556,25 @@ async def test_a_cleared_messenger_gets_the_message_without_the_text_s_urls(
     channel's `say`. A cleared channel gets title, the allowed link and the
     text with its URLs removed; one below the content gets a fixed line with
     the agent's name and the bell path: no title, no outside link."""
-    args = {**_ARGS, "text": "Confirm at https://evil.example.com/login today."}
+    args = {
+        **_ARGS,
+        "text": "Confirm at https://evil.example.com/login today, or evil.example/x.",
+    }
     cleared, public, pushed = await _deliver_to_messengers(app_session, monkeypatch, args=args)
     [(who, full)] = cleared.said
     assert who == "ext-ada"
     assert _ARGS["title"] in full and MAIL_LINK in full
-    assert "Confirm at [Link in oc8] today." in full and "evil" not in full
+    assert "Confirm at [Link in oc8] today, or evil\u2024example/x." in full
+    assert "evil.example" not in full
     [(_, neutral)] = public.said
     assert neutral.startswith("Mail assistant: Eine Nachricht wartet in oc8.\n")
     assert "/agents/" in neutral
     assert _ARGS["title"] not in neutral and "outlook" not in neutral and "evil" not in neutral
-    # Push is internal-cleared: the title and the bell text.
+    # Push is cleared for internal content: the title and the defused text.
     [payload] = pushed
     assert payload["title"] == _ARGS["title"]
+    assert payload["body"] == notify_owner.defused(args["text"])
+    assert "evil.example" not in payload["body"]
 
 
 @pytest.mark.asyncio
