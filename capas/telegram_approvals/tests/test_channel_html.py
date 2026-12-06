@@ -115,6 +115,25 @@ async def test_say_sends_html_parse_mode_with_converted_text() -> None:
 
 
 @pytest.mark.asyncio
+async def test_say_never_links_an_at_handle() -> None:
+    """Telegram links `@handle` on its own; a zero-width joiner after `@`
+    keeps a handle an agent wrote plain text."""
+    from channel.channel import TelegramChannel
+
+    ch = TelegramChannel(token="t")
+    calls: list[dict[str, object]] = []
+
+    async def _fake_post(method: str, payload: dict[str, object]) -> dict[str, object]:
+        calls.append(payload)
+        return {}
+
+    ch._post = _fake_post  # type: ignore[method-assign]
+    await ch.say("123", "Ask @evil_bot or anna@weber-bau")
+    [payload] = calls
+    assert payload["text"] == "Ask @\u200devil_bot or anna@\u200dweber-bau"
+
+
+@pytest.mark.asyncio
 async def test_say_still_swallows_a_send_failure() -> None:
     """Pre-existing best-effort contract: a Telegram send failure must never
     raise out of say() -- unchanged by the HTML conversion."""

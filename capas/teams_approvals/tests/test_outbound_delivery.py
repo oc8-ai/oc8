@@ -288,6 +288,8 @@ async def test_say_sends_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = json.loads(send_calls[0].content)
     assert payload["text"] == "Bin dran, melde mich gleich."
     assert "attachments" not in payload
+    # Plain, not markdown: a `[label](url)` an agent wrote stays text.
+    assert payload["textFormat"] == "plain"
 
 
 @pytest.mark.asyncio

@@ -360,7 +360,10 @@ class TelegramChannel:
                 "sendMessage",
                 {
                     "chat_id": external_id,
-                    "text": _to_telegram_html(text),
+                    # A zero-width joiner after each `@`: Telegram links an
+                    # `@handle` (a user, a bot, a channel) on its own, and a
+                    # reply may carry one an agent wrote.
+                    "text": _to_telegram_html(text).replace("@", "@\u200d"),
                     "parse_mode": "HTML",
                     # A link in a reply is never unfurled: Telegram would fetch
                     # it and show what it found, whoever wrote it.
