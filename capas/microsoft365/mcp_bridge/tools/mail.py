@@ -424,7 +424,8 @@ async def mail_get_thread(args: dict[str, Any]) -> Any:
             "$top": str(_top(args.get("top"), 25, 25)),
             # isDraft and sentDateTime: a draft in the thread is no answer.
             # flag: whether a follow-up flag is still open, and until when.
-            "$select": f"{_LIGHT_FIELDS},uniqueBody,isDraft,sentDateTime,flag",
+            # webLink: the message to open, e.g. from a reminder.
+            "$select": f"{_LIGHT_FIELDS},uniqueBody,isDraft,sentDateTime,flag,webLink",
         },
         headers={"Prefer": 'outlook.body-content-type="text"'},
     )
@@ -1585,7 +1586,8 @@ TOOLS: list[Tool] = [
     _tool(
         "mail_get_thread",
         "All messages of one conversation, oldest first, each with only its own new "
-        "text (`uniqueBody`), `isDraft`, `sentDateTime` and its follow-up `flag`. Give "
+        "text (`uniqueBody`), `isDraft`, `sentDateTime`, its follow-up `flag` and "
+        "`webLink`. Give "
         "`conversationId`, or a `messageId` of the thread. A draft (`isDraft: true`) "
         "was never sent.",
         {

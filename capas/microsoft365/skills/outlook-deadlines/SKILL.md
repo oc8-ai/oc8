@@ -23,12 +23,16 @@ moved, a flag and a category move with it.
 
 ## 1. On a new mail
 
+- Once per name, before first use (idempotent):
+  `mail_create_category(displayName="oc8: Frist")`; the same for
+  `oc8: Frist prüfen` and the three stage names below.
 - Sure of the deadline: `mail_flag(messageId, status="flagged",
   dueDateTime="2026-12-12T17:00:00+01:00")` (with the offset, Outlook shows
-  the right day) and the category `oc8: Frist`:
-  `mail_categorize(messageId, categories=[<its categories>, "oc8: Frist"])`.
-- Unsure: no flag; category `oc8: Frist prüfen` and say so in the daily
-  summary as "possible deadline, please confirm".
+  the right day) and
+  `mail_categorize_many(messageIds=[...], categories=["oc8: Frist"], mode="add")`.
+  Always `mode="add"`: the person's own categories stay.
+- Unsure: no flag; `oc8: Frist prüfen` the same way, and say so in the
+  daily summary as "possible deadline, please confirm".
 
 ## 2. Scheduled check
 
@@ -37,18 +41,18 @@ moved, a flag and a category move with it.
   (`mail_list_folders`); keep those with the category `oc8: Frist`.
 - Per mail, by its `conversationId`:
   `mail_get_thread(conversationId=..., top=25)` gives the flag with its due
-  date, the categories and every message.
+  date, the categories, the `webLink` and every message.
 - Answered when a message from the person's own address has `isDraft:
   false` and a `sentDateTime` after the mail; a draft is no answer. Or when
   the flag is `complete`. Then `mail_flag(messageId, status="complete")`.
 - Still open: remind 2 workdays before, on the day, once overdue. After
-  each, add its stage category, keeping the others: `oc8: erinnert-2d`,
-  `oc8: erinnert-heute`, `oc8: erinnert-überfällig`. A stage whose category
-  is there is done.
+  each, `mail_categorize_many(..., mode="add")` with its stage:
+  `oc8: erinnert-2d`, `oc8: erinnert-heute`, `oc8: erinnert-überfällig`.
+  A stage whose category is there is done.
 
 ## 3. Remind
 
-`notify_owner(title, text, link=<webLink>, urgency)` per deadline: what
+`notify_owner(title, text, link=<webLink from the thread>, urgency)` per deadline: what
 is due, from whom, when, what is asked; `urgency="high"` on the day or
 overdue. Offer a draft only when the person asked or your instructions
 allow: `mail_get(messageId)` for `replyTo` or `from`, then

@@ -838,7 +838,7 @@ async def test_get_thread_by_message_is_oldest_first_with_unique_bodies(
     assert listing.params["$top"] == "25"
     fields = set(listing.params["$select"].split(","))
     # A draft in the thread is no answer: the skill needs to tell them apart.
-    assert fields >= _LIGHT | {"uniqueBody", "isDraft", "sentDateTime", "flag"}
+    assert fields >= _LIGHT | {"uniqueBody", "isDraft", "sentDateTime", "flag", "webLink"}
     assert "body" not in fields
     assert [m["id"] for m in result] == ["m1", "m2"]
     assert result[0]["uniqueBody"] == "First"

@@ -44,7 +44,8 @@ CORE_TOOLS = {
         "mail_flag",
         "mail_list_messages",
         "mail_get_thread",
-        "mail_categorize",
+        "mail_create_category",
+        "mail_categorize_many",
         "mail_create_reply_draft",
     ],
     "outlook-clean-up": [
@@ -330,7 +331,8 @@ def test_the_deadline_skill_flags_with_a_due_date_and_tells_itself_from_follow_u
         # The mailbox holds the state: found again by conversation, stages
         # as categories, and a draft is no answer.
         "conversationId",
-        "mail_categorize(",
+        "mail_categorize_many(",
+        'mode="add"',
         "oc8: erinnert-2d",
         "oc8: erinnert-heute",
         "oc8: erinnert-überfällig",
@@ -339,3 +341,7 @@ def test_the_deadline_skill_flags_with_a_due_date_and_tells_itself_from_follow_u
         assert word in text, word
     assert "Follow up on sent Outlook mail" in skill.description
     assert any("never sent" in rule for rule in skill.guardrails)
+    # Never the replacing call on a person's mail: categories are only added.
+    assert "mail_categorize(" not in text
+    many = [names for tool, names in calls if tool == "mail_categorize_many"]
+    assert many and all("mode" in names for names in many)
