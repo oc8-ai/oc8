@@ -224,7 +224,8 @@ push notification, and on every messenger you have connected (your profile,
   with any web address in it removed. A messenger not cleared for the
   content (its classification setting), and every channel when the agent
   read restricted material, gets only "<agent>: Eine Nachricht wartet in
-  oc8." and a link to the bell. Telegram and WhatsApp show no link preview.
+  oc8." and a link to the bell. Telegram and WhatsApp show no link preview,
+  and Teams shows replies as plain text, every link with its address.
 - **The record.** The audit log notes that a notification went out and its
   title, never its text; for a personal agent not even the title.
 

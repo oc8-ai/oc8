@@ -61,9 +61,22 @@ def _escape(text: str) -> str:
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 
-#: An `@` that starts a handle: not preceded by what an email address's
-#: local part ends with.
-_HANDLE_AT = re.compile(r"(?<![\w.+-])@")
+#: A real email address, left as it is; every other `@` could start a
+#: handle Telegram links on its own.
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _unlink_handles(text: str) -> str:
+    """A zero-width joiner after every `@` that is not inside an email
+    address, so no `@handle` an agent wrote is linked."""
+    out: list[str] = []
+    last = 0
+    for match in _EMAIL.finditer(text):
+        out.append(text[last : match.start()].replace("@", "@\u200d"))
+        out.append(match.group(0))
+        last = match.end()
+    out.append(text[last:].replace("@", "@\u200d"))
+    return "".join(out)
 
 
 def _to_telegram_html(text: str) -> str:
@@ -365,11 +378,10 @@ class TelegramChannel:
                 "sendMessage",
                 {
                     "chat_id": external_id,
-                    # A zero-width joiner after an `@` that starts a handle:
                     # Telegram links an `@handle` (a user, a bot, a channel)
-                    # on its own, and a reply may carry one an agent wrote.
-                    # An email address's `@` is left alone.
-                    "text": _HANDLE_AT.sub("@\u200d", _to_telegram_html(text)),
+                    # on its own, and a reply may carry one an agent wrote;
+                    # an email address stays as it is.
+                    "text": _unlink_handles(_to_telegram_html(text)),
                     "parse_mode": "HTML",
                     # A link in a reply is never unfurled: Telegram would fetch
                     # it and show what it found, whoever wrote it.

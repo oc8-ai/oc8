@@ -129,9 +129,14 @@ async def test_say_never_links_an_at_handle() -> None:
         return {}
 
     ch._post = _fake_post  # type: ignore[method-assign]
-    await ch.say("123", "Ask @evil_bot (or @x) or anna.b+1@weber-bau.de")
+    await ch.say(
+        "123", "Ask @evil_bot, x@evil_bot, .@evil_bot, (@evil_bot) or anna.b+1@weber-bau.de"
+    )
     [payload] = calls
-    assert payload["text"] == "Ask @\u200devil_bot (or @\u200dx) or anna.b+1@weber-bau.de"
+    assert payload["text"] == (
+        "Ask @\u200devil_bot, x@\u200devil_bot, .@\u200devil_bot, (@\u200devil_bot) "
+        "or anna.b+1@weber-bau.de"
+    )
 
 
 @pytest.mark.asyncio
