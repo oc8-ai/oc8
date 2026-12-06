@@ -467,6 +467,8 @@ async def test_a_decision_notifies_the_runs_person_not_the_decider(
     assert row.link == f"/agents/{agent_id}?tab=live"
     (call,) = delivered
     assert call["classification"] == "confidential"
+    # Push and an uncleared messenger get fixed words, not the request's title.
+    assert call["neutral_text"] == "Abgelehnt: eine Anfrage"
 
 
 async def test_an_approval_by_the_runs_own_person_notifies_nobody(

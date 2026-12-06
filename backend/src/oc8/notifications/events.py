@@ -275,8 +275,12 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         body: Localized = (name, name) if name else ("Someone", "Jemand")
         if approval.status == "approved":
             title: Localized = (f"Approved: {approval.title}", f"Genehmigt: {approval.title}")
+            # What push and an uncleared messenger get: the request's title
+            # can quote whatever the agent wrote.
+            neutral = "Genehmigt: eine Anfrage"
         else:
             title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
+            neutral = "Abgelehnt: eine Anfrage"
         session_id = (run.context or {}).get("chat_session_id")
         # A chat lives in the Copilot page (`frontend/src/routes/copilot.tsx`).
         link = (
@@ -292,6 +296,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             body=body,
             link=link,
             classification=_classification_of(approval),
+            neutral_text=neutral,
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
