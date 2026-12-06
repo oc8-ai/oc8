@@ -117,6 +117,15 @@ oc8:
   # 0 switches the limit off. The first chunk gets longer: four times this
   # for a local model or one that thinks, twice for any other.
   modelStreamStallSeconds: ~
+  # Proxies whose X-Forwarded-For the backend believes, comma-separated
+  # addresses or CIDRs, e.g. the pod CIDR Caddy runs in (OC8_TRUSTED_PROXIES).
+  # Empty believes no one: rate limits then count per proxy address. Only
+  # limits read it, never authentication. See docs/DEPLOY.md.
+  trustedProxies: ""
+  # Trusted proxies in front of the backend, the nearest included
+  # (OC8_TRUSTED_PROXY_HOPS): 1 for Caddy alone, 2 with a load balancer that
+  # appends to X-Forwarded-For in front of it.
+  trustedProxyHops: 1
 
   otelSdkDisabled: true
 
@@ -171,6 +180,10 @@ caddy:
     type: LoadBalancer
     port: 80
     nodePort: null
+    # "Local" keeps the client's own address on a LoadBalancer or NodePort
+    # service (Kubernetes otherwise replaces it with a node's); needed for
+    # per-client limits behind oc8.trustedProxies. Empty keeps the default.
+    externalTrafficPolicy: ""
   resources: {}
 
 ingress:

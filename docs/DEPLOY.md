@@ -374,6 +374,33 @@ leave `OC8_DOMAIN` empty, then point your proxy's upstream at that
 externally visible `https://...` URL your proxy serves this under, so
 generated links (e.g. password-reset emails) resolve correctly.
 
+### Client addresses behind proxies
+
+Some limits are kept per client address, for example the inbound webhooks
+of tool packs (`/api/v1/events/{capa}/webhook/{tenant_id}`). By default the
+backend believes no `X-Forwarded-For` header and uses the address the
+connection came from, which behind the bundled Caddy is Caddy's own. To
+limit per real client, tell the backend which proxies to believe:
+
+- `OC8_TRUSTED_PROXIES`: comma-separated addresses or CIDRs of the proxies
+  that may set `X-Forwarded-For`, e.g. the Compose network
+  (`172.16.0.0/12`) or the cluster's pod range. Empty (default) believes
+  no one.
+- `OC8_TRUSTED_PROXY_HOPS`: how many trusted proxies stand in front of the
+  backend, the nearest included. `1` (default) for Caddy alone; `2` when a
+  load balancer that appends to `X-Forwarded-For` sits in front of Caddy.
+
+The header is read from the right, so a client cannot choose its own
+address by sending one. Each proxy in the chain must append what it saw,
+not pass on what the client sent: in front of oc8's Caddy, configure that
+proxy to set `X-Forwarded-For`; when your own proxy sits in front of
+Caddy, add it to Caddy's own list with the `trusted_proxies` option of
+`reverse_proxy`/the `servers` global option, or Caddy replaces the header
+with the address it saw. On Kubernetes, a `LoadBalancer` service hides the
+client's address unless it has `externalTrafficPolicy: Local`
+(`caddy.service.externalTrafficPolicy` in the Helm values). These
+addresses are only ever used for limits, never to authenticate.
+
 ## Enabling the audit MAC (advanced, off by default)
 
 `OC8_AUDIT_MAC_ENABLED` keys the audit hash chain. It is **off by default** and

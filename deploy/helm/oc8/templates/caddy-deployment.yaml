@@ -34,6 +34,9 @@ metadata:
     app.kubernetes.io/component: caddy
 spec:
   type: {{ .Values.caddy.service.type }}
+  {{- if .Values.caddy.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ .Values.caddy.service.externalTrafficPolicy }}
+  {{- end }}
   ports:
     - name: http
       port: {{ .Values.caddy.service.port }}

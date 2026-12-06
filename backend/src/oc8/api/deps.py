@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -19,6 +20,7 @@ from oc8.authz.authority import Authority, authority_for_principal
 from oc8.authz.permissions import AGENT, ALL_PERMISSIONS, MANAGE, perm
 from oc8.authz.scope import DepartmentScope, HumanActor, holds_in_department, scope_for_principal
 from oc8.boards.repo import has_direct_share
+from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.departments.repo import department_kind, personal_content_hidden
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -580,19 +582,57 @@ async def refuse_personal_agent_write(
     await refuse_personal_agent_content(db, principal, department_id, not_found=not_found)
 
 
-def client_address(request: Request) -> str:
-    """The address of whoever made the request, for rate limits.
+def _ip(raw: str) -> IPv4Address | IPv6Address | None:
+    try:
+        found = ip_address(raw.strip())
+    except ValueError:
+        return None
+    if isinstance(found, IPv6Address) and found.ipv4_mapped is not None:
+        return found.ipv4_mapped
+    return found
 
-    The deployment's own reverse proxy (Caddy, `Caddyfile`) sits in front of
-    the backend and appends the peer it saw to `X-Forwarded-For`, so the LAST
-    entry is the one this deployment vouches for; anything before it was
-    written by the caller and is not trusted. Without the header (a direct
-    call, a test) the socket's peer. Never used for authentication."""
-    forwarded = request.headers.get("x-forwarded-for", "")
-    last = forwarded.rsplit(",", 1)[-1].strip() if forwarded else ""
-    if last:
-        return last[:64]
-    return request.client.host if request.client is not None else "unknown"
+
+def _rate_key(found: IPv4Address | IPv6Address) -> str:
+    """One bucket per IPv4 address, one per IPv6 /64: a single host is
+    usually handed a whole /64 and can pick any address in it."""
+    if isinstance(found, IPv6Address):
+        return str(ip_network(f"{found}/64", strict=False))
+    return str(found)
+
+
+def client_address(request: Request) -> str:
+    """Who made the request, as a rate-limit bucket: an IPv4 address or an
+    IPv6 /64. Never used for authentication.
+
+    `X-Forwarded-For` is believed only when the socket peer is one of the
+    `trusted_proxies` (empty by default: nobody). Then the header is read
+    from the right, where the proxies append: the nearest proxy is the peer
+    itself, so `trusted_proxy_hops - 1` more entries are the other trusted
+    proxies' and are skipped, and so is any further entry that is itself a
+    trusted proxy. The first entry left is the client; everything to its
+    left the client may have written and is ignored. A peer that is not
+    trusted, or a header that names nothing usable, is answered with the
+    peer."""
+    settings = get_settings()
+    peer = _ip(request.client.host) if request.client is not None else None
+    if peer is None:
+        return "unknown"
+    trusted = settings.trusted_proxy_networks
+    if not trusted or not any(peer in network for network in trusted):
+        return _rate_key(peer)
+    entries = [e for e in request.headers.get("x-forwarded-for", "").split(",") if e.strip()]
+    if not entries:
+        return _rate_key(peer)
+    skip = max(settings.trusted_proxy_hops, 1) - 1
+    chain = entries[: len(entries) - skip] if skip < len(entries) else entries[:1]
+    for raw in reversed(chain):
+        found = _ip(raw)
+        if found is None:
+            return _rate_key(peer)  # garbage where the client should be
+        if not any(found in network for network in trusted):
+            return _rate_key(found)
+    found = _ip(chain[0])
+    return _rate_key(found) if found is not None else _rate_key(peer)
 
 
 def unguarded(reason: str) -> Callable[[], None]:
