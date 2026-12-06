@@ -1,0 +1,13 @@
+# The default: reading is free, and everything the bot would post or change
+# waits for a person to approve it. The approval card shows the tool's
+# arguments: the conversation (team, channel or chat) and the exact text.
+kind = "preset"
+connection = "primary"
+key = "reply_with_approval"
+label = "Approval before posting"
+summary = "Reads freely. Every message, reply, direct message, card, file, edit and deletion needs a person's approval first."
+recommended = true
+read = true
+modify = true
+approval_actions = ["modify"]
+approval_eur = ""

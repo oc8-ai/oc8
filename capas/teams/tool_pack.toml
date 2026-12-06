@@ -1,0 +1,88 @@
+# The tool-pack half of the teams capa. This file's TOP LEVEL *is* the
+# `tool_pack` table -- there is no `[plugin.tool_pack]` wrapper.
+#
+# The connection's name, `teams`, is the capa's tool key: an agent is fixed to
+# one bot login under it, and the `teams.message_received` trigger listens on
+# that same login (oc8.events.webhooks).
+
+[[connections]]
+key = "primary"
+name = "teams"
+transport = "stdio"
+server_url = ""
+credential_type = "teams_agent_bot"
+
+# env var name -> teams_agent_bot field (mcp_bridge/api.py's *_ENV names say
+# the same; a test holds them together). The secret travels as the login's
+# own secret ref and is resolved only when the bridge starts, on the control
+# plane: it never reaches an agent's run container.
+[connections.credential_env_fields]
+TEAMS_APP_ID = "app_id"
+TEAMS_APP_PASSWORD = "app_password"
+TEAMS_TENANT_ID = "tenant_id"
+
+# Reading changes nothing. Everything else posts, changes or removes something
+# other people see. There is no reaction tool: the Bot Framework gives a bot
+# no way to add one.
+[connections.scopes]
+read = [
+    "teams_list_teams", "teams_list_channels", "teams_read_messages",
+    "teams_read_thread", "teams_read_chat", "teams_get_message",
+    "teams_lookup_user", "teams_get_attachment",
+]
+modify = [
+    "teams_send_message", "teams_reply", "teams_send_direct_message",
+    "teams_send_card", "teams_edit_message", "teams_delete_message",
+    "teams_upload_file",
+]
+
+# `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
+# container mount (docker-compose.yml), as for the slack capa. httpx and the
+# MCP SDK only, both of which the backend already has.
+[connections.config]
+command = "python"
+args = ["-m", "mcp_bridge"]
+
+# These reach people, exactly as a sent mail does. Core allows one per record
+# per task (focus_spec below names the record): one reply or card per message,
+# one new post or file per channel or conversation, one direct message per
+# user. A long answer is split into several messages inside ONE call, so it
+# still counts once.
+outward_tools = [
+    "teams_send_message", "teams_reply", "teams_send_direct_message",
+    "teams_send_card", "teams_upload_file",
+]
+irreversible_tools = [
+    "teams_send_message", "teams_reply", "teams_send_direct_message",
+    "teams_send_card", "teams_upload_file",
+]
+destructive_tools = ["teams_delete_message"]
+# As for Slack: the message a run answers arrives in its task, so a reply
+# needs no read first. Editing and deleting are held to the bot's own
+# messages by the bridge itself.
+read_before_write = false
+
+[connections.config.env]
+PYTHONPATH = "/app/capas/teams"
+
+# Which record a call is about: the message when it names one, else the
+# conversation, the channel, the chat, the user or the file.
+[connections.config.focus_spec]
+id_fields = ["message_id", "conversation_id", "channel_id", "chat_id", "user_id", "file_id"]
+search_tools = ["teams_list_teams", "teams_list_channels"]
+
+[connections.config.focus_spec.tool_entities]
+teams_list_channels = "team"
+teams_read_messages = "channel"
+teams_read_thread = "message"
+teams_read_chat = "chat"
+teams_get_message = "message"
+teams_get_attachment = "file"
+teams_lookup_user = "user"
+teams_send_message = "channel"
+teams_reply = "message"
+teams_send_direct_message = "user"
+teams_send_card = "message"
+teams_edit_message = "message"
+teams_delete_message = "message"
+teams_upload_file = "conversation"

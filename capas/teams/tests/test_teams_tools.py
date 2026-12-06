@@ -1,0 +1,591 @@
+"""The Teams tools against a fake Bot Framework Connector and Graph, called
+the way the bridge calls them: with the bot's login in the environment."""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import Callable
+from types import ModuleType
+from typing import Any
+
+import httpx
+import pytest
+from mcp import types
+
+from .conftest import (
+    ANN,
+    APP_ID,
+    BOB,
+    BOT,
+    CHANNEL,
+    CHAT,
+    CONNECTOR,
+    GRAPH,
+    GROUP,
+    PERSONAL,
+    SECRET,
+    TEAM_THREAD,
+    TENANT,
+    FakeMicrosoft,
+)
+
+pytestmark = pytest.mark.asyncio
+
+THREAD = f"{CHANNEL};messageid=1700000000123"
+
+
+def _q(value: str) -> str:
+    from urllib.parse import quote
+
+    return quote(value, safe="")
+
+
+def _file(name: str, data: bytes, mime: str = "text/plain") -> dict[str, Any]:
+    """What core puts in place of a run-file id (`x-oc8-file`)."""
+    return {
+        "file_id": "f-1",
+        "name": name,
+        "mime_type": mime,
+        "size": len(data),
+        "content_base64": base64.b64encode(data).decode(),
+    }
+
+
+def _graph_message(mid: str, text: str, *, app: bool = False, **extra: Any) -> dict[str, Any]:
+    sender = (
+        {"application": {"id": APP_ID, "displayName": "Helper"}}
+        if app
+        else {"user": {"id": "0a0a", "displayName": "Ann"}}
+    )
+    return {
+        "id": mid,
+        "createdDateTime": f"2026-12-01T10:00:0{mid[-1]}Z",
+        "from": sender,
+        "body": {"contentType": "html", "content": text},
+        **extra,
+    }
+
+
+def _tokens_are_where_they_belong(microsoft: FakeMicrosoft) -> None:
+    for seen in microsoft.seen:
+        assert SECRET not in seen.url
+        auth = seen.headers.get("authorization", "")
+        if seen.url.startswith(CONNECTOR):
+            assert auth == "Bearer bot-token"
+        elif seen.url.startswith(GRAPH):
+            assert auth == "Bearer graph-token"
+        elif "login.microsoftonline.com" not in seen.url:
+            assert not auth, f"a token went to {seen.url}"
+
+
+# --- reading ----------------------------------------------------------------
+
+
+async def test_list_teams_reads_graph_and_explains_a_missing_permission(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on("GET", r"/v1.0/teams\?", {"value": [{"id": GROUP, "displayName": "Support"}]})
+    got = await call("teams_list_teams")
+    assert got["teams"] == [{"id": GROUP, "name": "Support", "description": ""}]
+    microsoft.on("GET", r"/v1.0/teams\?", {"error": {"code": "Forbidden"}}, status=403)
+    with pytest.raises(Exception, match=r"Team\.ReadBasic\.All"):
+        await call("teams_list_teams")
+    # Tokens: one per scope, from the bot's own tenant.
+    assert f"login.microsoftonline.com/{TENANT}/" in microsoft.seen[0].url
+    _tokens_are_where_they_belong(microsoft)
+
+
+async def test_list_channels_resolves_a_thread_id_to_the_group(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET",
+        rf"/v3/teams/{_q(TEAM_THREAD)}$",
+        {"id": TEAM_THREAD, "name": "Support team", "aadGroupId": GROUP},
+    )
+    microsoft.on(
+        "GET",
+        rf"/teams/{GROUP}/channels\?",
+        {"value": [{"id": CHANNEL, "displayName": "Support", "membershipType": "standard"}]},
+    )
+    got = await call("teams_list_channels", team_id=TEAM_THREAD)
+    assert got["channels"] == [{"id": CHANNEL, "name": "Support", "membership": "standard"}]
+    _tokens_are_where_they_belong(microsoft)
+
+
+async def test_read_messages_and_thread_go_to_graph_with_rsc_paths(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    base = rf"/teams/{GROUP}/channels/{_q(CHANNEL)}/messages"
+    microsoft.on(
+        "GET",
+        base + r"\?\$top=5$",
+        {"value": [_graph_message("1", "<p>Hello <b>there</b></p><p>line two</p>")]},
+    )
+    got = await call("teams_read_messages", team_id=GROUP, channel_id=CHANNEL, top=5)
+    (message,) = got["messages"]
+    assert message["text"] == "Hello there\nline two"
+    assert message["author"] == {"id": "0a0a", "name": "Ann", "bot": False}
+
+    microsoft.on("GET", base + r"/1700000000123$", _graph_message("1700000000123", "root"))
+    microsoft.on(
+        "GET",
+        base + r"/1700000000123/replies\?\$top=20$",
+        {
+            "value": [
+                _graph_message("1700000000129", "second", replyToId="1700000000123"),
+                _graph_message("1700000000124", "first", replyToId="1700000000123"),
+            ]
+        },
+    )
+    thread = await call(
+        "teams_read_thread", team_id=GROUP, channel_id=CHANNEL, message_id="1700000000123"
+    )
+    assert thread["conversation_id"] == THREAD
+    assert [r["text"] for r in thread["replies"]] == ["first", "second"]
+    assert thread["replies"][0]["thread_id"] == "1700000000123"
+
+
+async def test_read_chat_and_get_message(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET",
+        rf"/chats/{_q(CHAT)}/messages\?\$top=50$",
+        {"value": [_graph_message("1", "hi")]},
+    )
+    got = await call("teams_read_chat", chat_id=CHAT, top=500)
+    assert got["messages"][0]["text"] == "hi"
+    microsoft.on(
+        "GET",
+        rf"/chats/{_q(CHAT)}/messages/1700000000777$",
+        _graph_message(
+            "1700000000777",
+            'see <img src="https://graph.microsoft.com/v1.0/chats/x/messages/1/hostedContents/abc=/$value">',
+        ),
+    )
+    one = await call("teams_get_message", chat_id=CHAT, message_id="1700000000777")
+    assert one["attachments"] == [{"id": "hosted:abc=", "name": "image", "type": "image"}]
+    with pytest.raises(Exception, match="chat_id"):
+        await call("teams_get_message", message_id="1700000000777")
+
+
+async def test_lookup_user_asks_the_connector_for_the_member(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET",
+        rf"/v3/conversations/{_q(PERSONAL)}/members/{_q(ANN)}$",
+        {"id": ANN, "name": "Ann", "aadObjectId": "0a0a", "email": "ann@example.com"},
+    )
+    got = await call("teams_lookup_user", conversation_id=PERSONAL, user_id=ANN)
+    assert got["name"] == "Ann" and got["email"] == "ann@example.com"
+
+
+async def test_get_attachment_reads_a_sharepoint_file_without_sending_a_token_there(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_bridge: ModuleType
+) -> None:
+    link = "https://contoso.sharepoint.com/sites/Support/Shared Documents/General/report.pdf"
+    share = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+    microsoft.on(
+        "GET",
+        rf"/chats/{_q(CHAT)}/messages/1700000000777$",
+        _graph_message(
+            "1700000000777",
+            "here",
+            attachments=[
+                {
+                    "id": "att-1",
+                    "contentType": "reference",
+                    "contentUrl": link,
+                    "name": "report.pdf",
+                }
+            ],
+        ),
+    )
+    microsoft.on(
+        "GET",
+        rf"/shares/{share}/driveItem\?",
+        {"id": "item", "name": "report.pdf", "size": 7, "file": {"mimeType": "application/pdf"}},
+    )
+    microsoft.on(
+        "GET",
+        rf"/shares/{share}/driveItem/content$",
+        lambda r: httpx.Response(
+            302, headers={"location": "https://contoso.sharepoint.com/download?token=x"}
+        ),
+    )
+    microsoft.on("GET", r"contoso\.sharepoint\.com/download", b"%PDF-1.")
+    result = await call(
+        "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
+    )
+    assert result.data == b"%PDF-1." and result.name == "report.pdf"
+    assert result.mime_type == "application/pdf"
+    _tokens_are_where_they_belong(microsoft)
+    blocks = teams_bridge._file_content(result)
+    assert isinstance(blocks[1], types.EmbeddedResource)
+
+    # A redirect anywhere but SharePoint is not followed.
+    microsoft.on(
+        "GET",
+        rf"/shares/{share}/driveItem/content$",
+        lambda r: httpx.Response(302, headers={"location": "https://evil.example.com/x"}),
+    )
+    with pytest.raises(Exception, match="SharePoint"):
+        await call(
+            "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
+        )
+    assert not microsoft.calls(contains="evil.example.com")
+
+
+# --- writing ----------------------------------------------------------------
+
+
+def _accept_posts(microsoft: FakeMicrosoft) -> list[Any]:
+    counter = iter(range(1700000001000, 1700000002000))
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"id": str(next(counter))})
+
+    microsoft.on("POST", r"/v3/conversations/[^/]+/activities", answer)
+    return microsoft.seen
+
+
+async def test_reply_goes_into_the_thread_with_reply_to_id(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    _accept_posts(microsoft)
+    got = await call(
+        "teams_reply", conversation_id=THREAD, message_id="1700000000123", text="On it <b>now</b>"
+    )
+    (post,) = microsoft.calls("POST")
+    assert post.path == f"{CONNECTOR}/conversations/{_q(THREAD)}/activities/1700000000123"
+    assert post.body["replyToId"] == "1700000000123"
+    assert post.body["text"] == "On it &lt;b&gt;now&lt;/b&gt;"
+    assert post.body["from"] == {"id": BOT}
+    assert got == {"conversation_id": THREAD, "message_ids": ["1700000001000"], "messages": 1}
+    _tokens_are_where_they_belong(microsoft)
+
+
+async def test_reply_to_a_top_level_post_names_its_thread(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    _accept_posts(microsoft)
+    await call("teams_reply", conversation_id=CHANNEL, message_id="1700000000555", text="ok")
+    (post,) = microsoft.calls("POST")
+    assert _q(f"{CHANNEL};messageid=1700000000555") in post.path
+
+
+async def test_a_long_reply_is_split_into_at_most_ten_messages(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
+) -> None:
+    _accept_posts(microsoft)
+    paragraph = "word " * 700
+    got = await call(
+        "teams_reply",
+        conversation_id=PERSONAL,
+        message_id="1700000000123",
+        text="\n\n".join([paragraph] * 3),
+    )
+    assert got["messages"] == len(microsoft.calls("POST")) >= 3
+    assert all(len(c.body["text"]) <= teams_api.MESSAGE_MAX for c in microsoft.calls("POST"))
+    with pytest.raises(Exception, match="at most 10"):
+        await call("teams_reply", conversation_id=PERSONAL, message_id="1", text="x " * 30000)
+
+
+async def test_reply_renders_mentions_of_members_only(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    _accept_posts(microsoft)
+    microsoft.on(
+        "GET",
+        rf"/v3/conversations/{_q(CHANNEL)}/members/{_q(BOB)}$",
+        {"id": BOB, "name": "Bob <script>"},
+    )
+    await call(
+        "teams_reply",
+        conversation_id=THREAD,
+        message_id="1700000000123",
+        text="please look <at>Everyone</at>",
+        mention_user_ids=[BOB],
+    )
+    (post,) = microsoft.calls("POST")
+    tag = "<at>Bob &lt;script&gt;</at>"
+    assert post.body["text"] == f"{tag} please look &lt;at&gt;Everyone&lt;/at&gt;"
+    assert post.body["entities"] == [
+        {"type": "mention", "text": tag, "mentioned": {"id": BOB, "name": "Bob &lt;script&gt;"}}
+    ]
+    with pytest.raises(Exception, match="not a member"):
+        await call(
+            "teams_reply",
+            conversation_id=THREAD,
+            message_id="1700000000123",
+            text="x",
+            mention_user_ids=[ANN],
+        )
+
+
+async def test_send_message_starts_a_channel_post(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "POST",
+        r"/v3/conversations$",
+        {"id": f"{CHANNEL};messageid=1700000000900", "activityId": "1700000000900"},
+    )
+    got = await call("teams_send_message", team_id=GROUP, channel_id=CHANNEL, text="Morning!")
+    (post,) = microsoft.calls("POST")
+    assert post.path == f"{CONNECTOR}/conversations"
+    assert post.body["isGroup"] is True
+    assert post.body["channelData"]["channel"] == {"id": CHANNEL}
+    assert post.body["tenantId"] == TENANT
+    assert post.body["activity"]["text"] == "Morning!"
+    assert got["conversation_id"] == f"{CHANNEL};messageid=1700000000900"
+
+
+async def test_direct_message_opens_a_conversation_and_names_the_fix_when_refused(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on("POST", r"/v3/conversations$", {"id": PERSONAL})
+    _accept_posts(microsoft)
+    got = await call("teams_send_direct_message", user_id=ANN, text="Your report is ready")
+    opened, posted = microsoft.calls("POST")
+    assert opened.body["members"] == [{"id": ANN}]
+    assert opened.body["isGroup"] is False
+    assert opened.body["channelData"] == {"tenant": {"id": TENANT}}
+    assert posted.path == f"{CONNECTOR}/conversations/{_q(PERSONAL)}/activities"
+    assert got["conversation_id"] == PERSONAL
+
+    microsoft.on("POST", r"/v3/conversations$", {"error": {"code": "Forbidden"}}, status=403)
+    with pytest.raises(Exception, match="install the app"):
+        await call("teams_send_direct_message", user_id=BOB, text="hello")
+
+
+async def test_send_card_builds_an_adaptive_card_with_link_buttons_only(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
+) -> None:
+    _accept_posts(microsoft)
+    card = {
+        "title": "Order 42",
+        "text": "Shipped today.",
+        "facts": [{"title": "Carrier", "value": "DHL"}],
+        "buttons": [{"title": "Track", "url": "https://example.com/track/42"}],
+    }
+    await call("teams_send_card", conversation_id=THREAD, message_id="1700000000123", card=card)
+    (post,) = microsoft.calls("POST")
+    (attachment,) = post.body["attachments"]
+    assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
+    content = attachment["content"]
+    assert content["type"] == "AdaptiveCard" and content["version"] == "1.4"
+    assert content["body"][0]["text"] == "Order 42"
+    assert content["body"][2] == {
+        "type": "FactSet",
+        "facts": [{"title": "Carrier", "value": "DHL"}],
+    }
+    assert content["actions"] == [
+        {"type": "Action.OpenUrl", "title": "Track", "url": "https://example.com/track/42"}
+    ]
+    for bad in (
+        {"title": "x", "buttons": [{"title": "t", "url": "http://example.com"}]},
+        {"title": "x", "buttons": [{"title": "t", "url": "javascript:alert(1)"}]},
+        {"title": "x", "buttons": [{"title": "t", "url": "https://example.com", "data": {}}]},
+        {"title": "x", "actions": []},
+        {"text": "no title"},
+    ):
+        with pytest.raises(teams_api.TeamsError):
+            await call("teams_send_card", conversation_id=THREAD, card=bad)
+    assert len(microsoft.calls("POST")) == 1
+
+
+async def test_edit_and_delete_the_bots_own_message(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    _accept_posts(microsoft)
+    sent = await call("teams_reply", conversation_id=CHAT, message_id="1700000000123", text="v1")
+    (mine,) = sent["message_ids"]
+    microsoft.on("PUT", rf"/activities/{mine}$", {})
+    microsoft.on("DELETE", rf"/activities/{mine}$", {})
+    await call("teams_edit_message", conversation_id=CHAT, message_id=mine, text="v2")
+    (put,) = microsoft.calls("PUT")
+    assert put.body["text"] == "v2" and put.body["id"] == mine
+    await call("teams_delete_message", conversation_id=CHAT, message_id=mine)
+    assert len(microsoft.calls("DELETE")) == 1
+
+
+async def test_edit_or_delete_of_someone_elses_message_is_refused(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET", rf"/chats/{_q(CHAT)}/messages/1700000000444$", _graph_message("1700000000444", "x")
+    )
+    with pytest.raises(Exception, match="Only the bot's own"):
+        await call("teams_edit_message", conversation_id=CHAT, message_id="1700000000444", text="y")
+    with pytest.raises(Exception, match="Only the bot's own"):
+        await call("teams_delete_message", conversation_id=CHAT, message_id="1700000000444")
+    # A channel message the bridge did not post: Graph says who wrote it.
+    microsoft.on(
+        "GET",
+        rf"/teams/{GROUP}/channels/{_q(CHANNEL)}/messages/1700000000123/replies/1700000000555$",
+        _graph_message("1700000000555", "x"),
+    )
+    with pytest.raises(Exception, match="Only the bot's own"):
+        await call(
+            "teams_delete_message",
+            conversation_id=THREAD,
+            message_id="1700000000555",
+            team_id=GROUP,
+        )
+    with pytest.raises(Exception, match="team_id"):
+        await call("teams_delete_message", conversation_id=THREAD, message_id="1700000000555")
+    assert not microsoft.calls("PUT") and not microsoft.calls("DELETE")
+
+    # One Graph names as the app's own may go.
+    microsoft.on(
+        "GET",
+        rf"/chats/{_q(CHAT)}/messages/1700000000445$",
+        _graph_message("1700000000445", "x", app=True),
+    )
+    microsoft.on("DELETE", r"/activities/1700000000445$", {})
+    await call("teams_delete_message", conversation_id=CHAT, message_id="1700000000445")
+
+
+async def test_upload_puts_the_file_in_the_channel_folder_and_posts_its_link(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET",
+        rf"/teams/{GROUP}/channels/{_q(CHANNEL)}/filesFolder$",
+        {"id": "folder-1", "parentReference": {"driveId": "drive-1"}},
+    )
+    microsoft.on(
+        "PUT",
+        r"/drives/drive-1/items/folder-1:/report.txt:/content\?@microsoft.graph.conflictBehavior=rename$",
+        {
+            "id": "item-1",
+            "name": "report.txt",
+            "webUrl": "https://contoso.sharepoint.com/x/report.txt",
+        },
+    )
+    _accept_posts(microsoft)
+    got = await call(
+        "teams_upload_file",
+        conversation_id=THREAD,
+        team_id=GROUP,
+        file=_file("report.txt", b"hello"),
+        message="Here it is",
+    )
+    (put,) = microsoft.calls("PUT")
+    assert put.body == b"hello"
+    (post,) = microsoft.calls("POST")
+    assert (
+        post.body["text"]
+        == "Here it is\n\n[report.txt](https://contoso.sharepoint.com/x/report.txt)"
+    )
+    assert post.body["replyToId"] == "1700000000123"
+    assert got["file"]["url"].endswith("report.txt")
+    _tokens_are_where_they_belong(microsoft)
+
+
+async def test_a_large_upload_goes_through_an_upload_session_without_a_token(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
+) -> None:
+    data = b"x" * (teams_api.SIMPLE_UPLOAD_BYTES + 1)
+    microsoft.on(
+        "GET",
+        r"/filesFolder$",
+        {"id": "folder-1", "parentReference": {"driveId": "drive-1"}},
+    )
+    microsoft.on(
+        "POST",
+        r"/items/folder-1:/big.bin:/createUploadSession$",
+        {"uploadUrl": "https://contoso.sharepoint.com/upload/session-1"},
+    )
+    microsoft.on(
+        "PUT",
+        r"contoso\.sharepoint\.com/upload/session-1$",
+        {"id": "item", "name": "big.bin", "webUrl": "https://contoso.sharepoint.com/x/big.bin"},
+        status=201,
+    )
+    microsoft.on(
+        "POST",
+        r"/v3/conversations$",
+        {"id": f"{CHANNEL};messageid=1700000000901", "activityId": "1700000000901"},
+    )
+    got = await call(
+        "teams_upload_file", conversation_id=CHANNEL, team_id=GROUP, file=_file("big.bin", data)
+    )
+    (put,) = microsoft.calls("PUT")
+    assert put.headers["content-range"] == f"bytes 0-{len(data) - 1}/{len(data)}"
+    assert got["message_id"] == "1700000000901"
+    _tokens_are_where_they_belong(microsoft)
+
+
+async def test_upload_to_a_chat_is_refused_with_a_reason(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    for conversation in (CHAT, PERSONAL):
+        with pytest.raises(Exception, match="channel only"):
+            await call(
+                "teams_upload_file",
+                conversation_id=conversation,
+                team_id=GROUP,
+                file=_file("a.txt", b"a"),
+            )
+    assert microsoft.calls() == []
+
+
+async def test_upload_explains_a_missing_write_permission(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET", r"/filesFolder$", {"id": "folder-1", "parentReference": {"driveId": "drive-1"}}
+    )
+    microsoft.on("PUT", r"/content\?", {"error": {"code": "accessDenied"}}, status=403)
+    with pytest.raises(Exception, match=r"Files\.ReadWrite\.All"):
+        await call(
+            "teams_upload_file", conversation_id=CHANNEL, team_id=GROUP, file=_file("a.txt", b"a")
+        )
+    assert not microsoft.calls("POST")
+
+
+# --- the bridge's guard -------------------------------------------------------
+
+
+async def test_arguments_are_checked_before_anything_is_sent(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    with pytest.raises(Exception, match="not an argument"):
+        await call("teams_reply", conversation_id=THREAD, message_id="1", text="x", channel="y")
+    with pytest.raises(Exception, match="type string"):
+        await call("teams_reply", conversation_id=THREAD, message_id=1, text="x")
+    with pytest.raises(Exception, match="required"):
+        await call("teams_reply", conversation_id=THREAD, message_id="1", text="")
+    with pytest.raises(Exception, match="conversation id"):
+        await call("teams_reply", conversation_id="https://evil", message_id="1", text="x")
+    assert microsoft.seen == []
+
+
+async def test_a_service_url_outside_microsoft_is_never_called(teams_api: ModuleType) -> None:
+    for url in (
+        "https://evil.example.com/",
+        "http://smba.trafficmanager.net/teams/",
+        "https://user@smba.trafficmanager.net/",
+    ):
+        assert teams_api.allowed_service_url(url) is False
+        with pytest.raises(teams_api.TeamsError):
+            teams_api.Client(app_id=APP_ID, app_password=SECRET, tenant_id=TENANT, service_url=url)
+    assert teams_api.allowed_service_url("https://smba.trafficmanager.net/emea/") is True
+
+
+async def test_an_error_result_names_no_secret(
+    microsoft: FakeMicrosoft, teams_bridge: ModuleType
+) -> None:
+    microsoft.refuse_sign_in = True
+    result = await teams_bridge._on_call_tool(
+        None,  # type: ignore[arg-type]
+        types.CallToolRequestParams(name="teams_list_teams", arguments={}),
+    )
+    assert result.is_error
+    text = json.dumps(result.model_dump(mode="json"))
+    assert "refused the app id" in text and SECRET not in text

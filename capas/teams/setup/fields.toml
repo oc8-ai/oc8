@@ -1,0 +1,21 @@
+# Operator setup form, interpreted generically by core. The bot lives entirely
+# in the shared credentials store (one login = one bot); this form only
+# chooses it. Which agent is which bot is the agent's own tool setting (a
+# fixed login).
+title = "Set up Microsoft Teams"
+description = "Connect a Teams bot. 1. In the Azure portal create an Azure Bot, type single-tenant, in your own Microsoft Entra tenant, and turn on its Microsoft Teams channel. 2. Set its messaging endpoint to https://<your oc8 address>/api/v1/events/teams/webhook/<your organisation id>. 3. In Entra ID -> App registrations -> the bot's app, create a client secret. For file tools also add the Microsoft Graph application permission Files.ReadWrite.All (or Sites.Selected with access to the teams' sites) and grant admin consent; everything else the bot reads it gets through the Teams app's resource-specific consent. 4. Save the app id, the secret and the tenant id as a login here. 5. Build the Teams app package (docs: capas/teams, python -m setup.manifest.build) and upload it in the Teams admin center or with Upload a custom app, then add the app to the teams and chats it should work in. A person who should get direct messages from the bot must have the app installed too."
+submit_label = "Save & test"
+
+[[fields]]
+key = "department"
+label = "Department"
+kind = "department"
+required = false
+help = "The chosen bot is enabled for this department; leave it empty to enable it for all departments."
+
+[[fields]]
+key = "bot"
+label = "Bot"
+kind = "credential"
+credential_type = "teams_agent_bot"
+help = "The login is only chosen here, never copied: its values are read from the login each time the tools start, so replacing the secret takes effect everywhere."

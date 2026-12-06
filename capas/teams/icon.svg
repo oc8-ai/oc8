@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+  <!-- Generic drawing of two people beside a message bubble, standing in for
+       a team chat; not Microsoft's own Teams logo (its brand terms do not
+       allow passing the logo on, and this repository is public). The Teams
+       app package icons (setup/manifest/) are drawn from these shapes. -->
+  <circle cx="4" cy="4.5" r="2"/>
+  <path d="M1 11.5a3 3 0 0 1 6 0V13H1z"/>
+  <path d="M8.5 2h5A1.5 1.5 0 0 1 15 3.5v4A1.5 1.5 0 0 1 13.5 9H12l-2 1.8V9h-1.5A1.5 1.5 0 0 1 7 7.5v-4A1.5 1.5 0 0 1 8.5 2z"/>
+</svg>

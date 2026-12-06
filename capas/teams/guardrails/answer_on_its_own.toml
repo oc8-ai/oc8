@@ -1,0 +1,33 @@
+# The bot answers on its own: it reads, and replies in the thread of a
+# message, as text or as a card, without approval. It cannot start a
+# conversation (teams_send_message, teams_send_direct_message), share files,
+# or edit or delete. A preset limits tools, not their arguments, so a reply
+# can go to any conversation the bot is in -- but only ever as a reply to a
+# message there (teams_reply needs the message it answers; teams_send_card is
+# in this preset for answers, and core's outward rule holds it to one card per
+# conversation or message in each task).
+# Core's outward rule keys a reply by the message it answers and holds it to
+# one reply per message in each task; the daily count bounds a loop or a
+# flood: at most 200 replies and 100 cards per agent and UTC day.
+# Whoever can write where the bot listens gets an answer, so a stranger can
+# ask it about anything it can read; the summary says so.
+kind = "preset"
+connection = "primary"
+key = "answer_on_its_own"
+label = "Answer on its own, max 200 replies a day"
+summary = "Reads messages and answers them on its own, without approval: it can reply in the thread of a message, as text or as a card, up to 200 replies and 100 cards a day per agent (the counts reset at 00:00 UTC; a reply counts once it was handed to the tool, even if posting then failed). It answers anyone who can write to it, and may tell them what it knows. It cannot start conversations, send direct messages or files, edit or delete. For an organisation with sensitive channels, choose Approval before posting."
+recommended = false
+read = true
+modify = true
+approval_actions = []
+approval_eur = ""
+only = [
+    "teams_list_teams", "teams_list_channels", "teams_read_messages",
+    "teams_read_thread", "teams_read_chat", "teams_get_message",
+    "teams_lookup_user", "teams_get_attachment",
+    "teams_reply", "teams_send_card",
+]
+limits = [
+    { tools = ["teams_reply"], max = 200, per = "day" },
+    { tools = ["teams_send_card"], max = 100, per = "day" },
+]
