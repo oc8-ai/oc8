@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import importlib
+import inspect
 import logging
 import uuid
 from typing import Any, Literal
@@ -615,7 +616,9 @@ async def _run_validate(
 ) -> str | None:
     """Run the type's validator. Raises CredentialCheckFailed only. A
     validator may return a short label for the login it checked (the
-    account's or bot's name, `check_label`); most return nothing."""
+    account's or bot's name, `check_label`); most return nothing. A
+    validator that declares a `tenant_id` keyword is told whose login it
+    checks, so it can compare it with the organisation's other logins."""
     if not cred_type.validate_entry_point:
         return None
     await asyncio.to_thread(_guard_url_fields, cred_type, values)
@@ -623,6 +626,8 @@ async def _run_validate(
         validate = await _load_validator(
             db, tenant_id=tenant_id, credential_type=credential_type, cred_type=cred_type
         )
+        if "tenant_id" in inspect.signature(validate).parameters:
+            return check_label(await validate(values, tenant_id=tenant_id))
         return check_label(await validate(values))
     except CredentialCheckFailed:
         raise
