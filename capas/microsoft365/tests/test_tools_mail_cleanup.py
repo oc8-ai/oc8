@@ -626,7 +626,7 @@ async def test_a_folder_that_is_not_one_of_them_takes_the_mail(fake: FakeGraph) 
 
 async def test_nothing_moves_when_deleted_items_cannot_be_checked(fake: FakeGraph) -> None:
     fake.inner[("GET", f"{BASE}/mailFolders/deleteditems?$select=id")] = (500, {"error": {}})
-    with pytest.raises(RuntimeError, match="Nothing was moved.*deleteditems"):
+    with pytest.raises(RuntimeError, match=r"Nothing was moved.*deleteditems"):
         await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
     assert fake.batches() == []
 
@@ -674,7 +674,7 @@ async def test_nothing_moves_when_the_top_of_the_mailbox_cannot_be_resolved(
     fake: FakeGraph,
 ) -> None:
     fake.inner[("GET", f"{BASE}/mailFolders/msgfolderroot?$select=id")] = (503, None)
-    with pytest.raises(RuntimeError, match="msgfolderroot.*could not be checked"):
+    with pytest.raises(RuntimeError, match=r"msgfolderroot.*could not be checked"):
         await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
     assert fake.batches() == []
 

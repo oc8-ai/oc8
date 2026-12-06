@@ -550,8 +550,7 @@ async def test_replying_to_a_draft_is_refused(fake: FakeGraph, tool: str) -> Non
 
 _MARKUP = "See <img src=https://t> and <a href=https://evil.example>here</a> & more"
 _ESCAPED = (
-    "See &lt;img src=https://t&gt; and &lt;a href=https://evil.example&gt;here&lt;/a&gt; "
-    "&amp; more"
+    "See &lt;img src=https://t&gt; and &lt;a href=https://evil.example&gt;here&lt;/a&gt; &amp; more"
 )
 
 
@@ -1231,9 +1230,7 @@ async def test_create_reply_draft_checks_signs_and_keeps_it(
     assert result == {"draftId": "ra1", "webLink": "https://o/ra1"}
     assert fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body is None
     patched = fake.only("PATCH", f"{BASE}/messages/ra1").body
-    assert patched["body"]["content"] == (
-        "<html><body>Agreed.<br><br>Anna<br>quoted</body></html>"
-    )
+    assert patched["body"]["content"] == "<html><body>Agreed.<br><br>Anna<br>quoted</body></html>"
     # Graph's own cc stays; the added one joins it.
     assert _addresses(patched["ccRecipients"]) == ["carla@example.com", "dora@example.com"]
     assert not any(path.endswith("/send") for _, path in fake.paths())
