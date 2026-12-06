@@ -296,17 +296,66 @@ async def _remember_routes(
         {
             "tool_routes": {name: [r.connection, r.tool] for name, r in routes.items()},
             "tool_file_arguments": file_arguments or {},
+            # Which systems that record covers: a system down while listing
+            # took no part in it, and its tools' files are not "none".
+            "tool_file_connections": listed_connections(routes),
         },
     )
 
 
-def _remembered_file_paths(run: m.AgentRun, advertised: str) -> list[FilePath]:
+def listed_connections(routes: Mapping[str, Any]) -> list[str]:
+    """The systems a listing covered: those whose tools it routes (`Route` or
+    the stored `[connection, tool]` pair)."""
+    names = {
+        r.connection if isinstance(r, Route) else str(r[0])
+        for r in routes.values()
+        if isinstance(r, Route) or (isinstance(r, list) and len(r) == 2)
+    }
+    return sorted(names)
+
+
+def _remembered_file_paths(
+    context: Mapping[str, Any], advertised: str, connection: str | None = None
+) -> list[FilePath] | None:
     """Where the tool the model called as `advertised` takes a run file, as
-    the run's last `tools/list` recorded it."""
-    remembered = run.context.get("tool_file_arguments")
-    if not isinstance(remembered, dict):
-        return []
+    the run's last listing recorded it in `context` -- None when that is not
+    known, which is not "takes no file": no record at all (a listing from
+    before file references), or a record that did not cover `connection`
+    (the tool's system was down, or not yet connected, when it was listed)."""
+    remembered = context.get("tool_file_arguments")
+    covered = context.get("tool_file_connections")
+    if not isinstance(remembered, dict) or not isinstance(covered, list):
+        return None
+    if connection is not None and connection not in covered:
+        return None
     return decode_file_paths(remembered.get(advertised))
+
+
+def _unknown_file_arguments(advertised: str) -> str:
+    """The refusal of a call whose file arguments could not be told even
+    after listing the tools again: decided unpinned, it could name a file by
+    whatever carries its name when it runs."""
+    return (
+        f"oc8 could not tell which of its arguments take a file, so {advertised!r} "
+        "was not called. List the tools again and retry."
+    )
+
+
+async def _unknown_files_reason(
+    db: DbSession, run: m.AgentRun, conn: m.McpConnection | None, tool: str, advertised: str
+) -> str:
+    """Why a call whose file arguments are unknown is refused: its system's
+    account needing a connection, when that is why it could not be listed
+    (the person can act on that; it is recorded for the "connect" call to
+    action, as a dispatch records it), else `_unknown_file_arguments`."""
+    if conn is not None:
+        try:
+            await _env(conn, db, run, tool=tool)
+        except ConnectionRequired as exc:
+            return str(exc)
+        except Exception:  # any other failure: the generic refusal says enough
+            pass
+    return _unknown_file_arguments(advertised)
 
 
 async def _routes(
@@ -323,7 +372,15 @@ async def _routes(
     advertised" must fail as an unknown tool, not as a missing table.
     """
     cached = run.context.get("tool_routes")
-    if isinstance(cached, dict) and cached:
+    # A table kept without where its tools take a file was listed before file
+    # references existed: listed again, so a call's files are pinned and
+    # checked (`_call_tool`) instead of passed on by whatever name they carry.
+    if (
+        isinstance(cached, dict)
+        and cached
+        and isinstance(run.context.get("tool_file_arguments"), dict)
+        and isinstance(run.context.get("tool_file_connections"), list)
+    ):
         return {
             str(name): Route(str(pair[0]), str(pair[1]))
             for name, pair in cached.items()
@@ -1194,8 +1251,20 @@ async def _call_tool(
     # path) is refused, before the call is decided: the decision, a held
     # approval and the call that runs name one file, never "whatever carries
     # this name later".
-    file_paths = _remembered_file_paths(run, advertised)
+    connection = conn.name if conn is not None else None
+    remembered_paths = _remembered_file_paths(run.context, advertised, connection)
+    if remembered_paths is None and conn is not None:
+        # The record does not cover this tool's system (it was down when the
+        # run listed its tools): listed again before anything is decided.
+        await _list_tools(db, run=run, agent=agent, dept=dept, conns=conns)
+        remembered_paths = _remembered_file_paths(run.context, advertised, connection)
+    #: Not even listing the tools again told where this tool takes a file.
+    #: A call that runs now has its files resolved, and their reach checked,
+    #: as it is sent; one that would be held, or run on an approval, is
+    #: refused below -- an approval must name a file id, never a name.
+    unknown_files = remembered_paths is None and bool(conns)
     file_refusal: str | None = None
+    file_paths = remembered_paths or []
     if file_paths:
         try:
             arguments = await pin_and_check_file_arguments(arguments, file_paths, RunFiles.of(run))
@@ -1225,10 +1294,14 @@ async def _call_tool(
         edition_offer=edition,
         routed=routed,
     )
-    if file_refusal is not None:
+    if file_refusal is not None and decision.effect is not Effect.DENY:
         # Refused before it is held: an approval of a call that cannot run
         # would only ask a person for nothing.
         decision = Decision(Effect.DENY, file_refusal)
+    elif unknown_files and decision.effect is Effect.REQUIRE_APPROVAL:
+        decision = Decision(
+            Effect.DENY, await _unknown_files_reason(db, run, conn, tc.name, advertised)
+        )
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     decisions = await live_decisions(
