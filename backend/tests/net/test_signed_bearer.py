@@ -369,3 +369,96 @@ def test_a_verifier_needs_one_key_source_and_an_issuer() -> None:
         SignedBearerVerifier(issuers=[ISSUER], jwks_url=JWKS_URL, metadata_url=METADATA_URL)
     with pytest.raises(ValueError):
         SignedBearerVerifier(issuers=[], jwks_url=JWKS_URL)
+
+
+def test_issuers_given_as_one_string_are_refused() -> None:
+    with pytest.raises(ValueError):
+        SignedBearerVerifier(issuers=ISSUER, jwks_url=JWKS_URL)
+    with pytest.raises(ValueError):
+        SignedBearerVerifier(issuers=[ISSUER], jwks_url=JWKS_URL, algorithms="RS256")
+    verifier = SignedBearerVerifier(issuers=[ISSUER], jwks_url=JWKS_URL, algorithms=["RS256"])
+    assert verifier.issuers == (ISSUER,)
+    assert verifier.algorithms == ("RS256",)
+
+
+async def test_an_rsa_key_under_2048_bits_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    _install(monkeypatch, {JWKS_URL: {"keys": [_jwk(weak)]}})
+    with pytest.warns(jwt.warnings.InsecureKeyLengthWarning):
+        token = _token(weak)
+
+    with pytest.raises(SignedBearerRejected, match="InvalidKeyError"):
+        await _verifier().verify(token, audience=AUDIENCE)
+
+
+async def test_stale_keys_are_served_while_a_routine_refetch_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    documents: dict[str, Any] = {JWKS_URL: {"keys": [_jwk(KEY)]}}
+    calls = 0
+    down = False
+
+    async def fetch(url: str, *, timeout_s: float) -> Any:
+        nonlocal calls
+        calls += 1
+        if down:
+            raise httpx.ConnectError("down")
+        return documents[url]
+
+    clock = _Clock()
+    monkeypatch.setattr(signed_bearer, "_fetch_json", fetch)
+    monkeypatch.setattr(signed_bearer, "time", clock)
+    verifier = _verifier()
+
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+    assert calls == 1
+
+    # Past the cache lifetime the endpoint is down: the cached keys still verify.
+    down = True
+    clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+    assert calls == 2
+    # Within the backoff no new fetch is tried, but verification still works.
+    for _ in range(3):
+        assert await verifier.verify(_token(), audience=AUDIENCE)
+    assert calls == 2
+    # An unknown kid during the backoff is refused without a fetch.
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(kid="made-up"), audience=AUDIENCE)
+    assert calls == 2
+
+    # After the backoff one new attempt; it fails, the keys still verify.
+    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+    assert calls == 3
+
+    # Past the grace period the stale keys are no longer trusted.
+    clock.now += signed_bearer.STALE_KEYS_GRACE_SECONDS
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+    clock.now += 1
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+
+    # The endpoint recovers: keys are fetched again and verify.
+    down = False
+    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+
+async def test_cached_keys_never_wait_on_an_in_flight_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, {JWKS_URL: {"keys": [_jwk(KEY)]}})
+    clock = _Clock()
+    monkeypatch.setattr(signed_bearer, "time", clock)
+    verifier = _verifier()
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+    key_set = signed_bearer._key_sets[JWKS_URL]
+    async with key_set.lock:  # another request's fetch is in flight
+        # Fresh keys: answered without the lock.
+        assert await asyncio.wait_for(verifier.verify(_token(), audience=AUDIENCE), 1)
+        # Stale keys within the grace period: answered without the lock too.
+        clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+        assert await asyncio.wait_for(verifier.verify(_token(), audience=AUDIENCE), 1)

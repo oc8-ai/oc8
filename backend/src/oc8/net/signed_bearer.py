@@ -8,13 +8,23 @@ acceptable, how much clock skew to allow) and checks a token against it,
 with the audience given per call because one sender usually signs for many
 recipients.
 
-The key set is cached per URL for every verifier in the process. A token
-whose `kid` is not in the cache forces one refetch, because keys rotate, but
-the header naming the `kid` is unverified: anyone can make one up. So a
-forced refetch happens at most once every `FORCED_REFRESH_MIN_INTERVAL_SECONDS`
-per URL, and a failed fetch is not retried within that interval either. A
-forged token with random key ids therefore cannot drive more than one
-outbound request per interval.
+The key cache, its refresh budget and its fetch backoff are kept per key
+URL and shared by every verifier in the process that names the same URL: two
+callers trusting one signer share one cache and one budget. A token whose
+`kid` is not in the cache forces one refetch, because keys rotate, but the
+header naming the `kid` is unverified: anyone can make one up. So a forced
+refetch happens at most once every `FORCED_REFRESH_MIN_INTERVAL_SECONDS` per
+URL, and after a failed fetch no new fetch is tried within that interval
+either. A forged token with random key ids therefore cannot drive more than
+one outbound request per interval.
+
+The backoff limits fetches only, never verification with keys already held.
+When a routine refetch fails, the cached keys stay in use for up to
+`STALE_KEYS_GRACE_SECONDS` past their lifetime, so an outage of the key
+endpoint does not reject correctly signed calls. A request with usable
+cached keys never waits on another request's fetch.
+
+RSA keys shorter than 2048 bits are refused.
 
 Fetches go through the outbound guard (`guard_outbound_url` plus
 `PinnedTransport`), over https only, without redirects, under a timeout and a
@@ -49,6 +59,9 @@ KEYS_CACHE_TTL_SECONDS = 3600.0
 #: The floor between two forced refetches of one URL (on an unknown `kid`),
 #: and between a failed fetch and the next attempt.
 FORCED_REFRESH_MIN_INTERVAL_SECONDS = 30.0
+#: How long past `cache_ttl` cached keys are still used while refetching
+#: them fails.
+STALE_KEYS_GRACE_SECONDS = 24 * 3600.0
 #: Default timeout for one key-set fetch, DNS and connect included.
 FETCH_TIMEOUT_SECONDS = 10.0
 #: A key set or metadata document larger than this is refused.
@@ -73,6 +86,15 @@ class _KeySet:
     failed_at: float | None = None
     #: Held across a fetch so concurrent misses collapse into one request.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def fresh(self, now: float, ttl: float) -> bool:
+        return self.fetched_at is not None and now - self.fetched_at < ttl
+
+    def usable(self, now: float, ttl: float) -> bool:
+        """Fresh, or stale but still inside the grace period."""
+        return (
+            self.fetched_at is not None and now - self.fetched_at < ttl + STALE_KEYS_GRACE_SECONDS
+        )
 
 
 _key_sets: dict[str, _KeySet] = {}
@@ -142,10 +164,17 @@ async def _keys(
     source: str, *, via_metadata: bool, force: bool, ttl: float, timeout_s: float
 ) -> dict[str, dict[str, Any]]:
     key_set = _key_sets.setdefault(source, _KeySet())
+    now = time.monotonic()
+    # Without the lock: a request the cache can answer never waits on a fetch
+    # another request has in flight, and neither does one with stale keys
+    # still inside their grace period.
+    if not force and (
+        key_set.fresh(now, ttl) or (key_set.lock.locked() and key_set.usable(now, ttl))
+    ):
+        return key_set.keys
     async with key_set.lock:
         now = time.monotonic()
-        fresh = key_set.fetched_at is not None and now - key_set.fetched_at < ttl
-        if fresh and not force:
+        if not force and key_set.fresh(now, ttl):
             return key_set.keys
         if (
             force
@@ -154,18 +183,26 @@ async def _keys(
         ):
             # Whatever is cached. A made-up kid is still missing from it,
             # and the caller's answer to that is to refuse.
-            return key_set.keys
+            return _held(key_set, now, ttl)
         if (
             key_set.failed_at is not None
             and now - key_set.failed_at < FORCED_REFRESH_MIN_INTERVAL_SECONDS
         ):
-            raise SignedBearerRejected("key endpoint failed recently; not retrying yet")
+            # No new fetch yet; the keys we hold still verify.
+            return _held(key_set, now, ttl)
         if force:
             key_set.forced_at = now
         try:
             keys = await _load_keys(source, via_metadata=via_metadata, timeout_s=timeout_s)
         except Exception as exc:
             key_set.failed_at = now
+            if key_set.usable(now, ttl):
+                logger.warning(
+                    "could not refresh the signing keys at %s (%s); using the cached ones",
+                    source,
+                    type(exc).__name__,
+                )
+                return key_set.keys
             logger.warning("could not read the signing keys at %s (%s)", source, type(exc).__name__)
             if isinstance(exc, SignedBearerRejected):
                 raise
@@ -174,6 +211,13 @@ async def _keys(
         key_set.fetched_at = now
         key_set.failed_at = None
         return keys
+
+
+def _held(key_set: _KeySet, now: float, ttl: float) -> dict[str, dict[str, Any]]:
+    """The cached keys while they are usable, else a refusal."""
+    if key_set.usable(now, ttl):
+        return key_set.keys
+    raise SignedBearerRejected("no usable signing keys; key endpoint failed recently")
 
 
 def unverified_claims(token: str) -> dict[str, Any] | None:
@@ -215,6 +259,14 @@ class SignedBearerVerifier:
     cache_ttl: float = KEYS_CACHE_TTL_SECONDS
 
     def __post_init__(self) -> None:
+        # A str is a Sequence[str] too: "https://x" would become one issuer
+        # per character, and PyJWT would accept any of them.
+        if isinstance(self.issuers, str):
+            raise ValueError("issuers must be a list of issuers, not a single string")
+        if isinstance(self.algorithms, str):
+            raise ValueError("algorithms must be a list of algorithms, not a single string")
+        object.__setattr__(self, "issuers", tuple(self.issuers))
+        object.__setattr__(self, "algorithms", tuple(self.algorithms))
         if (self.jwks_url is None) == (self.metadata_url is None):
             raise ValueError("give exactly one of jwks_url and metadata_url")
         if not self.issuers or any(not i for i in self.issuers):
@@ -267,7 +319,10 @@ class SignedBearerVerifier:
                 audience=audience,
                 issuer=list(self.issuers),
                 leeway=self.leeway,
-                options={"require": ["exp", "iss", "aud"]},
+                options={
+                    "require": ["exp", "iss", "aud"],
+                    "enforce_minimum_key_length": True,
+                },
             )
         except jwt.PyJWTError as exc:
             raise SignedBearerRejected(f"token did not verify ({type(exc).__name__})") from exc
