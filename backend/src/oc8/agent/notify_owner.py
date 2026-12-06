@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -75,17 +76,18 @@ _OC8_PATH = re.compile(r"^/(?![/\\])[^\s\\]*$")
 #: Any web address in the model's text, for messengers: removed there.
 _URL_IN_TEXT = re.compile(r"\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
 _LINK_REMOVED = "[Link in oc8]"
-#: A dot between two word characters: what makes `evil.example/x` or
-#: `anna@weber-bau.de` a host a messenger links on its own. Replaced by
-#: ONE DOT LEADER (U+2024), which reads as a dot and links nothing.
-_WORD_DOT = re.compile(r"(?<=\w)\.(?=\w)")
+#: A dot between two word characters: what makes `evil.example/x`,
+#: `anna@weber-bau.de`, an IDN or a digit label a host a messenger links on
+#: its own. Every dot a host name may use counts: the full stop, the
+#: ideographic one (U+3002), and -- before NFKC folds them -- the fullwidth
+#: (U+FF0E) and halfwidth ideographic (U+FF61) ones. Replaced by ONE DOT
+#: LEADER (U+2024), which reads as a dot and links nothing.
+_WORD_DOT = re.compile("(?<=\\w)[.\u3002\uff0e\uff61](?=\\w)")
 _DOT_LEADER = "\u2024"
-#: Anything a title must not hold: a scheme, `www.`, or a host-like
-#: `label.tld`. A title goes out on every channel, so it is refused rather
-#: than rewritten.
-_URL_LIKE = re.compile(
-    r"[a-z][a-z0-9+.-]*://|\bwww\.|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b", re.IGNORECASE
-)
+#: What a title must not hold: a scheme, or any dot between word characters
+#: (the rule `defused` applies to text). A title goes out on every channel,
+#: so it is refused rather than rewritten.
+_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:/", re.IGNORECASE)
 #: Namespace of a notification's `subject_id`: one per agent, title and text,
 #: so the same message is one row and a different one is its own.
 _SUBJECT_NS = uuid.UUID("6b0d2f1e-5a3c-4d8e-9f71-2c4b8a9e0d13")
@@ -135,9 +137,15 @@ def _https_host(link: str) -> str | None:
     return (parts.hostname or "").lower() or None
 
 
+def _normal(value: object) -> str:
+    """NFKC first, so a fullwidth or compatibility form of a dot, slash or
+    letter is checked and defused as the character it shows."""
+    return unicodedata.normalize("NFKC", str(value or "")).strip()
+
+
 def parse(arguments: Mapping[str, Any]) -> Message:
-    title = str(arguments.get("title") or "").strip()
-    text = str(arguments.get("text") or "").strip()
+    title = _normal(arguments.get("title"))
+    text = _normal(arguments.get("text"))
     link = str(arguments.get("link") or "").strip()
     urgency = str(arguments.get("urgency") or "normal").strip()
     if not title:
@@ -146,10 +154,11 @@ def parse(arguments: Mapping[str, Any]) -> Message:
         raise NotifyRefused(
             f"`title` is {len(title)} characters; at most {MAX_TITLE}. Shorten it and call again."
         )
-    if _URL_LIKE.search(title):
+    if _SCHEME.search(title) or _WORD_DOT.search(title):
         raise NotifyRefused(
-            "`title` must not contain a web address or anything like one (a scheme, www., "
-            "or name.tld). Put the link in `link` and call again."
+            "`title` must not contain a web address or a dot between two words or numbers "
+            "(no name.tld, no 1.2, no 12.12.); write dates as '12 Dec' and put a link in "
+            "`link`. Call again."
         )
     if not text:
         raise NotifyRefused("`text` is required: what the person should know or do.")
@@ -258,6 +267,7 @@ def defused(text: str) -> str:
     removed, and every dot between word characters turned into a dot
     leader, so no chat app links (or previews) a bare host the model wrote.
     The bell shows the text as it is: it links nothing."""
+    text = unicodedata.normalize("NFKC", text)
     return _WORD_DOT.sub(_DOT_LEADER, _URL_IN_TEXT.sub(_LINK_REMOVED, text))
 
 

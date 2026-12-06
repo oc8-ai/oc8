@@ -224,6 +224,18 @@ def test_it_needs_no_approval_and_names_nobody() -> None:
         ({"title": "Confirm at www.evil.example"}, "`title` must not contain"),
         ({"title": "Confirm at evil.example/x?d=1"}, "`title` must not contain"),
         ({"title": "Mail anna@weber-bau.de"}, "`title` must not contain"),
+        # The bypasses: other dots (before and after NFKC), an IDN, digits.
+        ({"title": "Confirm at evil\uff0eexample"}, "`title` must not contain"),
+        ({"title": "Confirm at evil\u3002example"}, "`title` must not contain"),
+        ({"title": "Confirm at evil\uff61example"}, "`title` must not contain"),
+        ({"title": "Confirm at bücher.example"}, "`title` must not contain"),
+        ({"title": "Confirm at 192.168.0.1"}, "`title` must not contain"),
+        ({"title": "Version v1.2 ready"}, "`title` must not contain"),
+        # "https://evil" in fullwidth letters: NFKC folds it first.
+        (
+            {"title": "Confirm at \uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0fevil"},
+            "`title` must not contain",
+        ),
     ],
 )
 def test_a_bad_argument_is_refused_in_words_the_model_can_act_on(
@@ -251,18 +263,23 @@ def test_urls_in_the_text_never_reach_a_messenger() -> None:
         "Open evil.example/x?d=secret",
         "Write to anna@weber-bau.de",
         "Visit EVIL.EXAMPLE.COM today",
+        "Open evil\uff0eexample/x",
+        "Open evil\u3002example/x",
+        "Open evil\uff61example/x",
+        "Open bücher.example/x",
+        "Open 10.0.0.1/admin",
     ],
 )
 def test_no_bare_host_is_left_for_a_messenger_to_link(text: str) -> None:
     """Every dot between word characters becomes a dot leader (U+2024):
     it reads as a dot, and no messenger links it."""
     out = notify_owner.defused(text)
-    assert not re.search(r"\w\.\w", out), out
+    assert not re.search("\\w[.\u3002\uff0e\uff61]\\w", out), out
     assert "\u2024" in out
 
 
 def test_a_plain_title_passes() -> None:
-    for title in ("Reply due today: Weber Bau", "Frist 12.12. Angebot", "z.B. heute"):
+    for title in ("Reply due today: Weber Bau", "Frist 12 Dec: Angebot", "Due Fri: Müller GmbH"):
         assert notify_owner.parse({**_ARGS, "title": title}).title == title
 
 

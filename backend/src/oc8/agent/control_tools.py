@@ -393,9 +393,10 @@ NOTIFY_OWNER = NeutralTool(
         "your answer: a reminder, a deadline, something that needs them today. It "
         "reaches them in their oc8 notifications and on their bound messengers, "
         "without waiting for a reply. oc8 decides who that is; you cannot name "
-        "anyone. Keep the title free of confidential detail: a messenger not "
-        "cleared for the content gets the title and link only. At most 20 a day "
-        "per person; the same message twice within an hour is sent once."
+        "anyone. The title holds no confidential detail, no web address and no dot "
+        "between words or numbers (write '12 Dec', not '12.12.'); a link goes in "
+        "`link`: an oc8 path or the record in a system you are connected to. At most "
+        "20 a day per person; the same message twice within an hour is sent once."
     ),
     parameters={
         "type": "object",
