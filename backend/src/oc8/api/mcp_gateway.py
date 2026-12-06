@@ -40,6 +40,7 @@ from oc8.agent.control_tools import (
     CONTROL_TOOL_NAMES,
     DELEGATE_TASK,
     MEMORY_WRITE,
+    NOTIFY_OWNER,
     READ_CHAT_FILE,
     READ_CONTEXT,
     RENDER_COMPONENT,
@@ -685,6 +686,9 @@ async def _list_tools(
     # Assistant's own doors -- has no reply-to-a-clarification path at all.
     if not agent.is_tenant_assistant:
         core.append(ASK_USER)
+        # Records and returns like REQUEST_DECISION; never the Assistant's
+        # (offered_tools, and `agent.notify_owner` refuses it as well).
+        core.append(NOTIFY_OWNER)
     if pinned["is_team_lead"]:
         # Same argument as REQUEST_DECISION above, one step further. delegate_task
         # was withheld here as a lifecycle tool, but it is not one: it creates a
@@ -1067,6 +1071,7 @@ async def _call_tool(
 
     if core_call and name in (
         REQUEST_DECISION.name,
+        NOTIFY_OWNER.name,
         SEARCH_KNOWLEDGE.name,
         SEARCH_MEMORY.name,
         MEMORY_WRITE.name,

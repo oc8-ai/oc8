@@ -33,6 +33,8 @@ async def deliver(
     body: tuple[str, str],
     link: str,
     classification: str,
+    messenger_text: str | None = None,
+    public_text: str | None = None,
 ) -> None:
     members = list(member_ids)
     title_de, body_de = title[1], body[1]
@@ -90,8 +92,9 @@ async def deliver(
                     db,
                     tenant_id=tenant_id,
                     member_ids=message_to,
-                    text=f"{title_de}\n{body_de}",
+                    text=messenger_text or f"{title_de}\n{body_de}",
                     classification=classification,
+                    public_text=public_text,
                 )
         except Exception:
             logger.warning("notification messenger failed (kind=%s)", kind, exc_info=True)
@@ -104,6 +107,7 @@ async def _send_messenger(
     member_ids: Sequence[uuid.UUID],
     text: str,
     classification: str,
+    public_text: str | None = None,
 ) -> None:
     if not member_ids:
         return
@@ -125,6 +129,8 @@ async def _send_messenger(
                     db, tenant_id=tenant_id, member_id=member_id, channel=channel
                 )
                 if external_id:
-                    await tell_sender_gated(impl, external_id, text, classification)
+                    await tell_sender_gated(
+                        impl, external_id, text, classification, withheld_text=public_text
+                    )
             except Exception:
                 logger.warning("notification messenger send failed (%s)", channel, exc_info=True)

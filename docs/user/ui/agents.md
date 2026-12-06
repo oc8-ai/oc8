@@ -185,9 +185,25 @@ the agent's triggers) it checks the open deadlines. One you have answered in
 the conversation, or whose Outlook flag you completed, is closed. For the
 others it reminds you 2 workdays before, on the day, and once when overdue:
 what is due, from whom, when, a link to the mail and what is asked. The
-reminder is the answer of that scheduled run, in the agent's Live tab; there
-is no separate notification. When you ask for it, it also prepares a reply
-draft in the thread; it never sends one on its own.
+reminder reaches you as a notification (see below). When you ask for it, it
+also prepares a reply draft in the thread; it never sends one on its own.
+
+## Notifications from your agents
+
+An agent can tell you something that cannot wait for you to open it: a
+deadline today, a draft that is ready. It appears under the bell and as a
+push notification, and on every messenger you have connected (your profile,
+"Messages from your agents" switches push and messenger off).
+
+- **Who gets it.** oc8 decides, never the agent: the owner of a personal
+  agent; otherwise the person the run works for; otherwise the department's
+  agent managers. With nobody to tell, the agent puts it in its answer.
+- **Limits.** At most 20 a day per agent and person; the same message
+  twice within an hour arrives once.
+- **Messengers.** A messenger not cleared for the content (its
+  classification setting) gets the title and link only; the rest is in oc8.
+- **The record.** The audit log notes that a notification went out and its
+  title, never its text; for a personal agent not even the title.
 
 ## Office documents
 

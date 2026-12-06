@@ -153,7 +153,7 @@ async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[Non
         logger.warning("notifications: could not notify about %s", what, exc_info=True)
 
 
-async def _seat_holders(
+async def seat_holders(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
@@ -190,7 +190,7 @@ async def on_board_created(
     async def _hook() -> None:
         agent = await db.get(m.Agent, board.agent_id) if board.agent_id else None
         body = f"{board.title} · {agent.name}" if agent is not None else board.title
-        members = await _seat_holders(
+        members = await seat_holders(
             db, tenant_id=board.tenant_id, department_id=board.department_id
         )
         await notify(
@@ -223,7 +223,7 @@ async def on_run_failed(db: AsyncSession, run: m.AgentRun) -> None:
         members = (
             [person]
             if person is not None
-            else await _seat_holders(
+            else await seat_holders(
                 db, tenant_id=run.tenant_id, department_id=agent.department_id, agent_manage=True
             )
         )

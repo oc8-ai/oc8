@@ -33,6 +33,7 @@ _ARGS: dict[str, dict[str, Any]] = {
     "propose_change": {"operation_type": "agent.update", "payload": {"name": "x"}},
     "decide_approval": {"approval_id": str(uuid.uuid4()), "decision": "approve"},
     "request_decision": {"question": "Refund it?", "context": "Order 42, damaged."},
+    "notify_owner": {"title": "Reply due today", "text": "Weber Bau waits for the date."},
     "ask_user": {"question": "Which order?"},
     "run_shell": {"command": "echo hi"},
     "run_program": {"code": "print('hi')"},
@@ -67,6 +68,7 @@ _TRACE_TABLES = (
     CopilotProposal,
     m.DataBoardBatch,
     m.DataBoardRecord,
+    m.MemberNotification,
 )
 
 
@@ -166,6 +168,13 @@ async def _live(
         offer_run = await chat_run(db, office)
         return copilot, offer_task, offer_run.id, dict(_ARGS[tool])
 
+    if tool == "notify_owner":
+        # Not the Assistant: it is never offered the tool. A personal agent
+        # whose owner a notification reaches.
+        from tests.agents.test_notify_owner import _world
+
+        owner_agent, owner_task, owner_run, _people = await _world(db, tenant)
+        return owner_agent, owner_task, owner_run.id, dict(_ARGS[tool])
     if tool == "board_write":
         # Not the Assistant: it produces no board. A real board and agent, so an
         # ALLOWed call really writes and a refusal can only come from the decision.

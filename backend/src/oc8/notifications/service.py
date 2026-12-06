@@ -30,7 +30,9 @@ from oc8.notifications import delivery
 
 logger = logging.getLogger(__name__)
 
-NotificationKind = Literal["board.available", "run.failed", "approval.decided"]
+NotificationKind = Literal["board.available", "run.failed", "approval.decided", "agent.message"]
+#: What an agent tells its person itself (`oc8.agent.notify_owner`).
+AGENT_MESSAGE: NotificationKind = "agent.message"
 #: `(en, de)`.
 Localized = tuple[str, str]
 
@@ -51,6 +53,8 @@ class _Staged:
     body: Localized
     link: str
     classification: str
+    messenger_text: str | None
+    public_text: str | None
     # The innermost SAVEPOINT open when staged (None: the root transaction).
     scope: SessionTransaction | None
 
@@ -66,8 +70,15 @@ async def notify(
     body: Localized,
     link: str,
     classification: str = "internal",
+    messenger_text: str | None = None,
+    public_text: str | None = None,
 ) -> None:
     """Write one unread notification per member and stage its delivery.
+
+    `messenger_text` is what a messenger cleared for `classification` is
+    sent, in place of the German title and body. `public_text` is what one
+    cleared below it is sent; without it, a notice that the content stays in
+    oc8.
 
     A member who still has an unread notification of this `kind` about this
     `subject_id` gets that row refreshed (newer `created_at`, new text) rather
@@ -115,6 +126,8 @@ async def notify(
             body=body,
             link=link,
             classification=classification,
+            messenger_text=messenger_text,
+            public_text=public_text,
             scope=sync.get_nested_transaction(),
         )
     )
@@ -135,6 +148,8 @@ def _start(item: _Staged) -> None:
             body=item.body,
             link=item.link,
             classification=item.classification,
+            messenger_text=item.messenger_text,
+            public_text=item.public_text,
         )
     )
     _background_tasks.add(task)

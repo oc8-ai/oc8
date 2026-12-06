@@ -386,6 +386,41 @@ REQUEST_DECISION = NeutralTool(
 )
 
 
+NOTIFY_OWNER = NeutralTool(
+    name="notify_owner",
+    description=(
+        "Tell the person you work for something that cannot wait for them to read "
+        "your answer: a reminder, a deadline, something that needs them today. It "
+        "reaches them in their oc8 notifications and on their bound messengers, "
+        "without waiting for a reply. oc8 decides who that is; you cannot name "
+        "anyone. Keep the title free of confidential detail: a messenger not "
+        "cleared for the content gets the title and link only. At most 20 a day "
+        "per person; the same message twice within an hour is sent once."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "maxLength": 120,
+                "description": "One line: what it is about.",
+            },
+            "text": {
+                "type": "string",
+                "maxLength": 1000,
+                "description": "What is due or happened, from whom, by when, what to do.",
+            },
+            "link": {
+                "type": "string",
+                "description": "Optional: an http(s) URL (e.g. the mail) or an oc8 path.",
+            },
+            "urgency": {"type": "string", "enum": ["normal", "high"]},
+        },
+        "required": ["title", "text"],
+    },
+)
+
+
 SEARCH_KNOWLEDGE = NeutralTool(
     name="search_knowledge",
     description=(
@@ -1715,6 +1750,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     ASK_USER.name: ASK_USER,
     DELEGATE_TASK.name: DELEGATE_TASK,
     REQUEST_DECISION.name: REQUEST_DECISION,
+    NOTIFY_OWNER.name: NOTIFY_OWNER,
     SEARCH_KNOWLEDGE.name: SEARCH_KNOWLEDGE,
     READ_CONTEXT.name: READ_CONTEXT,
     SEARCH_CHAT_FILES.name: SEARCH_CHAT_FILES,
@@ -1922,6 +1958,11 @@ def offered_tools(
     # that door cannot answer.
     if not agent.is_tenant_assistant:
         offered.append(ASK_USER)
+        # Every other agent has someone to tell (`agent.notify_owner`): its
+        # person, else its department's agent managers; the dispatch refuses
+        # the rare one with nobody. Never the Assistant: it answers its person
+        # in the chat and follows up through its responsibilities.
+        offered.append(NOTIFY_OWNER)
     if is_team_lead:
         offered.append(DELEGATE_TASK)
     if agent.is_tenant_assistant:
@@ -5022,6 +5063,25 @@ async def execute_control_tool(
                 "reviewing it -- promise nothing."
             )
         )
+
+    if tc.name == NOTIFY_OWNER.name:
+        from oc8.agent import notify_owner
+
+        if decision.effect is not Effect.ALLOW:
+            return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
+        notifying = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        try:
+            sent = await notify_owner.send(
+                db,
+                tenant_id=tenant_id,
+                agent=agent,
+                run=notifying,
+                arguments=tc.arguments,
+                originating_operator=originating_operator,
+            )
+        except notify_owner.NotifyRefused as exc:
+            return ControlOutcome(output=f"ERROR: {exc}")
+        return ControlOutcome(output=sent)
 
     if tc.name == ASK_USER.name:
         from oc8.chat.questions import (

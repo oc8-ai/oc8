@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { AlertTriangle, Bell, CheckCircle2, LayoutDashboard } from "lucide-react";
+import { AlertTriangle, Bell, BellRing, CheckCircle2, LayoutDashboard } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -22,6 +22,7 @@ const KIND_ICON = {
   "board.available": LayoutDashboard,
   "run.failed": AlertTriangle,
   "approval.decided": CheckCircle2,
+  "agent.message": BellRing,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

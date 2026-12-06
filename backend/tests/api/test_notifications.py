@@ -160,6 +160,7 @@ async def test_settings_defaults_and_round_trip(client: AsyncClient) -> None:
         "board.available": (True, True),
         "run.failed": (True, True),
         "approval.decided": (True, True),
+        "agent.message": (True, True),
     }
     put = [{"kind": "run.failed", "pushEnabled": False, "messengerEnabled": True}]
     assert (await client.put(f"{BASE}/settings", json=put, headers=h)).status_code == 200
