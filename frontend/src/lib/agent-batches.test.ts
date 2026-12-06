@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { describeBatchError } from "@/lib/agent-batches";
+
+const t = (en: string) => en;
+const err = (body: Record<string, unknown>) => new Error(JSON.stringify(body));
+
+describe("describeBatchError", () => {
+  it("names the reason of batch_unavailable", () => {
+    expect(describeBatchError(err({ error: "batch_unavailable", reason: "unpublished" }), t)).toBe(
+      "Publish the agent before running a batch",
+    );
+    expect(describeBatchError(err({ error: "batch_unavailable", reason: "runtime" }), t)).toBe(
+      "Batch runs are not available for this runtime",
+    );
+  });
+
+  it("joins the errors of batch_incomplete", () => {
+    expect(
+      describeBatchError(
+        err({ error: "batch_incomplete", errors: ["no instruction", "no result columns"] }),
+        t,
+      ),
+    ).toBe("The batch is not ready yet: no instruction; no result columns");
+  });
+});

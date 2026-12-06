@@ -18,6 +18,8 @@ import {
   MIN_TOKEN_CAP,
   batchErrorCode,
   describeBatchError,
+  normalizeColumns,
+  rowStatusText,
   unknownPlaceholders,
   useAgentBatch,
   useBatchAction,
@@ -25,6 +27,7 @@ import {
   useUpdateBatch,
   useUploadBatch,
   type AgentBatch,
+  type BatchUpdate,
   type ResultColumn,
   type ResultColumnType,
 } from "@/lib/agent-batches";
@@ -91,7 +94,19 @@ export function AgentBatchWizard({
   const [tokenCap, setTokenCap] = useState(initial?.tokenCap ?? 0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [versionDialog, setVersionDialog] = useState(false);
-  const saved = useRef<string>("");
+  const server = useRef<{
+    instruction: string;
+    resultColumns: ResultColumn[];
+    tokenCap: number;
+  } | null>(
+    initial
+      ? {
+          instruction: initial.instruction,
+          resultColumns: initial.resultColumns,
+          tokenCap: initial.tokenCap,
+        }
+      : null,
+  );
 
   const batchId = batch?.id ?? "";
   const live = useAgentBatch(agentId, batch?.id ?? null).data ?? batch;
@@ -115,24 +130,20 @@ export function AgentBatchWizard({
     );
   const capOk = tokenCap >= MIN_TOKEN_CAP && tokenCap <= MAX_TOKEN_CAP;
 
-  const payload = { instruction, resultColumns, tokenCap };
-  useEffect(() => {
-    // A draft taken over from the list: what the server holds is the baseline.
-    if (initial && saved.current === "") {
-      saved.current = JSON.stringify({
-        instruction: initial.instruction,
-        resultColumns: initial.resultColumns,
-        tokenCap: initial.tokenCap,
-      });
-    }
-  }, [initial]);
-
-  /** PATCH only what changed since the last save: a content edit on a ready
-   *  batch drops it back to draft, which would throw the rehearsal away. */
+  /** PATCH only the fields that really differ from what the server holds: a
+   *  content edit on a ready batch drops it back to draft (the rehearsal is
+   *  lost), while a cap-only change does not. Columns compare key-order
+   *  independent, as the server's JSONB reorders keys. */
   async function save() {
-    if (JSON.stringify(payload) === saved.current) return;
-    await update.mutateAsync(payload);
-    saved.current = JSON.stringify(payload);
+    const base = server.current;
+    const body: BatchUpdate = {};
+    if (!base || instruction !== base.instruction) body.instruction = instruction;
+    if (!base || normalizeColumns(resultColumns) !== normalizeColumns(base.resultColumns))
+      body.resultColumns = resultColumns;
+    if (!base || tokenCap !== base.tokenCap) body.tokenCap = tokenCap;
+    if (Object.keys(body).length === 0) return;
+    await update.mutateAsync(body);
+    server.current = { instruction, resultColumns, tokenCap };
   }
 
   async function onFile(file: File | undefined) {
@@ -144,7 +155,11 @@ export function AgentBatchWizard({
       setTokenCap(created.tokenCap);
       setInstruction(created.instruction);
       setColumns(toDrafts(created.resultColumns));
-      saved.current = "";
+      server.current = {
+        instruction: created.instruction,
+        resultColumns: created.resultColumns,
+        tokenCap: created.tokenCap,
+      };
       setStep("instruction");
     } catch (err) {
       setUploadError(describeBatchError(err, t));
@@ -447,7 +462,7 @@ export function AgentBatchWizard({
                     {(rehearsalRows.data?.items ?? []).map((r) => (
                       <tr key={r.index} className="border-b border-border last:border-0">
                         <td className="px-2 py-1">{r.index}</td>
-                        <td className="px-2 py-1">{r.status}</td>
+                        <td className="px-2 py-1">{rowStatusText(r.status, t)}</td>
                         {resultColumns.map((c) => (
                           <td key={c.name} className="max-w-[14rem] truncate px-2 py-1">
                             {r.result ? String(r.result[c.name] ?? "") : ""}

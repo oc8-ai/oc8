@@ -219,6 +219,35 @@ export function batchErrorCode(err: unknown): string {
 
 type Tr = (en: string, de: string) => string;
 
+export function rowStatusText(status: BatchRowStatus, t: Tr): string {
+  switch (status) {
+    case "queued":
+      return t("Queued", "Wartet");
+    case "running":
+      return t("Running", "Läuft");
+    case "waiting":
+      return t("Waiting", "Wartet auf Antwort");
+    case "done":
+      return t("Done", "Fertig");
+    case "failed":
+      return t("Failed", "Fehlgeschlagen");
+    case "skipped":
+      return t("Skipped", "Übersprungen");
+  }
+}
+
+/** Columns as one string that ignores key order and empty options. */
+export function normalizeColumns(cols: ResultColumn[]): string {
+  return JSON.stringify(
+    cols.map((c) => [
+      c.name.trim(),
+      (c.description ?? "").trim(),
+      c.type,
+      c.type === "choice" ? (c.options ?? []) : [],
+    ]),
+  );
+}
+
 /** One sentence per refusal code of an upload or a batch call. */
 export function describeBatchError(err: unknown, t: Tr): string {
   switch (batchErrorCode(err)) {
@@ -247,10 +276,20 @@ export function describeBatchError(err: unknown, t: Tr): string {
     case "cell_too_long":
       return t("A cell has more than 2,000 characters.", "Eine Zelle hat mehr als 2.000 Zeichen.");
     case "batch_unavailable":
-      return t(
-        "Batch runs are not available for this runtime",
-        "Batch-Läufe sind für diese Laufzeit nicht verfügbar",
-      );
+      return batchErrorBody(err).reason === "unpublished"
+        ? t(
+            "Publish the agent before running a batch",
+            "Veröffentliche den Agenten, bevor du einen Batch startest",
+          )
+        : t(
+            "Batch runs are not available for this runtime",
+            "Batch-Läufe sind für diese Laufzeit nicht verfügbar",
+          );
+    case "batch_incomplete": {
+      const errors = batchErrorBody(err).errors;
+      const list = Array.isArray(errors) ? errors.map(String).join("; ") : "";
+      return t(`The batch is not ready yet: ${list}`, `Der Batch ist noch nicht bereit: ${list}`);
+    }
     case "unknown_columns":
       return t(
         "The instruction uses columns the file does not have.",

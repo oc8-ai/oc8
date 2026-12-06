@@ -123,10 +123,10 @@ describe("AgentBatchWizard", () => {
     await waitFor(() =>
       expect(api.post).toHaveBeenCalledWith("/agents/a1/batches/b1/rehearse", undefined),
     );
-    expect(api.patch).toHaveBeenCalledWith(
-      "/agents/a1/batches/b1",
-      expect.objectContaining({ instruction: "Research {{Name}}", tokenCap: 40000 }),
-    );
+    expect(api.patch).toHaveBeenCalledWith("/agents/a1/batches/b1", {
+      instruction: "Research {{Name}}",
+      resultColumns: [{ name: "Summary", description: "", type: "string" }],
+    });
   });
 
   it("offers to start with the tested version after a 409 version_changed", async () => {
@@ -144,5 +144,44 @@ describe("AgentBatchWizard", () => {
         keepRehearsedVersion: true,
       }),
     );
+  });
+
+  it("sends no PATCH for a ready batch whose columns arrive in another key order", async () => {
+    const reordered = [{ type: "string", description: "", name: "Summary" }] as never;
+    setup(
+      batch({
+        status: "ready",
+        versionNo: 3,
+        currentVersionNo: 3,
+        instruction: "Research {{Name}}",
+        resultColumns: reordered,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(api.post).toHaveBeenCalledWith("/agents/a1/batches/b1/start", {
+        keepRehearsedVersion: false,
+      }),
+    );
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("sends only tokenCap when only the cap changed", async () => {
+    setup(
+      batch({
+        status: "ready",
+        versionNo: 3,
+        instruction: "Research {{Name}}",
+        resultColumns: [{ name: "Summary", description: "", type: "string" }],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.change(screen.getByLabelText("Token cap"), { target: { value: "50000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalled());
+    expect(api.patch).toHaveBeenCalledWith("/agents/a1/batches/b1", { tokenCap: 50000 });
   });
 });

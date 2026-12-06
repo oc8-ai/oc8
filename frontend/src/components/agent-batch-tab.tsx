@@ -15,6 +15,7 @@ import { useT } from "@/lib/i18n";
 import {
   ROWS_PAGE_SIZE,
   describeBatchError,
+  rowStatusText,
   useAgentBatch,
   useAgentBatches,
   useBatchAction,
@@ -44,23 +45,6 @@ function statusText(status: BatchStatus, t: Tr): string {
       return t("Cancelled", "Abgebrochen");
     case "failed":
       return t("Failed", "Fehlgeschlagen");
-  }
-}
-
-function rowStatusText(status: BatchRowStatus, t: Tr): string {
-  switch (status) {
-    case "queued":
-      return t("Queued", "Wartet");
-    case "running":
-      return t("Running", "Läuft");
-    case "waiting":
-      return t("Waiting", "Wartet auf Antwort");
-    case "done":
-      return t("Done", "Fertig");
-    case "failed":
-      return t("Failed", "Fehlgeschlagen");
-    case "skipped":
-      return t("Skipped", "Übersprungen");
   }
 }
 
