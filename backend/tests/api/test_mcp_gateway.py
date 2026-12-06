@@ -2395,6 +2395,7 @@ async def test_parking_a_run_keeps_a_session_id_committed_mid_request(
             **run.context,
             "tool_routes": {"create_record": ["odoo", "create_record"]},
             "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
         }
 
     interleaved = False

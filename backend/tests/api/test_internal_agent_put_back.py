@@ -532,6 +532,7 @@ async def _held_by_name_run(
             **run.context,
             "tool_schemas": [_UPDATE_SCHEMA],
             "tool_file_arguments": {"files_update_content": [["file"]]},
+            "tool_file_connections": ["odoo"],
         }
     return tenant, agent_id, run_id
 
@@ -848,7 +849,11 @@ async def _legacy_run(
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
         run.context = {
-            **{k: v for k, v in run.context.items() if k != "tool_file_arguments"},
+            **{
+                k: v
+                for k, v in run.context.items()
+                if k not in ("tool_file_arguments", "tool_file_connections")
+            },
             "tool_schemas": [_LEGACY_SCHEMA],
         }
     return tenant, agent_id, run_id
@@ -1026,3 +1031,60 @@ async def test_an_answered_call_approved_by_a_bare_name_is_held_again_by_id(
     assert sent == []
     (approval,) = await _approvals(app_session, tenant)
     assert approval.payload["arguments"] == {**by_name, "file": newer["file_id"]}
+
+
+async def _listed_while_down(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A run whose listing covered another system only -- its own was down --
+    so its record says nothing of `files_update_content`, which takes a file."""
+    tenant, agent_id, run_id = await _legacy_run(app_session, monkeypatch, sent)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "tool_file_arguments": {},
+            "tool_file_connections": ["another-system"],
+        }
+    return tenant, agent_id, run_id
+
+
+async def test_a_tool_of_a_system_down_while_listing_is_not_taken_to_take_no_file(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _listed_while_down(app_session, monkeypatch, sent)
+    _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": "deck.pptx"}
+    )
+
+    assert (code, body["status"]) == (200, "waiting_for_approval"), body
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {"itemId": "i1", "file": held["file_id"]}
+    assert sent == []
+
+
+async def test_a_tool_of_a_system_still_down_is_refused(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _listed_while_down(app_session, monkeypatch, sent)
+    other = await _foreign_file(app_session, tenant)
+
+    async def _still_down(*_a: Any, **_kw: Any) -> tuple[Any, ...]:
+        return [], {}, [], [], []
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent._list_connection_tools", _still_down)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": other}
+    )
+
+    assert code == 200
+    assert body["status"] != "waiting_for_approval", body
+    assert "which of its arguments take a file" in body["output"]
+    assert sent == []
+    assert await _approvals(app_session, tenant) == []

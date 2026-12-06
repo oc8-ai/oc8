@@ -60,6 +60,8 @@ async def test_a_held_write_gets_a_record_link(
 ) -> None:
     _FakeMcp.calls = []
     monkeypatch.setattr("oc8.agent.mcp_pool.McpSession", _FakeMcp)
+    # Listed too: a held call names its files by id, which takes knowing where they go.
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
     _declare(monkeypatch, TEMPLATE)
 
     tenant = uuid.uuid4()
@@ -98,6 +100,8 @@ async def test_a_connection_with_no_template_still_raises_the_approval(
     link, no error, and the run still parks exactly as before."""
     _FakeMcp.calls = []
     monkeypatch.setattr("oc8.agent.mcp_pool.McpSession", _FakeMcp)
+    # Listed too: a held call names its files by id, which takes knowing where they go.
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
     _declare(monkeypatch, None)
 
     tenant = uuid.uuid4()
@@ -137,6 +141,8 @@ async def test_a_call_that_names_no_single_record_gets_no_link(
     resolve -- the approval is raised with a null link rather than a guess."""
     _FakeMcp.calls = []
     monkeypatch.setattr("oc8.agent.mcp_pool.McpSession", _FakeMcp)
+    # Listed too: a held call names its files by id, which takes knowing where they go.
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
     _declare(monkeypatch, TEMPLATE)
 
     tenant = uuid.uuid4()
@@ -239,6 +245,8 @@ async def test_an_approved_create_links_its_customer_and_then_its_result(
         )
 
     monkeypatch.setattr("oc8.agent.mcp_pool.call", _created)
+    # Listed too: a held call names its files by id, which takes knowing where they go.
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
     args = {"model": "sale.order", "values": {"partner_id": 7, "amount_total": 3900}}
 
     tenant = uuid.uuid4()

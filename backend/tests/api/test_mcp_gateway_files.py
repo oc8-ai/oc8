@@ -229,7 +229,11 @@ async def _forget_file_arguments(
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
         assert "tool_routes" in run.context
-        run.context = {k: v for k, v in run.context.items() if k != "tool_file_arguments"}
+        run.context = {
+            k: v
+            for k, v in run.context.items()
+            if k not in ("tool_file_arguments", "tool_file_connections")
+        }
 
 
 async def test_a_run_listed_before_file_references_still_pins_a_name(
@@ -317,3 +321,53 @@ async def test_an_approval_of_a_bare_name_does_not_run_whatever_carries_it_now(
     assert _FileMcp.sent == []
     (approval,) = await _approvals(app_session, tenant)
     assert approval.payload["arguments"] == {**HELD, "file": newer}
+
+
+async def _listed_while_down(
+    app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID
+) -> None:
+    """The run's record as a listing left it while this run's system was down:
+    it covers another system only, so it says nothing of `replace_file`."""
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "tool_file_arguments": {},
+            "tool_file_connections": ["another-system"],
+        }
+
+
+async def test_a_tool_of_a_system_down_while_listing_is_not_taken_to_take_no_file(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, monkeypatch)
+    await _listed_while_down(app_session, tenant, run_id)
+    deck = await _file(app_session, tenant, run_id, DECK)
+
+    result = await _call(tenant, agent_id, run_id, {**HELD, "file": "deck.pptx"})
+
+    assert result["isError"] is True
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {**HELD, "file": deck}
+    assert _FileMcp.sent == []
+
+
+async def test_a_tool_of_a_system_still_down_is_refused(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, monkeypatch)
+    await _listed_while_down(app_session, tenant, run_id)
+    elsewhere = await _file(app_session, tenant, uuid.uuid4(), DECK)
+
+    async def _still_down(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr("oc8.api.mcp_gateway._list_tools", _still_down)
+
+    result = await _call(tenant, agent_id, run_id, {**HELD, "file": elsewhere})
+
+    assert result["isError"] is True
+    assert "which of its arguments take a file" in result["content"][0]["text"]
+    assert await _approvals(app_session, tenant) == []
+    assert _FileMcp.sent == []

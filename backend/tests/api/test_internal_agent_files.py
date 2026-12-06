@@ -277,6 +277,7 @@ async def _held_download_run(app_session: Any, monkeypatch: pytest.MonkeyPatch) 
             **run.context,
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
             "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "search_records",

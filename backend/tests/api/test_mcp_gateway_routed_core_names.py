@@ -32,6 +32,7 @@ async def test_a_routed_core_name_is_decided_by_the_frame_not_the_core_branch(
             **run.context,
             "tool_routes": {"odoo.ask_user": ["odoo", "ask_user"]},
             "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
         }
         await db.flush()
 

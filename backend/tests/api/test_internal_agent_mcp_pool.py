@@ -77,7 +77,12 @@ async def _seed_mcp_run(
         task_id=task.id,
         state="running",
         # Listed, as a run is before it calls a tool: where its tools take a file is known.
-        context={"task": "x", "mcp_connection_id": str(conn.id), "tool_file_arguments": {}},
+        context={
+            "task": "x",
+            "mcp_connection_id": str(conn.id),
+            "tool_file_arguments": {},
+            "tool_file_connections": ["odoo"],
+        },
     )
     db.add(run)
     await db.flush()

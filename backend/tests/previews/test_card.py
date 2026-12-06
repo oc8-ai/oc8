@@ -102,6 +102,7 @@ async def _held_upload(
                 **run.context,
                 "tool_schemas": [schema],
                 "tool_file_arguments": {"files_update_content": file_arguments},
+                "tool_file_connections": ["odoo"],
             }
     _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
     code, body = await _post_tool(
@@ -260,6 +261,7 @@ async def _two_file_card(
             **run.context,
             "tool_schemas": [schema],
             "tool_file_arguments": {"files_update_content": [["file"], ["extra"]]},
+            "tool_file_connections": ["odoo"],
         }
     _, deck = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
     _, older = await _post_file(tenant, agent_id, run_id, "/workspace/output/older.pptx", DECK[1:])
