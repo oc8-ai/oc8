@@ -176,9 +176,11 @@ reactions or other non-message activities, and a message Teams delivers
 twice starts one run.
 
 Teams sends the bot every message in the teams and chats it was added to,
-not only mentions. oc8 checks each one and drops what no trigger wants; a
-very busy organisation can reach oc8's limit of 600 verified calls a minute
-per bot, after which Teams retries.
+not only mentions. oc8 checks each one and drops what no trigger wants.
+Calls Microsoft has signed count only against the bot's own limit of 600 a
+minute, not against the limit per sending address (all of Teams' calls come
+from Microsoft's few addresses); a very busy organisation can reach it, after
+which Teams retries.
 
 ## What the bot can and cannot do
 
