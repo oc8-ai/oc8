@@ -29,6 +29,7 @@ def _evict() -> None:
 _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 from mcp_bridge._user import DEFAULT_USER_ENV  # noqa: E402
+from mcp_bridge.tools import mail as mail_tools  # noqa: E402
 from mcp_bridge.tools.mail import CALL_HANDLERS, TOOLS  # noqa: E402
 
 sys.path.remove(str(PLUGIN_ROOT))
@@ -101,6 +102,12 @@ def _well_known(item: dict[str, Any]) -> dict[str, Any]:
     if item["method"] == "GET" and "/mailFolders/" in item["url"]:
         return {"id": "wk-" + item["url"].split("/mailFolders/", 1)[1].split("?", 1)[0]}
     return {}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_well_known_ids() -> None:
+    """Each test resolves the well-known folders itself."""
+    mail_tools._well_known_ids.clear()
 
 
 @pytest.fixture
@@ -193,7 +200,8 @@ async def test_create_folder_needs_a_name(fake: FakeGraph) -> None:
 async def test_list_folders_reads_a_full_page_lightly(fake: FakeGraph) -> None:
     fake.routes[("GET", f"{BASE}/mailFolders/inbox/childFolders")] = {"value": [{"id": "c"}]}
     assert await CALL_HANDLERS["mail_list_folders"]({"parentFolderId": "inbox"}) == [{"id": "c"}]
-    [call] = fake.calls
+    call = fake.calls[-1]
+    assert call.path == f"{BASE}/mailFolders/inbox/childFolders"
     assert call.params["$top"] == "100"
     assert "displayName" in call.params["$select"]
 
@@ -536,19 +544,20 @@ async def test_a_personal_token_cannot_batch_into_another_mailbox(personal: Fake
 
 # --- a move into Deleted Items is a deletion ---------------------------------
 
-_DELETING = ["deleteditems", "DeletedItems", "junkemail", "recoverableitemsdeletions",
-             "recoverableitemsroot", "recoverableitemspurges"]  # fmt: skip
+_DELETING = ["deleteditems", "DeletedItems", "junkemail"]
+_HIDDEN = ["recoverableitemsdeletions", "RecoverableItemsRoot", "recoverableitemspurges", "root"]
+_REFUSED = "deletes|outside the mailbox's visible folders"
 
 
-@pytest.mark.parametrize("folder", _DELETING)
+@pytest.mark.parametrize("folder", _DELETING + _HIDDEN)
 async def test_moving_into_a_deleting_folder_by_name_is_refused(
     fake: FakeGraph, folder: str
 ) -> None:
-    with pytest.raises(RuntimeError, match="deletes"):
+    with pytest.raises(RuntimeError, match=_REFUSED):
         await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": folder})
-    with pytest.raises(RuntimeError, match="deletes"):
+    with pytest.raises(RuntimeError, match=_REFUSED):
         await CALL_HANDLERS["mail_move"]({"messageId": "m1", "destinationFolderId": folder})
-    with pytest.raises(RuntimeError, match="deletes"):
+    with pytest.raises(RuntimeError, match=_REFUSED):
         await CALL_HANDLERS["mail_create_rule"](
             {
                 "displayName": "R",
@@ -559,7 +568,7 @@ async def test_moving_into_a_deleting_folder_by_name_is_refused(
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("folder", ["wk-deleteditems", "wk-junkemail", "wk-recoverableitemspurges"])
+@pytest.mark.parametrize("folder", ["wk-deleteditems", "wk-junkemail"])
 async def test_moving_into_a_deleting_folder_by_id_is_refused(fake: FakeGraph, folder: str) -> None:
     fake.routes[("GET", f"{BASE}/mailFolders/{folder}")] = {"id": folder}
     with pytest.raises(RuntimeError, match="deletes"):
@@ -606,7 +615,7 @@ async def test_a_folder_that_is_not_one_of_them_takes_the_mail(fake: FakeGraph) 
 
 async def test_nothing_moves_when_deleted_items_cannot_be_checked(fake: FakeGraph) -> None:
     fake.inner[("GET", f"{BASE}/mailFolders/deleteditems?$select=id")] = (500, {"error": {}})
-    with pytest.raises(RuntimeError, match="Nothing was moved"):
+    with pytest.raises(RuntimeError, match="Nothing was moved.*deleteditems"):
         await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
     assert fake.batches() == []
 
@@ -654,6 +663,85 @@ async def test_nothing_moves_when_the_top_of_the_mailbox_cannot_be_resolved(
     fake: FakeGraph,
 ) -> None:
     fake.inner[("GET", f"{BASE}/mailFolders/msgfolderroot?$select=id")] = (503, None)
-    with pytest.raises(RuntimeError, match="could not be checked"):
+    with pytest.raises(RuntimeError, match="msgfolderroot.*could not be checked"):
         await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
     assert fake.batches() == []
+
+
+def _recoverable_items(fake: FakeGraph) -> None:
+    """Recoverable Items by id: its folders sit under the mailbox's root,
+    beside the visible folders, never under msgfolderroot."""
+    fake.routes[("GET", f"{BASE}/mailFolders/rec-deletions")] = {
+        "id": "rec-deletions",
+        "parentFolderId": "rec-root",
+    }
+    fake.routes[("GET", f"{BASE}/mailFolders/rec-root")] = {
+        "id": "rec-root",
+        "parentFolderId": "mbx-root",
+    }
+    fake.routes[("GET", f"{BASE}/mailFolders/mbx-root")] = {
+        "id": "mbx-root",
+        "parentFolderId": "mbx-root",
+    }
+
+
+async def test_a_walk_that_reaches_the_mailbox_root_is_refused(fake: FakeGraph) -> None:
+    _recoverable_items(fake)
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_move_many"](
+            {"messageIds": ["m1"], "destinationFolderId": "rec-deletions"}
+        )
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_move"]({"messageId": "m1", "destinationFolderId": "rec-root"})
+    assert fake.batches() == []
+    assert not [c for c in fake.calls if c.method == "POST" and c.path != "/$batch"]
+
+
+async def test_a_destination_by_id_is_refused_while_the_lookups_are_throttled(
+    fake: FakeGraph,
+) -> None:
+    _recoverable_items(fake)
+    for name in ("msgfolderroot", "deleteditems", "junkemail"):
+        fake.inner[("GET", f"{BASE}/mailFolders/{name}?$select=id")] = (429, None)
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        await CALL_HANDLERS["mail_move_many"](
+            {"messageIds": ["m1"], "destinationFolderId": "rec-deletions"}
+        )
+    assert fake.batches() == []
+    assert not [c for c in fake.calls if c.method == "POST" and c.path != "/$batch"]
+
+
+async def test_only_the_three_well_known_folders_are_looked_up_once(fake: FakeGraph) -> None:
+    for _ in range(2):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
+    lookups = [
+        c.body["requests"]
+        for c in fake.calls
+        if c.path == "/$batch" and all("/mailFolders/" in r["url"] for r in c.body["requests"])
+    ]
+    assert len(lookups) == 1
+    assert [r["url"] for r in lookups[0]] == [
+        f"{BASE}/mailFolders/{name}?$select=id"
+        for name in ("msgfolderroot", "deleteditems", "junkemail")
+    ]
+
+
+@pytest.mark.parametrize("parent", ["recoverableitemsdeletions", "RecoverableItemsRoot", "root"])
+async def test_listing_folders_outside_the_visible_tree_is_refused_by_name(
+    fake: FakeGraph, parent: str
+) -> None:
+    with pytest.raises(RuntimeError, match="outside the mailbox's visible folders"):
+        await CALL_HANDLERS["mail_list_folders"]({"parentFolderId": parent})
+    assert fake.calls == []
+
+
+async def test_listing_folders_outside_the_visible_tree_is_refused_by_id(fake: FakeGraph) -> None:
+    _recoverable_items(fake)
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_list_folders"]({"parentFolderId": "rec-root"})
+    assert not [c for c in fake.calls if c.path.endswith("/childFolders")]
+
+
+async def test_listing_the_folders_inside_deleted_items_is_allowed(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/deleteditems/childFolders")] = {"value": []}
+    assert await CALL_HANDLERS["mail_list_folders"]({"parentFolderId": "deleteditems"}) == []
