@@ -2391,7 +2391,11 @@ async def test_parking_a_run_keeps_a_session_id_committed_mid_request(
         # Pre-cached routes, so the only run-row write this request makes is
         # the park marker itself: `_remember_routes` would otherwise lock the
         # row before the interleaved session could commit.
-        run.context = {**run.context, "tool_routes": {"create_record": ["odoo", "create_record"]}}
+        run.context = {
+            **run.context,
+            "tool_routes": {"create_record": ["odoo", "create_record"]},
+            "tool_file_arguments": {},
+        }
 
     interleaved = False
 

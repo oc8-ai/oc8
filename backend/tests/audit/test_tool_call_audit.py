@@ -633,7 +633,7 @@ async def _isolated_core_run(
             agent = await db.get(m.Agent, agent_id)
             run = await db.get(m.AgentRun, run_id)
             assert agent is not None and run is not None
-            run.context = {**run.context, "tool_routes": routes}
+            run.context = {**run.context, "tool_routes": routes, "tool_file_arguments": {}}
         agent.is_tenant_assistant = assistant
         if not with_task:
             run.task_id = None

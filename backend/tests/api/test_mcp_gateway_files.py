@@ -215,3 +215,105 @@ async def test_a_reference_that_resolves_to_no_file_of_the_run_is_refused_unheld
     assert "approval" not in text.split("If this file")[0].lower()
     assert await _approvals(app_session, tenant) == []
     assert _FileMcp.sent == []
+
+
+# --- a run whose tool list predates file references ----------------------------
+
+
+async def _forget_file_arguments(
+    app_session: AppSessionFactory, tenant: uuid.UUID, run_id: uuid.UUID
+) -> None:
+    """The run's cached tool list as a run listed before file references
+    existed left it: its routes, without where each tool takes a file."""
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert "tool_routes" in run.context
+        run.context = {k: v for k, v in run.context.items() if k != "tool_file_arguments"}
+
+
+async def test_a_run_listed_before_file_references_still_pins_a_name(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, monkeypatch)
+    await _forget_file_arguments(app_session, tenant, run_id)
+    deck = await _file(app_session, tenant, run_id, DECK)
+
+    result = await _call(tenant, agent_id, run_id, {**HELD, "file": "deck.pptx"})
+
+    assert result["isError"] is True
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {**HELD, "file": deck}
+    assert _FileMcp.sent == []
+
+
+async def test_a_run_listed_before_file_references_refuses_a_file_out_of_its_reach(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, monkeypatch)
+    await _forget_file_arguments(app_session, tenant, run_id)
+    elsewhere = await _file(app_session, tenant, uuid.uuid4(), DECK)
+
+    result = await _call(tenant, agent_id, run_id, {**HELD, "file": elsewhere})
+
+    assert result["isError"] is True
+    assert "If this file was already approved" in result["content"][0]["text"]
+    assert await _approvals(app_session, tenant) == []
+    assert _FileMcp.sent == []
+
+
+async def test_a_call_whose_file_arguments_cannot_be_told_is_refused(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant, agent_id, run_id = await _world(app_session, monkeypatch)
+    await _forget_file_arguments(app_session, tenant, run_id)
+    await _file(app_session, tenant, run_id, DECK)
+
+    async def _lists_nothing(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr("oc8.api.mcp_gateway._list_tools", _lists_nothing)
+
+    result = await _call(tenant, agent_id, run_id, {**HELD, "file": "deck.pptx"})
+
+    assert result["isError"] is True
+    assert "which of its arguments take a file" in result["content"][0]["text"]
+    assert await _approvals(app_session, tenant) == []
+    assert _FileMcp.sent == []
+
+
+async def test_an_approval_of_a_bare_name_does_not_run_whatever_carries_it_now(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call approved while its file was named by its name only (held before
+    file references were pinned) is not honoured for the file that carries
+    that name now: an approval stands for a file id, and the call is asked
+    again for the file it would really send."""
+    from oc8.agent.engine import _call_sig
+    from oc8.modelrouter import ToolCall
+
+    tenant, agent_id, run_id = await _world(app_session, monkeypatch)
+    await _forget_file_arguments(app_session, tenant, run_id)
+    by_name = {**HELD, "file": "deck.pptx"}
+    newer = await _file(app_session, tenant, run_id, NEWER)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "resolved_tool_approvals": [
+                {
+                    "sig": _call_sig(ToolCall(id="x", name="replace_file", arguments=by_name)),
+                    "tool": "replace_file",
+                    "arguments": by_name,
+                    "decision": "approve",
+                }
+            ],
+        }
+
+    result = await _call(tenant, agent_id, run_id, by_name)
+
+    assert result["isError"] is True
+    assert _FileMcp.sent == []
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {**HELD, "file": newer}

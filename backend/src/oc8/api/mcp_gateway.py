@@ -296,12 +296,14 @@ async def _remember_routes(
     )
 
 
-def _remembered_file_paths(run: m.AgentRun, advertised: str) -> list[FilePath]:
+def _remembered_file_paths(run: m.AgentRun, advertised: str) -> list[FilePath] | None:
     """Where the tool the model called as `advertised` takes a run file, as
-    the run's last `tools/list` recorded it."""
+    the run's last `tools/list` recorded it -- None when it recorded no such
+    thing at all (a listing from before file references), which is not
+    "takes no file"."""
     remembered = run.context.get("tool_file_arguments")
     if not isinstance(remembered, dict):
-        return []
+        return None
     return decode_file_paths(remembered.get(advertised))
 
 
@@ -319,7 +321,14 @@ async def _routes(
     advertised" must fail as an unknown tool, not as a missing table.
     """
     cached = run.context.get("tool_routes")
-    if isinstance(cached, dict) and cached:
+    # A table kept without where its tools take a file was listed before file
+    # references existed: listed again, so a call's files are pinned and
+    # checked (`_call_tool`) instead of passed on by whatever name they carry.
+    if (
+        isinstance(cached, dict)
+        and cached
+        and isinstance(run.context.get("tool_file_arguments"), dict)
+    ):
         return {
             str(name): Route(str(pair[0]), str(pair[1]))
             for name, pair in cached.items()
@@ -1190,8 +1199,16 @@ async def _call_tool(
     # path) is refused, before the call is decided: the decision, a held
     # approval and the call that runs name one file, never "whatever carries
     # this name later".
-    file_paths = _remembered_file_paths(run, advertised)
+    remembered_paths = _remembered_file_paths(run, advertised)
     file_refusal: str | None = None
+    if remembered_paths is None and conns:
+        # Not even listing the tools again (`_routes`) told where they take a
+        # file: refused rather than decided unpinned and unchecked.
+        file_refusal = (
+            f"oc8 could not tell which of its arguments take a file, so {advertised!r} "
+            "was not called. List the tools again and retry."
+        )
+    file_paths = remembered_paths or []
     if file_paths:
         try:
             arguments = await pin_and_check_file_arguments(arguments, file_paths, RunFiles.of(run))

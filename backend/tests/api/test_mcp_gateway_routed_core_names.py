@@ -28,7 +28,11 @@ async def test_a_routed_core_name_is_decided_by_the_frame_not_the_core_branch(
         agent_id, run_id, _t = await _seed(db, tenant, frame={"tools": {}})
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        run.context = {**run.context, "tool_routes": {"odoo.ask_user": ["odoo", "ask_user"]}}
+        run.context = {
+            **run.context,
+            "tool_routes": {"odoo.ask_user": ["odoo", "ask_user"]},
+            "tool_file_arguments": {},
+        }
         await db.flush()
 
     _code, body = await _rpc(
