@@ -38,6 +38,7 @@ from oc8.realtime.bus import get_event_bus
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.runtime.states import TERMINAL, RunState
+from oc8.tenants.activity import TenantInactive
 
 if TYPE_CHECKING:
     from oc8.auth.principal import Principal
@@ -55,6 +56,8 @@ STALL_AFTER = dt.timedelta(minutes=30)
 NO_RESULT = "No result submitted"
 STALLED = "The row's run never finished"
 TOKEN_CAP = "token_cap"
+#: Pause reason of a batch whose organisation may not run work right now.
+TENANT_INACTIVE = "tenant_inactive"
 NO_FROZEN_VERSION = "batch has no frozen version"
 NO_CREATOR = "the batch's creator is no longer a member"
 
@@ -222,17 +225,24 @@ async def _end_batch(
 # ------------------------------------------------------------- advancing
 
 
-async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> None:
-    """Start the next attempt of `row`. Commits (`enqueue_run`): the row is
-    `running` in the same commit as its run, and learns the run's id right
-    after -- `record_run` adopts a run that ended in between."""
+async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> bool:
+    """Start the next attempt of `row`. The caller holds the batch's lock.
+    COMMITS twice: first the row as `running` -- with whatever the caller
+    recorded, so a row that just ended stays recorded whatever starting the
+    next one does -- then its run (`enqueue_run`). A row that is `running`
+    stops any other recorder from starting a row meanwhile; `record_run` and
+    the sweep adopt a run that ends before the row learns its id.
+
+    True when the batch stops here (a row started, or the batch paused or
+    ended); False when this row could not start and was failed, so the
+    caller moves on to the next one."""
     if batch.agent_version_id is None:
         # Never run an unpinned version: the rows would run whatever is
         # published at that moment, not what the batch was started with.
         row.status = "failed"
         row.error = NO_FROZEN_VERSION
         await _end_batch(db, batch, "failed", error=NO_FROZEN_VERSION)
-        return
+        return True
     context = batch_context(batch=batch, row=row)
     if row.rehearsal:
         context = {"rehearsal": {"batch_row_id": str(row.id)}, **context}
@@ -243,7 +253,7 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
             row.status = "failed"
             row.error = NO_CREATOR
             await _end_batch(db, batch, "failed", error=NO_CREATOR)
-            return
+            return True
         context = context | {
             "originating_operator": member.subject,
             "on_behalf_of": str(member.id),
@@ -252,18 +262,83 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
     row.status = "running"
     row.attempts += 1
     row.agent_run_id = None
-    run, _published = await enqueue_run(
-        db,
-        tenant_id=batch.tenant_id,
-        agent_id=batch.agent_id,
-        context=context,
-        source=source,
-        idempotency_key=_run_key(batch, row),
-        agent_version_id=batch.agent_version_id,
-    )
+    key = _run_key(batch, row)
+    await db.commit()
     await _rebind(db, batch.tenant_id)
+    try:
+        run, _published = await enqueue_run(
+            db,
+            tenant_id=batch.tenant_id,
+            agent_id=batch.agent_id,
+            context=context,
+            source=source,
+            idempotency_key=key,
+            agent_version_id=batch.agent_version_id,
+        )
+    except TenantInactive:
+        # Raised before any query: the organisation may not run work now. The
+        # row goes back unchanged; a running batch pauses with the reason so
+        # its page says why, and a rehearsal waits for the sweep, which only
+        # visits organisations that may run.
+        return await _put_back(db, batch, row)
+    except Exception as exc:
+        ids = {"tenant_id": batch.tenant_id, "batch_id": batch.id, "row_id": row.id}
+        logger.warning("batch %s: could not start row %s", ids["batch_id"], ids["row_id"])
+        await db.rollback()
+        return await _start_failed(db, **ids, key=key, exc=exc)
+    await _rebind(db, batch.tenant_id)
+    locked = await _lock_batch(db, batch.id)
     row.agent_run_id = run.id
     await db.flush()
+    if locked is not None and locked.status == "cancelled":
+        # Cancelled while the run was being created: it found no run to stop.
+        await _cancel_runs(db, locked, [run])
+    return True
+
+
+async def _put_back(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) -> bool:
+    locked = await _lock_batch(db, batch.id)
+    fresh = await _lock_row(db, row.id)
+    if locked is None or fresh is None:
+        return True
+    if fresh.status == "running" and fresh.agent_run_id is None:
+        fresh.status = "queued"
+        fresh.attempts -= 1
+    if locked.status == "running":
+        locked.status = "paused"
+        locked.pause_reason = TENANT_INACTIVE
+    await db.flush()
+    return True
+
+
+async def _start_failed(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    batch_id: uuid.UUID,
+    row_id: uuid.UUID,
+    key: str,
+    exc: Exception,
+) -> bool:
+    """Starting a row raised, and the session was rolled back (so the ids
+    come as plain values: the rollback expired every loaded object). The run
+    may exist all the same (committed, but not put on the queue: the
+    reconciler re-publishes it), and then the row keeps it; otherwise the row
+    fails, so one bad row never wedges the batch."""
+    await _rebind(db, tenant_id)
+    locked = await _lock_batch(db, batch_id)
+    fresh = await _lock_row(db, row_id)
+    if locked is None or fresh is None or fresh.status != "running":
+        return True
+    run_id = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
+    if run_id is not None:
+        fresh.agent_run_id = run_id
+        await db.flush()
+        return True
+    fresh.status = "failed"
+    fresh.error = f"Could not start the row: {type(exc).__name__}"
+    await db.flush()
+    return locked.status not in ("running", "rehearsing")
 
 
 async def _next_queued(
@@ -287,41 +362,48 @@ async def _next_queued(
 async def _advance(db: AsyncSession, batch: m.AgentBatch) -> bool:
     """Start the next row, or end the stage with none left. The caller holds
     the batch's row lock. Rows `waiting` for a person never hold up the next
-    row; the batch completes only once they have ended too. True when it
-    changed anything."""
-    if batch.status == "rehearsing":
-        counts = await _counts(db, batch.id, rehearsal=True)
-        if counts.get("running"):
-            return False
-        row = await _next_queued(db, batch.id, rehearsal=True)
-        if row is not None:
-            await _enqueue(db, batch, row)
-            return True
-        if counts.get("waiting"):
-            return False
-        batch.status = "ready"
-        await db.flush()
-        return True
-    if batch.status != "running":
-        return False
-    counts = await _counts(db, batch.id, rehearsal=False)
-    if counts.get("running"):
-        return False
-    if counts.get("queued"):
-        if await tokens_used(db, batch.id) >= batch.token_cap:
-            batch.status = "paused"
-            batch.pause_reason = TOKEN_CAP
+    row; the batch completes only once they have ended too. A row that could
+    not start is failed and the next one tried. True when it changed
+    anything."""
+    changed = False
+    while True:
+        if batch.status == "rehearsing":
+            counts = await _counts(db, batch.id, rehearsal=True)
+            if counts.get("running"):
+                return changed
+            row = await _next_queued(db, batch.id, rehearsal=True)
+            if row is not None:
+                if await _enqueue(db, batch, row):
+                    return True
+                changed = True
+                continue
+            if counts.get("waiting"):
+                return changed
+            batch.status = "ready"
             await db.flush()
             return True
-        row = await _next_queued(db, batch.id, rehearsal=False)
-        if row is None:
-            return False
-        await _enqueue(db, batch, row)
+        if batch.status != "running":
+            return changed
+        counts = await _counts(db, batch.id, rehearsal=False)
+        if counts.get("running"):
+            return changed
+        if counts.get("queued"):
+            if await tokens_used(db, batch.id) >= batch.token_cap:
+                batch.status = "paused"
+                batch.pause_reason = TOKEN_CAP
+                await db.flush()
+                return True
+            row = await _next_queued(db, batch.id, rehearsal=False)
+            if row is None:
+                return changed
+            if await _enqueue(db, batch, row):
+                return True
+            changed = True
+            continue
+        if counts.get("waiting"):
+            return changed
+        await _end_batch(db, batch, "completed")
         return True
-    if counts.get("waiting"):
-        return False
-    await _end_batch(db, batch, "completed")
-    return True
 
 
 # ----------------------------------------------------------------- actions
@@ -488,6 +570,22 @@ async def resume(db: AsyncSession, batch: m.AgentBatch) -> None:
     await _commit(db, locked)
 
 
+async def _cancel_runs(
+    db: AsyncSession,
+    batch: m.AgentBatch,
+    runs: list[m.AgentRun],
+    *,
+    principal: Principal | None = None,
+    member_id: uuid.UUID | None = None,
+) -> None:
+    from oc8.runtime.cancellation import record_operator_cancel
+
+    for run in runs:
+        await record_operator_cancel(
+            db, run=run, principal=principal, actor_id=member_id or batch.cancelled_by
+        )
+
+
 async def cancel(
     db: AsyncSession,
     batch: m.AgentBatch,
@@ -497,8 +595,6 @@ async def cancel(
 ) -> None:
     """Stop the batch: cancel every run of it still going (waiting ones too)
     and skip every row that has not ended. Commits."""
-    from oc8.runtime.cancellation import record_operator_cancel
-
     locked = await _lock_batch(db, batch.id)
     assert locked is not None
     batch = locked
@@ -520,8 +616,7 @@ async def cancel(
         .scalars()
         .all()
     )
-    for run in live_runs:
-        await record_operator_cancel(db, run=run, principal=principal, actor_id=member_id)
+    await _cancel_runs(db, batch, list(live_runs), principal=principal, member_id=member_id)
     open_rows = (
         (
             await db.execute(
@@ -738,9 +833,10 @@ async def sweep_all_batches() -> None:
     """`sweep_batches` in every active tenant; one tenant's failure does not
     stop the others. One tick of the run worker's housekeeping."""
     from oc8.db.session import tenant_session
-    from oc8.triggers.scheduler import list_active_tenant_ids
+    from oc8.triggers.scheduler import list_runnable_tenant_ids
 
-    for tenant_id in await list_active_tenant_ids():
+    # Only organisations that may run: starting a row elsewhere would refuse.
+    for tenant_id in await list_runnable_tenant_ids():
         try:
             async with tenant_session(tenant_id) as db:
                 await sweep_batches(db)
@@ -780,6 +876,7 @@ __all__ = [
     "REHEARSAL_ROWS",
     "STALLED",
     "STALL_AFTER",
+    "TENANT_INACTIVE",
     "TOKEN_CAP",
     "BatchIncomplete",
     "BatchStateError",

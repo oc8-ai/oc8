@@ -644,3 +644,77 @@ async def test_a_batch_run_ending_schedules_its_recording(
         await RunRepository(db).transition(other, RunState.DONE)
         await db.commit()
     assert scheduled == [run.id]
+
+
+async def test_an_inactive_organisation_pauses_the_batch_and_keeps_the_ended_row(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Starting the next row is refused while the organisation may not run:
+    the row that just ended stays recorded, the next one goes back as it was
+    and the batch pauses with the reason, instead of failing every tick."""
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+
+    async def inactive(_tenant_id: uuid.UUID) -> bool:
+        return False
+
+    monkeypatch.setattr("oc8.runtime.intake.tenant_may_run", inactive)
+    await _end(app_session, run, result={"Score": 4})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "queued", "queued"]
+    assert rows[0].result == {"Score": 4}
+    assert [r.attempts for r in rows] == [1, 0, 0]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.TENANT_INACTIVE)
+    with caplog.at_level("WARNING", logger="oc8.batches.driver"):
+        async with app_session(agent.tenant_id) as db:
+            await sweep_batches(db)
+    assert caplog.records == []
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+    # Resuming while still inactive pauses again; once it may run, it runs.
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await resume(db, live)
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.TENANT_INACTIVE)
+    monkeypatch.undo()
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await resume(db, live)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "running", "queued"]
+    assert rows[1].attempts == 1
+
+
+async def test_a_row_that_cannot_start_fails_alone(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    real = driver.enqueue_run
+    calls = 0
+
+    async def flaky(*a: Any, **k: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("queue unavailable")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(driver, "enqueue_run", flaky)
+    await _end(app_session, run, result={"Score": 4})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "failed", "running"]
+    assert rows[1].error == "Could not start the row: RuntimeError"
+    assert rows[0].result == {"Score": 4}
+    assert len(await _runs(app_session, agent.tenant_id)) == 2
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "running"

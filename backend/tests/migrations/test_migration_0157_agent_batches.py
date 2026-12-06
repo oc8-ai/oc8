@@ -54,6 +54,32 @@ def _accepts_batch(conn: sa.Connection) -> bool:
         conn.execute(sa.text("ROLLBACK TO SAVEPOINT s"))
 
 
+def _accepts_pause_reason(conn: sa.Connection, reason: str) -> bool:
+    conn.execute(sa.text("SAVEPOINT p"))
+    try:
+        conn.execute(
+            sa.text(
+                "INSERT INTO agent_batch (id, tenant_id, agent_id, created_by, name, status, "
+                "pause_reason, columns, token_cap, source_key, source_filename, "
+                "source_content_type) VALUES (:i, :t, :a, :c, 'b', 'paused', :r, '[]', 1, "
+                "'k', 'f', 'text/csv')"
+            ),
+            {
+                "i": uuid.uuid4(),
+                "t": uuid.uuid4(),
+                "a": uuid.uuid4(),
+                "c": uuid.uuid4(),
+                "r": reason,
+            },
+        )
+        return True
+    except sa.exc.IntegrityError as err:
+        assert "ck_agent_batch_pause_reason" in str(err)
+        return False
+    finally:
+        conn.execute(sa.text("ROLLBACK TO SAVEPOINT p"))
+
+
 def test_upgrade_creates_the_tables_and_downgrade_removes_them(pg_url: str) -> None:
     engine = sa.create_engine(pg_url)
     module = _module()
@@ -65,6 +91,10 @@ def test_upgrade_creates_the_tables_and_downgrade_removes_them(pg_url: str) -> N
             module.upgrade()
             made = _tables(conn)
             accepted = _accepts_batch(conn)
+            reasons = {
+                r: _accepts_pause_reason(conn, r)
+                for r in ("manual", "token_cap", "tenant_inactive", "tired")
+            }
             module.upgrade()  # idempotent
         conn.rollback()
     engine.dispose()
@@ -72,3 +102,9 @@ def test_upgrade_creates_the_tables_and_downgrade_removes_them(pg_url: str) -> N
     assert refused
     assert made == _TABLES
     assert accepted
+    assert reasons == {
+        "manual": True,
+        "token_cap": True,
+        "tenant_inactive": True,
+        "tired": False,
+    }

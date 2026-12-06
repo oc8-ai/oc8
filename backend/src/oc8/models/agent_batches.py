@@ -62,7 +62,7 @@ class AgentBatch(Base, PkMixin, TenantMixin, TimestampMixin):
             name="ck_agent_batch_status",
         ),
         CheckConstraint(
-            "pause_reason IS NULL OR pause_reason IN ('manual','token_cap')",
+            "pause_reason IS NULL OR pause_reason IN ('manual','token_cap','tenant_inactive')",
             name="ck_agent_batch_pause_reason",
         ),
     )
