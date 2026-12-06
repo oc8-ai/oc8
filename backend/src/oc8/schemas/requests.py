@@ -1276,6 +1276,9 @@ class BoardShareRequest(CamelModel):
     department_id: uuid.UUID | None = None
 
 
+MAX_BATCH_TOKEN_CAP = 100_000_000
+
+
 class AgentBatchUpdateRequest(CamelModel):
     """Only the fields sent change (`model_fields_set`). The route decides
     which ones the batch's state still allows."""
@@ -1283,7 +1286,7 @@ class AgentBatchUpdateRequest(CamelModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     instruction: str | None = Field(default=None, max_length=20_000)
     result_columns: list[dict[str, Any]] | None = Field(default=None, max_length=50)
-    token_cap: int | None = Field(default=None, ge=1_000)
+    token_cap: int | None = Field(default=None, ge=1_000, le=MAX_BATCH_TOKEN_CAP)
 
 
 class AgentBatchStartRequest(CamelModel):

@@ -16,6 +16,7 @@ import re
 import uuid
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -60,7 +61,11 @@ from oc8.schemas.dto import (
     AgentBatchRowDTO,
 )
 from oc8.schemas.paging import Page
-from oc8.schemas.requests import AgentBatchStartRequest, AgentBatchUpdateRequest
+from oc8.schemas.requests import (
+    MAX_BATCH_TOKEN_CAP,
+    AgentBatchStartRequest,
+    AgentBatchUpdateRequest,
+)
 from oc8.storage import s3
 
 router = APIRouter()
@@ -216,6 +221,7 @@ async def _batch_dtos(
         .scalars()
         .all()
     }
+    startable = agent_runnable_in(await resolve_start_reach(request, db, actor), agent)
     cancel_all = (
         await run_reachable_agent(
             db,
@@ -274,7 +280,7 @@ async def _batch_dtos(
                     name=(creator.display_name or creator.subject) if creator else "",
                 ),
                 may_control=mine or cancel_all,
-                may_edit=mine and batch.status in _CAP_EDITABLE,
+                may_edit=mine and startable and batch.status in _CAP_EDITABLE,
                 created_at=batch.created_at.isoformat(),
                 started_at=batch.started_at.isoformat() if batch.started_at else None,
                 finished_at=batch.finished_at.isoformat() if batch.finished_at else None,
@@ -338,6 +344,17 @@ async def _run_action(db: DbSession, call: Any) -> None:
 def _safe_filename(name: str, fallback: str) -> str:
     cleaned = re.sub(r'[\x00-\x1f"\\/;]+', "_", name).strip()
     return cleaned or fallback
+
+
+def _attachment(filename: str) -> dict[str, str]:
+    """A Content-Disposition that survives any name: an ASCII fallback in
+    `filename` and the real one percent-encoded in `filename*` (RFC 6266)."""
+    ascii_name = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    return {
+        "Content-Disposition": (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
+        )
+    }
 
 
 # ------------------------------------------------------------------ routes
@@ -407,7 +424,7 @@ async def create_agent_batch(
         created_by=actor.member.id,
         name=title,
         columns=parsed.columns,
-        token_cap=_TOKENS_PER_ROW * len(parsed.rows),
+        token_cap=min(_TOKENS_PER_ROW * len(parsed.rows), MAX_BATCH_TOKEN_CAP),
         source_key=source_key,
         source_filename=filename,
         source_content_type=parsed.content_type,
@@ -442,9 +459,9 @@ async def update_agent_batch(
     body: AgentBatchUpdateRequest,
     request: Request,
     db: DbSession,
-    actor: _RunViewer,
+    actor: _RunStarter,
 ) -> AgentBatchDTO:
-    agent = await _agent_in_view_reach(request, db, actor, agent_id)
+    agent = await _agent_in_start_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id, lock=True)
     _require_creator(actor, batch)
     sent = body.model_fields_set
@@ -677,7 +694,7 @@ async def download_agent_batch(
     return Response(
         content=data,
         media_type=_XLSX_TYPE if format == "xlsx" else _CSV_TYPE,
-        headers={"Content-Disposition": f'attachment; filename="{filename}-results.{format}"'},
+        headers=_attachment(f"{filename}-results.{format}"),
     )
 
 
@@ -687,11 +704,14 @@ async def download_agent_batch_source(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
-    data = await s3.get_object(batch.source_key)
+    try:
+        data = await s3.get_object(batch.source_key)
+    except Exception as exc:
+        raise _fail(status.HTTP_404_NOT_FOUND, "source_missing") from exc
     await _audit(db, actor, "agent_batch.source_download", agent, batch)
     filename = _safe_filename(batch.source_filename, "source")
     return Response(
         content=data,
         media_type=batch.source_content_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=_attachment(filename),
     )

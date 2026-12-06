@@ -218,6 +218,10 @@ async def test_patch_rejects_unknown_columns(app_session: AppSessionFactory) -> 
         assert ok.json()["tokenCap"] == 5000
         low = await client.patch(url, json={"tokenCap": 10}, headers=_h(world, "anna"))
         assert low.status_code == 422
+        high = await client.patch(url, json={"tokenCap": 100_000_001}, headers=_h(world, "anna"))
+        assert high.status_code == 422
+        top = await client.patch(url, json={"tokenCap": 100_000_000}, headers=_h(world, "anna"))
+        assert top.status_code == 200
 
 
 async def test_a_change_in_ready_returns_to_draft(app_session: AppSessionFactory) -> None:
@@ -404,7 +408,9 @@ async def test_download_is_audited_and_aligned(app_session: AppSessionFactory) -
             headers={**_h(world, "vera"), "Origin": "https://app.example"},
         )
         assert res.status_code == 200, res.text
-        assert res.headers["content-disposition"] == 'attachment; filename="Leads-results.csv"'
+        assert res.headers["content-disposition"].startswith(
+            'attachment; filename="Leads-results.csv"'
+        )
         table = list(csv.reader(io.StringIO(res.content.decode("utf-8-sig"))))
         assert table[0] == ["Company", "Score", "Status", "Error", "Run"]
         assert [r[0] for r in table[1:]] == ["Co 0", "Co 1", "Co 2"]
@@ -415,7 +421,9 @@ async def test_download_is_audited_and_aligned(app_session: AppSessionFactory) -
             f"/api/v1/agents/{world.agent}/batches/{bid}/download", headers=_h(world, "vera")
         )
         assert xlsx.status_code == 200
-        assert xlsx.headers["content-disposition"].endswith('-results.xlsx"')
+        assert xlsx.headers["content-disposition"].startswith(
+            'attachment; filename="Leads-results.xlsx"'
+        )
     async with app_session(world.tenant) as db:
         events = (
             (
@@ -469,3 +477,77 @@ async def test_history_filter_by_source(app_session: AppSessionFactory) -> None:
         assert [r["id"] for r in res.json()["items"]] == [batch_id]
         both = await client.get(f"/api/v1/agents/{world.agent}/runs", headers=_h(world, "vera"))
         assert both.json()["totalCount"] == 2
+
+
+async def test_downloads_survive_a_non_ascii_name(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="completed")
+    async with app_session(world.tenant) as db:
+        batch = await db.get(m.AgentBatch, bid)
+        assert batch is not None
+        batch.name = "Leads \u2013 März 東京 🚀"
+        batch.source_filename = "Märzliste.csv"
+        batch.source_key = f"{world.tenant}/agent_batch/{bid}/src.csv"
+        await db.flush()
+    await s3.put_object(f"{world.tenant}/agent_batch/{bid}/src.csv", b"a\n1\n", "text/csv")
+    base = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        for url in (f"{base}/download?format=csv", f"{base}/download", f"{base}/source"):
+            res = await client.get(url, headers=_h(world, "vera"))
+            assert res.status_code == 200, (url, res.text)
+            header = res.headers["content-disposition"]
+            assert "filename*=UTF-8''" in header
+            header.encode("ascii")
+        assert "M%C3%A4rz" in res.headers["content-disposition"]
+
+
+async def test_a_missing_source_is_404(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world)
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/source", headers=_h(world, "vera")
+        )
+        assert res.status_code == 404, res.text
+        assert res.json()["detail"] == {"error": "source_missing"}
+
+
+async def test_a_crafted_upload_filename_is_sanitised(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    evil = '../x/"evil\r\nX: y.csv'
+    async with _http() as client:
+        res = await _upload(client, world, _CSV.encode(), name=evil)
+        assert res.status_code == 201, res.text
+        bid = res.json()["id"]
+        async with app_session(world.tenant) as db:
+            batch = await db.get(m.AgentBatch, uuid.UUID(bid))
+            assert batch is not None
+            key = batch.source_key
+        prefix = f"{world.tenant}/agent_batch/{bid}/"
+        assert key.startswith(prefix)
+        tail = key[len(prefix) :]
+        assert "/" not in tail and ".." not in tail
+        assert not any(c in tail for c in '"\r\n\\')
+        for path in ("source", "download?format=csv"):
+            got = await client.get(
+                f"/api/v1/agents/{world.agent}/batches/{bid}/{path}", headers=_h(world, "anna")
+            )
+            assert got.status_code == 200, got.text
+            header = got.headers["content-disposition"]
+            assert "\r" not in header and "\n" not in header
+            assert header.count('"') == 2
+
+
+async def test_a_creator_who_lost_start_reach_cannot_edit(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="draft")
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    # Anna, now holding a role without run:start.
+    token = get_identity_provider().mint(tenant_id=world.tenant, subject="anna", role="auditor")
+    demoted = {"Authorization": f"Bearer {token}"}
+    async with _http() as client:
+        res = await client.patch(url, json={"name": "x"}, headers=demoted)
+        assert res.status_code == 403, res.text
+        seen = await client.get(url, headers=demoted)
+        assert seen.status_code == 200
+        assert seen.json()["mayEdit"] is False
