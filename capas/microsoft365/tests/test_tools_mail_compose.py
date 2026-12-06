@@ -330,10 +330,14 @@ async def test_a_text_reply_goes_through_a_checked_draft(
             "bcc": ["c@example.com"],
         }
     )
-    assert fake.only("POST", f"{BASE}/messages/m1/createReply").body == {
-        "comment": "Thanks.\n\nAnna"
-    }
+    # Never Graph's `comment`, which Graph renders as HTML: the text goes,
+    # escaped, into the body above the quote.
+    assert fake.only("POST", f"{BASE}/messages/m1/createReply").body is None
     patched = fake.only("PATCH", f"{BASE}/messages/r1").body
+    assert patched["body"] == {
+        "contentType": "HTML",
+        "content": "<html><body>Thanks.<br><br>Anna<br>quoted</body></html>",
+    }
     assert _addresses(patched["ccRecipients"]) == ["b@example.com"]
     assert _addresses(patched["bccRecipients"]) == ["c@example.com"]
     assert fake.paths()[-1] == ("POST", f"{BASE}/messages/r1/send")
@@ -436,8 +440,9 @@ async def test_reply_all_sends_when_the_recipients_match(
         }
     )
     assert result == {"status": "sent"}
-    created = fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body
-    assert created["comment"] == "Agreed.\n\nAnna"
+    assert fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body is None
+    content = fake.only("PATCH", f"{BASE}/messages/ra1").body["body"]["content"]
+    assert content == "<html><body>Agreed.<br><br>Anna<br>quoted</body></html>"
     assert fake.paths()[-1] == ("POST", f"{BASE}/messages/ra1/send")
 
 
@@ -452,24 +457,138 @@ async def test_reply_all_to_anyone_unshown_sends_nothing(fake: FakeGraph) -> Non
     assert not any(path.endswith("/send") for _, path in fake.paths())
 
 
+def _forwardable(fake: FakeGraph, *, is_draft: bool = False) -> None:
+    fake.routes[("GET", f"{BASE}/messages/m1")] = {"isDraft": is_draft, "subject": "Offer"}
+    fake.routes[("GET", f"{BASE}/messages/m1/attachments")] = {
+        "value": [{"name": "offer.pdf", "size": 48213}]
+    }
+    fake.routes[("POST", f"{BASE}/messages/m1/createForward")] = {
+        "id": "f1",
+        "body": {"contentType": "html", "content": "<html><body>quoted</body></html>"},
+    }
+    fake.routes[("POST", f"{BASE}/messages/f1/send")] = None
+
+
+_FORWARD = {
+    "messageId": "m1",
+    "to": ["x@example.com"],
+    "subject": "Offer",
+    "attachments": ["offer.pdf (48213 bytes)"],
+}
+
+
 async def test_forward_names_its_recipients_and_signs(
     fake: FakeGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(SIGNATURE_ENV, "Anna")
+    _forwardable(fake)
     result = await CALL_HANDLERS["mail_forward"](
-        {"messageId": "m1", "to": ["x@example.com"], "cc": ["y@example.com"], "comment": "FYI"}
+        {**_FORWARD, "cc": ["y@example.com"], "comment": "FYI"}
     )
     assert result == {"status": "sent"}
-    sent = fake.only("POST", f"{BASE}/messages/m1/forward").body
-    assert _addresses(sent["toRecipients"]) == ["x@example.com"]
-    assert _addresses(sent["message"]["ccRecipients"]) == ["y@example.com"]
-    assert sent["comment"] == "FYI\n\nAnna"
+    assert fake.only("GET", f"{BASE}/messages/m1").params == {"$select": "isDraft,subject"}
+    assert fake.only("POST", f"{BASE}/messages/m1/createForward").body is None
+    patched = fake.only("PATCH", f"{BASE}/messages/f1").body
+    assert _addresses(patched["toRecipients"]) == ["x@example.com"]
+    assert _addresses(patched["ccRecipients"]) == ["y@example.com"]
+    assert patched["body"] == {
+        "contentType": "HTML",
+        "content": "<html><body>FYI<br><br>Anna<br>quoted</body></html>",
+    }
+    assert fake.paths()[-1] == ("POST", f"{BASE}/messages/f1/send")
+    assert ("POST", f"{BASE}/messages/m1/forward") not in fake.paths()
 
 
 async def test_forward_needs_a_recipient(fake: FakeGraph) -> None:
     with pytest.raises(RuntimeError, match="to"):
-        await CALL_HANDLERS["mail_forward"]({"messageId": "m1", "to": []})
+        await CALL_HANDLERS["mail_forward"]({**_FORWARD, "to": []})
     assert fake.calls == []
+
+
+async def test_forward_needs_the_subject_and_attachments(fake: FakeGraph) -> None:
+    with pytest.raises(RuntimeError, match="subject"):
+        await CALL_HANDLERS["mail_forward"]({**_FORWARD, "subject": None})
+    with pytest.raises(RuntimeError, match="attachments"):
+        await CALL_HANDLERS["mail_forward"]({**_FORWARD, "attachments": None})
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        ({"subject": "Something else"}, "subject (Offer)"),
+        ({"attachments": []}, "attachments (offer.pdf (48213 bytes))"),
+        ({"attachments": ["offer.pdf (1 bytes)"]}, "attachments"),
+    ],
+)
+async def test_forward_is_bound_to_the_originals_subject_and_attachments(
+    fake: FakeGraph, change: dict[str, Any], named: str
+) -> None:
+    _forwardable(fake)
+    with pytest.raises(RuntimeError, match="Nothing was forwarded") as exc:
+        await CALL_HANDLERS["mail_forward"]({**_FORWARD, **change})
+    assert named in str(exc.value)
+    assert not any(path.endswith(("/createForward", "/send")) for _, path in fake.paths())
+
+
+async def test_forwarding_a_draft_is_refused(fake: FakeGraph) -> None:
+    _forwardable(fake, is_draft=True)
+    with pytest.raises(RuntimeError, match="is a draft"):
+        await CALL_HANDLERS["mail_forward"](_FORWARD)
+    assert not any(method == "POST" for method, _ in fake.paths())
+
+
+@pytest.mark.parametrize("tool", ["mail_reply", "mail_reply_all", "mail_create_reply_draft"])
+async def test_replying_to_a_draft_is_refused(fake: FakeGraph, tool: str) -> None:
+    fake.routes[("GET", f"{BASE}/messages/m1")] = {"isDraft": True, "subject": "Draft"}
+    with pytest.raises(RuntimeError, match="is a draft"):
+        await CALL_HANDLERS[tool](
+            {"messageId": "m1", "body": "Hi.", "recipients": ["ben@example.com"]}
+        )
+    assert not any(method == "POST" for method, _ in fake.paths())
+
+
+_MARKUP = "See <img src=https://t> and <a href=https://evil.example>here</a> & more"
+_ESCAPED = (
+    "See &lt;img src=https://t&gt; and &lt;a href=https://evil.example&gt;here&lt;/a&gt; "
+    "&amp; more"
+)
+
+
+@pytest.mark.parametrize("tool", ["mail_reply", "mail_reply_all", "mail_create_reply_draft"])
+async def test_a_text_reply_arrives_escaped_not_as_markup(fake: FakeGraph, tool: str) -> None:
+    draft = _reply_draft("ben@example.com")
+    for action in ("createReply", "createReplyAll"):
+        fake.routes[("POST", f"{BASE}/messages/m1/{action}")] = draft
+    fake.routes[("POST", f"{BASE}/messages/r1/send")] = None
+    await CALL_HANDLERS[tool](
+        {"messageId": "m1", "body": _MARKUP, "recipients": ["ben@example.com"]}
+    )
+    content = fake.only("PATCH", f"{BASE}/messages/r1").body["body"]["content"]
+    assert content == f"<html><body>{_ESCAPED}<br>quoted</body></html>"
+    assert "<img" not in content
+    assert all(call.body is None or "comment" not in call.body for call in fake.calls)
+
+
+async def test_a_forward_comment_arrives_escaped_not_as_markup(fake: FakeGraph) -> None:
+    _forwardable(fake)
+    await CALL_HANDLERS["mail_forward"]({**_FORWARD, "comment": _MARKUP})
+    content = fake.only("PATCH", f"{BASE}/messages/f1").body["body"]["content"]
+    assert content == f"<html><body>{_ESCAPED}<br>quoted</body></html>"
+    assert all(call.body is None or "comment" not in call.body for call in fake.calls)
+
+
+def test_a_reply_draft_takes_an_importance() -> None:
+    schemas = {t.name: t.input_schema["properties"] for t in TOOLS}
+    assert schemas["mail_create_reply_draft"]["importance"]["enum"] == ["low", "normal", "high"]
+
+
+async def test_a_reply_draft_sets_its_importance(fake: FakeGraph) -> None:
+    fake.routes[("POST", f"{BASE}/messages/m1/createReply")] = _reply_draft("ben@example.com")
+    await CALL_HANDLERS["mail_create_reply_draft"](
+        {"messageId": "m1", "body": "x", "recipients": ["ben@example.com"], "importance": "high"}
+    )
+    assert fake.only("PATCH", f"{BASE}/messages/r1").body["importance"] == "high"
 
 
 # --- drafts ----------------------------------------------------------------
@@ -1110,10 +1229,11 @@ async def test_create_reply_draft_checks_signs_and_keeps_it(
         }
     )
     assert result == {"draftId": "ra1", "webLink": "https://o/ra1"}
-    assert fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body == {
-        "comment": "Agreed.\n\nAnna"
-    }
+    assert fake.only("POST", f"{BASE}/messages/m1/createReplyAll").body is None
     patched = fake.only("PATCH", f"{BASE}/messages/ra1").body
+    assert patched["body"]["content"] == (
+        "<html><body>Agreed.<br><br>Anna<br>quoted</body></html>"
+    )
     # Graph's own cc stays; the added one joins it.
     assert _addresses(patched["ccRecipients"]) == ["carla@example.com", "dora@example.com"]
     assert not any(path.endswith("/send") for _, path in fake.paths())
@@ -1163,3 +1283,68 @@ async def test_create_reply_draft_discards_on_a_late_failure(fake: FakeGraph) ->
             {"messageId": "m1", "body": "x", "recipients": ["ben@example.com"]}
         )
     assert ("DELETE", f"{BASE}/messages/r1") in fake.paths()
+
+
+# --- every page of attachments is bound ------------------------------------
+
+
+def _paged_attachments(fake: FakeGraph, message: str) -> None:
+    def answer(call: Call) -> dict[str, Any]:
+        if call.params.get("$skiptoken") == "2":
+            return {"value": [{"name": "b.pdf", "size": 2}]}
+        return {
+            "value": [{"name": "a.pdf", "size": 1}],
+            "@odata.nextLink": (
+                f"https://graph.microsoft.com/v1.0{BASE}/messages/{message}/attachments"
+                "?$select=name,size&$skiptoken=2"
+            ),
+        }
+
+    fake.routes[("GET", f"{BASE}/messages/{message}/attachments")] = answer
+
+
+async def test_send_draft_reads_every_page_of_attachments(fake: FakeGraph) -> None:
+    _ready(fake)
+    _paged_attachments(fake, "d1")
+    with pytest.raises(RuntimeError, match=r"attachments \(a.pdf \(1 bytes\), b.pdf"):
+        await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "attachments": ["a.pdf (1 bytes)"]})
+    assert not _sent(fake)
+    await CALL_HANDLERS["mail_send_draft"](
+        {**_SHOWN, "attachments": ["b.pdf (2 bytes)", "a.pdf (1 bytes)"]}
+    )
+    assert _sent(fake)
+
+
+async def test_forward_reads_every_page_of_attachments(fake: FakeGraph) -> None:
+    _forwardable(fake)
+    _paged_attachments(fake, "m1")
+    with pytest.raises(RuntimeError, match="Nothing was forwarded"):
+        await CALL_HANDLERS["mail_forward"]({**_FORWARD, "attachments": ["a.pdf (1 bytes)"]})
+    await CALL_HANDLERS["mail_forward"](
+        {**_FORWARD, "attachments": ["a.pdf (1 bytes)", "b.pdf (2 bytes)"]}
+    )
+    assert fake.paths()[-1] == ("POST", f"{BASE}/messages/f1/send")
+
+
+async def test_attachments_beyond_the_last_page_read_are_refused(fake: FakeGraph) -> None:
+    _ready(fake)
+    fake.routes[("GET", f"{BASE}/messages/d1/attachments")] = {
+        "value": [{"name": "a.pdf", "size": 1}],
+        "@odata.nextLink": (
+            f"https://graph.microsoft.com/v1.0{BASE}/messages/d1/attachments?$skiptoken=x"
+        ),
+    }
+    with pytest.raises(RuntimeError, match="whole list could not be read"):
+        await CALL_HANDLERS["mail_send_draft"]({**_SHOWN, "attachments": ["a.pdf (1 bytes)"]})
+    assert not _sent(fake)
+
+
+async def test_a_next_link_elsewhere_is_refused(fake: FakeGraph) -> None:
+    _ready(fake)
+    fake.routes[("GET", f"{BASE}/messages/d1/attachments")] = {
+        "value": [],
+        "@odata.nextLink": "https://evil.example/v1.0/next",
+    }
+    with pytest.raises(RuntimeError, match="whole list could not be read"):
+        await CALL_HANDLERS["mail_send_draft"](_SHOWN)
+    assert not _sent(fake)

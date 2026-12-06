@@ -179,7 +179,8 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
             "value": [],
             "@odata.type": "#microsoft.graph.fileAttachment",
             "id": "d1",
-            "isDraft": True,
+            # A draft, except the source of a reply or forward.
+            "isDraft": (k.get("params") or {}).get("$select") != "isDraft,subject",
             "conversationId": "c1",
             "subject": "s",
             "body": {"contentType": "text", "content": "b"},

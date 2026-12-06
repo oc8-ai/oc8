@@ -50,7 +50,9 @@ in a few lines; never paste the file's text.
 - New mail or draft: `mail_send(to, subject, body, attachments=[...])`,
   `mail_create_draft(..., attachments=[...])`.
 - Forward the original with its attachments as they are:
-  `mail_forward(messageId, to, comment)`.
+  `mail_forward(messageId, to, subject, attachments, comment)`, with its
+  `subject` (mail_get) and `attachments` as `name (size bytes)`
+  (mail_list_attachments) copied exactly. Never forward a draft.
 - `file` is a run file's id, or `/workspace/output/<name>` when you call
   the tool directly (not from `run_program`). About 2 MB in all; for a
   bigger file, put it in OneDrive and send the link.

@@ -28,8 +28,9 @@ gives each message's own text; do not paste it back.
 - **Reply all** (`mail_reply_all`): others on the thread need the answer.
   To drop someone, use `mail_reply` and put only those who must stay
   informed in `cc`.
-- **Forward** (`mail_forward(messageId, to, cc, comment)`): a new person
-  needs the mail; it carries the attachments.
+- **Forward** (`mail_forward(messageId, to, cc, subject, attachments,
+  comment)`): a new person needs the mail. Copy `subject` and
+  `attachments` (`name (size bytes)`) exactly; never a draft.
 - cc hygiene: no one in cc who is already in to; bcc only when the person
   asks; never widen the circle on your own.
 

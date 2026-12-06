@@ -101,7 +101,8 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
             "value": [],
             "@odata.type": "#microsoft.graph.fileAttachment",
             "id": "d1",
-            "isDraft": True,
+            # A draft, except the source of a reply or forward.
+            "isDraft": (k.get("params") or {}).get("$select") != "isDraft,subject",
             "conversationId": "c1",
             "subject": "s",
             "body": {"contentType": "text", "content": "b"},

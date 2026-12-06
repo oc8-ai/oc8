@@ -94,8 +94,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
         # A reply is written as a draft first, then sent.
         return {"id": "r1"} if path.endswith("/createReply") else {}
 
+    async def fake_patch(path: str, json: dict[str, Any]) -> dict[str, Any]:
+        seen.append(("PATCH", path, json))
+        return {}
+
     monkeypatch.setattr(graph, "get", fake_get)
     monkeypatch.setattr(graph, "post", fake_post)
+    monkeypatch.setattr(graph, "patch", fake_patch)
     monkeypatch.setenv(DEFAULT_USER_ENV, "info@contoso.com")
     return seen
 

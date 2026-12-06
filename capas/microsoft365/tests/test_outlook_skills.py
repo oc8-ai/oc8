@@ -285,3 +285,17 @@ def test_the_send_draft_example_passes_every_required_argument() -> None:
         assert f"`{optional}`" in text
     for marker in ("[link: url]", "[resource: url]", "name (size bytes)"):
         assert marker in text, marker
+
+
+def test_every_forward_a_skill_writes_out_passes_every_required_argument() -> None:
+    """`mail_forward` is bound to the original's subject and attachments:
+    a skill that leaves them out teaches a call that is always refused."""
+    schema = _schemas("mail")["mail_forward"]
+    assert {"messageId", "to", "subject", "attachments"} <= schema.required
+    forwards = []
+    for slug in SKILLS:
+        text = (PLUGIN_ROOT / "skills" / slug / "SKILL.md").read_text(encoding="utf-8")
+        forwards += [names for tool, names in _calls(text) if tool == "mail_forward"]
+    assert forwards
+    for names in forwards:
+        assert schema.required <= set(names), sorted(schema.required - set(names))

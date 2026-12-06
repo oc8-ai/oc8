@@ -309,16 +309,34 @@ def _attachment_entry(name: object, size: object) -> str:
     return f"{label} ({size if isinstance(size, int) else 0} bytes)"
 
 
+#: How many pages of attachments are read before giving up: a message with
+#: more is refused rather than bound by only part of its list.
+_ATTACHMENT_PAGES = 10
+
+
 async def _attachment_entries(base: str, message: str) -> list[str]:
-    """A message's attachments as `name (size bytes)`, sorted."""
-    listed = await graph.get(
+    """A message's attachments as `name (size bytes)`, sorted: every page of
+    them, following `@odata.nextLink`, so none is left out of the binding."""
+    page = await graph.get(
         f"{base}/messages/{message}/attachments", params={"$select": "name,size"}
     )
-    return sorted(
-        _attachment_entry(item.get("name"), item.get("size"))
-        for item in listed.get("value", [])
-        if isinstance(item, dict)
-    )
+    items = [item for item in page.get("value", []) if isinstance(item, dict)]
+    pages = 1
+    while (link := page.get("@odata.nextLink")) is not None:
+        if not isinstance(link, str) or not link.startswith(graph.API + "/"):
+            raise RuntimeError(
+                "Microsoft Graph named the next page of attachments somewhere unexpected, "
+                "so the whole list could not be read. Nothing was sent."
+            )
+        if pages >= _ATTACHMENT_PAGES:
+            raise RuntimeError(
+                f"This message has more attachments than {_ATTACHMENT_PAGES} pages hold, "
+                "so the whole list could not be read. Nothing was sent."
+            )
+        page = await graph.get(link.removeprefix(graph.API))
+        items += [item for item in page.get("value", []) if isinstance(item, dict)]
+        pages += 1
+    return sorted(_attachment_entry(item.get("name"), item.get("size")) for item in items)
 
 
 def _filters(given: object) -> list[str]:
@@ -462,21 +480,47 @@ async def _finish_reply_draft(
     files: list[dict[str, Any]],
 ) -> None:
     """Finish a reply draft Graph created (it holds the quoted original),
-    without sending it. With `html`, the agent's part goes at the top of the
-    body; the only remote images it may show are the quoted original's own,
-    which Graph wrote into the draft, not the agent."""
+    without sending it. The agent's part goes at the top of the body: text
+    escaped, HTML sanitised; the only remote images it may show are the
+    quoted original's own, which Graph wrote into the draft, not the agent."""
     patch = dict(changes)
-    if _bool(args, "html"):
-        body = _mapping(draft.get("body"))
-        quoted = str(body.get("content") or "")
-        if str(body.get("contentType", "")).lower() != "html":
-            quoted = text_to_html(quoted)
-        mine = _signed_html(sanitize_html(str(args.get("body") or ""), image_sources(quoted)))
-        patch["body"] = {"contentType": "HTML", "content": _into_body(quoted, mine)}
+    written = _written_body(draft, str(args.get("body") or ""), html=bool(_bool(args, "html")))
+    if written is not None:
+        patch["body"] = written
     if patch:
         await graph.patch(f"{base}/messages/{draft_id}", patch)
     for file in files:
         await graph.post(f"{base}/messages/{draft_id}/attachments", file)
+
+
+def _written_body(draft: dict[str, Any], content: str, *, html: bool) -> dict[str, str] | None:
+    """The draft's body with the agent's part on top, signed; None when there
+    is nothing to add. Never sent as Graph's `comment`: Graph renders that as
+    HTML, so plain text there would be markup."""
+    body = _mapping(draft.get("body"))
+    quoted = str(body.get("content") or "")
+    if str(body.get("contentType", "")).lower() != "html":
+        quoted = text_to_html(quoted)
+    if html:
+        mine = _signed_html(sanitize_html(content, image_sources(quoted)))
+    else:
+        signed = _signed_text(content)
+        if not signed.strip():
+            return None
+        mine = text_to_html(signed)
+    return {"contentType": "HTML", "content": _into_body(quoted, mine)}
+
+
+async def _refuse_a_draft(base: str, message: str, what: str) -> dict[str, Any]:
+    """The source message's subject; a draft is refused: replying to or
+    forwarding one would send what no approval card showed."""
+    found = await graph.get(f"{base}/messages/{message}", params={"$select": "isDraft,subject"})
+    if found.get("isDraft") is True:
+        raise RuntimeError(
+            f"Nothing was {what}: this message is a draft, not a mail that was sent or "
+            "received. Send a draft with mail_send_draft."
+        )
+    return found
 
 
 def _with_added(draft: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
@@ -500,10 +544,9 @@ async def _reply_draft(args: dict[str, Any], action: str, what: str) -> tuple[st
     message = _segment(args.get("messageId"), "messageId")
     declared = _declared(args)
     changes = _extras(args)
-    html = _bool(args, "html")
     base = user_base(args)
-    create = None if html else {"comment": _signed_text(str(args.get("body") or ""))}
-    draft = await graph.post(f"{base}/messages/{message}/{action}", create)
+    await _refuse_a_draft(base, message, "answered")
+    draft = await graph.post(f"{base}/messages/{message}/{action}")
     draft_id = _segment(draft.get("id"), "id of the reply draft")
     try:
         changes = _with_added(draft, changes)
@@ -545,20 +588,59 @@ async def mail_create_reply_draft(args: dict[str, Any]) -> Any:
     return {"draftId": draft_id, "webLink": found.get("webLink")}
 
 
+def _attachment_names(args: dict[str, Any], what: str) -> list[str]:
+    names = args.get("attachments")
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise RuntimeError(
+            f"`attachments` is required: {what} attachments as `name (size bytes)`, "
+            "as mail_get shows them for a draft or mail_list_attachments lists them, "
+            "or an empty list."
+        )
+    return sorted(" ".join(n.split()) for n in names)
+
+
 async def mail_forward(args: dict[str, Any]) -> Any:
+    """Forward a sent or received message, bound like mail_send_draft: its
+    `subject` and `attachments` must be the original's, so the approval card
+    names what goes out. The comment goes into the forward's body, escaped."""
     to = _recipients(args.get("to"), "to")
     if not to:
         raise RuntimeError("`to` needs at least one email address.")
     cc = _recipients(args.get("cc"), "cc")
+    if not isinstance(args.get("subject"), str):
+        raise RuntimeError(
+            "`subject` is required: the subject of the message forwarded, as mail_get shows it."
+        )
+    names = _attachment_names(args, "the forwarded message's")
     base = user_base(args)
     message = _segment(args.get("messageId"), "messageId")
-    body: dict[str, Any] = {
-        "toRecipients": to,
-        "comment": _signed_text(str(args.get("comment") or "")),
-    }
-    if cc:
-        body["message"] = {"ccRecipients": cc}
-    await graph.post(f"{base}/messages/{message}/forward", body)
+    original = await _refuse_a_draft(base, message, "forwarded")
+    attached = await _attachment_entries(base, message)
+    differs: list[str] = []
+    if _words(str(original.get("subject") or "")) != _words(args["subject"]):
+        differs.append(f"subject ({original.get('subject') or 'none'})")
+    if attached != names:
+        differs.append(f"attachments ({', '.join(attached) or 'none'})")
+    if differs:
+        raise RuntimeError(
+            f"Nothing was forwarded: the message's {', '.join(differs)} is not what this "
+            "call shows. Call again with its current values, so the approval shows what "
+            "goes out."
+        )
+    draft = await graph.post(f"{base}/messages/{message}/createForward")
+    draft_id = _segment(draft.get("id"), "id of the forward draft")
+    try:
+        patch: dict[str, Any] = {"toRecipients": to}
+        if cc:
+            patch["ccRecipients"] = cc
+        written = _written_body(draft, str(args.get("comment") or ""), html=False)
+        if written is not None:
+            patch["body"] = written
+        await graph.patch(f"{base}/messages/{draft_id}", patch)
+    except Exception:
+        await _discard(base, draft_id)
+        raise
+    await graph.post(f"{base}/messages/{draft_id}/send")
     return {"status": "sent"}
 
 
@@ -671,12 +753,7 @@ async def mail_send_draft(args: dict[str, Any]) -> Any:
             "`subject` and `body` are required: the draft's current subject and text, "
             "as mail_get shows them."
         )
-    names = args.get("attachments")
-    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-        raise RuntimeError(
-            "`attachments` is required: the draft's attachments as `name (size bytes)`, "
-            "as mail_get shows them for a draft, or an empty list."
-        )
+    names = _attachment_names(args, "the draft's")
     reply_to = _addresses(_recipients(args.get("replyTo"), "replyTo"))
     importance = args.get("importance") or "normal"
     if importance not in _IMPORTANCE:
@@ -695,7 +772,7 @@ async def mail_send_draft(args: dict[str, Any]) -> Any:
         differs.append("subject")
     if _content_text(found.get("body")) != _content_text(args["body"]):
         differs.append("text")
-    if attached != sorted(" ".join(n.split()) for n in names):
+    if attached != names:
         differs.append(f"attachments ({', '.join(attached) or 'none'})")
     reply = found.get("replyTo")
     actual_reply_to = _addresses(reply) if isinstance(reply, list) else set()
@@ -1567,10 +1644,29 @@ TOOLS: list[Tool] = [
     ),
     _tool(
         "mail_forward",
-        "Forward a message, with its attachments, to new recipients, with an optional "
-        "comment above it." + _SIGNED,
-        {**_MESSAGE_ID, "to": _ADDRESSES, "cc": _ADDRESSES, "comment": {"type": "string"}},
-        ["messageId", "to"],
+        "Forward a sent or received message (never a draft), with its attachments, to "
+        "new recipients, with an optional plain-text comment above it. Read it with "
+        "mail_get and mail_list_attachments first and copy its `subject` and "
+        "`attachments`: refused, and nothing sent, when they differ." + _SIGNED,
+        {
+            **_MESSAGE_ID,
+            "to": _ADDRESSES,
+            "cc": _ADDRESSES,
+            "comment": {"type": "string"},
+            "subject": {
+                "type": "string",
+                "description": "The forwarded message's subject, as mail_get shows it.",
+            },
+            "attachments": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "The forwarded message's attachments as `name (size bytes)`, e.g. "
+                    "`offer.pdf (48213 bytes)`, from mail_list_attachments; [] when none."
+                ),
+            },
+        },
+        ["messageId", "to", "subject", "attachments"],
     ),
     _tool(
         "mail_create_draft",
@@ -1596,9 +1692,7 @@ TOOLS: list[Tool] = [
             "replyAll": {"type": "boolean", "default": False},
             "recipients": _RECIPIENTS_PROPERTY,
             "body": {"type": "string"},
-            "cc": _ADDRESSES,
-            "bcc": _ADDRESSES,
-            "html": _HTML_PROPERTY,
+            **_COMPOSE,
             "attachments": ATTACHMENTS_SCHEMA,
         },
         ["messageId", "recipients", "body"],
