@@ -116,8 +116,9 @@ async def test_say_sends_html_parse_mode_with_converted_text() -> None:
 
 @pytest.mark.asyncio
 async def test_say_never_links_an_at_handle() -> None:
-    """Telegram links `@handle` on its own; a zero-width joiner after `@`
-    keeps a handle an agent wrote plain text."""
+    """Telegram links `@handle` on its own; a zero-width joiner after its
+    `@` keeps a handle an agent wrote plain text. An email address stays
+    intact."""
     from channel.channel import TelegramChannel
 
     ch = TelegramChannel(token="t")
@@ -128,9 +129,9 @@ async def test_say_never_links_an_at_handle() -> None:
         return {}
 
     ch._post = _fake_post  # type: ignore[method-assign]
-    await ch.say("123", "Ask @evil_bot or anna@weber-bau")
+    await ch.say("123", "Ask @evil_bot (or @x) or anna.b+1@weber-bau.de")
     [payload] = calls
-    assert payload["text"] == "Ask @\u200devil_bot or anna@\u200dweber-bau"
+    assert payload["text"] == "Ask @\u200devil_bot (or @\u200dx) or anna.b+1@weber-bau.de"
 
 
 @pytest.mark.asyncio

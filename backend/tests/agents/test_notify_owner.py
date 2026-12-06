@@ -317,6 +317,10 @@ def test_no_bare_host_is_left_for_a_messenger_to_link(text: str) -> None:
         ("[Bestätigen](http:16909060)", "\uff3bBestätigen\uff3d\uff08[Link in oc8]"),
         ("Open http:\\\\16909060 now", "Open [Link in oc8] now"),
         ("Call tel:+4930123 now", "Call [Link in oc8] now"),
+        ("Call tel:030 now", "Call [Link in oc8] now"),
+        # A label with a space after its colon is no scheme.
+        ("Tel: 030 1234", "Tel: 030 1234"),
+        ("Data: Q4", "Data: Q4"),
         ("Write mailto:x@y now", "Write [Link in oc8] now"),
         ("<a href=x>go</a>", "\uff1ca href=x\uff1ego\uff1c/a\uff1e"),
     ],
@@ -325,6 +329,12 @@ def test_scheme_only_urls_and_markup_never_reach_a_messenger(text: str, expected
     """A known scheme counts without `//`; markdown and HTML brackets become
     fullwidth look-alikes, which no messenger renders."""
     assert notify_owner.defused(text) == expected
+
+
+def test_a_label_with_a_space_after_its_colon_is_no_scheme() -> None:
+    assert notify_owner.parse({**_ARGS, "title": "Tel: 030 1234"}).title == "Tel: 030 1234"
+    with pytest.raises(notify_owner.NotifyRefused, match="`title` must not contain"):
+        notify_owner.parse({**_ARGS, "title": "Ruf an tel:030"})
 
 
 def test_a_plain_title_passes() -> None:

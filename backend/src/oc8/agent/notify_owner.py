@@ -77,7 +77,9 @@ _OC8_PATH = re.compile(r"^/(?![/\\])[^\s\\]*$")
 #: Any web address in the model's text, for messengers: removed there. A
 #: known scheme counts without `//` too (`http:16909060`, `tel:`, `mailto:`):
 #: messengers and markdown renderers link those.
-_KNOWN_SCHEME = r"\b(?:https?|ftp|file|tg|mailto|tel|sms|javascript|data|vbscript|ms-[a-z-]+):\S*"
+_KNOWN_SCHEME = (
+    r"\b(?:https?|ftp|file|tg|mailto|tel|sms|javascript|data|vbscript|ms-[a-z-]+):(?=\S)\S*"
+)
 _URL_IN_TEXT = re.compile(rf"{_KNOWN_SCHEME}|\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S+", re.IGNORECASE)
 #: Markup a messenger may render around model text (a markdown link, an
 #: HTML tag): replaced by fullwidth look-alikes, which nothing renders.

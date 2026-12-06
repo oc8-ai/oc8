@@ -61,6 +61,11 @@ def _escape(text: str) -> str:
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 
+#: An `@` that starts a handle: not preceded by what an email address's
+#: local part ends with.
+_HANDLE_AT = re.compile(r"(?<![\w.+-])@")
+
+
 def _to_telegram_html(text: str) -> str:
     """The Assistant's free-text replies (say()'s payload) come back
     Markdown-flavoured -- `**bold**`, `- ` bullets -- because that is what the
@@ -360,10 +365,11 @@ class TelegramChannel:
                 "sendMessage",
                 {
                     "chat_id": external_id,
-                    # A zero-width joiner after each `@`: Telegram links an
-                    # `@handle` (a user, a bot, a channel) on its own, and a
-                    # reply may carry one an agent wrote.
-                    "text": _to_telegram_html(text).replace("@", "@\u200d"),
+                    # A zero-width joiner after an `@` that starts a handle:
+                    # Telegram links an `@handle` (a user, a bot, a channel)
+                    # on its own, and a reply may carry one an agent wrote.
+                    # An email address's `@` is left alone.
+                    "text": _HANDLE_AT.sub("@\u200d", _to_telegram_html(text)),
                     "parse_mode": "HTML",
                     # A link in a reply is never unfurled: Telegram would fetch
                     # it and show what it found, whoever wrote it.

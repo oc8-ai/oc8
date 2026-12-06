@@ -858,9 +858,8 @@ connections themselves.
     wartet in oc8." and the bell link. Push above `internal` now gets
     a neutral title and no body for every notification kind; a decided
     approval pushes "Genehmigt: eine Anfrage" / "Abgelehnt: eine Anfrage".
-  - **Messenger replies:** Telegram and WhatsApp show no link previews,
-    Telegram no longer links `@handles`, and Teams replies are plain text
-    (no markdown).
+  - **Messenger replies:** Telegram and WhatsApp show no link previews, and
+    Telegram no longer links an `@handle` (email addresses stay as they are).
   - **Mail assistants hired before 0.51.0 keep what they were hired with**:
     their triggers, mission and assigned skills. Hiring does not re-sync from
     a newer template, and no tool does it later. The Outlook skill "Watch

@@ -443,9 +443,6 @@ class TeamsChannel:
         conv_ref = json.loads(external_id)
         activity = _activity_base(conv_ref)
         activity["text"] = text
-        # Plain text: Teams would otherwise render markdown, so a
-        # `[label](url)` an agent wrote would become a link.
-        activity["textFormat"] = "plain"
         try:
             await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
         except Exception:
