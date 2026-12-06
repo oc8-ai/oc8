@@ -1,0 +1,471 @@
+"""The batch API: upload, edit, controls, rows, audited downloads."""
+
+from __future__ import annotations
+
+import csv
+import io
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.agents.versioning import publish_version
+from oc8.auth import get_identity_provider
+from oc8.authz.scope import subject_uuid_for
+from oc8.main import create_app
+from oc8.storage import s3
+from tests.conftest import AppSessionFactory
+from tests.factories import _make_agent
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url", "minio_url")]
+
+_CSV = "Company,Country\n" + "\n".join(f"Co {i},DE" for i in range(7)) + "\n"
+
+
+@dataclass(frozen=True)
+class _World:
+    tenant: uuid.UUID
+    agent: uuid.UUID
+    anna: uuid.UUID  # member id of the operator who creates batches
+    private_agent: uuid.UUID  # an agent of anna's personal department
+
+
+_ROLES = {"anna": "operator", "ben": "operator", "vera": "auditor", "root": "org_admin"}
+
+
+def _h(world: _World, subject: str) -> dict[str, str]:
+    token = get_identity_provider().mint(
+        tenant_id=world.tenant, subject=subject, role=_ROLES[subject]
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@asynccontextmanager
+async def _http() -> AsyncIterator[AsyncClient]:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            yield c
+
+
+async def _world(app_session: AppSessionFactory, **agent: object) -> _World:
+    """A published agent. `anna` and `ben` are operators (run:view, start and
+    control), `vera` an auditor (run:view only), `root` an org admin. Anna also
+    owns a personal department with one agent, which nobody else reaches."""
+    built = await _make_agent(app_session, status="idle", **agent)
+    tenant = built.tenant_id
+    async with app_session(tenant) as db:
+        ids: dict[str, uuid.UUID] = {}
+        for subject in ("anna", "ben", "vera", "root"):
+            member = m.OrgMember(
+                tenant_id=tenant,
+                subject=subject,
+                subject_uuid=subject_uuid_for(subject),
+                display_name=subject.title(),
+            )
+            db.add(member)
+            await db.flush()
+            ids[subject] = member.id
+        personal = m.Department(
+            tenant_id=tenant,
+            name="Anna",
+            frame={"closed": True},
+            kind="personal",
+            owner_member_id=ids["anna"],
+        )
+        db.add(personal)
+        await db.flush()
+        private = m.Agent(tenant_id=tenant, department_id=personal.id, name="Pia", status="idle")
+        db.add(private)
+        await db.flush()
+    return _World(tenant=tenant, agent=built.id, anna=ids["anna"], private_agent=private.id)
+
+
+async def _batch(
+    app_session: AppSessionFactory,
+    world: _World,
+    *,
+    status: str = "ready",
+    rows: int = 3,
+    instruction: str = "Rate {{Company}}",
+    result_columns: list[dict] | None = None,
+    version_id: uuid.UUID | None = None,
+    agent: uuid.UUID | None = None,
+) -> uuid.UUID:
+    async with app_session(world.tenant) as db:
+        batch = m.AgentBatch(
+            tenant_id=world.tenant,
+            agent_id=agent or world.agent,
+            created_by=world.anna,
+            name="Leads",
+            status=status,
+            instruction=instruction,
+            columns=["Company"],
+            result_columns=(
+                [{"name": "Score", "description": "1-5", "type": "number"}]
+                if result_columns is None
+                else result_columns
+            ),
+            token_cap=1_000_000,
+            agent_version_id=version_id,
+            source_key=f"{world.tenant}/agent_batch/x/leads.csv",
+            source_filename="leads.csv",
+            source_content_type="text/csv",
+            row_count=rows,
+        )
+        db.add(batch)
+        await db.flush()
+        for i in range(rows):
+            db.add(
+                m.AgentBatchRow(
+                    tenant_id=world.tenant,
+                    batch_id=batch.id,
+                    row_index=i,
+                    input={"Company": f"Co {i}"},
+                )
+            )
+        await db.flush()
+        return batch.id
+
+
+async def _upload(client: AsyncClient, world: _World, body: bytes, name: str = "leads.csv", **kw):
+    return await client.post(
+        f"/api/v1/agents/{world.agent}/batches",
+        files={"file": (name, body, "text/csv")},
+        headers=_h(world, "anna"),
+        **kw,
+    )
+
+
+async def test_upload_parses_and_previews(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        res = await _upload(client, world, _CSV.encode())
+        assert res.status_code == 201, res.text
+        body = res.json()
+        assert body["rowCount"] == 7
+        assert len(body["preview"]) == 5
+        assert body["name"] == "leads"
+        assert body["status"] == "draft"
+        assert body["columns"] == ["Company", "Country"]
+        assert body["tokenCap"] == 20_000 * 7
+        assert body["mayEdit"] is True and body["mayControl"] is True
+        assert body["createdBy"]["name"] == "Anna"
+        stored = await s3.get_object(f"{world.tenant}/agent_batch/{body['id']}/leads.csv")
+        assert stored == _CSV.encode()
+        src = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{body['id']}/source",
+            headers=_h(world, "anna"),
+        )
+        assert src.status_code == 200 and src.content == _CSV.encode()
+        listed = await client.get(
+            f"/api/v1/agents/{world.agent}/batches", headers=_h(world, "anna")
+        )
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["available"] is True
+        assert listed.json()["mayStart"] is True
+        assert [b["id"] for b in listed.json()["batches"]] == [body["id"]]
+        assert listed.json()["batches"][0]["counts"]["queued"] == 7
+
+
+async def test_upload_refusals(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        big = await _upload(client, world, b"a,b\n" + b"x" * (6 * 1024 * 1024))
+        assert big.status_code == 413, big.text
+        assert big.json()["detail"]["error"] == "too_large"
+        xls = await _upload(client, world, b"whatever", name="leads.xls")
+        assert xls.status_code == 422, xls.text
+        assert xls.json()["detail"]["error"] == "unsupported_type"
+    bare = await _world(app_session)
+    async with app_session(bare.tenant) as db:
+        agent = await db.get(m.Agent, bare.agent)
+        assert agent is not None
+        agent.current_version_id = None
+        await db.flush()
+    async with _http() as client:
+        res = await _upload(client, bare, _CSV.encode())
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"] == {"error": "batch_unavailable", "reason": "unpublished"}
+
+
+async def test_patch_rejects_unknown_columns(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="draft")
+    async with _http() as client:
+        url = f"/api/v1/agents/{world.agent}/batches/{bid}"
+        res = await client.patch(url, json={"instruction": "{{Nope}}"}, headers=_h(world, "anna"))
+        assert res.status_code == 422, res.text
+        assert res.json()["detail"] == {"error": "unknown_columns", "columns": ["Nope"]}
+        bad = await client.patch(
+            url, json={"resultColumns": [{"name": "Company"}]}, headers=_h(world, "anna")
+        )
+        assert bad.status_code == 422
+        assert bad.json()["detail"]["error"] == "result_columns_invalid"
+        ok = await client.patch(
+            url,
+            json={"instruction": "Check {{Company}}", "tokenCap": 5000},
+            headers=_h(world, "anna"),
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["instruction"] == "Check {{Company}}"
+        assert ok.json()["tokenCap"] == 5000
+        low = await client.patch(url, json={"tokenCap": 10}, headers=_h(world, "anna"))
+        assert low.status_code == 422
+
+
+async def test_a_change_in_ready_returns_to_draft(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="ready")
+    async with _http() as client:
+        res = await client.patch(
+            f"/api/v1/agents/{world.agent}/batches/{bid}",
+            json={"instruction": "Judge {{Company}}"},
+            headers=_h(world, "anna"),
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["status"] == "draft"
+    running = await _batch(app_session, world, status="running")
+    async with _http() as client:
+        res = await client.patch(
+            f"/api/v1/agents/{world.agent}/batches/{running}",
+            json={"instruction": "x"},
+            headers=_h(world, "anna"),
+        )
+        assert res.status_code == 409
+        assert res.json()["detail"]["error"] == "invalid_state"
+
+
+async def test_only_the_creator_edits_and_starts(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="ready")
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        patch = await client.patch(url, json={"name": "Mine"}, headers=_h(world, "ben"))
+        assert patch.status_code == 403, patch.text
+        assert patch.json()["detail"]["error"] == "not_your_batch"
+        start = await client.post(f"{url}/start", json={}, headers=_h(world, "ben"))
+        assert start.status_code == 403, start.text
+        seen = await client.get(url, headers=_h(world, "ben"))
+        assert seen.status_code == 200, seen.text
+        # An operator holds run:control, so may stop it; only anna edits.
+        assert seen.json()["mayControl"] is True
+        assert seen.json()["mayEdit"] is False
+        reader = await client.get(url, headers=_h(world, "vera"))
+        assert reader.json()["mayControl"] is False
+
+
+async def test_admin_may_cancel_someone_elses_batch(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="running")
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}/cancel"
+    async with _http() as client:
+        denied = await client.post(url, headers=_h(world, "vera"))
+        assert denied.status_code == 403, denied.text
+        res = await client.post(url, headers=_h(world, "root"))
+        assert res.status_code == 200, res.text
+        assert res.json()["status"] == "cancelled"
+        assert res.json()["counts"]["skipped"] == 3
+        again = await client.post(url, headers=_h(world, "root"))
+        assert again.status_code == 409
+        assert again.json()["detail"]["error"] == "invalid_state"
+    async with app_session(world.tenant) as db:
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(m.AuditEvent.action == "agent_batch.cancel")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(events) == 1
+
+
+async def test_viewer_without_run_reach_gets_404(app_session: AppSessionFactory) -> None:
+    """An agent of somebody's personal department is outside everyone else's
+    reach, an admin's included."""
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="completed", agent=world.private_agent)
+    base = f"/api/v1/agents/{world.private_agent}/batches"
+    async with _http() as client:
+        for path in ("", f"/{bid}", f"/{bid}/download", f"/{bid}/rows", f"/{bid}/source"):
+            res = await client.get(base + path, headers=_h(world, "root"))
+            assert res.status_code == 404, (path, res.text)
+
+
+async def test_batch_of_another_agent_is_404(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world)
+    async with app_session(world.tenant) as db:
+        other = m.Agent(
+            tenant_id=world.tenant,
+            department_id=(await db.get(m.Agent, world.agent)).department_id,  # type: ignore[union-attr]
+            name="Other agent",
+        )
+        db.add(other)
+        await db.flush()
+        other_id = other.id
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{other_id}/batches/{bid}", headers=_h(world, "root")
+        )
+        assert res.status_code == 404
+
+
+async def test_start_reports_version_changed(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        agent = await db.get(m.Agent, world.agent)
+        assert agent is not None
+        v1 = agent.current_version_id
+    bid = await _batch(app_session, world, status="ready", version_id=v1)
+    async with app_session(world.tenant) as db:
+        agent = await db.get(m.Agent, world.agent)
+        assert agent is not None
+        agent.mission = "A new mission"
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}/start"
+    async with _http() as client:
+        res = await client.post(url, json={}, headers=_h(world, "anna"))
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"] == {
+            "error": "version_changed",
+            "rehearsedVersion": 1,
+            "currentVersion": 2,
+        }
+        kept = await client.post(
+            url, json={"keepRehearsedVersion": True}, headers=_h(world, "anna")
+        )
+        assert kept.status_code == 200, kept.text
+        assert kept.json()["status"] == "running"
+        assert kept.json()["versionNo"] == 1
+        assert kept.json()["currentVersionNo"] == 2
+    async with app_session(world.tenant) as db:
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(m.AuditEvent.action == "agent_batch.start")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(events) == 1
+
+
+async def test_start_reports_incomplete(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="draft", result_columns=[])
+    async with _http() as client:
+        res = await client.post(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/start", json={}, headers=_h(world, "anna")
+        )
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"]["error"] == "batch_incomplete"
+        assert res.json()["detail"]["errors"]
+
+
+async def test_download_is_audited_and_aligned(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="completed", rows=3)
+    async with app_session(world.tenant) as db:
+        run = m.AgentRun(tenant_id=world.tenant, agent_id=world.agent, state="done", source="batch")
+        db.add(run)
+        await db.flush()
+        rows = (
+            (
+                await db.execute(
+                    select(m.AgentBatchRow)
+                    .where(m.AgentBatchRow.batch_id == bid)
+                    .order_by(m.AgentBatchRow.row_index.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:  # touched newest-first: storage order is not row order
+            row.status = "done" if row.row_index != 1 else "failed"
+            row.result = {"Score": row.row_index + 10} if row.row_index != 1 else None
+            row.error = "boom" if row.row_index == 1 else None
+            row.agent_run_id = run.id
+        run_id = run.id
+        await db.flush()
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/download?format=csv",
+            headers={**_h(world, "vera"), "Origin": "https://app.example"},
+        )
+        assert res.status_code == 200, res.text
+        assert res.headers["content-disposition"] == 'attachment; filename="Leads-results.csv"'
+        table = list(csv.reader(io.StringIO(res.content.decode("utf-8-sig"))))
+        assert table[0] == ["Company", "Score", "Status", "Error", "Run"]
+        assert [r[0] for r in table[1:]] == ["Co 0", "Co 1", "Co 2"]
+        assert [r[1] for r in table[1:]] == ["10", "", "12"]
+        assert [r[2] for r in table[1:]] == ["done", "failed", "done"]
+        assert table[1][4] == f"https://app.example/agents/{world.agent}?tab=livelog&runId={run_id}"
+        xlsx = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/download", headers=_h(world, "vera")
+        )
+        assert xlsx.status_code == 200
+        assert xlsx.headers["content-disposition"].endswith('-results.xlsx"')
+    async with app_session(world.tenant) as db:
+        events = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(m.AuditEvent.action == "agent_batch.download")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(events) == 2
+
+
+async def test_rows_are_paged_and_filtered(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="running", rows=5)
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/rows?limit=2&offset=1",
+            headers=_h(world, "vera"),
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["totalCount"] == 5
+        assert [r["index"] for r in body["items"]] == [2, 3]
+        assert body["items"][0]["input"] == {"Company": "Co 1"}
+        none = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/rows?status=done",
+            headers=_h(world, "vera"),
+        )
+        assert none.json()["totalCount"] == 0
+
+
+async def test_history_filter_by_source(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        batch_run = m.AgentRun(
+            tenant_id=world.tenant, agent_id=world.agent, state="done", source="batch"
+        )
+        other = m.AgentRun(
+            tenant_id=world.tenant, agent_id=world.agent, state="done", source="manual"
+        )
+        db.add_all([batch_run, other])
+        await db.flush()
+        batch_id = str(batch_run.id)
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{world.agent}/runs?source=batch", headers=_h(world, "vera")
+        )
+        assert res.status_code == 200, res.text
+        assert [r["id"] for r in res.json()["items"]] == [batch_id]
+        both = await client.get(f"/api/v1/agents/{world.agent}/runs", headers=_h(world, "vera"))
+        assert both.json()["totalCount"] == 2
