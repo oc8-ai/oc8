@@ -87,7 +87,7 @@ def _token_for(
         "exp": now + exp_delta,
     }
     if service_url is not None:
-        payload["serviceUrl"] = service_url
+        payload["serviceurl"] = service_url
     return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
 
 
@@ -118,7 +118,7 @@ async def test_a_validly_signed_token_verifies(monkeypatch: pytest.MonkeyPatch) 
     assert claims is not None
     # The CLAIMS come back, not a bool: verify_inbound has to compare the
     # token's own serviceUrl against the (unsigned) Activity body's.
-    assert claims["serviceUrl"] == _SERVICE_URL
+    assert claims["serviceurl"] == _SERVICE_URL
 
 
 @pytest.mark.asyncio
@@ -342,7 +342,7 @@ async def test_verify_inbound_delegates_the_bearer_token_to_jwt_verification(
     async def fake_verify(token: str, *, app_id: str) -> dict[str, Any]:
         seen["token"] = token
         seen["app_id"] = app_id
-        return {"serviceUrl": _SERVICE_URL}
+        return {"serviceurl": _SERVICE_URL}
 
     monkeypatch.setattr(channel_module, "_verify_activity_jwt", fake_verify)
     channel = TeamsChannel(app_id="app-1", app_password="pw")
@@ -369,6 +369,38 @@ async def test_verify_inbound_accepts_a_token_whose_service_url_matches_the_body
         headers={"Authorization": f"Bearer {token}"}, body=_body()
     )
     assert verified is True
+
+
+def _real_shape_token(key: rsa.RSAPrivateKey, *, service_url_claim: str) -> str:
+    """A token as the Bot Framework sends it: `serviceurl` lowercase, with
+    `nbf` and `exp`."""
+    now = int(time.time())
+    claims = {
+        service_url_claim: _SERVICE_URL,
+        "nbf": now - 5,
+        "exp": now + 3600,
+        "iss": "https://api.botframework.com",
+        "aud": "app-1",
+    }
+    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "k1"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("claim", "accepted"), [("serviceurl", True), ("serviceUrl", False)])
+async def test_verify_inbound_reads_the_lowercase_serviceurl_claim_only(
+    monkeypatch: pytest.MonkeyPatch, claim: str, accepted: bool
+) -> None:
+    from channel.channel import TeamsChannel
+
+    key = _keypair()
+    _install_jwks(monkeypatch, {"keys": [_jwk_for(key, kid="k1")]})
+    token = _real_shape_token(key, service_url_claim=claim)
+    channel = TeamsChannel(app_id="app-1", app_password="pw")
+
+    verified = await channel.verify_inbound(
+        headers={"Authorization": f"Bearer {token}"}, body=_body()
+    )
+    assert verified is accepted
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,7 @@ whatsapp_approvals' own channel.py. Bot Framework's inbound auth is a bearer
 JWT signed by a key published at a well-known JWKS endpoint -- there is no
 SDK dependency here: the signature, key cache and refresh throttle are core's
 `oc8.net.signed_bearer`, and the Bot Framework specifics (endpoint, issuer,
-the `serviceUrl` claim) stay in this file.
+the `serviceurl` claim) stay in this file.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import logging
 import time
 import uuid as _uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 import httpx
@@ -43,7 +43,7 @@ _JWKS_ISSUER = "https://api.botframework.com"
 #: by a key published at this JWKS endpoint, for our app id as audience. The
 #: key cache, the throttled refresh on an unknown `kid` (any caller can name
 #: one in the unverified header) and the fail-closed handling live in core;
-#: the `serviceUrl` claim check below stays here, because only Bot Framework
+#: the `serviceurl` claim check below stays here, because only Bot Framework
 #: binds a token to a body field.
 #: Past the cache lifetime, keep verifying with the cached keys for this long
 #: if login.botframework.com is unreachable or answers 5xx (never after a 4xx
@@ -58,6 +58,10 @@ _VERIFIER = SignedBearerVerifier(
     stale_grace_s=_STALE_KEYS_GRACE_SECONDS,
 )
 
+
+#: The claim the Bot Framework signs the activity's service URL in
+#: (botframework-connector: `SERVICE_URL_CLAIM = "serviceurl"`), all lowercase.
+SERVICE_URL_CLAIM: Final = "serviceurl"
 
 #: The only hosts the bot's own access token may ever be sent to. `serviceUrl`
 #: arrives in an UNSIGNED request body (the inbound JWT covers no part of it),
@@ -331,7 +335,7 @@ class TeamsChannel:
         claims = await _verify_activity_jwt(token, app_id=self._app_id)
         if claims is None:
             return False
-        if claims.get("serviceUrl") != body_service_url:
+        if claims.get(SERVICE_URL_CLAIM) != body_service_url:
             logger.warning(
                 "rejected a Teams webhook call whose serviceUrl claim does not match its body"
             )

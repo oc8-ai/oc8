@@ -18,7 +18,7 @@ The call, in core's order:
 * `verify` checks the Bot Framework token with core's signed-bearer verifier
   (keys from login.botframework.com, issuer api.botframework.com, audience
   the login's app id, 5 minutes of clock skew as Microsoft allows), then that
-  the token's `serviceUrl` claim is the body's and that it is
+  the token's `serviceurl` claim is the body's and that it is
   the Teams Connector host (`api.SERVICE_HOSTS`), and that the activity
   comes from the Teams channel (`channelId == "msteams"`): the same bot can
   be reached through Web Chat or Direct Line, which must not start runs.
@@ -48,7 +48,7 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from oc8.events.sources import PolledEvent
 from oc8.net.signed_bearer import (
@@ -83,6 +83,10 @@ FETCH_TIMEOUT_SECONDS = 5
 #: if login.botframework.com is unreachable or answers 5xx (never after a 4xx
 #: or a malformed answer), as teams_approvals does.
 STALE_KEYS_GRACE_SECONDS = 6 * 3600
+
+#: The claim the Bot Framework signs the activity's service URL in
+#: (botframework-connector: `SERVICE_URL_CLAIM = "serviceurl"`), all lowercase.
+SERVICE_URL_CLAIM: Final = "serviceurl"
 
 VERIFIER = SignedBearerVerifier(
     jwks_url=JWKS_URL,
@@ -274,8 +278,9 @@ async def verify(headers: Mapping[str, str], body: bytes, credential: dict[str, 
         logger.info("rejected a Bot Framework token: %s", type(exc).__name__)
         return False
     # The token signs none of the body: the serviceUrl the bot will post to
-    # must be the one the token itself names.
-    return claims.get("serviceUrl") == service_url
+    # must be the one the token itself names, in the claim the Bot Framework
+    # signs it as: lowercase `serviceurl`, nothing else.
+    return claims.get(SERVICE_URL_CLAIM) == service_url
 
 
 async def parse(body: bytes, credential: dict[str, str]) -> list[PolledEvent]:

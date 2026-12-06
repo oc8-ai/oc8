@@ -12,6 +12,7 @@ import time
 from types import ModuleType
 from typing import Any
 
+import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -65,6 +66,43 @@ async def test_a_forged_or_stale_token_fails_closed(
 ) -> None:
     got = await teams_source.verify(signer.headers(**token_args), body(activity()), dict(FIELDS))
     assert got is False, why
+
+
+def _bot_framework_token(signer: Signer, claims: dict[str, Any]) -> dict[str, str]:
+    token = jwt.encode(claims, signer.key, algorithm="RS256", headers={"kid": signer.kid})
+    return {"authorization": f"Bearer {token}"}
+
+
+def _real_shape_claims(**extra: Any) -> dict[str, Any]:
+    """A token as the Bot Framework sends it: `serviceurl` lowercase, with
+    `nbf` and `exp`, no `iat` needed."""
+    now = int(time.time())
+    return {
+        "serviceurl": SERVICE_URL,
+        "nbf": now - 5,
+        "exp": now + 3600,
+        "iss": "https://api.botframework.com",
+        "aud": APP_ID,
+        **extra,
+    }
+
+
+async def test_a_token_of_the_bot_framework_s_own_shape_verifies(
+    signer: Signer, teams_source: ModuleType
+) -> None:
+    headers = _bot_framework_token(signer, _real_shape_claims())
+    assert await teams_source.verify(headers, body(activity()), dict(FIELDS)) is True
+
+
+async def test_a_camel_case_service_url_claim_alone_is_refused(
+    signer: Signer, teams_source: ModuleType
+) -> None:
+    """The Bot Framework signs `serviceurl`; a token naming only `serviceUrl`
+    is not one of its tokens."""
+    claims = _real_shape_claims(serviceUrl=SERVICE_URL)
+    del claims["serviceurl"]
+    headers = _bot_framework_token(signer, claims)
+    assert await teams_source.verify(headers, body(activity()), dict(FIELDS)) is False
 
 
 async def test_a_token_signed_by_another_key_fails_closed(

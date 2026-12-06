@@ -151,7 +151,7 @@ def _signed(activity: dict[str, Any], *, audience: str = APP_ID) -> dict[str, st
             "iss": "https://api.botframework.com",
             "iat": now,
             "exp": now + 600,
-            "serviceUrl": activity["serviceUrl"],
+            "serviceurl": activity["serviceUrl"],
         },
         KEY,
         algorithm="RS256",

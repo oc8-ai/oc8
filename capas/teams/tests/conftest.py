@@ -281,7 +281,7 @@ class Signer:
             "exp": now + expires_in,
         }
         if service_url is not None:
-            claims["serviceUrl"] = service_url
+            claims["serviceurl"] = service_url
         return jwt.encode(claims, key or self.key, algorithm="RS256", headers={"kid": self.kid})
 
     def headers(self, **kwargs: Any) -> dict[str, str]:
