@@ -157,8 +157,8 @@ An agent with a Microsoft 365 connection can work with your Outlook mail
 beyond reading and sending. It can triage the inbox, flag and categorize
 mail, summarise a whole thread, reply, reply to all, forward, keep drafts and
 edit them, follow up on mail that got no answer, propose meeting times and
-work with attachments and tidy up the mailbox. Seven Outlook skills come with
-the connection; you do not assign them.
+work with attachments, tidy up the mailbox and watch deadlines. Eight
+Outlook skills come with the connection; you do not assign them.
 
 With the recommended guardrail preset ("Assist with approval") and in the
 personal mail assistant, anything that leaves the mailbox waits for approval;
@@ -169,6 +169,25 @@ its subject and attachments (for a draft also its text and links). If the mail w
 show, for example through the original's Reply-To address, the agent is
 stopped and nothing is sent. Drafts are the default; the agent sends only
 when you ask.
+
+## Deadlines in your mail
+
+The personal mail assistant watches for deadlines in the mail you receive:
+explicit ones ("bis 12.12.", "reply by Friday") and implied ones ("before
+the meeting on Tuesday", "offer valid for 14 days"). It turns each into a
+date in your time zone and writes it down; in Outlook it also flags the mail
+with that due date, so Outlook shows it. A deadline it is unsure of is not
+flagged: it appears in your daily summary as "possible deadline, please
+confirm".
+
+At 8:00 and 14:00 on workdays (your organisation's time zone; change it on
+the agent's triggers) it checks the open deadlines. One you have answered in
+the conversation, or whose Outlook flag you completed, is closed. For the
+others it reminds you 2 workdays before, on the day, and once when overdue:
+what is due, from whom, when, a link to the mail and what is asked. The
+reminder is the answer of that scheduled run, in the agent's Live tab; there
+is no separate notification. When you ask for it, it also prepares a reply
+draft in the thread; it never sends one on its own.
 
 ## Office documents
 
