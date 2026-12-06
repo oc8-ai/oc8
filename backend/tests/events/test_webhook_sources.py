@@ -991,3 +991,73 @@ async def test_a_retry_after_a_partial_intake_fires_only_the_agents_still_missin
     assert retried.status_code == 200
     runs = await _runs(app_session, pushed)
     assert sorted(str(r.agent_id) for r in runs) == sorted([str(pushed.agent_id), str(second)])
+
+
+async def test_verified_calls_give_their_address_slot_back(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform's shared egress sends every real call from one address:
+    verified calls do not use up that address's limit, forged ones do."""
+    pushed, _fake = await _setup(app_session)
+    await _trigger(app_session, pushed)
+    monkeypatch.setattr(webhooks, "UNVERIFIED_RATE_PER_MINUTE", 2)
+
+    async with _http() as http:
+        real = [
+            (await _post(http, _url(pushed), _body({"id": f"a-{n}"}))).status_code for n in range(5)
+        ]
+        forged = [
+            (await _post(http, _url(pushed), _body({"id": "f"}), signature="forged")).status_code
+            for _ in range(3)
+        ]
+
+    assert real == [200] * 5
+    assert forged == [401, 401, 429]
+    assert len(await _runs(app_session, pushed)) == 5
+
+
+@dataclass
+class TenantAwareSource(FakeSource):
+    parsed_for: list[uuid.UUID | None] = field(default_factory=list)
+
+    def parse(
+        self, body: bytes, credential: dict[str, str], *, tenant_id: uuid.UUID | None = None
+    ) -> list[PolledEvent]:
+        self.parsed_for.append(tenant_id)
+        return super().parse(body, credential)
+
+
+async def test_a_parse_that_asks_for_the_organisation_is_told_it(
+    app_session: AppSessionFactory,
+) -> None:
+    fake = TenantAwareSource()
+    pushed, _ = await _setup(app_session, fake=fake)
+    await _trigger(app_session, pushed)
+
+    async with _http() as http:
+        got = await _post(http, _url(pushed), _body({"id": "a-1"}))
+
+    assert got.status_code == 200
+    assert fake.parsed_for == [pushed.tenant]
+
+
+async def test_the_lockout_check_loads_no_capa_from_disk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before the organisation's capas are looked at, a locked organisation's
+    call names a capa: core must not find or load it from disk for that."""
+    from oc8.capas import discovery, loader
+
+    async def locked(_tenant: uuid.UUID) -> bool:
+        return True
+
+    def must_not(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("loaded a capa before checking the organisation")
+
+    monkeypatch.setattr(webhooks, "_locked", locked)
+    monkeypatch.setattr(discovery, "find_plugin", must_not)
+    monkeypatch.setattr(loader, "load_plugin", must_not)
+    refused = await webhooks.refused_by_lockout(
+        f"not_loaded_{uuid.uuid4().hex[:8]}", uuid.uuid4(), {}, b"{}"
+    )
+    assert refused is False

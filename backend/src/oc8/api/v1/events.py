@@ -101,7 +101,8 @@ async def ingest_pushed(capa: str, tenant_id: uuid.UUID, request: Request) -> Pu
     An unknown organisation and a capa it has not enabled answer the same
     404; a call no login verifies a bare 401 -- neither says which part was
     wrong."""
-    if not await webhooks.within_sender_rate(tenant_id, client_address(request)):
+    sender = client_address(request)
+    if not await webhooks.within_sender_rate(tenant_id, sender):
         raise _too_many()
     body = await _capped_body(request)
     if await webhooks.refused_by_lockout(capa, tenant_id, request.headers, body):
@@ -117,6 +118,9 @@ async def ingest_pushed(capa: str, tenant_id: uuid.UUID, request: Request) -> Pu
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized") from None
     except webhooks.WebhookAmbiguous:
         raise HTTPException(status.HTTP_409_CONFLICT, "ambiguous") from None
+    # Verified: the per-address limit is for calls nobody vouched for, so
+    # this one gives its slot back; the login's own limit counts it instead.
+    await webhooks.release_sender_rate(tenant_id, sender)
     if not await webhooks.within_login_rate(delivery):
         raise _too_many()
     try:

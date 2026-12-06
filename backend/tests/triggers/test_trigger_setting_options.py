@@ -97,6 +97,25 @@ async def test_the_source_is_asked_with_the_agents_login_and_answers_once(
     assert logins[0]["username"] == "anna" and logins[0]["password"] == SECRET
 
 
+async def test_a_source_that_asks_for_the_organisation_is_told_it(
+    client: AsyncClient, polled: Polled
+) -> None:
+    asked_for: list[uuid.UUID | None] = []
+
+    async def folders(
+        login: dict[str, str], *, tenant_id: uuid.UUID | None = None
+    ) -> list[dict[str, str]]:
+        asked_for.append(tenant_id)
+        return [{"value": "INBOX"}]
+
+    options.register_option_source(polled.source, "folders", folders)
+
+    got = await _options(client, polled, "folder")
+
+    assert got.status_code == 200, got.text
+    assert asked_for == [polled.tenant]
+
+
 async def test_a_failing_source_falls_back_to_a_typed_value(
     client: AsyncClient, polled: Polled
 ) -> None:

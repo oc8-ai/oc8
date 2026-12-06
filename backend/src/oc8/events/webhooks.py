@@ -259,6 +259,18 @@ def _sources_of(source: str) -> dict[str, WebhookSource]:
     return webhook_sources_for(source)
 
 
+def _loaded_sources_of(source: str) -> dict[str, WebhookSource]:
+    """Like `_sources_of`, but never finds or loads a capa from disk: only
+    what is registered or already loaded. For checks that run before anyone
+    looked at whether the organisation has the capa at all."""
+    direct = {etype: found for (src, etype), found in _SOURCES.items() if src == source}
+    if direct:
+        return direct
+    from oc8.capas.contributions import webhook_sources_for
+
+    return webhook_sources_for(source)
+
+
 def get_webhook_source(source: str, event_type: str) -> WebhookSource | None:
     """The webhook source for `(source, event_type)`, as `get_poller` finds
     a poller."""
@@ -303,8 +315,32 @@ async def within_sender_rate(tenant_id: uuid.UUID, sender: str) -> bool:
     organisation's path is within `UNVERIFIED_RATE_PER_MINUTE`. Keyed by the
     organisation too, so one busy sender (a platform's shared egress) for one
     organisation does not hold back another's."""
+    return await _within(_sender_key(tenant_id, sender), UNVERIFIED_RATE_PER_MINUTE)
+
+
+def _sender_key(tenant_id: uuid.UUID, sender: str) -> str:
     digest = hashlib.sha256(sender.encode()).hexdigest()[:32]
-    return await _within(f"{_RATE_PREFIX}ip:{tenant_id}:{digest}", UNVERIFIED_RATE_PER_MINUTE)
+    return f"{_RATE_PREFIX}ip:{tenant_id}:{digest}"
+
+
+async def release_sender_rate(tenant_id: uuid.UUID, sender: str) -> None:
+    """A call from `sender` verified: give its slot under
+    `UNVERIFIED_RATE_PER_MINUTE` back. That limit is for calls nobody has
+    vouched for; a platform's shared egress (all of Microsoft's Teams
+    traffic, say) must not be throttled by its real volume, which the
+    per-login `RATE_PER_MINUTE` bounds instead. Best effort: Redis down
+    releases nothing, and a call that straddled the minute leaves the new
+    window alone."""
+    window = int(datetime.now(tz=UTC).timestamp()) // 60
+    full = f"{_sender_key(tenant_id, sender)}:{window}"
+    client = _client()
+    try:
+        if int(await client.get(full) or 0) > 0:
+            await client.decr(full)
+    except Exception as exc:
+        logger.warning("webhook rate limit unavailable (%s)", type(exc).__name__)
+    finally:
+        await client.aclose()
 
 
 async def within_login_rate(delivery: Delivery) -> bool:
@@ -373,20 +409,26 @@ async def refused_by_lockout(
     per call, within its address's limit."""
     if not await _locked(tenant_id):
         return False
-    sources = list(_sources_of(capa).values())
+    # Only what is already loaded: nothing here has checked that the
+    # organisation enabled the capa, so an unknown name must not make core
+    # find or load anything from disk. A capa not loaded yet is left to
+    # `accept`, which checks the organisation first.
+    sources = list(_loaded_sources_of(capa).values())
     if not sources or any(s.route is None for s in sources):
         return False
     return all(_route_of(s, headers, body) is None for s in sources)
 
 
-async def _call(fn: Callable[..., Any], *args: Any) -> Any:
+async def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Call a capa's function, never longer than `CALL_TIMEOUT_SECONDS` and
     never blocking the event loop: a coroutine function is awaited, a plain
     one runs in a thread. (A thread that outlives its timeout is left to
     finish; its result is dropped.)"""
     if inspect.iscoroutinefunction(fn):
-        return await asyncio.wait_for(fn(*args), timeout=CALL_TIMEOUT_SECONDS)
-    result = await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=CALL_TIMEOUT_SECONDS)
+        return await asyncio.wait_for(fn(*args, **kwargs), timeout=CALL_TIMEOUT_SECONDS)
+    result = await asyncio.wait_for(
+        asyncio.to_thread(fn, *args, **kwargs), timeout=CALL_TIMEOUT_SECONDS
+    )
     if inspect.isawaitable(result):
         return await asyncio.wait_for(result, timeout=CALL_TIMEOUT_SECONDS)
     return result
@@ -731,11 +773,23 @@ async def _dispatch(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent
     return started
 
 
-async def _events_of(verified: Verified, body: bytes) -> list[PolledEvent]:
-    """The verified body's events, at most `MAX_EVENTS_PER_CALL`. A body the
-    capa cannot parse has none: a retry would not parse either."""
+def _takes_tenant(fn: Callable[..., Any]) -> bool:
     try:
-        parsed = await _call(verified.source.parse, body, dict(verified.fields))
+        return "tenant_id" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+async def _events_of(
+    verified: Verified, body: bytes, tenant_id: uuid.UUID | None = None
+) -> list[PolledEvent]:
+    """The verified body's events, at most `MAX_EVENTS_PER_CALL`. A body the
+    capa cannot parse has none: a retry would not parse either. A `parse`
+    that declares a `tenant_id` keyword is told the organisation, so state it
+    keeps is kept per organisation."""
+    extra = {"tenant_id": tenant_id} if tenant_id and _takes_tenant(verified.source.parse) else {}
+    try:
+        parsed = await _call(verified.source.parse, body, dict(verified.fields), **extra)
     except Exception as exc:
         logger.warning(
             "webhook %s/%s: parse failed (%s)",
@@ -769,7 +823,7 @@ async def deliver(delivery: Delivery) -> int:
     events taken in before it stay claimed and are not repeated."""
     started = 0
     for verified in delivery.verified:
-        for event in await _events_of(verified, delivery.body):
+        for event in await _events_of(verified, delivery.body, delivery.tenant_id):
             key = _seen_key(delivery.tenant_id, verified, event.delivery_id)
             if not await _claim(key):
                 continue
