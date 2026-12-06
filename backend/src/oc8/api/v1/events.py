@@ -17,7 +17,7 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
-from oc8.api.deps import unguarded
+from oc8.api.deps import client_address, unguarded
 from oc8.config import get_settings
 from oc8.events import webhooks
 from oc8.events.dispatcher import get_dispatcher
@@ -56,8 +56,12 @@ class PushedAck(BaseModel):
     ok: bool = True
 
 
+def _too_many() -> HTTPException:
+    return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
+
+
 def _too_large() -> HTTPException:
-    return HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "body too large")
+    return HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "body too large")
 
 
 async def _capped_body(request: Request) -> bytes:
@@ -96,8 +100,10 @@ async def ingest_pushed(
     404; a call no login verifies a bare 401 -- neither says which part was
     wrong."""
     body = await _capped_body(request)
-    if not await webhooks.within_rate(tenant_id):
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
+    # Before verifying, only the sender's own allowance is spent: forged calls
+    # never reach the organisation's budget, which counts verified calls only.
+    if not await webhooks.within_sender_rate(tenant_id, client_address(request)):
+        raise _too_many()
     try:
         delivery = await webhooks.accept(capa, tenant_id, request.headers, body)
     except webhooks.WebhookNotFound:
@@ -105,5 +111,7 @@ async def ingest_pushed(
     except webhooks.WebhookUnverified:
         logger.warning("rejected an unverified %s webhook for %s", capa, tenant_id)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized") from None
+    if not await webhooks.within_login_rate(delivery):
+        raise _too_many()
     background.add_task(webhooks.deliver, delivery)
     return PushedAck()

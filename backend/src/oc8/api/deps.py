@@ -580,6 +580,21 @@ async def refuse_personal_agent_write(
     await refuse_personal_agent_content(db, principal, department_id, not_found=not_found)
 
 
+def client_address(request: Request) -> str:
+    """The address of whoever made the request, for rate limits.
+
+    The deployment's own reverse proxy (Caddy, `Caddyfile`) sits in front of
+    the backend and appends the peer it saw to `X-Forwarded-For`, so the LAST
+    entry is the one this deployment vouches for; anything before it was
+    written by the caller and is not trusted. Without the header (a direct
+    call, a test) the socket's peer. Never used for authentication."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    last = forwarded.rsplit(",", 1)[-1].strip() if forwarded else ""
+    if last:
+        return last[:64]
+    return request.client.host if request.client is not None else "unknown"
+
+
 def unguarded(reason: str) -> Callable[[], None]:
     """Mark a route that deliberately carries no operator permission.
 

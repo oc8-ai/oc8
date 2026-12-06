@@ -14,14 +14,19 @@ The outside system calls `POST /api/v1/events/{capa}/webhook/{tenant_id}`
 (`oc8.api.v1.events`). No oc8 token protects it; everything rests on the
 capa's own check:
 
-* the body is capped (`MAX_BODY_BYTES`) and each organisation is held to
-  `RATE_PER_MINUTE` calls before anything is read from the database;
+* the body is capped (`MAX_BODY_BYTES`), and each sender address is held to
+  `UNVERIFIED_RATE_PER_MINUTE` calls to one organisation's path before
+  anything is read from the database (`within_sender_rate`);
 * an unknown organisation, one that may not run, and a capa it has not
   installed and enabled all answer the same 404 (`WebhookNotFound`);
 * the capa's `verify(headers, body, credential)` is tried with each of the
   organisation's credentials of the source's type, and the first that
   verifies is the login the call is for. None verifying, or a verifier that
   raises or hangs, is a 401 (`WebhookUnverified`) and nothing is parsed;
+* only a verified call counts against the organisation's budget,
+  `RATE_PER_MINUTE` per login it verified with (`within_login_rate`): a
+  forger who knows the path can exhaust its own address's allowance, never
+  the budget of the system that really signs;
 * a verified call is answered at once; its events are parsed and fired after
   the answer (`deliver`).
 
@@ -76,9 +81,13 @@ logger = logging.getLogger(__name__)
 
 #: The largest body a webhook call may carry; larger is refused with 413.
 MAX_BODY_BYTES: Final = 256 * 1024
-#: Calls one organisation's webhooks may take per minute, all capas together;
-#: more are refused with 429. Read at call time, so a test can lower it.
+#: Verified calls one login of an organisation may take per minute; more are
+#: refused with 429. Read at call time, so a test can lower it.
 RATE_PER_MINUTE: int = 600
+#: Calls, verified or not, one sender address may make to one organisation's
+#: webhook path per minute, checked before verifying; more are refused with
+#: 429. Read at call time, so a test can lower it.
+UNVERIFIED_RATE_PER_MINUTE: int = 300
 #: How long a delivered event's id is remembered, so a retry starts nothing.
 DEDUPE_SECONDS: Final = 24 * 3600
 #: Seconds a capa's verify or parse may take before it counts as failed.
@@ -185,17 +194,22 @@ def _client() -> redis.Redis:
     return redis.from_url(get_settings().redis_url, decode_responses=True)
 
 
-async def within_rate(tenant_id: uuid.UUID) -> bool:
-    """Count a call to the organisation's webhooks in this minute; False once
-    it is over `RATE_PER_MINUTE`. Redis unreachable lets it through: the
-    capa's signature still guards the door."""
+async def _within(key: str, limit: int) -> bool:
+    """Count one call under `key` in this minute; False once it is over
+    `limit`.
+
+    Redis unreachable lets the call through, on purpose: a limiter that is
+    down must not take the organisation's events down with it. What still
+    holds without it: the capa's signature guards the door, and the run's
+    idempotency key (`pushed_event_key`) keeps an event from starting a
+    second run."""
     window = int(datetime.now(tz=UTC).timestamp()) // 60
-    key = f"{_RATE_PREFIX}{tenant_id}:{window}"
+    full = f"{key}:{window}"
     client = _client()
     try:
-        count = int(await client.incr(key))
+        count = int(await client.incr(full))
         if count == 1:
-            await client.expire(key, 120)
+            await client.expire(full, 120)
     except Exception as exc:
         logger.warning(
             "webhook rate limit unavailable (%s); letting the call through", type(exc).__name__
@@ -203,7 +217,27 @@ async def within_rate(tenant_id: uuid.UUID) -> bool:
         return True
     finally:
         await client.aclose()
-    return count <= RATE_PER_MINUTE
+    return count <= limit
+
+
+async def within_sender_rate(tenant_id: uuid.UUID, sender: str) -> bool:
+    """Before verifying: the call from address `sender` to the organisation's
+    path is within `UNVERIFIED_RATE_PER_MINUTE`. Keyed by the organisation
+    too, so one busy sender (a platform's shared egress) for one organisation
+    does not hold back another's."""
+    digest = hashlib.sha256(sender.encode()).hexdigest()[:32]
+    return await _within(f"{_RATE_PREFIX}ip:{tenant_id}:{digest}", UNVERIFIED_RATE_PER_MINUTE)
+
+
+async def within_login_rate(delivery: Delivery) -> bool:
+    """After verifying: every login the call verified with is within
+    `RATE_PER_MINUTE`. Only verified calls are counted here."""
+    within = True
+    for credential_id in dict.fromkeys(v.credential_id for v in delivery.verified):
+        key = f"{_RATE_PREFIX}login:{delivery.tenant_id}:{credential_id}"
+        if not await _within(key, RATE_PER_MINUTE):
+            within = False
+    return within
 
 
 async def _call(fn: Callable[..., Any], *args: Any) -> Any:

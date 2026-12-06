@@ -210,11 +210,23 @@ def _body(*items: dict[str, Any]) -> bytes:
     return json.dumps(list(items)).encode()
 
 
-async def _post(http: AsyncClient, url: str, body: bytes, *, signature: str = SECRET) -> Any:
+async def _post(
+    http: AsyncClient,
+    url: str,
+    body: bytes,
+    *,
+    signature: str = SECRET,
+    sender: str = "203.0.113.10",
+) -> Any:
+    """`sender` is the address the deployment's proxy appended last."""
     return await http.post(
         url,
         content=body,
-        headers={"content-type": "application/json", "x-test-signature": signature},
+        headers={
+            "content-type": "application/json",
+            "x-test-signature": signature,
+            "x-forwarded-for": f"198.51.100.99, {sender}",
+        },
     )
 
 
@@ -363,7 +375,7 @@ async def test_a_body_over_256_kb_is_refused(app_session: AppSessionFactory) -> 
     assert await _runs(app_session, pushed) == []
 
 
-async def test_a_tenant_over_its_rate_is_refused(
+async def test_a_login_over_its_verified_rate_is_refused(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pushed, _fake = await _setup(app_session)
@@ -377,6 +389,84 @@ async def test_a_tenant_over_its_rate_is_refused(
 
     assert codes == [200, 200, 429]
     assert len(await _runs(app_session, pushed)) == 2
+
+
+async def test_forged_calls_do_not_spend_the_verified_budget(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forged calls, however many, leave the organisation's budget alone: the
+    real sender's next call still starts its run."""
+    pushed, _fake = await _setup(app_session)
+    await _trigger(app_session, pushed)
+    monkeypatch.setattr(webhooks, "RATE_PER_MINUTE", 1)
+
+    async with _http() as http:
+        forged = [
+            (
+                await _post(
+                    http,
+                    _url(pushed),
+                    _body({"id": f"f-{n}"}),
+                    signature="forged",
+                    sender=f"192.0.2.{n + 1}",
+                )
+            ).status_code
+            for n in range(5)
+        ]
+        real = await _post(http, _url(pushed), _body({"id": "a-1"}))
+
+    assert forged == [401] * 5
+    assert real.status_code == 200
+    assert len(await _runs(app_session, pushed)) == 1
+
+
+async def test_one_forging_address_trips_its_own_limit_and_no_one_elses(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pushed, fake = await _setup(app_session)
+    await _trigger(app_session, pushed)
+    monkeypatch.setattr(webhooks, "UNVERIFIED_RATE_PER_MINUTE", 2)
+
+    async with _http() as http:
+        forged = [
+            (
+                await _post(
+                    http, _url(pushed), _body({"id": "f"}), signature="forged", sender="192.0.2.7"
+                )
+            ).status_code
+            for _ in range(3)
+        ]
+        verified_tries = len(fake.verified_with)
+        real = await _post(http, _url(pushed), _body({"id": "a-1"}), sender="203.0.113.10")
+
+    assert forged == [401, 401, 429]
+    assert verified_tries == 2, "a call over the address's limit is never verified"
+    assert real.status_code == 200
+    assert len(await _runs(app_session, pushed)) == 1
+
+
+async def test_only_the_last_forwarded_address_counts(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller cannot dodge its limit by writing its own X-Forwarded-For:
+    only the entry the deployment's proxy appended is the sender."""
+    pushed, _fake = await _setup(app_session)
+    monkeypatch.setattr(webhooks, "UNVERIFIED_RATE_PER_MINUTE", 1)
+
+    async with _http() as http:
+        codes = []
+        for n in range(2):
+            got = await http.post(
+                _url(pushed),
+                content=_body({"id": "f"}),
+                headers={
+                    "x-test-signature": "forged",
+                    "x-forwarded-for": f"10.0.0.{n}, 192.0.2.7",
+                },
+            )
+            codes.append(got.status_code)
+
+    assert codes == [401, 429]
 
 
 async def test_the_login_that_verifies_is_the_one_whose_agents_start(
