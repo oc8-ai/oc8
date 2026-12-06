@@ -889,7 +889,8 @@ class Client:
         inside = (
             bool(drive and item_id)
             and drive == home_drive
-            and (not home_folder or await self._inside(drive, item, home_folder))
+            and bool(home_folder)
+            and await self._inside(drive, item, home_folder)
         )
         if not inside:
             raise TeamsError(
@@ -929,8 +930,8 @@ class Client:
         """`(drive id, folder item id)` where the conversation's files live:
         a channel's files folder (Graph `filesFolder`, RSC File.Read.Group);
         for a chat, the sender's OneDrive folder Teams puts chat files in,
-        found by its English or German path, else (another locale) the
-        sender's OneDrive as a whole, with no folder (`""`)."""
+        found by its English or German path; with neither (another
+        locale) the file is refused."""
         if chat:
             sender = str(((message.get("from") or {}).get("user") or {}).get("id") or "")
             if not _GUID.fullmatch(sender):
@@ -948,17 +949,13 @@ class Client:
                         continue
                     raise
                 return _home(folder)
-            # Another locale's folder name: fall back to the sender's whole
-            # OneDrive ("" = no folder to stay below). Still only the person
-            # who sent the message, never another member's drive.
-            drive = await self.graph(
-                "GET",
-                f"/users/{_q(sender)}/drive?$select=id",
-                missing="The sender has no OneDrive the app may see.",
+            # Another locale's folder name: refuse rather than widen to the
+            # sender's whole OneDrive.
+            raise TeamsError(
+                "That file is not in the sender's Teams chat files folder (the folder could "
+                "not be found under its English or German name), so it is not fetched.",
+                reason="invalid",
             )
-            if not drive.get("id"):
-                raise TeamsError("Microsoft did not name the sender's OneDrive.")
-            return str(drive["id"]), ""
         group = await self.group_id(team)
         folder = await self.graph(
             "GET",
