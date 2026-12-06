@@ -325,10 +325,11 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   `mail_create_draft` take `cc`, `bcc`, `importance` (`low`, `normal`,
   `high`) and `html` (a simple HTML body).
 - **Reply to everyone and forward.** `mail_reply_all` and `mail_forward`
-  (forward takes `to`, `cc` and an optional comment).
+  (forward takes `to`, `cc`, an optional plain-text comment, and the
+  original's `subject` and `attachments`, see below).
 - **Read lists and threads.** `mail_list_messages` lists a folder (for
   example `inbox` or `sentitems`) with filters for sender, unread, since,
-  attachments and flagged, at most 50 per call. `mail_get_thread` returns
+  attachments and flagged, at most 200 per call. `mail_get_thread` returns
   up to 25 messages of a conversation, oldest first.
 - **Work with drafts.** `mail_create_reply_draft` starts a threaded reply
   draft; `mail_update_draft` changes subject, body, recipients or importance
@@ -339,14 +340,20 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   `skip` for the next page and `compact` (no preview) to survey a large
   inbox. `mail_create_folder` creates a folder, or returns the one of that
   name that is already there. `mail_move_many` and `mail_categorize_many`
-  work on up to 50 messages per call (through Graph's `$batch`, 20 requests
-  at a time) and report a result per message; more than 50 are refused.
+  work on up to 50 messages per call (through Graph's `$batch`, 4 requests
+  at a time, since Exchange runs at most 4 per mailbox at once) and report
+  a result per message; more than 50 are refused. A batch Graph does not
+  answer marks only its own messages as failed ("busy, try again").
   `mail_categorize_many` with `mode: "add"` reads each message's categories
   first and keeps them; `"set"` replaces them. A moved message gets a new
   id, which the result names (`newId`). `mail_move`, `mail_move_many` and a
-  rule's `moveToFolder` refuse Deleted Items, Junk Email, the
-  recoverable-items folders and any folder inside them, by name or by id:
-  moving mail there deletes it, and these tools never delete mail.
+  rule's `moveToFolder` refuse Deleted Items, Junk Email and any folder
+  inside them, by name or by id: moving mail there deletes it, and these
+  tools never delete mail. A destination is accepted only when its parent
+  folders lead up to the top of the visible folders (`msgfolderroot`); the
+  mailbox root and Recoverable Items, or a folder whose place cannot be
+  checked, are refused. `mail_list_folders` refuses a parent outside the
+  visible folders too.
 - **Categories.** `mail_list_categories` lists the mailbox's categories;
   `mail_create_category` adds one (or returns the existing one of that
   name). `color` is one of Graph's presets `preset0` to `preset24`, or its
@@ -365,6 +372,10 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   - actions `moveToFolder`, `assignCategories`, `markAsRead`,
     `markImportance`, `stopProcessingRules`.
 
+  A rule's `moveToFolder` is checked once, when the rule is created. A
+  folder moved into Deleted Items later takes the rule's mail with it;
+  review rules with `mail_list_rules` when you reorganise folders.
+
   A rule that forwards (`forwardTo`, `forwardAsAttachmentTo`), redirects
   (`redirectTo`) or deletes (`delete`, `permanentDelete`) is refused: it
   would send mail out of the mailbox, or destroy it, for every future
@@ -373,10 +384,19 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   Categories and rules need the `MailboxSettings` permission (see step 3). A
   personal Microsoft connection asks for delegated `MailboxSettings.ReadWrite`;
   a person who connected before this release connects again once to grant it.
+  In a tenant that restricts user consent, that new delegated scope may need
+  an administrator to consent again (Entra admin center → Enterprise
+  applications → the app → Permissions → Grant admin consent) before the
+  reconnect succeeds.
 
-Reading and marking tools need no approval. Sending tools (`mail_send`,
-`mail_reply`, `mail_reply_all`, `mail_forward`, `mail_send_draft`) are
-outward and cannot be undone, so they go through the approval card.
+Reading tools need no approval. Marking tools (`mail_mark_read`,
+`mail_flag`, `mail_categorize` and the bulk clean-up tools) need none in the
+personal mail assistant, which approves single tools. A guardrail preset that
+approves every change (the recommended "Assist with approval", among others)
+asks before them as well. Sending tools (`mail_send`, `mail_reply`,
+`mail_reply_all`, `mail_forward`, `mail_send_draft`) are outward and cannot
+be undone, so the recommended preset and the personal mail assistant send
+them through the approval card.
 
 ### Seven Outlook skills
 
@@ -407,7 +427,14 @@ resources as `[resource: …]`), `attachments` as `name (size bytes)`, and
 has no `If-Match` on `/send`, so the window between this check and the send
 is one call wide.
 
-HTML bodies are sanitised before sending. Images are kept only if they come
+`mail_forward` binds the original the same way: `subject` and
+`attachments` (`name (size bytes)`, every page of them) must be the
+original's. A reply or forward of a draft is refused; a draft is sent with
+`mail_send_draft`.
+
+Plain text in a reply or forward is escaped and written into the body above
+the quote (never as Graph's `comment`, which Graph renders as HTML). HTML
+bodies are sanitised before sending. Images are kept only if they come
 from the newest received or sent mail in the conversation, or are inline
 attachments (`cid:`). Remote images (tracking pixels) are removed. The
 signature setting is described next.
