@@ -29,7 +29,7 @@ from oc8.departments.personal import get_or_create_personal_department
 from oc8.modelrouter import ToolCall
 from oc8.notifications import delivery, service
 from oc8.records.links import enrich_and_remember, link_context
-from oc8.records.registry import link_scope
+from oc8.records.registry import link_scope, verified_links
 from tests.conftest import AppSessionFactory
 
 MAIL_LINK = "https://outlook.office.com/mail/id/AAMkAD"
@@ -335,6 +335,35 @@ def test_a_plain_title_passes() -> None:
 # ------------------------------------------------------------------ links
 
 
+async def _seen(db: Any, agent: m.Agent, run: m.AgentRun, url: str) -> bool:
+    dept = await db.get(m.Department, agent.department_id)
+    assert dept is not None
+    return await notify_owner.link_seen(
+        db,
+        tenant_id=agent.tenant_id,
+        run=run,
+        url=url,
+        frame=dept.frame,
+        narrowing=agent.narrowing,
+    )
+
+
+async def _issue(db: Any, run: m.AgentRun, url: str) -> None:
+    """A tool result of the run carried `url` as a record's own link."""
+    connection = (
+        await db.execute(select(m.McpConnection).where(m.McpConnection.name == "microsoft365"))
+    ).scalar_one()
+    await enrich_and_remember(
+        db,
+        tenant_id=run.tenant_id,
+        scope=await link_scope(db, run=run),
+        ctx=link_context(connection),
+        tool_name="files_list",
+        arguments={},
+        output=json.dumps([{"id": "f1", "webUrl": url}]),
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_link_a_tool_gave_the_run_is_accepted_and_nothing_else(
     app_session: AppSessionFactory,
@@ -346,13 +375,13 @@ async def test_a_link_a_tool_gave_the_run_is_accepted_and_nothing_else(
     async with app_session(tenant) as db:
         agent, task, run, _ = await _world(db, tenant)
         # `_world` read the thread through the real link path: MAIL_LINK is issued.
-        assert await notify_owner.link_seen(db, tenant_id=tenant, run=run, url=MAIL_LINK)
+        assert await _seen(db, agent, run, MAIL_LINK)
         for never_seen in (
             "https://outlook.office.com/mail/id/OTHER",
             "https://evil.sharepoint.com/personal/x/file.html",
             "https://teams.microsoft.com/l/file/x",
         ):
-            assert not await notify_owner.link_seen(db, tenant_id=tenant, run=run, url=never_seen)
+            assert not await _seen(db, agent, run, never_seen)
             out = await _call(db, tenant, agent, task, run, **{**_ARGS, "link": never_seen})
             assert out.startswith("ERROR: `link` may be an oc8 path"), out
         assert (await _call(db, tenant, agent, task, run, **_ARGS)).startswith("Sent")
@@ -360,7 +389,54 @@ async def test_a_link_a_tool_gave_the_run_is_accepted_and_nothing_else(
         other = m.AgentRun(tenant_id=tenant, agent_id=agent.id, state="running", context={})
         db.add(other)
         await db.flush()
-        assert not await notify_owner.link_seen(db, tenant_id=tenant, run=other, url=MAIL_LINK)
+        assert not await _seen(db, agent, other, MAIL_LINK)
+
+
+@pytest.mark.asyncio
+async def test_a_seen_link_on_a_wildcard_host_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    """A user-content host the connection trusts only by a wildcard
+    (`*.sharepoint.com`) stays refused even after a tool returned the link."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run, _ = await _world(db, tenant)
+        shared = "https://contoso.sharepoint.com/sites/x/doc.html"
+        await _issue(db, run, shared)
+        assert await verified_links(
+            db, tenant_id=tenant, scope=await link_scope(db, run=run), urls=[shared]
+        )
+        assert not await _seen(db, agent, run, shared)
+
+
+@pytest.mark.asyncio
+async def test_a_link_from_an_untrusted_capa_is_refused(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The registry does not say which connection issued a link: the host
+    must also be declared by a connection of a trusted capa."""
+    import dataclasses
+
+    from oc8.capas import discovery
+
+    real = discovery.find_plugin
+
+    def _community(plugin_id: str, paths: Any = None) -> Any:
+        found = real(plugin_id, paths)
+        return dataclasses.replace(found, trust="community") if found is not None else None
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, _ = await _world(db, tenant)
+        assert await _seen(db, agent, run, MAIL_LINK)
+        monkeypatch.setattr(discovery, "find_plugin", _community)
+        assert not await _seen(db, agent, run, MAIL_LINK)
+        out = await _call(db, tenant, agent, task, run, **_ARGS)
+        assert out.startswith("ERROR: `link` may be an oc8 path"), out
+        # Switched off by the narrowing: no connection stands behind it either.
+        monkeypatch.setattr(discovery, "find_plugin", real)
+        agent.narrowing = {"tools": {"microsoft365": {**_RW, "enabled": False}}}
+        assert not await _seen(db, agent, run, MAIL_LINK)
 
 
 @pytest.mark.asyncio

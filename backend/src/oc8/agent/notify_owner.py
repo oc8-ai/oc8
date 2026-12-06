@@ -23,8 +23,9 @@ and follows up through its own responsibilities, one mechanism for that.
 What the model writes is untrusted (a mail it read may have written it):
 
 * a link is an oc8 path, or exactly a record link a tool result gave this
-  run (the record link registry, `link_seen`). Never anywhere else, not
-  even another link on the same host;
+  run (the record link registry) on a host a trusted, enabled connection
+  declares exactly (`link_seen`). Never anywhere else, not even another
+  link on the same host;
 * a messenger gets the title, the link and the text with every URL in it
   removed; a messenger not cleared for the content, and every messenger of a
   run that read restricted material, gets a fixed line naming the agent and
@@ -56,7 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit.chain import append_event
-from oc8.authz.pdp import UsageLimit
+from oc8.authz.pdp import UsageLimit, effective_tool_policies
 from oc8.notifications.service import AGENT_MESSAGE, notify
 
 TOOL = "notify_owner"
@@ -188,18 +189,81 @@ def parse(arguments: Mapping[str, Any]) -> Message:
     raise NotifyRefused('`urgency` must be "normal" or "high".')
 
 
+async def trusted_hosts(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    frame: Mapping[str, Any],
+    narrowing: Mapping[str, Any],
+) -> frozenset[str]:
+    """The exact hosts where the run's trusted connections show their own
+    records: every tool key the frame and narrowing leave enabled, whose capa
+    is of a trusted tier (`capas.loader.TRUSTED`), read off its manifest's
+    `record_url.native_url_hosts` -- plain host entries only, never a
+    wildcard (`*.`) or a host/path entry, which can cover user content."""
+    from oc8.capas.discovery import find_plugin, resolve_tool_pack_connection
+    from oc8.capas.loader import TRUSTED
+    from oc8.connections.tool_connection import not_retired
+
+    policies = effective_tool_policies(dict(frame), dict(narrowing))
+    keys = sorted(key for key, policy in policies.items() if policy.enabled)
+    if not keys:
+        return frozenset()
+    rows = (
+        await db.execute(
+            select(m.McpConnection).where(
+                m.McpConnection.tenant_id == tenant_id,
+                m.McpConnection.name.in_(keys),
+                m.McpConnection.credential_id.is_(None),
+                not_retired(),
+            )
+        )
+    ).scalars()
+    hosts: set[str] = set()
+    for row in rows:
+        cfg = row.config if isinstance(row.config, dict) else {}
+        plugin = str(cfg.get("_plugin_name", ""))
+        found = find_plugin(plugin) if plugin else None
+        if found is None or found.trust not in TRUSTED:
+            continue
+        declared = resolve_tool_pack_connection(plugin, str(cfg.get("_connection_key", "")))
+        if declared is None or declared.record_url is None:
+            continue
+        hosts.update(
+            entry.lower()
+            for entry in declared.record_url.native_url_hosts
+            if "*" not in entry and "/" not in entry
+        )
+    return frozenset(hosts)
+
+
 async def link_seen(
-    db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun | None, url: str
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    run: m.AgentRun | None,
+    url: str,
+    frame: Mapping[str, Any],
+    narrowing: Mapping[str, Any],
 ) -> bool:
-    """Whether a tool result already gave this run `url` as a record's own
-    link -- issued into the record link registry under the run's scope
-    (`records.links.enrich_and_remember`, e.g. a mail's webLink), the same
-    registry an answer's links are checked against. Compared by target
-    (`registry.canonical`), so a re-encoded spelling still matches; nothing
-    else is trusted, not even another link on the same host."""
-    from oc8.records.registry import link_scope, verified_links
+    """Whether `url` is a record link this run was given AND one a trusted
+    connection it holds stands behind. Both:
+
+    * a tool result already gave this run exactly that target -- issued into
+      the record link registry under the run's scope
+      (`records.links.enrich_and_remember`, e.g. a mail's webLink), compared
+      by `registry.canonical`; not another link on the same host;
+    * its host is one a trusted, enabled connection declares, exactly
+      (`trusted_hosts`). The registry does not record which connection
+      issued a row, so this is what keeps a link an untrusted capa's tool
+      returned from counting."""
+    from oc8.records.registry import host_of, link_scope, verified_links
 
     if run is None:
+        return False
+    if host_of(url) not in await trusted_hosts(
+        db, tenant_id=tenant_id, frame=frame, narrowing=narrowing
+    ):
         return False
     scope = await link_scope(db, run=run)
     return url in await verified_links(db, tenant_id=tenant_id, scope=scope, urls=[url])
@@ -308,9 +372,12 @@ async def send(
     run: m.AgentRun | None,
     arguments: Mapping[str, Any],
     originating_operator: str | None,
+    frame: Mapping[str, Any],
+    narrowing: Mapping[str, Any],
 ) -> str:
     """Deliver one notification; the model's tool result. Raises
-    `NotifyRefused` with the reason when nothing was sent."""
+    `NotifyRefused` with the reason when nothing was sent. `frame` and
+    `narrowing` are the run's: they say which connections stand behind a link."""
     from oc8.departments.personal import withholds_content_from_trail
 
     if agent.is_tenant_assistant:
@@ -330,7 +397,14 @@ async def send(
                 "This agent works for no person, so its notifications go to its managers and "
                 "may link only to an oc8 path. Leave `link` out or give an oc8 path."
             )
-        if not await link_seen(db, tenant_id=tenant_id, run=run, url=message.link):
+        if not await link_seen(
+            db,
+            tenant_id=tenant_id,
+            run=run,
+            url=message.link,
+            frame=frame,
+            narrowing=narrowing,
+        ):
             raise NotifyRefused(
                 "`link` may be an oc8 path, or a record's link exactly as a tool gave it to "
                 "you in this run (e.g. a mail's webLink); this one was not. Leave it out or "

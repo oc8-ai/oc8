@@ -5079,6 +5079,10 @@ async def execute_control_tool(
                 run=notifying,
                 arguments=tc.arguments,
                 originating_operator=originating_operator,
+                frame=await _department_frame(db, agent),
+                narrowing=(
+                    (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
+                ),
             )
         except notify_owner.NotifyRefused as exc:
             return ControlOutcome(output=f"ERROR: {exc}")
