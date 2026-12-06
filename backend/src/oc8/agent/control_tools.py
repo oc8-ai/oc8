@@ -394,7 +394,7 @@ NOTIFY_OWNER = NeutralTool(
         "reaches them in their oc8 notifications and on their bound messengers, "
         "without waiting for a reply. oc8 decides who that is; you cannot name "
         "anyone. The title holds no confidential detail, no web address and no dot "
-        "between words or numbers (write '12 Dec', not '12.12.'); a link goes in "
+        "at all (write '12 Dec', not '12.12.'); a link goes in "
         "`link`: an oc8 path or the record in a system you are connected to. At most "
         "20 a day per person; the same message twice within an hour is sent once."
     ),

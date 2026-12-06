@@ -231,6 +231,10 @@ def test_it_needs_no_approval_and_names_nobody() -> None:
         ({"title": "Confirm at bücher.example"}, "`title` must not contain"),
         ({"title": "Confirm at 192.168.0.1"}, "`title` must not contain"),
         ({"title": "Version v1.2 ready"}, "`title` must not contain"),
+        # Any dot at all, whatever surrounds it.
+        ({"title": "Angebot bis 12.12."}, "`title` must not contain"),
+        ({"title": "Done."}, "`title` must not contain"),
+        ({"title": "evil\u0301.\u0301example"}, "`title` must not contain"),
         # "https://evil" in fullwidth letters: NFKC folds it first.
         (
             {"title": "Confirm at \uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0fevil"},
@@ -268,13 +272,16 @@ def test_urls_in_the_text_never_reach_a_messenger() -> None:
         "Open evil\uff61example/x",
         "Open bücher.example/x",
         "Open 10.0.0.1/admin",
+        # A combining mark on either side of the dot.
+        "Open evil\u0301.\u0301example/x",
+        "Open evil.\u20dbexample/x",
     ],
 )
 def test_no_bare_host_is_left_for_a_messenger_to_link(text: str) -> None:
-    """Every dot between word characters becomes a dot leader (U+2024):
+    """Every dot, whatever surrounds it, becomes a dot leader (U+2024):
     it reads as a dot, and no messenger links it."""
     out = notify_owner.defused(text)
-    assert not re.search("\\w[.\u3002\uff0e\uff61]\\w", out), out
+    assert not re.search("[.\u3002\uff0e\uff61]", out), out
     assert "\u2024" in out
 
 
@@ -581,7 +588,7 @@ async def test_a_cleared_messenger_gets_the_message_without_the_text_s_urls(
     [(who, full)] = cleared.said
     assert who == "ext-ada"
     assert _ARGS["title"] in full and MAIL_LINK in full
-    assert "Confirm at [Link in oc8] today, or evil\u2024example/x." in full
+    assert "Confirm at [Link in oc8] today, or evil\u2024example/x\u2024" in full
     assert "evil.example" not in full
     [(_, neutral)] = public.said
     assert neutral.startswith("Mail assistant: Eine Nachricht wartet in oc8.\n")

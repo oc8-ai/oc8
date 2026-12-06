@@ -216,7 +216,8 @@ push notification, and on every messenger you have connected (your profile,
   the agent puts it in its answer.
 - **Links.** A link opens oc8, or a record in a system the agent is
   connected to (an Outlook or Gmail mail); nothing else. A title with a web
-  address in it is refused.
+  address or any dot in it is refused; in messenger and push text every dot
+  is shown as a dot leader (U+2024), so nothing becomes a link.
 - **Limits.** At most 20 a day per agent and person; the same message
   twice within an hour arrives once.
 - **Messengers and push.** A messenger gets the title, the link and the text

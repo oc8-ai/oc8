@@ -76,17 +76,15 @@ _OC8_PATH = re.compile(r"^/(?![/\\])[^\s\\]*$")
 #: Any web address in the model's text, for messengers: removed there.
 _URL_IN_TEXT = re.compile(r"\b(?:[a-z][a-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
 _LINK_REMOVED = "[Link in oc8]"
-#: A dot between two word characters: what makes `evil.example/x`,
-#: `anna@weber-bau.de`, an IDN or a digit label a host a messenger links on
-#: its own. Every dot a host name may use counts: the full stop, the
-#: ideographic one (U+3002), and -- before NFKC folds them -- the fullwidth
-#: (U+FF0E) and halfwidth ideographic (U+FF61) ones. Replaced by ONE DOT
-#: LEADER (U+2024), which reads as a dot and links nothing.
-_WORD_DOT = re.compile("(?<=\\w)[.\u3002\uff0e\uff61](?=\\w)")
+#: Every dot a host name may use: the full stop, the ideographic one
+#: (U+3002), and -- before NFKC folds them -- the fullwidth (U+FF0E) and
+#: halfwidth ideographic (U+FF61) ones. In messenger and push text EVERY one
+#: becomes ONE DOT LEADER (U+2024), whatever surrounds it: it reads as a dot
+#: and no messenger makes a host name of it. A title may hold none at all.
+_DOTS = re.compile("[.\u3002\uff0e\uff61]")
 _DOT_LEADER = "\u2024"
-#: What a title must not hold: a scheme, or any dot between word characters
-#: (the rule `defused` applies to text). A title goes out on every channel,
-#: so it is refused rather than rewritten.
+#: A scheme in a title (with `_DOTS`): refused, as a title goes out on
+#: every channel.
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*:/", re.IGNORECASE)
 #: Namespace of a notification's `subject_id`: one per agent, title and text,
 #: so the same message is one row and a different one is its own.
@@ -154,11 +152,10 @@ def parse(arguments: Mapping[str, Any]) -> Message:
         raise NotifyRefused(
             f"`title` is {len(title)} characters; at most {MAX_TITLE}. Shorten it and call again."
         )
-    if _SCHEME.search(title) or _WORD_DOT.search(title):
+    if _SCHEME.search(title) or _DOTS.search(title):
         raise NotifyRefused(
-            "`title` must not contain a web address or a dot between two words or numbers "
-            "(no name.tld, no 1.2, no 12.12.); write dates as '12 Dec' and put a link in "
-            "`link`. Call again."
+            "`title` must not contain a web address or any dot: write it without dots "
+            "(dates as '12 Dec', no 'z.B.', no 'v1.2') and put a link in `link`. Call again."
         )
     if not text:
         raise NotifyRefused("`text` is required: what the person should know or do.")
@@ -263,12 +260,12 @@ def _absolute(path: str) -> str:
 
 
 def defused(text: str) -> str:
-    """Model-written text for a messenger or push: every web address
-    removed, and every dot between word characters turned into a dot
-    leader, so no chat app links (or previews) a bare host the model wrote.
-    The bell shows the text as it is: it links nothing."""
+    """Model-written text for a messenger or push, after NFKC: every web
+    address removed, and every dot turned into a dot leader, so no chat app
+    links (or previews) a host the model wrote. The bell shows the text as
+    it is: it links nothing."""
     text = unicodedata.normalize("NFKC", text)
-    return _WORD_DOT.sub(_DOT_LEADER, _URL_IN_TEXT.sub(_LINK_REMOVED, text))
+    return _DOTS.sub(_DOT_LEADER, _URL_IN_TEXT.sub(_LINK_REMOVED, text))
 
 
 async def _take(
