@@ -912,9 +912,11 @@ async def mail_mark_read(args: dict[str, Any]) -> Any:
 
 # --- clean-up: folders, many messages at once, categories, rules -------------
 
-#: Graph's JSON batch takes at most 20 requests.
-_BATCH_SIZE = 20
-#: At most this many messages per bulk call: three batches.
+#: Graph's JSON batch takes up to 20 requests, but runs them at once, and
+#: Exchange allows only 4 concurrent requests per mailbox: a batch of 20
+#: against one mailbox is mostly answered 429. So 4 a batch.
+_BATCH_SIZE = 4
+#: At most this many messages per bulk call.
 _MANY_MAX = 50
 
 
@@ -961,9 +963,12 @@ def _texts(value: object, label: str, *, empty: bool = False) -> list[str]:
 
 
 async def _batch(requests: list[dict[str, Any]]) -> list[tuple[int, Any]]:
-    """Each `{method, url, body?}` through Graph's `/$batch`, 20 a request;
-    the answers `(status, body)` in the order of `requests`. Graph answers a
-    batch in any order, so each is matched by its id."""
+    """Each `{method, url, body?}` through Graph's `/$batch`, `_BATCH_SIZE`
+    a request; the answers `(status, body)` in the order of `requests`.
+    Graph answers a batch in any order, so each is matched by its id. A
+    batch that fails as a whole answers `(0, None)` for each of its
+    requests, and the next batch is still tried: the earlier batches'
+    results are never lost to one failure."""
     answers: list[tuple[int, Any]] = []
     for start in range(0, len(requests), _BATCH_SIZE):
         chunk = requests[start : start + _BATCH_SIZE]
@@ -978,7 +983,11 @@ async def _batch(requests: list[dict[str, Any]]) -> list[tuple[int, Any]]:
                 item["body"] = request["body"]
                 item["headers"] = {"Content-Type": "application/json"}
             payload.append(item)
-        result = await graph.post("/$batch", {"requests": payload})
+        try:
+            result = await graph.post("/$batch", {"requests": payload})
+        except Exception:  # each of this chunk's requests reports it, status 0
+            answers.extend((0, None) for _ in chunk)
+            continue
         responses = result.get("responses")
         by_id = {
             str(r.get("id")): r
@@ -1011,7 +1020,10 @@ def _failure(message_id: str, status: int, body: object) -> dict[str, Any]:
     elif status in (401, 403):
         reason = f"Microsoft Graph refused it (HTTP {status}): check the mail permissions."
     elif status == 0:
-        reason = "Microsoft Graph gave no answer for this message: try it again."
+        reason = (
+            "Microsoft Graph gave no answer for this message (busy or unreachable): "
+            "try it again in a minute."
+        )
     else:
         error = _mapping(_mapping(body).get("error"))
         detail = str(error.get("message") or "")[:200]

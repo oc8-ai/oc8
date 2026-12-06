@@ -58,6 +58,10 @@ class FakeGraph:
         self.calls: list[Call] = []
         self.routes: dict[tuple[str, str], Any] = {}
         self.inner: dict[tuple[str, str], tuple[int, Any]] = {}
+        #: Batches (counted from 0, the folder check's included) that fail
+        #: as a whole, with this HTTP status.
+        self.failing_batches: dict[int, int] = {}
+        self._batch_count = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.raw_path.decode().split("?", 1)[0].removeprefix("/v1.0")
@@ -65,6 +69,12 @@ class FakeGraph:
         call = Call(request.method, path, dict(request.url.params), body)
         self.calls.append(call)
         if path == "/$batch":
+            number = self._batch_count
+            self._batch_count += 1
+            if number in self.failing_batches:
+                return httpx.Response(
+                    self.failing_batches[number], json={"error": {"message": "busy"}}
+                )
             responses = []
             for item in body["requests"]:
                 status, answer = self.inner.get(
@@ -209,12 +219,13 @@ async def test_list_folders_reads_a_full_page_lightly(fake: FakeGraph) -> None:
 # --- bulk moves ------------------------------------------------------------
 
 
-async def test_fifty_moves_go_in_three_batches_of_20_20_10(fake: FakeGraph) -> None:
+async def test_fifty_moves_go_in_batches_of_four(fake: FakeGraph) -> None:
+    """Exchange runs at most 4 requests per mailbox at once."""
     result = await CALL_HANDLERS["mail_move_many"](
         {"messageIds": _ids(50), "destinationFolderId": "f1"}
     )
     batches = fake.batches()
-    assert [len(b) for b in batches] == [20, 20, 10]
+    assert [len(b) for b in batches] == [4] * 12 + [2]
     first = batches[0][0]
     assert first["method"] == "POST"
     assert first["url"] == f"{BASE}/messages/m0/move"
@@ -289,7 +300,7 @@ async def test_categorize_set_replaces_in_one_pass(fake: FakeGraph) -> None:
         {"messageIds": _ids(25), "categories": ["Projekt"], "mode": "set"}
     )
     batches = fake.batches()
-    assert [len(b) for b in batches] == [20, 5]
+    assert [len(b) for b in batches] == [4] * 6 + [1]
     assert all(
         r["method"] == "PATCH" and r["body"] == {"categories": ["Projekt"]}
         for b in batches
@@ -745,3 +756,38 @@ async def test_listing_folders_outside_the_visible_tree_is_refused_by_id(fake: F
 async def test_listing_the_folders_inside_deleted_items_is_allowed(fake: FakeGraph) -> None:
     fake.routes[("GET", f"{BASE}/mailFolders/deleteditems/childFolders")] = {"value": []}
     assert await CALL_HANDLERS["mail_list_folders"]({"parentFolderId": "deleteditems"}) == []
+
+
+# --- a batch that fails as a whole -------------------------------------------
+
+
+async def test_a_failed_batch_marks_its_own_messages_and_keeps_the_rest(fake: FakeGraph) -> None:
+    # Batch 0 is the folder check; batch 2 holds m4 to m7.
+    fake.failing_batches[2] = 503
+    result = await CALL_HANDLERS["mail_move_many"](
+        {"messageIds": _ids(10), "destinationFolderId": "f1"}
+    )
+    assert result["moved"] == 6 and result["failed"] == 4
+    by_id = {r["messageId"]: r for r in result["results"]}
+    for mid in ("m4", "m5", "m6", "m7"):
+        assert by_id[mid]["ok"] is False and by_id[mid]["status"] == 0
+        assert "busy" in by_id[mid]["error"] and "again" in by_id[mid]["error"]
+    assert all(by_id[mid]["ok"] for mid in ("m0", "m1", "m2", "m3", "m8", "m9"))
+
+
+async def test_a_failed_read_batch_leaves_those_messages_unwritten(fake: FakeGraph) -> None:
+    fake.failing_batches[0] = 429
+    result = await CALL_HANDLERS["mail_categorize_many"](
+        {"messageIds": _ids(6), "categories": ["A"], "mode": "add"}
+    )
+    assert result["updated"] == 2 and result["failed"] == 4
+    assert [r["ok"] for r in result["results"]] == [False] * 4 + [True] * 2
+    writes = [r["url"] for b in fake.batches() for r in b if r["method"] == "PATCH"]
+    assert writes == [f"{BASE}/messages/m4", f"{BASE}/messages/m5"]
+
+
+async def test_a_failed_folder_check_batch_moves_nothing(fake: FakeGraph) -> None:
+    fake.failing_batches[0] = 503
+    with pytest.raises(RuntimeError, match="Nothing was moved"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "f1"})
+    assert fake.batches() == []
