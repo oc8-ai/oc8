@@ -40,9 +40,10 @@ marks as done or reminded in the last 7 days, and auto-replies.
   style (style note in memory), naming the first mail by subject and date:
   "Hallo Herr Schmidt, ich wollte kurz an mein Angebot vom 28. November
   erinnern. Passt es so für Sie? Viele Grüße, Justin"
-- `mail_create_draft(to=[...], cc=[...], subject="Re: <subject>",
-  body=...)`. Sending was asked for: `mail_reply_all(messageId, body,
-  recipients)` on the sent mail instead, recipients exactly its to + cc.
+- `mail_create_reply_draft(messageId=<sent mail>, replyAll=true,
+  recipients, body)`, a draft in the same thread, recipients exactly the
+  sent mail's to + cc. Sending was asked for: `mail_reply_all(messageId,
+  body, recipients)` on the sent mail instead, with the same recipients.
 - `mail_flag(messageId=<sent mail>, status="flagged",
   dueDateTime=<3 business days ahead>)`, so it surfaces again.
 - Note in memory: conversation, date reminded.

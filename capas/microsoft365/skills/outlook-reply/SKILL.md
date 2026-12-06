@@ -35,12 +35,13 @@ gives each message's own text; do not paste it back.
 
 ## 3. `recipients`, exactly
 
-`mail_reply`, `mail_reply_all` and `mail_send_draft` refuse, and send
-nothing, unless `recipients` lists every address the mail reaches:
+`mail_reply`, `mail_reply_all`, `mail_create_reply_draft` and
+`mail_send_draft` refuse, and send or draft nothing, unless `recipients`
+lists every address the mail reaches:
 - reply: the `replyTo` addresses when there are any, else `from`, plus any
   `cc`/`bcc` you add;
 - reply-all: `replyTo` (or `from`) + `toRecipients` + `ccRecipients`,
-  without this mailbox's own address;
+  without this mailbox's own address, plus any `cc`/`bcc` you add;
 - a draft: its `toRecipients` + `ccRecipients` + `bccRecipients`.
 Refused? Read the message again; never guess a second time.
 
@@ -58,11 +59,11 @@ Refused? Read the message again; never guess a second time.
 
 ## 5. Draft or send
 
-- Draft (the default): `mail_create_draft(to, cc, subject="Re: ...", body)`,
+- Draft (the default): `mail_create_reply_draft(messageId, replyAll,
+  recipients, body)`, a draft inside the thread that quotes the original,
   then `mail_update_draft(draftId, ...)` for changes. Tell the person it is
-  in Drafts. Such a draft is a new mail, not part of the thread; when the
-  reply must stay in the thread, use the reply tool, whose approval card
-  the person can edit or discard.
+  in Drafts. Only a mail that answers nothing is a new
+  `mail_create_draft(to, cc, subject, body)`.
 - Send when asked: the reply tools above, or for a draft
   `mail_get(messageId=<draftId>)` first, then `mail_send_draft(draftId,
   recipients, subject, body, attachments)`, plus `replyTo` and
