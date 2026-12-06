@@ -126,6 +126,7 @@ import {
 import { type Skill } from "@/lib/skills";
 import { AgentPublishBar } from "@/components/agent-publish-bar";
 import { AgentVersionsTab } from "@/components/agent-versions-tab";
+import { AgentBatchTab } from "@/components/agent-batch-tab";
 import { AgentTestsTab } from "@/components/agent-tests-tab";
 import { AgentRuntimePanel } from "@/components/agent-runtime-panel";
 import { LiveTimeline } from "@/components/conversation/live-timeline";
@@ -189,6 +190,8 @@ export interface AgentSearch {
   tab?: TabId;
   /** A run for the Live Log ("Technical view" on the Live tab). */
   runId?: string;
+  /** A batch open on the Batch tab. */
+  batchId?: string;
 }
 
 export const Route = createFileRoute("/agents/$id")({
@@ -196,7 +199,12 @@ export const Route = createFileRoute("/agents/$id")({
     const raw = search.tab === "chat" ? "live" : search.tab;
     const tab = TAB_IDS.find((id) => id === raw);
     const runId = urlId(search.runId);
-    return { ...(tab ? { tab } : {}), ...(runId ? { runId } : {}) };
+    const batchId = urlId(search.batchId);
+    return {
+      ...(tab ? { tab } : {}),
+      ...(runId ? { runId } : {}),
+      ...(batchId ? { batchId } : {}),
+    };
   },
   component: AgentDetail,
   notFoundComponent: () => (
@@ -217,12 +225,20 @@ const TAB_IDS = [
   "history",
   "versions",
   "tests",
+  "batch",
 ] as const;
 type TabId = (typeof TAB_IDS)[number];
 
 /** The tabs that are nothing but what a personal agent did: its runs (Live,
  *  Live log, History), its files and its memory. */
-const PRIVATE_TABS: ReadonlySet<TabId> = new Set(["live", "livelog", "history", "files", "memory"]);
+const PRIVATE_TABS: ReadonlySet<TabId> = new Set([
+  "live",
+  "livelog",
+  "history",
+  "files",
+  "memory",
+  "batch",
+]);
 
 /** The agent page's tabs. The Live Log ("livelog") is no tab of its own: it
  *  is the Live tab's technical view, opened from its "Technical view" link
@@ -241,6 +257,7 @@ export function AgentTabBar({ tab, onSelect }: { tab: TabId; onSelect: (tab: Tab
     { id: "history", label: t("History", "Verlauf") },
     { id: "versions", label: t("Versions", "Versionen") },
     { id: "tests", label: t("Tests", "Tests") },
+    { id: "batch", label: t("Batch", "Batch") },
   ];
   const current = tab === "livelog" ? "live" : tab;
   return (
@@ -679,6 +696,21 @@ function AgentDetail() {
       {tab === "tests" && agent.contentHidden && <PrivateContentNotice />}
       {tab === "tests" && !agent.contentHidden && (
         <AgentTestsTab agentId={agent.id} mayManage={mayManage} />
+      )}
+
+      {tab === "batch" && !agent.contentHidden && (
+        <AgentBatchTab
+          agentId={agent.id}
+          batchId={search.batchId ?? null}
+          onBatchChange={(next) =>
+            void navigate({
+              to: "/agents/$id",
+              params: { id: rawId },
+              search: { tab: "batch", ...(next ? { batchId: next } : {}) },
+              replace: true,
+            })
+          }
+        />
       )}
     </div>
   );

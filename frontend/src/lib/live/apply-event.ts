@@ -325,6 +325,15 @@ const patchers: Record<string, Patcher> = {
     if (suiteId) qc.invalidateQueries({ queryKey: ["agents", agentId, "test-suites", suiteId] });
     qc.invalidateQueries({ queryKey: ["agents", agentId, "versions"] });
   },
+  // A batch run changed status or progress (backend batches/driver): refetch
+  // the Batch tab's list and that batch's detail; its rows ride on the detail key.
+  "agent_batch.changed": (qc, d) => {
+    const agentId = d.agent_id as string | undefined;
+    if (!agentId) return;
+    qc.invalidateQueries({ queryKey: ["agents", agentId, "batches"], exact: true });
+    const batchId = d.batch_id as string | undefined;
+    if (batchId) qc.invalidateQueries({ queryKey: ["agents", agentId, "batches", batchId] });
+  },
   "copilot.profile": (qc) => qc.invalidateQueries({ queryKey: ["copilot", "profile"] }),
   "copilot.responsibility": (qc) => {
     qc.invalidateQueries({ queryKey: ["copilot", "responsibilities"] });
