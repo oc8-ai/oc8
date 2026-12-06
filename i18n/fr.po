@@ -137,7 +137,7 @@ msgstr ""
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
 msgstr ""
 
-msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
+msgid "{withAccess} documents with permissions, {orgWide} shared with the whole organisation."
 msgstr ""
 
 #, fuzzy
@@ -4269,6 +4269,12 @@ msgstr ""
 msgid "Guardrails saved"
 msgstr "Garde-fous enregistrés"
 
+msgid "Guests in oc8 without their own login at the source will see these documents too."
+msgstr ""
+
+msgid "Guests in oc8 without their own Microsoft login will see these documents too."
+msgstr ""
+
 #, fuzzy
 msgid "Guided setup"
 msgstr "Configuration guidée"
@@ -6236,6 +6242,12 @@ msgstr "Bureau"
 msgid "Off for this agent"
 msgstr "Créer cet agent"
 
+msgid "Off: documents shared with the whole organisation are shown only to people whose own login at the source confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
+msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
 #, fuzzy
 msgid "Office"
 msgstr "Bureau"
@@ -6468,6 +6480,12 @@ msgid "Organisation ID"
 msgstr "Identifiant de l'organisation"
 
 msgid "Organisation timezone is UTC — "
+msgstr ""
+
+msgid "Organisation-wide documents: only for people with their own login at the source."
+msgstr ""
+
+msgid "Organisation-wide documents: only for people with their own Microsoft login."
 msgstr ""
 
 #, fuzzy
@@ -8169,6 +8187,9 @@ msgstr "Afficher les plus anciens"
 #, fuzzy
 msgid "Show older"
 msgstr "Afficher les plus anciens"
+
+msgid "Show organisation-wide documents to everyone"
+msgstr ""
 
 #, fuzzy
 msgid "Show questions"

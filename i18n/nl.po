@@ -126,7 +126,7 @@ msgstr "{tools}: {name} kan dit gebruiken zodra de afdeling het inschakelt in de
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
 msgstr "{tools}: {name} kan ze gebruiken zodra de afdeling ze inschakelt in de instellingen voor tools."
 
-msgid "{withAccess} documents with permissions, {orgWide} visible to the whole organisation."
+msgid "{withAccess} documents with permissions, {orgWide} shared with the whole organisation."
 msgstr ""
 
 msgid "/do carry out the plan above"
@@ -3388,6 +3388,12 @@ msgstr "Vangrails bepalen wat {name} mag doen. Hier stel je in of vooraf menseli
 msgid "Guardrails saved"
 msgstr "Vangrails opgeslagen"
 
+msgid "Guests in oc8 without their own login at the source will see these documents too."
+msgstr ""
+
+msgid "Guests in oc8 without their own Microsoft login will see these documents too."
+msgstr ""
+
 msgid "Guided setup"
 msgstr "Begeleide setup"
 
@@ -4948,6 +4954,12 @@ msgstr "Uit"
 msgid "Off for this agent"
 msgstr "Deze agent aanmaken"
 
+msgid "Off: documents shared with the whole organisation are shown only to people whose own login at the source confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
+msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
+msgstr ""
+
 msgid "Office"
 msgstr "Kantoor"
 
@@ -5145,6 +5157,12 @@ msgstr "Organisatie-ID"
 
 msgid "Organisation timezone is UTC — "
 msgstr "De tijdzone van de organisatie is UTC — "
+
+msgid "Organisation-wide documents: only for people with their own login at the source."
+msgstr ""
+
+msgid "Organisation-wide documents: only for people with their own Microsoft login."
+msgstr ""
 
 msgid "Organization"
 msgstr "Organisatie"
@@ -6499,6 +6517,9 @@ msgstr "Eerdere tonen"
 
 msgid "Show older"
 msgstr "Oudere tonen"
+
+msgid "Show organisation-wide documents to everyone"
+msgstr ""
 
 msgid "Show questions"
 msgstr "Vragen tonen"
