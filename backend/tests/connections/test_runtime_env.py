@@ -110,6 +110,8 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
     # What she granted, so a bridge can tell a missing permission apart.
     assert launch.env["OC8_OAUTH_SCOPES"] == "User.Read Mail.Send"
     assert launch.env["OC8_OAUTH_OWNER"] == "person"
+    # The run acts for Anna, whose sign-in it is.
+    assert launch.env["OC8_OAUTH_ACTING_IS_OWNER"] == "1"
     assert launch.reusable is False  # never a pooled bridge shared between two people
     assert [
         (e.resource["on_behalf_of"], e.resource["connection_id"], e.resource["access"])
@@ -725,6 +727,7 @@ def test_an_organisation_sign_in_is_not_a_person_s() -> None:
 
 
 _FORGED_OAUTH_ENV = {
+    "OC8_OAUTH_ACTING_IS_OWNER": "1",
     "OC8_OAUTH_GRANT": "authorization_code",
     "OC8_OAUTH_OWNER": "person",
     "OC8_OAUTH_SCOPES": "Chat.ReadWrite ChannelMessage.Send",
@@ -778,4 +781,26 @@ async def test_a_person_s_sign_in_gets_core_s_oauth_env_not_the_stored_one(
         "OC8_OAUTH_ACCOUNT": "anna@contoso.com",
         "OC8_OAUTH_SCOPES": "",
         "OC8_OAUTH_OWNER": "person",
+        "OC8_OAUTH_ACTING_IS_OWNER": "1",
     }
+
+
+def test_the_acting_person_is_the_owner_only_when_they_are_the_same_member() -> None:
+    """A binding its owner confirmed may serve another member's run, or a
+    run that acts for nobody: "as me" writes must then not speak as the
+    owner."""
+    from oc8.connections.access import ToolAccess
+    from oc8.connections.runtime_env import acting_is_owner
+
+    anna, bob = uuid.uuid4(), uuid.uuid4()
+    hers = m.OAuthConnection(provider="microsoft", owner_member_id=anna)
+    org = m.OAuthConnection(provider="microsoft", owner_member_id=None)
+
+    def access(conn: m.OAuthConnection, acting: uuid.UUID | None) -> ToolAccess:
+        return ToolAccess("oauth", None, acting, oauth_connection=conn)
+
+    assert acting_is_owner(access(hers, anna)) == "1"
+    assert acting_is_owner(access(hers, bob)) == "0"
+    assert acting_is_owner(access(hers, None)) == "0"
+    assert acting_is_owner(access(org, None)) == "0"
+    assert acting_is_owner(access(org, anna)) == "0"

@@ -56,6 +56,11 @@ OAUTH_SCOPES_ENV: Final = "OC8_OAUTH_SCOPES"
 #: "organisation" (an admin signed in for everybody). "As me" tools act only
 #: for a person.
 OAUTH_OWNER_ENV: Final = "OC8_OAUTH_OWNER"
+#: "1" when the person the run acts for is the person whose sign-in it is,
+#: else "0" -- e.g. a binding its owner confirmed, serving another member's
+#: run. "As me" writes speak as the sign-in's owner, so a bridge sends them
+#: only on "1".
+OAUTH_ACTING_IS_OWNER_ENV: Final = "OC8_OAUTH_ACTING_IS_OWNER"
 
 
 #: Every `OC8_OAUTH_*` variable is core's to set: a value stored in a
@@ -81,6 +86,13 @@ def oauth_owner(conn: m.OAuthConnection) -> Literal["person", "organisation"]:
     """`OAUTH_OWNER_ENV` for a delegated sign-in: one member's own account,
     or the organisation's (an admin signed in for everybody)."""
     return "person" if conn.owner_member_id is not None else "organisation"
+
+
+def acting_is_owner(access: ToolAccess) -> Literal["1", "0"]:
+    """`OAUTH_ACTING_IS_OWNER_ENV`: "1" only when the run acts for a member
+    and that member owns the delegated sign-in it uses."""
+    owner = access.oauth_connection.owner_member_id if access.oauth_connection else None
+    return "1" if owner is not None and access.on_behalf_of == owner else "0"
 
 
 @dataclass(frozen=True)
@@ -145,6 +157,7 @@ async def _effective(
             env[OAUTH_ACCOUNT_ENV] = access.oauth_connection.account_label
             env[OAUTH_SCOPES_ENV] = " ".join(access.oauth_connection.scopes or [])
             env[OAUTH_OWNER_ENV] = oauth_owner(access.oauth_connection)
+            env[OAUTH_ACTING_IS_OWNER_ENV] = acting_is_owner(access)
     else:
         assert access.credential is not None and access.integration is not None
         cred_type = await get_credential_type(
