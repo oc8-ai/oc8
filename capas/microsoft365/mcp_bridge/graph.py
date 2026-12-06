@@ -57,9 +57,13 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
-async def get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+async def get(
+    path: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None
+) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(f"{API}{path}", headers=_headers(), params=params)
+        resp = await client.get(
+            f"{API}{path}", headers={**_headers(), **(headers or {})}, params=params
+        )
     return _unwrap(resp)
 
 
@@ -105,7 +109,9 @@ async def get_text(path: str) -> str:
     return resp.text
 
 
-async def post(path: str, json: dict[str, Any]) -> dict[str, Any]:
+async def post(path: str, json: dict[str, Any] | None = None) -> dict[str, Any]:
+    """`json=None` posts no body at all, which an action such as a draft's
+    `/send` expects."""
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(f"{API}{path}", headers=_headers(), json=json)
     return _unwrap(resp)

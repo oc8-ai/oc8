@@ -144,24 +144,28 @@ def _deck() -> bytes:
 # --- the bridge, in process -------------------------------------------------------
 
 
+def _evict() -> None:
+    """Drop every cached `mcp_bridge` module: the name is generic (every capa
+    ships one), and sys.modules is keyed by name, not path. Called on both
+    sides of the import -- before, so a sibling capa's cached copy cannot
+    answer it; after, so nothing generic stays cached for anyone else."""
+    for name in [n for n in sys.modules if n == "mcp_bridge" or n.startswith("mcp_bridge.")]:
+        del sys.modules[name]
+
+
 def _import_bridge() -> tuple[types.ModuleType, types.ModuleType]:
     """The microsoft365 bridge's `__main__` (its MCP server) and `graph`, the
     way the capa's own tests import them: the generic `mcp_bridge` name is
     evicted around the import so no sibling capa answers it."""
-
-    def evict() -> None:
-        for name in [n for n in sys.modules if n == "mcp_bridge" or n.startswith("mcp_bridge.")]:
-            del sys.modules[name]
-
     root = str(_CAPAS / "microsoft365")
-    evict()
+    _evict()
     sys.path.insert(0, root)
     try:
         from mcp_bridge import __main__ as bridge
         from mcp_bridge import graph
     finally:
         sys.path.remove(root)
-        evict()
+        _evict()
     return bridge, graph
 
 

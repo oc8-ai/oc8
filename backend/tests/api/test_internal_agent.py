@@ -441,10 +441,12 @@ async def test_step_withholds_write_output_file_from_a_real_runtime_plugin(
                 f"/api/v1/internal/agent/{run_id}/step",
                 headers={"Authorization": f"Bearer {token}"},
             )
-            assert r.status_code == 200, r.text
+            # A plugin runtime's sandbox never drives /step at all (its run
+            # token is for the tool gateway), so it is never offered
+            # write_output_file here either.
+            assert r.status_code == 403, r.text
 
-    offered = {t.name for t in seen["tools"]}
-    assert "write_output_file" not in offered
+    assert "tools" not in seen
 
 
 @pytest.mark.asyncio
@@ -2764,10 +2766,12 @@ async def test_step_withholds_run_shell_from_a_real_runtime_plugin(
                 f"/api/v1/internal/agent/{run_id}/step",
                 headers={"Authorization": f"Bearer {token}"},
             )
-            assert r.status_code == 200, r.text
+            # A plugin runtime's sandbox never drives /step at all (its run
+            # token is for the tool gateway), so it is never offered
+            # run_shell here either.
+            assert r.status_code == 403, r.text
 
-    offered = {t.name for t in seen["tools"]}
-    assert "run_shell" not in offered
+    assert "tools" not in seen
 
 
 async def _step_with_scripted_turns(

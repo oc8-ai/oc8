@@ -151,6 +151,25 @@ and that switch is your approval for its searches on that message (see
 | Part of a pipeline | [Flows](flows.md) |
 | Missing tools | [Capas](capas.md) → department permissions |
 
+## Outlook mail
+
+An agent with a Microsoft 365 connection can work with your Outlook mail
+beyond reading and sending. It can triage the inbox, flag and categorize
+mail, summarise a whole thread, reply, reply to all, forward, keep drafts and
+edit them, follow up on mail that got no answer, propose meeting times and
+work with attachments and tidy up the mailbox. Seven Outlook skills come with
+the connection; you do not assign them.
+
+With the recommended guardrail preset ("Assist with approval") and in the
+personal mail assistant, anything that leaves the mailbox waits for approval;
+other presets can differ (one sends on its own up to a daily limit, another
+cannot send at all). The approval card shows
+every recipient (including cc and bcc) and, for a stored draft or a forward,
+its subject and attachments (for a draft also its text and links). If the mail would reach someone the card did not
+show, for example through the original's Reply-To address, the agent is
+stopped and nothing is sent. Drafts are the default; the agent sends only
+when you ask.
+
 ## Office documents
 
 Agents that run isolated, in a department holding the Microsoft 365 or

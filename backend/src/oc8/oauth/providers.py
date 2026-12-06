@@ -47,6 +47,8 @@ MICROSOFT_TOOL_SCOPES: Final = (
     "User.Read",
     "Mail.ReadWrite",
     "Mail.Send",
+    # Outlook categories and inbox rules (the microsoft365 clean-up tools).
+    "MailboxSettings.ReadWrite",
     "Calendars.ReadWrite",
     "Files.ReadWrite.All",
     "Sites.Read.All",

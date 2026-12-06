@@ -270,6 +270,7 @@ from oc8.runtime.ended import ENDED_REASON_KEY, STEP_LIMIT, STEP_LIMIT_OUTPUT
 from oc8.runtime.run_context import (
     append_tool_call,
     merge_context,
+    write_back_context,
 )
 from oc8.runtime.step_record import call_state_for, step_timing_dto
 from oc8.runtime.supervision_hook import maybe_checkpoint, maybe_create_anchor
@@ -1295,6 +1296,21 @@ async def run_agent(
             resume=resume,
         )
         messages: list[NeutralMessage] = list(preamble.messages)
+        # Images view_images showed in the current turn and not yet appended
+        # to `messages` (the turn's calls are still running).
+        unshown_viewed: list[view_images.ViewedImage] = []
+        carried = (run_row.context or {}).get(view_images.CARRIED_KEY) if run_row else None
+        if carried is not None:
+            assert run_row is not None
+            # A resumed leg: the images the run viewed before the pause, as
+            # one user message after the resume instruction -- only for a
+            # model that sees them -- and off the run once taken.
+            shown = view_images.carried_images_parts(carried) if supports_vision else []
+            if shown:
+                messages.append(NeutralMessage(role="user", content=shown))
+            await write_back_context(
+                db, run_row, before={view_images.CARRIED_KEY: carried}, after={}
+            )
 
         def _needs_vision_of(msgs: list[NeutralMessage]) -> bool:
             """Whether a completion of `msgs` must reach a model that sees
@@ -3220,7 +3236,10 @@ async def run_agent(
                 # Images view_images showed this turn, appended as ONE user
                 # message after the last tool result (no provider takes an
                 # image in a tool result).
-                turn_viewed: list[view_images.ViewedImage] = []
+                # Shared with the leg's end: a call of this turn may pause the
+                # run before they are appended, and they are carried then.
+                unshown_viewed.clear()
+                turn_viewed = unshown_viewed
                 # Spec §3.5: a turn's LEADING run of ALLOW-decision, read-tier,
                 # non-control, non-outward tool calls dispatches concurrently
                 # (bounded) when this connection's caps say the model can
@@ -4826,6 +4845,7 @@ async def run_agent(
                         )
                     )
                     view_images.cap_viewed_image_parts(messages)
+                    turn_viewed.clear()
 
                 if cached_result is None and step_had_tool_error:
                     await cache_flow.invalidate(key)
@@ -5007,6 +5027,12 @@ async def run_agent(
         # files and resolves file arguments against them (agent/run_files.py).
         with bind_run_files(RunFiles.of(run_row) if run_row is not None else None):
             result = await _run_with_session_end()
+        if run_row is not None and result.status in ("waiting_for_approval", "waiting_for_input"):
+            # The next leg starts a fresh conversation: the newest images the
+            # agent viewed are kept on the run, for that leg to see again.
+            carry = view_images.carry_viewed_image_parts(messages, unshown_viewed)
+            if carry:
+                await merge_context(db, run_row, {view_images.CARRIED_KEY: carry})
         # The model the leg ended on: an Auto run's last concrete one.
         result.context_window_tokens = resolve_caps(
             model_config.params if model_config is not None else None

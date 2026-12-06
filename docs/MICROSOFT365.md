@@ -99,8 +99,10 @@ not the secret; you want the *Value*.)
 | What you want the agent to do | Permission to grant |
 |---|---|
 | *(always required — see the note below)* | `Organization.Read.All` |
-| Read, search, send, reply, draft, move, delete mail | `Mail.ReadWrite`, `Mail.Send` |
-| Read, create, update, cancel calendar events; respond to invites; free/busy | `Calendars.ReadWrite` |
+| Read, search, send, reply, reply-all, forward, draft, flag, categorize, move, delete mail; create mail folders; move and categorize many mails at once | `Mail.ReadWrite`, `Mail.Send` |
+| List the mailbox's Outlook categories and inbox rules | `MailboxSettings.Read` |
+| Also create categories, and create or delete inbox rules (the `outlook-clean-up` skill) | `MailboxSettings.ReadWrite` (instead of `MailboxSettings.Read`) |
+| Read, create, update, cancel calendar events; respond to invites; free/busy (the `outlook-meeting-reply` skill needs at least calendar read) | `Calendars.ReadWrite` |
 | Read SharePoint / OneDrive files (also used by the knowledge base) | `Sites.Read.All`, `Files.Read.All` |
 | Also write, upload or replace those files | `Sites.ReadWrite.All`, `Files.ReadWrite.All` |
 | Let the knowledge base follow SharePoint permissions | `GroupMember.Read.All`, `User.Read.All`, plus **SharePoint** `Sites.Read.All` — see [below](#knowledge-that-follows-sharepoint-permissions) |
@@ -198,6 +200,7 @@ Capas → **Microsoft 365** → *Connect Microsoft 365*.
 | **Sign-in method** | `certificate` (default, needed for SharePoint permissions) or `client_secret` |
 | **Department** | which department's agents get these tools |
 | **Default mailbox** | see below — optional, but usually wanted |
+| **Mail signature** | optional — see [The mail signature](#the-mail-signature) |
 | **SharePoint site IDs** | from step 5, or leave empty |
 
 **Department is not decoration.** Agents are given tools by department. A
@@ -311,6 +314,176 @@ oversight — for a setup where every call should name its target.
 
 The Teams channel listing tool is unaffected: a channel is addressed by team and
 channel ID and has no mailbox.
+
+---
+
+## Outlook mail tools and skills
+
+Besides search, read, send, reply, move and delete, the mail agent can:
+
+- **Send with more control.** `mail_send`, `mail_reply` and
+  `mail_create_draft` take `cc`, `bcc`, `importance` (`low`, `normal`,
+  `high`) and `html` (a simple HTML body).
+- **Reply to everyone and forward.** `mail_reply_all` and `mail_forward`
+  (forward takes `to`, `cc`, an optional plain-text comment, and the
+  original's `subject` and `attachments`, see below).
+- **Read lists and threads.** `mail_list_messages` lists a folder (for
+  example `inbox` or `sentitems`) with filters for sender, unread, since,
+  attachments and flagged, at most 200 per call. `mail_get_thread` returns
+  up to 25 messages of a conversation, oldest first.
+- **Work with drafts.** `mail_create_reply_draft` starts a threaded reply
+  draft; `mail_update_draft` changes subject, body, recipients or importance
+  (only on drafts, never on sent mail); `mail_send_draft` sends it.
+- **Mark mail.** `mail_flag` (flagged, complete, not flagged, with an
+  optional due date) and `mail_categorize`.
+- **Clean up a mailbox.** `mail_list_messages` takes `top` up to 200, a
+  `skip` for the next page and `compact` (no preview) to survey a large
+  inbox. `mail_create_folder` creates a folder, or returns the one of that
+  name that is already there. `mail_move_many` and `mail_categorize_many`
+  work on up to 50 messages per call (through Graph's `$batch`, 4 requests
+  at a time, since Exchange runs at most 4 per mailbox at once) and report
+  a result per message; more than 50 are refused. A batch Graph does not
+  answer marks only its own messages as failed ("busy, try again").
+  `mail_categorize_many` with `mode: "add"` reads each message's categories
+  first and keeps them; `"set"` replaces them. A moved message gets a new
+  id, which the result names (`newId`). `mail_move`, `mail_move_many` and a
+  rule's `moveToFolder` refuse Deleted Items, Junk Email and any folder
+  inside them, by name or by id: moving mail there deletes it, and these
+  tools never delete mail. A destination is accepted only when its parent
+  folders lead up to the top of the visible folders (`msgfolderroot`); the
+  mailbox root and Recoverable Items, or a folder whose place cannot be
+  checked, are refused. `mail_list_folders` refuses a parent outside the
+  visible folders too.
+- **Categories.** `mail_list_categories` lists the mailbox's categories;
+  `mail_create_category` adds one (or returns the existing one of that
+  name). `color` is one of Graph's presets `preset0` to `preset24`, or its
+  name: red, orange, brown, yellow, green, teal, olive, blue, purple,
+  cranberry, steel, darkSteel, gray, darkGray, black, darkRed, darkOrange,
+  darkBrown, darkYellow, darkGreen, darkTeal, darkOlive, darkBlue,
+  darkPurple, darkCranberry (in this order).
+- **Inbox rules.** `mail_list_rules`, `mail_create_rule` and
+  `mail_delete_rule` (`/mailFolders/inbox/messageRules`). A rule acts on all
+  mail still to come, so creating or deleting one needs approval in every
+  shipped guardrail preset that reaches it (the others leave rules out), and
+  in the personal mail assistant. Only a safe subset is accepted:
+  - conditions `senderContains`, `fromAddresses`, `subjectContains`,
+    `bodyContains`, `headerContains`, `sentToMe`, `hasAttachments`, at least
+    one of them;
+  - actions `moveToFolder`, `assignCategories`, `markAsRead`,
+    `markImportance`, `stopProcessingRules`.
+
+  A rule's `moveToFolder` is checked once, when the rule is created. A
+  folder moved into Deleted Items later takes the rule's mail with it;
+  review rules with `mail_list_rules` when you reorganise folders.
+
+  A rule that forwards (`forwardTo`, `forwardAsAttachmentTo`), redirects
+  (`redirectTo`) or deletes (`delete`, `permanentDelete`) is refused: it
+  would send mail out of the mailbox, or destroy it, for every future
+  message. A person sets such a rule up in Outlook itself. A rule with the
+  name of an existing one is refused too; existing rules are never changed.
+  Categories and rules need the `MailboxSettings` permission (see step 3). A
+  personal Microsoft connection asks for delegated `MailboxSettings.ReadWrite`;
+  a person who connected before this release connects again once to grant it.
+  In a tenant that restricts user consent, that new delegated scope may need
+  an administrator to consent again (Entra admin center → Enterprise
+  applications → the app → Permissions → Grant admin consent) before the
+  reconnect succeeds.
+
+Reading tools need no approval. Marking tools (`mail_mark_read`,
+`mail_flag`, `mail_categorize` and the bulk clean-up tools) need none in the
+personal mail assistant, which approves single tools. A guardrail preset that
+approves every change (the recommended "Assist with approval", among others)
+asks before them as well. Sending tools (`mail_send`, `mail_reply`,
+`mail_reply_all`, `mail_forward`, `mail_send_draft`) are outward and cannot
+be undone, so the recommended preset and the personal mail assistant send
+them through the approval card.
+
+### Seven Outlook skills
+
+Agents with a Microsoft 365 connection get seven skills automatically:
+**Triage Outlook mail**, **Reply in Outlook**, **Summarise an Outlook
+thread**, **Follow up on sent Outlook mail**, **Answer a meeting request in
+Outlook**, **Work with Outlook attachments** and **Tidy up an Outlook
+mailbox**. No assignment step is needed. The meeting skill reads free/busy
+and invites, so the app needs calendar read access (`Calendars.ReadWrite`
+covers it). The clean-up skill surveys the inbox, proposes folders,
+categories and rules, then files mail in batches and never deletes any; it
+needs `MailboxSettings.ReadWrite` for categories and rules. Everything else
+needs `Mail.ReadWrite` and `Mail.Send`.
+
+### What the approver sees
+
+Reply-To is never sent anywhere the approval card did not show. Every reply
+(`mail_reply`), reply-all, reply draft and `mail_send_draft` therefore takes
+`recipients`: all addresses the mail goes to. The tool compares them with
+what Graph really puts on the mail (including the original's Reply-To). On
+a difference it deletes the draft it created, sends nothing and names the
+real addresses.
+
+`mail_send_draft` binds the whole stored draft to the approval:
+`recipients`, `subject`, the canonical `body` (links as `[link: …]`, loaded
+resources as `[resource: …]`), `attachments` as `name (size bytes)`, and
+`replyTo` and `importance` when set. Anything that differs is refused. Graph
+has no `If-Match` on `/send`, so the window between this check and the send
+is one call wide.
+
+`mail_forward` binds the original the same way: `subject` and
+`attachments` (`name (size bytes)`, every page of them) must be the
+original's. A reply or forward of a draft is refused; a draft is sent with
+`mail_send_draft`.
+
+Plain text in a reply or forward is escaped and written into the body above
+the quote (never as Graph's `comment`, which Graph renders as HTML). HTML
+bodies are sanitised before sending. Images are kept only if they come
+from the newest received or sent mail in the conversation, or are inline
+attachments (`cid:`). Remote images (tracking pixels) are removed. The
+signature setting is described next.
+
+---
+
+## The mail signature
+
+**Mail signature** on the form is added once at the end of every new mail,
+reply, reply-all and forward the agent writes (`mail_send`, `mail_reply`,
+`mail_reply_all`, `mail_forward`, `mail_create_draft`, `mail_update_draft`).
+It is never added twice: a body that already ends with it is left alone (a
+signature with no text, an image only, is always added).
+
+- Plain text or simple HTML. HTML is cut down to the same allow-list as an HTML
+  mail body (no scripts, styles or event handlers); its own images may stay,
+  so a logo can be linked. On a plain-text mail an HTML signature is added as
+  its text.
+- The field is one line: in plain text write `\n` for a line break, e.g.
+  `Best regards\nAnna Example\nContoso GmbH`. In an HTML signature write
+  `<br>` (HTML ignores line breaks): `<p>Best regards<br><b>Anna Example</b></p>`.
+  A signature counts as HTML only when it uses one of the allowed tags.
+- It is one signature per connection, kept as the bridge's `MAIL_SIGNATURE`
+  environment variable. Leave the field empty for none.
+
+HTML mail bodies (`html: true`) keep only simple formatting: paragraphs, line
+breaks, bold/italic/underline, lists, tables, headings, quotes, links to
+`http`, `https` and `mailto`, and images from an inline attachment (`cid:`)
+or already shown by the quoted original. Anything else, remote images (a
+tracking pixel) included, is removed before the mail is sent.
+
+A reply (`mail_reply`, which goes to a mail's Reply-To when it has one),
+a reply-all (`mail_reply_all`) and sending a stored draft (`mail_send_draft`)
+take `recipients`, every address the mail goes to. The call is refused, and
+nothing sent, unless it matches whom the mail would really reach, so an
+approval card always shows everyone a mail goes to. `mail_send_draft` also
+takes the draft's `subject`, `body` (its text as `mail_get` shows a draft:
+every address it links to as `[link: url]` — href, action, formaction, cite,
+longdesc — and every one it loads as `[resource: url]` — src, each srcset
+entry, background, poster, data, a `<link>`, CSS `url(...)` and `@import` —
+written where the element starts; text in `<head>` and inside Outlook's
+conditional comments shows too, a `<meta http-equiv="refresh">` target shows as
+`[link: …]`, an iframe's `srcdoc` as `[resource: …]`, and CSS with escapes,
+`image()` or `image-set()` whole as `[style: …]`), its `attachments` as
+`name (size bytes)`
+(also listed by `mail_get` for a draft), and its `replyTo` and `importance`
+when set; it is refused when the stored draft says anything else. An HTML draft keeps only the
+images of the mail it quotes: the newest sent or received mail of its
+conversation (Graph names no replied-to message on a draft).
 
 ---
 

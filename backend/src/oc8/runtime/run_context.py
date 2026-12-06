@@ -114,6 +114,19 @@ async def write_back_context(
     return _adopt(run, stored)
 
 
+_DROP_KEYS = text(
+    "UPDATE agent_run SET context = context - CAST(:keys AS text[]) "
+    "WHERE id = :id RETURNING context"
+).bindparams(bindparam("keys", type_=ARRAY(Text)))
+
+
+async def drop_context_keys(db: AsyncSession, run: AgentRun, keys: list[str]) -> dict[str, Any]:
+    """Remove `keys` from the run's context in one statement, keeping every
+    other key whoever wrote it."""
+    stored = (await db.execute(_DROP_KEYS, {"keys": keys, "id": run.id})).scalar_one()
+    return _adopt(run, stored)
+
+
 async def append_resolved_approval(
     db: AsyncSession, run: AgentRun, entry: dict[str, Any]
 ) -> dict[str, Any]:

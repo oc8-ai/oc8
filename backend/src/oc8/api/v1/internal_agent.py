@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from python_multipart.multipart import MultipartParser, parse_options_header
 from sqlalchemy import select, text
@@ -149,12 +149,14 @@ from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import build_routes
 from oc8.agent.tool_semantics import describe_focus, describes_a_record, record_identity
+from oc8.agent.view_images import CARRIED_KEY as CARRIED_IMAGES_KEY
 from oc8.agent.view_images import (
     NO_VISION_TIER,
     VIEW_IMAGES,
     VISION_KEY,
     cap_stored_viewed_images,
     cap_viewed_images,
+    carried_images_content,
     config_sees_images,
     drop_viewed_images,
     holds_images,
@@ -244,7 +246,7 @@ from oc8.runtime.ended import (
     WRAP_UP_ANSWER_KEY,
 )
 from oc8.runtime.input_files import INPUT_PATH, unique_input_name
-from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_shell_work
+from oc8.runtime.registry import BUILTIN_ISOLATED_RUNTIME_REF, runs_on_plugin, runs_shell_work
 from oc8.runtime.run_context import append_tool_call, append_workspace_file, write_back_context
 from oc8.runtime.start_phase import START_PHASES, clear_start_phase
 from oc8.runtime.states import TERMINAL, RunState
@@ -329,6 +331,26 @@ async def _run_for_token(
     if is_rehearsal(run):
         # A test run leaves no line in the activity feed.
         keep_off_the_feed(db)
+    return run
+
+
+async def _isolated_run_for_token(
+    run_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+) -> m.AgentRun:
+    """`_run_for_token` for the endpoints only the isolated runtime's shell
+    drives (/step, /tool, /tools, POST /files, /finish). A runtime plugin's
+    sandbox (a CLI harness) holds a token of the same kind for the tool
+    gateway; it is refused here, by the runtime the run is PINNED to
+    (`runs_on_plugin`). Only plugin runtimes are handed such a token."""
+    run = await _run_for_token(run_id, db, principal)
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    pinned = await resolve_version(db, run, agent)
+    if runs_on_plugin(agent, runtime_ref=pinned.get("runtime_ref")):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "this run does not execute on the isolated runtime"
+        )
     return run
 
 
@@ -1695,7 +1717,7 @@ async def step(
     principal: CurrentPrincipal,
     body: StepBody | None = None,
 ) -> StepResult:
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     if run.phase in START_PHASES:
         # The shell is up and asking: the workspace has started.
         await clear_start_phase(run.tenant_id, run.id)
@@ -2092,6 +2114,14 @@ async def _step(
             # listed tool takes a file (`_call_file_paths`). A run listed
             # before file references has none, and is listed again at /tools.
             ctx["tool_file_arguments"] = _file_arguments_of(tool_schemas_raw)
+
+    # A resumed leg's first step: the images the run viewed before the pause
+    # (`oc8.runtime.isolated`), as one user message after the resume
+    # instruction -- shown only to a model that sees images, else dropped.
+    carried_images = ctx.pop(CARRIED_IMAGES_KEY, None)
+    if vision and (carried_content := carried_images_content(carried_images)):
+        transcript.append({"role": "user", "content": carried_content})
+        cap_stored_viewed_images(transcript, ctx.get(PENDING_IMAGES_KEY))
 
     # The images view_images queued during the last /tools: ONE user message,
     # after every tool result of that turn -- no provider takes an image in a
@@ -3198,7 +3228,7 @@ async def tool(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> ToolResult:
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, pinned = await _load(db, run)
@@ -3225,9 +3255,9 @@ async def tools(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> ToolsResult:
+    run = await _isolated_run_for_token(run_id, db, principal)
     if not body.calls:
         return ToolsResult(results=[])
-    run = await _run_for_token(run_id, db, principal)
     if not await tenant_may_run(run.tenant_id):
         raise TenantInactive(run.tenant_id)
     agent, dept, conn, pinned = await _load(db, run)
@@ -3412,7 +3442,7 @@ async def put_workspace_file(
     under the same size cap and type allowlist as every other run file; and
     one run hands back at most `run_workspace_files_max_count` files and
     `run_workspace_files_max_bytes` bytes this way."""
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     if RunState(run.state) in TERMINAL:
         raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
     if not await tenant_may_run(run.tenant_id):
@@ -4801,6 +4831,48 @@ def _workspace_files(
     return placed, lines
 
 
+# ------------------------------------------------------------------ run files
+
+
+@router.get(
+    "/internal/agent/{run_id}/files/{file_id}",
+    dependencies=[Depends(unguarded("run-scoped agent token, verified by the route itself"))],
+)
+async def get_run_file(
+    run_id: uuid.UUID,
+    file_id: uuid.UUID,
+    db: DbSession,
+    principal: CurrentPrincipal,
+) -> Response:
+    """A file of the run, for its own sandbox to pull into its workspace.
+
+    A CLI runtime's tool results reach it through the tool gateway, which
+    cannot write into the sandbox; the gateway tells the agent the command
+    that fetches each kept file from here (`oc8.api.mcp_gateway`). Only a
+    file the run itself owns, never another run's or a chat's, and no larger
+    than an isolated run's placement allows (`run_tool_files_max_bytes`).
+    Served as an opaque download."""
+    run = await _run_for_token(run_id, db, principal)
+    if RunState(run.state) in TERMINAL:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"the run has ended ({run.state})")
+    row = await db.get(m.FileAttachment, file_id)
+    if (
+        row is None
+        or row.tenant_id != run.tenant_id
+        or row.owner_type != "agent_run"
+        or row.owner_id != run.id
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    if row.size_bytes > get_settings().run_tool_files_max_bytes:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large to place")
+    raw = await s3.get_object(row.bucket_key)
+    return Response(
+        content=raw,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 # --------------------------------------------------------------------- finish
 
 
@@ -4819,7 +4891,7 @@ async def finish(
     db: DbSession,
     principal: CurrentPrincipal,
 ) -> dict[str, str]:
-    run = await _run_for_token(run_id, db, principal)
+    run = await _isolated_run_for_token(run_id, db, principal)
     # The executor (which is driving the container) applies the state transition
     # from the RunResult it builds; here we only record the shell's verdict.
     run.context = {**run.context, "isolated_result": {"status": body.status, "output": body.output}}

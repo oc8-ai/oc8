@@ -26,8 +26,15 @@ def test_connection_config_declares_capability_seam_keys() -> None:
         "mail_delete",
         "files_delete",
         "calendar_cancel_event",
+        "mail_delete_rule",
     ]
-    assert cfg.get("irreversible_tools") == ["mail_send", "mail_reply"]
+    assert cfg.get("irreversible_tools") == [
+        "mail_send",
+        "mail_reply",
+        "mail_reply_all",
+        "mail_forward",
+        "mail_send_draft",
+    ]
     assert cfg.get("read_before_write") is True
     assert cfg.get("entity_lookup_tools") == ["mail_search", "calendar_list_events"]
     assert "preview" not in cfg

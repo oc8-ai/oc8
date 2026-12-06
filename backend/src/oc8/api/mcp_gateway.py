@@ -77,7 +77,9 @@ from oc8.agent.rehearsal import Simulated, decide_dispatch, human_wait, is_rehea
 from oc8.agent.run_files import (
     FilePath,
     FileReferenceError,
+    KeptFile,
     RunFiles,
+    collect_kept_files,
     decode_file_paths,
     pin_and_check_file_arguments,
 )
@@ -110,6 +112,7 @@ from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.files_kb import chat_has_files
 from oc8.chat.modes import mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
+from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
 from oc8.connections.runtime_env import (
     McpLaunchEnv,
@@ -131,6 +134,7 @@ from oc8.records.links import enrich_and_remember, link_context, link_for, relat
 from oc8.records.registry import link_scope
 from oc8.runtime.approval_resume import claim_approval, live_decisions, rejection_text
 from oc8.runtime.cancellation import run_stop
+from oc8.runtime.input_files import INPUT_PATH, fetch_command, fetched_input_name
 from oc8.runtime.run_context import merge_context
 from oc8.skills.runtime import (
     LoadedSkill,
@@ -1606,21 +1610,22 @@ async def _call_tool(
         # reused when the environment carries a minted token that expires.
         # Same wrapping as the tools/list path above, for the same reason.
         command, args = wrap_with_requirements(cfg.get("command", ""), cfg.get("args", []), cfg)
-        output = await mcp_pool.call(
-            conn.id,
-            command=command,
-            args=args,
-            env=env,
-            tool=tc.name,
-            arguments=tc.arguments,
-            transport=conn.transport,
-            server_url=conn.server_url,
-            headers=headers,
-            http_tools=list(cfg.get("http_tools", [])),
-            login=resolve_http_login(cfg, env),
-            reusable=launch.reusable,
-            files=RunFiles.of(run),
-        )
+        with collect_kept_files() as kept:
+            output = await mcp_pool.call(
+                conn.id,
+                command=command,
+                args=args,
+                env=env,
+                tool=tc.name,
+                arguments=tc.arguments,
+                transport=conn.transport,
+                server_url=conn.server_url,
+                headers=headers,
+                http_tools=list(cfg.get("http_tools", [])),
+                login=resolve_http_login(cfg, env),
+                reusable=launch.reusable,
+                files=RunFiles.of(run),
+            )
     except Exception as exc:  # surface to the model, not as a broken server
         await _audit_result(
             db, run=run, agent=agent, conn=conn, tool=tc.name, ok=False, started=started
@@ -1697,7 +1702,41 @@ async def _call_tool(
     # Fenced, so what a stranger wrote cannot pass itself off as an instruction
     # from oc8. Only the connection's answer -- never this gateway's own
     # refusals, which are the one voice the model must not disregard.
-    return _tool_result(fence(shorten_long_strings(output), source=f"{conn.name}:{tc.name}"))
+    fenced = fence(shorten_long_strings(output), source=f"{conn.name}:{tc.name}")
+    # oc8's own lines, after the fence: how the agent gets each fetched file
+    # into its own workspace.
+    return _tool_result("\n".join([fenced, *_fetch_lines(run.id, kept)]))
+
+
+def _fetch_lines(run_id: uuid.UUID, kept: list[KeptFile]) -> list[str]:
+    """One line per file the call kept: where in the CLI's workspace it goes
+    and the command that pulls it there -- never the bytes, never the token.
+
+    The gateway cannot write into the CLI's sandbox (nothing may unpack into
+    a sandbox once its command runs, see `SandboxDriver.put_archive`), so the
+    agent pulls the file itself from the run's file endpoint
+    (`internal_agent.get_run_file`) with its own run token. The same cap as
+    an isolated run's placement (`run_tool_files_max_bytes`) applies; a
+    larger file stays a run file only."""
+    settings = get_settings()
+    limit = settings.run_tool_files_max_bytes
+    lines: list[str] = []
+    for file in kept:
+        size = len(file.raw)
+        if size > limit:
+            lines.append(
+                f"[File kept as run file {file.file_id} ({file.mime_type}, {size} bytes); "
+                f"too large to place in {INPUT_PATH} (at most {limit // (1024 * 1024)} MB). "
+                "Pass its id where a tool takes a file.]"
+            )
+            continue
+        path = f"{INPUT_PATH}{fetched_input_name(file.name, file.file_id)}"
+        url = f"{settings.internal_base_url}/api/v1/internal/agent/{run_id}/files/{file.file_id}"
+        lines.append(
+            f"[File kept as run file {file.file_id} ({file.mime_type}, {size} bytes). "
+            f"To place it at {path} in your workspace, run: {fetch_command(url=url, path=path)}]"
+        )
+    return lines
 
 
 async def _stop_if_cancelled(db: DbSession, *, run: m.AgentRun) -> dict[str, Any] | None:

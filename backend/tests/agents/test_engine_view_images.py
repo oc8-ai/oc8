@@ -482,3 +482,145 @@ async def test_an_auto_config_is_local_only_when_every_tier_is(
         await run_agent(db, agent=agent, task_text="Hallo", tenant_id=tenant, run_id=run.id)
 
     assert localities == [expected]
+
+
+async def _view_then_ask(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, *, vision: bool
+) -> tuple[list[str], dict[str, Any], list[Any], dict[str, Any]]:
+    """A leg views six run files over two turns and parks on a question; the
+    answered leg resumes. Returns the file ids, the context the parked leg
+    left, the resumed leg's first request and the context after it."""
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=vision, model="llava")).id
+        rows = [
+            await _run_file(db, tenant, run, f"s{i}.png", PNG + bytes([i]) * 10, store)
+            for i in range(6)
+        ]
+        ids = [str(r.id) for r in rows]
+        model = _Model(
+            [
+                [ToolCall(id="c1", name="view_images", arguments={"paths": ids[:4]})],
+                [ToolCall(id="c2", name="view_images", arguments={"paths": ids[4:]})],
+                [ToolCall(id="c3", name="ask_user", arguments={"question": "Which logo?"})],
+            ]
+        )
+        _patch(monkeypatch, model, store)
+        parked = await run_agent(db, agent=agent, task_text="Look", tenant_id=tenant, run_id=run.id)
+        assert parked.status == "waiting_for_input", parked.output
+        await db.commit()
+    async with app_session(tenant) as db:
+        stored = await db.get(m.AgentRun, run.id)
+        assert stored is not None
+        parked_context = dict(stored.context)
+
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent.id)
+        resumed = _Model([])
+        _patch(monkeypatch, resumed, store)
+        await run_agent(
+            db,
+            agent=agent,
+            task_text="Look\n\nClarifications:\nthe blue one",
+            tenant_id=tenant,
+            run_id=run.id,
+        )
+        await db.commit()
+    async with app_session(tenant) as db:
+        stored = await db.get(m.AgentRun, run.id)
+        assert stored is not None
+        after = dict(stored.context)
+    return ids, parked_context, list(resumed.seen[0]["messages"]), after
+
+
+async def test_a_resumed_leg_sees_the_images_viewed_before_the_pause(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids, parked, sent, after = await _view_then_ask(app_session, monkeypatch, vision=True)
+
+    assert [e["path"] for e in parked["carried_images"]] == ids[2:]
+    resume_at = max(i for i, msg in enumerate(sent) if "the blue one" in str(msg.content))
+    carried_at = next(
+        i
+        for i, msg in enumerate(sent)
+        if isinstance(msg.content, list)
+        and any(
+            isinstance(p, TextPart) and p.text.startswith("Images you viewed before the pause:")
+            for p in msg.content
+        )
+    )
+    assert carried_at > resume_at
+    assert sent[carried_at].role == "user"
+    images = [
+        p
+        for msg in sent
+        if isinstance(msg.content, list)
+        for p in msg.content
+        if isinstance(p, ImagePart)
+    ]
+    assert [p.viewed_path for p in images] == ids[2:]
+    assert [p.data for p in images] == [PNG + bytes([i]) * 10 for i in range(2, 6)]
+    assert "carried_images" not in after
+
+
+async def test_a_resumed_leg_on_a_model_without_vision_gets_no_images(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ids, _parked, sent, after = await _view_then_ask(app_session, monkeypatch, vision=False)
+
+    assert not any(
+        isinstance(p, ImagePart)
+        for msg in sent
+        if isinstance(msg.content, list)
+        for p in msg.content
+    )
+    assert "Images you viewed before the pause" not in " ".join(str(m.content) for m in sent)
+    assert "carried_images" not in after
+
+
+async def test_an_image_viewed_in_the_turn_that_pauses_is_carried(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """view_images and ask_user in one turn: the run pauses inside the turn,
+    before its images are appended -- they are carried all the same."""
+    tenant = uuid.uuid4()
+    store: dict[str, bytes] = {}
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent.model_config_id = (await _config(db, tenant, vision=True, model="llava")).id
+        row = await _run_file(db, tenant, run, "logo.png", PNG + b"\x07" * 10, store)
+        model = _Model(
+            [
+                [
+                    ToolCall(id="c1", name="view_images", arguments={"paths": [str(row.id)]}),
+                    ToolCall(id="c2", name="ask_user", arguments={"question": "This one?"}),
+                ]
+            ]
+        )
+        _patch(monkeypatch, model, store)
+        parked = await run_agent(db, agent=agent, task_text="Look", tenant_id=tenant, run_id=run.id)
+        assert parked.status == "waiting_for_input", parked.output
+        await db.commit()
+
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent.id)
+        resumed = _Model([])
+        _patch(monkeypatch, resumed, store)
+        await run_agent(
+            db,
+            agent=agent,
+            task_text="Look\n\nClarifications:\nyes",
+            tenant_id=tenant,
+            run_id=run.id,
+        )
+
+    images = [
+        p
+        for msg in resumed.seen[0]["messages"]
+        if isinstance(msg.content, list)
+        for p in msg.content
+        if isinstance(p, ImagePart)
+    ]
+    assert [(p.viewed_path, p.data) for p in images] == [(str(row.id), PNG + b"\x07" * 10)]
