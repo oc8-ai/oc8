@@ -397,6 +397,10 @@ def test_every_preset_asks_before_a_rule_changes() -> None:
     no_deletions = _load_toml("guardrails/no_deletions.toml")
     assert not _RULE_CHANGES & set(no_deletions["only"])
     assert not {"mail_move", "mail_move_many"} & set(no_deletions["only"])
+    # Organising without moving: categories and folders, both.
+    assert {"mail_categorize_many", "mail_create_category", "mail_create_folder"} <= set(
+        no_deletions["only"]
+    )
 
 
 def test_the_signature_reaches_the_bridge_as_plain_env() -> None:
