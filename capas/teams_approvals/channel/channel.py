@@ -45,7 +45,18 @@ _JWKS_ISSUER = "https://api.botframework.com"
 #: one in the unverified header) and the fail-closed handling live in core;
 #: the `serviceUrl` claim check below stays here, because only Bot Framework
 #: binds a token to a body field.
-_VERIFIER = SignedBearerVerifier(jwks_url=_JWKS_URL, issuers=(_JWKS_ISSUER,), algorithms=("RS256",))
+#: Past the cache lifetime, keep verifying with the cached keys for this long
+#: if login.botframework.com is unreachable or answers 5xx (never after a 4xx
+#: or a malformed answer): keys rotate over weeks, and an outage there should
+#: not stop approvals.
+_STALE_KEYS_GRACE_SECONDS = 6 * 3600
+
+_VERIFIER = SignedBearerVerifier(
+    jwks_url=_JWKS_URL,
+    issuers=(_JWKS_ISSUER,),
+    algorithms=("RS256",),
+    stale_grace_s=_STALE_KEYS_GRACE_SECONDS,
+)
 
 
 #: The only hosts the bot's own access token may ever be sent to. `serviceUrl`

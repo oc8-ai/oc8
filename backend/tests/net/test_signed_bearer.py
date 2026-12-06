@@ -391,74 +391,171 @@ async def test_an_rsa_key_under_2048_bits_is_refused(monkeypatch: pytest.MonkeyP
         await _verifier().verify(token, audience=AUDIENCE)
 
 
-async def test_stale_keys_are_served_while_a_routine_refetch_fails(
+_REQUEST = httpx.Request("GET", JWKS_URL)
+
+
+def _status(code: int) -> httpx.HTTPStatusError:
+    return httpx.HTTPStatusError(
+        str(code), request=_REQUEST, response=httpx.Response(code, request=_REQUEST)
+    )
+
+
+class _Endpoint:
+    """A key endpoint that answers, or fails with `failure` when set."""
+
+    def __init__(self) -> None:
+        self.failure: BaseException | None = None
+        self.calls = 0
+
+    async def __call__(self, url: str, *, timeout_s: float) -> Any:
+        self.calls += 1
+        if self.failure is not None:
+            raise self.failure
+        return {"keys": [_jwk(KEY)]}
+
+
+def _expired_cache(monkeypatch: pytest.MonkeyPatch) -> tuple[_Endpoint, _Clock]:
+    endpoint = _Endpoint()
+    clock = _Clock()
+    monkeypatch.setattr(signed_bearer, "_fetch_json", endpoint)
+    monkeypatch.setattr(signed_bearer, "time", clock)
+    return endpoint, clock
+
+
+TRANSPORT_FAILURES = [
+    httpx.ConnectError("down"),
+    httpx.ReadTimeout("slow"),
+    TimeoutError(),
+    _status(503),
+]
+
+
+@pytest.mark.parametrize("failure", TRANSPORT_FAILURES, ids=["connect", "read", "wait", "503"])
+async def test_by_default_expired_keys_fail_closed_even_on_a_transport_error(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    endpoint, clock = _expired_cache(monkeypatch)
+    verifier = _verifier()
+    assert verifier.stale_grace_s == 0
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+    endpoint.failure = failure
+    clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+
+
+@pytest.mark.parametrize("failure", TRANSPORT_FAILURES, ids=["connect", "read", "wait", "503"])
+async def test_with_a_grace_a_transport_error_serves_the_stale_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: BaseException,
+) -> None:
+    recorded: list[str] = []
+    monkeypatch.setattr(
+        signed_bearer, "record_stale_signing_keys", lambda *, host: recorded.append(host)
+    )
+    endpoint, clock = _expired_cache(monkeypatch)
+    verifier = _verifier(stale_grace_s=6 * 3600)
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+    endpoint.failure = failure
+    clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+    with caplog.at_level("ERROR", logger=signed_bearer.logger.name):
+        for _ in range(4):
+            assert await verifier.verify(_token(), audience=AUDIENCE)
+            clock.now += 1
+    assert endpoint.calls == 2, "the backoff still limits fetches"
+    stale_errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(stale_errors) == 1, "logged at most once a minute per URL"
+    assert recorded == ["keys.example.test"] * 4
+
+    # A minute later the next stale serving logs again.
+    clock.now += signed_bearer.STALE_LOG_INTERVAL_SECONDS
+    with caplog.at_level("ERROR", logger=signed_bearer.logger.name):
+        assert await verifier.verify(_token(), audience=AUDIENCE)
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 2
+
+    # Past the grace the stale keys are refused.
+    clock.now += 6 * 3600
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+
+    # The endpoint recovers: fresh keys again.
+    endpoint.failure = None
+    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _status(404),
+        _status(403),
+        _status(302),
+        json.JSONDecodeError("not json", "<html>", 0),
+        SignedBearerRejected("key endpoint answered with something that is not a JWKS"),
+        SignedBearerRejected("key endpoint answered with too large a document"),
+        ValueError("blocked host"),  # OutboundBlocked
+    ],
+    ids=["404", "403", "302", "not-json", "not-a-jwks", "too-large", "blocked"],
+)
+async def test_with_a_grace_other_failures_never_serve_stale_keys(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    endpoint, clock = _expired_cache(monkeypatch)
+    verifier = _verifier(stale_grace_s=6 * 3600)
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+    endpoint.failure = failure
+    clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+    # Nor during the backoff that follows.
+    with pytest.raises(SignedBearerRejected):
+        await verifier.verify(_token(), audience=AUDIENCE)
+
+
+async def test_a_malformed_document_is_not_served_stale_end_to_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Through the real document check, not a stand-in exception."""
     documents: dict[str, Any] = {JWKS_URL: {"keys": [_jwk(KEY)]}}
-    calls = 0
-    down = False
-
-    async def fetch(url: str, *, timeout_s: float) -> Any:
-        nonlocal calls
-        calls += 1
-        if down:
-            raise httpx.ConnectError("down")
-        return documents[url]
-
+    _install(monkeypatch, documents)
     clock = _Clock()
-    monkeypatch.setattr(signed_bearer, "_fetch_json", fetch)
     monkeypatch.setattr(signed_bearer, "time", clock)
-    verifier = _verifier()
-
+    verifier = _verifier(stale_grace_s=6 * 3600)
     assert await verifier.verify(_token(), audience=AUDIENCE)
-    assert calls == 1
 
-    # Past the cache lifetime the endpoint is down: the cached keys still verify.
-    down = True
+    documents[JWKS_URL] = {"keys": "withdrawn"}
     clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
-    assert await verifier.verify(_token(), audience=AUDIENCE)
-    assert calls == 2
-    # Within the backoff no new fetch is tried, but verification still works.
-    for _ in range(3):
-        assert await verifier.verify(_token(), audience=AUDIENCE)
-    assert calls == 2
-    # An unknown kid during the backoff is refused without a fetch.
-    with pytest.raises(SignedBearerRejected):
-        await verifier.verify(_token(kid="made-up"), audience=AUDIENCE)
-    assert calls == 2
-
-    # After the backoff one new attempt; it fails, the keys still verify.
-    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
-    assert await verifier.verify(_token(), audience=AUDIENCE)
-    assert calls == 3
-
-    # Past the grace period the stale keys are no longer trusted.
-    clock.now += signed_bearer.STALE_KEYS_GRACE_SECONDS
-    with pytest.raises(SignedBearerRejected):
-        await verifier.verify(_token(), audience=AUDIENCE)
-    clock.now += 1
     with pytest.raises(SignedBearerRejected):
         await verifier.verify(_token(), audience=AUDIENCE)
 
-    # The endpoint recovers: keys are fetched again and verify.
-    down = False
-    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
-    assert await verifier.verify(_token(), audience=AUDIENCE)
+
+def test_a_negative_grace_is_refused() -> None:
+    with pytest.raises(ValueError):
+        _verifier(stale_grace_s=-1)
 
 
 async def test_cached_keys_never_wait_on_an_in_flight_fetch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install(monkeypatch, {JWKS_URL: {"keys": [_jwk(KEY)]}})
-    clock = _Clock()
-    monkeypatch.setattr(signed_bearer, "time", clock)
-    verifier = _verifier()
+    endpoint, clock = _expired_cache(monkeypatch)
+    verifier = _verifier(stale_grace_s=6 * 3600)
     assert await verifier.verify(_token(), audience=AUDIENCE)
 
     key_set = signed_bearer._key_sets[JWKS_URL]
     async with key_set.lock:  # another request's fetch is in flight
         # Fresh keys: answered without the lock.
         assert await asyncio.wait_for(verifier.verify(_token(), audience=AUDIENCE), 1)
-        # Stale keys within the grace period: answered without the lock too.
-        clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+
+    # Stale keys a transport failure allows: answered without the lock too.
+    endpoint.failure = httpx.ConnectError("down")
+    clock.now += signed_bearer.KEYS_CACHE_TTL_SECONDS + 1
+    assert await verifier.verify(_token(), audience=AUDIENCE)
+    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
+    async with key_set.lock:
         assert await asyncio.wait_for(verifier.verify(_token(), audience=AUDIENCE), 1)

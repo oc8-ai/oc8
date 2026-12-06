@@ -67,6 +67,14 @@ def record_token_usage(*, provider: str, model: str, tokens_in: int, tokens_out:
     _counter("oc8.tokens.out", desc="output tokens produced").add(tokens_out, attrs)
 
 
+def record_stale_signing_keys(*, host: str) -> None:
+    """A token verified with signing keys past their cache lifetime, because
+    refreshing them failed. Labelled by the key endpoint's host only."""
+    _counter("oc8.signed_bearer.stale_keys", desc="verifications with stale signing keys").add(
+        1, {"host": host}
+    )
+
+
 def record_model_latency(*, provider: str, model: str, ms: float) -> None:
     _histogram("oc8.model.latency", "ms", desc="model completion latency").record(
         ms, {"provider": provider, "model": model}

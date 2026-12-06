@@ -18,11 +18,18 @@ URL, and after a failed fetch no new fetch is tried within that interval
 either. A forged token with random key ids therefore cannot drive more than
 one outbound request per interval.
 
-The backoff limits fetches only, never verification with keys already held.
-When a routine refetch fails, the cached keys stay in use for up to
-`STALE_KEYS_GRACE_SECONDS` past their lifetime, so an outage of the key
-endpoint does not reject correctly signed calls. A request with usable
-cached keys never waits on another request's fetch.
+The backoff limits fetches only, never verification with fresh keys.
+Once cached keys are past their lifetime and a refetch fails, a verifier
+fails closed by default (`stale_grace_s=0`). A verifier given a
+`stale_grace_s` keeps using the cached keys for that long past their
+lifetime, but only after a transport failure (connect error, timeout, 5xx):
+never after a 4xx, a redirect, a refused address, or a document that is not
+JSON or not a key set, because those may mean the signer withdrew its keys
+or someone else answered. While stale keys are served an error is logged at
+most once a minute per URL and the `oc8.signed_bearer.stale_keys` counter is
+incremented. The grace is the caller's, the cache is shared: two verifiers
+of one URL with different graces each apply their own. A request with fresh
+keys, or with stale keys it may use, never waits on another request's fetch.
 
 RSA keys shorter than 2048 bits are refused.
 
@@ -51,6 +58,7 @@ import httpx
 import jwt
 
 from oc8.net.outbound import USER_AGENT, PinnedTransport, guard_outbound_url
+from oc8.observability import record_stale_signing_keys
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +67,8 @@ KEYS_CACHE_TTL_SECONDS = 3600.0
 #: The floor between two forced refetches of one URL (on an unknown `kid`),
 #: and between a failed fetch and the next attempt.
 FORCED_REFRESH_MIN_INTERVAL_SECONDS = 30.0
-#: How long past `cache_ttl` cached keys are still used while refetching
-#: them fails.
-STALE_KEYS_GRACE_SECONDS = 24 * 3600.0
+#: The floor between two error logs about serving stale keys, per URL.
+STALE_LOG_INTERVAL_SECONDS = 60.0
 #: Default timeout for one key-set fetch, DNS and connect included.
 FETCH_TIMEOUT_SECONDS = 10.0
 #: A key set or metadata document larger than this is refused.
@@ -87,13 +94,23 @@ class _KeySet:
     #: Held across a fetch so concurrent misses collapse into one request.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
+    #: Whether the last failed fetch was a transport failure (the only kind
+    #: after which stale keys may be served).
+    failed_transient: bool = False
+    stale_logged_at: float | None = None
+
     def fresh(self, now: float, ttl: float) -> bool:
         return self.fetched_at is not None and now - self.fetched_at < ttl
 
-    def usable(self, now: float, ttl: float) -> bool:
-        """Fresh, or stale but still inside the grace period."""
+    def stale_allowed(self, now: float, ttl: float, grace: float) -> bool:
+        """Past their lifetime, but inside the caller's grace, after a
+        transport failure."""
         return (
-            self.fetched_at is not None and now - self.fetched_at < ttl + STALE_KEYS_GRACE_SECONDS
+            grace > 0
+            and self.fetched_at is not None
+            and self.failed_at is not None
+            and self.failed_transient
+            and now - self.fetched_at < ttl + grace
         )
 
 
@@ -160,18 +177,25 @@ async def _load_keys(
     return await asyncio.wait_for(load(), timeout_s)
 
 
+def _is_transient(exc: BaseException) -> bool:
+    """A failure of the transport, not of what the endpoint said."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError | TimeoutError)
+
+
 async def _keys(
-    source: str, *, via_metadata: bool, force: bool, ttl: float, timeout_s: float
+    source: str, *, via_metadata: bool, force: bool, ttl: float, grace: float, timeout_s: float
 ) -> dict[str, dict[str, Any]]:
     key_set = _key_sets.setdefault(source, _KeySet())
     now = time.monotonic()
     # Without the lock: a request the cache can answer never waits on a fetch
-    # another request has in flight, and neither does one with stale keys
-    # still inside their grace period.
-    if not force and (
-        key_set.fresh(now, ttl) or (key_set.lock.locked() and key_set.usable(now, ttl))
-    ):
-        return key_set.keys
+    # another request has in flight.
+    if not force:
+        if key_set.fresh(now, ttl):
+            return key_set.keys
+        if key_set.lock.locked() and key_set.stale_allowed(now, ttl, grace):
+            return _stale(key_set, source, now)
     async with key_set.lock:
         now = time.monotonic()
         if not force and key_set.fresh(now, ttl):
@@ -183,41 +207,56 @@ async def _keys(
         ):
             # Whatever is cached. A made-up kid is still missing from it,
             # and the caller's answer to that is to refuse.
-            return _held(key_set, now, ttl)
+            return _held(key_set, source, now, ttl, grace)
         if (
             key_set.failed_at is not None
             and now - key_set.failed_at < FORCED_REFRESH_MIN_INTERVAL_SECONDS
         ):
-            # No new fetch yet; the keys we hold still verify.
-            return _held(key_set, now, ttl)
+            # No new fetch yet; held keys still verify if they may.
+            return _held(key_set, source, now, ttl, grace)
         if force:
             key_set.forced_at = now
         try:
             keys = await _load_keys(source, via_metadata=via_metadata, timeout_s=timeout_s)
         except Exception as exc:
             key_set.failed_at = now
-            if key_set.usable(now, ttl):
-                logger.warning(
-                    "could not refresh the signing keys at %s (%s); using the cached ones",
-                    source,
-                    type(exc).__name__,
-                )
-                return key_set.keys
+            key_set.failed_transient = _is_transient(exc)
             logger.warning("could not read the signing keys at %s (%s)", source, type(exc).__name__)
+            if key_set.fresh(now, ttl) or key_set.stale_allowed(now, ttl, grace):
+                return _held(key_set, source, now, ttl, grace)
             if isinstance(exc, SignedBearerRejected):
                 raise
             raise SignedBearerRejected("could not read the signing keys") from exc
         key_set.keys = keys
         key_set.fetched_at = now
         key_set.failed_at = None
+        key_set.failed_transient = False
         return keys
 
 
-def _held(key_set: _KeySet, now: float, ttl: float) -> dict[str, dict[str, Any]]:
-    """The cached keys while they are usable, else a refusal."""
-    if key_set.usable(now, ttl):
+def _held(
+    key_set: _KeySet, source: str, now: float, ttl: float, grace: float
+) -> dict[str, dict[str, Any]]:
+    """The cached keys while they may be used, else a refusal."""
+    if key_set.fresh(now, ttl):
         return key_set.keys
-    raise SignedBearerRejected("no usable signing keys; key endpoint failed recently")
+    if key_set.stale_allowed(now, ttl, grace):
+        return _stale(key_set, source, now)
+    raise SignedBearerRejected("no usable signing keys; key endpoint failed")
+
+
+def _stale(key_set: _KeySet, source: str, now: float) -> dict[str, dict[str, Any]]:
+    if key_set.stale_logged_at is None or now - key_set.stale_logged_at >= (
+        STALE_LOG_INTERVAL_SECONDS
+    ):
+        key_set.stale_logged_at = now
+        logger.error(
+            "serving stale signing keys for %s: refreshing them fails (last fetch %.0f s ago)",
+            source,
+            now - (key_set.fetched_at or now),
+        )
+    record_stale_signing_keys(host=urlsplit(source).hostname or "")
+    return key_set.keys
 
 
 def unverified_claims(token: str) -> dict[str, Any] | None:
@@ -257,6 +296,9 @@ class SignedBearerVerifier:
     leeway: float = 0.0
     fetch_timeout_s: float = FETCH_TIMEOUT_SECONDS
     cache_ttl: float = KEYS_CACHE_TTL_SECONDS
+    #: Seconds past `cache_ttl` that cached keys stay usable while
+    #: refetching them fails at the transport. 0 fails closed.
+    stale_grace_s: float = 0.0
 
     def __post_init__(self) -> None:
         # A str is a Sequence[str] too: "https://x" would become one issuer
@@ -271,6 +313,8 @@ class SignedBearerVerifier:
             raise ValueError("give exactly one of jwks_url and metadata_url")
         if not self.issuers or any(not i for i in self.issuers):
             raise ValueError("at least one non-empty issuer is required")
+        if self.stale_grace_s < 0:
+            raise ValueError("stale_grace_s must not be negative")
         if not self.algorithms:
             raise ValueError("at least one algorithm is required")
         refused = set(self.algorithms) - _ASYMMETRIC_ALGORITHMS
@@ -336,5 +380,6 @@ class SignedBearerVerifier:
             via_metadata=via_metadata,
             force=force,
             ttl=self.cache_ttl,
+            grace=self.stale_grace_s,
             timeout_s=self.fetch_timeout_s,
         )

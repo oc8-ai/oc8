@@ -463,3 +463,9 @@ async def test_post_and_put_refuse_a_service_url_off_the_allowlist() -> None:
         await channel._post("https://evil.example.com", "conv-1", {"type": "message"})
     with pytest.raises(ValueError, match="refusing to send"):
         await channel._put("https://evil.example.com", "conv-1", "act-1", {"type": "message"})
+
+
+def test_the_verifier_keeps_stale_keys_six_hours_on_an_outage() -> None:
+    import channel.channel as channel_module
+
+    assert channel_module._VERIFIER.stale_grace_s == 6 * 3600
