@@ -53,6 +53,7 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "search_chat_files",
         "search_knowledge",
         "search_memory",
+        "submit_result",
         "suggest_replies",
         "todo_write",
         "view_images",

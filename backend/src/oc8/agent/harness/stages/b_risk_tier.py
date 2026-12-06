@@ -43,6 +43,8 @@ _CONTROL_READ: frozenset[str] = frozenset(
         # must never ask. The dispatch is the gate.
         "board_write",
         "todo_write",
+        # Records into the run's own context; touches no system.
+        "submit_result",
         "find_tools",
         "procedure_step_done",
         "search_knowledge",

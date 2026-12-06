@@ -43,6 +43,7 @@ from oc8.agent.control_tools import (
     has_released_knowledge,
     offered_tools,
     person_web_consent,
+    submit_result_tool,
     web_call_refusal,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
@@ -175,6 +176,7 @@ from oc8.authz.pdp import (
     offers_tool,
     required_right,
 )
+from oc8.batches.context import RESULT_KEY, batch_of
 from oc8.capas.claude_hooks import dispatch_claude_event
 from oc8.capas.claude_hooks.context import (
     base_payload,
@@ -1530,6 +1532,9 @@ async def run_agent(
                     ),
                     edition_tools=edition.neutral_tools(),
                     offer_direct_access=direct_run is not None,
+                    submit_result=submit_result_tool(
+                        batch_of(run_row.context if run_row is not None else None)
+                    ),
                     offer_web_search=has_web_search,
                     temporary_chat=temporary_chat,
                     offer_fetch_url=fetch_url_offered(
@@ -3089,8 +3094,19 @@ async def run_agent(
                         )
 
                     open_todos = [t for t in todos if t.get("status") != "completed"]
+                    # Fresh read: submit_result merged into the row after run_row
+                    # was loaded.
+                    fresh_run = (
+                        await db.get(m.AgentRun, run_id, populate_existing=True)
+                        if run_id is not None
+                        else None
+                    )
+                    fresh_ctx = fresh_run.context if fresh_run is not None else None
                     finish_verdict = harness.may_finish(
-                        open_todos, procedures=_active_procedures(active_skills)
+                        open_todos,
+                        procedures=_active_procedures(active_skills),
+                        result_missing=batch_of(fresh_ctx) is not None
+                        and RESULT_KEY not in (fresh_ctx or {}),
                     )
                     if not finish_verdict.ok:
                         # D1: the model tried to finish while its own checklist

@@ -95,6 +95,8 @@ class HarnessState:
     todo_rounds: int = 0
     #: Re-verification nudges issued so far (bounded independently of steps).
     verify_rounds: int = 0
+    #: Batch-row result nudges issued so far (at most one).
+    result_rounds: int = 0
     #: Procedure-continuation nudges issued so far (bounded independently of steps).
     procedure_rounds: int = 0
     #: The current step number, set by the caller at the top of each turn, for
@@ -188,6 +190,7 @@ class HarnessState:
             empty_step_retried=bool(raw.get("empty_step_retried", False)),
             todo_rounds=int(raw.get("todo_rounds", 0)),
             verify_rounds=int(raw.get("verify_rounds", 0)),
+            result_rounds=int(raw.get("result_rounds", 0)),
             procedure_rounds=int(raw.get("procedure_rounds", 0)),
             step_no=int(raw.get("step_no", 0)),
             ledger=ledger,
