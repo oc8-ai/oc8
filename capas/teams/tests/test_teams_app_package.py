@@ -25,21 +25,23 @@ RSC = {
 }
 
 
+def _evict() -> None:
+    """Drop the generic `setup` package on both sides of the import."""
+    for name in [n for n in sys.modules if n == "setup" or n.startswith("setup.")]:
+        del sys.modules[name]
+
+
 @pytest.fixture
 def teams_build() -> Iterator[ModuleType]:
     """The builder, imported from the capa's folder and dropped again."""
 
-    def evict() -> None:
-        for name in [n for n in sys.modules if n == "setup" or n.startswith("setup.")]:
-            del sys.modules[name]
-
-    evict()
+    _evict()
     sys.path.insert(0, str(PLUGIN_ROOT))
     try:
         from setup.manifest import build
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
-        evict()
+        _evict()
     yield build
 
 
