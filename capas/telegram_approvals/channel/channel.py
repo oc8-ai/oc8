@@ -358,7 +358,14 @@ class TelegramChannel:
         try:
             await self._post(
                 "sendMessage",
-                {"chat_id": external_id, "text": _to_telegram_html(text), "parse_mode": "HTML"},
+                {
+                    "chat_id": external_id,
+                    "text": _to_telegram_html(text),
+                    "parse_mode": "HTML",
+                    # A link in a reply is never unfurled: Telegram would fetch
+                    # it and show what it found, whoever wrote it.
+                    "link_preview_options": {"is_disabled": True},
+                },
             )
         except Exception:
             logger.warning("could not send a Telegram reply", exc_info=True)

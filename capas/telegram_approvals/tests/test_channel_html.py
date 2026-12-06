@@ -110,6 +110,8 @@ async def test_say_sends_html_parse_mode_with_converted_text() -> None:
     assert payload["chat_id"] == "123"
     assert payload["parse_mode"] == "HTML"
     assert payload["text"] == "<b>Danke</b> für das Ergebnis!"
+    # A link in a reply is never unfurled (an agent's notification can carry one).
+    assert payload["link_preview_options"] == {"is_disabled": True}
 
 
 @pytest.mark.asyncio

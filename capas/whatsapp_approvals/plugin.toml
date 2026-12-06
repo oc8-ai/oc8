@@ -16,7 +16,7 @@
 
 [plugin]
 name = "whatsapp_approvals"
-version = "1.1.1"
+version = "1.1.2"
 type = "approval_channel"
 trust = "first_party"
 summary = "Receive approvals on WhatsApp and decide right there"
