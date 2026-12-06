@@ -24,3 +24,13 @@ def test_export_never_writes_formulas():
     cell = ws["A2"]
     assert cell.data_type == "s" and cell.value == "=1+1"
     assert ws["B2"].data_type == "s"
+
+
+def test_export_neutralises_header_cells():
+    rows = [ExportRow({"=cmd": "x"}, {"@x": "y"}, "done", None, None)]
+    raw = export_rows(columns=["=cmd"], result_columns=["@x"], rows=rows, fmt="csv")
+    header = next(csv.reader(StringIO(raw.decode("utf-8-sig"))))
+    assert header[:2] == ["'=cmd", "'@x"]
+    raw = export_rows(columns=["=cmd"], result_columns=["@x"], rows=rows, fmt="xlsx")
+    ws = openpyxl.load_workbook(BytesIO(raw)).active
+    assert ws["A1"].data_type == "s" and ws["B1"].data_type == "s"

@@ -24,6 +24,12 @@ class ExportRow:
     run_url: str | None
 
 
+def _safe(value: Any) -> Any:
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _values(row: ExportRow, columns: list[str], result_columns: list[str]) -> list[Any]:
     result = row.result or {}
     return [
@@ -46,14 +52,9 @@ def export_rows(
     if fmt == "csv":
         buf = io.StringIO(newline="")
         writer = csv.writer(buf)
-        writer.writerow(header)
+        writer.writerow([_safe(h) for h in header])
         for row in rows:
-            writer.writerow(
-                [
-                    "'" + v if isinstance(v, str) and v.startswith(_FORMULA_PREFIXES) else v
-                    for v in _values(row, columns, result_columns)
-                ]
-            )
+            writer.writerow([_safe(v) for v in _values(row, columns, result_columns)])
         return buf.getvalue().encode("utf-8-sig")
 
     wb = openpyxl.Workbook(write_only=True)

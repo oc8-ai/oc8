@@ -63,3 +63,41 @@ def test_blank_header_and_empty_rows():
     sheet = parse_sheet(_csv("Name,,City\nAnn,x,Bonn\n,,\n"), "a.csv")
     assert sheet.columns == ["Name", "Column 2", "City"]
     assert len(sheet.rows) == 1
+
+
+def test_zip_bomb_rejected_before_openpyxl():
+    import zipfile
+
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/big.xml", b"\0" * (60 * 1024 * 1024))
+    assert len(buf.getvalue()) < MAX_FILE_BYTES
+    assert _code(buf.getvalue(), "bomb.xlsx") == "too_large"
+
+
+def test_blank_row_flood_is_capped():
+    assert _code(b"\n" * 4000) == "too_many_rows"
+
+
+def test_xlsx_row_and_column_limits():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["h"])
+    for _ in range(1001):
+        ws.append(["v"])
+    buf = BytesIO()
+    wb.save(buf)
+    assert _code(buf.getvalue(), "a.xlsx") == "too_many_rows"
+    wb = openpyxl.Workbook()
+    wb.active.append([f"c{i}" for i in range(60)])
+    buf = BytesIO()
+    wb.save(buf)
+    assert _code(buf.getvalue(), "a.xlsx") == "too_many_columns"
+
+
+def test_extra_cells_beyond_header_are_refused():
+    with pytest.raises(SheetRejected) as exc:
+        parse_sheet(_csv("A,B\n1,2\n3,4,5\n"), "a.csv")
+    assert exc.value.code == "unreadable"
+    assert "row 2" in exc.value.message
+    assert parse_sheet(_csv("A,B\n1,2,\n"), "a.csv").rows == [{"A": "1", "B": "2"}]

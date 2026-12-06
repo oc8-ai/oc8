@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Iterable
+import zipfile
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal
@@ -15,6 +16,9 @@ MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 1000
 MAX_COLUMNS = 50
 MAX_CELL_CHARS = 2000
+MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
+MAX_COMPRESSION_RATIO = 100
+_MAX_RAW_ROWS = MAX_ROWS * 2 + 10
 
 RejectCode = Literal[
     "too_large",
@@ -62,7 +66,7 @@ def _cell_text(value: Any) -> str:
     return str(value).strip()
 
 
-def _read_csv(raw: bytes) -> list[list[str]]:
+def _read_csv(raw: bytes) -> Iterator[list[str]]:
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -72,27 +76,42 @@ def _read_csv(raw: bytes) -> list[list[str]]:
     except csv.Error:
         dialect = csv.excel
     try:
-        return [
-            [c.strip() for c in row] for row in csv.reader(io.StringIO(text, newline=""), dialect)
-        ]
+        for row in csv.reader(io.StringIO(text, newline=""), dialect):
+            yield [c.strip() for c in row]
     except csv.Error as exc:
         raise SheetRejected("unreadable", f"The CSV file could not be read: {exc}") from exc
 
 
-def _read_xlsx(raw: bytes) -> list[list[str]]:
+def _check_zip(raw: bytes) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            infos = zf.infolist()
+    except zipfile.BadZipFile as exc:
+        raise SheetRejected("unreadable", "The XLSX file could not be read.") from exc
+    total = sum(i.file_size for i in infos)
+    ratio = max((i.file_size / max(i.compress_size, 1) for i in infos), default=0)
+    if total > MAX_UNCOMPRESSED_BYTES or ratio > MAX_COMPRESSION_RATIO:
+        raise SheetRejected("too_large", "The workbook expands to an unreasonable size.")
+
+
+def _read_xlsx(raw: bytes) -> Iterator[list[str]]:
     if not raw.startswith(b"PK"):
         raise SheetRejected("unreadable", "The file is not a valid XLSX workbook.")
+    _check_zip(raw)
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
-        try:
-            ws = wb.worksheets[0]
-            return [[_cell_text(v) for v in row] for row in ws.iter_rows(values_only=True)]
-        finally:
-            wb.close()
+    except Exception as exc:
+        raise SheetRejected("unreadable", "The XLSX file could not be read.") from exc
+    try:
+        ws = wb.worksheets[0]
+        for row in ws.iter_rows(values_only=True, max_col=MAX_COLUMNS + 1):
+            yield [_cell_text(v) for v in row]
     except SheetRejected:
         raise
     except Exception as exc:
         raise SheetRejected("unreadable", "The XLSX file could not be read.") from exc
+    finally:
+        wb.close()
 
 
 def _header(cells: Iterable[str]) -> list[str]:
@@ -123,11 +142,21 @@ def parse_sheet(raw: bytes, filename: str) -> ParsedSheet:
         raise SheetRejected("unsupported_type", "Only .csv and .xlsx files are supported.")
 
     it = iter(table)
-    header_cells: list[str] | None = None
-    for cells in it:
-        if any(cells):
-            header_cells = cells
-            break
+    raw_rows = 0
+
+    def next_row() -> list[str] | None:
+        nonlocal raw_rows
+        for cells in it:
+            raw_rows += 1
+            if raw_rows > _MAX_RAW_ROWS:
+                raise SheetRejected(
+                    "too_many_rows", f"The file has more than {MAX_ROWS} data rows."
+                )
+            if any(cells):
+                return cells
+        return None
+
+    header_cells = next_row()
     if header_cells is None:
         raise SheetRejected("no_header", "The file has no header row.")
     columns = _header(header_cells)
@@ -135,11 +164,14 @@ def parse_sheet(raw: bytes, filename: str) -> ParsedSheet:
         raise SheetRejected("too_many_columns", f"The file has more than {MAX_COLUMNS} columns.")
 
     rows: list[dict[str, str]] = []
-    for cells in it:
-        if not any(cells):
-            continue
+    while (cells := next_row()) is not None:
         if len(rows) >= MAX_ROWS:
             raise SheetRejected("too_many_rows", f"The file has more than {MAX_ROWS} data rows.")
+        if any(cells[len(columns) :]):
+            raise SheetRejected(
+                "unreadable",
+                f"row {len(rows) + 1} has more values than the header has columns.",
+            )
         row: dict[str, str] = {}
         for i, name in enumerate(columns):
             value = cells[i] if i < len(cells) else ""
