@@ -7,10 +7,11 @@ connector carries access lists (`carries_access`):
   `kb_document_access` (a document fed into two bases counts once);
 * `org_wide` -- of those, the ones nobody in particular may open: their list
   shares a principal with what the source's own resolver hands a viewer
-  without a member (`visible_principals(TENANT_ONLY)`). Core therefore never
-  learns which principal spelling means "the whole organisation"; it asks the
-  same resolver retrieval asks, so the count is exactly what a run without a
-  person sees;
+  without a member (`visible_principals(TENANT_ONLY, verified_only=False)`).
+  Core therefore never learns which principal spelling means "the whole
+  organisation"; it asks the same resolver retrieval asks. It counts which
+  documents are shared with the whole organisation, not who sees them, so it
+  does not change with `org_wide_without_sign_in`;
 * `hidden_total` -- documents nobody may open now, from the database: the
   source's live documents without a complete stored list (an incomplete
   list, or none yet). It holds after an incremental sync that read nothing;
@@ -132,7 +133,9 @@ async def access_reports(
     for ds in reported:
         org_wide = 0
         if with_access.get(ds.id):
-            tenant_wide = await visible_principals(db, viewer=TENANT_ONLY, data_source=ds)
+            tenant_wide = await visible_principals(
+                db, viewer=TENANT_ONLY, data_source=ds, verified_only=False
+            )
             if tenant_wide:
                 row = (
                     await db.execute(

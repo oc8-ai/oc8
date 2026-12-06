@@ -12,3 +12,13 @@ export function sourceHoldsDocuments(
   const report = source.accessReport;
   return (source.docCount ?? 0) > 0 || (!!report && report.withAccess + report.hiddenTotal > 0);
 }
+
+/** Whether the edit drawer offers "Show organisation-wide documents to
+ *  everyone": only while the source follows its permissions (as edited, not
+ *  yet saved) and only for a connector that carries them. */
+export function offersOrgWideSwitch(
+  connector: { carriesAccess?: boolean } | null | undefined,
+  followAccess: boolean,
+): boolean {
+  return !!connector?.carriesAccess && followAccess;
+}

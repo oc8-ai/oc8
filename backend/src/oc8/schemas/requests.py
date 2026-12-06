@@ -433,6 +433,11 @@ class UpdateSourceRequest(CamelModel):
     #: Show the source's documents only to the people it lets read them. Can be
     #: turned on only for a connector that carries access lists.
     follow_source_access: bool | None = None
+    #: Show the source's organisation-wide documents to everyone in oc8 and to
+    #: runs without a person, not only to people whose own login at the source
+    #: confirms them as members. Like `follow_source_access`, only for a
+    #: connector that carries access lists.
+    org_wide_without_sign_in: bool | None = None
     # Deliberately narrower than a full config replace: when present, this is
     # MERGED onto the existing config (never overwrites keys the caller didn't
     # send), so a client can change just e.g. `credential` without knowing or

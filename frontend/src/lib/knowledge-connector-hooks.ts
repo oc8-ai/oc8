@@ -297,6 +297,7 @@ export function useUpdateSource() {
       classification?: string;
       config?: Record<string, unknown>;
       followSourceAccess?: boolean;
+      orgWideWithoutSignIn?: boolean;
       accessScheduleCron?: string;
     }) => api.patch<DataSource>(`/knowledge/sources/${sourceId}`, body),
     onSuccess: () => qc.invalidateQueries({ queryKey: SOURCES_KEY }),

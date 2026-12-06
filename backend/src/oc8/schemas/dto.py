@@ -732,6 +732,10 @@ class DataSourceDTO(CamelModel):
     #: Whether retrieval shows this source's documents only to the people the
     #: source itself lets read them.
     follow_source_access: bool = False
+    #: Whether its organisation-wide documents reach everyone in oc8 and runs
+    #: without a person; off, only people whose own login at the source
+    #: confirms them as members of the organisation.
+    org_wide_without_sign_in: bool = False
     #: When the access schedule last fired, and how its newest sweep job is
     #: doing (`queued` | `running` | `succeeded` | `failed`; null before the first).
     last_access_sweep_at: str | None = None
