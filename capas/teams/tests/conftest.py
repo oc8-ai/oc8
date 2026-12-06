@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,8 @@ ANN = "29:1ann"
 ANN_OBJECT = "0a0a0a0a-0000-0000-0000-00000000000a"
 BOB = "29:1bob"
 FIELDS = {"app_id": APP_ID, "app_password": SECRET, "tenant_id": TENANT}
+#: The oc8 organisation core names to `parse` and `channel_options`.
+ORG = uuid.UUID("0c0c0c0c-0000-4000-8000-00000000000c")
 
 
 def _evict() -> None:

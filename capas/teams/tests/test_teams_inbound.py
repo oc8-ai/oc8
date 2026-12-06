@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from types import ModuleType
 from typing import Any
 
@@ -26,6 +27,7 @@ from .conftest import (
     CHAT,
     FIELDS,
     GROUP,
+    ORG,
     PERSONAL,
     SECRET,
     SERVICE_URL,
@@ -192,7 +194,7 @@ async def test_route_reads_the_claimed_app_id_without_verifying(
 
 
 async def _parse(source: ModuleType, value: dict[str, Any]) -> list[Any]:
-    events: list[Any] = await source.parse(body(value), dict(FIELDS))
+    events: list[Any] = await source.parse(body(value), dict(FIELDS), tenant_id=ORG)
     return events
 
 
@@ -244,7 +246,7 @@ async def test_a_direct_message_is_an_event_for_the_dm_setting(
     api = teams_source.api
     assert api.check_reply_ref(SECRET, APP_ID, PERSONAL, key, time.time()) == "1700000000123"
     # A 1:1 conversation names a person: it is not kept.
-    assert stored.held.get(teams_source.login_key(FIELDS), {}) == {}
+    assert stored.held.get(teams_source.login_key(FIELDS, ORG), {}) == {}
 
 
 async def test_a_mention_written_as_text_without_an_entity_is_no_mention(
@@ -294,8 +296,8 @@ async def test_what_is_not_a_new_message_for_the_agent_is_no_event(
 async def test_parse_of_garbage_is_no_event(
     teams_source: ModuleType, stored: MemoryReferences
 ) -> None:
-    assert await teams_source.parse(b"[1,2]", dict(FIELDS)) == []
-    assert await teams_source.parse(b"{", dict(FIELDS)) == []
+    assert await teams_source.parse(b"[1,2]", dict(FIELDS), tenant_id=ORG) == []
+    assert await teams_source.parse(b"{", dict(FIELDS), tenant_id=ORG) == []
 
 
 # --- conversation references ---------------------------------------------------
@@ -305,7 +307,9 @@ async def test_a_message_keeps_its_team_channel_and_service_url(
     teams_source: ModuleType, stored: MemoryReferences
 ) -> None:
     await _parse(teams_source, activity(**mention()))
-    refs = {f"{r['kind']}:{r['id']}": r for r in await stored.load(teams_source.login_key(FIELDS))}
+    refs = {
+        f"{r['kind']}:{r['id']}": r for r in await stored.load(teams_source.login_key(FIELDS, ORG))
+    }
     assert refs[f"team:{TEAM_THREAD}"]["group_id"] == GROUP
     channel = refs[f"channel:{CHANNEL}"]
     assert channel["service_url"] == SERVICE_URL
@@ -343,7 +347,7 @@ async def test_installation_and_conversation_updates_record_and_forget(
     await _parse(teams_source, created)
     chat = activity("groupChat", type="installationUpdate", action="add", text="")
     await _parse(teams_source, chat)
-    key = teams_source.login_key(FIELDS)
+    key = teams_source.login_key(FIELDS, ORG)
     kinds = sorted(f"{r['kind']}:{r['id']}" for r in await stored.load(key))
     assert kinds == ["channel:19:sales@thread.tacv2", f"chat:{CHAT}", f"team:{TEAM_THREAD}"]
 
@@ -374,12 +378,39 @@ async def test_a_store_that_fails_does_not_lose_the_event(
     assert len(await _parse(teams_source, activity(**mention()))) == 1
 
 
+async def test_an_activity_for_another_entra_tenant_is_dropped_with_a_warning(
+    teams_source: ModuleType, stored: MemoryReferences, caplog: pytest.LogCaptureFixture
+) -> None:
+    value = activity(**mention())
+    value["channelData"]["tenant"]["id"] = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee"
+    value["conversation"]["tenantId"] = "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee"
+    with caplog.at_level("WARNING"):
+        assert await _parse(teams_source, value) == []
+    assert [r for r in caplog.records if "another Entra tenant" in r.getMessage()]
+    assert stored.held == {}
+
+
+async def test_references_are_kept_per_organisation(
+    teams_source: ModuleType, stored: MemoryReferences, microsoft: FakeMicrosoft
+) -> None:
+    """Two organisations registering the same bot never see each other's
+    channels; without an organisation nothing is kept or offered."""
+    other = uuid.uuid4()
+    await _parse(teams_source, activity(**mention()))
+    assert teams_source.login_key(FIELDS, ORG) != teams_source.login_key(FIELDS, other)
+    assert await teams_source.channel_options(dict(FIELDS), tenant_id=other) == []
+    assert await teams_source.channel_options(dict(FIELDS)) == []
+    before = dict(stored.held)
+    await teams_source.parse(body(activity("groupChat", **mention())), dict(FIELDS))
+    assert stored.held == before
+
+
 async def test_channel_choices_come_from_the_references_after_the_login_proves_itself(
     teams_source: ModuleType, stored: MemoryReferences, microsoft: FakeMicrosoft
 ) -> None:
     await _parse(teams_source, activity(**mention()))
     await _parse(teams_source, activity("groupChat", **mention()))
-    options = await teams_source.channel_options(dict(FIELDS))
+    options = await teams_source.channel_options(dict(FIELDS), tenant_id=ORG)
     assert options == [
         {"value": CHAT, "label": "Group chat: Project"},
         {"value": CHANNEL, "label": "Support team / Support"},
@@ -387,7 +418,7 @@ async def test_channel_choices_come_from_the_references_after_the_login_proves_i
     assert microsoft.scopes == ["https://api.botframework.com/.default"]
     # A login that copies the app id without the secret sees nothing.
     with pytest.raises(teams_source.api.TeamsError):
-        await teams_source.channel_options({**FIELDS, "app_password": "wrong"})
+        await teams_source.channel_options({**FIELDS, "app_password": "wrong"}, tenant_id=ORG)
     assert SECRET not in json.dumps(options)
 
 

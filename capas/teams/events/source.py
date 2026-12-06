@@ -45,6 +45,7 @@ import json
 import logging
 import sys
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
@@ -138,13 +139,16 @@ class References(Protocol):
     async def load(self, login: str) -> list[dict[str, Any]]: ...
 
 
-def login_key(fields: Mapping[str, str]) -> str:
-    """Whose references: the bot (app id) in its tenant. No secret in it,
-    so a rotated client secret keeps them; reading them back is gated on the
+def login_key(fields: Mapping[str, str], organisation: object) -> str:
+    """Whose references: the oc8 organisation's bot (app id) in its Entra
+    tenant. The organisation is part of the key, so two organisations that
+    register the same app id never share references. No secret in it, so a
+    rotated client secret keeps them; reading them back is gated on the
     login proving it holds a working secret (`channel_options`)."""
     app = str(fields.get("app_id") or "").strip().lower()
     tenant = str(fields.get("tenant_id") or "").strip().lower()
-    return hashlib.sha256(f"{app}:{tenant}".encode()).hexdigest()[:40]
+    org = str(organisation).strip().lower()
+    return hashlib.sha256(f"{org}:{app}:{tenant}".encode()).hexdigest()[:40]
 
 
 class RedisReferences:
@@ -283,19 +287,26 @@ async def verify(headers: Mapping[str, str], body: bytes, credential: dict[str, 
     return claims.get(SERVICE_URL_CLAIM) == service_url
 
 
-async def parse(body: bytes, credential: dict[str, str]) -> list[PolledEvent]:
+async def parse(
+    body: bytes, credential: dict[str, str], *, tenant_id: uuid.UUID | None = None
+) -> list[PolledEvent]:
     """The verified activity's event (at most one), after keeping what it
-    tells about where the bot is. No network: only a Redis write."""
+    tells about where the bot is. No network: only a Redis write.
+    `tenant_id` is the oc8 organisation (core passes it); without it no
+    reference is kept."""
     activity = _activity(body)
     if activity is None:
         return []
     tenant = str(credential.get("tenant_id") or "").strip()
     if tenant and api.activity_tenant(activity).lower() != tenant.lower():
+        logger.warning(
+            "dropped a verified Teams activity for another Entra tenant than the bot's login"
+        )
         return []
     keep, forget = api.references(activity)
-    if keep or forget:
+    if (keep or forget) and tenant_id is not None:
         try:
-            await references.update(login_key(credential), keep, forget)
+            await references.update(login_key(credential, tenant_id), keep, forget)
         except Exception as exc:
             logger.warning("could not keep Teams conversation references (%s)", type(exc).__name__)
     payload = api.message_event(
@@ -316,15 +327,20 @@ async def parse(body: bytes, credential: dict[str, str]) -> list[PolledEvent]:
     ]
 
 
-async def channel_options(login_fields: dict[str, str]) -> list[dict[str, str]]:
+async def channel_options(
+    login_fields: dict[str, str], *, tenant_id: uuid.UUID | None = None
+) -> list[dict[str, str]]:
     """The channels and group chats the bot has heard from, for the
-    trigger's `channels` setting. The login must first prove it holds a
-    working secret, so a login that only copies another bot's app id sees
-    nothing."""
+    trigger's `channels` setting, in this organisation (`tenant_id`, which
+    core passes; without it there are none). The login must first prove it
+    holds a working secret, so a login that only copies another bot's app id
+    sees nothing."""
     async with api.Client.from_fields(login_fields) as client:
         await client.token(api.BOT_SCOPE)
+    if tenant_id is None:
+        return []
     options: list[dict[str, str]] = api.reference_options(
-        await references.load(login_key(login_fields))
+        await references.load(login_key(login_fields, tenant_id))
     )
     return options
 

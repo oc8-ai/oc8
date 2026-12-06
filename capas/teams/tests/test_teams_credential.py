@@ -54,6 +54,19 @@ async def test_an_incomplete_login_is_refused_before_any_call(
     assert microsoft.seen == []
 
 
+@pytest.mark.parametrize("tenant", ["contoso.onmicrosoft.com", "contoso.com", "not-a-guid"])
+async def test_a_tenant_domain_is_refused_with_the_guid_asked_for(
+    microsoft: FakeMicrosoft, teams_credential: ModuleType, tenant: str
+) -> None:
+    """Teams names the tenant by its GUID in every activity: a domain would
+    mint tokens and then drop every message as another tenant's."""
+    with pytest.raises(CredentialCheckFailed) as caught:
+        await teams_credential.validate_teams_bot({**FIELDS, "tenant_id": tenant})
+    assert caught.value.reason == "invalid"
+    assert "GUID" in str(caught.value) and "onmicrosoft.com" in str(caught.value)
+    assert microsoft.seen == []
+
+
 async def test_a_bot_already_used_for_approvals_is_refused_before_any_call(
     microsoft: FakeMicrosoft, teams_credential: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

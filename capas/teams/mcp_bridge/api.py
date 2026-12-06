@@ -123,7 +123,6 @@ _PERSONAL = re.compile(r"a:[A-Za-z0-9_\-.]{1,300}")
 _MESSAGE = re.compile(r"[0-9]{1,20}")
 #: A Bot Framework user id (29:...) or an Entra object id.
 _USER = re.compile(r"(29:[A-Za-z0-9_\-.]{1,300}|8:orgid:[0-9a-fA-F\-]{36})")
-_TENANT = re.compile(r"[0-9a-fA-F\-]{36}|[A-Za-z0-9\-]{1,63}(\.[A-Za-z0-9\-]{1,63}){1,5}")
 _FILE = re.compile(r"[A-Za-z0-9_\-.:=+/]{1,600}")
 _CONTROL = re.compile("[\\x00-\\x1f\\x7f\\u2028\\u2029]")
 _TAG = re.compile(r"<[^>]{0,2000}>")
@@ -583,9 +582,14 @@ class Client:
             )
         if not _GUID.fullmatch(self.app_id):
             raise TeamsError("The Microsoft App ID must be a GUID.", reason="invalid")
-        if not _TENANT.fullmatch(self.tenant_id):
+        if not _GUID.fullmatch(self.tenant_id):
+            # A domain (contoso.onmicrosoft.com) mints tokens too, but Teams
+            # names the tenant by its GUID in every activity: with a domain
+            # here, every message would be dropped as another tenant's.
             raise TeamsError(
-                "The tenant id must be your Entra Directory (tenant) ID, a GUID. The bot "
+                "The tenant id must be your Entra Directory (tenant) ID, a GUID like "
+                "00000000-0000-0000-0000-000000000000, not a domain such as "
+                "contoso.onmicrosoft.com. Find it in Entra ID -> Overview. The bot "
                 "registration must be single-tenant.",
                 reason="invalid",
             )

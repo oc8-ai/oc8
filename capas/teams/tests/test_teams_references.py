@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from .conftest import FIELDS, activity, body, mention
+from .conftest import FIELDS, ORG, activity, body, mention
 
 pytestmark = pytest.mark.asyncio
 
@@ -96,19 +96,19 @@ async def test_a_reference_is_written_once_and_again_only_when_it_changed(
 ) -> None:
     store, fake, now = redis_store
     for _ in range(3):
-        await teams_source.parse(body(activity(**mention())), dict(FIELDS))
+        await teams_source.parse(body(activity(**mention())), dict(FIELDS), tenant_id=ORG)
     assert fake.writes.count("hset") == 1, "an unchanged reference is not written again"
-    login = teams_source.login_key(FIELDS)
+    login = teams_source.login_key(FIELDS, ORG)
     names = sorted(r["id"] for r in await store.load(login))
     assert names == ["19:support@thread.tacv2", "19:teamgeneral@thread.tacv2"]
 
     renamed = activity(**mention())
     renamed["channelData"]["channel"]["name"] = "Help desk"
-    await teams_source.parse(body(renamed), dict(FIELDS))
+    await teams_source.parse(body(renamed), dict(FIELDS), tenant_id=ORG)
     assert fake.writes.count("hset") == 2
     # Unchanged for a day: only its last-seen time is written again.
     now[0] += teams_source.SEEN_REFRESH_SECONDS + 1
-    await teams_source.parse(body(renamed), dict(FIELDS))
+    await teams_source.parse(body(renamed), dict(FIELDS), tenant_id=ORG)
     assert fake.writes.count("hset") == 2
     assert fake.writes.count("zadd") == 3
 
@@ -117,7 +117,7 @@ async def test_a_direct_message_stores_no_reference(
     redis_store: tuple[Any, FakeRedis, list[float]], teams_source: ModuleType
 ) -> None:
     _store, fake, _now = redis_store
-    await teams_source.parse(body(activity("personal", text="hi")), dict(FIELDS))
+    await teams_source.parse(body(activity("personal", text="hi")), dict(FIELDS), tenant_id=ORG)
     assert fake.writes == []
     assert fake.hashes == {}
 
