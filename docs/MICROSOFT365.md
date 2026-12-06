@@ -99,7 +99,9 @@ not the secret; you want the *Value*.)
 | What you want the agent to do | Permission to grant |
 |---|---|
 | *(always required — see the note below)* | `Organization.Read.All` |
-| Read, search, send, reply, reply-all, forward, draft, flag, categorize, move, delete mail | `Mail.ReadWrite`, `Mail.Send` |
+| Read, search, send, reply, reply-all, forward, draft, flag, categorize, move, delete mail; create mail folders; move and categorize many mails at once | `Mail.ReadWrite`, `Mail.Send` |
+| List the mailbox's Outlook categories and inbox rules | `MailboxSettings.Read` |
+| Also create categories, and create or delete inbox rules (the `outlook-clean-up` skill) | `MailboxSettings.ReadWrite` (instead of `MailboxSettings.Read`) |
 | Read, create, update, cancel calendar events; respond to invites; free/busy (the `outlook-meeting-reply` skill needs at least calendar read) | `Calendars.ReadWrite` |
 | Read SharePoint / OneDrive files (also used by the knowledge base) | `Sites.Read.All`, `Files.Read.All` |
 | Also write, upload or replace those files | `Sites.ReadWrite.All`, `Files.ReadWrite.All` |
@@ -333,6 +335,41 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   (only on drafts, never on sent mail); `mail_send_draft` sends it.
 - **Mark mail.** `mail_flag` (flagged, complete, not flagged, with an
   optional due date) and `mail_categorize`.
+- **Clean up a mailbox.** `mail_list_messages` takes `top` up to 200, a
+  `skip` for the next page and `compact` (no preview) to survey a large
+  inbox. `mail_create_folder` creates a folder, or returns the one of that
+  name that is already there. `mail_move_many` and `mail_categorize_many`
+  work on up to 50 messages per call (through Graph's `$batch`, 20 requests
+  at a time) and report a result per message; more than 50 are refused.
+  `mail_categorize_many` with `mode: "add"` reads each message's categories
+  first and keeps them; `"set"` replaces them. A moved message gets a new
+  id, which the result names (`newId`).
+- **Categories.** `mail_list_categories` lists the mailbox's categories;
+  `mail_create_category` adds one (or returns the existing one of that
+  name). `color` is one of Graph's presets `preset0` to `preset24`, or its
+  name: red, orange, brown, yellow, green, teal, olive, blue, purple,
+  cranberry, steel, darkSteel, gray, darkGray, black, darkRed, darkOrange,
+  darkBrown, darkYellow, darkGreen, darkTeal, darkOlive, darkBlue,
+  darkPurple, darkCranberry (in this order).
+- **Inbox rules.** `mail_list_rules`, `mail_create_rule` and
+  `mail_delete_rule` (`/mailFolders/inbox/messageRules`). A rule acts on all
+  mail still to come, so creating or deleting one needs approval in every
+  shipped guardrail preset that reaches it (the others leave rules out), and
+  in the personal mail assistant. Only a safe subset is accepted:
+  - conditions `senderContains`, `fromAddresses`, `subjectContains`,
+    `bodyContains`, `headerContains`, `sentToMe`, `hasAttachments`, at least
+    one of them;
+  - actions `moveToFolder`, `assignCategories`, `markAsRead`,
+    `markImportance`, `stopProcessingRules`.
+
+  A rule that forwards (`forwardTo`, `forwardAsAttachmentTo`), redirects
+  (`redirectTo`) or deletes (`delete`, `permanentDelete`) is refused: it
+  would send mail out of the mailbox, or destroy it, for every future
+  message. A person sets such a rule up in Outlook itself. A rule with the
+  name of an existing one is refused too; existing rules are never changed.
+  Categories and rules need the `MailboxSettings` permission (see step 3). A
+  personal Microsoft connection asks for delegated `MailboxSettings.ReadWrite`;
+  a person who connected before this release connects again once to grant it.
 
 Reading and marking tools need no approval. Sending tools (`mail_send`,
 `mail_reply`, `mail_reply_all`, `mail_forward`, `mail_send_draft`) are

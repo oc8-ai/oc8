@@ -45,7 +45,7 @@ _evict()
 pytestmark = pytest.mark.asyncio
 
 
-def test_declares_the_twenty_mail_tools() -> None:
+def test_declares_the_mail_tools() -> None:
     names = {t.name for t in TOOLS}
     assert names == {
         "mail_search",
@@ -68,6 +68,14 @@ def test_declares_the_twenty_mail_tools() -> None:
         "mail_categorize",
         "mail_list_attachments",
         "mail_get_attachment",
+        "mail_create_folder",
+        "mail_move_many",
+        "mail_categorize_many",
+        "mail_list_categories",
+        "mail_create_category",
+        "mail_list_rules",
+        "mail_create_rule",
+        "mail_delete_rule",
     }
     assert set(CALL_HANDLERS) == names
 
@@ -153,6 +161,12 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
     seen: list[str] = []
 
     async def record(path: str, *a: object, **k: object) -> dict[str, Any]:
+        if path == "/$batch":
+            # The batch endpoint itself has no mailbox; each request in it does.
+            assert isinstance(a[0], dict)
+            requests = a[0]["requests"]
+            seen.extend(r["url"] for r in requests)
+            return {"responses": [{"id": r["id"], "status": 200, "body": {}} for r in requests]}
         seen.append(path)
         # Answers mail_get_attachment, the drafts and the thread as well as
         # the listing tools.
@@ -183,6 +197,12 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
         "status": "flagged",
         "categories": ["Red"],
         "attachments": [],
+        "messageIds": ["m1", "m2"],
+        "mode": "add",
+        "displayName": "Newsletter",
+        "conditions": {"senderContains": ["news@"]},
+        "actions": {"markAsRead": True},
+        "ruleId": "r1",
     }
     for name, handler in CALL_HANDLERS.items():
         await handler(dict(args))

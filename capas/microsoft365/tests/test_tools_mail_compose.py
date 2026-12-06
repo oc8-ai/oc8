@@ -658,7 +658,7 @@ async def test_list_messages_reads_one_folder_lightly(fake: FakeGraph) -> None:
     call = fake.only("GET", f"{BASE}/mailFolders/inbox/messages")
     assert set(call.params["$select"].split(",")) >= _LIGHT
     assert "body" not in call.params["$select"].split(",")
-    assert call.params["$top"] == "50"
+    assert call.params["$top"] == "200"
     assert call.params["$orderby"] == "receivedDateTime desc"
     assert result == [{"id": "m1"}]
 

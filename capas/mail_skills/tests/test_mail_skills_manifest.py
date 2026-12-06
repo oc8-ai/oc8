@@ -94,7 +94,10 @@ def test_the_mail_assistant_asks_before_anything_leaves() -> None:
         # Approval per tool, not per right: drafting and filing need none.
         assert "modify" not in policy["approval_actions"], key
         assert outward <= set(policy["only"]), key
-        assert not any("delete" in tool for tool in policy["only"]), key
+        # Never deletes mail; removing an inbox rule waits for the owner.
+        deleting = {tool for tool in policy["only"] if "delete" in tool}
+        assert deleting <= {"mail_delete_rule"}, key
+        assert deleting <= set(policy["approval_actions"]), key
 
 
 def test_the_mail_assistant_files_and_reads_outlook_mail_unasked() -> None:
@@ -107,6 +110,23 @@ def test_the_mail_assistant_files_and_reads_outlook_mail_unasked() -> None:
         "mail_update_draft",
         "mail_flag",
         "mail_categorize",
+        "mail_list_folders",
+        "mail_create_folder",
+        "mail_move_many",
+        "mail_categorize_many",
+        "mail_list_categories",
+        "mail_create_category",
+        "mail_list_rules",
     }
     assert unasked <= set(policy["only"])
     assert not unasked & set(policy["approval_actions"])
+
+
+def test_the_mail_assistant_asks_before_an_outlook_rule_changes() -> None:
+    """A rule acts on every mail still to come: the owner approves it."""
+    template = _manifest("personal_mail_assistant").agent_template
+    assert template is not None
+    policy = template.narrowing["tools"]["microsoft365"]
+    rules = {"mail_create_rule", "mail_delete_rule"}
+    assert rules <= set(policy["only"])
+    assert rules <= set(policy["approval_actions"])

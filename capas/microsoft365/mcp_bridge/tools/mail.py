@@ -45,7 +45,14 @@ from ..mail_html import (
 SIGNATURE_ENV = "MAIL_SIGNATURE"
 
 #: What a listing returns per message: enough to choose one, not its body.
-_LIGHT_FIELDS = "id,subject,from,receivedDateTime,isRead,hasAttachments,conversationId,bodyPreview"
+_LIGHT_FIELDS = (
+    "id,subject,from,receivedDateTime,isRead,hasAttachments,conversationId,categories,bodyPreview"
+)
+#: A listing for a survey of many messages: who, what and when, no preview.
+_COMPACT_FIELDS = "id,subject,from,receivedDateTime,isRead,hasAttachments,categories"
+#: At most this many per `mail_list_messages` call (compact, it stays small).
+_LIST_MAX = 200
+_FOLDER_FIELDS = "id,displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
 #: One message, read whole.
 _MESSAGE_FIELDS = (
     "id,subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,"
@@ -340,18 +347,35 @@ def _filters(given: object) -> list[str]:
     return clauses
 
 
+def _skip(value: object) -> int:
+    """How many messages a page leaves out: 0 or more."""
+    if value in (None, ""):
+        return 0
+    try:
+        number = int(str(value))
+    except ValueError:
+        number = -1
+    if number < 0:
+        raise RuntimeError("`skip` must be a whole number, 0 or more.")
+    return number
+
+
 async def mail_list_messages(args: dict[str, Any]) -> Any:
     folder = _segment(str(args.get("folder") or "inbox"), "folder")
     order = args.get("orderby") or _ORDER[0]
     if order not in _ORDER:
         raise RuntimeError('`orderby` must be "receivedDateTime desc" or "receivedDateTime asc".')
     clauses = _filters(args.get("filter"))
+    skip = _skip(args.get("skip"))
+    compact = bool(_bool(args, "compact"))
     base = user_base(args)
     params = {
-        "$select": _LIGHT_FIELDS,
-        "$top": str(_top(args.get("top"), 25, 50)),
+        "$select": _COMPACT_FIELDS if compact else _LIGHT_FIELDS,
+        "$top": str(_top(args.get("top"), 25, _LIST_MAX)),
         "$orderby": order,
     }
+    if skip:
+        params["$skip"] = str(skip)
     if clauses:
         if not clauses[0].startswith("receivedDateTime "):
             clauses.insert(0, _ANY_TIME)
@@ -771,9 +795,19 @@ async def mail_delete(args: dict[str, Any]) -> Any:
     return {"status": "deleted"}
 
 
+def _folders_path(base: str, parent: object) -> str:
+    """The top-level folders, or the child folders of `parent`."""
+    if parent in (None, ""):
+        return f"{base}/mailFolders"
+    return f"{base}/mailFolders/{_segment(parent, 'parentFolderId')}/childFolders"
+
+
 async def mail_list_folders(args: dict[str, Any]) -> Any:
     base = user_base(args)
-    result = await graph.get(f"{base}/mailFolders")
+    result = await graph.get(
+        _folders_path(base, args.get("parentFolderId")),
+        params={"$top": "100", "$select": _FOLDER_FIELDS},
+    )
     return result.get("value", [])
 
 
@@ -781,6 +815,443 @@ async def mail_mark_read(args: dict[str, Any]) -> Any:
     base = user_base(args)
     message = _segment(args.get("messageId"), "messageId")
     return await graph.patch(f"{base}/messages/{message}", {"isRead": args.get("isRead", True)})
+
+
+# --- clean-up: folders, many messages at once, categories, rules -------------
+
+#: Graph's JSON batch takes at most 20 requests.
+_BATCH_SIZE = 20
+#: At most this many messages per bulk call: three batches.
+_MANY_MAX = 50
+
+
+def _name(args: dict[str, Any], key: str = "displayName") -> str:
+    value = args.get(key)
+    name = value.strip() if isinstance(value, str) else ""
+    if not name:
+        raise RuntimeError(f"`{key}` is required.")
+    return name
+
+
+def _message_ids(args: dict[str, Any]) -> list[str]:
+    """1 to 50 message ids, each once, in the order given."""
+    value = args.get("messageIds")
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(item, str) and item for item in value)
+    ):
+        raise RuntimeError(f"`messageIds` must be a list of 1 to {_MANY_MAX} message ids.")
+    ids = list(dict.fromkeys(value))
+    if len(ids) > _MANY_MAX:
+        raise RuntimeError(
+            f"`messageIds` holds {len(ids)} ids, at most {_MANY_MAX} go in one call: "
+            "split them over several calls."
+        )
+    return ids
+
+
+def _texts(value: object, label: str, *, empty: bool = False) -> list[str]:
+    """A list of non-empty strings, each once (case ignored), in order."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise RuntimeError(f"`{label}` must be a list of names or words.")
+    seen: set[str] = set()
+    texts: list[str] = []
+    for item in value:
+        text = item.strip()
+        if text.casefold() not in seen:
+            seen.add(text.casefold())
+            texts.append(text)
+    if not texts and not empty:
+        raise RuntimeError(f"`{label}` needs at least one entry.")
+    return texts
+
+
+async def _batch(requests: list[dict[str, Any]]) -> list[tuple[int, Any]]:
+    """Each `{method, url, body?}` through Graph's `/$batch`, 20 a request;
+    the answers `(status, body)` in the order of `requests`. Graph answers a
+    batch in any order, so each is matched by its id."""
+    answers: list[tuple[int, Any]] = []
+    for start in range(0, len(requests), _BATCH_SIZE):
+        chunk = requests[start : start + _BATCH_SIZE]
+        payload: list[dict[str, Any]] = []
+        for index, request in enumerate(chunk):
+            item: dict[str, Any] = {
+                "id": str(index),
+                "method": request["method"],
+                "url": request["url"],
+            }
+            if "body" in request:
+                item["body"] = request["body"]
+                item["headers"] = {"Content-Type": "application/json"}
+            payload.append(item)
+        result = await graph.post("/$batch", {"requests": payload})
+        responses = result.get("responses")
+        by_id = {
+            str(r.get("id")): r
+            for r in (responses if isinstance(responses, list) else [])
+            if isinstance(r, dict)
+        }
+        for index in range(len(chunk)):
+            answer = by_id.get(str(index))
+            if answer is None:
+                answers.append((0, None))
+                continue
+            try:
+                status = int(answer.get("status") or 0)
+            except (TypeError, ValueError):
+                status = 0
+            answers.append((status, answer.get("body")))
+    return answers
+
+
+def _ok(status: int) -> bool:
+    return 200 <= status < 300
+
+
+def _failure(message_id: str, status: int, body: object) -> dict[str, Any]:
+    """One message the batch could not change, and why."""
+    if status in (429, 503, 504):
+        reason = f"Microsoft Graph is busy (HTTP {status}): try this one again in a minute."
+    elif status == 404:
+        reason = "Message not found (HTTP 404): moved or deleted in the meantime?"
+    elif status in (401, 403):
+        reason = f"Microsoft Graph refused it (HTTP {status}): check the mail permissions."
+    elif status == 0:
+        reason = "Microsoft Graph gave no answer for this message: try it again."
+    else:
+        error = _mapping(_mapping(body).get("error"))
+        detail = str(error.get("message") or "")[:200]
+        reason = f"Microsoft Graph API error (HTTP {status}): {detail}"
+    return {"messageId": message_id, "ok": False, "status": status, "error": reason}
+
+
+def _message_path(base: str, message_id: str) -> str:
+    return f"{base}/messages/{quote(message_id, safe='')}"
+
+
+def _same_name(item: object, name: str) -> bool:
+    """Outlook compares folder, category and rule names case-insensitively."""
+    return isinstance(item, dict) and str(item.get("displayName") or "").casefold() == (
+        name.casefold()
+    )
+
+
+async def mail_create_folder(args: dict[str, Any]) -> Any:
+    """A folder of that name under that parent: the existing one when there
+    is one, else a new one."""
+    name = _name(args)
+    base = user_base(args)
+    path = _folders_path(base, args.get("parentFolderId"))
+    found = await graph.get(
+        path,
+        params={"$filter": f"displayName eq {_odata(name)}", "$select": _FOLDER_FIELDS},
+    )
+    existing = next((f for f in found.get("value", []) if _same_name(f, name)), None)
+    folder = existing if existing is not None else await graph.post(path, {"displayName": name})
+    return {
+        "id": folder.get("id"),
+        "displayName": folder.get("displayName"),
+        "parentFolderId": folder.get("parentFolderId"),
+        "created": existing is None,
+    }
+
+
+async def mail_move_many(args: dict[str, Any]) -> Any:
+    """Up to 50 messages into one folder. A moved message gets a new id:
+    `newId` is the one to use afterwards."""
+    ids = _message_ids(args)
+    destination = _name(args, "destinationFolderId")
+    base = user_base(args)
+    answers = await _batch(
+        [
+            {
+                "method": "POST",
+                "url": f"{_message_path(base, mid)}/move",
+                "body": {"destinationId": destination},
+            }
+            for mid in ids
+        ]
+    )
+    results = [
+        {"messageId": mid, "ok": True, "newId": _mapping(body).get("id")}
+        if _ok(status)
+        else _failure(mid, status, body)
+        for mid, (status, body) in zip(ids, answers, strict=True)
+    ]
+    moved = sum(1 for r in results if r["ok"])
+    return {"moved": moved, "failed": len(results) - moved, "results": results}
+
+
+_CATEGORIZE_MODES = ("add", "set")
+
+
+async def mail_categorize_many(args: dict[str, Any]) -> Any:
+    """Categories on up to 50 messages. `add` reads each message's own
+    categories first and keeps them; `set` replaces them (an empty list
+    clears them). A category set on a message between that read and the
+    write is not seen: the window is this one call."""
+    mode = args.get("mode")
+    if mode not in _CATEGORIZE_MODES:
+        raise RuntimeError('`mode` must be "add" (keep existing categories) or "set" (replace).')
+    categories = _texts(args.get("categories"), "categories", empty=mode == "set")
+    ids = _message_ids(args)
+    base = user_base(args)
+    results: dict[str, dict[str, Any]] = {}
+    wanted: dict[str, list[str]] = {}
+    if mode == "set":
+        wanted = {mid: categories for mid in ids}
+    else:
+        reads = await _batch(
+            [
+                {"method": "GET", "url": f"{_message_path(base, mid)}?$select=id,categories"}
+                for mid in ids
+            ]
+        )
+        for mid, (status, body) in zip(ids, reads, strict=True):
+            if not _ok(status):
+                results[mid] = _failure(mid, status, body)
+                continue
+            listed = _mapping(body).get("categories")
+            current = [
+                c for c in (listed if isinstance(listed, list) else []) if isinstance(c, str)
+            ]
+            have = {c.casefold() for c in current}
+            merged = current + [c for c in categories if c.casefold() not in have]
+            if merged == current:
+                results[mid] = {"messageId": mid, "ok": True, "categories": current}
+            else:
+                wanted[mid] = merged
+    writes = [mid for mid in ids if mid in wanted]
+    if writes:
+        answers = await _batch(
+            [
+                {
+                    "method": "PATCH",
+                    "url": _message_path(base, mid),
+                    "body": {"categories": wanted[mid]},
+                }
+                for mid in writes
+            ]
+        )
+        for mid, (status, body) in zip(writes, answers, strict=True):
+            results[mid] = (
+                {"messageId": mid, "ok": True, "categories": wanted[mid]}
+                if _ok(status)
+                else _failure(mid, status, body)
+            )
+    ordered = [results[mid] for mid in ids]
+    updated = sum(1 for r in ordered if r["ok"])
+    return {"updated": updated, "failed": len(ordered) - updated, "results": ordered}
+
+
+#: Graph's category colours are presets 0 to 24, in this order.
+_COLOR_NAMES = (
+    "red", "orange", "brown", "yellow", "green", "teal", "olive", "blue", "purple",
+    "cranberry", "steel", "darkSteel", "gray", "darkGray", "black", "darkRed",
+    "darkOrange", "darkBrown", "darkYellow", "darkGreen", "darkTeal", "darkOlive",
+    "darkBlue", "darkPurple", "darkCranberry",
+)  # fmt: skip
+_COLORS: dict[str, str] = {
+    **{name.casefold(): f"preset{i}" for i, name in enumerate(_COLOR_NAMES)},
+    **{f"preset{i}": f"preset{i}" for i in range(len(_COLOR_NAMES))},
+    "none": "none",
+}
+
+
+def _color(value: object) -> str | None:
+    if value in (None, ""):
+        return None
+    key = value.replace(" ", "").replace("_", "").casefold() if isinstance(value, str) else ""
+    if key not in _COLORS:
+        raise RuntimeError(
+            "`color` must be preset0 to preset24, none, or one of "
+            + ", ".join(_COLOR_NAMES)
+            + " (in this order: red is preset0, darkCranberry preset24)."
+        )
+    return _COLORS[key]
+
+
+def _categories_path(base: str) -> str:
+    return f"{base}/outlook/masterCategories"
+
+
+def _light_category(item: dict[str, Any]) -> dict[str, Any]:
+    return {key: item.get(key) for key in ("id", "displayName", "color")}
+
+
+async def mail_list_categories(args: dict[str, Any]) -> Any:
+    base = user_base(args)
+    result = await graph.get(_categories_path(base))
+    return [_light_category(c) for c in result.get("value", []) if isinstance(c, dict)]
+
+
+async def mail_create_category(args: dict[str, Any]) -> Any:
+    """A category of the mailbox's list: the existing one of that name when
+    there is one (never changed), else a new one."""
+    name = _name(args)
+    color = _color(args.get("color"))
+    base = user_base(args)
+    listed = await graph.get(_categories_path(base))
+    existing = next((c for c in listed.get("value", []) if _same_name(c, name)), None)
+    if existing is not None:
+        return {**_light_category(existing), "created": False}
+    body: dict[str, Any] = {"displayName": name}
+    if color:
+        body["color"] = color
+    created = await graph.post(_categories_path(base), body)
+    return {**_light_category(created), "created": True}
+
+
+#: What a rule may test, and what it may do: nothing that sends mail out of
+#: the mailbox or deletes it.
+_TEXT_CONDITIONS = ("senderContains", "subjectContains", "bodyContains", "headerContains")
+_FLAG_CONDITIONS = ("sentToMe", "hasAttachments")
+_CONDITIONS = (*_TEXT_CONDITIONS, "fromAddresses", *_FLAG_CONDITIONS)
+_ACTIONS = (
+    "moveToFolder", "assignCategories", "markAsRead", "markImportance", "stopProcessingRules",
+)  # fmt: skip
+_REFUSED_ACTIONS = {
+    "forwardTo": "forward mail",
+    "forwardAsAttachmentTo": "forward mail",
+    "redirectTo": "redirect mail",
+    "delete": "delete mail",
+    "permanentDelete": "delete mail",
+}
+
+
+def _rule_conditions(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise RuntimeError('`conditions` must be an object, e.g. {"senderContains": ["news@"]}.')
+    conditions: dict[str, Any] = {}
+    for key, item in value.items():
+        label = f"conditions.{key}"
+        if key in _TEXT_CONDITIONS:
+            conditions[key] = _texts(item, label)
+        elif key == "fromAddresses":
+            if not isinstance(item, list) or not item:
+                raise RuntimeError(f"`{label}` must be a list of email addresses.")
+            conditions[key] = _recipients(item, label)
+        elif key in _FLAG_CONDITIONS:
+            conditions[key] = _bool(value, key)
+        else:
+            raise RuntimeError(
+                f"`{label}` is not allowed: a rule here may test only {', '.join(_CONDITIONS)}."
+            )
+    conditions = {k: v for k, v in conditions.items() if v is not None}
+    if not any(v is not False for v in conditions.values()):
+        raise RuntimeError(
+            "A rule needs at least one condition that narrows it down; without one it "
+            "acts on every mail that arrives."
+        )
+    return conditions
+
+
+def _rule_actions(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise RuntimeError('`actions` must be an object, e.g. {"moveToFolder": "<folder id>"}.')
+    for key in value:
+        if key in _REFUSED_ACTIONS:
+            raise RuntimeError(
+                f"A rule may not {_REFUSED_ACTIONS[key]} (`actions.{key}`). A rule that "
+                "forwards or redirects sends every matching mail out of the mailbox, one "
+                "that deletes destroys it: a person sets such a rule up in Outlook itself."
+            )
+    actions: dict[str, Any] = {}
+    for key, item in value.items():
+        label = f"actions.{key}"
+        if key == "moveToFolder":
+            if not isinstance(item, str) or not item.strip():
+                raise RuntimeError(f"`{label}` must be a folder id (mail_list_folders).")
+            actions[key] = item.strip()
+        elif key == "assignCategories":
+            actions[key] = _texts(item, label)
+        elif key in ("markAsRead", "stopProcessingRules"):
+            actions[key] = _bool(value, key)
+        elif key == "markImportance":
+            if item not in _IMPORTANCE:
+                raise RuntimeError(f"`{label}` must be low, normal or high.")
+            actions[key] = item
+        else:
+            raise RuntimeError(
+                f"`{label}` is not allowed: a rule here may only {', '.join(_ACTIONS)}."
+            )
+    actions = {k: v for k, v in actions.items() if v is not None}
+    if not any(v is not False for v in actions.values()):
+        raise RuntimeError("A rule needs at least one action, e.g. moveToFolder.")
+    return actions
+
+
+def _sequence(value: object) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        number = int(str(value))
+    except ValueError:
+        number = 0
+    if isinstance(value, bool) or number < 1:
+        raise RuntimeError("`sequence` must be a whole number, 1 or more.")
+    return number
+
+
+def _rules_path(base: str) -> str:
+    return f"{base}/mailFolders/inbox/messageRules"
+
+
+_RULE_FIELDS = (
+    "id", "displayName", "sequence", "isEnabled", "hasError", "isReadOnly", "conditions",
+    "actions", "exceptions",
+)  # fmt: skip
+
+
+async def mail_list_rules(args: dict[str, Any]) -> Any:
+    base = user_base(args)
+    result = await graph.get(_rules_path(base))
+    return [
+        {key: item[key] for key in _RULE_FIELDS if key in item}
+        for item in result.get("value", [])
+        if isinstance(item, dict)
+    ]
+
+
+async def mail_create_rule(args: dict[str, Any]) -> Any:
+    """An inbox rule from the safe subset; it acts on all mail still to
+    come. An existing rule of that name is never overwritten."""
+    name = _name(args)
+    conditions = _rule_conditions(args.get("conditions"))
+    actions = _rule_actions(args.get("actions"))
+    sequence = _sequence(args.get("sequence"))
+    base = user_base(args)
+    path = _rules_path(base)
+    existing = [r for r in (await graph.get(path)).get("value", []) if isinstance(r, dict)]
+    same = next((r for r in existing if _same_name(r, name)), None)
+    if same is not None:
+        raise RuntimeError(
+            f"A rule named {same.get('displayName')!r} exists already (id {same.get('id')}). "
+            "Rules are never overwritten: keep it, or choose another name."
+        )
+    if sequence is None:
+        numbers = [r.get("sequence") for r in existing]
+        sequence = max((n for n in numbers if isinstance(n, int)), default=0) + 1
+    created = await graph.post(
+        path,
+        {
+            "displayName": name,
+            "sequence": sequence,
+            "isEnabled": True,
+            "conditions": conditions,
+            "actions": actions,
+        },
+    )
+    return {key: created.get(key) for key in ("id", "displayName", "sequence", "isEnabled")}
+
+
+async def mail_delete_rule(args: dict[str, Any]) -> Any:
+    rule = args.get("ruleId")
+    segment = _segment(rule, "ruleId")
+    base = user_base(args)
+    await graph.delete(f"{_rules_path(base)}/{segment}")
+    return {"status": "deleted", "ruleId": rule}
 
 
 #: Appended to every description below, so the addressing rule is stated on the
@@ -832,6 +1303,13 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 
 
 _MESSAGE_ID = {"messageId": {"type": "string"}}
+_MESSAGE_IDS: dict[str, Any] = {
+    "type": "array",
+    "items": {"type": "string"},
+    "minItems": 1,
+    "maxItems": _MANY_MAX,
+}
+_WORDS: dict[str, Any] = {"type": "array", "items": {"type": "string"}}
 
 TOOLS: list[Tool] = [
     _tool(
@@ -845,10 +1323,23 @@ TOOLS: list[Tool] = [
         "mail_list_messages",
         "List the newest messages of one folder, lightly (no bodies), optionally "
         "filtered. `folder` is a well-known name (inbox, sentitems, drafts, archive) or "
-        "a folder id from mail_list_folders.",
+        "a folder id from mail_list_folders. At most 200 per call; a full page means "
+        "there may be more: call again with `skip` raised by `top`. `compact` leaves out "
+        "the preview, for surveying many messages.",
         {
             "folder": {"type": "string", "default": "inbox"},
-            "top": {"type": "integer", "minimum": 1, "maximum": 50, "default": 25},
+            "top": {"type": "integer", "minimum": 1, "maximum": _LIST_MAX, "default": 25},
+            "skip": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "How many messages to leave out first, for the next page.",
+            },
+            "compact": {
+                "type": "boolean",
+                "default": False,
+                "description": "Only id, subject, from, date, read, attachments, categories.",
+            },
             "filter": {
                 "type": "object",
                 "properties": {
@@ -1026,7 +1517,13 @@ TOOLS: list[Tool] = [
         ["messageId", "destinationFolderId"],
     ),
     _tool("mail_delete", "Delete a message.", _MESSAGE_ID, ["messageId"]),
-    _tool("mail_list_folders", "List a mailbox's folders.", {}, []),
+    _tool(
+        "mail_list_folders",
+        "List a mailbox's top-level folders (up to 100), or the child folders of "
+        "`parentFolderId`: id, name, parent and item counts.",
+        {"parentFolderId": {"type": "string"}},
+        [],
+    ),
     _tool(
         "mail_mark_read",
         "Mark a message read or unread.",
@@ -1049,6 +1546,107 @@ TOOLS: list[Tool] = [
         "clears them.",
         {**_MESSAGE_ID, "categories": {"type": "array", "items": {"type": "string"}}},
         ["messageId", "categories"],
+    ),
+    _tool(
+        "mail_create_folder",
+        "Create a mail folder, at the top level or under `parentFolderId` (an id or a "
+        "well-known name such as inbox). When one of that name is there already it is "
+        "returned instead (`created: false`), never a second one.",
+        {"displayName": {"type": "string"}, "parentFolderId": {"type": "string"}},
+        ["displayName"],
+    ),
+    _tool(
+        "mail_move_many",
+        "Move up to 50 messages into one folder at once. Returns a result per message; "
+        "a moved message has a new id (`newId`).",
+        {"messageIds": _MESSAGE_IDS, "destinationFolderId": {"type": "string"}},
+        ["messageIds", "destinationFolderId"],
+    ),
+    _tool(
+        "mail_categorize_many",
+        'Categorize up to 50 messages at once. `mode` "add" keeps each message\'s '
+        'existing categories; "set" replaces them (an empty list clears them). Returns '
+        "a result per message.",
+        {
+            "messageIds": _MESSAGE_IDS,
+            "categories": {"type": "array", "items": {"type": "string"}},
+            "mode": {"type": "string", "enum": list(_CATEGORIZE_MODES)},
+        },
+        ["messageIds", "categories", "mode"],
+    ),
+    _tool(
+        "mail_list_categories",
+        "List the mailbox's Outlook categories: name and colour preset.",
+        {},
+        [],
+    ),
+    _tool(
+        "mail_create_category",
+        "Add a category to the mailbox's list. When one of that name exists it is "
+        "returned unchanged (`created: false`).",
+        {
+            "displayName": {"type": "string"},
+            "color": {
+                "type": "string",
+                "description": (
+                    "preset0 to preset24, or a name: red, orange, brown, yellow, green, "
+                    "teal, olive, blue, purple, cranberry, steel, darkSteel, gray, "
+                    "darkGray, black, darkRed, darkOrange, darkBrown, darkYellow, "
+                    "darkGreen, darkTeal, darkOlive, darkBlue, darkPurple, darkCranberry "
+                    "(preset0 to preset24 in this order)."
+                ),
+            },
+        },
+        ["displayName"],
+    ),
+    _tool(
+        "mail_list_rules",
+        "List the inbox rules: name, order (`sequence`), whether enabled, conditions and actions.",
+        {},
+        [],
+    ),
+    _tool(
+        "mail_create_rule",
+        "Create an inbox rule; it acts on all mail still to come. Conditions: "
+        "senderContains, fromAddresses, subjectContains, bodyContains, headerContains "
+        "(lists), sentToMe, hasAttachments (true/false). Actions: moveToFolder (a folder "
+        "id), assignCategories (names), markAsRead, markImportance (low, normal, high), "
+        "stopProcessingRules. Forwarding, redirecting and deleting are refused: a person "
+        "sets those up in Outlook. A rule of the same name is never overwritten. "
+        "`sequence` defaults to after the existing rules.",
+        {
+            "displayName": {"type": "string"},
+            "conditions": {
+                "type": "object",
+                "properties": {
+                    "senderContains": _WORDS,
+                    "fromAddresses": _ADDRESSES,
+                    "subjectContains": _WORDS,
+                    "bodyContains": _WORDS,
+                    "headerContains": _WORDS,
+                    "sentToMe": {"type": "boolean"},
+                    "hasAttachments": {"type": "boolean"},
+                },
+            },
+            "actions": {
+                "type": "object",
+                "properties": {
+                    "moveToFolder": {"type": "string"},
+                    "assignCategories": _WORDS,
+                    "markAsRead": {"type": "boolean"},
+                    "markImportance": _IMPORTANCE_PROPERTY,
+                    "stopProcessingRules": {"type": "boolean"},
+                },
+            },
+            "sequence": {"type": "integer", "minimum": 1},
+        },
+        ["displayName", "conditions", "actions"],
+    ),
+    _tool(
+        "mail_delete_rule",
+        "Delete an inbox rule by its id from mail_list_rules.",
+        {"ruleId": {"type": "string"}},
+        ["ruleId"],
     ),
 ]
 
@@ -1073,4 +1671,12 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "mail_categorize": mail_categorize,
     "mail_list_attachments": mail_list_attachments,
     "mail_get_attachment": mail_get_attachment,
+    "mail_create_folder": mail_create_folder,
+    "mail_move_many": mail_move_many,
+    "mail_categorize_many": mail_categorize_many,
+    "mail_list_categories": mail_list_categories,
+    "mail_create_category": mail_create_category,
+    "mail_list_rules": mail_list_rules,
+    "mail_create_rule": mail_create_rule,
+    "mail_delete_rule": mail_delete_rule,
 }

@@ -13,7 +13,7 @@ server_url = ""
 [connections.scopes]
 read = [
     "mail_search", "mail_get", "mail_list_folders", "mail_list_attachments", "mail_get_attachment",
-    "mail_list_messages", "mail_get_thread",
+    "mail_list_messages", "mail_get_thread", "mail_list_categories", "mail_list_rules",
     "calendar_list_events", "calendar_get_event", "calendar_check_free_busy",
     "files_list", "files_get_content", "files_download", "files_search", "sites_list",
     "word_get_text", "excel_read_range", "excel_list_worksheets",
@@ -24,6 +24,8 @@ modify = [
     "mail_send", "mail_reply", "mail_create_draft", "mail_create_reply_draft", "mail_move", "mail_delete", "mail_mark_read",
     "mail_reply_all", "mail_forward", "mail_update_draft", "mail_send_draft", "mail_flag",
     "mail_categorize",
+    "mail_create_folder", "mail_move_many", "mail_categorize_many", "mail_create_category",
+    "mail_create_rule", "mail_delete_rule",
     "calendar_create_event", "calendar_update_event", "calendar_cancel_event", "calendar_respond_to_invite",
     "files_upload", "files_update_content", "files_delete",
     "word_replace_text", "excel_write_range", "excel_append_row",
@@ -53,7 +55,10 @@ args = ["-m", "mcp_bridge"]
 # internal_agent.py, mcp_gateway.py, outward.py) actually looks for it.
 outward_tools = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft"]
 
-destructive_tools = ["mail_delete", "files_delete", "calendar_cancel_event"]
+# An inbox rule is undone by deleting it, so creating one is neither
+# irreversible nor outward (forwarding rules are refused by the bridge);
+# deleting one is, like the other deletions, destructive.
+destructive_tools = ["mail_delete", "files_delete", "calendar_cancel_event", "mail_delete_rule"]
 irreversible_tools = ["mail_send", "mail_reply", "mail_reply_all", "mail_forward", "mail_send_draft"]
 read_before_write = true
 entity_lookup_tools = ["mail_search", "calendar_list_events"]

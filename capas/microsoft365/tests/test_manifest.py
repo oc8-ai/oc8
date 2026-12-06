@@ -337,6 +337,9 @@ def test_presets_that_list_mail_tools_list_the_new_ones() -> None:
         "mail_send": ["mail_forward", "mail_reply_all", "mail_send_draft"],
         "mail_create_draft": ["mail_update_draft", "mail_create_reply_draft"],
         "mail_mark_read": ["mail_flag", "mail_categorize"],
+        "mail_list_folders": ["mail_list_categories", "mail_list_rules"],
+        "mail_move": ["mail_move_many", "mail_create_folder"],
+        "mail_categorize": ["mail_categorize_many", "mail_create_category"],
     }
     for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml")):
         only = tomllib.loads(path.read_text()).get("only", [])
@@ -349,6 +352,50 @@ def test_presets_that_list_mail_tools_list_the_new_ones() -> None:
     assert not set(_OUTWARD_MAIL) & set(drafts["only"])
     internal = tomllib.loads((PLUGIN_ROOT / "guardrails" / "internal_only.toml").read_text())
     assert not set(_OUTWARD_MAIL) & set(internal["only"])
+
+
+#: A rule acts on all future mail; deleting one cannot be taken back.
+_RULE_CHANGES = {"mail_create_rule", "mail_delete_rule"}
+
+
+def test_the_clean_up_tools_are_classified() -> None:
+    manifest = _manifest()
+    assert manifest.tool_pack is not None
+    conn = manifest.tool_pack.connections[0]
+    assert isinstance(conn.scopes, dict)
+    assert {"mail_list_categories", "mail_list_rules"} <= set(conn.scopes["read"])
+    assert {
+        "mail_create_folder",
+        "mail_move_many",
+        "mail_categorize_many",
+        "mail_create_category",
+        "mail_create_rule",
+        "mail_delete_rule",
+    } <= set(conn.scopes["modify"])
+    assert "mail_delete_rule" in conn.config["destructive_tools"]
+    # No rule reaches a person (forwarding is refused), and a rule can be removed.
+    assert not _RULE_CHANGES & set(conn.config["outward_tools"])
+    assert not _RULE_CHANGES & set(conn.config["irreversible_tools"])
+
+
+def test_every_preset_asks_before_a_rule_changes() -> None:
+    """A rule acts on all future mail: wherever one can be created or
+    deleted, a person approves it; elsewhere it is out of reach."""
+    for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml")):
+        entry = tomllib.loads(path.read_text())
+        if not entry.get("modify"):
+            continue
+        only = entry.get("only", [])
+        reachable = _RULE_CHANGES if not only else _RULE_CHANGES & set(only)
+        if reachable:
+            assert "modify" in entry["approval_actions"], (path.name, sorted(reachable))
+    drafts = _load_toml("guardrails/mail_assistant_drafts_only.toml")
+    assert {"mail_move_many", "mail_categorize_many", "mail_create_folder"} <= set(drafts["only"])
+    assert not _RULE_CHANGES & set(drafts["only"])
+    no_deletions = _load_toml("guardrails/no_deletions.toml")
+    assert "mail_create_rule" in no_deletions["only"]
+    assert "mail_delete_rule" not in no_deletions["only"]
+    assert "mail_move_many" not in no_deletions["only"]
 
 
 def test_the_signature_reaches_the_bridge_as_plain_env() -> None:

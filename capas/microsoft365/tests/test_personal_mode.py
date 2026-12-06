@@ -85,6 +85,12 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
     seen: list[str] = []
 
     async def record(path: str, *a: object, **k: object) -> dict[str, Any]:
+        if path == "/$batch":
+            # The batch endpoint itself has no mailbox; each request in it does.
+            assert isinstance(a[0], dict)
+            requests = a[0]["requests"]
+            seen.extend(r["url"] for r in requests)
+            return {"responses": [{"id": r["id"], "status": 200, "body": {}} for r in requests]}
         seen.append(path)
         return {
             "value": [],
@@ -111,6 +117,12 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
         "status": "flagged",
         "categories": ["Red"],
         "attachments": [],
+        "messageIds": ["m1", "m2"],
+        "mode": "add",
+        "displayName": "Newsletter",
+        "conditions": {"senderContains": ["news@"]},
+        "actions": {"markAsRead": True},
+        "ruleId": "r1",
     }
     for name, handler in mail.CALL_HANDLERS.items():
         seen.clear()
