@@ -92,6 +92,12 @@ def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> No
         "possible",
         "overdue",
         "notify_owner",
+        # One list, found with a fixed query, so recall stays small.
+        "Frist offen / deadline open",
+        "as ONE list",
+        # A draft is no answer; a holiday counts only when known.
+        "A draft is no answer",
+        "if you know it is one",
     ):
         assert word in skill.instruction, word
     assert "Possible deadlines" in skills["Daily summary"].instruction

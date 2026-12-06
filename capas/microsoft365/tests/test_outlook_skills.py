@@ -44,6 +44,7 @@ CORE_TOOLS = {
         "mail_flag",
         "mail_list_messages",
         "mail_get_thread",
+        "mail_categorize",
         "mail_create_reply_draft",
     ],
     "outlook-clean-up": [
@@ -326,6 +327,14 @@ def test_the_deadline_skill_flags_with_a_due_date_and_tells_itself_from_follow_u
         "possible deadline",
         # The core tool that reaches the person now (`agent.notify_owner`).
         "notify_owner(",
+        # The mailbox holds the state: found again by conversation, stages
+        # as categories, and a draft is no answer.
+        "conversationId",
+        "mail_categorize(",
+        "oc8: erinnert-2d",
+        "oc8: erinnert-heute",
+        "oc8: erinnert-überfällig",
+        "isDraft",
     ):
         assert word in text, word
     assert "Follow up on sent Outlook mail" in skill.description

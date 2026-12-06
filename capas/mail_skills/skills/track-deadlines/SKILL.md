@@ -22,22 +22,23 @@ A missed deadline costs more than a reminder too many. Write every deadline down
 
 - Read it in the owner's time zone (memory, else the organisation's), from the mail's own date, not today's.
 - A weekday is the next one after the mail's date ("Freitag" in a Friday mail: next Friday). "Ende der Woche"/"end of week": Friday. "Ende nächster Woche": Friday of next week. "Mitte des Monats": the 15th. No time given: 17:00.
-- Workdays are Monday to Friday; a deadline on a weekend or public holiday is treated as the workday before.
+- Workdays are Monday to Friday; a deadline on a weekend, or on a public holiday if you know it is one, is treated as the workday before.
 
 ## 3. Write it down
 
-One memory note per deadline, always:
+Your mailbox skill may keep deadlines in the mail itself (a flag, a category): then follow it. Otherwise memory holds them, as ONE list: search your memory for "Frist offen / deadline open", take the newest list, change it and write it back whole as a new note. One line per deadline:
 
-`Deadline | due 2026-12-12 17:00 Europe/Berlin | from anna@weber-bau.de | mail <id> | ask: confirm the delivery date | confidence high | open`
+`Frist offen / deadline open (2026-12-08) | due 2026-12-12 17:00 Europe/Berlin | from anna@weber-bau.de | subject "Liefertermin", received 2026-12-05 | ask: confirm the delivery date | high | reminded: -`
 
-Low confidence (vague wording, two readings, a year missing): `confidence low | possible`. List it under "Possible deadlines, please confirm" in the daily summary; never flag or remind on it until the owner confirms.
+Name the mail by sender, subject and date, not an id: an id changes when a mail is filed. Low confidence (vague wording, two readings, a year missing): `low | possible`. List it under "Possible deadlines, please confirm" in the daily summary; never flag or remind on it until the owner confirms.
 
 ## 4. Check open deadlines (scheduled)
 
-For each open deadline in memory:
+For each line of the newest list:
 
-- **Closed** when the owner replied in that conversation after the mail (a sent mail to the sender later than it; search the sent folder), when the mailbox marks it done, or when the owner says so. Write `closed` with the date.
-- Otherwise remind once per stage: **2 workdays before**, **on the day**, **once when overdue**. Write `reminded <stage> <date>` after each.
+- **Closed** when the owner answered after the mail: a mail in the sent folder to that sender, in that conversation, sent later. A draft is no answer. Also closed when the mailbox marks it done or the owner says so. Drop the line.
+- Otherwise remind once per stage: **2 workdays before**, **on the day**, **once when overdue**; add the stage to `reminded:`.
+- Write the list back once at the end, as one note.
 
 ## 5. Remind
 

@@ -8,7 +8,8 @@ requires_tools:
 guardrails:
   - Flag only a deadline you are sure of; a possible one waits for the person to confirm.
   - A reply draft is offered, never sent; a send waits for approval.
-  - At most one reminder per deadline per stage.
+  - At most one reminder per deadline per stage; the stage category says which went out.
+  - Only a SENT message of the person answers a deadline, never a draft.
   - Never add a signature; the mailbox signature is added by the tool.
 ---
 
@@ -16,37 +17,41 @@ guardrails:
 
 Mail the person RECEIVED with a date by which they must act. Their own sent
 mail waiting for others is "Follow up on sent Outlook mail". How to find and
-resolve a deadline, the memory note and the stages: "Track deadlines", when
-present.
+resolve a deadline: "Track deadlines", when present. In Outlook the mail
+itself holds the state, not memory: a message id changes when a mail is
+moved, a flag and a category move with it.
 
 ## 1. On a new mail
 
-- Find the deadline, resolve it to a date in the person's time zone and
-  write the memory note (mail id, `conversationId`, sender, ask, due,
-  confidence).
-- Sure of it: `mail_flag(messageId, status="flagged",
-  dueDateTime="2026-12-12T17:00:00+01:00")`; with the offset, Outlook
-  shows the right day. Unsure: memory only, "possible deadline, please
-  confirm", no flag.
+- Sure of the deadline: `mail_flag(messageId, status="flagged",
+  dueDateTime="2026-12-12T17:00:00+01:00")` (with the offset, Outlook shows
+  the right day) and the category `oc8: Frist`:
+  `mail_categorize(messageId, categories=[<its categories>, "oc8: Frist"])`.
+- Unsure: no flag; category `oc8: Frist prüfen` and say so in the daily
+  summary as "possible deadline, please confirm".
 
 ## 2. Scheduled check
 
-- `mail_list_messages(folder="inbox", filter={"flagged": true}, top=50)`
-  lists open flags; your deadline notes say which are deadlines (triage
-  flags others too).
-- `mail_get(messageId)` gives the flag, its due date and `webLink`.
-- Closed when the flag is `complete`, or when `mail_get_thread(messageId)`
-  shows a message from the person's own address after the mail. Then
-  `mail_flag(messageId, status="complete")` and note it closed.
-- Still open: remind 2 workdays before, on the day, once overdue; note the
-  stage so none repeats.
+- Open deadlines:
+  `mail_list_messages(folder="inbox", filter={"flagged": true}, top=50)`, then the same for each folder you file into
+  (`mail_list_folders`); keep those with the category `oc8: Frist`.
+- Per mail, by its `conversationId`:
+  `mail_get_thread(conversationId=..., top=25)` gives the flag with its due
+  date, the categories and every message.
+- Answered when a message from the person's own address has `isDraft:
+  false` and a `sentDateTime` after the mail; a draft is no answer. Or when
+  the flag is `complete`. Then `mail_flag(messageId, status="complete")`.
+- Still open: remind 2 workdays before, on the day, once overdue. After
+  each, add its stage category, keeping the others: `oc8: erinnert-2d`,
+  `oc8: erinnert-heute`, `oc8: erinnert-überfällig`. A stage whose category
+  is there is done.
 
 ## 3. Remind
 
 `notify_owner(title, text, link=<webLink>, urgency)` per deadline: what
 is due, from whom, when, what is asked; `urgency="high"` on the day or
-overdue. Offer a draft only when the person asked or your instructions allow:
-`mail_get(messageId)` for `replyTo` or `from`, then
+overdue. Offer a draft only when the person asked or your instructions
+allow: `mail_get(messageId)` for `replyTo` or `from`, then
 `mail_create_reply_draft(messageId, recipients, body)` in their style,
 recipients exactly that address. Say it waits in Drafts.
 
