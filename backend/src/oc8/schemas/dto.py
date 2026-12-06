@@ -377,6 +377,9 @@ class ClarificationDTO(CamelModel):
     #: The structured questions behind `question` (spec §4.1); empty for a
     #: plain question.
     questions: list[QuestionDTO] = []
+    #: Where the asking run comes from, when that is worth a line of its own:
+    #: a batch row's label ("Batch 'Leads Q1', row 37"); None otherwise.
+    context_label: str | None = None
 
 
 class TaskBoardRowDTO(CamelModel):

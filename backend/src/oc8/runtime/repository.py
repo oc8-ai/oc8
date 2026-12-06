@@ -113,6 +113,7 @@ class RunRepository:
         idempotency_key: str | None = None,
         coalesce_key: str | None = None,
         task_id: uuid.UUID | None = None,
+        agent_version_id: uuid.UUID | None = None,
     ) -> AgentRun:
         """Insert a queued run. The one funnel every run row is created
         through -- intake, a delegated sub-run, a lead's wake-up -- so it is
@@ -124,10 +125,14 @@ class RunRepository:
         A publish after this point gives the run the version it replaced,
         never a mixture, because a version is immutable. `None` (an agent
         with no version yet, or an id this tenant cannot see) leaves the run
-        unpinned, and `resolve_version` falls back as before."""
-        agent_version_id = (
-            await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
-        ).scalar_one_or_none()
+        unpinned, and `resolve_version` falls back as before.
+
+        `agent_version_id` pins the run to that version instead: a batch row
+        runs the version its batch was frozen to, whatever was published since."""
+        if agent_version_id is None:
+            agent_version_id = (
+                await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
+            ).scalar_one_or_none()
         run = AgentRun(
             tenant_id=tenant_id,
             agent_id=agent_id,
@@ -248,11 +253,13 @@ class RunRepository:
             from oc8.runtime.run_context import drop_context_keys
 
             await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY])
-        if dst is RunState.FAILED and run.source != "rehearsal":
+        if dst is RunState.FAILED and run.source not in ("rehearsal", "batch"):
             # Past the already-terminal return above, so once per run that
             # FAILS, whichever of the executor's sites or closers got here,
             # and in the same transaction as the ending itself. A rehearsal
-            # (test run) notifies nobody: its result is on the Tests tab.
+            # (test run) notifies nobody: its result is on the Tests tab. Nor
+            # does a batch row: its failure is on its batch, and a thousand
+            # rows must not become a thousand notifications.
             await on_run_failed(self._s, run)
         from oc8.realtime.bus import get_event_bus
 

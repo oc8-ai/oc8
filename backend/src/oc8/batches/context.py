@@ -14,6 +14,8 @@ from uuid import UUID
 from oc8 import models as m
 from oc8.batches.template import ResultColumn, render
 
+#: `AgentRun.source` of a real batch row's run (a trial row's is "rehearsal").
+BATCH_SOURCE = "batch"
 BATCH_KEY = "batch"
 RESULT_KEY = "batch_result"
 FINISH_LINE = "When you are done, call submit_result once with the result for this row."
@@ -109,6 +111,7 @@ def batch_context(*, batch: m.AgentBatch, row: m.AgentBatchRow) -> dict[str, Any
 
 __all__ = [
     "BATCH_KEY",
+    "BATCH_SOURCE",
     "FINISH_LINE",
     "RESULT_KEY",
     "BatchRef",

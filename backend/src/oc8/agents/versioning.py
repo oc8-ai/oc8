@@ -456,10 +456,19 @@ async def _rehearsed_payload(
     db: AsyncSession, run: m.AgentRun | None, agent: m.Agent
 ) -> dict[str, Any] | None:
     """The frozen payload of the suite a rehearsal run belongs to, or None for
-    any other run (and for a suite that is gone)."""
+    any other run (and for a suite that is gone). A batch's trial row runs
+    the version its batch was frozen to, like the batch's real rows."""
     rehearsal = (run.context or {}).get("rehearsal") if run is not None else None
     if run is None or run.source != "rehearsal" or not isinstance(rehearsal, dict):
         return None
+    if rehearsal.get("batch_row_id"):
+        # Deferred: oc8.agent reaches the control tools, which import this module.
+        from oc8.agent.rehearsal import rehearsed_batch
+
+        batch = await rehearsed_batch(db, run)
+        if batch is None or batch.agent_version_id is None:
+            return None
+        return await resolved_payload(db, agent, batch.agent_version_id)
     try:
         suite_id = uuid.UUID(str(rehearsal.get("suite_run_id")))
     except ValueError:

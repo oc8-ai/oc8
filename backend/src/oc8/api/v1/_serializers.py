@@ -552,6 +552,7 @@ def clarification_to_dto(row: ClarificationRow) -> ClarificationDTO:
         status=row.status,
         created_at=row.created_at.isoformat() if row.created_at else "",
         questions=question_dtos(row.pending_questions),
+        context_label=row.batch_label,
     )
 
 
