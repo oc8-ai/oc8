@@ -183,45 +183,73 @@ async def test_lookup_user_asks_the_connector_for_the_member(
     assert got["name"] == "Ann" and got["email"] == "ann@example.com"
 
 
-async def test_get_attachment_reads_a_sharepoint_file_without_sending_a_token_there(
-    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_bridge: ModuleType
-) -> None:
-    link = "https://contoso.sharepoint.com/sites/Support/Shared Documents/General/report.pdf"
-    share = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+OWN_DRIVE = "b!chat-member-drive"
+FOREIGN_DRIVE = "b!hr-department-drive"
+
+
+def _message_linking(microsoft: FakeMicrosoft, link: str, *, where: str) -> str:
+    """A message at `where` (a Graph message path) linking `link` as file
+    `att-1`; returns the link's `/shares` id."""
     microsoft.on(
         "GET",
-        rf"/chats/{_q(CHAT)}/messages/1700000000777$",
+        where,
         _graph_message(
             "1700000000777",
             "here",
             attachments=[
-                {
-                    "id": "att-1",
-                    "contentType": "reference",
-                    "contentUrl": link,
-                    "name": "report.pdf",
-                }
+                {"id": "att-1", "contentType": "reference", "contentUrl": link, "name": "f.pdf"}
             ],
         ),
     )
+    return "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
+
+
+def _drive_item(microsoft: FakeMicrosoft, share: str, drive: str) -> None:
     microsoft.on(
         "GET",
         rf"/shares/{share}/driveItem\?",
-        {"id": "item", "name": "report.pdf", "size": 7, "file": {"mimeType": "application/pdf"}},
+        {
+            "id": "item-1",
+            "name": "report.pdf",
+            "size": 7,
+            "file": {"mimeType": "application/pdf"},
+            "parentReference": {"driveId": drive},
+        },
     )
+
+
+def _chat_members(microsoft: FakeMicrosoft) -> None:
+    member = "0a0a0a0a-0000-0000-0000-00000000000a"
+    microsoft.on(
+        "GET", rf"/chats/{_q(CHAT)}/members$", {"value": [{"userId": member}, {"userId": None}]}
+    )
+    microsoft.on("GET", rf"/users/{member}/drive\?", {"id": OWN_DRIVE})
+
+
+async def test_get_attachment_reads_a_chat_members_file_without_sending_a_token_there(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_bridge: ModuleType
+) -> None:
+    link = (
+        "https://contoso-my.sharepoint.com/personal/ann/Documents/Microsoft Teams Chat Files/f.pdf"
+    )
+    share = _message_linking(microsoft, link, where=rf"/chats/{_q(CHAT)}/messages/1700000000777$")
+    _drive_item(microsoft, share, OWN_DRIVE)
+    _chat_members(microsoft)
     microsoft.on(
         "GET",
-        rf"/shares/{share}/driveItem/content$",
+        rf"/drives/{_q(OWN_DRIVE)}/items/item-1/content$",
         lambda r: httpx.Response(
-            302, headers={"location": "https://contoso.sharepoint.com/download?token=x"}
+            302, headers={"location": "https://contoso-my.sharepoint.com/download?token=x"}
         ),
     )
-    microsoft.on("GET", r"contoso\.sharepoint\.com/download", b"%PDF-1.")
+    microsoft.on("GET", r"contoso-my\.sharepoint\.com/download", b"%PDF-1.")
     result = await call(
         "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
     )
     assert result.data == b"%PDF-1." and result.name == "report.pdf"
     assert result.mime_type == "application/pdf"
+    # The content is read by drive and item id, never through the link.
+    assert not microsoft.calls(contains="driveItem/content")
     _tokens_are_where_they_belong(microsoft)
     blocks = teams_bridge._file_content(result)
     assert isinstance(blocks[1], types.EmbeddedResource)
@@ -229,7 +257,7 @@ async def test_get_attachment_reads_a_sharepoint_file_without_sending_a_token_th
     # A redirect anywhere but SharePoint is not followed.
     microsoft.on(
         "GET",
-        rf"/shares/{share}/driveItem/content$",
+        rf"/drives/{_q(OWN_DRIVE)}/items/item-1/content$",
         lambda r: httpx.Response(302, headers={"location": "https://evil.example.com/x"}),
     )
     with pytest.raises(Exception, match="SharePoint"):
@@ -237,6 +265,58 @@ async def test_get_attachment_reads_a_sharepoint_file_without_sending_a_token_th
             "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
         )
     assert not microsoft.calls(contains="evil.example.com")
+
+
+async def test_get_attachment_refuses_a_file_outside_the_chats_own_drives(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
+) -> None:
+    """Anyone who can write to the bot can link any SharePoint file; the
+    app's token could read it. Only the conversation's own drives count."""
+    link = "https://contoso.sharepoint.com/sites/HR/Shared Documents/salaries.xlsx"
+    share = _message_linking(microsoft, link, where=rf"/chats/{_q(CHAT)}/messages/1700000000777$")
+    _drive_item(microsoft, share, FOREIGN_DRIVE)
+    _chat_members(microsoft)
+    with pytest.raises(teams_api.TeamsError, match="own files"):
+        await call(
+            "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
+        )
+    assert not microsoft.calls(contains="/content")
+
+
+async def test_get_attachment_in_a_channel_takes_only_the_channels_drive(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
+) -> None:
+    link = "https://contoso.sharepoint.com/sites/Support/Shared Documents/General/f.pdf"
+    where = rf"/teams/{GROUP}/channels/{_q(CHANNEL)}/messages/1700000000777$"
+    share = _message_linking(microsoft, link, where=where)
+    microsoft.on(
+        "GET",
+        rf"/teams/{GROUP}/channels/{_q(CHANNEL)}/filesFolder$",
+        {"id": "folder-1", "parentReference": {"driveId": "b!support-drive"}},
+    )
+    microsoft.on("GET", r"/drives/b%21support-drive/items/item-1/content$", b"data")
+    _drive_item(microsoft, share, FOREIGN_DRIVE)
+    args = {"team_id": GROUP, "channel_id": CHANNEL, "message_id": "1700000000777"}
+    with pytest.raises(teams_api.TeamsError, match="own files"):
+        await call("teams_get_attachment", file_id="att-1", **args)
+    _drive_item(microsoft, share, "b!support-drive")
+    result = await call("teams_get_attachment", file_id="att-1", **args)
+    assert result.data == b"data"
+
+
+async def test_get_attachment_fetches_an_image_held_in_the_message(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    microsoft.on(
+        "GET",
+        rf"/chats/{_q(CHAT)}/messages/1700000000777/hostedContents/abc%3D/\$value$",
+        b"\x89PNG",
+    )
+    result = await call(
+        "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="hosted:abc="
+    )
+    assert result.data == b"\x89PNG"
+    _tokens_are_where_they_belong(microsoft)
 
 
 # --- writing ----------------------------------------------------------------
@@ -362,7 +442,7 @@ async def test_direct_message_opens_a_conversation_and_names_the_fix_when_refuse
         await call("teams_send_direct_message", user_id=BOB, text="hello")
 
 
-async def test_send_card_builds_an_adaptive_card_with_link_buttons_only(
+async def test_reply_card_builds_an_adaptive_card_with_link_buttons_only(
     microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
 ) -> None:
     _accept_posts(microsoft)
@@ -372,8 +452,10 @@ async def test_send_card_builds_an_adaptive_card_with_link_buttons_only(
         "facts": [{"title": "Carrier", "value": "DHL"}],
         "buttons": [{"title": "Track", "url": "https://example.com/track/42"}],
     }
-    await call("teams_send_card", conversation_id=THREAD, message_id="1700000000123", card=card)
+    await call("teams_reply_card", conversation_id=THREAD, message_id="1700000000123", card=card)
     (post,) = microsoft.calls("POST")
+    assert post.path == f"{CONNECTOR}/conversations/{_q(THREAD)}/activities/1700000000123"
+    assert post.body["replyToId"] == "1700000000123"
     (attachment,) = post.body["attachments"]
     assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
     content = attachment["content"]
@@ -395,7 +477,43 @@ async def test_send_card_builds_an_adaptive_card_with_link_buttons_only(
     ):
         with pytest.raises(teams_api.TeamsError):
             await call("teams_send_card", conversation_id=THREAD, card=bad)
+        with pytest.raises(teams_api.TeamsError):
+            await call(
+                "teams_reply_card", conversation_id=THREAD, message_id="1700000000123", card=bad
+            )
     assert len(microsoft.calls("POST")) == 1
+
+
+async def test_reply_card_always_replies_and_send_card_starts_a_post(
+    microsoft: FakeMicrosoft, call: Callable[..., Any]
+) -> None:
+    _accept_posts(microsoft)
+    microsoft.on(
+        "POST",
+        r"/v3/conversations$",
+        {"id": f"{CHANNEL};messageid=1700000000900", "activityId": "1700000000900"},
+    )
+    card = {"title": "Status"}
+    # A reply card to a top-level channel post goes into that post's thread.
+    await call("teams_reply_card", conversation_id=CHANNEL, message_id="1700000000555", card=card)
+    # In a direct message, it is a reply in the conversation.
+    await call("teams_reply_card", conversation_id=PERSONAL, message_id="1700000000556", card=card)
+    first, second = microsoft.calls("POST")
+    assert _q(f"{CHANNEL};messageid=1700000000555") in first.path
+    assert first.body["replyToId"] == "1700000000555"
+    assert second.path.endswith(f"/conversations/{_q(PERSONAL)}/activities/1700000000556")
+    # A reply card needs the message it answers.
+    with pytest.raises(Exception, match="required"):
+        await call("teams_reply_card", conversation_id=CHANNEL, card=card)
+    with pytest.raises(Exception, match="not an argument"):
+        await call("teams_send_card", conversation_id=CHANNEL, message_id="1", card=card)
+    # teams_send_card on a channel is a new post.
+    got = await call("teams_send_card", conversation_id=CHANNEL, card=card)
+    assert got == {
+        "conversation_id": f"{CHANNEL};messageid=1700000000900",
+        "message_id": "1700000000900",
+    }
+    assert microsoft.calls("POST")[-1].path == f"{CONNECTOR}/conversations"
 
 
 async def test_edit_and_delete_the_bots_own_message(
@@ -571,6 +689,11 @@ async def test_a_service_url_outside_microsoft_is_never_called(teams_api: Module
         "https://evil.example.com/",
         "http://smba.trafficmanager.net/teams/",
         "https://user@smba.trafficmanager.net/",
+        # Other Bot Framework channels and look-alikes are not Teams.
+        "https://webchat.botframework.com/",
+        "https://directline.botframework.com/",
+        "https://other.trafficmanager.net/",
+        "https://smba.trafficmanager.net.evil.example.com/",
     ):
         assert teams_api.allowed_service_url(url) is False
         with pytest.raises(teams_api.TeamsError):

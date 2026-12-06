@@ -18,8 +18,11 @@ The call, in core's order:
 * `verify` checks the Bot Framework token with core's signed-bearer verifier
   (keys from login.botframework.com, issuer api.botframework.com, audience
   the login's app id, 5 minutes of clock skew as Microsoft allows), then that
-  the token's `serviceUrl` claim is the body's and that it is one of
-  Microsoft's Connector hosts. Anything it cannot check fails closed.
+  the token's `serviceUrl` claim is the body's and that it is
+  the Teams Connector host (`api.SERVICE_HOSTS`), and that the activity
+  comes from the Teams channel (`channelId == "msteams"`): the same bot can
+  be reached through Web Chat or Direct Line, which must not start runs.
+  Anything it cannot check fails closed.
 * `parse` is quick (Bot Framework wants an answer within about 15 seconds,
   and core takes the event in before it answers): it keeps the conversation
   references the activity tells about and returns at most one event.
@@ -58,6 +61,9 @@ logger = logging.getLogger("oc8.plugin.teams.events")
 EVENT_TYPE = "teams.message_received"
 CREDENTIAL_TYPE = "teams_agent_bot"
 ROUTING_FIELD = "app_id"
+#: The Bot Framework channel id of Microsoft Teams; every other channel of
+#: the same bot (Web Chat, Direct Line, ...) is refused.
+TEAMS_CHANNEL = "msteams"
 _MODULE = "oc8_capa_teams_api"
 
 # The Bot Framework's own constants: the same JWKS URL as teams_approvals,
@@ -225,6 +231,8 @@ async def verify(headers: Mapping[str, str], body: bytes, credential: dict[str, 
         return False
     activity = _activity(body)
     if activity is None:
+        return False
+    if activity.get("channelId") != TEAMS_CHANNEL:
         return False
     service_url = activity.get("serviceUrl")
     if not isinstance(service_url, str) or not api.allowed_service_url(service_url):

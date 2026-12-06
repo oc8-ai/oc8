@@ -13,5 +13,6 @@ only = [
     "teams_read_thread", "teams_read_chat", "teams_get_message",
     "teams_lookup_user", "teams_get_attachment",
     "teams_send_message", "teams_reply", "teams_send_direct_message",
-    "teams_send_card", "teams_edit_message", "teams_upload_file",
+    "teams_send_card", "teams_reply_card", "teams_edit_message",
+    "teams_upload_file",
 ]

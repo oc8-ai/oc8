@@ -32,8 +32,8 @@ read = [
 ]
 modify = [
     "teams_send_message", "teams_reply", "teams_send_direct_message",
-    "teams_send_card", "teams_edit_message", "teams_delete_message",
-    "teams_upload_file",
+    "teams_send_card", "teams_reply_card", "teams_edit_message",
+    "teams_delete_message", "teams_upload_file",
 ]
 
 # `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
@@ -50,11 +50,11 @@ args = ["-m", "mcp_bridge"]
 # still counts once.
 outward_tools = [
     "teams_send_message", "teams_reply", "teams_send_direct_message",
-    "teams_send_card", "teams_upload_file",
+    "teams_send_card", "teams_reply_card", "teams_upload_file",
 ]
 irreversible_tools = [
     "teams_send_message", "teams_reply", "teams_send_direct_message",
-    "teams_send_card", "teams_upload_file",
+    "teams_send_card", "teams_reply_card", "teams_upload_file",
 ]
 destructive_tools = ["teams_delete_message"]
 # As for Slack: the message a run answers arrives in its task, so a reply
@@ -82,7 +82,8 @@ teams_lookup_user = "user"
 teams_send_message = "channel"
 teams_reply = "message"
 teams_send_direct_message = "user"
-teams_send_card = "message"
+teams_send_card = "conversation"
+teams_reply_card = "message"
 teams_edit_message = "message"
 teams_delete_message = "message"
 teams_upload_file = "conversation"

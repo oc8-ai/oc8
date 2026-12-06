@@ -81,6 +81,9 @@ async def test_a_token_signed_by_another_key_fails_closed(
         "http://smba.trafficmanager.net/teams/",
         "https://smba.trafficmanager.net.evil.example.com/",
         "https://smba.trafficmanager.net:8443/teams/",
+        "https://webchat.botframework.com/",
+        "https://directline.botframework.com/",
+        "https://europe.directline.botframework.com/",
     ],
 )
 async def test_a_service_url_off_the_allow_list_fails_even_when_the_token_names_it(
@@ -94,6 +97,18 @@ async def test_a_service_url_off_the_allow_list_fails_even_when_the_token_names_
         dict(FIELDS),
     )
     assert got is False
+
+
+@pytest.mark.parametrize("channel", ["webchat", "directline", "emulator", "MSTeams", None])
+async def test_an_activity_from_another_channel_than_teams_fails(
+    signer: Signer, teams_source: ModuleType, channel: str | None
+) -> None:
+    """The same bot registration answers Web Chat and Direct Line too; only
+    Teams may start a run."""
+    value = activity(channelId=channel)
+    if channel is None:
+        del value["channelId"]
+    assert await teams_source.verify(signer.headers(), body(value), dict(FIELDS)) is False
 
 
 async def test_a_body_for_another_bot_or_without_a_token_fails(

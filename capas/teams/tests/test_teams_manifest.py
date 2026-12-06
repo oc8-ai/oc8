@@ -36,6 +36,7 @@ MODIFY = [
     "teams_reply",
     "teams_send_direct_message",
     "teams_send_card",
+    "teams_reply_card",
     "teams_edit_message",
     "teams_delete_message",
     "teams_upload_file",
@@ -45,6 +46,7 @@ OUTWARD = [
     "teams_reply",
     "teams_send_direct_message",
     "teams_send_card",
+    "teams_reply_card",
     "teams_upload_file",
 ]
 RSC = {
@@ -181,7 +183,10 @@ def test_posting_tools_are_outward_and_focus_names_the_record() -> None:
         "channel#19:a@thread.tacv2"
     )
     assert target("teams_send_direct_message", user_id="29:1ann", text="a") == "user#29:1ann"
-    assert target("teams_send_card", conversation_id=thread, card={}) == f"message#{thread}"
+    assert target("teams_send_card", conversation_id=thread, card={}) == (f"conversation#{thread}")
+    assert target("teams_reply_card", conversation_id=thread, message_id="5", card={}) == (
+        "message#5"
+    )
     assert target("teams_upload_file", conversation_id=thread, file="f") == (
         f"conversation#{thread}"
     )
@@ -214,11 +219,14 @@ def test_presets_default_to_approval_and_cap_answering_on_its_own() -> None:
     )
     answer = presets["answer_on_its_own"]
     assert answer.approval_actions == []
-    assert sorted(answer.only) == sorted([*READ, "teams_reply", "teams_send_card"])
+    assert sorted(answer.only) == sorted([*READ, "teams_reply", "teams_reply_card"])
     assert [limit.to_json() for limit in answer.limits] == [
         {"tools": ["teams_reply"], "max": 200, "per": "day"},
-        {"tools": ["teams_send_card"], "max": 100, "per": "day"},
+        {"tools": ["teams_reply_card"], "max": 100, "per": "day"},
     ]
+    # Answering on its own never starts a post: no new-post tool at all.
+    for starts in ("teams_send_message", "teams_send_card", "teams_send_direct_message"):
+        assert starts not in answer.only
     for preset in presets.values():
         assert set(preset.only) <= set(READ + MODIFY)
 

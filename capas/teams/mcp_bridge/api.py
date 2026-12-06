@@ -11,8 +11,8 @@ Where a token goes. The app mints two client-credentials tokens from the
 same registration, in its own tenant (single-tenant): one for the Bot
 Framework Connector (`https://api.botframework.com/.default`) and one for
 Microsoft Graph (`https://graph.microsoft.com/.default`). The Bot Framework
-token is sent only to an https Connector host under `*.botframework.com` or
-`*.trafficmanager.net` (`allowed_service_url`), the Graph token only to
+token is sent only to the Teams Connector host `smba.trafficmanager.net`
+(`allowed_service_url`), the Graph token only to
 graph.microsoft.com. A file is downloaded from a SharePoint host Graph
 itself redirected to, without any token.
 
@@ -71,10 +71,15 @@ GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 GRAPH = "https://graph.microsoft.com/v1.0"
 #: The public cloud's global Connector address for proactive messages.
 DEFAULT_SERVICE_URL = "https://smba.trafficmanager.net/teams/"
-#: The only hosts the Bot Framework token may go to. `serviceUrl` arrives in
-#: an unsigned body; the webhook checks it against the token's own claim, and
-#: every outbound call checks it here.
-SERVICE_URL_SUFFIXES = (".botframework.com", ".trafficmanager.net")
+#: The only hosts the Bot Framework token may go to, and the only `serviceUrl`
+#: an inbound activity may name: the Teams Connector of Microsoft's public
+#: cloud. `serviceUrl` arrives in an unsigned body; the webhook checks it
+#: against the token's own claim, and every outbound call checks it here.
+#: Other Bot Framework channels (Web Chat, Direct Line, under
+#: *.botframework.com) are not Teams and are refused. The US government
+#: clouds (GCC, GCC High, DoD) have Connector hosts of their own and are not
+#: supported: the bridge posts through the public cloud's global address.
+SERVICE_HOSTS = ("smba.trafficmanager.net",)
 #: Where Graph sends a file download (a pre-authenticated URL, no token).
 _DOWNLOAD_SUFFIXES = (".sharepoint.com",)
 
@@ -93,6 +98,8 @@ MAX_TOP = 50
 MAX_FACTS = 20
 MAX_BUTTONS = 6
 MAX_MENTIONS = 10
+#: The most chat members whose OneDrive a chat's file may come from.
+MAX_CHAT_MEMBERS = 50
 #: Refresh a token this long before it expires.
 TOKEN_MARGIN_SECONDS = 120
 
@@ -283,7 +290,7 @@ def split_message(text: str, limit: int = MESSAGE_MAX) -> list[str]:
 
 
 def allowed_service_url(url: Any) -> bool:
-    """https, the default port, on one of Microsoft's own Connector hosts."""
+    """https, the default port, on the Teams Connector host itself."""
     if not isinstance(url, str):
         return False
     try:
@@ -294,7 +301,7 @@ def allowed_service_url(url: Any) -> bool:
     if parsed.scheme != "https" or port not in (None, 443) or parsed.username:
         return False
     host = (parsed.hostname or "").lower()
-    return any(host.endswith(suffix) for suffix in SERVICE_URL_SUFFIXES)
+    return host in SERVICE_HOSTS
 
 
 def _download_url(url: httpx.URL) -> bool:
@@ -785,9 +792,17 @@ class Client:
     async def attachment(
         self, message: str, file: str, **where: str
     ) -> tuple[dict[str, Any], bytes]:
-        """A file of a message: a SharePoint file it links (read through Graph
-        `/shares`, which needs Files.Read.All or Files.ReadWrite.All), or an
-        image held in the message (`hosted:<id>`, RSC)."""
+        """A file of a message: a SharePoint or OneDrive file it links, or an
+        image held in the message itself (`hosted:<id>`, RSC).
+
+        A linked file is fetched only from the conversation's own drive: the
+        channel's files folder, or a chat member's OneDrive (where Teams keeps
+        files shared in a chat). A message can link any address, and the
+        app's Graph token (Files.Read.All) could read almost any file of the
+        organisation: without this check anyone who can write to the bot
+        could have it fetch files they may not see. The item's drive is
+        looked up first, compared, and only then its content read -- by
+        drive and item id, never by the link again."""
         path = await self._message_path(message, **where)
         if file.startswith("hosted:"):
             hosted = file.removeprefix("hosted:")
@@ -809,10 +824,18 @@ class Client:
         share = "u!" + base64.urlsafe_b64encode(link.encode()).decode().rstrip("=")
         item = await self.graph(
             "GET",
-            f"/shares/{share}/driveItem?$select=id,name,size,file",
+            f"/shares/{share}/driveItem?$select=id,name,size,file,parentReference",
             missing="The file is gone, or the app may not read it (it needs the Graph "
             "application permission Files.Read.All or Files.ReadWrite.All).",
         )
+        drive = str((item.get("parentReference") or {}).get("driveId") or "")
+        item_id = str(item.get("id") or "")
+        if not drive or not item_id or drive not in await self._conversation_drives(**where):
+            raise TeamsError(
+                "That file is not stored in this conversation's own files (the channel's "
+                "files, or the OneDrive of someone in the chat), so it is not fetched.",
+                reason="invalid",
+            )
         size = int(item.get("size") or 0)
         if size > MAX_FILE_BYTES:
             raise TeamsError(
@@ -828,10 +851,44 @@ class Client:
             "size": size,
         }
         data = await self._download(
-            httpx.URL(GRAPH + f"/shares/{share}/driveItem/content"), graph=True
+            httpx.URL(GRAPH + f"/drives/{_q(drive)}/items/{_q(item_id)}/content"), graph=True
         )
         details["size"] = len(data)
         return details, data
+
+    async def _conversation_drives(
+        self, *, chat: str = "", team: str = "", channel: str = "", thread: str = ""
+    ) -> set[str]:
+        """The drives a conversation's files live in: a channel's files
+        folder drive; for a chat, each member's OneDrive."""
+        if chat:
+            members = await self.graph(
+                "GET",
+                f"/chats/{_q(chat)}/members",
+                missing="That chat is not there, or the Teams app is not installed in it.",
+            )
+            drives: set[str] = set()
+            for member in (members.get("value") or [])[:MAX_CHAT_MEMBERS]:
+                user = str(member.get("userId") or "")
+                if not _GUID.fullmatch(user):
+                    continue
+                try:
+                    found = await self.graph("GET", f"/users/{_q(user)}/drive?$select=id")
+                except TeamsError as exc:
+                    if exc.status in (403, 404):
+                        continue
+                    raise
+                if found.get("id"):
+                    drives.add(str(found["id"]))
+            return drives
+        group = await self.group_id(team)
+        folder = await self.graph(
+            "GET",
+            f"/teams/{_q(group)}/channels/{_q(channel)}/filesFolder",
+            missing="That channel has no files folder the app may see.",
+        )
+        drive = str((folder.get("parentReference") or {}).get("driveId") or "")
+        return {drive} if drive else set()
 
     async def _download(self, url: httpx.URL, *, graph: bool) -> bytes:
         """Bytes, read in pieces and cut off at `MAX_FILE_BYTES`. The Graph
@@ -1020,21 +1077,34 @@ class Client:
         ids = [await self._post(conversation, self._activity(escape(p))) for p in parts]
         return {"conversation_id": conversation, "message_ids": ids, "messages": len(ids)}
 
-    async def send_card(
-        self, conversation: Conversation, card: dict[str, Any], *, reply_to: str = ""
-    ) -> dict[str, Any]:
-        activity = self._activity(
+    def _card_activity(self, card: dict[str, Any]) -> dict[str, Any]:
+        return self._activity(
             attachments=[
                 {"contentType": "application/vnd.microsoft.card.adaptive", "content": card}
             ]
         )
-        if conversation.kind == "channel" and not conversation.root and not reply_to:
+
+    async def send_card(self, conversation: Conversation, card: dict[str, Any]) -> dict[str, Any]:
+        """A card as a new message: a new post in a channel (or in the
+        thread the conversation names), else into the chat."""
+        activity = self._card_activity(card)
+        if conversation.kind == "channel" and not conversation.root:
             thread, posted = await self.new_post(conversation.base, activity)
             return {"conversation_id": thread, "message_id": posted}
+        posted = await self._post(
+            str(conversation), activity, reply_to=conversation.root if conversation.root else ""
+        )
+        return {"conversation_id": str(conversation), "message_id": posted}
+
+    async def reply_card(
+        self, conversation: Conversation, message: str, card: dict[str, Any]
+    ) -> dict[str, Any]:
+        """A card as the answer to `message`, always: in a channel into its
+        thread, in a chat as a reply in the chat. Never a new post."""
         target = conversation.base
         if conversation.kind == "channel":
-            target = conversation.thread(conversation.root or reply_to)
-        posted = await self._post(target, activity, reply_to=reply_to)
+            target = conversation.thread(conversation.root or message)
+        posted = await self._post(target, self._card_activity(card), reply_to=message)
         return {"conversation_id": target, "message_id": posted}
 
     async def _own(
