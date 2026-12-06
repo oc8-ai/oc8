@@ -377,29 +377,52 @@ generated links (e.g. password-reset emails) resolve correctly.
 ### Client addresses behind proxies
 
 Some limits are kept per client address, for example the inbound webhooks
-of tool packs (`/api/v1/events/{capa}/webhook/{tenant_id}`). By default the
-backend believes no `X-Forwarded-For` header and uses the address the
-connection came from, which behind the bundled Caddy is Caddy's own. To
-limit per real client, tell the backend which proxies to believe:
+of tool packs (`/api/v1/events/{capa}/webhook/{tenant_id}`). The backend
+learns a client's address from `X-Forwarded-For`, but only from proxies it
+is told to trust; from anyone else it uses the address the connection came
+from. These addresses are only ever used for limits, never to authenticate.
 
 - `OC8_TRUSTED_PROXIES`: comma-separated addresses or CIDRs of the proxies
-  that may set `X-Forwarded-For`, e.g. the Compose network
-  (`172.16.0.0/12`) or the cluster's pod range. Empty (default) believes
-  no one.
+  that may set `X-Forwarded-For`. Empty believes no one: then every caller
+  behind a proxy shares the proxy's address and one rate-limit bucket, and
+  the backend logs a warning once when it sees the header.
 - `OC8_TRUSTED_PROXY_HOPS`: how many trusted proxies stand in front of the
   backend, the nearest included. `1` (default) for Caddy alone; `2` when a
   load balancer that appends to `X-Forwarded-For` sits in front of Caddy.
 
-The header is read from the right, so a client cannot choose its own
-address by sending one. Each proxy in the chain must append what it saw,
-not pass on what the client sent: in front of oc8's Caddy, configure that
-proxy to set `X-Forwarded-For`; when your own proxy sits in front of
-Caddy, add it to Caddy's own list with the `trusted_proxies` option of
-`reverse_proxy`/the `servers` global option, or Caddy replaces the header
-with the address it saw. On Kubernetes, a `LoadBalancer` service hides the
-client's address unless it has `externalTrafficPolicy: Local`
-(`caddy.service.externalTrafficPolicy` in the Helm values). These
-addresses are only ever used for limits, never to authenticate.
+The header is read from the right, so a client cannot choose its own address
+by sending one.
+
+**Docker Compose default.** Caddy sits alone on the `edge` network
+(`172.30.99.0/24`) at the fixed address `172.30.99.10`, and
+`OC8_TRUSTED_PROXIES` defaults to exactly that address. The private ranges as
+a whole are deliberately not trusted: agent containers also reach the
+backend, and any trusted address can pick its rate-limit bucket. If the
+subnet collides with a network on your host, set `OC8_EDGE_SUBNET` and
+`OC8_EDGE_CADDY_IP` together in `.env`.
+
+**Helm default.** `oc8.trustedProxies` trusts the private ranges
+(`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`), so the bundled Caddy pod or an
+ingress controller works out of the box. Narrow it to the CIDR your
+Caddy/ingress pods run in when other workloads can reach the backend Service
+directly. A `LoadBalancer` or `NodePort` service replaces the client's
+address with a node's unless it has `externalTrafficPolicy: Local`
+(`caddy.service.externalTrafficPolicy`).
+
+**Change them when:**
+
+- *Your own proxy sits in front of Caddy* ("Behind your own reverse
+  proxy" above): set `OC8_TRUSTED_PROXY_HOPS=2`. Caddy only passes on the
+  header your proxy set when it trusts your proxy itself: add your proxy's
+  address to Caddy's `trusted_proxies` option (global `servers` option, or
+  `reverse_proxy`), or Caddy replaces the header with your proxy's address.
+- *A cloud load balancer in front of an ingress* (Kubernetes): trust the
+  ingress controller's pods, and set `trustedProxyHops` to the number of
+  proxies that append to the header. That is `2` when the load balancer
+  appends one, for example an L7 load balancer. It is `1` when the load
+  balancer passes connections through (L4 with `externalTrafficPolicy:
+  Local` or the PROXY protocol), because then the ingress sees the client
+  directly.
 
 ## Enabling the audit MAC (advanced, off by default)
 

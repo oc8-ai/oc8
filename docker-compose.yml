@@ -38,6 +38,14 @@ x-backend-env: &backend-env
   OC8_DATABASE_URL: postgresql+asyncpg://oc8_app:oc8@postgres:5432/oc8
   OC8_MIGRATION_URL: postgresql+psycopg://oc8_migrate:oc8@postgres:5432/oc8
   OC8_REDIS_URL: redis://redis:6379/0
+  # The bundled Caddy, the one proxy whose X-Forwarded-For the backend
+  # believes (per-client rate limits, docs/DEPLOY.md "Client addresses behind
+  # proxies"). Caddy alone sits on the `edge` network below at this fixed
+  # address; nothing else -- not the agent containers, which also reach the
+  # backend -- can claim it. Trusting the private ranges instead would let an
+  # agent container pick the rate-limit bucket of any address.
+  OC8_TRUSTED_PROXIES: ${OC8_TRUSTED_PROXIES:-${OC8_EDGE_CADDY_IP:-172.30.99.10}/32}
+  OC8_TRUSTED_PROXY_HOPS: ${OC8_TRUSTED_PROXY_HOPS:-1}
   # Private targets that live checks / website sources may reach (see .env.example).
   OC8_OUTBOUND_ALLOWED_PRIVATE: ${OC8_OUTBOUND_ALLOWED_PRIVATE:-}
   # The same for the Email capa's tools (they see only OC8_MCP_* variables).
@@ -347,7 +355,7 @@ services:
     restart: unless-stopped
     <<: *backend-image
     environment: *backend-env
-    networks: [default, agents]
+    networks: [default, agents, edge]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -459,6 +467,7 @@ services:
     image: oc8-frontend:latest
     environment:
       PORT: "3000"
+    networks: [default, edge]
     depends_on:
       - backend
 
@@ -468,6 +477,11 @@ services:
     depends_on:
       - frontend
       - backend
+    # Only on `edge`, at a fixed address: the backend believes X-Forwarded-For
+    # from exactly this address (OC8_TRUSTED_PROXIES).
+    networks:
+      edge:
+        ipv4_address: ${OC8_EDGE_CADDY_IP:-172.30.99.10}
     ports:
       - "${OC8_HTTP_PORT:-80}:80"
       - "${OC8_HTTPS_PORT:-443}:443"
@@ -524,6 +538,14 @@ networks:
   # rather than a matter of the harness behaving.
   agents:
     internal: true
+  # Between Caddy and what it proxies to (backend, frontend), with a fixed
+  # subnet so Caddy has a fixed address the backend can trust. Change
+  # OC8_EDGE_SUBNET and OC8_EDGE_CADDY_IP together if the subnet collides
+  # with a network of your host.
+  edge:
+    ipam:
+      config:
+        - subnet: ${OC8_EDGE_SUBNET:-172.30.99.0/24}
 
 volumes:
   oc8-pgdata:

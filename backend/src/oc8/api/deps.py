@@ -600,6 +600,11 @@ def _rate_key(found: IPv4Address | IPv6Address) -> str:
     return str(found)
 
 
+#: Whether `client_address` has said that a proxy forwards to an
+#: installation that believes none; said once per process.
+_warned_untrusted_forwarding = False
+
+
 def client_address(request: Request) -> str:
     """Who made the request, as a rate-limit bucket: an IPv4 address or an
     IPv6 /64. Never used for authentication.
@@ -618,6 +623,14 @@ def client_address(request: Request) -> str:
     if peer is None:
         return "unknown"
     trusted = settings.trusted_proxy_networks
+    if not trusted and "x-forwarded-for" in request.headers:
+        global _warned_untrusted_forwarding
+        if not _warned_untrusted_forwarding:
+            _warned_untrusted_forwarding = True
+            logger.warning(
+                "behind a proxy but trusted_proxies is empty: all callers share one "
+                "rate-limit bucket (set OC8_TRUSTED_PROXIES, see docs/DEPLOY.md)"
+            )
     if not trusted or not any(peer in network for network in trusted):
         return _rate_key(peer)
     entries = [e for e in request.headers.get("x-forwarded-for", "").split(",") if e.strip()]

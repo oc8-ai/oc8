@@ -69,3 +69,19 @@ def test_an_ipv6_client_is_one_slash_64(proxies: None) -> None:
 def test_an_ipv4_mapped_peer_is_its_ipv4_address(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "trusted_proxies", "")
     assert client_address(_request("::ffff:198.51.100.7")) == "198.51.100.7"
+
+
+def test_a_forwarded_request_without_trusted_proxies_warns_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from oc8.api import deps
+
+    monkeypatch.setattr(get_settings(), "trusted_proxies", "")
+    monkeypatch.setattr(deps, "_warned_untrusted_forwarding", False)
+    with caplog.at_level("WARNING", logger="oc8.api.deps"):
+        client_address(_request("10.0.0.5"))
+        assert caplog.records == [], "no header, no proxy, no warning"
+        client_address(_request("10.0.0.5", "198.51.100.7"))
+        client_address(_request("10.0.0.5", "198.51.100.8"))
+    warnings = [r for r in caplog.records if "trusted_proxies is empty" in r.getMessage()]
+    assert len(warnings) == 1

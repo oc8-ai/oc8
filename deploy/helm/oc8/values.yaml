@@ -118,10 +118,15 @@ oc8:
   # for a local model or one that thinks, twice for any other.
   modelStreamStallSeconds: ~
   # Proxies whose X-Forwarded-For the backend believes, comma-separated
-  # addresses or CIDRs, e.g. the pod CIDR Caddy runs in (OC8_TRUSTED_PROXIES).
-  # Empty believes no one: rate limits then count per proxy address. Only
-  # limits read it, never authentication. See docs/DEPLOY.md.
-  trustedProxies: ""
+  # addresses or CIDRs (OC8_TRUSTED_PROXIES). The default trusts the private
+  # ranges, so the bundled Caddy pod (or your ingress controller) works out
+  # of the box. Narrow it to your cluster's pod CIDR, or better the CIDR the
+  # Caddy/ingress pods run in, when other workloads in the cluster can reach
+  # the backend Service directly: any address trusted here can choose its
+  # rate-limit bucket. Empty believes no one: every caller then shares the
+  # proxy's bucket. Only limits read it, never authentication. See
+  # docs/DEPLOY.md "Client addresses behind proxies".
+  trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
   # Trusted proxies in front of the backend, the nearest included
   # (OC8_TRUSTED_PROXY_HOPS): 1 for Caddy alone, 2 with a load balancer that
   # appends to X-Forwarded-For in front of it.
