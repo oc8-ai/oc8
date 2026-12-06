@@ -88,6 +88,8 @@ _ORIGIN_LABELS: dict[str, str] = {
     # A rehearsal (test run) is started by a member, like a manual run, and the
     # agent is tested as it will run: it is not told it is being tested.
     "rehearsal": "manual run",
+    # A batch row is a run a member started over a spreadsheet row.
+    "batch": "batch run",
 }
 
 

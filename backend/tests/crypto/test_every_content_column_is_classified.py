@@ -45,6 +45,20 @@ EXEMPT: dict[str, str] = {
     "agent_run.idempotency_key": "encryptable with a defined workaround, not yet migrated (equality-queried, caller-supplied opaque key -- becomes DeterministicText), design spec §6b",
     "agent_run.coalesce_key": "encryptable with a defined workaround, not yet migrated (equality-queried, caller-supplied opaque key -- becomes DeterministicText), design spec §6b",
     "agent_run.evidence_state": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
+    "agent_batch.name": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch.instruction": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch.error": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch.columns": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch.result_columns": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch.source_filename": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch.status": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
+    "agent_batch.pause_reason": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
+    "agent_batch.source_key": "structural/identifier column, not customer free text, design spec §6c",
+    "agent_batch.source_content_type": "structural/identifier column, not customer free text, design spec §6c",
+    "agent_batch_row.input": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch_row.result": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch_row.error": "content column to encrypt as-is, not yet migrated, design spec §6a",
+    "agent_batch_row.status": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
     "agent_version.payload": "an immutable snapshot of an agent's versioned configuration, agent.mission included -- classified like agent.mission, the most sensitive field it copies: content column to encrypt as-is, not yet migrated, design spec §6a",
     "agent_version.note": "a short publish label written by the system or the publishing operator ('Rollback to v3', 'created by the Copilot') -- structural/identifier column, not customer free text, same rationale as agent.pause_reason, see design spec §6",
     "api_key.name": "operator-chosen display name for a self-issued key, same rationale as credential.name/mcp_connection.name, not customer free text, design spec §6c",
@@ -348,19 +362,25 @@ def _is_free_text_shaped(column_type: object) -> bool:
     return False
 
 
-def test_every_content_column_is_classified() -> None:
-    unclassified: list[str] = []
+def unclassified() -> list[str]:
+    """Columns that are free-text shaped but neither encrypted nor in EXEMPT."""
+    found: list[str] = []
     for table in Base.metadata.tables.values():
         for column in table.columns:
             if isinstance(column.type, _ENCRYPTED_TYPES):
                 continue
             key = f"{table.name}.{column.name}"
             if _is_free_text_shaped(column.type) and key not in EXEMPT:
-                unclassified.append(key)
-    assert not unclassified, (
+                found.append(key)
+    return found
+
+
+def test_every_content_column_is_classified() -> None:
+    missing = unclassified()
+    assert not missing, (
         "the following columns are Text/JSONB/ARRAY(Text) but neither an encrypted "
         "type nor listed in EXEMPT -- classify them (design spec §6) before merging: "
-        f"{sorted(unclassified)}"
+        f"{sorted(missing)}"
     )
 
 

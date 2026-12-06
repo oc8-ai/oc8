@@ -2,6 +2,7 @@
 
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.models.account import AccountVerificationToken
+from oc8.models.agent_batches import AgentBatch, AgentBatchRow
 from oc8.models.agent_tests import AgentTestCase, AgentTestResult, AgentTestSuiteRun
 from oc8.models.api_keys import ApiKey
 from oc8.models.approvals_rules import ToolAllowRule
@@ -97,6 +98,8 @@ __all__ = [
     "AccountVerificationToken",
     "ActivityEvent",
     "Agent",
+    "AgentBatch",
+    "AgentBatchRow",
     "AgentRun",
     "AgentTestCase",
     "AgentTestResult",
