@@ -4,6 +4,7 @@ the secret."""
 
 from __future__ import annotations
 
+import uuid
 from types import ModuleType
 
 import pytest
@@ -50,4 +51,23 @@ async def test_an_incomplete_login_is_refused_before_any_call(
 ) -> None:
     with pytest.raises(CredentialCheckFailed):
         await teams_credential.validate_teams_bot(fields)
+    assert microsoft.seen == []
+
+
+async def test_a_bot_already_used_for_approvals_is_refused_before_any_call(
+    microsoft: FakeMicrosoft, teams_credential: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One Azure Bot per capa: its messaging endpoint can serve only one."""
+    asked: list[tuple[uuid.UUID, str]] = []
+
+    async def approvals_bot_with(tenant_id: uuid.UUID, app_id: str) -> bool:
+        asked.append((tenant_id, app_id))
+        return True
+
+    monkeypatch.setattr(teams_credential, "approvals_bot_with", approvals_bot_with)
+    tenant = uuid.uuid4()
+    with pytest.raises(CredentialCheckFailed) as caught:
+        await teams_credential.validate_teams_bot(dict(FIELDS), tenant_id=tenant)
+    assert "Teams approvals" in str(caught.value) and caught.value.reason == "invalid"
+    assert asked == [(tenant, APP_ID)]
     assert microsoft.seen == []

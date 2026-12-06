@@ -8,6 +8,7 @@ own message, another bot's, an edit or another tenant's."""
 from __future__ import annotations
 
 import json
+import time
 from types import ModuleType
 from typing import Any
 
@@ -196,6 +197,27 @@ async def test_a_direct_message_is_an_event_for_the_dm_setting(
     assert event.payload["conversation_id"] == PERSONAL
     assert event.payload["text"] == "hi there"
     assert "Direct message" in event.summary
+    assert event.delivery_id == f"{PERSONAL}:1700000000123"
+    # The message id handed to the agent is a key only this login could
+    # mint: the one message the bridge lets it answer in this 1:1 chat.
+    key = event.payload["message_id"]
+    assert key.startswith("1700000000123~") and key in event.summary
+    assert event.payload["activity_id"] == "1700000000123"
+    api = teams_source.api
+    assert api.check_reply_ref(SECRET, APP_ID, PERSONAL, key, time.time()) == "1700000000123"
+    # A 1:1 conversation names a person: it is not kept.
+    assert stored.held.get(teams_source.login_key(FIELDS), {}) == {}
+
+
+async def test_a_mention_written_as_text_without_an_entity_is_no_mention(
+    teams_source: ModuleType, stored: MemoryReferences
+) -> None:
+    """Anyone can type <at>Helper</at>; only Teams' mention entity counts."""
+    (event,) = await _parse(teams_source, activity(text="<at>Helper</at> please run"))
+    assert event.payload["mentions_bot"] is False
+    assert event.payload["text"] == "Helper please run"
+    watching = {"channels": [CHANNEL], "only_mentions": "true"}
+    assert teams_source.api.match(watching, event.payload) is False
 
 
 async def test_a_group_chat_mention_is_an_event(

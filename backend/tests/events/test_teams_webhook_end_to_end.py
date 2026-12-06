@@ -256,3 +256,34 @@ async def test_a_signed_mention_starts_one_run_and_a_forgery_starts_none(
     assert payload["conversation_id"] == f"{CHANNEL};messageid=1700000000123"
     assert "teams_reply" in str(run.context["task"])
     assert SECRET not in json.dumps(run.context, default=str)
+
+
+async def test_a_bot_already_kept_for_approvals_is_refused_as_a_teams_tools_bot(
+    app_session: AppSessionFactory,
+) -> None:
+    """One Azure Bot per capa: core tells the validator whose login it
+    checks, and the Teams validator refuses an app id the organisation
+    already uses for Teams approvals -- before calling Microsoft."""
+    from oc8.credentials.errors import CredentialCheckFailed
+    from oc8.credentials.service import check_credential_values
+
+    tenant = uuid.uuid4()
+    await organisation(app_session, tenant)
+    await _install(app_session, tenant)
+    async with app_session(tenant) as db:
+        db.add(
+            m.Credential(
+                tenant_id=tenant,
+                name="Approvals bot",
+                credential_type="teams_bot",
+                field_values={"app_id": APP_ID.upper()},
+                secret_refs={},
+            )
+        )
+    values = {"app_id": APP_ID, "app_password": SECRET, "tenant_id": TENANT_AAD}
+    async with app_session(tenant) as db:
+        with pytest.raises(CredentialCheckFailed) as caught:
+            await check_credential_values(
+                db, tenant_id=tenant, credential_type="teams_agent_bot", field_values=values
+            )
+    assert "Teams approvals" in str(caught.value.detail or caught.value)

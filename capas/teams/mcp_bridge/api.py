@@ -48,6 +48,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac
 import html
 import logging
 import re
@@ -98,8 +100,11 @@ MAX_TOP = 50
 MAX_FACTS = 20
 MAX_BUTTONS = 6
 MAX_MENTIONS = 10
-#: The most chat members whose OneDrive a chat's file may come from.
-MAX_CHAT_MEMBERS = 50
+#: How deep below its conversation's files folder a file is looked for.
+MAX_FOLDER_DEPTH = 12
+#: The OneDrive folder Teams keeps files sent in a chat in, by the names it
+#: has in English and German tenants (a path, resolved to an item id).
+CHAT_FILES_FOLDERS = ("Microsoft Teams Chat Files", "Microsoft Teams-Chatdateien")
 #: Refresh a token this long before it expires.
 TOKEN_MARGIN_SECONDS = 120
 
@@ -164,7 +169,7 @@ def team_id(value: Any, what: str = "team_id") -> str:
         return value
     raise TeamsError(
         f"`{what}` must be a team id: its group id (a GUID) or its thread id like "
-        "19:abc@thread.tacv2, from teams_list_teams or a message event.",
+        "19:abc@thread.tacv2, from a message event.",
         reason="invalid",
     )
 
@@ -188,6 +193,51 @@ def user_id(value: Any, what: str = "user_id") -> str:
         f"`{what}` must be a Teams user id like 29:1abc... or an Entra object id (a GUID).",
         reason="invalid",
     )
+
+
+#: How long a reply key for a direct message stays valid.
+REPLY_KEY_SECONDS = 24 * 3600
+_REPLY_REF = re.compile(r"([0-9]{1,20})~([0-9]{10})~([0-9a-f]{32})")
+
+
+def _reply_key(secret: str) -> bytes:
+    return hmac.new(secret.encode(), b"oc8-teams-reply-key", hashlib.sha256).digest()
+
+
+def _reply_mac(secret: str, app: str, conversation: str, message: str, expires: int) -> str:
+    text = f"{app.lower()}|{conversation}|{message}|{expires}".encode()
+    return hmac.new(_reply_key(secret), text, hashlib.sha256).hexdigest()[:32]
+
+
+def reply_ref(secret: str, app: str, conversation: str, message: str, now: float) -> str:
+    """The message id a direct message's event hands the agent:
+    `<activity id>~<expiry>~<mac>`. Only the webhook (which saw the message
+    arrive) and the bridge hold the login's secret, so only a message that
+    really came in can be answered in a 1:1 conversation -- the bridge
+    cannot read a personal chat back to check it otherwise."""
+    expires = int(now) + REPLY_KEY_SECONDS
+    return f"{message}~{expires}~{_reply_mac(secret, app, conversation, message, expires)}"
+
+
+def check_reply_ref(secret: str, app: str, conversation: str, value: Any, now: float) -> str:
+    """The activity id of a reply key minted for `conversation`; raises when
+    it is not one, is for another conversation, or has expired."""
+    found = _REPLY_REF.fullmatch(value) if isinstance(value, str) else None
+    if found is None:
+        raise TeamsError(
+            "In a direct message the bot can answer only the message that started this "
+            "task: pass its message id exactly as the event gave it.",
+            reason="invalid",
+        )
+    message, expires, mac = found.group(1), int(found.group(2)), found.group(3)
+    good = _reply_mac(secret, app, conversation, message, expires)
+    if not hmac.compare_digest(good, mac) or expires < now:
+        raise TeamsError(
+            "That message id is not a message this bot received in this direct message "
+            "within the last day, so nothing was posted.",
+            reason="invalid",
+        )
+    return message
 
 
 @dataclass(frozen=True)
@@ -258,32 +308,43 @@ def html_to_text(content: str) -> str:
     return "\n".join(lines).strip()
 
 
-def split_message(text: str, limit: int = MESSAGE_MAX) -> list[str]:
-    """`text` as messages of at most `limit` characters, cut at a paragraph,
-    a line or a space where one is near. Raises when it would take more
-    than `MAX_PARTS`."""
-    text = text.strip()
+def split_message(text: str, limit: int = MESSAGE_MAX, *, first: int | None = None) -> list[str]:
+    """`text` escaped (`escape`) and cut into messages of at most `limit`
+    characters as sent -- the length counts the entities, so a text full
+    of `<` or `&` still fits --, at a paragraph, a line or a space where one
+    is near, never inside an entity. `first` is a smaller limit for the
+    first part (room for mentions). Raises when it would take more than
+    `MAX_PARTS`."""
+    text = escape(text.strip())
     if not text:
         raise TeamsError("`text` is required.", reason="invalid")
     parts: list[str] = []
-    while len(text) > limit:
-        window = text[:limit]
+    while True:
+        room = first if first is not None and not parts else limit
+        if len(text) <= room:
+            break
+        window = text[:room]
         cut = -1
         for separator in ("\n\n", "\n", " "):
             cut = window.rfind(separator)
-            if cut >= limit // 2:
+            if cut >= room // 2:
                 break
             cut = -1
         if cut < 0:
-            cut = limit
+            cut = room
+            entity = window.rfind("&")
+            if entity >= 0 and ";" not in window[entity:]:
+                cut = entity  # never split &amp; and its kind
         parts.append(text[:cut].rstrip())
         text = text[cut:].lstrip()
+        if len(parts) > MAX_PARTS:
+            break
     if text:
         parts.append(text)
     if len(parts) > MAX_PARTS:
         raise TeamsError(
-            f"The text is too long: it would take {len(parts)} messages and at most "
-            f"{MAX_PARTS} are sent. Shorten it, or upload it as a file.",
+            f"The text is too long: it would take more than {MAX_PARTS} messages. Shorten "
+            "it, or upload it as a file.",
             reason="invalid",
         )
     return parts
@@ -702,23 +763,6 @@ class Client:
             for c in (raw.get("value") or [])[:200]
         ]
 
-    async def teams(self) -> list[dict[str, Any]]:
-        """The organisation's teams (Graph `GET /teams`, which needs the
-        application permission Team.ReadBasic.All)."""
-        raw = await self.graph(
-            "GET",
-            "/teams?$select=id,displayName,description&$top=100",
-            missing="",
-        )
-        return [
-            {
-                "id": one_line(t.get("id"), 60),
-                "name": one_line(t.get("displayName"), 200),
-                "description": one_line(t.get("description"), 300),
-            }
-            for t in (raw.get("value") or [])[:100]
-        ]
-
     async def channel_messages(self, team: str, channel: str, top: int) -> list[dict[str, Any]]:
         group = await self.group_id(team)
         raw = await self.graph(
@@ -795,14 +839,20 @@ class Client:
         """A file of a message: a SharePoint or OneDrive file it links, or an
         image held in the message itself (`hosted:<id>`, RSC).
 
-        A linked file is fetched only from the conversation's own drive: the
-        channel's files folder, or a chat member's OneDrive (where Teams keeps
-        files shared in a chat). A message can link any address, and the
-        app's Graph token (Files.Read.All) could read almost any file of the
-        organisation: without this check anyone who can write to the bot
-        could have it fetch files they may not see. The item's drive is
-        looked up first, compared, and only then its content read -- by
-        drive and item id, never by the link again."""
+        A linked file is fetched only from where the conversation keeps its
+        files: in a channel, the channel's files folder and below it; in a
+        chat, the "Microsoft Teams Chat Files" folder of the OneDrive of the
+        person who sent the message. A message can link any address, and
+        the app's Graph token (Files.Read.All) could read almost any file of
+        the organisation: without this check anyone who can write to the bot
+        could have it fetch files they may not see. The item is looked up,
+        its drive compared and its ancestors walked up to that folder (by
+        item id), and only then its content read -- by drive and item id,
+        never by the link again.
+
+        Left over: a file inside that folder whose permissions were broken
+        off (shared with fewer people than the channel or chat) is still
+        read, because the app sees past item permissions."""
         path = await self._message_path(message, **where)
         if file.startswith("hosted:"):
             hosted = file.removeprefix("hosted:")
@@ -830,10 +880,16 @@ class Client:
         )
         drive = str((item.get("parentReference") or {}).get("driveId") or "")
         item_id = str(item.get("id") or "")
-        if not drive or not item_id or drive not in await self._conversation_drives(**where):
+        home_drive, home_folder = await self._files_home(raw, **where)
+        inside = (
+            bool(drive and item_id)
+            and drive == home_drive
+            and await self._inside(drive, item, home_folder)
+        )
+        if not inside:
             raise TeamsError(
-                "That file is not stored in this conversation's own files (the channel's "
-                "files, or the OneDrive of someone in the chat), so it is not fetched.",
+                "That file is not stored with this conversation's files (the channel's files "
+                "folder, or the chat files of the person who sent it), so it is not fetched.",
                 reason="invalid",
             )
         size = int(item.get("size") or 0)
@@ -856,39 +912,61 @@ class Client:
         details["size"] = len(data)
         return details, data
 
-    async def _conversation_drives(
-        self, *, chat: str = "", team: str = "", channel: str = "", thread: str = ""
-    ) -> set[str]:
-        """The drives a conversation's files live in: a channel's files
-        folder drive; for a chat, each member's OneDrive."""
+    async def _files_home(
+        self,
+        message: Mapping[str, Any],
+        *,
+        chat: str = "",
+        team: str = "",
+        channel: str = "",
+        thread: str = "",
+    ) -> tuple[str, str]:
+        """`(drive id, folder item id)` where the conversation's files live:
+        a channel's files folder (Graph `filesFolder`, RSC File.Read.Group);
+        for a chat, the sender's OneDrive folder Teams puts chat files in,
+        found by its path."""
         if chat:
-            members = await self.graph(
-                "GET",
-                f"/chats/{_q(chat)}/members",
-                missing="That chat is not there, or the Teams app is not installed in it.",
-            )
-            drives: set[str] = set()
-            for member in (members.get("value") or [])[:MAX_CHAT_MEMBERS]:
-                user = str(member.get("userId") or "")
-                if not _GUID.fullmatch(user):
-                    continue
+            sender = str(((message.get("from") or {}).get("user") or {}).get("id") or "")
+            if not _GUID.fullmatch(sender):
+                raise TeamsError(
+                    "Only a file a person sent in the chat is fetched.", reason="invalid"
+                )
+            for name in CHAT_FILES_FOLDERS:
                 try:
-                    found = await self.graph("GET", f"/users/{_q(user)}/drive?$select=id")
+                    folder = await self.graph(
+                        "GET",
+                        f"/users/{_q(sender)}/drive/root:/{_q(name)}?$select=id,parentReference",
+                    )
                 except TeamsError as exc:
-                    if exc.status in (403, 404):
+                    if exc.status == 404:
                         continue
                     raise
-                if found.get("id"):
-                    drives.add(str(found["id"]))
-            return drives
+                return _home(folder)
+            raise TeamsError(
+                "The sender's OneDrive has no Teams chat files folder.", reason="invalid"
+            )
         group = await self.group_id(team)
         folder = await self.graph(
             "GET",
             f"/teams/{_q(group)}/channels/{_q(channel)}/filesFolder",
             missing="That channel has no files folder the app may see.",
         )
-        drive = str((folder.get("parentReference") or {}).get("driveId") or "")
-        return {drive} if drive else set()
+        return _home(folder)
+
+    async def _inside(self, drive: str, item: Mapping[str, Any], folder: str) -> bool:
+        """Whether `item` sits in `folder` or below it, walking its parents
+        by id (at most `MAX_FOLDER_DEPTH` levels)."""
+        parent = str((item.get("parentReference") or {}).get("id") or "")
+        for _level in range(MAX_FOLDER_DEPTH):
+            if not parent:
+                return False
+            if parent == folder:
+                return True
+            up = await self.graph(
+                "GET", f"/drives/{_q(drive)}/items/{_q(parent)}?$select=id,parentReference"
+            )
+            parent = str((up.get("parentReference") or {}).get("id") or "")
+        return False
 
     async def _download(self, url: httpx.URL, *, graph: bool) -> bytes:
         """Bytes, read in pieces and cut off at `MAX_FILE_BYTES`. The Graph
@@ -981,31 +1059,65 @@ class Client:
             )
         return " ".join(texts), entities
 
+    async def _reply_target(
+        self, conversation: Conversation, message: str, *, team: str
+    ) -> tuple[str, str]:
+        """`(Connector conversation id, activity id)` to answer, after making
+        sure the message is there -- so a reply is never a general send:
+
+        * a channel: read back through Graph (needs `team_id`), the thread's
+          first post and, for a reply in it, the reply itself;
+        * a group chat: read back through Graph;
+        * a direct message: `message` must be the reply key the event handed
+          the agent (`reply_ref`); Graph cannot read a personal chat."""
+        if conversation.kind == "personal":
+            return conversation.base, check_reply_ref(
+                self.app_password, self.app_id, conversation.base, message, clock()
+            )
+        message = message_id(message)
+        gone = "That message is not there, so nothing was posted."
+        if conversation.kind == "groupChat":
+            await self.graph(
+                "GET", f"/chats/{_q(conversation.base)}/messages/{_q(message)}", missing=gone
+            )
+            return conversation.base, message
+        if not team:
+            raise TeamsError(
+                "`team_id` is required to answer in a channel (the message event names it).",
+                reason="invalid",
+            )
+        root = conversation.root or message
+        group = await self.group_id(team)
+        base = f"/teams/{_q(group)}/channels/{_q(conversation.base)}/messages/{_q(root)}"
+        await self.graph("GET", base, missing=gone)
+        if message != root:
+            await self.graph("GET", f"{base}/replies/{_q(message)}", missing=gone)
+        return conversation.thread(root), message
+
     async def reply(
         self,
         conversation: Conversation,
         message: str,
         text: str,
         *,
+        team: str = "",
         mention: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Answer `message` where it was written: in a channel, in its thread
         (the conversation's own thread, else the message starts one); in a
-        chat, in the chat. A long text is split; mentions go in the first
+        chat, in the chat -- only once the message is known to be there
+        (`_reply_target`). A long text is split; mentions go in the first
         part. The text is escaped, so it mentions only whom `mention` names."""
-        parts = split_message(text)
+        target, message = await self._reply_target(conversation, message, team=team)
         prefix, entities = await self.mentions(conversation, mention) if mention else ("", [])
-        target = conversation.base
-        if conversation.kind == "channel":
-            target = conversation.thread(conversation.root or message)
+        parts = split_message(text, first=MESSAGE_MAX - len(prefix) - 1 if prefix else None)
         ids: list[str] = []
         for n, part in enumerate(parts):
-            body = escape(part)
             extra: dict[str, Any] = {}
             if n == 0 and entities:
-                body = f"{prefix} {body}"
+                part = f"{prefix} {part}"
                 extra["entities"] = entities
-            ids.append(await self._post(target, self._activity(body, **extra), reply_to=message))
+            ids.append(await self._post(target, self._activity(part, **extra), reply_to=message))
         return {"conversation_id": target, "message_ids": ids, "messages": len(ids)}
 
     async def new_post(self, channel: str, activity: dict[str, Any]) -> tuple[str, str]:
@@ -1034,10 +1146,10 @@ class Client:
         """A new post in a channel; the rest of a long text as replies in its
         thread."""
         parts = split_message(text)
-        thread, first = await self.new_post(channel, self._activity(escape(parts[0])))
+        thread, first = await self.new_post(channel, self._activity(parts[0]))
         ids = [first]
         for part in parts[1:]:
-            ids.append(await self._post(thread, self._activity(escape(part)), reply_to=first))
+            ids.append(await self._post(thread, self._activity(part), reply_to=first))
         return {"conversation_id": thread, "message_ids": ids, "messages": len(ids)}
 
     async def direct_conversation(self, user: str) -> str:
@@ -1074,7 +1186,7 @@ class Client:
     async def send_direct(self, user: str, text: str) -> dict[str, Any]:
         parts = split_message(text)
         conversation = await self.direct_conversation(user)
-        ids = [await self._post(conversation, self._activity(escape(p))) for p in parts]
+        ids = [await self._post(conversation, self._activity(p)) for p in parts]
         return {"conversation_id": conversation, "message_ids": ids, "messages": len(ids)}
 
     def _card_activity(self, card: dict[str, Any]) -> dict[str, Any]:
@@ -1097,21 +1209,25 @@ class Client:
         return {"conversation_id": str(conversation), "message_id": posted}
 
     async def reply_card(
-        self, conversation: Conversation, message: str, card: dict[str, Any]
+        self, conversation: Conversation, message: str, card: dict[str, Any], *, team: str = ""
     ) -> dict[str, Any]:
         """A card as the answer to `message`, always: in a channel into its
-        thread, in a chat as a reply in the chat. Never a new post."""
-        target = conversation.base
-        if conversation.kind == "channel":
-            target = conversation.thread(conversation.root or message)
+        thread, in a chat as a reply in the chat. Never a new post, and only
+        to a message that is there (`_reply_target`)."""
+        target, message = await self._reply_target(conversation, message, team=team)
         posted = await self._post(target, self._card_activity(card), reply_to=message)
         return {"conversation_id": target, "message_id": posted}
 
     async def _own(
         self, conversation: Conversation, message: str, verb: str, team: str = ""
     ) -> None:
-        """Refuse unless the bot itself wrote `message`: one it posted in this
-        bridge, or one Graph names as the app's."""
+        """Refuse unless the bot itself wrote `message`: one this bridge
+        process posted (it lives as long as the agent's tool session, so
+        usually one run), or one Graph names as the app's. Graph can check
+        a group chat, and a channel when `team` is given; a direct message
+        it cannot read, so there only what this bridge process posted can be
+        edited or deleted -- best effort, a message from an earlier run is
+        refused."""
         if (conversation.base, message) in self.posted:
             return
         author = ""
@@ -1139,17 +1255,18 @@ class Client:
     async def edit(
         self, conversation: Conversation, message: str, text: str, *, team: str = ""
     ) -> dict[str, Any]:
-        text = text.strip()
+        text = escape(text.strip())
         if not text or len(text) > MESSAGE_MAX:
             raise TeamsError(
-                f"`text` must be 1 to {MESSAGE_MAX} characters to edit a message.",
+                f"`text` must be 1 to {MESSAGE_MAX} characters (counting & < > as several) "
+                "to edit a message.",
                 reason="invalid",
             )
         await self._own(conversation, message, "edited", team)
         await self.bot(
             "PUT",
             f"/v3/conversations/{_q(str(conversation))}/activities/{_q(message)}",
-            body=self._activity(escape(text), id=message),
+            body=self._activity(text, id=message),
             missing="That message is not there.",
         )
         return {"conversation_id": str(conversation), "message_id": message, "edited": True}
@@ -1189,9 +1306,10 @@ class Client:
             raise TeamsError(
                 "`team_id` is required to share a file in a channel.", reason="invalid"
             )
-        if message and len(message) > MESSAGE_MAX:
+        if message and len(escape(message)) > MESSAGE_MAX // 2:
             raise TeamsError(
-                f"The message with a file is at most {MESSAGE_MAX} characters.", reason="invalid"
+                f"The message with a file is at most {MESSAGE_MAX // 2} characters.",
+                reason="invalid",
             )
         name, data, _mime = file
         group = await self.group_id(team)
@@ -1273,6 +1391,14 @@ class Client:
         return _json_body(response)
 
 
+def _home(folder: Mapping[str, Any]) -> tuple[str, str]:
+    drive = str((folder.get("parentReference") or {}).get("driveId") or "")
+    item = str(folder.get("id") or "")
+    if not drive or not item:
+        raise TeamsError("Microsoft did not name the conversation's files folder.")
+    return drive, item
+
+
 def _q(value: str) -> str:
     return quote(value, safe="")
 
@@ -1309,9 +1435,9 @@ def _refusal(
         if side == "graph":
             return TeamsError(
                 "Microsoft Graph refused the read. The Teams app must be installed in that "
-                "team or chat (it grants the bot its read permissions there); listing all "
-                "teams and reading files need application permissions an administrator "
-                "grants (Team.ReadBasic.All, Files.Read.All)." + (f" ({code})" if code else ""),
+                "team or chat (it grants the bot its read permissions there); reading files "
+                "needs an application permission an administrator grants (Sites.Selected "
+                "or Files.Read.All)." + (f" ({code})" if code else ""),
                 reason="invalid",
                 status=status,
             )
@@ -1364,7 +1490,7 @@ def activity_tenant(activity: Mapping[str, Any]) -> str:
 def references(activity: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     """What a verified activity tells about where the bot is: `(references
     to keep, keys to forget)`. A reference names a conversation the bot can
-    post to (channel, group chat, team or 1:1), with its service URL and
+    post to (channel, group chat or team), with its service URL and
     tenant; ids and names only, never what a message says."""
     conversation = activity.get("conversation") or {}
     data = _channel_data(activity)
@@ -1422,19 +1548,8 @@ def references(activity: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[
                     **common,
                 }
             )
-    elif kind == "personal" and base:
-        sender = activity.get("from") or {}
-        if not _from_bot(sender):
-            keep.append(
-                {
-                    "kind": "personal",
-                    "id": one_line(base, 300),
-                    "user_id": one_line(sender.get("id"), 300),
-                    "user_object_id": one_line(sender.get("aadObjectId"), 60),
-                    "name": one_line(sender.get("name"), 200),
-                    **common,
-                }
-            )
+    # A 1:1 conversation is not kept: it names a person, and nothing reads it
+    # (the bridge opens a direct message itself, by user id).
     return keep, forget
 
 
@@ -1459,11 +1574,22 @@ def _strip_mention(text: str, activity: Mapping[str, Any], bot: str) -> tuple[st
     return text, mentioned
 
 
-def message_event(activity: Mapping[str, Any], app_id: str, tenant: str) -> dict[str, Any] | None:
+def message_event(
+    activity: Mapping[str, Any],
+    app_id: str,
+    tenant: str,
+    *,
+    secret: str = "",
+    now: float | None = None,
+) -> dict[str, Any] | None:
     """The `teams.message_received` payload of a verified activity, or None
     when it is not a new message for the agent: another kind of activity, an
     edit, the bot's own message or another bot's, another tenant's, or one
-    with neither text nor files."""
+    with neither text nor files.
+
+    In a direct message, `message_id` is a reply key (`reply_ref`, signed
+    with the login's `secret`): the only message id the bridge lets the
+    agent answer there. `activity_id` is the plain id in every case."""
     if activity.get("type") != "message":
         return None
     bot = f"28:{app_id}"
@@ -1499,7 +1625,12 @@ def message_event(activity: Mapping[str, Any], app_id: str, tenant: str) -> dict
     if not text and not files:
         return None
     payload: dict[str, Any] = {
-        "message_id": message,
+        "message_id": (
+            reply_ref(secret, app_id, base, message, clock() if now is None else now)
+            if kind == "personal"
+            else message
+        ),
+        "activity_id": message,
         "conversation_id": raw_id if kind == "channel" else base,
         "conversation_type": kind,
         "is_dm": kind == "personal",
@@ -1622,7 +1753,7 @@ def render_summary(payload: Mapping[str, Any]) -> str:
         "Platform: Microsoft Teams",
         f"Where: {where}",
         f"Conversation id: {one_line(payload.get('conversation_id'), 300)}",
-        f"Message id: {one_line(payload.get('message_id'), 30)}",
+        f"Message id: {one_line(payload.get('message_id'), 80)}",
     ]
     if kind == "channel":
         lines.append(
@@ -1630,8 +1761,11 @@ def render_summary(payload: Mapping[str, Any]) -> str:
             f"{one_line(payload.get('channel_id'), 300)}"
         )
     lines += [
-        "To answer, call teams_reply with this conversation id and message id; the answer "
-        "appears in the same place, in the message's thread.",
+        (
+            "To answer, call teams_reply with this conversation id and message id"
+            + (" and this team id" if kind == "channel" else "")
+            + "; the answer appears in the same place, in the message's thread."
+        ),
         f"From: {one_line(payload.get('author_name'), 100)} "
         f"(user id {one_line(payload.get('author_id'), 300)})",
     ]

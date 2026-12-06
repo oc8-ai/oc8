@@ -26,7 +26,7 @@ TEAMS_TENANT_ID = "tenant_id"
 # no way to add one.
 [connections.scopes]
 read = [
-    "teams_list_teams", "teams_list_channels", "teams_read_messages",
+    "teams_list_channels", "teams_read_messages",
     "teams_read_thread", "teams_read_chat", "teams_get_message",
     "teams_lookup_user", "teams_get_attachment",
 ]
@@ -69,7 +69,7 @@ PYTHONPATH = "/app/capas/teams"
 # conversation, the channel, the chat, the user or the file.
 [connections.config.focus_spec]
 id_fields = ["message_id", "conversation_id", "channel_id", "chat_id", "user_id", "file_id"]
-search_tools = ["teams_list_teams", "teams_list_channels"]
+search_tools = ["teams_list_channels"]
 
 [connections.config.focus_spec.tool_entities]
 teams_list_channels = "team"

@@ -17,7 +17,7 @@ label = "Microsoft App ID"
 kind = "text"
 required = true
 placeholder = "00000000-0000-0000-0000-000000000000"
-help = "The Azure Bot resource -> Configuration -> Microsoft App ID (a GUID). It is also the bot id in the Teams app package."
+help = "The Azure Bot resource -> Configuration -> Microsoft App ID (a GUID). It is also the bot id in the Teams app package. Use a bot of its own, not the one of Teams approvals."
 
 [[fields]]
 key = "app_password"
@@ -31,4 +31,4 @@ label = "Tenant ID"
 kind = "text"
 required = true
 placeholder = "00000000-0000-0000-0000-000000000000"
-help = "The Directory (tenant) ID of your Microsoft Entra organisation. The bot registration must be single-tenant."
+help = "The Directory (tenant) ID of your Microsoft Entra organisation. The bot registration must be single-tenant, in Microsoft's public cloud (GCC, GCC High, DoD and 21Vianet are not supported)."

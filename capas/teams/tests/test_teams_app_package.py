@@ -21,7 +21,7 @@ RSC = {
     "ChannelMessage.Read.Group",
     "ChatMessage.Read.Chat",
     "ChannelSettings.Read.Group",
-    "TeamMember.Read.Group",
+    "File.Read.Group",
 }
 
 
@@ -58,7 +58,8 @@ def test_the_app_manifest_asks_for_rsc_and_names_the_bot(teams_build: ModuleType
         for p in filled["authorization"]["permissions"]["resourceSpecific"]
         if p["type"] == "Application"
     }
-    assert RSC <= granted
+    # Exactly what the tools use: messages, channel names, the files folder.
+    assert granted == RSC
     assert filled["validDomains"] == ["oc8.example.com"]
     assert "{{" not in json.dumps(filled)
 
@@ -88,6 +89,10 @@ def test_the_package_is_a_zip_with_the_manifest_and_icons(
         assert png[:8] == b"\x89PNG\r\n\x1a\n"
         assert int.from_bytes(png[16:20], "big") == int.from_bytes(png[20:24], "big") == size
     assert teams_build.endpoint("https://oc8.example.com/", organisation) == (
+        f"https://oc8.example.com/api/v1/events/teams/webhook/{organisation}"
+    )
+    # Only the host name: no user info or port from the address given.
+    assert teams_build.endpoint("https://user:pw@oc8.example.com:8443/x", organisation) == (
         f"https://oc8.example.com/api/v1/events/teams/webhook/{organisation}"
     )
     # The icons kept in the folder are the ones the builder draws.

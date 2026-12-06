@@ -41,11 +41,8 @@
       "resourceSpecific": [
         {"name": "ChannelMessage.Read.Group", "type": "Application"},
         {"name": "ChannelSettings.Read.Group", "type": "Application"},
-        {"name": "TeamMember.Read.Group", "type": "Application"},
-        {"name": "TeamSettings.Read.Group", "type": "Application"},
         {"name": "File.Read.Group", "type": "Application"},
-        {"name": "ChatMessage.Read.Chat", "type": "Application"},
-        {"name": "ChatMember.Read.Chat", "type": "Application"}
+        {"name": "ChatMessage.Read.Chat", "type": "Application"}
       ]
     }
   }

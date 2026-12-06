@@ -130,7 +130,7 @@ def manifest(
     parts = urlsplit(base_url)
     if parts.scheme != "https" or not parts.hostname:
         raise ValueError("the oc8 address must be https://<host>")
-    origin = f"https://{parts.netloc}"
+    origin = f"https://{parts.hostname}"
     name = " ".join(name.split())[:30] or "oc8 Agent"
     values = {
         "{{APP_ID}}": app_id.lower(),
@@ -160,8 +160,10 @@ def endpoint(base_url: str, organisation: str) -> str:
     """The bot's messaging endpoint: core's webhook for this capa."""
     if not _GUID.fullmatch(organisation):
         raise ValueError("the organisation id must be a GUID")
-    parts = urlsplit(base_url)
-    return f"https://{parts.netloc}/api/v1/events/teams/webhook/{organisation.lower()}"
+    host = urlsplit(base_url).hostname
+    if not host:
+        raise ValueError("the oc8 address must be https://<host>")
+    return f"https://{host}/api/v1/events/teams/webhook/{organisation.lower()}"
 
 
 def package(app_id: str, base_url: str, *, name: str = "oc8 Agent", developer: str = "") -> bytes:

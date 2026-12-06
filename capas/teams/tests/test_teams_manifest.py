@@ -22,7 +22,6 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CAPAS_ROOT = PLUGIN_ROOT.parent
 
 READ = [
-    "teams_list_teams",
     "teams_list_channels",
     "teams_read_messages",
     "teams_read_thread",
@@ -156,6 +155,9 @@ def test_scopes_cover_every_tool_and_there_is_no_reaction_tool(teams_tools: Modu
     assert set(READ) | set(MODIFY) == {t.name for t in teams_tools.TOOLS}
     assert set(READ) | set(MODIFY) == set(teams_tools.CALL_HANDLERS)
     assert not any("reaction" in t.name for t in teams_tools.TOOLS)
+    # Listing an organisation's teams would need Team.ReadBasic.All: there is
+    # no such tool; team ids come from events.
+    assert "teams_list_teams" not in {t.name for t in teams_tools.TOOLS}
 
 
 def test_posting_tools_are_outward_and_focus_names_the_record() -> None:

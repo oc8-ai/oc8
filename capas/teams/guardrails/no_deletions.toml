@@ -9,7 +9,7 @@ modify = true
 approval_actions = ["modify"]
 approval_eur = ""
 only = [
-    "teams_list_teams", "teams_list_channels", "teams_read_messages",
+    "teams_list_channels", "teams_read_messages",
     "teams_read_thread", "teams_read_chat", "teams_get_message",
     "teams_lookup_user", "teams_get_attachment",
     "teams_send_message", "teams_reply", "teams_send_direct_message",

@@ -30,8 +30,9 @@ The call, in core's order:
 Conversation references. Every verified activity -- a message, the bot
 being added to a team or chat (`installationUpdate`, `conversationUpdate`),
 a channel created or renamed -- says where the bot is. They are kept per
-login in core's Redis (`RedisReferences`): ids, names and the service URL,
-never what a message says. The trigger's `channels` choices come from them.
+login in core's Redis (`RedisReferences`): ids, names and the service URL of
+teams, channels and group chats -- never a 1:1 conversation, which names a
+person, and never what a message says. The trigger's `channels` choices come from them.
 The bridge cannot read them (it runs with the login's values only), so it
 posts through the global service URL and lists through Graph.
 """
@@ -43,6 +44,7 @@ import importlib.util
 import json
 import logging
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
@@ -57,6 +59,8 @@ from oc8.net.signed_bearer import (
 )
 
 logger = logging.getLogger("oc8.plugin.teams.events")
+#: Swapped by the tests.
+clock = time.time
 
 EVENT_TYPE = "teams.message_received"
 CREDENTIAL_TYPE = "teams_agent_bot"
@@ -89,8 +93,12 @@ VERIFIER = SignedBearerVerifier(
     stale_grace_s=STALE_KEYS_GRACE_SECONDS,
 )
 
-#: The most conversation references kept per login.
+#: The most conversation references kept per login; past it the longest
+#: unseen are dropped.
 MAX_REFERENCES = 500
+#: A reference that did not change has its last-seen time written again at
+#: most this often.
+SEEN_REFRESH_SECONDS = 24 * 3600
 #: A login's references are forgotten this long after the last activity.
 REFERENCES_TTL_SECONDS = 180 * 24 * 3600
 
@@ -136,50 +144,70 @@ def login_key(fields: Mapping[str, str]) -> str:
 
 
 class RedisReferences:
-    """References in core's Redis, one hash per login: field = `kind:id`,
-    value = the reference as JSON. A short socket timeout: a Redis that hangs
-    must not hold up taking an event in."""
+    """References in core's Redis, per login: a hash (field `kind:id`, value
+    the reference as JSON) and a sorted set of when each was last seen.
+    Past `MAX_REFERENCES` the longest unseen ones are dropped. A reference
+    is written only when it changed (or its last-seen time is a day old), so
+    the usual message costs two reads. One client for the process, with a
+    short socket timeout: a Redis that hangs must not hold up taking an
+    event in."""
 
     prefix = "oc8:capa:teams:refs:"
 
+    def __init__(self) -> None:
+        self._redis: Any = None
+
     def _client(self) -> Any:
-        import redis.asyncio as redis
+        if self._redis is None:
+            import redis.asyncio as redis
 
-        from oc8.config import get_settings
+            from oc8.config import get_settings
 
-        return redis.from_url(
-            get_settings().redis_url,
-            decode_responses=True,
-            socket_timeout=0.5,
-            socket_connect_timeout=0.5,
-        )
+            self._redis = redis.from_url(
+                get_settings().redis_url,
+                decode_responses=True,
+                socket_timeout=0.5,
+                socket_connect_timeout=0.5,
+            )
+        return self._redis
 
     async def update(
         self, login: str, keep: Sequence[dict[str, Any]], forget: Sequence[str]
     ) -> None:
         client = self._client()
         key = self.prefix + login
-        try:
-            if forget:
-                await client.hdel(key, *forget)
-            if keep:
-                present = int(await client.hlen(key))
-                values = {api.reference_key(r): json.dumps(r, sort_keys=True) for r in keep}
-                if present >= MAX_REFERENCES:
-                    known = set(await client.hkeys(key))
-                    values = {k: v for k, v in values.items() if k in known}
-                if values:
-                    await client.hset(key, mapping=values)
-            await client.expire(key, REFERENCES_TTL_SECONDS)
-        finally:
-            await client.aclose()
+        seen = key + ":seen"
+        if forget:
+            await client.hdel(key, *forget)
+            await client.zrem(seen, *forget)
+        if not keep:
+            return
+        values = {api.reference_key(r): json.dumps(r, sort_keys=True) for r in keep}
+        fields = list(values)
+        held = await client.hmget(key, fields)
+        last = await client.zmscore(seen, fields)
+        now = clock()
+        changed = {f: values[f] for f, old in zip(fields, held, strict=True) if old != values[f]}
+        touched = {
+            f
+            for f, at in zip(fields, last, strict=True)
+            if f in changed or at is None or now - float(at) > SEEN_REFRESH_SECONDS
+        }
+        if not touched:
+            return
+        if changed:
+            await client.hset(key, mapping=changed)
+        await client.zadd(seen, {f: now for f in touched})
+        await client.expire(key, REFERENCES_TTL_SECONDS)
+        await client.expire(seen, REFERENCES_TTL_SECONDS)
+        excess = int(await client.zcard(seen)) - MAX_REFERENCES
+        if excess > 0:
+            oldest = list(await client.zrange(seen, 0, excess - 1))
+            await client.hdel(key, *oldest)
+            await client.zrem(seen, *oldest)
 
     async def load(self, login: str) -> list[dict[str, Any]]:
-        client = self._client()
-        try:
-            raw = await client.hgetall(self.prefix + login)
-        finally:
-            await client.aclose()
+        raw = await self._client().hgetall(self.prefix + login)
         out: list[dict[str, Any]] = []
         for value in raw.values():
             try:
@@ -265,13 +293,18 @@ async def parse(body: bytes, credential: dict[str, str]) -> list[PolledEvent]:
             await references.update(login_key(credential), keep, forget)
         except Exception as exc:
             logger.warning("could not keep Teams conversation references (%s)", type(exc).__name__)
-    payload = api.message_event(activity, str(credential.get("app_id") or ""), tenant)
+    payload = api.message_event(
+        activity,
+        str(credential.get("app_id") or ""),
+        tenant,
+        secret=str(credential.get("app_password") or ""),
+    )
     if payload is None:
         return []
     base = str(payload["conversation_id"]).partition(";messageid=")[0]
     return [
         PolledEvent(
-            delivery_id=f"{base}:{payload['message_id']}",
+            delivery_id=f"{base}:{payload['activity_id']}",
             payload=payload,
             summary=api.render_summary(payload),
         )

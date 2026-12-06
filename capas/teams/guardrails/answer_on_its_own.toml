@@ -1,13 +1,16 @@
 # The bot answers on its own: it reads, and replies in the thread of a
 # message, as text or as a card, without approval. It cannot start a
 # conversation or a new post (teams_send_message, teams_send_card,
-# teams_send_direct_message), share files, or edit or delete. A preset limits
-# tools, not their arguments, so a reply can go to any conversation the bot
-# is in -- but only ever as a reply to a message there: teams_reply and
-# teams_reply_card both need the message they answer and never start a post.
+# teams_send_direct_message), share files, or edit or delete.
+# A preset limits tools, not their arguments, so the bridge itself keeps a
+# reply a reply (api.Client._reply_target): teams_reply and teams_reply_card
+# post only after reading the answered message back -- in a channel and a
+# group chat through Graph, so it must exist there; in a direct message,
+# where Graph cannot read, only the message that started the task can be
+# answered (its id is a key the webhook signed). They never start a post.
 # Core's outward rule keys a reply by the message it answers and holds it to
-# one reply per message in each task; the daily count bounds a loop or a
-# flood: at most 200 replies and 100 cards per agent and UTC day.
+# one per message in each task; the daily counts bound a loop or a flood: at
+# most 200 replies and 100 reply cards per agent and UTC day.
 # Whoever can write where the bot listens gets an answer, so a stranger can
 # ask it about anything it can read; the summary says so.
 kind = "preset"
@@ -21,7 +24,7 @@ modify = true
 approval_actions = []
 approval_eur = ""
 only = [
-    "teams_list_teams", "teams_list_channels", "teams_read_messages",
+    "teams_list_channels", "teams_read_messages",
     "teams_read_thread", "teams_read_chat", "teams_get_message",
     "teams_lookup_user", "teams_get_attachment",
     "teams_reply", "teams_reply_card",

@@ -45,7 +45,8 @@ _shared: dict[tuple[str, str, str], Client] = {}
 def _client() -> Client:
     """The bridge process's one client: its tokens and connection pool are
     reused from call to call (`__main__` closes it when the bridge ends), and
-    it remembers what it posted, for edits and deletions. A new one when the
+    it remembers what it posted, for edits and deletions, for as long as the
+    process lives (the agent's tool session). A new one when the
     login in the environment is another."""
     key = (
         os.environ.get(api.APP_ID_ENV, ""),
@@ -98,25 +99,6 @@ def _where(args: dict[str, Any]) -> dict[str, str]:
         "team": _optional(args, "team_id", api.team_id),
         "channel": _optional(args, "channel_id", api.channel_id),
         "thread": _optional(args, "thread_id", api.message_id),
-    }
-
-
-async def teams_list_teams(args: dict[str, Any]) -> Any:
-    try:
-        teams = await _client().teams()
-    except TeamsError as exc:
-        if exc.status != 403:
-            raise
-        raise TeamsError(
-            "Listing teams needs the Graph application permission Team.ReadBasic.All, "
-            "which this bot does not have. Use the team id from a message event, or ask "
-            "an administrator to grant it.",
-            reason="invalid",
-            status=403,
-        ) from None
-    return {
-        "teams": teams,
-        "note": "The bot can read and post only in teams its Teams app was added to.",
     }
 
 
@@ -182,8 +164,9 @@ async def teams_reply(args: dict[str, Any]) -> Any:
         raise TeamsError("`mention_user_ids` must be a list of user ids.", reason="invalid")
     return await _client().reply(
         _conversation(args),
-        api.message_id(args.get("message_id")),
+        _text(args, "message_id", required=True),
         _text(args, "text", required=True),
+        team=_optional(args, "team_id", api.team_id),
         mention=mention,
     )
 
@@ -200,8 +183,12 @@ async def teams_send_card(args: dict[str, Any]) -> Any:
 
 async def teams_reply_card(args: dict[str, Any]) -> Any:
     card = api.build_card(args.get("card"))
-    message = api.message_id(args.get("message_id"))
-    return await _client().reply_card(_conversation(args), message, card)
+    return await _client().reply_card(
+        _conversation(args),
+        _text(args, "message_id", required=True),
+        card,
+        team=_optional(args, "team_id", api.team_id),
+    )
 
 
 async def teams_edit_message(args: dict[str, Any]) -> Any:
@@ -242,10 +229,19 @@ _CONVERSATION = {
     "19:...@thread.v2 (a group chat) or a:... (a direct message).",
 }
 _MESSAGE = {"type": "string", "description": "A message id like 1700000000000."}
+_ANSWERED = {
+    "type": "string",
+    "description": "The message to answer, exactly as the new-message event or a read tool "
+    "gave it (in a direct message, the event's message id is a longer key: pass it as is).",
+}
+_ANSWER_TEAM = {
+    "type": "string",
+    "description": "In a channel: the team id from the event (required there).",
+}
 _TEAM = {
     "type": "string",
     "description": "A team id: its group id (a GUID) or its thread id 19:...@thread.tacv2, "
-    "from teams_list_teams or a message event.",
+    "from a message event (its team id).",
 }
 _CHANNEL = {"type": "string", "description": "A channel id like 19:...@thread.tacv2."}
 _CHAT = {"type": "string", "description": "A group chat id like 19:...@thread.v2."}
@@ -292,15 +288,6 @@ _CARD: dict[str, Any] = {
 }
 
 TOOLS: list[Tool] = [
-    Tool(
-        name="teams_list_teams",
-        description=(
-            "List the organisation's teams with their ids (needs the Graph application "
-            "permission Team.ReadBasic.All). The bot reads and posts only in teams its app "
-            "was added to."
-        ),
-        inputSchema={"type": "object", "properties": {}},
-    ),
     Tool(
         name="teams_list_channels",
         description="List a team's channels with their ids. The bot's app must be in the team.",
@@ -410,15 +397,17 @@ TOOLS: list[Tool] = [
         description=(
             "Answer a message where it was written: in a channel, in its thread; in a chat "
             "or a direct message, in the conversation. This is how to answer the message of "
-            "a new-message event. `mention_user_ids` @mentions members of the conversation "
-            "at the start."
+            "a new-message event. The message must exist: in a channel give the team id, in "
+            "a direct message only the message that started the task can be answered. "
+            "`mention_user_ids` @mentions members of the conversation at the start."
             + _LONG.replace(" it mentions nobody.", " only mention_user_ids are mentioned.")
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "conversation_id": _CONVERSATION,
-                "message_id": _MESSAGE,
+                "message_id": _ANSWERED,
+                "team_id": _ANSWER_TEAM,
                 "text": {"type": "string"},
                 "mention_user_ids": {
                     "type": "array",
@@ -459,14 +448,15 @@ TOOLS: list[Tool] = [
         name="teams_reply_card",
         description=(
             "Answer a message with a card (title, text, facts, link buttons), where it was "
-            "written: in a channel in its thread, in a chat in the chat. Buttons only open "
-            "https links."
+            "written: in a channel in its thread (give the team id), in a chat in the chat. "
+            "The message must exist. Buttons only open https links."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "conversation_id": _CONVERSATION,
-                "message_id": {**_MESSAGE, "description": "The message this card answers."},
+                "message_id": _ANSWERED,
+                "team_id": _ANSWER_TEAM,
                 "card": _CARD,
             },
             "required": ["conversation_id", "message_id", "card"],
@@ -476,8 +466,9 @@ TOOLS: list[Tool] = [
         name="teams_edit_message",
         description=(
             "Change the text of a message the bot itself sent. Other people's messages "
-            "cannot be edited. In a channel, give team_id too unless this bot posted it "
-            "in this run."
+            "cannot be edited. In a channel give team_id, so Graph can confirm the bot "
+            "wrote it. In a direct message only a message this tool session posted can be "
+            "edited (Graph cannot read personal chats)."
         ),
         inputSchema={
             "type": "object",
@@ -494,7 +485,9 @@ TOOLS: list[Tool] = [
         name="teams_delete_message",
         description=(
             "Delete a message the bot itself sent, for good. Other people's messages cannot "
-            "be deleted. In a channel, give team_id too unless this bot posted it in this run."
+            "be deleted. In a channel give team_id, so Graph can confirm the bot wrote it. In "
+            "a direct message only a message this tool session posted can be deleted "
+            "(Graph cannot read personal chats)."
         ),
         inputSchema={
             "type": "object",
@@ -572,7 +565,6 @@ def _strict(tool: Tool, handler: Handler) -> Handler:
 
 
 _HANDLERS: dict[str, Handler] = {
-    "teams_list_teams": teams_list_teams,
     "teams_list_channels": teams_list_channels,
     "teams_read_messages": teams_read_messages,
     "teams_read_thread": teams_read_thread,

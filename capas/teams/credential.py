@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import uuid
 from pathlib import Path
 from types import ModuleType
 
@@ -36,13 +37,46 @@ def _load_api() -> ModuleType:
     return module
 
 
-async def validate_teams_bot(values: dict[str, str]) -> str:
+#: The login type of the teams_approvals capa: a bot of its own.
+APPROVALS_BOT_TYPE = "teams_bot"
+
+
+async def approvals_bot_with(tenant_id: uuid.UUID, app_id: str) -> bool:
+    """Whether the organisation already keeps `app_id` as a Teams approvals
+    bot (`teams_bot`). An Azure Bot has one messaging endpoint, so one bot
+    cannot serve both capas: each needs its own."""
+    from sqlalchemy import func, select
+
+    from oc8 import models as m
+    from oc8.db.session import tenant_session
+
+    async with tenant_session(tenant_id) as db:
+        found = await db.scalar(
+            select(m.Credential.id)
+            .where(
+                m.Credential.credential_type == APPROVALS_BOT_TYPE,
+                func.lower(m.Credential.field_values["app_id"].astext) == app_id.strip().lower(),
+            )
+            .limit(1)
+        )
+    return found is not None
+
+
+async def validate_teams_bot(values: dict[str, str], *, tenant_id: uuid.UUID | None = None) -> str:
     """Passes when both tokens can be minted, and names the app: core shows
-    that beside the passed check."""
+    that beside the passed check. Refused first when the organisation uses
+    the same app id for Teams approvals."""
     api = _load_api()
+    app_id = str(values.get("app_id") or "")
+    if tenant_id is not None and app_id and await approvals_bot_with(tenant_id, app_id):
+        raise CredentialCheckFailed(
+            "This Azure Bot is already the bot of Teams approvals. A bot has one messaging "
+            "endpoint, so give the Teams tools an Azure Bot of their own.",
+            reason="invalid",
+        )
     try:
         async with api.Client.from_fields(values) as client:
-            app_id: str = await api.check_login(client)
-            return f"Bot {app_id}"
+            checked: str = await api.check_login(client)
+            return f"Bot {checked}"
     except api.TeamsError as exc:
         raise CredentialCheckFailed(str(exc), reason=exc.reason) from None
