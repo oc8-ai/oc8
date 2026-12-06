@@ -76,7 +76,32 @@ def test_zip_bomb_rejected_before_openpyxl():
 
 
 def test_blank_row_flood_is_capped():
-    assert _code(b"\n" * 4000) == "too_many_rows"
+    assert _code(b"\n" * 4000) == "no_header"
+    assert _code(_csv("h\n" + "\n" * 4000)) == "empty"
+
+
+def test_far_formatted_cell_does_not_fail_xlsx():
+    from openpyxl.styles import PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["h"])
+    ws.append(["v"])
+    ws["A5000"].fill = PatternFill("solid", fgColor="FFFF00")
+    buf = BytesIO()
+    wb.save(buf)
+    assert parse_sheet(buf.getvalue(), "a.xlsx").rows == [{"h": "v"}]
+
+
+def test_data_after_small_gap_is_read():
+    sheet = parse_sheet(_csv("h\nA\n" + "\n" * 50 + "B\n"), "a.csv")
+    assert [r["h"] for r in sheet.rows] == ["A", "B"]
+
+
+def test_header_cell_too_long():
+    with pytest.raises(SheetRejected) as exc:
+        parse_sheet(_csv("x" * 2001 + "\n1"), "a.csv")
+    assert exc.value.code == "cell_too_long"
 
 
 def test_xlsx_row_and_column_limits():

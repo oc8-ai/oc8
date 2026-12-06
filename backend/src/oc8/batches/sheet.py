@@ -18,7 +18,7 @@ MAX_COLUMNS = 50
 MAX_CELL_CHARS = 2000
 MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
-_MAX_RAW_ROWS = MAX_ROWS * 2 + 10
+_MAX_BLANK_RUN = 100
 
 RejectCode = Literal[
     "too_large",
@@ -121,6 +121,11 @@ def _header(cells: Iterable[str]) -> list[str]:
     names = [c.strip() or f"Column {i}" for i, c in enumerate(cells, 1)]
     seen: set[str] = set()
     for name in names:
+        if len(name) > MAX_CELL_CHARS:
+            raise SheetRejected(
+                "cell_too_long",
+                f'Header column "{name[:40]}..." exceeds {MAX_CELL_CHARS} characters.',
+            )
         key = name.casefold()
         if key in seen:
             raise SheetRejected("duplicate_column", f'Column name "{name}" appears more than once.')
@@ -142,18 +147,15 @@ def parse_sheet(raw: bytes, filename: str) -> ParsedSheet:
         raise SheetRejected("unsupported_type", "Only .csv and .xlsx files are supported.")
 
     it = iter(table)
-    raw_rows = 0
 
     def next_row() -> list[str] | None:
-        nonlocal raw_rows
+        blank_run = 0
         for cells in it:
-            raw_rows += 1
-            if raw_rows > _MAX_RAW_ROWS:
-                raise SheetRejected(
-                    "too_many_rows", f"The file has more than {MAX_ROWS} data rows."
-                )
             if any(cells):
                 return cells
+            blank_run += 1
+            if blank_run >= _MAX_BLANK_RUN:
+                return None  # trailing blanks carry no data
         return None
 
     header_cells = next_row()

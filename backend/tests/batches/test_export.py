@@ -34,3 +34,11 @@ def test_export_neutralises_header_cells():
     raw = export_rows(columns=["=cmd"], result_columns=["@x"], rows=rows, fmt="xlsx")
     ws = openpyxl.load_workbook(BytesIO(raw)).active
     assert ws["A1"].data_type == "s" and ws["B1"].data_type == "s"
+
+
+def test_xlsx_strips_illegal_control_chars():
+    rows = [ExportRow({"A\x01": "a\x00b"}, {"R": "x\x0by\x1f"}, "done", None, None)]
+    raw = export_rows(columns=["A\x01"], result_columns=["R"], rows=rows, fmt="xlsx")
+    ws = openpyxl.load_workbook(BytesIO(raw)).active
+    assert ws["A1"].value == "A"
+    assert ws["A2"].value == "ab" and ws["B2"].value == "xy"

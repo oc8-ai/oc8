@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import openpyxl
-from openpyxl.cell.cell import WriteOnlyCell
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 FIXED_COLUMNS = ("Status", "Error", "Run")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -61,6 +62,8 @@ def export_rows(
     ws = wb.create_sheet()
 
     def cell(value: Any) -> WriteOnlyCell:
+        if isinstance(value, str):
+            value = ILLEGAL_CHARACTERS_RE.sub("", value)
         c = WriteOnlyCell(ws, value=value)
         if isinstance(value, str):
             c.data_type = "s"
