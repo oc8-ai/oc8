@@ -42,8 +42,9 @@ class AutomationEventDescriptor:
     type: str
     label: str
     description: str = ""
-    #: Core polls an outside system for this event (`oc8.events.sources`);
-    #: the trigger editor offers it as its own tab.
+    #: The event comes from an outside system through a login: core polls
+    #: for it (`oc8.events.sources`) or it is pushed to the capa's webhook
+    #: (`oc8.events.webhooks`). The trigger editor offers it as its own tab.
     polled: bool = False
     #: The settings a trigger on this event takes, in the editor's order.
     config: tuple[AutomationEventConfigField, ...] = ()
@@ -95,13 +96,16 @@ def _descriptor_from_manifest(plugin_name: str, value: Any) -> AutomationEventDe
     label = value.get("label", event_type)
     description = value.get("description", "")
     polled = value.get("polled", False)
+    # A webhook event listens on a login like a polled one: the trigger
+    # editor treats both alike (`TriggerDecl.webhook`).
+    webhook = value.get("webhook", False)
     editor_label = value.get("editor_label", "")
     task_default = value.get("task_default", "")
     if not all(
         isinstance(item, str) for item in (source, label, description, editor_label, task_default)
     ):
         return None
-    if not isinstance(polled, bool):
+    if not isinstance(polled, bool) or not isinstance(webhook, bool):
         return None
     raw_config = value.get("config", [])
     if not isinstance(raw_config, list):
@@ -115,7 +119,7 @@ def _descriptor_from_manifest(plugin_name: str, value: Any) -> AutomationEventDe
         type=event_type,
         label=label or event_type,
         description=description,
-        polled=polled,
+        polled=polled or webhook,
         config=tuple(
             AutomationEventConfigField(
                 key=field.key,

@@ -1,15 +1,29 @@
-"""Inbound webhook ingress. Authenticated by per-source signature, not bearer."""
+"""Inbound webhook ingress. Authenticated by per-source signature, not bearer.
+
+`/events/{source}` is the built-in GitHub ingress. `/events/{capa}/webhook/
+{tenant_id}` is where an outside system pushes the events of a capa's webhook
+source (`oc8.events.webhooks`): like `/channels/{channel}/webhook/{tenant_id}`
+it is called by that system, not by a user, so it carries no oc8 token and
+the capa's own signature check is its whole authentication. The tenant is in
+the path so nothing here reads across organisations.
+"""
 
 from __future__ import annotations
 
 import json
+import logging
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 
 from oc8.api.deps import unguarded
 from oc8.config import get_settings
+from oc8.events import webhooks
 from oc8.events.dispatcher import get_dispatcher
 from oc8.events.github import parse_github_event, verify_github_signature
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -36,3 +50,60 @@ async def ingest(source: str, request: Request) -> dict[str, int]:
     event = parse_github_event(request.headers, payload)
     dispatched = await get_dispatcher().dispatch(event)
     return {"dispatched": dispatched}
+
+
+class PushedAck(BaseModel):
+    ok: bool = True
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "body too large")
+
+
+async def _capped_body(request: Request) -> bytes:
+    """The body, refused (413) once it passes `webhooks.MAX_BODY_BYTES`: the
+    declared length before a byte is read, the bytes while reading."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > webhooks.MAX_BODY_BYTES:
+        raise _too_large()
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > webhooks.MAX_BODY_BYTES:
+            raise _too_large()
+    return bytes(body)
+
+
+@router.post(
+    "/events/{capa}/webhook/{tenant_id}",
+    response_model=PushedAck,
+    dependencies=[
+        Depends(
+            unguarded(
+                "authenticated by the capa's check of the sender's signature against one of "
+                "the organisation's logins, not by an operator role"
+            )
+        )
+    ],
+)
+async def ingest_pushed(
+    capa: str, tenant_id: uuid.UUID, request: Request, background: BackgroundTasks
+) -> PushedAck:
+    """An outside system pushing a capa's events. Verified before anything is
+    parsed, answered at once, fired after the answer (`webhooks.deliver`).
+
+    An unknown organisation and a capa it has not enabled answer the same
+    404; a call no login verifies a bare 401 -- neither says which part was
+    wrong."""
+    body = await _capped_body(request)
+    if not await webhooks.within_rate(tenant_id):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many requests")
+    try:
+        delivery = await webhooks.accept(capa, tenant_id, request.headers, body)
+    except webhooks.WebhookNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found") from None
+    except webhooks.WebhookUnverified:
+        logger.warning("rejected an unverified %s webhook for %s", capa, tenant_id)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "unauthorized") from None
+    background.add_task(webhooks.deliver, delivery)
+    return PushedAck()

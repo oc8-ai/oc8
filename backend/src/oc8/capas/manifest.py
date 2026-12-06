@@ -1212,14 +1212,20 @@ class TriggerDecl(BaseModel):
     editor and whether core polls for it. `polled` events need a poller the
     capa registers through its `event_sources` entry point
     (`oc8.events.sources`); a plain string entry in `triggers` is an event
-    pushed to core and keeps its old meaning. `config` declares the settings
-    a trigger on it takes; nothing else is accepted in its `event_config`."""
+    pushed to core and keeps its old meaning. `webhook` events are pushed by
+    the outside system to `POST /api/v1/events/{capa}/webhook/{tenant_id}`
+    instead, through a source the capa registers with
+    `contrib.add_webhook_source` (`oc8.events.webhooks`); a trigger on one
+    listens on a login exactly like a polled one. `config` declares the
+    settings a trigger on it takes; nothing else is accepted in its
+    `event_config`."""
 
     model_config = ConfigDict(extra="forbid")
     type: str = Field(min_length=1)
     label: str = ""
     description: str = ""
     polled: bool = False
+    webhook: bool = False
     config: list[TriggerConfigField] = Field(
         default_factory=list, max_length=MAX_TRIGGER_CONFIG_FIELDS
     )
@@ -1232,6 +1238,8 @@ class TriggerDecl(BaseModel):
 
     @model_validator(mode="after")
     def _unique_config_keys(self) -> TriggerDecl:
+        if self.polled and self.webhook:
+            raise ValueError(f"trigger {self.type!r} is either polled or a webhook, not both")
         keys = [field.key for field in self.config]
         if len(keys) != len(set(keys)):
             raise ValueError(f"trigger {self.type!r} declares a setting twice")
