@@ -93,7 +93,8 @@ async def _optional_scopes(db: AsyncSession, provider: str, keys: list[str]) -> 
                 declared[key] = tuple(option.scopes)
                 owners.setdefault(key, []).append(item.integration.name)
     # Two capas declaring one key for the same provider: whose scopes it
-    # means is not decidable, so neither is granted.
+    # means is not decidable, so neither is granted. This check must run
+    # before `declared` is used: `declared[key]` holds only the last capa's.
     clashing = sorted(k for k in dict.fromkeys(keys) if len(owners.get(k, [])) > 1)
     if clashing:
         logger.warning(
