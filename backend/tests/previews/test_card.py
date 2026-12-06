@@ -98,7 +98,11 @@ async def _held_upload(
             run = await db.get(m.AgentRun, run_id)
             assert run is not None
             schema = {**run.context["tool_schemas"][0], "file_arguments": file_arguments}
-            run.context = {**run.context, "tool_schemas": [schema]}
+            run.context = {
+                **run.context,
+                "tool_schemas": [schema],
+                "tool_file_arguments": {"files_update_content": file_arguments},
+            }
     _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
     code, body = await _post_tool(
         tenant,
@@ -252,7 +256,11 @@ async def _two_file_card(
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
         schema = {**run.context["tool_schemas"][0], "file_arguments": [["file"], ["extra"]]}
-        run.context = {**run.context, "tool_schemas": [schema]}
+        run.context = {
+            **run.context,
+            "tool_schemas": [schema],
+            "tool_file_arguments": {"files_update_content": [["file"], ["extra"]]},
+        }
     _, deck = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
     _, older = await _post_file(tenant, agent_id, run_id, "/workspace/output/older.pptx", DECK[1:])
     code, body = await _post_tool(

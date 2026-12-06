@@ -296,15 +296,25 @@ async def _remember_routes(
     )
 
 
-def _remembered_file_paths(run: m.AgentRun, advertised: str) -> list[FilePath] | None:
+def _remembered_file_paths(context: Mapping[str, Any], advertised: str) -> list[FilePath] | None:
     """Where the tool the model called as `advertised` takes a run file, as
-    the run's last `tools/list` recorded it -- None when it recorded no such
-    thing at all (a listing from before file references), which is not
-    "takes no file"."""
-    remembered = run.context.get("tool_file_arguments")
+    the run's last listing recorded it in `context` -- None when it recorded
+    no such thing at all (a listing from before file references), which is
+    not "takes no file"."""
+    remembered = context.get("tool_file_arguments")
     if not isinstance(remembered, dict):
         return None
     return decode_file_paths(remembered.get(advertised))
+
+
+def _unknown_file_arguments(advertised: str) -> str:
+    """The refusal of a call whose file arguments could not be told even
+    after listing the tools again: decided unpinned, it could name a file by
+    whatever carries its name when it runs."""
+    return (
+        f"oc8 could not tell which of its arguments take a file, so {advertised!r} "
+        "was not called. List the tools again and retry."
+    )
 
 
 async def _routes(
@@ -1199,15 +1209,12 @@ async def _call_tool(
     # path) is refused, before the call is decided: the decision, a held
     # approval and the call that runs name one file, never "whatever carries
     # this name later".
-    remembered_paths = _remembered_file_paths(run, advertised)
+    remembered_paths = _remembered_file_paths(run.context, advertised)
     file_refusal: str | None = None
     if remembered_paths is None and conns:
         # Not even listing the tools again (`_routes`) told where they take a
         # file: refused rather than decided unpinned and unchecked.
-        file_refusal = (
-            f"oc8 could not tell which of its arguments take a file, so {advertised!r} "
-            "was not called. List the tools again and retry."
-        )
+        file_refusal = _unknown_file_arguments(advertised)
     file_paths = remembered_paths or []
     if file_paths:
         try:

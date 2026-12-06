@@ -76,7 +76,8 @@ async def _seed_mcp_run(
         agent_id=agent.id,
         task_id=task.id,
         state="running",
-        context={"task": "x", "mcp_connection_id": str(conn.id)},
+        # Listed, as a run is before it calls a tool: where its tools take a file is known.
+        context={"task": "x", "mcp_connection_id": str(conn.id), "tool_file_arguments": {}},
     )
     db.add(run)
     await db.flush()
@@ -204,17 +205,13 @@ async def test_oauth_tool_call_passes_reusable_false(
     async with app_session(tenant) as db:  # type: ignore[operator]
         agent_id, run_id, _conn_id = await _seed_mcp_run(db, tenant, oauth=True)
 
-    code, body = await _post_tool(
-        tenant, agent_id, run_id, "search_records", {"model": "crm.lead"}
-    )
+    code, body = await _post_tool(tenant, agent_id, run_id, "search_records", {"model": "crm.lead"})
     assert code == 200, body
     assert seen == [False]
 
 
 @pytest.mark.asyncio
-async def test_finish_closes_the_pool(
-    app_session: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_finish_closes_the_pool(app_session: object, monkeypatch: pytest.MonkeyPatch) -> None:
     closed: list[uuid.UUID] = []
 
     async def fake_close(connection_id: uuid.UUID) -> None:

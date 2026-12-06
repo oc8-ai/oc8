@@ -528,7 +528,11 @@ async def _held_by_name_run(
         )
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        run.context = {**run.context, "tool_schemas": [_UPDATE_SCHEMA]}
+        run.context = {
+            **run.context,
+            "tool_schemas": [_UPDATE_SCHEMA],
+            "tool_file_arguments": {"files_update_content": [["file"]]},
+        }
     return tenant, agent_id, run_id
 
 
@@ -814,3 +818,211 @@ async def test_a_resumed_leg_that_sends_the_path_again_is_told_to_pass_the_id(
     (result,) = body["results"]
     await _refused_unheld(app_session, tenant, result, sent)
     assert "/workspace/output/deck.pptx" in result["output"]
+
+
+# --- a run whose tool list predates file references ------------------------------------
+
+_LEGACY_SCHEMA = {k: v for k, v in _UPDATE_SCHEMA.items() if k != "file_arguments"}
+
+
+async def _legacy_run(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A run whose tools were listed before file references existed: its
+    schemas name no file argument and it keeps no record of them, while its
+    server, listed today, takes a file at `file`."""
+    from oc8.agent import mcp_client
+    from oc8.modelrouter.types import NeutralTool
+
+    tenant, agent_id, run_id = await _held_by_name_run(app_session, monkeypatch, sent)
+    # The session `_held_by_name_run` put in place, listing what the server offers today.
+    mcp_client.McpSession.tools = [
+        NeutralTool(
+            name="files_update_content",
+            description="Replace a file's content.",
+            parameters={"type": "object", "properties": {"file": {"type": "string"}}},
+            file_arguments=(("file",),),
+        )
+    ]
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **{k: v for k, v in run.context.items() if k != "tool_file_arguments"},
+            "tool_schemas": [_LEGACY_SCHEMA],
+        }
+    return tenant, agent_id, run_id
+
+
+async def test_a_run_listed_before_file_references_still_pins_a_name(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _legacy_run(app_session, monkeypatch, sent)
+    _, held = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": "deck.pptx"}
+    )
+
+    assert (code, body["status"]) == (200, "waiting_for_approval"), body
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {"itemId": "i1", "file": held["file_id"]}
+    assert sent == []
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.context["tool_file_arguments"] == {"files_update_content": [["file"]]}
+
+
+async def test_a_run_listed_before_file_references_refuses_a_file_out_of_its_reach(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _legacy_run(app_session, monkeypatch, sent)
+    other = await _foreign_file(app_session, tenant)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": other}
+    )
+
+    assert code == 200
+    await _refused_unheld(app_session, tenant, body, sent)
+
+
+async def test_a_call_whose_file_arguments_cannot_be_told_is_refused(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _legacy_run(app_session, monkeypatch, sent)
+    await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", DECK)
+    async with app_session(tenant) as db:
+        names = (
+            (
+                await db.execute(
+                    select(m.McpConnection.name).where(m.McpConnection.tenant_id == tenant)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    async def _system_down(*_a: Any, **_kw: Any) -> tuple[Any, ...]:
+        return [], {}, [{"name": name, "reason": "down"} for name in names], [], []
+
+    monkeypatch.setattr("oc8.api.v1.internal_agent._list_connection_tools", _system_down)
+
+    code, body = await _post_tool(
+        tenant, agent_id, run_id, "files_update_content", {"itemId": "i1", "file": "deck.pptx"}
+    )
+
+    assert code == 200
+    assert body["status"] != "waiting_for_approval", body
+    assert "which of its arguments take a file" in body["output"]
+    assert sent == []
+    assert await _approvals(app_session, tenant) == []
+
+
+async def test_an_approval_of_a_bare_name_does_not_run_whatever_carries_it_now(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call approved while its file was named by its name only is not run
+    with the file that carries that name now: it is held again, by id."""
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _legacy_run(app_session, monkeypatch, sent)
+    by_name = {"itemId": "i1", "file": "deck.pptx"}
+    _, newer = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", NEWER)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        run.context = {
+            **run.context,
+            "resolved_tool_approvals": [
+                {
+                    "sig": _sig(by_name),
+                    "tool": "files_update_content",
+                    "arguments": by_name,
+                    "decision": "approve",
+                    "approval_id": "a1",
+                }
+            ],
+        }
+
+    code, body = await _post_tool(tenant, agent_id, run_id, "files_update_content", by_name)
+
+    assert (code, body["status"]) == (200, "waiting_for_approval"), body
+    assert sent == []
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {**by_name, "file": newer["file_id"]}
+
+
+async def test_an_answered_call_approved_by_a_bare_name_is_held_again_by_id(
+    app_session: Any, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that asked a question and was approved while it named its file
+    by its name only (parked before file references) does not run, once
+    answered, with the file that carries that name now: it is held again, by
+    id."""
+    from oc8.modelrouter.types import CompletionResult, Usage
+    from tests.api.test_internal_agent import _as_stream, _post_step
+
+    sent: list[dict[str, Any]] = []
+    tenant, agent_id, run_id = await _legacy_run(app_session, monkeypatch, sent)
+
+    async def _pool_call(*_a: Any, arguments: dict[str, Any], **_kw: Any) -> str:
+        sent.append(arguments)
+        return '{"id": "item-1"}'
+
+    async def _no_turn(*_a: object, **_kw: object) -> CompletionResult:
+        return CompletionResult(
+            text="ok",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="fake",
+            model="fake",
+        )
+
+    monkeypatch.setattr("oc8.agent.mcp_pool.call", _pool_call)
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(_no_turn)
+    )
+    by_name = {"itemId": "i1", "file": "deck.pptx"}
+    _, newer = await _post_file(tenant, agent_id, run_id, "/workspace/output/deck.pptx", NEWER)
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        connection = (
+            await db.execute(
+                select(m.McpConnection.name).where(m.McpConnection.tenant_id == tenant)
+            )
+        ).scalar_one()
+        run.context = {
+            **run.context,
+            "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "pending_elicitation": {
+                "connection": connection,
+                "tool": "files_update_content",
+                "advertised": "files_update_content",
+                "arguments": by_name,
+                "question": "Which drive?",
+                "merged": True,
+            },
+            "clarifications": [{"question": "Which drive?", "answer": "d1"}],
+            "resolved_tool_approvals": [
+                {
+                    "sig": _sig(by_name),
+                    "tool": "files_update_content",
+                    "arguments": by_name,
+                    "decision": "approve",
+                    "approval_id": "a1",
+                }
+            ],
+        }
+
+    body = await _post_step(tenant, agent_id, run_id)
+
+    assert body.get("status_override") == "waiting_for_approval", body
+    assert sent == []
+    (approval,) = await _approvals(app_session, tenant)
+    assert approval.payload["arguments"] == {**by_name, "file": newer["file_id"]}

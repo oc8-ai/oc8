@@ -1165,7 +1165,8 @@ async def _mcp_backed_run(
         agent_id=agent.id,
         task_id=task.id,
         state="running",
-        context={"task": "x", "mcp_connection_id": str(conn.id)},
+        # Listed, as a run is before it calls a tool: where its tools take a file is known.
+        context={"task": "x", "mcp_connection_id": str(conn.id), "tool_file_arguments": {}},
     )
     db.add(run)
     await db.flush()
@@ -3850,6 +3851,7 @@ async def test_an_answered_elicitation_is_authorized_again_before_the_call_runs(
             **run.context,
             **({"chat_mode": chat_mode} if chat_mode else {}),
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "create_record",
@@ -3926,6 +3928,7 @@ async def test_an_answered_elicitation_is_decided_on_the_arguments_that_run(
         run.context = {
             **run.context,
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "create_record",
@@ -4135,6 +4138,7 @@ async def _resume_held_call(
         conn.scopes = {"read": ["search_records"], "write": ["create_record"]}
         context: dict[str, Any] = {
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "create_record",
@@ -4330,6 +4334,7 @@ async def test_a_held_call_keeps_the_guardrail_it_was_made_under(
         run.context = {
             **run.context,
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "create_record",
@@ -4452,6 +4457,7 @@ async def test_a_held_call_that_asks_again_suspends_for_the_operator(
         run.context = {
             **run.context,
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "search_records",
@@ -4633,6 +4639,7 @@ async def test_an_answered_elicitation_over_the_usage_limit_is_refused(
         run.context = {
             **run.context,
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "create_record",
@@ -4707,6 +4714,7 @@ async def test_an_answered_elicitation_refused_by_the_usage_limit_is_not_audited
         run.context = {
             **run.context,
             "transcript": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
+            "tool_file_arguments": {},
             "pending_elicitation": {
                 "connection": "odoo",
                 "tool": "create_record",
