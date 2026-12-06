@@ -90,7 +90,11 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
             assert isinstance(a[0], dict)
             requests = a[0]["requests"]
             seen.extend(r["url"] for r in requests)
-            return {"responses": [{"id": r["id"], "status": 200, "body": {}} for r in requests]}
+            return {
+                "responses": [
+                    {"id": r["id"], "status": 200, "body": {"id": r["url"]}} for r in requests
+                ]
+            }
         seen.append(path)
         return {
             "value": [],

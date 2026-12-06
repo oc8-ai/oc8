@@ -780,11 +780,13 @@ async def mail_get_attachment(args: dict[str, Any]) -> Any:
 
 
 async def mail_move(args: dict[str, Any]) -> Any:
-    base = user_base(args)
     message = _segment(args.get("messageId"), "messageId")
+    destination = _name(args, "destinationFolderId")
+    base = user_base(args)
+    await _refuse_deleting_folder(base, destination, _NOT_MOVED)
     return await graph.post(
         f"{base}/messages/{message}/move",
-        {"destinationId": args["destinationFolderId"]},
+        {"destinationId": destination},
     )
 
 
@@ -930,6 +932,78 @@ def _message_path(base: str, message_id: str) -> str:
     return f"{base}/messages/{quote(message_id, safe='')}"
 
 
+#: Folders where mail is as good as deleted: moving mail into one of them,
+#: or into a folder inside one, is a deletion and refused like one.
+_DELETING_FOLDERS = (
+    "deleteditems",
+    "junkemail",
+    "recoverableitemsroot",
+    "recoverableitemsdeletions",
+    "recoverableitemspurges",
+    "recoverableitemsversions",
+    "recoverableitemsdiscoveryholds",
+)
+#: These two every mailbox has: when they cannot be resolved, nothing moves.
+_MUST_RESOLVE = ("deleteditems", "junkemail")
+#: The top of the folders a person sees; a walk up the tree stops there.
+_TOP_FOLDER = "msgfolderroot"
+#: How many parent folders up a destination is checked.
+_FOLDER_DEPTH = 10
+_NOT_MOVED = "Nothing was moved"
+
+
+def _deleting(folder: str, what: str) -> RuntimeError:
+    return RuntimeError(
+        f"{what}: {folder!r} is Deleted Items, Junk Email or a recoverable-items folder "
+        "(or a folder inside one), and moving mail there deletes it. These tools never "
+        "delete mail; a person does that in Outlook."
+    )
+
+
+async def _refuse_deleting_folder(base: str, folder: str, what: str) -> None:
+    """Refuse a destination where mail is as good as deleted, named by its
+    well-known name or by id, or a folder anywhere inside one."""
+    if folder.casefold() in _DELETING_FOLDERS:
+        raise _deleting(folder, what)
+    names = (*_DELETING_FOLDERS, _TOP_FOLDER)
+    answers = await _batch(
+        [{"method": "GET", "url": f"{base}/mailFolders/{name}?$select=id"} for name in names]
+    )
+    resolved: dict[str, str] = {}
+    for name, (status, body) in zip(names, answers, strict=True):
+        found = _mapping(body).get("id") if _ok(status) else None
+        if isinstance(found, str) and found:
+            resolved[name] = found
+        elif name in _MUST_RESOLVE:
+            raise RuntimeError(
+                f"{what}: Microsoft Graph did not name the mailbox's {name} folder "
+                f"(HTTP {status}), so the destination could not be checked. Try again."
+            )
+    blocked = {resolved[name] for name in _DELETING_FOLDERS if name in resolved}
+    top = resolved.get(_TOP_FOLDER)
+    current = folder
+    for depth in range(_FOLDER_DEPTH):
+        if current in blocked:
+            raise _deleting(folder, what)
+        if current == top:
+            return
+        try:
+            found = await graph.get(
+                f"{base}/mailFolders/{quote(current, safe='')}",
+                params={"$select": "id,parentFolderId"},
+            )
+        except RuntimeError:
+            if depth == 0:
+                raise  # the destination itself does not exist
+            return  # above the folders a person sees
+        if found.get("id") in blocked:
+            raise _deleting(folder, what)
+        parent = found.get("parentFolderId")
+        if not isinstance(parent, str) or not parent or parent == current:
+            return
+        current = parent
+
+
 def _same_name(item: object, name: str) -> bool:
     """Outlook compares folder, category and rule names case-insensitively."""
     return isinstance(item, dict) and str(item.get("displayName") or "").casefold() == (
@@ -963,6 +1037,7 @@ async def mail_move_many(args: dict[str, Any]) -> Any:
     ids = _message_ids(args)
     destination = _name(args, "destinationFolderId")
     base = user_base(args)
+    await _refuse_deleting_folder(base, destination, _NOT_MOVED)
     answers = await _batch(
         [
             {
@@ -1222,6 +1297,8 @@ async def mail_create_rule(args: dict[str, Any]) -> Any:
     actions = _rule_actions(args.get("actions"))
     sequence = _sequence(args.get("sequence"))
     base = user_base(args)
+    if "moveToFolder" in actions:
+        await _refuse_deleting_folder(base, actions["moveToFolder"], "No rule was created")
     path = _rules_path(base)
     existing = [r for r in (await graph.get(path)).get("value", []) if isinstance(r, dict)]
     same = next((r for r in existing if _same_name(r, name)), None)

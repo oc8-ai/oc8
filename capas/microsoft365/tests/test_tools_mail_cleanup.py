@@ -50,7 +50,8 @@ class Call:
 class FakeGraph:
     """Records every request. `routes` answer plain calls ((method, path) ->
     JSON or a callable); `inner` answers each request of a `/$batch`
-    ((method, url) -> (status, body)), 200 `{}` otherwise."""
+    ((method, url) -> (status, body)), 200 `{}` otherwise; a well-known
+    folder looked up by name answers its id, `wk-<name>`."""
 
     def __init__(self) -> None:
         self.calls: list[Call] = []
@@ -65,7 +66,9 @@ class FakeGraph:
         if path == "/$batch":
             responses = []
             for item in body["requests"]:
-                status, answer = self.inner.get((item["method"], item["url"]), (200, {}))
+                status, answer = self.inner.get(
+                    (item["method"], item["url"]), (200, _well_known(item))
+                )
                 if callable(answer):
                     answer = answer(item)
                 responses.append({"id": item["id"], "status": status, "body": answer})
@@ -79,7 +82,19 @@ class FakeGraph:
         return httpx.Response(200, json=answer)
 
     def batches(self) -> list[list[dict[str, Any]]]:
-        return [c.body["requests"] for c in self.calls if c.path == "/$batch"]
+        """The batches that change or read messages, not the folder check's."""
+        return [
+            c.body["requests"]
+            for c in self.calls
+            if c.path == "/$batch"
+            and not all("/mailFolders/" in r["url"] for r in c.body["requests"])
+        ]
+
+
+def _well_known(item: dict[str, Any]) -> dict[str, Any]:
+    if item["method"] == "GET" and "/mailFolders/" in item["url"]:
+        return {"id": "wk-" + item["url"].split("/mailFolders/", 1)[1].split("?", 1)[0]}
+    return {}
 
 
 @pytest.fixture
@@ -365,7 +380,7 @@ async def test_create_rule_body_shape(fake: FakeGraph) -> None:
             },
         }
     )
-    [post] = [c for c in fake.calls if c.method == "POST"]
+    [post] = [c for c in fake.calls if c.method == "POST" and c.path == _RULES]
     assert post.body == {
         "displayName": "Newsletter",
         "sequence": 5,
@@ -396,7 +411,7 @@ async def test_create_rule_takes_an_explicit_sequence(fake: FakeGraph) -> None:
             "sequence": 2,
         }
     )
-    [post] = [c for c in fake.calls if c.method == "POST"]
+    [post] = [c for c in fake.calls if c.method == "POST" and c.path == _RULES]
     assert post.body["sequence"] == 2
 
 
@@ -511,3 +526,80 @@ async def test_a_personal_token_cannot_batch_into_another_mailbox(personal: Fake
             {"messageIds": ["m1"], "destinationFolderId": "f", "userId": "boss@contoso.com"}
         )
     assert personal.calls == []
+
+
+# --- a move into Deleted Items is a deletion ---------------------------------
+
+_DELETING = ["deleteditems", "DeletedItems", "junkemail", "recoverableitemsdeletions",
+             "recoverableitemsroot", "recoverableitemspurges"]  # fmt: skip
+
+
+@pytest.mark.parametrize("folder", _DELETING)
+async def test_moving_into_a_deleting_folder_by_name_is_refused(
+    fake: FakeGraph, folder: str
+) -> None:
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": folder})
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_move"]({"messageId": "m1", "destinationFolderId": folder})
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_create_rule"](
+            {
+                "displayName": "R",
+                "conditions": {"subjectContains": ["x"]},
+                "actions": {"moveToFolder": folder},
+            }
+        )
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("folder", ["wk-deleteditems", "wk-junkemail", "wk-recoverableitemspurges"])
+async def test_moving_into_a_deleting_folder_by_id_is_refused(fake: FakeGraph, folder: str) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/{folder}")] = {"id": folder}
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": folder})
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_move"]({"messageId": "m1", "destinationFolderId": folder})
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_create_rule"](
+            {
+                "displayName": "R",
+                "conditions": {"subjectContains": ["x"]},
+                "actions": {"moveToFolder": folder},
+            }
+        )
+    assert fake.batches() == []
+    assert not [c for c in fake.calls if c.method == "POST" and c.path != "/$batch"]
+
+
+async def test_a_folder_inside_deleted_items_is_refused_too(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/old")] = {"id": "old", "parentFolderId": "sub"}
+    fake.routes[("GET", f"{BASE}/mailFolders/sub")] = {
+        "id": "sub",
+        "parentFolderId": "wk-deleteditems",
+    }
+    with pytest.raises(RuntimeError, match="deletes"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "old"})
+    assert fake.batches() == []
+
+
+async def test_a_folder_that_is_not_one_of_them_takes_the_mail(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/news")] = {
+        "id": "news",
+        "parentFolderId": "wk-msgfolderroot",
+    }
+    result = await CALL_HANDLERS["mail_move_many"](
+        {"messageIds": ["m1"], "destinationFolderId": "news"}
+    )
+    assert result["moved"] == 1
+    # The walk stops at the top of the folder tree.
+    assert ("GET", f"{BASE}/mailFolders/wk-msgfolderroot") not in [
+        (c.method, c.path) for c in fake.calls
+    ]
+
+
+async def test_nothing_moves_when_deleted_items_cannot_be_checked(fake: FakeGraph) -> None:
+    fake.inner[("GET", f"{BASE}/mailFolders/deleteditems?$select=id")] = (500, {"error": {}})
+    with pytest.raises(RuntimeError, match="Nothing was moved"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
+    assert fake.batches() == []

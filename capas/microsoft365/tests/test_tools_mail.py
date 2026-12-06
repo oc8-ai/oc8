@@ -166,7 +166,11 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
             assert isinstance(a[0], dict)
             requests = a[0]["requests"]
             seen.extend(r["url"] for r in requests)
-            return {"responses": [{"id": r["id"], "status": 200, "body": {}} for r in requests]}
+            return {
+                "responses": [
+                    {"id": r["id"], "status": 200, "body": {"id": r["url"]}} for r in requests
+                ]
+            }
         seen.append(path)
         # Answers mail_get_attachment, the drafts and the thread as well as
         # the listing tools.

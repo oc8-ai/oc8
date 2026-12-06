@@ -392,10 +392,11 @@ def test_every_preset_asks_before_a_rule_changes() -> None:
     drafts = _load_toml("guardrails/mail_assistant_drafts_only.toml")
     assert {"mail_move_many", "mail_categorize_many", "mail_create_folder"} <= set(drafts["only"])
     assert not _RULE_CHANGES & set(drafts["only"])
+    # "Never deletes, nor moves emails between folders": a rule that moves
+    # mail would break that promise, so no rule tool is reachable there.
     no_deletions = _load_toml("guardrails/no_deletions.toml")
-    assert "mail_create_rule" in no_deletions["only"]
-    assert "mail_delete_rule" not in no_deletions["only"]
-    assert "mail_move_many" not in no_deletions["only"]
+    assert not _RULE_CHANGES & set(no_deletions["only"])
+    assert not {"mail_move", "mail_move_many"} & set(no_deletions["only"])
 
 
 def test_the_signature_reaches_the_bridge_as_plain_env() -> None:

@@ -343,7 +343,10 @@ Besides search, read, send, reply, move and delete, the mail agent can:
   at a time) and report a result per message; more than 50 are refused.
   `mail_categorize_many` with `mode: "add"` reads each message's categories
   first and keeps them; `"set"` replaces them. A moved message gets a new
-  id, which the result names (`newId`).
+  id, which the result names (`newId`). `mail_move`, `mail_move_many` and a
+  rule's `moveToFolder` refuse Deleted Items, Junk Email, the
+  recoverable-items folders and any folder inside them, by name or by id:
+  moving mail there deletes it, and these tools never delete mail.
 - **Categories.** `mail_list_categories` lists the mailbox's categories;
   `mail_create_category` adds one (or returns the existing one of that
   name). `color` is one of Graph's presets `preset0` to `preset24`, or its

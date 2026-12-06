@@ -80,6 +80,14 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
         }
 
     async def fake_post(path: str, json: dict[str, Any] | None = None) -> dict[str, Any]:
+        if path == "/$batch" and json is not None:
+            # The move's folder check: each well-known folder by its own id.
+            requests = json["requests"]
+            return {
+                "responses": [
+                    {"id": r["id"], "status": 200, "body": {"id": r["url"]}} for r in requests
+                ]
+            }
         seen.append(("POST", path, json))
         # A reply is written as a draft first, then sent.
         return {"id": "r1"} if path.endswith("/createReply") else {}
