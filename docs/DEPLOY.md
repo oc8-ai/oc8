@@ -847,14 +847,18 @@ connections themselves.
   - **New core tool `notify_owner`** for every agent except the Copilot: a
     notification under the bell, by push and on connected messengers, of the
     new kind "Messages from your agents" (each person can switch push and
-    messenger off in their profile). A web link in it may point only to a host
-    a connection of the agent declares (`notify_link_hosts` in a capa's tool
-    pack: Outlook and Gmail ship theirs). A messenger cleared below
+    messenger off in their profile). A web link in it may point only to where
+    a connection of the agent shows its own records -- the rule an approval's
+    record link already follows (`record_url.native_url_hosts` or the base URL
+    host), from first-party or verified capas only. A messenger cleared below
     `internal` (a channel's default ceiling is `public`), and every channel of
     a run that read restricted material, gets only "<agent>: Eine Nachricht
     wartet in oc8." and the bell link. Push above `internal` now gets
-    a neutral title and no body for every notification kind.
-  - **Telegram and WhatsApp replies** no longer show link previews.
+    a neutral title and no body for every notification kind; a decided
+    approval pushes "Genehmigt: eine Anfrage" / "Abgelehnt: eine Anfrage".
+  - **Messenger replies:** Telegram and WhatsApp show no link previews,
+    Telegram no longer links `@handles`, and Teams replies are plain text
+    (no markdown).
   - **Mail assistants hired before 0.51.0 keep what they were hired with**:
     their triggers, mission and assigned skills. Hiring does not re-sync from
     a newer template, and no tool does it later. The Outlook skill "Watch
