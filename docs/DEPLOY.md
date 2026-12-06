@@ -847,10 +847,10 @@ connections themselves.
   - **New core tool `notify_owner`** for every agent except the Copilot: a
     notification under the bell, by push and on connected messengers, of the
     new kind "Messages from your agents" (each person can switch push and
-    messenger off in their profile). A web link in it may point only to where
-    a connection of the agent shows its own records -- the rule an approval's
-    record link already follows (`record_url.native_url_hosts` or the base URL
-    host), from first-party or verified capas only. A messenger cleared below
+    messenger off in their profile). A web link in it must be exactly a record
+    link a tool result gave that run (the record link registry that answer
+    links are checked against, e.g. a mail's webLink); anything else must be
+    an oc8 path. A messenger cleared below
     `internal` (a channel's default ceiling is `public`), and every channel of
     a run that read restricted material, gets only "<agent>: Eine Nachricht
     wartet in oc8." and the bell link. Push above `internal` now gets

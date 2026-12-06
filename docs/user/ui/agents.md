@@ -214,8 +214,8 @@ push notification, and on every messenger you have connected (your profile,
   agent managers, with the agent's name before the title, links into oc8
   only, and at most 5 a day for all of them together. With nobody to tell,
   the agent puts it in its answer.
-- **Links.** A link opens oc8, or a record in a system the agent is
-  connected to (an Outlook or Gmail mail); nothing else. A title with a web
+- **Links.** A link opens oc8, or exactly a record the agent opened in that
+  run (for example the mail it read); nothing else. A title with a web
   address or any dot in it is refused; in messenger and push text every dot
   is shown as a dot leader (U+2024), so nothing becomes a link.
 - **Limits.** At most 20 a day per agent and person; the same message
