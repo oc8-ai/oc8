@@ -62,6 +62,13 @@ async def approvals_bot_with(tenant_id: uuid.UUID, app_id: str) -> bool:
     return found is not None
 
 
+# Two different "tenants" meet here: `values["tenant_id"]` is the bot's
+# Microsoft Entra tenant (a field of the login, where tokens are minted),
+# while the `tenant_id` keyword is the oc8 organisation the login belongs to
+# (core passes it, `credentials.service._run_validate`), used only to look at
+# the organisation's other logins.
+
+
 async def validate_teams_bot(values: dict[str, str], *, tenant_id: uuid.UUID | None = None) -> str:
     """Passes when both tokens can be minted, and names the app: core shows
     that beside the passed check. Refused first when the organisation uses

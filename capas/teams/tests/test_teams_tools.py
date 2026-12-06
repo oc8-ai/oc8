@@ -905,3 +905,33 @@ async def test_an_error_result_names_no_secret(
     assert result.is_error
     text = json.dumps(result.model_dump(mode="json"))
     assert "refused the app id" in text and SECRET not in text
+
+
+async def test_chat_files_in_another_locale_fall_back_to_the_senders_own_drive(
+    microsoft: FakeMicrosoft, call: Callable[..., Any], teams_api: ModuleType
+) -> None:
+    """Neither the English nor the German folder name resolves (a French
+    tenant, say): the file must then at least be in the sender's OneDrive."""
+    microsoft.on("GET", rf"/users/{SENDER}/drive\?\$select=id$", {"id": SENDER_DRIVE})
+    microsoft.on("GET", rf"/drives/{_q(SENDER_DRIVE)}/items/item-1/content$", b"bonjour")
+    link = "https://contoso-my.sharepoint.com/personal/ann/Documents/Fichiers de conversation/f"
+    share = _message_linking(microsoft, link, where=CHAT_MESSAGE)
+    _drive_item(microsoft, share, SENDER_DRIVE, "fichiers-folder")
+    result = await call(
+        "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
+    )
+    assert result.data == b"bonjour"
+    # Another member's drive is still refused.
+    _drive_item(microsoft, share, "b!bob-onedrive", "bob-folder")
+    with pytest.raises(teams_api.TeamsError, match="not stored with this conversation"):
+        await call(
+            "teams_get_attachment", chat_id=CHAT, message_id="1700000000777", file_id="att-1"
+        )
+
+
+async def test_no_reply_key_is_made_or_accepted_without_a_secret(teams_api: ModuleType) -> None:
+    with pytest.raises(teams_api.TeamsError, match="No client secret"):
+        teams_api.reply_ref("", APP_ID, PERSONAL, "1700000000123", time.time())
+    keyless = teams_api.reply_ref(SECRET, APP_ID, PERSONAL, "1700000000123", time.time())
+    with pytest.raises(teams_api.TeamsError, match="No client secret"):
+        teams_api.check_reply_ref("", APP_ID, PERSONAL, keyless, time.time())

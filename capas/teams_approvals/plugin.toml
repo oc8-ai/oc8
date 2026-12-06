@@ -14,7 +14,7 @@
 
 [plugin]
 name = "teams_approvals"
-version = "1.0.2"
+version = "1.0.3"
 type = "approval_channel"
 trust = "first_party"
 summary = "Receive approvals on Microsoft Teams and decide right there"

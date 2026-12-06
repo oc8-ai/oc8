@@ -118,3 +118,30 @@ async def test_validate_uses_a_configured_tenant(monkeypatch: pytest.MonkeyPatch
     await validate({"app_id": "app-1", "app_password": "pw", "tenant_id": "contoso"})
 
     assert "contoso" in seen["url"]
+
+
+@pytest.mark.asyncio
+async def test_a_bot_already_kept_for_the_teams_tools_is_refused_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One Azure Bot per capa, checked from this side too."""
+    import uuid
+
+    from channel import setup
+
+    asked: list[tuple[uuid.UUID, str]] = []
+
+    async def tools_bot_with(tenant_id: uuid.UUID, app_id: str) -> bool:
+        asked.append((tenant_id, app_id))
+        return True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no call to Microsoft")
+
+    monkeypatch.setattr(setup, "tools_bot_with", tools_bot_with)
+    _install(monkeypatch, handler)
+    tenant = uuid.uuid4()
+    with pytest.raises(CredentialCheckFailed) as caught:
+        await setup.validate({"app_id": "app-1", "app_password": "pw"}, tenant_id=tenant)
+    assert caught.value.reason == "invalid" and "Teams tools" in str(caught.value.detail)
+    assert asked == [(tenant, "app-1")]
