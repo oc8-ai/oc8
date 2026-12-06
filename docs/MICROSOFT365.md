@@ -99,8 +99,8 @@ not the secret; you want the *Value*.)
 | What you want the agent to do | Permission to grant |
 |---|---|
 | *(always required — see the note below)* | `Organization.Read.All` |
-| Read, search, send, reply, draft, move, delete mail | `Mail.ReadWrite`, `Mail.Send` |
-| Read, create, update, cancel calendar events; respond to invites; free/busy | `Calendars.ReadWrite` |
+| Read, search, send, reply, reply-all, forward, draft, flag, categorize, move, delete mail | `Mail.ReadWrite`, `Mail.Send` |
+| Read, create, update, cancel calendar events; respond to invites; free/busy (the `outlook-meeting-reply` skill needs at least calendar read) | `Calendars.ReadWrite` |
 | Read SharePoint / OneDrive files (also used by the knowledge base) | `Sites.Read.All`, `Files.Read.All` |
 | Also write, upload or replace those files | `Sites.ReadWrite.All`, `Files.ReadWrite.All` |
 | Let the knowledge base follow SharePoint permissions | `GroupMember.Read.All`, `User.Read.All`, plus **SharePoint** `Sites.Read.All` — see [below](#knowledge-that-follows-sharepoint-permissions) |
@@ -312,6 +312,62 @@ oversight — for a setup where every call should name its target.
 
 The Teams channel listing tool is unaffected: a channel is addressed by team and
 channel ID and has no mailbox.
+
+---
+
+## Outlook mail tools and skills
+
+Besides search, read, send, reply, move and delete, the mail agent can:
+
+- **Send with more control.** `mail_send`, `mail_reply` and
+  `mail_create_draft` take `cc`, `bcc`, `importance` (`low`, `normal`,
+  `high`) and `html` (a simple HTML body).
+- **Reply to everyone and forward.** `mail_reply_all` and `mail_forward`
+  (forward takes `to`, `cc` and an optional comment).
+- **Read lists and threads.** `mail_list_messages` lists a folder (for
+  example `inbox` or `sentitems`) with filters for sender, unread, since,
+  attachments and flagged, at most 50 per call. `mail_get_thread` returns
+  up to 25 messages of a conversation, oldest first.
+- **Work with drafts.** `mail_create_reply_draft` starts a threaded reply
+  draft; `mail_update_draft` changes subject, body, recipients or importance
+  (only on drafts, never on sent mail); `mail_send_draft` sends it.
+- **Mark mail.** `mail_flag` (flagged, complete, not flagged, with an
+  optional due date) and `mail_categorize`.
+
+Reading and marking tools need no approval. Sending tools (`mail_send`,
+`mail_reply`, `mail_reply_all`, `mail_forward`, `mail_send_draft`) are
+outward and cannot be undone, so they go through the approval card.
+
+### Six Outlook skills
+
+Agents with a Microsoft 365 connection get six skills automatically:
+**Triage Outlook mail**, **Reply in Outlook**, **Summarise an Outlook
+thread**, **Follow up on sent Outlook mail**, **Answer a meeting request in
+Outlook** and **Work with Outlook attachments**. No assignment step is
+needed. The meeting skill reads free/busy and invites, so the app needs
+calendar read access (`Calendars.ReadWrite` covers it); everything else
+needs `Mail.ReadWrite` and `Mail.Send`.
+
+### What the approver sees
+
+Reply-To is never sent anywhere the approval card did not show. Every reply
+(`mail_reply`), reply-all, reply draft and `mail_send_draft` therefore takes
+`recipients`: all addresses the mail goes to. The tool compares them with
+what Graph really puts on the mail (including the original's Reply-To). On
+a difference it deletes the draft it created, sends nothing and names the
+real addresses.
+
+`mail_send_draft` binds the whole stored draft to the approval:
+`recipients`, `subject`, the canonical `body` (links as `[link: …]`, loaded
+resources as `[resource: …]`), `attachments` as `name (size bytes)`, and
+`replyTo` and `importance` when set. Anything that differs is refused. Graph
+has no `If-Match` on `/send`, so the window between this check and the send
+is one call wide.
+
+HTML bodies are sanitised before sending. Images are kept only if they come
+from the newest received or sent mail in the conversation, or are inline
+attachments (`cid:`). Remote images (tracking pixels) are removed. The
+signature setting is described next.
 
 ---
 
