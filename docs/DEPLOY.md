@@ -842,6 +842,43 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.50.0:** no migration. Tool packs can now receive pushed
+  events through a webhook, `POST /api/v1/events/{capa}/webhook/{tenant_id}`,
+  which must be reachable from the internet for a capa that uses it (the
+  bundled Caddy already forwards `/api/*`; a proxy of your own in front of it
+  must not block the path). Its per-client limits read the client address
+  from `X-Forwarded-For` only from trusted proxies (see [Client addresses
+  behind proxies](#client-addresses-behind-proxies)):
+  - *Docker Compose:* a new `edge` network (`10.250.99.0/24`) joins Caddy,
+    the backend and the frontend, with Caddy at the fixed address
+    `10.250.99.10`, and `OC8_TRUSTED_PROXIES` defaults to exactly that
+    address. Run `docker compose up -d` (not only a restart) so the network
+    is created. If the subnet collides with one of your host's networks, or
+    you run **more than one stack on the host** (a second install, an E2E
+    stack from a worktree), give every extra stack its own /24 in its `.env`
+    with `OC8_EDGE_SUBNET` and `OC8_EDGE_CADDY_IP` together, e.g.
+    `10.250.100.0/24` and `10.250.100.10`; otherwise its `up` fails with
+    "Pool overlaps with other one on this address space". A proxy of your own
+    in front of Caddy needs `OC8_TRUSTED_PROXY_HOPS=2`.
+  - *Helm:* chart 0.14.1 adds `oc8.trustedProxies` (default: the private
+    ranges) and `oc8.trustedProxyHops` (1). Narrow `trustedProxies` to the CIDR
+    of your Caddy or ingress pods when other workloads can reach the backend
+    Service, and always with `backend.containerSocket.enabled`. A `LoadBalancer`
+    Caddy Service now gets `externalTrafficPolicy: Local` by default, so it
+    keeps client addresses; traffic is then only sent to nodes that run a
+    Caddy pod. Set `caddy.service.externalTrafficPolicy: Cluster` to keep the
+    old behaviour.
+
+  A new capa, `teams`, runs an agent as a Microsoft Teams bot that starts on a
+  mention or a direct message (see [Microsoft Teams](user/integrations/teams.md));
+  nothing changes until an organisation installs it. It needs its own Azure
+  Bot, not the one `teams_approvals` uses (now 1.0.3, which refuses a shared
+  one). The `microsoft365` capa is 1.11.0: with the new **Teams as me**
+  checkbox at connect, a person lets their agent read and write their Teams
+  chats and channels as them. That option asks for five more delegated
+  permissions, one of which (`ChannelMessage.Read.All`) needs admin consent;
+  existing connections keep working and reconnect only to use it. See
+  [Teams as the signed-in person](MICROSOFT365.md#teams-as-the-signed-in-person).
 - **Upgrading to 0.48.0:** organisation-wide documents without a sign-in.
   Migration 0156 adds `data_source.org_wide_without_sign_in` (default off).
   **Effect of the upgrade:** a source that already follows source permissions
