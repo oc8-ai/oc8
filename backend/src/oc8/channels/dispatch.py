@@ -409,7 +409,6 @@ async def tell_sender(impl: Any, external_id: str, text: str) -> None:
 #: still sent, same reasoning as ApprovalNotice.redacted(): that an answer is
 #: waiting is worth saying even when the answer itself is not.
 _CONTENT_WITHHELD = "I have a reply, but this channel isn't cleared for it -- check oc8."
-_DETAILS_IN_OC8 = "(Details in oc8: this channel isn't cleared for them.)"
 
 
 async def tell_sender_gated(
@@ -435,12 +434,12 @@ async def tell_sender_gated(
     `classification` is for a caller that does know better -- a member
     notification about an approval carries that approval's own value.
 
-    `withheld_text` is what the caller cleared for any channel (an agent
-    notification's title and link); sent above the ceiling with a line that
-    the rest is in oc8, in place of the bare notice."""
+    `withheld_text` is a caller's own neutral line for any channel (an agent
+    notification: the agent's name and the bell path, nothing the model
+    wrote); sent above the ceiling in place of the bare notice."""
     caps = impl.capabilities()
     if outranks(classification, caps.max_classification):
-        text = f"{withheld_text}\n{_DETAILS_IN_OC8}" if withheld_text else _CONTENT_WITHHELD
+        text = withheld_text or _CONTENT_WITHHELD
     await tell_sender(impl, external_id, text)
 
 

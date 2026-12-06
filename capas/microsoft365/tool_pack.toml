@@ -6,6 +6,10 @@ key = "primary"
 name = "microsoft365"
 transport = "stdio"
 server_url = ""
+# Where an agent's notification to its person may link (core
+# `agent.notify_owner`): an Outlook mail's own `webLink`. Every other link in
+# a notification must be an oc8 path.
+notify_link_hosts = ["outlook.office.com", "outlook.office365.com", "outlook.live.com"]
 
 # read/modify classification (design doc §4.3). `write` and `send` have both
 # been merged into `modify`, so no tools are classified under a third

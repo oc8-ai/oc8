@@ -669,6 +669,11 @@ class RecordUrlTemplate(BaseModel):
         return self
 
 
+#: A host a notification link may point to: labels of letters, digits and
+#: hyphens, at least one dot; no scheme, port, path or wildcard.
+_NOTIFY_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}")
+
+
 class ToolPackConnection(BaseModel):
     """An MCP server a tool pack describes. It is materialised DISCONNECTED --
     a manifest may describe a server, but only an operator may declare it
@@ -714,6 +719,19 @@ class ToolPackConnection(BaseModel):
     #: label, and a label needing one falls back rather than printing the raw
     #: vendor identifier at a user.
     model_labels: dict[str, str] = {}
+    #: The web hosts a link in an agent's notification to its person may
+    #: point to when the agent holds this connection (`agent.notify_owner`):
+    #: where this system shows one of its own records, e.g. a mail. Exact
+    #: host names, https only; every other link must be an oc8 path.
+    notify_link_hosts: list[str] = []
+
+    @field_validator("notify_link_hosts")
+    @classmethod
+    def _plain_hosts(cls, hosts: list[str]) -> list[str]:
+        for host in hosts:
+            if not _NOTIFY_HOST.fullmatch(host):
+                raise ValueError(f"notify_link_hosts entry {host!r} must be a lower-case host name")
+        return hosts
 
     @model_validator(mode="after")
     def _http_api_classification(self) -> ToolPackConnection:

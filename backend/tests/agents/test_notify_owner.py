@@ -1,11 +1,15 @@
 """`notify_owner`: an agent tells its person something through the member
-notification -- the bell and the person's bound messengers. Who it reaches is
-oc8's choice, never the model's; it is limited per day and deduplicated."""
+notification -- the bell, push and the person's bound messengers. Who it
+reaches is oc8's choice, never the model's; where its link may point is the
+agent's connections' choice; it is limited per day and deduplicated; and
+nothing the model wrote reaches a channel not cleared for it."""
 
 from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,16 +22,29 @@ from oc8.agent.harness.stages.b_risk_tier import CONTROL_TOOL_TIERS
 from oc8.authz.pdp import Decision, Effect
 from oc8.channels.dispatch import tell_sender_gated
 from oc8.channels.notice import ChannelCapabilities
+from oc8.config import get_settings
 from oc8.departments.personal import get_or_create_personal_department
 from oc8.modelrouter import ToolCall
 from oc8.notifications import delivery, service
 from tests.conftest import AppSessionFactory
 
+MAIL_LINK = "https://outlook.office.com/mail/id/AAMkAD"
 _ARGS = {
     "title": "Reply due today: Weber Bau",
     "text": "Anna Weber wants the delivery date confirmed by 17:00.",
-    "link": "https://mail.example.com/msg/1",
+    "link": MAIL_LINK,
 }
+_RW = {"enabled": True, "read": True, "modify": True}
+_CAPAS_DIR = Path(__file__).resolve().parents[3] / "capas"
+
+
+@pytest.fixture(autouse=True)
+def _real_capas(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The repository's capas: Microsoft 365 declares the Outlook hosts."""
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(_CAPAS_DIR))
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 def _member(tenant: uuid.UUID, name: str = "Ada") -> m.OrgMember:
@@ -44,17 +61,36 @@ async def _world(
     personal: bool = True,
     managers: int = 0,
     context: dict[str, Any] | None = None,
+    mailbox: bool = True,
 ) -> tuple[m.Agent, m.Task, m.AgentRun, list[uuid.UUID]]:
     """An agent with a run. `personal`: in Ada's personal department. Else a
-    standard department with `managers` agent managers (and one plain seat)."""
+    standard department with `managers` agent managers (and one plain seat).
+    `mailbox`: the department holds the Microsoft 365 connection, whose capa
+    declares the Outlook hosts for notification links."""
     owner = _member(tenant)
     db.add(owner)
     await db.flush()
     if personal:
         dept = await get_or_create_personal_department(db, member=owner)
     else:
-        dept = m.Department(tenant_id=tenant, name="Sales")
+        dept = m.Department(tenant_id=tenant, name="Sales", frame={})
         db.add(dept)
+        await db.flush()
+    if mailbox:
+        frame = dict(dept.frame or {})
+        dept.frame = {**frame, "tools": {**dict(frame.get("tools") or {}), "microsoft365": _RW}}
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name="microsoft365",
+                transport="stdio",
+                server_url="",
+                scopes=[],
+                config={"_plugin_name": "microsoft365", "_connection_key": "primary"},
+                connected=True,
+                health={},
+            )
+        )
         await db.flush()
     people = [owner.id] if personal else []
     if not personal:
@@ -129,6 +165,11 @@ async def _rows(db: Any) -> list[m.MemberNotification]:
     )
 
 
+async def _drain() -> None:
+    while service._background_tasks:
+        await asyncio.gather(*list(service._background_tasks))
+
+
 # ------------------------------------------------------------------ offering
 
 
@@ -171,21 +212,76 @@ def test_it_needs_no_approval_and_names_nobody() -> None:
         ({"text": "x" * 1001}, "at most 1000"),
         ({"link": "javascript:alert(1)"}, "`link` must be"),
         ({"link": "//evil.example.com/x"}, "`link` must be"),
+        ({"link": "/\\evil.example.com"}, "`link` must be"),
         ({"link": "ftp://example.com"}, "`link` must be"),
+        ({"link": "http://outlook.office.com/mail"}, "`link` must be"),
+        ({"link": "https://user@outlook.office.com/mail"}, "`link` must be"),
+        ({"link": "https://outlook.office.com:8443/mail"}, "`link` must be"),
         ({"urgency": "panic"}, "`urgency`"),
     ],
 )
 def test_a_bad_argument_is_refused_in_words_the_model_can_act_on(
     change: dict[str, str], word: str
 ) -> None:
-    with pytest.raises(notify_owner.NotifyRefused, match=word.replace("(", r"\(")):
+    with pytest.raises(notify_owner.NotifyRefused, match=word):
         notify_owner.parse({**_ARGS, **change})
 
 
-def test_an_oc8_path_and_a_web_url_are_links() -> None:
+def test_an_oc8_path_and_an_https_link_pass_the_shape_check() -> None:
     assert notify_owner.parse({**_ARGS, "link": "/agents/1?tab=live"}).link
-    assert notify_owner.parse({**_ARGS, "link": "https://example.com/a"}).link
+    assert notify_owner.parse({**_ARGS, "link": MAIL_LINK}).web_link
     assert notify_owner.parse({**_ARGS, "link": ""}).link == ""
+
+
+def test_urls_in_the_text_never_reach_a_messenger() -> None:
+    out = notify_owner.defused("See https://evil.example.com/x and www.evil.example.com now")
+    assert "evil" not in out and "://" not in out
+    assert out == "See [Link in oc8] and [Link in oc8] now"
+
+
+# ------------------------------------------------------------------ links
+
+
+@pytest.mark.asyncio
+async def test_the_link_hosts_come_from_the_agent_s_connections(
+    app_session: AppSessionFactory,
+) -> None:
+    """The capa declares them (`notify_link_hosts`); core names no vendor."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, _run, _ = await _world(db, tenant)
+        dept = await db.get(m.Department, agent.department_id)
+        assert dept is not None
+        hosts = await notify_owner.link_hosts(
+            db, tenant_id=tenant, frame=dept.frame, narrowing=agent.narrowing
+        )
+        assert {"outlook.office.com", "outlook.office365.com", "outlook.live.com"} <= hosts
+        # The narrowing switches the connection off: no hosts.
+        off = {"tools": {"microsoft365": {**_RW, "enabled": False}}}
+        assert not await notify_owner.link_hosts(
+            db, tenant_id=tenant, frame=dept.frame, narrowing=off
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_web_link_outside_the_agent_s_systems_is_refused(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, _ = await _world(db, tenant)
+        out = await _call(db, tenant, agent, task, run, **{**_ARGS, "link": "https://evil.com/x"})
+        assert out.startswith("ERROR: `link` may point only"), out
+        assert "outlook.office.com" in out
+        assert await _rows(db) == []
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, _ = await _world(db, tenant, mailbox=False)
+        out = await _call(db, tenant, agent, task, run, **_ARGS)
+        assert out.startswith("ERROR: `link` may point only"), out
+        # An oc8 path is always fine.
+        ok = await _call(db, tenant, agent, task, run, **{**_ARGS, "link": "/my-work"})
+        assert ok.startswith("Sent"), ok
 
 
 # ------------------------------------------------------------------ recipients
@@ -203,8 +299,9 @@ async def test_a_personal_agent_notifies_its_owner_in_the_bell(
         (row,) = await _rows(db)
         assert row.member_id == people[0]
         assert row.title == {"en": f"Urgent: {_ARGS['title']}", "de": f"Dringend: {_ARGS['title']}"}
-        assert row.body["en"] == f"{_ARGS['text']}\n{_ARGS['link']}"
-        # The bell opens oc8 paths only: a web link goes to the agent's Live tab.
+        # The bell keeps the link, on a line of its own after a blank one.
+        assert row.body["en"] == f"{_ARGS['text']}\n\n{MAIL_LINK}"
+        # The bell opens oc8 paths only: a web link's row opens the Live tab.
         assert row.link == f"/agents/{agent.id}?tab=live"
     # The audit event is written to the chain at commit.
     async with app_session(tenant) as db:
@@ -216,33 +313,11 @@ async def test_a_personal_agent_notifies_its_owner_in_the_bell(
         # A personal agent's trail keeps no content, not even the title.
         assert "title" not in event.resource
         assert _ARGS["text"] not in str(event.resource)
-    while service._background_tasks:
-        await asyncio.gather(*list(service._background_tasks))
+    await _drain()
 
 
 @pytest.mark.asyncio
-async def test_a_standard_agent_audits_the_title_but_never_the_text(
-    app_session: AppSessionFactory,
-) -> None:
-    tenant = uuid.uuid4()
-    async with app_session(tenant) as db:
-        agent, task, run, people = await _world(db, tenant, personal=False, managers=1)
-        assert (await _call(db, tenant, agent, task, run, **_ARGS)).startswith("Sent")
-    async with app_session(tenant) as db:
-        event = (
-            await db.execute(
-                select(m.AuditEvent).where(m.AuditEvent.action == "agent.notified_person")
-            )
-        ).scalar_one()
-        assert event.resource["title"] == _ARGS["title"]
-        assert event.resource["member_ids"] == [str(people[0])]
-        assert _ARGS["text"] not in str(event.resource)
-    while service._background_tasks:
-        await asyncio.gather(*list(service._background_tasks))
-
-
-@pytest.mark.asyncio
-async def test_a_run_for_a_person_notifies_that_person_not_the_managers(
+async def test_a_run_for_a_person_notifies_that_person_and_audits_only_the_title(
     app_session: AppSessionFactory,
 ) -> None:
     tenant = uuid.uuid4()
@@ -254,8 +329,46 @@ async def test_a_run_for_a_person_notifies_that_person_not_the_managers(
             db, tenant, personal=False, managers=1, context={"on_behalf_of": str(requester.id)}
         )
         assert (await _call(db, tenant, agent, task, run, **_ARGS)).startswith("Sent")
-        assert [r.member_id for r in await _rows(db)] == [requester.id]
-        assert managers[0] != requester.id
+        (row,) = await _rows(db)
+        assert row.member_id == requester.id != managers[0]
+        # A person's own notification carries no agent-name prefix.
+        assert row.title["en"] == _ARGS["title"]
+    async with app_session(tenant) as db:
+        event = (
+            await db.execute(
+                select(m.AuditEvent).where(m.AuditEvent.action == "agent.notified_person")
+            )
+        ).scalar_one()
+        assert event.resource["title"] == _ARGS["title"]
+        assert event.resource["managers"] is False
+        assert _ARGS["text"] not in str(event.resource)
+    await _drain()
+
+
+@pytest.mark.asyncio
+async def test_without_a_person_the_managers_are_told_narrowly(
+    app_session: AppSessionFactory,
+) -> None:
+    """Every agent manager gets it, under the agent's name; only oc8 links;
+    at most 5 a day for all of them together."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, managers = await _world(db, tenant, personal=False, managers=3)
+        web = await _call(db, tenant, agent, task, run, **_ARGS)
+        assert web.startswith("ERROR: This agent works for no person"), web
+        oc8_link = {**_ARGS, "link": f"/agents/{agent.id}?tab=live"}
+        out = await _call(db, tenant, agent, task, run, **oc8_link)
+        assert out.startswith("Sent to 3 agent manager(s)"), out
+        rows = await _rows(db)
+        assert sorted(r.member_id for r in rows) == sorted(managers)
+        assert {r.title["en"] for r in rows} == {f"Mail assistant: {_ARGS['title']}"}
+        for i in range(notify_owner.MANAGERS_PER_DAY - 1):
+            more = await _call(db, tenant, agent, task, run, **{**oc8_link, "text": f"n{i}"})
+            assert more.startswith("Sent"), more
+        over = await _call(db, tenant, agent, task, run, **{**oc8_link, "text": "one more"})
+        assert over.startswith("ERROR: Daily limit of 5"), over
+        # Five notifications, each to all three managers -- not 5 per manager.
+        assert len(await _rows(db)) == notify_owner.MANAGERS_PER_DAY * 3
 
 
 @pytest.mark.asyncio
@@ -337,7 +450,7 @@ async def test_a_denied_call_sends_nothing(app_session: AppSessionFactory) -> No
         assert await _rows(db) == []
 
 
-# ------------------------------------------------------------------ messengers
+# ------------------------------------------------------------------ messengers and push
 
 
 class _Channel:
@@ -353,29 +466,36 @@ class _Channel:
 
 
 @pytest.mark.asyncio
-async def test_above_the_ceiling_only_the_title_and_link_leave() -> None:
+async def test_above_the_ceiling_the_caller_s_neutral_line_is_sent() -> None:
     channel = _Channel("public")
     await tell_sender_gated(
-        channel,
-        "chat-1",
-        "Title\nhttps://x\nSecret text",
-        "internal",
-        withheld_text="Title\nhttps://x",
+        channel, "chat-1", "Secret title\nSecret text", "internal", withheld_text="Nora: waiting"
     )
-    [(_, text)] = channel.said
-    assert text.startswith("Title\nhttps://x\n")
-    assert "Secret text" not in text
+    assert channel.said == [("chat-1", "Nora: waiting")]
 
 
-@pytest.mark.asyncio
-async def test_cleared_channels_get_everything_and_the_bound_person_hears_it(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """End to end: the call commits, delivery says it on the person's bound
-    messenger through the channel's `say`; a channel above its ceiling gets
-    the title and link only."""
+def test_push_carries_nothing_above_its_ceiling() -> None:
+    neutral = "Nora: Eine Nachricht wartet in oc8.\nhttps://oc8.example.com/agents/1"
+    assert delivery._push_payload("T", "B", "/x", "restricted", neutral) == {
+        "title": "Nora: Eine Nachricht wartet in oc8.",
+        "body": "",
+        "url": "/x",
+    }
+    assert delivery._push_payload("T", "B", "/x", "internal", neutral)["body"] == "B"
+    # A kind without a neutral line of its own still says nothing.
+    assert delivery._push_payload("T", "B", "/x", "confidential", None)["body"] == ""
+
+
+async def _deliver_to_messengers(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    context: dict[str, Any] | None = None,
+    args: dict[str, Any] | None = None,
+) -> tuple[_Channel, _Channel, list[dict[str, Any]]]:
     cleared, public = _Channel("internal"), _Channel("public")
     bindings: dict[uuid.UUID, str] = {}
+    pushed: list[dict[str, Any]] = []
 
     async def _channels_for_tenant(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
         return {"cleared": cleared, "public": public}
@@ -385,22 +505,71 @@ async def test_cleared_channels_get_everything_and_the_bound_person_hears_it(
     ) -> str | None:
         return bindings.get(member_id)
 
-    async def _no_push(*args: Any, **kwargs: Any) -> None:
-        return None
+    async def _push(*a: Any, payload: dict[str, Any], **kw: Any) -> None:
+        pushed.append(payload)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
     monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
-    monkeypatch.setattr(delivery, "send_push_to_members", _no_push)
+    monkeypatch.setattr(delivery, "send_push_to_members", _push)
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, task, run, people = await _world(db, tenant)
+        agent, task, run, people = await _world(db, tenant, context=context)
         bindings[people[0]] = "ext-ada"
-        assert (await _call(db, tenant, agent, task, run, **_ARGS)).startswith("Sent")
-    while service._background_tasks:
-        await asyncio.gather(*list(service._background_tasks))
+        out = await _call(db, tenant, agent, task, run, **(args or _ARGS))
+        assert out.startswith("Sent"), out
+    await _drain()
+    return cleared, public, pushed
+
+
+@pytest.mark.asyncio
+async def test_a_cleared_messenger_gets_the_message_without_the_text_s_urls(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: the call commits, delivery says it through each bound
+    channel's `say`. A cleared channel gets title, the allowed link and the
+    text with its URLs removed; one below the content gets a fixed line with
+    the agent's name and the bell path: no title, no outside link."""
+    args = {**_ARGS, "text": "Confirm at https://evil.example.com/login today."}
+    cleared, public, pushed = await _deliver_to_messengers(app_session, monkeypatch, args=args)
     [(who, full)] = cleared.said
     assert who == "ext-ada"
-    assert _ARGS["title"] in full and _ARGS["text"] in full and _ARGS["link"] in full
-    [(_, redacted)] = public.said
-    assert _ARGS["title"] in redacted and _ARGS["link"] in redacted
-    assert _ARGS["text"] not in redacted
+    assert _ARGS["title"] in full and MAIL_LINK in full
+    assert "Confirm at [Link in oc8] today." in full and "evil" not in full
+    [(_, neutral)] = public.said
+    assert neutral.startswith("Mail assistant: Eine Nachricht wartet in oc8.\n")
+    assert "/agents/" in neutral
+    assert _ARGS["title"] not in neutral and "outlook" not in neutral and "evil" not in neutral
+    # Push is internal-cleared: the title and the bell text.
+    [payload] = pushed
+    assert payload["title"] == _ARGS["title"]
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_run_sends_only_the_neutral_line(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cleared, public, pushed = await _deliver_to_messengers(
+        app_session, monkeypatch, context={"contains_restricted": True}
+    )
+    for channel in (cleared, public):
+        [(_, text)] = channel.said
+        assert text.startswith("Mail assistant: Eine Nachricht wartet in oc8.\n"), text
+        assert _ARGS["title"] not in text and _ARGS["text"] not in text
+    [payload] = pushed
+    assert payload["title"] == "Mail assistant: Eine Nachricht wartet in oc8."
+    assert payload["body"] == ""
+
+
+@pytest.mark.parametrize(
+    "host", ["https://mail.example.com", "*.example.com", "Mail.Example.com", "x", "a.b/c"]
+)
+def test_a_capa_declares_plain_host_names_only(host: str) -> None:
+    from pydantic import ValidationError
+
+    from oc8.capas.manifest import ToolPackConnection
+
+    with pytest.raises(ValidationError):
+        ToolPackConnection(name="mail", server_url="", notify_link_hosts=[host])
+    assert ToolPackConnection(
+        name="mail", server_url="", notify_link_hosts=["mail.example.com"]
+    ).notify_link_hosts == ["mail.example.com"]

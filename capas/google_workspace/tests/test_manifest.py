@@ -366,7 +366,7 @@ def test_guardrail_only_lists_reference_real_tool_names() -> None:
 
 
 def test_the_capa_version() -> None:
-    assert _manifest().version == "1.7.0"
+    assert _manifest().version == "1.8.0"
 
 
 def test_it_declares_mail_received_as_a_polled_event_on_the_default_mailbox() -> None:
@@ -446,3 +446,11 @@ def test_the_download_tool_is_a_read_and_in_every_preset_that_reads_files() -> N
             listing += 1
             assert "drive_download" in only, f"guardrails/{path.name} lacks drive_download"
     assert listing == 5
+
+
+def test_a_notification_may_link_to_a_gmail_message() -> None:
+    """Core reads these hosts for `notify_owner` links."""
+    tool_pack = _manifest().tool_pack
+    assert tool_pack is not None
+    (conn,) = tool_pack.connections
+    assert conn.notify_link_hosts == ["mail.google.com"]

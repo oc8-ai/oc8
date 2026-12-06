@@ -1083,7 +1083,14 @@ async def _call_tool(
         READ_CHAT_FILE.name,
     ):
         task = await _run_task(
-            db, run, no_task="ERROR: this run has no task to attach a decision to"
+            db,
+            run,
+            no_task=(
+                "ERROR: this run has no task, so no notification can be sent from it; "
+                "put the message in your answer"
+                if name == NOTIFY_OWNER.name
+                else "ERROR: this run has no task to attach a decision to"
+            ),
         )
         if not isinstance(task, m.Task):
             return task

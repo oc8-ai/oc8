@@ -54,7 +54,7 @@ class _Staged:
     link: str
     classification: str
     messenger_text: str | None
-    public_text: str | None
+    neutral_text: str | None
     # The innermost SAVEPOINT open when staged (None: the root transaction).
     scope: SessionTransaction | None
 
@@ -71,14 +71,15 @@ async def notify(
     link: str,
     classification: str = "internal",
     messenger_text: str | None = None,
-    public_text: str | None = None,
+    neutral_text: str | None = None,
 ) -> None:
     """Write one unread notification per member and stage its delivery.
 
     `messenger_text` is what a messenger cleared for `classification` is
-    sent, in place of the German title and body. `public_text` is what one
-    cleared below it is sent; without it, a notice that the content stays in
-    oc8.
+    sent, in place of the German title and body. `neutral_text` is what a
+    messenger cleared below it is sent, and push's title when the
+    classification is above what push may carry (`delivery.PUSH_CEILING`):
+    words that say nothing of the content. Without it, a generic notice.
 
     A member who still has an unread notification of this `kind` about this
     `subject_id` gets that row refreshed (newer `created_at`, new text) rather
@@ -127,7 +128,7 @@ async def notify(
             link=link,
             classification=classification,
             messenger_text=messenger_text,
-            public_text=public_text,
+            neutral_text=neutral_text,
             scope=sync.get_nested_transaction(),
         )
     )
@@ -149,7 +150,7 @@ def _start(item: _Staged) -> None:
             link=item.link,
             classification=item.classification,
             messenger_text=item.messenger_text,
-            public_text=item.public_text,
+            neutral_text=item.neutral_text,
         )
     )
     _background_tasks.add(task)
