@@ -77,6 +77,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
             "contentType": "application/pdf",
             "size": len(PDF),
             "contentBytes": base64.b64encode(PDF).decode(),
+            "parentFolderId": "wk-msgfolderroot",
         }
 
     async def fake_post(path: str, json: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -85,7 +86,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
             requests = json["requests"]
             return {
                 "responses": [
-                    {"id": r["id"], "status": 200, "body": {"id": r["url"]}} for r in requests
+                    {"id": r["id"], "status": 200, "body": {"id": _well_known(r["url"])}}
+                    for r in requests
                 ]
             }
         seen.append(("POST", path, json))
@@ -294,3 +296,11 @@ async def test_the_bridge_sends_a_file_as_binary_content(monkeypatch: pytest.Mon
     assert isinstance(blob, types.EmbeddedResource)
     assert str(blob.resource.uri) == "attachment:///Q3%20offer.pdf"
     assert base64.b64decode(blob.resource.blob) == PDF
+
+
+def _well_known(url: str) -> str:
+    """A well-known folder's id, as the move's folder check resolves it; any
+    other request's own URL."""
+    if "/mailFolders/" not in url:
+        return url
+    return "wk-" + url.split("/mailFolders/", 1)[1].split("?", 1)[0]

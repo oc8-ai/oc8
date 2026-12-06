@@ -943,10 +943,12 @@ _DELETING_FOLDERS = (
     "recoverableitemsversions",
     "recoverableitemsdiscoveryholds",
 )
-#: These two every mailbox has: when they cannot be resolved, nothing moves.
-_MUST_RESOLVE = ("deleteditems", "junkemail")
-#: The top of the folders a person sees; a walk up the tree stops there.
+#: These every mailbox has: when they cannot be resolved, nothing moves.
+_MUST_RESOLVE = ("deleteditems", "junkemail", "msgfolderroot")
+#: The top of the folders a person sees; a walk up the tree stops there, or
+#: at the mailbox's root above it. Without the top, nothing moves.
 _TOP_FOLDER = "msgfolderroot"
+_ROOT_FOLDER = "root"
 #: How many parent folders up a destination is checked.
 _FOLDER_DEPTH = 10
 _NOT_MOVED = "Nothing was moved"
@@ -962,10 +964,13 @@ def _deleting(folder: str, what: str) -> RuntimeError:
 
 async def _refuse_deleting_folder(base: str, folder: str, what: str) -> None:
     """Refuse a destination where mail is as good as deleted, named by its
-    well-known name or by id, or a folder anywhere inside one."""
+    well-known name or by id, or a folder anywhere inside one. Fails closed:
+    the destination is allowed only once its walk up the folder tree reaches
+    the top of the mailbox; a lookup that fails, a folder without a parent
+    or a tree deeper than `_FOLDER_DEPTH` refuses the move."""
     if folder.casefold() in _DELETING_FOLDERS:
         raise _deleting(folder, what)
-    names = (*_DELETING_FOLDERS, _TOP_FOLDER)
+    names = (*_DELETING_FOLDERS, _TOP_FOLDER, _ROOT_FOLDER)
     answers = await _batch(
         [{"method": "GET", "url": f"{base}/mailFolders/{name}?$select=id"} for name in names]
     )
@@ -980,28 +985,39 @@ async def _refuse_deleting_folder(base: str, folder: str, what: str) -> None:
                 f"(HTTP {status}), so the destination could not be checked. Try again."
             )
     blocked = {resolved[name] for name in _DELETING_FOLDERS if name in resolved}
-    top = resolved.get(_TOP_FOLDER)
+    tops = {resolved[name] for name in (_TOP_FOLDER, _ROOT_FOLDER) if name in resolved}
     current = folder
     for depth in range(_FOLDER_DEPTH):
         if current in blocked:
             raise _deleting(folder, what)
-        if current == top:
+        if current in tops:
             return
         try:
             found = await graph.get(
                 f"{base}/mailFolders/{quote(current, safe='')}",
                 params={"$select": "id,parentFolderId"},
             )
-        except RuntimeError:
+        except RuntimeError as exc:
             if depth == 0:
                 raise  # the destination itself does not exist
-            return  # above the folders a person sees
+            raise _unchecked(folder, what) from exc
         if found.get("id") in blocked:
             raise _deleting(folder, what)
+        if found.get("id") in tops:
+            return
         parent = found.get("parentFolderId")
         if not isinstance(parent, str) or not parent or parent == current:
-            return
+            raise _unchecked(folder, what)
         current = parent
+    raise _unchecked(folder, what)
+
+
+def _unchecked(folder: str, what: str) -> RuntimeError:
+    return RuntimeError(
+        f"{what}: where {folder!r} sits in the mailbox could not be checked (its parent "
+        "folders did not lead to the top of the mailbox), so it might be inside Deleted "
+        "Items or Junk Email. Choose another folder or try again."
+    )
 
 
 def _same_name(item: object, name: str) -> bool:

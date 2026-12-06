@@ -74,9 +74,15 @@ class FakeGraph:
                 responses.append({"id": item["id"], "status": status, "body": answer})
             # Graph answers in any order.
             return httpx.Response(200, json={"responses": list(reversed(responses))})
-        answer = self.routes.get((request.method, path), {})
+        default: Any = {}
+        if call.params.get("$select") == "id,parentFolderId":
+            # A folder looked up by the move's check: right under the top.
+            default = {"id": path.rsplit("/", 1)[1], "parentFolderId": "wk-msgfolderroot"}
+        answer = self.routes.get((request.method, path), default)
         if callable(answer):
             answer = answer(call)
+        if isinstance(answer, httpx.Response):
+            return answer
         if answer is None:
             return httpx.Response(204)
         return httpx.Response(200, json=answer)
@@ -601,5 +607,53 @@ async def test_a_folder_that_is_not_one_of_them_takes_the_mail(fake: FakeGraph) 
 async def test_nothing_moves_when_deleted_items_cannot_be_checked(fake: FakeGraph) -> None:
     fake.inner[("GET", f"{BASE}/mailFolders/deleteditems?$select=id")] = (500, {"error": {}})
     with pytest.raises(RuntimeError, match="Nothing was moved"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
+    assert fake.batches() == []
+
+
+async def test_a_folder_deeper_than_the_check_reaches_is_refused(fake: FakeGraph) -> None:
+    for level in range(12):
+        fake.routes[("GET", f"{BASE}/mailFolders/f{level}")] = {
+            "id": f"f{level}",
+            "parentFolderId": f"f{level + 1}",
+        }
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "f0"})
+    assert fake.batches() == []
+
+
+async def test_a_parent_that_cannot_be_looked_up_is_refused(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/child")] = {"id": "child", "parentFolderId": "gone"}
+    fake.routes[("GET", f"{BASE}/mailFolders/gone")] = lambda call: httpx.Response(
+        500, json={"error": {"message": "boom"}}
+    )
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_move_many"](
+            {"messageIds": ["m1"], "destinationFolderId": "child"}
+        )
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_move"]({"messageId": "m1", "destinationFolderId": "child"})
+    assert fake.batches() == []
+    assert not [c for c in fake.calls if c.method == "POST" and c.path != "/$batch"]
+
+
+async def test_a_folder_without_a_parent_is_refused(fake: FakeGraph) -> None:
+    fake.routes[("GET", f"{BASE}/mailFolders/orphan")] = {"id": "orphan"}
+    with pytest.raises(RuntimeError, match="could not be checked"):
+        await CALL_HANDLERS["mail_create_rule"](
+            {
+                "displayName": "R",
+                "conditions": {"subjectContains": ["x"]},
+                "actions": {"moveToFolder": "orphan"},
+            }
+        )
+    assert not [c for c in fake.calls if c.method == "POST" and c.path != "/$batch"]
+
+
+async def test_nothing_moves_when_the_top_of_the_mailbox_cannot_be_resolved(
+    fake: FakeGraph,
+) -> None:
+    fake.inner[("GET", f"{BASE}/mailFolders/msgfolderroot?$select=id")] = (503, None)
+    with pytest.raises(RuntimeError, match="could not be checked"):
         await CALL_HANDLERS["mail_move_many"]({"messageIds": ["m1"], "destinationFolderId": "news"})
     assert fake.batches() == []

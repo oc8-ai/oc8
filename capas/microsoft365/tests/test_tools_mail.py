@@ -168,7 +168,8 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
             seen.extend(r["url"] for r in requests)
             return {
                 "responses": [
-                    {"id": r["id"], "status": 200, "body": {"id": r["url"]}} for r in requests
+                    {"id": r["id"], "status": 200, "body": {"id": _well_known(r["url"])}}
+                    for r in requests
                 ]
             }
         seen.append(path)
@@ -182,6 +183,8 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
             "conversationId": "c1",
             "subject": "s",
             "body": {"contentType": "text", "content": "b"},
+            # A destination folder sits right under the top of the mailbox.
+            "parentFolderId": "wk-msgfolderroot",
         }
 
     for verb in ("get", "post", "patch", "delete"):
@@ -214,3 +217,11 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
     assert seen
     assert not any(p.startswith("/me") for p in seen), seen
     assert all(p.startswith("/users/info@contoso.com/") for p in seen), seen
+
+
+def _well_known(url: str) -> str:
+    """A well-known folder's id, as the move's folder check resolves it; any
+    other request's own URL."""
+    if "/mailFolders/" not in url:
+        return url
+    return "wk-" + url.split("/mailFolders/", 1)[1].split("?", 1)[0]

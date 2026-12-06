@@ -92,7 +92,8 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
             seen.extend(r["url"] for r in requests)
             return {
                 "responses": [
-                    {"id": r["id"], "status": 200, "body": {"id": r["url"]}} for r in requests
+                    {"id": r["id"], "status": 200, "body": {"id": _well_known(r["url"])}}
+                    for r in requests
                 ]
             }
         seen.append(path)
@@ -104,6 +105,7 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
             "conversationId": "c1",
             "subject": "s",
             "body": {"contentType": "text", "content": "b"},
+            "parentFolderId": "wk-msgfolderroot",
         }
 
     for verb in ("get", "post", "patch", "delete"):
@@ -132,3 +134,11 @@ async def test_every_mail_tool_works_on_me_for_a_personal_token(
         seen.clear()
         await handler(dict(args))
         assert seen and all(p.startswith("/me/") for p in seen), (name, seen)
+
+
+def _well_known(url: str) -> str:
+    """A well-known folder's id, as the move's folder check resolves it; any
+    other request's own URL."""
+    if "/mailFolders/" not in url:
+        return url
+    return "wk-" + url.split("/mailFolders/", 1)[1].split("?", 1)[0]
