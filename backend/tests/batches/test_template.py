@@ -20,12 +20,16 @@ def test_placeholders():
 
 def test_result_columns_rules():
     with pytest.raises(ResultColumnsInvalid):
-        parse_result_columns([{"name": f"c{i}", "description": ""} for i in range(11)], source_columns=[])
+        parse_result_columns(
+            [{"name": f"c{i}", "description": ""} for i in range(11)], source_columns=[]
+        )
     for bad in ("name", "Status", "error", "Run"):
         with pytest.raises(ResultColumnsInvalid):
             parse_result_columns([{"name": bad, "description": "d"}], source_columns=["Name"])
     with pytest.raises(ResultColumnsInvalid):
-        parse_result_columns([{"name": "T", "description": "d", "type": "choice"}], source_columns=[])
+        parse_result_columns(
+            [{"name": "T", "description": "d", "type": "choice"}], source_columns=[]
+        )
     cols = parse_result_columns([{"name": "X", "description": "d"}], source_columns=[])
     assert cols[0].type == "string"
 

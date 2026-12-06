@@ -72,7 +72,9 @@ def _read_csv(raw: bytes) -> list[list[str]]:
     except csv.Error:
         dialect = csv.excel
     try:
-        return [[c.strip() for c in row] for row in csv.reader(io.StringIO(text, newline=""), dialect)]
+        return [
+            [c.strip() for c in row] for row in csv.reader(io.StringIO(text, newline=""), dialect)
+        ]
     except csv.Error as exc:
         raise SheetRejected("unreadable", f"The CSV file could not be read: {exc}") from exc
 
@@ -109,7 +111,9 @@ def _header(cells: Iterable[str]) -> list[str]:
 
 def parse_sheet(raw: bytes, filename: str) -> ParsedSheet:
     if len(raw) > MAX_FILE_BYTES:
-        raise SheetRejected("too_large", f"The file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB.")
+        raise SheetRejected(
+            "too_large", f"The file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB."
+        )
     lower = filename.lower()
     if lower.endswith(".csv"):
         table, content_type = _read_csv(raw), _CSV_TYPE
@@ -142,7 +146,8 @@ def parse_sheet(raw: bytes, filename: str) -> ParsedSheet:
             if len(value) > MAX_CELL_CHARS:
                 raise SheetRejected(
                     "cell_too_long",
-                    f'Cell in row {len(rows) + 1}, column "{name}" exceeds {MAX_CELL_CHARS} characters.',
+                    f'Cell in row {len(rows) + 1}, column "{name}" '
+                    f"exceeds {MAX_CELL_CHARS} characters.",
                 )
             row[name] = value
         rows.append(row)

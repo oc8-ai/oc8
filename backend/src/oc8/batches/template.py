@@ -42,7 +42,9 @@ class ResultColumnsInvalid(ValueError):
     pass
 
 
-def parse_result_columns(raw: list[dict[str, Any]], *, source_columns: list[str]) -> list[ResultColumn]:
+def parse_result_columns(
+    raw: list[dict[str, Any]], *, source_columns: list[str]
+) -> list[ResultColumn]:
     if not 1 <= len(raw) <= MAX_RESULT_COLUMNS:
         raise ResultColumnsInvalid(f"Define between 1 and {MAX_RESULT_COLUMNS} result columns.")
     taken = {c.casefold() for c in source_columns} | set(_RESERVED)
