@@ -76,6 +76,8 @@ mail_reply = ["recipients", "cc", "bcc"]
 mail_forward = ["to", "cc"]
 mail_reply_all = ["recipients"]
 mail_send_draft = ["recipients"]
+# A chat message as the person reaches every other member, by address.
+teams_send_chat_as_me = ["chatMembers"]
 
 # NEUTRAL SEAM (record_url): Graph returns each file's and message's own link
 # (`webUrl`, `webLink`), so there is no template. A tool result is untrusted

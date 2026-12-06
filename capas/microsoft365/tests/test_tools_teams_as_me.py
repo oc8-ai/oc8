@@ -119,6 +119,7 @@ def personal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OC8_OAUTH_GRANT", "authorization_code")
     monkeypatch.setenv("OC8_OAUTH_ACCOUNT", "anna@contoso.com")
     monkeypatch.setenv("OC8_OAUTH_SCOPES", GRANTED)
+    monkeypatch.setenv("OC8_OAUTH_OWNER", "person")
 
 
 def _send(**extra: Any) -> dict[str, Any]:
@@ -170,6 +171,23 @@ async def test_a_connect_without_teams_as_me_is_refused_before_graph_is_called(
             await CALL_HANDLERS[tool](dict(_ARGS[tool]))
     monkeypatch.delenv("OC8_OAUTH_SCOPES")
     with pytest.raises(RuntimeError, match="Teams as me"):
+        await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", READS + WRITES)
+async def test_an_organisation_s_delegated_sign_in_is_refused(
+    tool: str, fake: _Graph, personal: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin signed in for everybody: a delegated token with the Teams
+    permissions, yet nobody's own. "As me" would mean as that admin."""
+    for owner in ("organisation", ""):
+        monkeypatch.setenv("OC8_OAUTH_OWNER", owner)
+        with pytest.raises(RuntimeError, match="sign-in for the whole organisation"):
+            await CALL_HANDLERS[tool](dict(_ARGS[tool]))
+    monkeypatch.delenv("OC8_OAUTH_OWNER")
+    with pytest.raises(RuntimeError, match="whole organisation"):
         await CALL_HANDLERS[tool](dict(_ARGS[tool]))
     assert fake.calls == []
 
@@ -440,6 +458,20 @@ def _toml(relative: str) -> dict[str, Any]:
 
 def test_reads_and_writes_are_classified() -> None:
     conn = _toml("tool_pack.toml")["connections"][0]
+    # Core keys the one-message-per-task guard on the people a chat reaches.
+    assert conn["config"]["focus_spec"]["outward_fields"]["teams_send_chat_as_me"] == [
+        "chatMembers"
+    ]
+    from oc8.agent.outward import outward_target
+
+    config = conn["config"]
+    target = outward_target(
+        "teams_send_chat_as_me",
+        {"chatId": "c", "chatMembers": ["Tom@contoso.com", "lea@contoso.com"], "text": "x"},
+        config["focus_spec"],
+        config["outward_tools"],
+    )
+    assert target is not None and "lea@contoso.com" in target and "tom@contoso.com" in target
     assert set(READS) <= set(conn["scopes"]["read"])
     assert set(WRITES) <= set(conn["scopes"]["modify"])
     assert set(WRITES) <= set(conn["config"]["outward_tools"])

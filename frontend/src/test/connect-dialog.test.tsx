@@ -134,6 +134,26 @@ describe("ConnectDialog", () => {
     );
   });
 
+  it("offers no opt-in permission for the organisation's sign-in", async () => {
+    may.mockReturnValue(true);
+    const TEAMS = {
+      key: "teams_as_me",
+      label: "Teams as me",
+      help: "",
+      scopes: ["Chat.ReadWrite"],
+    };
+    integrations.mockReturnValue({ data: [{ ...MS, scopeOptions: [TEAMS] }], isLoading: false });
+    start.mockResolvedValue({ authorizationUrl: "https://x" });
+    renderDialog("microsoft365");
+    fireEvent.click(screen.getByRole("checkbox", { name: /Teams as me/ }));
+    fireEvent.click(screen.getByLabelText("For the organisation"));
+    expect(screen.queryByRole("checkbox", { name: /Teams as me/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with Microsoft" }));
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ provider: "microsoft", owner: "organisation" }),
+    );
+  });
+
   it("lets an admin connect for the organisation", async () => {
     may.mockReturnValue(true);
     start.mockResolvedValue({ authorizationUrl: "https://x" });

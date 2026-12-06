@@ -17,8 +17,12 @@ from httpx import ASGITransport, AsyncClient
 from oc8.api.v1 import oauth as oauth_api
 from oc8.auth import get_identity_provider
 from oc8.capas.discovery import find_plugin
-from oc8.capas.manifest import parse_manifest
-from oc8.connections.integrations import InstalledIntegration, integration_from_manifest
+from oc8.capas.manifest import OAuthScopeOption, parse_manifest
+from oc8.connections.integrations import (
+    InstalledIntegration,
+    Integration,
+    integration_from_manifest,
+)
 from oc8.main import create_app
 from oc8.oauth.providers import MICROSOFT_TOOL_SCOPES
 
@@ -117,4 +121,57 @@ async def test_an_option_is_a_key_not_a_scope(
     redis_url: str, installed: list[InstalledIntegration]
 ) -> None:
     r = await _start({"owner": "me", "scopeOptions": ["Mail.ReadWrite.All"]})
+    assert r.status_code == 422
+
+
+def _other(provider: str, scopes: list[str]) -> InstalledIntegration:
+    """Another capa that declares `teams_as_me` for `provider`."""
+    integration = Integration(
+        name=f"other_{provider}",
+        label="Other",
+        summary="",
+        tool_key=f"other_{provider}",
+        connection_key="primary",
+        kind="oauth",
+        provider=provider,
+        credential_type=None,
+        credential_env_fields={},
+        scope_options={"teams_as_me": OAuthScopeOption(label="Other", scopes=scopes)},
+    )
+    return InstalledIntegration(integration, uuid.uuid4(), available=True)
+
+
+async def test_the_organisation_s_sign_in_takes_no_scope_option(
+    redis_url: str, installed: list[InstalledIntegration]
+) -> None:
+    """Opt-in permissions are a person's own ("as me"); an admin's sign-in
+    for everybody acts for nobody in particular."""
+    r = await _start({"owner": "organisation", "scopeOptions": ["teams_as_me"]})
+    assert r.status_code == 422
+    assert "own connection" in r.text
+
+
+async def test_a_key_two_capas_declare_for_one_provider_is_refused(
+    redis_url: str,
+    installed: list[InstalledIntegration],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    installed.append(_other("microsoft", ["Mail.ReadWrite.Shared"]))
+    with caplog.at_level("WARNING"):
+        r = await _start({"owner": "me", "scopeOptions": ["teams_as_me"]})
+    assert r.status_code == 422
+    assert "several plugins" in r.text
+    assert "microsoft365" in caplog.text and "other_microsoft" in caplog.text
+    # Without the option the connect is unaffected.
+    assert _scopes(await _start({"owner": "me"})) == list(MICROSOFT_TOOL_SCOPES)
+
+
+async def test_the_same_key_for_another_provider_does_not_count(
+    redis_url: str, installed: list[InstalledIntegration]
+) -> None:
+    installed.append(_other("google", ["https://www.googleapis.com/auth/chat"]))
+    scopes = _scopes(await _start({"owner": "me", "scopeOptions": ["teams_as_me"]}))
+    assert set(scopes[len(MICROSOFT_TOOL_SCOPES) :]) == TEAMS
+    installed[:] = [_other("google", ["https://www.googleapis.com/auth/chat"])]
+    r = await _start({"owner": "me", "scopeOptions": ["teams_as_me"]})
     assert r.status_code == 422

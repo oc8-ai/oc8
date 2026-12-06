@@ -86,10 +86,26 @@ async def _optional_scopes(db: AsyncSession, provider: str, keys: list[str]) -> 
     must be an option an enabled capa of that provider declares (its
     `optional_scopes`, the allow-list). An unknown key is refused."""
     declared: dict[str, tuple[str, ...]] = {}
+    owners: dict[str, list[str]] = {}
     for item in await installed_integrations(db):
         if item.available and item.integration.provider == provider:
             for key, option in item.integration.scope_options.items():
-                declared[key] = (*declared.get(key, ()), *option.scopes)
+                declared[key] = tuple(option.scopes)
+                owners.setdefault(key, []).append(item.integration.name)
+    # Two capas declaring one key for the same provider: whose scopes it
+    # means is not decidable, so neither is granted.
+    clashing = sorted(k for k in dict.fromkeys(keys) if len(owners.get(k, [])) > 1)
+    if clashing:
+        logger.warning(
+            "oauth scope option %r of provider %s is declared by several capas: %s",
+            clashing[0],
+            provider,
+            ", ".join(sorted(owners[clashing[0]])),
+        )
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"scope option declared by several plugins: {clashing[0]}",
+        )
     unknown = sorted(set(keys) - set(declared))
     if unknown:
         raise HTTPException(
@@ -118,6 +134,13 @@ async def start_oauth(
 ) -> OAuthStartDTO:
     if body.owner == "organisation" and not await may_manage_integrations(request, db, principal):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "requires permission: integration:manage")
+    if body.scope_options and body.owner == "organisation":
+        # An option adds a person's own permissions ("as me"): the
+        # organisation's sign-in acts for nobody in particular.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "scope options are accepted for a person's own connection only",
+        )
     if body.scopes and body.owner != "organisation":
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,

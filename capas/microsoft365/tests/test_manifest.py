@@ -328,6 +328,7 @@ def test_the_new_mail_tools_are_classified() -> None:
         "mail_forward": ["to", "cc"],
         "mail_reply_all": ["recipients"],
         "mail_send_draft": ["recipients"],
+        "teams_send_chat_as_me": ["chatMembers"],
     }
 
 

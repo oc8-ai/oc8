@@ -109,6 +109,7 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
     )
     # What she granted, so a bridge can tell a missing permission apart.
     assert launch.env["OC8_OAUTH_SCOPES"] == "User.Read Mail.Send"
+    assert launch.env["OC8_OAUTH_OWNER"] == "person"
     assert launch.reusable is False  # never a pooled bridge shared between two people
     assert [
         (e.resource["on_behalf_of"], e.resource["connection_id"], e.resource["access"])
@@ -710,3 +711,14 @@ async def test_an_answer_names_the_connection_only_as_a_word_and_only_when_nothi
         )
     result = await _asked(app_session, tenant, run_id)
     assert (result is not None) is asked
+
+
+def test_an_organisation_sign_in_is_not_a_person_s() -> None:
+    """An admin's delegated sign-in for everybody acts for nobody in
+    particular: a bridge must not offer "as me" on it."""
+    from oc8.connections.runtime_env import oauth_owner
+
+    org = m.OAuthConnection(provider="microsoft", grant_type="authorization_code")
+    assert oauth_owner(org) == "organisation"
+    org.owner_member_id = uuid.uuid4()
+    assert oauth_owner(org) == "person"

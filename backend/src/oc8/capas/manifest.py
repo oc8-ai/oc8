@@ -906,7 +906,10 @@ class SetupMcpSpec(BaseModel):
     department_field: str | None = None
 
 
-_SCOPE_OPTION_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+#: What an opt-in scope option's key looks like: in a manifest
+#: (`optional_scopes`) and in a connect request (`scope_options`).
+SCOPE_OPTION_KEY_PATTERN: Final = r"^[a-z][a-z0-9_]{0,39}$"
+_SCOPE_OPTION_KEY = re.compile(SCOPE_OPTION_KEY_PATTERN)
 _SCOPE_TOKEN = re.compile(r"^[A-Za-z0-9._:/\-]{1,200}$")
 
 

@@ -22,17 +22,22 @@ export function OAuthAssistant({
   const start = useStartOAuth();
   const provider = integration.provider ?? "microsoft";
   const name = providerName(provider);
-  const options = integration.scopeOptions ?? [];
+  // A person's own permissions ("as me"): never on the organisation's sign-in.
+  const options = owner === "me" ? (integration.scopeOptions ?? []) : [];
   // Off by default: an extra permission may need an administrator's consent,
   // and a plain sign-in must never depend on it.
   const [chosen, setChosen] = useState<string[]>([]);
   const toggle = (key: string, on: boolean) =>
     setChosen((keys) => (on ? [...keys, key] : keys.filter((k) => k !== key)));
 
+  // Only what is on screen: a box ticked before switching to the
+  // organisation's sign-in is not sent.
+  const picked = chosen.filter((key) => options.some((option) => option.key === key));
+
   const signIn = async () => {
     try {
       const { authorizationUrl } = await start.mutateAsync(
-        chosen.length ? { provider, owner, scopeOptions: chosen } : { provider, owner },
+        picked.length ? { provider, owner, scopeOptions: picked } : { provider, owner },
       );
       redirect(authorizationUrl);
     } catch (err) {

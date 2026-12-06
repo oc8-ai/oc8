@@ -52,6 +52,16 @@ OAUTH_ACCOUNT_ENV: Final = "OC8_OAUTH_ACCOUNT"
 #: The permissions that person granted, space-separated: a bridge can say
 #: "switch this on and connect again" instead of failing at the provider.
 OAUTH_SCOPES_ENV: Final = "OC8_OAUTH_SCOPES"
+#: Whose account the delegated sign-in is: "person" (one member's own) or
+#: "organisation" (an admin signed in for everybody). "As me" tools act only
+#: for a person.
+OAUTH_OWNER_ENV: Final = "OC8_OAUTH_OWNER"
+
+
+def oauth_owner(conn: m.OAuthConnection) -> Literal["person", "organisation"]:
+    """`OAUTH_OWNER_ENV` for a delegated sign-in: one member's own account,
+    or the organisation's (an admin signed in for everybody)."""
+    return "person" if conn.owner_member_id is not None else "organisation"
 
 
 @dataclass(frozen=True)
@@ -115,6 +125,7 @@ async def _effective(
             env[OAUTH_GRANT_ENV] = "authorization_code"
             env[OAUTH_ACCOUNT_ENV] = access.oauth_connection.account_label
             env[OAUTH_SCOPES_ENV] = " ".join(access.oauth_connection.scopes or [])
+            env[OAUTH_OWNER_ENV] = oauth_owner(access.oauth_connection)
     else:
         assert access.credential is not None and access.integration is not None
         cred_type = await get_credential_type(

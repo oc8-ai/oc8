@@ -94,6 +94,8 @@ TEAMS_SCOPES = (
 )
 #: The permissions the person granted, space-separated (set by core).
 SCOPES_ENV = "OC8_OAUTH_SCOPES"
+#: Whose delegated sign-in this is: "person" or "organisation" (set by core).
+OWNER_ENV = "OC8_OAUTH_OWNER"
 
 
 def _granted() -> set[str]:
@@ -108,6 +110,13 @@ def _personal_only(tool: str) -> None:
             "Teams as that person. This connection is the organisation's app registration, "
             "which has no person to act as. Use the Teams bot's tools instead, or connect "
             "your own Microsoft account."
+        )
+    if os.environ.get(OWNER_ENV, "") != "person":
+        raise RuntimeError(
+            f"{tool} works only on a person's own Microsoft sign-in: it reads or writes "
+            "Teams as that person. This connection is an administrator's sign-in for the "
+            "whole organisation, which acts for nobody in particular. Use the Teams bot's "
+            "tools instead, or connect your own Microsoft account."
         )
     missing = [s for s in TEAMS_SCOPES if s.casefold() not in _granted()]
     if missing:
