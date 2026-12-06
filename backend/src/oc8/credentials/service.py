@@ -91,6 +91,48 @@ class IncompleteCredential(ValueError):
         super().__init__(f"required fields missing: {', '.join(missing)}")
 
 
+class DuplicateRoutingValue(ValueError):
+    """Another of the organisation's logins of this type already has this
+    value in a field a webhook source routes calls by
+    (`oc8.events.webhooks.routing_fields_for`): a call could not tell the two
+    apart. `field` names the field key."""
+
+    def __init__(self, field: str) -> None:
+        self.field = field
+        super().__init__(f"another login of this type already uses this {field}")
+
+
+async def refuse_duplicate_routing(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    credential_type: str,
+    values: dict[str, Any],
+    owner_member_id: uuid.UUID | None,
+    exclude: uuid.UUID | None = None,
+) -> None:
+    """Raise `DuplicateRoutingValue` when an organisation login would share a
+    routing value with another organisation login of its type. A person's
+    own login is never routed to, so it is never checked."""
+    if owner_member_id is not None:
+        return
+    from oc8.events.webhooks import routing_fields_for
+
+    for key in sorted(await routing_fields_for(db, tenant_id, credential_type)):
+        value = values.get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        stmt = select(m.Credential.id).where(
+            m.Credential.credential_type == credential_type,
+            m.Credential.owner_member_id.is_(None),
+            m.Credential.field_values[key].astext == value,
+        )
+        if exclude is not None:
+            stmt = stmt.where(m.Credential.id != exclude)
+        if await db.scalar(stmt.limit(1)) is not None:
+            raise DuplicateRoutingValue(key)
+
+
 class UrlWithoutScheme(ValueError):
     """An address field's value does not start with https:// or http:// (E2E
     N4: `api.opaas.ai` was saved, and the model check failed later with
@@ -198,6 +240,13 @@ async def create_credential(
     missing = missing_required(cred_type, {**plain_values, **given_secrets}, {})
     if missing:
         raise IncompleteCredential(missing)
+    await refuse_duplicate_routing(
+        db,
+        tenant_id=tenant_id,
+        credential_type=credential_type,
+        values=plain_values,
+        owner_member_id=owner_member_id,
+    )
     cred = m.Credential(
         tenant_id=tenant_id,
         name=name,
@@ -277,6 +326,14 @@ async def update_credential(
         missing = missing_required(cred_type, {**merged, **new_secrets}, dict(cred.secret_refs))
         if missing:
             raise IncompleteCredential(missing)
+        await refuse_duplicate_routing(
+            db,
+            tenant_id=tenant_id,
+            credential_type=cred.credential_type,
+            values=merged,
+            owner_member_id=cred.owner_member_id,
+            exclude=cred.id,
+        )
         account_changed = merged != cred.field_values
         cred.field_values = merged
         if account_changed:

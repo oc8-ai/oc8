@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from oc8.channels.base import ChannelFactory
     from oc8.events.sources import Poller, RegisteredPoller
-    from oc8.events.webhooks import Parse, Verify, WebhookSource
+    from oc8.events.webhooks import Parse, Route, Verify, WebhookSource
     from oc8.knowledge.access import AccessVerifier, PrincipalResolver
     from oc8.knowledge.connectors.base import Connector
     from oc8.knowledge.vector_indexes.base import VectorIndex
@@ -216,37 +216,49 @@ class PluginContributions:
         merge: Callable[..., Any] | None = None,
         match: Callable[..., Any] | None = None,
         check: Callable[..., Any] | None = None,
+        routing_field: str = "",
+        route: Route | None = None,
     ) -> None:
         """A source for an event this plugin declares as a webhook in its
         manifest (`[[plugin.triggers]]` with `webhook = true`): the outside
         system pushes it to `POST /api/v1/events/{plugin}/webhook/{tenant_id}`
         and cannot be polled. Its source is the plugin's name.
 
-        `verify(headers, body, credential) -> bool` (may be async) says
-        whether a call was signed for the login `credential` (its fields,
-        secrets resolved), of `credential_type`; core tries each of the
-        organisation's logins of that type and goes on with the first that
-        verifies. It must fail closed: anything it cannot check is False.
-        `parse(body, credential) -> list[PolledEvent]` (may be async) turns a
-        verified body into events with a stable `delivery_id`, the payload
+        `verify(headers, body, credential) -> bool` (sync or async; a sync
+        one runs in a thread) says whether a call was signed for the login
+        `credential` (its fields, secrets resolved), of `credential_type`.
+        Core tries the organisation's own logins of that type -- never a
+        person's -- and refuses a call that more than one verifies. It must
+        fail closed: anything it cannot check is False.
+
+        `routing_field` and `route(headers, body) -> str | None` go
+        together: a plain, non-secret field of the login type (an app id)
+        and how to read the value a call claims for it without verifying.
+        Core then verifies only the one login with that value, keeps the
+        value unique among the organisation's logins of the type, and can
+        refuse unroutable calls cheaply while the organisation is under
+        attack (`oc8.events.webhooks`). Declare it whenever the call names
+        whom it is for.
+
+        `parse(body, credential) -> list[PolledEvent]` (sync or async) turns
+        a verified body into events with a stable `delivery_id`, the payload
         and summary a poller would yield. `merge`, `match` and `check` mean
         what they mean for `add_poller`: a trigger listens on the login that
         verified, and each event goes to the first of an agent's triggers
         whose settings `match` it."""
-        from oc8.events.webhooks import WebhookSource
+        from oc8.events.webhooks import make_source
 
         if not event_type:
             raise ValueError("a webhook source needs the event type it serves")
-        if not credential_type:
-            raise ValueError("a webhook source needs the credential type it verifies with")
-        if not callable(verify) or not callable(parse):
-            raise ValueError("a webhook source's verify and parse must be callable")
-        if (merge is None) != (match is None):
-            raise ValueError("a webhook source that matches settings needs both merge and match")
-        if check is not None and not callable(check):
-            raise ValueError("a webhook source's check must be callable")
-        self.webhook_sources[event_type] = WebhookSource(
-            verify, parse, credential_type, merge, match, check
+        self.webhook_sources[event_type] = make_source(
+            verify,
+            parse,
+            credential_type=credential_type,
+            merge=merge,
+            match=match,
+            check=check,
+            routing_field=routing_field,
+            route=route,
         )
 
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:
