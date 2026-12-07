@@ -1,11 +1,14 @@
-"""Reading mail over JMAP, against a fake JMAP server: folders, search,
-one mail, attachments, and the tools picking JMAP by the login's protocol.
-The answers have exactly the shape of the IMAP ones, which a test checks
-against GreenMail."""
+"""Mail over JMAP, against a fake JMAP server: folders, search, one mail,
+attachments, sending, replying, forwarding, drafts, moving, flags and
+deleting, and the tools picking JMAP by the login's protocol. The answers
+have exactly the shape of the IMAP ones, which tests check against
+GreenMail."""
 
 from __future__ import annotations
 
 import base64
+import email
+import email.policy
 import json
 import os
 import ssl
@@ -31,8 +34,11 @@ MB = 1024 * 1024
 class FakeJmap:
     """A JMAP mail server on the fake HTTPS server: a session, an API that
     answers Mailbox/get, Email/query, Email/get and SearchSnippet/get from
-    `mailboxes` and `emails` (resolving back-references), and downloads
-    from `blobs`. Every method call is kept in `calls`."""
+    `mailboxes` and `emails` (resolving back-references), downloads from
+    `blobs`, uploads into `blobs` (kept in `uploads` too), and the writing
+    methods: Identity/get, Email/import, Email/set and EmailSubmission/set
+    (with its implicit Email/set). Every method call is kept in `calls`;
+    `refuse` maps a method to the SetError type its one object gets."""
 
     def __init__(self, server: FakeHttps) -> None:
         self.server = server
@@ -49,6 +55,13 @@ class FakeJmap:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.snippets: dict[str, str] = {}
         self.downloads: list[str] = []
+        self.uploads: list[bytes] = []
+        self.identities: list[dict[str, Any]] = [
+            {"id": "I0", "email": "someone-else@example.test", "name": "", "bcc": None},
+            {"id": "I1", "email": "agent@example.test", "name": "Agent", "bcc": None},
+        ]
+        self.submissions: list[dict[str, Any]] = []
+        self.refuse: dict[str, str] = {}
         session = {
             "capabilities": {
                 CORE: {"maxCallsInRequest": 16, "maxObjectsInGet": 500},
@@ -81,6 +94,7 @@ class FakeJmap:
         server.routes["/jmap/api"] = self._api
         for blob_id in ("B1", "B2", "B3", "BIG", "B%2F1%20x%3F"):
             server.routes[f"/jmap/download/A1/{blob_id}/blob"] = self._download
+        server.routes["/jmap/upload/A1/"] = self._upload
 
     def login(self, **overrides: str) -> dict[str, str]:
         values = {
@@ -110,6 +124,21 @@ class FakeJmap:
         self.downloads.append(blob_id)
         handler.reply(200, self.blobs[blob_id], {"Content-Type": "application/octet-stream"})
 
+    def _upload(self, handler: Any, request: WebRequest) -> None:
+        if request.headers.get("authorization") != BASIC or request.method != "POST":
+            handler.reply(401, b"")
+            return
+        blob_id = f"U{len(self.uploads) + 1}"
+        self.uploads.append(request.body)
+        self.blobs[blob_id] = request.body
+        answer = {
+            "accountId": "A1",
+            "blobId": blob_id,
+            "type": request.headers.get("content-type"),
+            "size": len(request.body),
+        }
+        handler.reply(201, json.dumps(answer).encode())
+
     def _api(self, handler: Any, request: WebRequest) -> None:
         if request.headers.get("authorization") != BASIC:
             handler.reply(401, b"")
@@ -125,6 +154,10 @@ class FakeJmap:
                 responses.append(["error", {"type": "unknownMethod"}, call_id])
                 continue
             out = answer(args)
+            if isinstance(out, list):  # a method that answers more than once
+                results[call_id] = out[0][1]
+                responses += [[name, part, call_id] for name, part in out]
+                continue
             results[call_id] = out
             responses.append([method, out, call_id])
         handler.reply(
@@ -198,7 +231,125 @@ class FakeJmap:
         ]
         return {"accountId": "A1", "list": found, "notFound": []}
 
+    def _Identity_get(self, args: dict[str, Any]) -> dict[str, Any]:
+        return {"accountId": "A1", "state": "s", "list": self.identities, "notFound": []}
+
+    def _Email_import(self, args: dict[str, Any]) -> dict[str, Any]:
+        created: dict[str, Any] = {}
+        not_created: dict[str, Any] = {}
+        for creation_id, spec in args["emails"].items():
+            if "Email/import" in self.refuse:
+                not_created[creation_id] = {"type": self.refuse["Email/import"]}
+                continue
+            email_id = f"N{len(self.emails) + 1}"
+            raw = self.blobs[spec["blobId"]]
+            self.emails[email_id] = {
+                "id": email_id,
+                "blobId": spec["blobId"],
+                "mailboxIds": dict(spec["mailboxIds"]),
+                "keywords": dict(spec.get("keywords") or {}),
+                "raw": raw,
+            }
+            created[creation_id] = {
+                "id": email_id,
+                "blobId": spec["blobId"],
+                "threadId": "T1",
+                "size": len(raw),
+            }
+        return {"accountId": "A1", "created": created or None, "notCreated": not_created or None}
+
+    def _patch(self, email_id: str, patch: dict[str, Any]) -> None:
+        email = self.emails[email_id]
+        for path, value in patch.items():
+            if path == "mailboxIds":
+                email["mailboxIds"] = dict(value)
+                continue
+            field, _, key = path.partition("/")
+            if value is None:
+                email[field].pop(key, None)
+            else:
+                email[field][key] = value
+
+    def _Email_set(self, args: dict[str, Any]) -> dict[str, Any]:
+        updated: dict[str, Any] = {}
+        not_updated: dict[str, Any] = {}
+        destroyed: list[str] = []
+        not_destroyed: dict[str, Any] = {}
+        for email_id, patch in (args.get("update") or {}).items():
+            if email_id not in self.emails:
+                not_updated[email_id] = {"type": "notFound"}
+            elif "Email/set" in self.refuse:
+                not_updated[email_id] = {"type": self.refuse["Email/set"]}
+            else:
+                self._patch(email_id, patch)
+                updated[email_id] = None
+        for email_id in args.get("destroy") or []:
+            if email_id not in self.emails:
+                not_destroyed[email_id] = {"type": "notFound"}
+            elif "Email/set" in self.refuse:
+                not_destroyed[email_id] = {"type": self.refuse["Email/set"]}
+            else:
+                del self.emails[email_id]
+                destroyed.append(email_id)
+        return {
+            "accountId": "A1",
+            "oldState": "s",
+            "newState": "s2",
+            "updated": updated or None,
+            "notUpdated": not_updated or None,
+            "destroyed": destroyed or None,
+            "notDestroyed": not_destroyed or None,
+        }
+
+    def _EmailSubmission_set(self, args: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+        created: dict[str, Any] = {}
+        not_created: dict[str, Any] = {}
+        update: dict[str, Any] = {}
+        destroy: list[str] = []
+        for creation_id, spec in (args.get("create") or {}).items():
+            if "EmailSubmission/set" in self.refuse:
+                not_created[creation_id] = {"type": self.refuse["EmailSubmission/set"]}
+                continue
+            self.submissions.append(spec)
+            created[creation_id] = {"id": f"S{len(self.submissions)}", "undoStatus": "final"}
+            ref = "#" + creation_id
+            if ref in (args.get("onSuccessUpdateEmail") or {}):
+                update[spec["emailId"]] = args["onSuccessUpdateEmail"][ref]
+            if ref in (args.get("onSuccessDestroyEmail") or []):
+                destroy.append(spec["emailId"])
+        out: list[tuple[str, dict[str, Any]]] = [
+            (
+                "EmailSubmission/set",
+                {
+                    "accountId": "A1",
+                    "created": created or None,
+                    "notCreated": not_created or None,
+                },
+            )
+        ]
+        if update or destroy:
+            out.append(("Email/set", self._Email_set({"update": update, "destroy": destroy})))
+        return out
+
     # --- mails ---
+
+    def add_raw(self, email_id: str, raw: bytes, *, mailbox: str = "M1") -> None:
+        """A mail the server holds as `raw`, downloadable by its blobId."""
+        blob_id = f"raw-{email_id}"
+        self.blobs[blob_id] = raw
+        self.server.routes[f"/jmap/download/A1/{blob_id}/blob"] = self._download
+        self.emails[email_id] = {
+            "id": email_id,
+            "blobId": blob_id,
+            "size": len(raw),
+            "mailboxIds": {mailbox: True},
+            "keywords": {},
+        }
+
+    def stored(self, email_id: str) -> email.message.EmailMessage:
+        msg = email.message_from_bytes(self.emails[email_id]["raw"], policy=email.policy.default)
+        assert isinstance(msg, email.message.EmailMessage)
+        return msg
 
     def add(
         self,
@@ -770,3 +921,734 @@ def test_without_an_inbox_role_a_folder_named_inbox_in_any_case_is_used(
     fake.mailboxes[0]["name"] = "Inbox"
     jmap_mail.search(acct, folder="INBOX", guard=g)
     assert fake.args("Email/query")["filter"]["inMailbox"] == "M1"
+
+
+# --- writing: sending -------------------------------------------------------
+
+DRAFTS = {"id": "M6", "name": "Drafts", "parentId": None, "role": "drafts"}
+
+
+@pytest.fixture
+def wfake(fake: FakeJmap) -> FakeJmap:
+    """The fake server with a Drafts mailbox, as every JMAP server has."""
+    fake.mailboxes.append(dict(DRAFTS))
+    return fake
+
+
+def parsed(raw: bytes) -> email.message.EmailMessage:
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    assert isinstance(msg, email.message.EmailMessage)
+    return msg
+
+
+def rcpt_to(fake: FakeJmap) -> list[str]:
+    (submission,) = fake.submissions
+    return [r["email"] for r in submission["envelope"]["rcptTo"]]
+
+
+def test_send_imports_into_drafts_and_submits_with_an_explicit_envelope(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    result = jmap_mail.send(
+        acct,
+        to=["Bob <bob@example.com>"],
+        cc=["carol@example.com"],
+        bcc=["dave@example.com"],
+        subject="Report",
+        body="Here it is.",
+        attachments=[{"name": "a.txt", "text": "hi"}],
+        guard=g,
+    )
+    # The message as uploaded: no Bcc header, the headers the card showed.
+    (uploaded,) = wfake.uploads
+    msg = parsed(uploaded)
+    assert "Bcc" not in msg and b"dave@example.com" not in uploaded
+    assert msg["To"] == "Bob <bob@example.com>"
+    assert msg["Cc"] == "carol@example.com"
+    assert msg["Subject"] == "Report"
+    assert msg["From"] == "agent@example.test"
+    assert msg["Auto-Submitted"] == "auto-generated"
+    assert [p.get_filename() for p in msg.iter_attachments()] == ["a.txt"]
+    upload = next(r for r in wfake.server.requests if r.path.startswith("/jmap/upload/"))
+    assert upload.path == "/jmap/upload/A1/"
+    assert upload.headers["content-type"] == "message/rfc822"
+
+    # Imported into Drafts as a draft, then submitted.
+    methods = wfake.methods()
+    assert methods.index("Email/import") < methods.index("EmailSubmission/set")
+    (spec,) = wfake.args("Email/import")["emails"].values()
+    assert spec["mailboxIds"] == {"M6": True}
+    assert spec["keywords"] == {"$draft": True, "$seen": True}
+    (submission,) = wfake.submissions
+    assert submission["identityId"] == "I1"
+    assert submission["envelope"]["mailFrom"]["email"] == "agent@example.test"
+    assert rcpt_to(wfake) == ["bob@example.com", "carol@example.com", "dave@example.com"]
+
+    # On success the mail moved from Drafts to Sent and is no draft.
+    (stored_id,) = [i for i, e in wfake.emails.items() if "raw" in e]
+    stored = wfake.emails[stored_id]
+    assert stored["mailboxIds"] == {"M2": True}
+    assert stored["keywords"] == {"$seen": True}
+    assert "Bcc" not in wfake.stored(stored_id)
+
+    assert result["status"] == "sent"
+    assert result["recipients"] == 3
+    assert result["message_id"] == msg["Message-ID"]
+    assert result["sent_folder"] == "Sent"
+    assert "Bcc" in result["note"]
+
+
+def test_without_bcc_there_is_no_note(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    result = jmap_mail.send(
+        acct, to=["bob@example.com"], subject="s", body="b", attachments=None, guard=g
+    )
+    assert "note" not in result
+
+
+def test_fifty_one_recipients_are_refused_before_any_request(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    many = [f"r{i}@example.com" for i in range(51)]
+    with pytest.raises(mailbox.MailError, match="at most 50 recipients; this one has 51"):
+        jmap_mail.send(acct, to=many, subject="s", body="b", attachments=None, guard=g)
+    with pytest.raises(mailbox.MailError, match="at most 50 recipients"):
+        jmap_mail.send(
+            acct, to=many[:40], bcc=many[40:], subject="s", body="b", attachments=None, guard=g
+        )
+    assert wfake.server.requests == []
+
+
+def test_a_line_break_in_the_subject_is_refused_before_any_request(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    with pytest.raises(mailbox.MailError, match="subject contains a line break"):
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s\r\nBcc: x@y", body="b", guard=g)
+    assert wfake.server.requests == []
+
+
+def test_the_envelope_never_reaches_more_than_the_card_showed(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    """The identity's own Bcc (RFC 8621 §6) is not added, and the server
+    gets an explicit envelope, so it does not derive one from headers."""
+    wfake.identities[1]["bcc"] = [{"name": None, "email": "archive@example.com"}]
+    jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert rcpt_to(wfake) == ["bob@example.com"]
+    assert "archive@example.com" not in json.dumps(wfake.calls)
+
+
+async def test_the_send_tool_sends_exactly_the_arguments_it_was_approved_with(
+    tools: ModuleType, wfake: FakeJmap, jmap_env: None
+) -> None:
+    args = {
+        "to": ["bob@example.com"],
+        "cc": ["carol@example.com"],
+        "bcc": ["dave@example.com"],
+        "subject": "Quote",
+        "body": "Price: 10.",
+    }
+    result = await tools.CALL_HANDLERS["mail_send"](dict(args))
+    assert result["status"] == "sent"
+    assert rcpt_to(wfake) == ["bob@example.com", "carol@example.com", "dave@example.com"]
+    msg = parsed(wfake.uploads[0])
+    assert (msg["To"], msg["Cc"], msg["Subject"]) == (
+        "bob@example.com",
+        "carol@example.com",
+        "Quote",
+    )
+    body = msg.get_body(preferencelist=("plain",))
+    assert body is not None and body.get_content().strip() == "Price: 10."
+
+
+def test_sent_folder_dash_keeps_no_copy(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap
+) -> None:
+    acct = mailbox.Account.from_fields(wfake.login(sent_folder="-"))
+    result = jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    submit = wfake.args("EmailSubmission/set")
+    assert submit["onSuccessDestroyEmail"] == ["#s"]
+    assert "onSuccessUpdateEmail" not in submit
+    assert not [e for e in wfake.emails.values() if "raw" in e]
+    assert result["status"] == "sent" and "sent_folder" not in result
+
+
+def test_a_named_sent_folder_is_used(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap
+) -> None:
+    acct = mailbox.Account.from_fields(wfake.login(sent_folder="Projects/Alpha"))
+    result = jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    (stored,) = [e for e in wfake.emails.values() if "raw" in e]
+    assert stored["mailboxIds"] == {"M4": True}
+    assert result["sent_folder"] == "Projects/Alpha"
+
+
+def test_without_a_sent_folder_the_copy_is_dropped_with_the_imap_note(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.mailboxes = [m for m in wfake.mailboxes if m["role"] != "sent"]
+    acct = mailbox.Account.from_fields(wfake.login())
+    result = jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert wfake.args("EmailSubmission/set")["onSuccessDestroyEmail"] == ["#s"]
+    assert result["status"] == "sent"
+    assert result["note"] == mailbox.NO_SENT_FOLDER_NOTE
+
+
+def test_a_sent_folder_that_does_not_exist_keeps_no_copy_and_says_so(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap
+) -> None:
+    acct = mailbox.Account.from_fields(wfake.login(sent_folder="Nope"))
+    result = jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert result["status"] == "sent"
+    assert "'Nope'" in result["note"] and "no copy" in result["note"]
+    assert not [e for e in wfake.emails.values() if "raw" in e]
+
+
+def test_no_identity_for_the_sender_is_refused_before_anything_is_uploaded(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.identities = [{"id": "I0", "email": "someone-else@example.test"}]
+    with pytest.raises(mailbox.MailError, match="no sending identity for the sender address"):
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert wfake.uploads == [] and "Email/import" not in wfake.methods()
+
+
+def test_a_wildcard_identity_is_used_when_no_exact_one_matches(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.identities = [
+        {"id": "I0", "email": "someone-else@example.test"},
+        {"id": "IW", "email": "*@example.test"},
+    ]
+    jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert wfake.submissions[0]["identityId"] == "IW"
+
+
+def test_without_the_submission_capability_nothing_is_sent(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap, https_server: Any
+) -> None:
+    session_route = https_server.routes["/jmap/session"]
+
+    def no_submission(handler: Any, request: Any) -> None:
+        if request.headers.get("authorization") != BASIC:
+            handler.reply(401, b"")
+            return
+        captured: dict[str, Any] = {}
+
+        class Capture:
+            def reply(self, status: int, body: bytes, headers: Any = None) -> None:
+                captured["body"] = body
+
+        session_route(Capture(), request)
+        session = json.loads(captured["body"])
+        del session["capabilities"][SUBMISSION]
+        handler.reply(200, json.dumps(session).encode())
+
+    https_server.routes["/jmap/session"] = no_submission
+    acct = mailbox.Account.from_fields(wfake.login())
+    with pytest.raises(mailbox.MailError, match="does not offer sending"):
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert wfake.uploads == []
+
+
+def test_a_refused_submission_is_a_clean_error_and_leaves_the_draft(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.refuse["EmailSubmission/set"] = "forbiddenFrom"
+    with pytest.raises(mailbox.MailError) as raised:
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    message = str(raised.value)
+    assert "not sent" in message and "forbiddenFrom" in message
+    assert "agent@example.test" in message
+    assert "Drafts" in message
+    assert PASSWORD not in message
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    # The imported mail is still in Drafts, as the error says.
+    (stored,) = [e for e in wfake.emails.values() if "raw" in e]
+    assert stored["mailboxIds"] == {"M6": True}
+    assert wfake.submissions == []
+
+
+def test_a_submission_method_error_says_the_mail_may_not_have_been_sent(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake._EmailSubmission_set = None  # type: ignore[assignment,method-assign]
+    with pytest.raises(mailbox.MailError) as raised:
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    message = str(raised.value)
+    assert "EmailSubmission/set" in message and "unknownMethod" in message
+    assert "may not have been sent" in message and "'Drafts'" in message
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+
+
+def test_a_refused_import_sends_nothing(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.refuse["Email/import"] = "overQuota"
+    with pytest.raises(mailbox.MailError, match=r"overQuota.*Nothing was sent"):
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert "EmailSubmission/set" not in wfake.methods()
+
+
+def test_a_sent_mail_that_cannot_be_moved_to_sent_is_a_note(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.refuse["Email/set"] = "forbidden"
+    result = jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert result["status"] == "sent"
+    assert "sent_folder" not in result
+    assert "Drafts" in result["note"]
+
+
+def test_a_message_larger_than_the_server_takes_is_refused_before_upload(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap, https_server: Any
+) -> None:
+    session_route = https_server.routes["/jmap/session"]
+
+    def small_uploads(handler: Any, request: Any) -> None:
+        if request.headers.get("authorization") != BASIC:
+            handler.reply(401, b"")
+            return
+        captured: dict[str, Any] = {}
+
+        class Capture:
+            def reply(self, status: int, body: bytes, headers: Any = None) -> None:
+                captured["body"] = body
+
+        session_route(Capture(), request)
+        session = json.loads(captured["body"])
+        session["capabilities"][CORE]["maxSizeUpload"] = 100
+        handler.reply(200, json.dumps(session).encode())
+
+    https_server.routes["/jmap/session"] = small_uploads
+    acct = mailbox.Account.from_fields(wfake.login())
+    with pytest.raises(mailbox.MailError, match="larger than the JMAP server takes"):
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b" * 500, guard=g)
+    assert wfake.uploads == [] and "Email/import" not in wfake.methods()
+
+
+# --- writing: reply and forward ---------------------------------------------
+
+
+def test_a_reply_to_on_another_domain_answers_the_sender(
+    jmap_mail: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    wfake.add_raw("E1", make_mail(headers={"Reply-To": "mallory@evil.example"}))
+    result = jmap_mail.reply(acct, "E1", body="Answer.", reply_all=False, attachments=None, guard=g)
+    assert rcpt_to(wfake) == ["alice@example.com"]
+    assert parsed(wfake.uploads[0])["To"] == "Alice <alice@example.com>"
+    assert "Reply-To" in result["note"]
+
+
+def test_a_reply_keeps_the_thread_and_marks_the_original(
+    jmap_mail: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    wfake.add_raw(
+        "E1",
+        make_mail(
+            subject="Question", message_id="<q1@example.com>", headers={"References": "<q0@x>"}
+        ),
+    )
+    result = jmap_mail.reply(acct, "E1", body="Answer.", reply_all=False, attachments=None, guard=g)
+    msg = parsed(wfake.uploads[0])
+    assert msg["Subject"] == "Re: Question"
+    assert msg["In-Reply-To"] == "<q1@example.com>"
+    assert msg["References"] == "<q0@x> <q1@example.com>"
+    assert msg["Auto-Submitted"] == "auto-replied"
+    assert result["status"] == "sent"
+    assert wfake.emails["E1"]["keywords"] == {"$answered": True, "$seen": True}
+    assert "raw-E1" in wfake.downloads
+
+
+def test_a_reply_whose_original_cannot_be_marked_is_a_note(
+    jmap_mail: ModuleType,
+    mailbox: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    wfake.add_raw("E1", make_mail())
+    real = wfake._Email_set
+
+    def refuse_marking(args: dict[str, Any]) -> dict[str, Any]:
+        if "E1" in (args.get("update") or {}):
+            return {"accountId": "A1", "notUpdated": {"E1": {"type": "forbidden"}}}
+        return real(args)
+
+    wfake._Email_set = refuse_marking  # type: ignore[method-assign]
+    result = jmap_mail.reply(acct, "E1", body="Answer.", reply_all=False, attachments=None, guard=g)
+    assert result["status"] == "sent"
+    assert mailbox._NOT_MARKED_NOTE in result["note"]
+
+
+def test_a_mail_too_large_to_answer_is_refused_before_download(
+    jmap_mail: ModuleType,
+    mailbox: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    wfake.add_raw("E1", make_mail())
+    wfake.emails["E1"]["size"] = mailbox.MAX_MESSAGE_BYTES + 1
+    with pytest.raises(mailbox.MailError, match="too large to read here"):
+        jmap_mail.reply(acct, "E1", body="A.", reply_all=False, attachments=None, guard=g)
+    assert wfake.downloads == [] and wfake.uploads == []
+
+
+def test_replying_to_a_missing_mail_is_the_imap_error(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    with pytest.raises(mailbox.MailError, match="Mail not found"):
+        jmap_mail.reply(acct, "NOPE", body="A.", reply_all=False, attachments=None, guard=g)
+    assert wfake.uploads == []
+
+
+async def test_reply_all_reaches_whom_the_imap_reply_reaches(
+    tools: ModuleType,
+    mailbox: ModuleType,
+    jmap_mail: ModuleType,
+    greenmail: Any,
+    mail_env: Callable[..., dict[str, str]],
+    make_mail: Callable[..., bytes],
+    wfake: FakeJmap,
+    g: Any,
+    trust_test_certificates: Callable[..., ssl.SSLContext],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # GreenMail's trust for IMAP; the login's own CA for the fake JMAP server.
+    def context(host: str, ca_certificate: str = "") -> ssl.SSLContext:
+        if ca_certificate:
+            return ssl.create_default_context(cadata=ca_certificate)
+        return trust_test_certificates(host, ca_certificate)
+
+    monkeypatch.setattr(mailbox, "tls_context", context)
+    raw = make_mail(
+        subject="Question",
+        to="agent@example.com, bob@example.com",
+        headers={
+            "Cc": "Carol <carol@example.com>, Agent <AGENT@example.com>",
+            "Reply-To": "Al <al@example.com>",
+        },
+    )
+    # IMAP: the reply as SMTP would get it.
+    greenmail.append(raw)
+    sent: list[tuple[Any, Any]] = []
+
+    def capture(account: Any, guard: Any, msg: Any, recipients: Any) -> dict[str, Any]:
+        sent.append((msg, recipients))
+        return {"status": "sent"}
+
+    monkeypatch.setattr(mailbox, "_deliver", capture)
+    [hit] = await tools.CALL_HANDLERS["mail_search"]({})
+    await tools.CALL_HANDLERS["mail_reply"]({"id": hit["id"], "body": "A.", "reply_all": True})
+    [(imap_msg, imap_recipients)] = sent
+
+    # JMAP: the same raw mail, the same sender address.
+    wfake.identities.append({"id": "I2", "email": "agent@example.com"})
+    wfake.add_raw("E1", raw)
+    acct = mailbox.Account.from_fields(wfake.login(from_address="agent@example.com"))
+    jmap_mail.reply(acct, "E1", body="A.", reply_all=True, attachments=None, guard=g)
+    jmap_msg = parsed(wfake.uploads[0])
+
+    assert rcpt_to(wfake) == imap_recipients.everyone
+    assert imap_recipients.everyone == ["al@example.com", "bob@example.com", "carol@example.com"]
+    for header in ("To", "Cc", "Subject", "In-Reply-To", "References"):
+        assert jmap_msg[header] == imap_msg[header], header
+
+
+def test_forward_attaches_the_original_whole(
+    jmap_mail: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    wfake.add_raw("E1", make_mail(subject="FYI", attachments=[("a.txt", "text/plain", b"hi")]))
+    result = jmap_mail.forward(
+        acct,
+        "E1",
+        to=["bob@example.com"],
+        cc=["carol@example.com"],
+        body="See below.",
+        attachments=[{"name": "n.txt", "text": "note"}],
+        guard=g,
+    )
+    msg = parsed(wfake.uploads[0])
+    assert msg["Subject"] == "Fwd: FYI"
+    assert msg["Auto-Submitted"] == "auto-generated"
+    parts = list(msg.iter_attachments())
+    assert [p.get_content_type() for p in parts] == ["message/rfc822", "text/plain"]
+    assert parts[0].get_content()["Subject"] == "FYI"
+    assert rcpt_to(wfake) == ["bob@example.com", "carol@example.com"]
+    assert result["status"] == "sent"
+    # Forwarding does not mark the original.
+    assert wfake.emails["E1"]["keywords"] == {}
+
+
+def test_a_forward_too_large_is_refused_before_upload(
+    jmap_mail: ModuleType,
+    mailbox: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mailbox, "MAX_ATTACHMENT_BYTES", 100)
+    wfake.add_raw("E1", make_mail(body="x" * 200))
+    with pytest.raises(mailbox.MailError, match="too large to forward"):
+        jmap_mail.forward(
+            acct, "E1", to=["bob@example.com"], cc=None, body="", attachments=None, guard=g
+        )
+    assert wfake.uploads == []
+
+
+# --- writing: drafts --------------------------------------------------------
+
+
+def test_a_new_draft_is_kept_in_drafts_with_its_bcc_and_sends_nothing(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    result = jmap_mail.draft(
+        acct,
+        body="Draft text.",
+        reply_to="",
+        reply_all=False,
+        to=["bob@example.com"],
+        subject="Plan",
+        cc=None,
+        bcc=["dave@example.com"],
+        attachments=None,
+        guard=g,
+    )
+    (spec,) = wfake.args("Email/import")["emails"].values()
+    assert spec["mailboxIds"] == {"M6": True}
+    assert spec["keywords"] == {"$draft": True, "$seen": True}
+    msg = parsed(wfake.uploads[0])
+    assert msg["Bcc"] == "dave@example.com"
+    assert "Auto-Submitted" not in msg
+    assert "EmailSubmission/set" not in wfake.methods()
+    assert result == {
+        "status": "draft_saved",
+        "folder": "Drafts",
+        "message_id": msg["Message-ID"],
+        "to": ["bob@example.com"],
+        "cc": [],
+        "subject": "Plan",
+    }
+
+
+def test_a_draft_reply_quotes_the_original(
+    jmap_mail: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    wfake.add_raw("E1", make_mail(subject="Question", headers={"Reply-To": "mallory@evil.example"}))
+    result = jmap_mail.draft(
+        acct,
+        body="Draft answer.",
+        reply_to="E1",
+        reply_all=False,
+        to=None,
+        subject="",
+        cc=None,
+        bcc=None,
+        attachments=None,
+        guard=g,
+    )
+    msg = parsed(wfake.uploads[0])
+    assert msg["Subject"] == "Re: Question" and msg["To"] == "Alice <alice@example.com>"
+    assert "Auto-Submitted" not in msg
+    assert result["to"] == ["Alice <alice@example.com>"]
+    assert "Reply-To" in result["note"]
+    # A draft does not mark the original.
+    assert wfake.emails["E1"]["keywords"] == {}
+
+
+def test_a_draft_without_a_drafts_folder_is_a_clear_error(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, fake: FakeJmap
+) -> None:
+    with pytest.raises(mailbox.MailError) as raised:
+        jmap_mail.draft(
+            acct,
+            body="b",
+            reply_to="",
+            reply_all=False,
+            to=["bob@example.com"],
+            subject="s",
+            cc=None,
+            bcc=None,
+            attachments=None,
+            guard=g,
+        )
+    assert str(raised.value) == mailbox.NO_DRAFTS_FOLDER
+    assert fake.uploads == []
+
+
+def test_a_folder_named_drafts_counts_without_the_role(
+    jmap_mail: ModuleType, acct: Any, g: Any, fake: FakeJmap
+) -> None:
+    fake.mailboxes.append({"id": "M7", "name": "Entwürfe", "parentId": None, "role": None})
+    result = jmap_mail.draft(
+        acct,
+        body="b",
+        reply_to="",
+        reply_all=False,
+        to=["bob@example.com"],
+        subject="s",
+        cc=None,
+        bcc=None,
+        attachments=None,
+        guard=g,
+    )
+    assert result["folder"] == "Entwürfe"
+    (spec,) = fake.args("Email/import")["emails"].values()
+    assert spec["mailboxIds"] == {"M7": True}
+
+
+# --- writing: move, flags, delete -------------------------------------------
+
+
+def test_move_sets_the_one_target_mailbox(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.add("E1")
+    result = jmap_mail.move(acct, "E1", "Projects/Alpha", guard=g)
+    assert wfake.args("Email/set") == {
+        "accountId": "A1",
+        "update": {"E1": {"mailboxIds": {"M4": True}}},
+    }
+    assert wfake.emails["E1"]["mailboxIds"] == {"M4": True}
+    assert result == {"status": "moved", "folder": "Projects/Alpha", "id": "E1"}
+
+
+def test_move_to_an_unknown_folder_is_the_imap_error(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.add("E1")
+    with pytest.raises(mailbox.MailError, match=r"The folder 'Nowhere' does not exist\."):
+        jmap_mail.move(acct, "E1", "Nowhere", guard=g)
+    assert "Email/set" not in wfake.methods()
+
+
+def test_moving_a_missing_mail_is_the_imap_error(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    with pytest.raises(mailbox.MailError, match="Mail not found"):
+        jmap_mail.move(acct, "NOPE", "INBOX", guard=g)
+
+
+def test_mark_read_and_unread_patch_the_seen_keyword(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.add("E1", keywords=("$flagged",))
+    assert jmap_mail.mark_read(acct, "E1", True, guard=g) == {"status": "marked read", "id": "E1"}
+    assert wfake.args("Email/set")["update"] == {"E1": {"keywords/$seen": True}}
+    assert wfake.emails["E1"]["keywords"] == {"$flagged": True, "$seen": True}
+    assert jmap_mail.mark_read(acct, "E1", False, guard=g) == {
+        "status": "marked unread",
+        "id": "E1",
+    }
+    assert wfake.calls[-1] == (
+        "Email/set",
+        {"accountId": "A1", "update": {"E1": {"keywords/$seen": None}}},
+    )
+    assert wfake.emails["E1"]["keywords"] == {"$flagged": True}
+
+
+def test_a_refused_flag_change_is_the_imap_error(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.add("E1")
+    wfake.refuse["Email/set"] = "forbidden"
+    with pytest.raises(mailbox.MailError, match="refused to change the mail's flags"):
+        jmap_mail.mark_read(acct, "E1", True, guard=g)
+    with pytest.raises(mailbox.MailError, match="Mail not found"):
+        jmap_mail.mark_read(acct, "NOPE", True, guard=g)
+
+
+def test_delete_destroys_the_mail_for_good(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.add("E1")
+    assert jmap_mail.delete(acct, "E1", guard=g) == {"status": "deleted", "id": "E1"}
+    assert wfake.args("Email/set") == {"accountId": "A1", "destroy": ["E1"]}
+    assert "E1" not in wfake.emails
+    with pytest.raises(mailbox.MailError, match="Mail not found"):
+        jmap_mail.delete(acct, "E1", guard=g)
+
+
+@pytest.mark.parametrize("bad", ["../x", "INBOX:5:7", ""])
+def test_writing_tools_refuse_a_malformed_id_before_any_request(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap, bad: str
+) -> None:
+    for write in (
+        lambda: jmap_mail.move(acct, bad, "INBOX", guard=g),
+        lambda: jmap_mail.mark_read(acct, bad, True, guard=g),
+        lambda: jmap_mail.delete(acct, bad, guard=g),
+        lambda: jmap_mail.reply(acct, bad, body="b", reply_all=False, attachments=None, guard=g),
+        lambda: jmap_mail.forward(
+            acct, bad, to=["bob@example.com"], cc=None, body="", attachments=None, guard=g
+        ),
+        lambda: jmap_mail.draft(
+            acct,
+            body="b",
+            reply_to=bad or "../y",
+            reply_all=False,
+            to=None,
+            subject="",
+            cc=None,
+            bcc=None,
+            attachments=None,
+            guard=g,
+        ),
+    ):
+        with pytest.raises(mailbox.MailError, match="is not a valid mail id"):
+            write()
+    assert wfake.server.requests == []
+
+
+# --- writing: the tools -----------------------------------------------------
+
+
+def test_both_modules_have_the_same_writing_functions(
+    mailbox: ModuleType, jmap_mail: ModuleType
+) -> None:
+    import inspect
+
+    for name in ("send", "reply", "forward", "draft", "move", "mark_read", "delete"):
+        assert inspect.signature(getattr(jmap_mail, name)) == inspect.signature(
+            getattr(mailbox, name)
+        ), name
+
+
+async def test_the_writing_tools_work_over_jmap_when_the_login_says_so(
+    tools: ModuleType, wfake: FakeJmap, jmap_env: None, make_mail: Callable[..., bytes]
+) -> None:
+    handlers = tools.CALL_HANDLERS
+    wfake.add_raw("E1", make_mail())
+    wfake.add("E2")
+    wfake.add("E3")
+    assert (await handlers["mail_reply"]({"id": "E1", "body": "A."}))["status"] == "sent"
+    forwarded = await handlers["mail_forward"]({"id": "E1", "to": ["bob@example.com"]})
+    assert forwarded["status"] == "sent"
+    drafted = await handlers["mail_draft"]({"to": ["bob@example.com"], "body": "b"})
+    assert drafted["status"] == "draft_saved"
+    assert (await handlers["mail_move"]({"id": "E2", "folder": "Projects"}))["status"] == "moved"
+    marked = await handlers["mail_mark_read"]({"id": "E2", "read": False})
+    assert marked["status"] == "marked unread"
+    assert (await handlers["mail_delete"]({"id": "E3"}))["status"] == "deleted"
+    assert len(wfake.submissions) == 2

@@ -37,7 +37,9 @@
 # recipients; the mail that goes out does not. `sent_folder = "-"` keeps no
 # copy, and none is kept when the SMTP host is smtp.gmail.com,
 # smtp.googlemail.com, smtp.office365.com or smtp-mail.outlook.com: those
-# providers file sent mail themselves.
+# providers file sent mail themselves. Over JMAP the server moves the sent
+# mail from Drafts to Sent itself (or drops it with `sent_folder = "-"`); that
+# copy does not name the Bcc recipients, and the result says so.
 #
 # Known limits of 1.1.0, accepted for now:
 # * Daily send budgets come from core's guardrail usage limits: the

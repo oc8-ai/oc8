@@ -1,11 +1,33 @@
-"""Reading mail over JMAP (RFC 8621): folders, search, one mail, one
-attachment. The functions have the names, arguments and answers of their
+"""Mail over JMAP (RFC 8621): folders, search, one mail, one attachment,
+and sending, replying, forwarding, drafts, moving, the read flag and
+deleting. The functions have the names, arguments and answers of their
 IMAP twins in `mailbox.py`, so `tools.py` picks a module by the login's
 protocol and nothing above it can tell which one answered.
 
 What is shared with IMAP is reused, not copied: HTML to text, the 20,000
 character cut with its note, attachment names, the text codecs, the size
-limits and the error wording.
+limits and the error wording, and every message this capa writes: the
+MIME builders, Auto-Submitted, the 50-recipient limit, the attachment
+limits, the thread headers and Reply-To followed only on the sender's own
+domain. A reply or forward downloads the original's raw message and hands
+it to those builders.
+
+Sending (RFC 8621 §7):
+
+1. The RFC 5322 message, without a Bcc header, is uploaded.
+2. `Email/import` keeps it in Drafts, as `$draft` and `$seen`.
+3. `EmailSubmission/set` sends it with the identity for the sender address
+   and an explicit envelope: `mailFrom` is the sender address, `rcptTo`
+   exactly the To, Cc and Bcc the tool computed, which is what the approval
+   card showed. The server never derives recipients from headers, and an
+   identity's own Bcc is not added.
+4. On success the server moves it to Sent (`onSuccessUpdateEmail`) and
+   drops `$draft`; with `sent_folder = "-"`, or no Sent folder, it drops the
+   copy (`onSuccessDestroyEmail`).
+
+The copy in Sent does not name the Bcc recipients (on IMAP it does); the
+result says so. When the submission fails the mail is not sent and stays in
+Drafts, and the error says so.
 
 Ids:
 
@@ -25,33 +47,53 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from email.headerregistry import Address
+from email.message import EmailMessage
 from email.utils import format_datetime
 from typing import Any
 
 from . import jmap
 from .mailbox import (
+    _NOT_MARKED_NOTE,
     _TEXT_TYPES,
     DEFAULT_SEARCH_LIMIT,
     MAX_ATTACHMENT_BYTES,
     MAX_DECODE_BYTES,
+    MAX_MESSAGE_BYTES,
     MAX_SEARCH_LIMIT,
     MAX_TEXT_CHARS,
+    NO_DRAFTS_FOLDER,
+    NO_SENT_COPY,
+    NO_SENT_FOLDER_NOTE,
     Account,
     Guard,
     MailError,
+    Outgoing,
+    _attach,
+    _attachment_data,
     _attachment_name,
     _codec,
+    _draft_message,
+    _draft_result,
+    _forward_message,
     _imap_date,
+    _new_message,
     _one_line,
+    _readable_size,
+    _recipients,
+    _reply_from_raw,
     _size,
+    drafts_folder_of,
     html_to_text,
+    sent_folder_of,
     truncate,
 )
 from .webclient import WebClient
 
 _USING = [jmap.CORE, jmap.MAIL]
+_SEND_USING = [jmap.CORE, jmap.MAIL, jmap.SUBMISSION]
 #: A JMAP `Id` (RFC 8620 §1.2).
 _EMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,255}")
 #: The JMAP mailbox roles that IMAP reports as SPECIAL-USE flags (RFC 6154).
@@ -196,15 +238,20 @@ def _resolve(folders: Sequence[Mapping[str, Any]], folder: str) -> str:
     raise MailError(f"The folder {folder!r} does not exist.")
 
 
-def list_folders(account: Account, *, guard: Guard | None = None) -> list[dict[str, Any]]:
-    client, session, account_id = _open(account, guard)
+def _listed(folders: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The folders as `list_folders` (and IMAP) shows them."""
     return [
         {
             "name": found["name"],
             "special_use": [_SPECIAL_USE[found["role"]]] if found["role"] in _SPECIAL_USE else [],
         }
-        for found in _fetch_folders(client, session, account_id)
+        for found in folders
     ]
+
+
+def list_folders(account: Account, *, guard: Guard | None = None) -> list[dict[str, Any]]:
+    client, session, account_id = _open(account, guard)
+    return _listed(_fetch_folders(client, session, account_id))
 
 
 # --- what a mail shows ------------------------------------------------------
@@ -577,3 +624,472 @@ def get_attachment(
             content = data.decode("utf-8", "replace")
         result["text"], result["text_truncated"] = truncate(content)
     return result
+
+
+# --- writing: the parts -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Writer:
+    """What one writing call works with: its client and session, the mail
+    account, the folders, the identity it sends as (when it sends) and the
+    original's raw message (for a reply or forward)."""
+
+    client: WebClient
+    session: jmap.Session
+    account_id: str
+    folders: list[dict[str, Any]]
+    identity_id: str = ""
+    original: bytes | None = None
+
+
+def _pointer(value: str) -> str:
+    """`value` as one step of a JSON pointer (RFC 6901), for a patch."""
+    return value.replace("~", "~0").replace("/", "~1")
+
+
+def _set_error(arguments: Mapping[str, Any], key: str, item: str) -> str | None:
+    """The SetError type for `item` under `key` (`notCreated`, ...), if any."""
+    found = arguments.get(key)
+    entry = found.get(item) if isinstance(found, dict) else None
+    if entry is None:
+        return None
+    return jmap._error_type(entry.get("type") if isinstance(entry, dict) else None)
+
+
+def _writer(
+    account: Account, guard: Guard | None, *, sending: bool, original_id: str = ""
+) -> _Writer:
+    """Open the session and, in one request, read the folders, the
+    identities (when sending) and the original mail's blob and size (for a
+    reply, forward or reply draft), then download the original."""
+    client, session, account_id = _open(account, guard)
+    calls: list[tuple[str, dict[str, Any]]] = [_mailbox_call(account_id)]
+    using = _USING
+    if sending:
+        if jmap.SUBMISSION not in session.capabilities:
+            raise MailError("The JMAP server does not offer sending (submission).")
+        if session.account_for(jmap.SUBMISSION) != account_id:
+            raise MailError("The JMAP login has no mail account it may send from.")
+        using = _SEND_USING
+        calls.append(("Identity/get", {"accountId": account_id, "ids": None}))
+    if original_id:
+        calls.append(
+            (
+                "Email/get",
+                {
+                    "accountId": account_id,
+                    "ids": [original_id],
+                    "properties": ["id", "blobId", "size"],
+                },
+            )
+        )
+    answers = jmap.call(client, session, using, calls)
+    folders = _folders(_list(_answer(answers, "Mailbox/get")))
+    identity_id = ""
+    if sending:
+        found = jmap.identity_for(_list(_answer(answers, "Identity/get")), account.from_address)
+        if found is None:
+            raise MailError(jmap.NO_IDENTITY)
+        identity_id = found
+    original = None
+    if original_id:
+        emails = [e for e in _list(_answer(answers, "Email/get")) if e.get("id") == original_id]
+        if not emails:
+            raise MailError(_NOT_FOUND)
+        original = _download_original(client, session, account_id, emails[0])
+    return _Writer(client, session, account_id, folders, identity_id, original)
+
+
+def _download_original(
+    client: WebClient, session: jmap.Session, account_id: str, email: Mapping[str, Any]
+) -> bytes:
+    """The mail's raw message, refused above `MAX_MESSAGE_BYTES` by the
+    size the server gives and again while reading, as on IMAP."""
+    _readable_size(_int(email.get("size")))
+    blob_id = email.get("blobId")
+    if not isinstance(blob_id, str) or not blob_id:
+        raise MailError("The JMAP server gave no content for this mail.")
+    failure: MailError | None = None
+    raw = b""
+    try:
+        raw = jmap.download(client, session, account_id, blob_id, max_bytes=MAX_MESSAGE_BYTES)
+    except MailError as exc:
+        if "too large" not in str(exc):
+            raise
+        failure = MailError(
+            f"This mail is too large to read here (more than {_size(MAX_MESSAGE_BYTES)})."
+        )
+    if failure is not None:
+        # Raised outside the handler: no cause and no context.
+        raise failure
+    return raw
+
+
+def _original(writer: _Writer) -> bytes:
+    if writer.original is None:
+        raise MailError(_NOT_FOUND)
+    return writer.original
+
+
+def _drafts(writer: _Writer) -> tuple[str, str] | None:
+    """The Drafts folder's id and name, found as on IMAP: by its role, else
+    by a common name."""
+    name = drafts_folder_of(_listed(writer.folders))
+    for found in writer.folders:
+        if name is not None and found["name"] == name:
+            return str(found["id"]), name
+    return None
+
+
+def _sent(account: Account, writer: _Writer) -> tuple[str, str] | str:
+    """Where a sent mail's copy goes: the Sent folder's id and name, or the
+    note on why none is kept (empty when the login turned it off). The
+    login's `sent_folder`, else the folder found as on IMAP."""
+    if account.sent_folder == NO_SENT_COPY:
+        return ""
+    if account.sent_folder:
+        try:
+            return _resolve(writer.folders, account.sent_folder), account.sent_folder
+        except MailError:
+            return (
+                f"The folder {account.sent_folder!r} does not exist, so no copy of the "
+                "mail was kept. Set sent_folder on the login."
+            )
+    name = sent_folder_of(_listed(writer.folders))
+    if name is None:
+        return NO_SENT_FOLDER_NOTE
+    return _resolve(writer.folders, name), name
+
+
+def _import(writer: _Writer, msg: EmailMessage, mailbox_id: str, *, refused: str) -> str:
+    """Upload `msg` and keep it in `mailbox_id` as a read draft; its new
+    mail id. `refused` is the error when the server will not keep it, its
+    `{kind}` replaced by the reason."""
+    blob_id = jmap.upload(
+        writer.client, writer.session, writer.account_id, msg.as_bytes(), "message/rfc822"
+    )
+    spec = {
+        "blobId": blob_id,
+        "mailboxIds": {mailbox_id: True},
+        "keywords": {"$draft": True, "$seen": True},
+    }
+    answers = jmap.call(
+        writer.client,
+        writer.session,
+        _USING,
+        [("Email/import", {"accountId": writer.account_id, "emails": {"m": spec}})],
+    )
+    result = _answer(answers, "Email/import")
+    kind = _set_error(result, "notCreated", "m")
+    created = result.get("created")
+    entry = created.get("m") if isinstance(created, dict) else None
+    email_id = entry.get("id") if isinstance(entry, dict) else None
+    if kind is not None or not isinstance(email_id, str) or not _EMAIL_ID.fullmatch(email_id):
+        raise MailError(refused.replace("{kind}", kind or "no answer"))
+    return email_id
+
+
+def _refusal(kind: str, account: Account) -> str:
+    """Why the server refused a submission, in our words."""
+    if kind in ("forbiddenFrom", "forbiddenMailFrom"):
+        return f"The JMAP server does not let this login send as {account.from_address} ({kind})."
+    if kind in ("invalidRecipients", "noRecipients", "tooManyRecipients"):
+        return f"The JMAP server refused the recipients ({kind})."
+    return f"The JMAP server refused to send the mail ({kind})."
+
+
+def _submit(
+    account: Account, writer: _Writer, msg: EmailMessage, recipients: Outgoing
+) -> dict[str, Any]:
+    """Send `msg` to exactly `recipients`, as `mailbox._deliver` does over
+    SMTP, and answer as it does."""
+    del msg["Bcc"]  # never in what is sent or kept; the envelope carries Bcc
+    drafts = _drafts(writer)
+    if drafts is None:
+        raise MailError(
+            "This mailbox has no Drafts folder, which JMAP needs to send a mail. "
+            "Create one in the mail program."
+        )
+    drafts_id, drafts_name = drafts
+    sent = _sent(account, writer)
+    email_id = _import(
+        writer,
+        msg,
+        drafts_id,
+        refused="The JMAP server refused to keep the mail for sending ({kind}). Nothing was sent.",
+    )
+    envelope = {
+        "mailFrom": {"email": account.from_address, "parameters": None},
+        "rcptTo": [{"email": address, "parameters": None} for address in recipients.everyone],
+    }
+    submission: dict[str, Any] = {
+        "accountId": writer.account_id,
+        "create": {
+            "s": {"identityId": writer.identity_id, "emailId": email_id, "envelope": envelope}
+        },
+    }
+    if isinstance(sent, tuple):
+        patch: dict[str, Any] = {"keywords/$draft": None}
+        if sent[0] != drafts_id:
+            patch[f"mailboxIds/{_pointer(drafts_id)}"] = None
+            patch[f"mailboxIds/{_pointer(sent[0])}"] = True
+        submission["onSuccessUpdateEmail"] = {"#s": patch}
+    else:
+        submission["onSuccessDestroyEmail"] = ["#s"]
+    left = f"It is left in the folder {drafts_name!r}"
+    failure: MailError | None = None
+    answers: list[tuple[str, dict[str, Any]]] = []
+    try:
+        answers = jmap.call(
+            writer.client, writer.session, _SEND_USING, [("EmailSubmission/set", submission)]
+        )
+    except MailError as exc:
+        failure = MailError(
+            f"The mail may not have been sent: {exc} {left}; look in the Sent folder "
+            "before sending it again."
+        )
+    if failure is not None:
+        # Raised outside the handler: no cause and no context.
+        raise failure
+    result = _answer(answers, "EmailSubmission/set")
+    kind = _set_error(result, "notCreated", "s")
+    if kind is not None:
+        raise MailError(f"{_refusal(kind, account)} The mail was not sent. {left}.")
+    created = result.get("created")
+    if not isinstance(created, dict) or "s" not in created:
+        raise MailError(
+            f"The JMAP server did not confirm sending, so the mail may not have been sent. "
+            f"{left}; look in the Sent folder before sending it again."
+        )
+    out: dict[str, Any] = {
+        "status": "sent",
+        "message_id": str(msg["Message-ID"]),
+        "recipients": len(recipients.everyone),
+    }
+    moved = next((args for name, args in answers if name == "Email/set"), {})
+    notes: list[str] = []
+    if isinstance(sent, tuple):
+        updated = moved.get("updated")
+        if isinstance(updated, dict) and email_id in updated:
+            out["sent_folder"] = sent[1]
+            if recipients.bcc:
+                notes.append("On JMAP the copy in Sent does not name the Bcc recipients.")
+        else:
+            notes.append(
+                f"The mail was sent, but it could not be moved to {sent[1]!r}; "
+                f"it is still in {drafts_name!r}."
+            )
+    else:
+        if sent:
+            notes.append(sent)
+        destroyed = moved.get("destroyed")
+        if not (isinstance(destroyed, list) and email_id in destroyed):
+            notes.append(
+                f"The mail was sent, but its copy could not be removed from {drafts_name!r}."
+            )
+    if notes:
+        out["note"] = " ".join(notes)
+    return out
+
+
+def _change(
+    client: WebClient,
+    session: jmap.Session,
+    account_id: str,
+    mail_id: str,
+    arguments: dict[str, Any],
+    refused: str,
+) -> None:
+    """One `Email/set` on `mail_id`: an update patch or a destroy. A mail
+    that is not there is the IMAP "not found"; anything else `refused`."""
+    answers = jmap.call(
+        client, session, _USING, [("Email/set", {"accountId": account_id, **arguments})]
+    )
+    result = _answer(answers, "Email/set")
+    if "destroy" in arguments:
+        done, failed = result.get("destroyed"), "notDestroyed"
+    else:
+        done, failed = result.get("updated"), "notUpdated"
+    if isinstance(done, list | dict) and mail_id in done:
+        return
+    if _set_error(result, failed, mail_id) == "notFound":
+        raise MailError(_NOT_FOUND)
+    raise MailError(refused)
+
+
+def _mark_answered(writer: _Writer, mail_id: str) -> str:
+    """Mark the answered mail `$answered` and `$seen`, as on IMAP; the reply
+    is already out, so a failure is a note, never an error."""
+    try:
+        _change(
+            writer.client,
+            writer.session,
+            writer.account_id,
+            mail_id,
+            {"update": {mail_id: {"keywords/$answered": True, "keywords/$seen": True}}},
+            "The server refused to change the mail's flags.",
+        )
+    except Exception:
+        return _NOT_MARKED_NOTE
+    return ""
+
+
+# --- writing: the tools -----------------------------------------------------
+
+
+def send(
+    account: Account,
+    *,
+    to: Sequence[str],
+    subject: str,
+    body: str,
+    cc: Sequence[str] | None = None,
+    bcc: Sequence[str] | None = None,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    recipients = _recipients(to, cc, bcc)
+    files = _attachment_data(attachments)
+    msg = _new_message(account, recipients, subject, body)
+    _attach(msg, files)
+    return _submit(account, _writer(account, guard, sending=True), msg, recipients)
+
+
+def reply(
+    account: Account,
+    mail_id: str,
+    *,
+    body: str,
+    reply_all: bool = False,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Answer a mail as `mailbox.reply` does, then mark it answered and read."""
+    mail_id = _mail_id(mail_id)
+    writer = _writer(account, guard, sending=True, original_id=mail_id)
+    msg, recipients, note = _reply_from_raw(
+        account, _original(writer), body=body, reply_all=reply_all, attachments=attachments
+    )
+    result = _submit(account, writer, msg, recipients)
+    marked = _mark_answered(writer, mail_id)
+    if marked:
+        note = " ".join(n for n in (note, marked) if n)
+    if note:
+        result["note"] = " ".join(n for n in (note, result.get("note")) if n)
+    return result
+
+
+def forward(
+    account: Account,
+    mail_id: str,
+    *,
+    to: Sequence[str],
+    body: str = "",
+    cc: Sequence[str] | None = None,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Send a mail on, attached whole, as `mailbox.forward` does."""
+    recipients = _recipients(to, cc, None)
+    files = _attachment_data(attachments)
+    mail_id = _mail_id(mail_id)
+    writer = _writer(account, guard, sending=True, original_id=mail_id)
+    msg = _forward_message(account, _original(writer), recipients, body, files)
+    return _submit(account, writer, msg, recipients)
+
+
+def draft(
+    account: Account,
+    *,
+    body: str,
+    reply_to: str = "",
+    reply_all: bool = False,
+    to: Sequence[str] | None = None,
+    subject: str = "",
+    cc: Sequence[str] | None = None,
+    bcc: Sequence[str] | None = None,
+    attachments: Sequence[Mapping[str, Any]] | None = None,
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Keep a mail as a draft in the Drafts folder, as `mailbox.draft`
+    does: `$draft` and `$seen`, its Bcc kept, nothing sent, never another
+    folder."""
+    reply_id = _mail_id(reply_to) if reply_to else ""
+
+    def build(original: bytes | None) -> tuple[EmailMessage, Outgoing, str]:
+        return _draft_message(
+            account,
+            original,
+            body=body,
+            reply_all=reply_all,
+            to=to,
+            subject=subject,
+            cc=cc,
+            bcc=bcc,
+            attachments=attachments,
+        )
+
+    # A new draft is checked before any request, as on IMAP.
+    built = None if reply_id else build(None)
+    writer = _writer(account, guard, sending=False, original_id=reply_id)
+    msg, recipients, note = built or build(writer.original)
+    drafts = _drafts(writer)
+    if drafts is None:
+        raise MailError(NO_DRAFTS_FOLDER)
+    _import(
+        writer,
+        msg,
+        drafts[0],
+        refused=f"The server refused to keep the draft in {drafts[1]!r} ({{kind}}).",
+    )
+    return _draft_result(msg, recipients, drafts[1], note)
+
+
+def move(
+    account: Account, mail_id: str, folder: str, *, guard: Guard | None = None
+) -> dict[str, Any]:
+    """Put the mail in `folder` and no other (JMAP keeps its id)."""
+    mail_id = _mail_id(mail_id)
+    client, session, account_id = _open(account, guard)
+    target = _resolve(_fetch_folders(client, session, account_id), folder)
+    _change(
+        client,
+        session,
+        account_id,
+        mail_id,
+        {"update": {mail_id: {"mailboxIds": {target: True}}}},
+        "The server refused to move the mail.",
+    )
+    return {"status": "moved", "folder": folder, "id": mail_id}
+
+
+def mark_read(
+    account: Account, mail_id: str, read: bool = True, *, guard: Guard | None = None
+) -> dict[str, Any]:
+    mail_id = _mail_id(mail_id)
+    client, session, account_id = _open(account, guard)
+    _change(
+        client,
+        session,
+        account_id,
+        mail_id,
+        {"update": {mail_id: {"keywords/$seen": True if read else None}}},
+        "The server refused to change the mail's flags.",
+    )
+    return {"status": "marked read" if read else "marked unread", "id": mail_id}
+
+
+def delete(account: Account, mail_id: str, *, guard: Guard | None = None) -> dict[str, Any]:
+    """Delete the mail for good (`Email/set destroy`), as IMAP's UID EXPUNGE."""
+    mail_id = _mail_id(mail_id)
+    client, session, account_id = _open(account, guard)
+    _change(
+        client,
+        session,
+        account_id,
+        mail_id,
+        {"destroy": [mail_id]},
+        "The server refused to delete the mail.",
+    )
+    return {"status": "deleted", "id": mail_id}

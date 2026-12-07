@@ -39,17 +39,17 @@ def _account() -> Account:
 
 
 def _mail(account: Account) -> ModuleType:
-    """The module that reads this login's mail: `jmap_mail` for JMAP,
-    `mailbox` for IMAP and POP3. Both have the same functions, arguments
-    and answers."""
+    """The module that works this login's mail: `jmap_mail` for JMAP,
+    `mailbox` for IMAP, POP3 and SMTP. Both have the same functions,
+    arguments and answers."""
     return jmap_mail if account.incoming_protocol == "jmap" else mailbox
 
 
-async def _run(fn: str | Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Run `fn` with the login in a thread. A name is looked up in the
-    login's module (`_mail`); a function is run as it is."""
+async def _run(fn: str, *args: Any, **kwargs: Any) -> Any:
+    """Run the function `fn` of the login's module (`_mail`) with the login,
+    in a thread."""
     account = _account()
-    work = getattr(_mail(account), fn) if isinstance(fn, str) else fn
+    work = getattr(_mail(account), fn)
     try:
         return await asyncio.to_thread(work, account, *args, **kwargs)
     except MailError:
@@ -143,7 +143,7 @@ async def mail_get_attachment(args: dict[str, Any]) -> Any:
 
 async def mail_send(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.send,
+        "send",
         to=_list(args, "to", required=True),
         cc=_list(args, "cc"),
         bcc=_list(args, "bcc"),
@@ -155,7 +155,7 @@ async def mail_send(args: dict[str, Any]) -> Any:
 
 async def mail_reply(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.reply,
+        "reply",
         _text(args, "id", required=True),
         body=_text(args, "body", required=True),
         reply_all=_bool(args, "reply_all", False),
@@ -166,7 +166,7 @@ async def mail_reply(args: dict[str, Any]) -> Any:
 async def mail_draft(args: dict[str, Any]) -> Any:
     reply_to = _text(args, "reply_to")
     return await _run(
-        mailbox.draft,
+        "draft",
         body=_text(args, "body", required=True),
         reply_to=reply_to,
         reply_all=_bool(args, "reply_all", False),
@@ -180,7 +180,7 @@ async def mail_draft(args: dict[str, Any]) -> Any:
 
 async def mail_forward(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.forward,
+        "forward",
         _text(args, "id", required=True),
         to=_list(args, "to", required=True),
         cc=_list(args, "cc"),
@@ -191,18 +191,16 @@ async def mail_forward(args: dict[str, Any]) -> Any:
 
 async def mail_move(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.move, _text(args, "id", required=True), _text(args, "folder", required=True)
+        "move", _text(args, "id", required=True), _text(args, "folder", required=True)
     )
 
 
 async def mail_mark_read(args: dict[str, Any]) -> Any:
-    return await _run(
-        mailbox.mark_read, _text(args, "id", required=True), _bool(args, "read", True)
-    )
+    return await _run("mark_read", _text(args, "id", required=True), _bool(args, "read", True))
 
 
 async def mail_delete(args: dict[str, Any]) -> Any:
-    return await _run(mailbox.delete, _text(args, "id", required=True))
+    return await _run("delete", _text(args, "id", required=True))
 
 
 _ID = {
@@ -235,8 +233,9 @@ _ATTACHMENTS = {
 _POP3 = " On a POP3 mailbox this tool is not available."
 _LIMITS = (
     " At most 50 recipients. The mail is marked Auto-Submitted (auto-replied for a "
-    "reply, auto-generated otherwise). On IMAP a copy is kept in the Sent folder, unless "
-    "the login turns that off or the provider keeps its own; a note says when none was kept."
+    "reply, auto-generated otherwise). On IMAP and JMAP a copy is kept in the Sent folder, "
+    "unless the login turns that off or the provider keeps its own; a note says when none "
+    "was kept."
 )
 
 TOOLS: list[Tool] = [

@@ -1280,10 +1280,14 @@ def _imap_raw(
     return items[0][1]
 
 
-def _imap_message(conn: imaplib.IMAP4, mail_id: ImapId) -> bytes:
-    size = _imap_size(conn, mail_id.uid)
+def _readable_size(size: int) -> None:
+    """Refuse a whole mail larger than `MAX_MESSAGE_BYTES` before reading it."""
     if size > MAX_MESSAGE_BYTES:
         raise MailError(f"This mail is too large to read here ({_size(size)}).")
+
+
+def _imap_message(conn: imaplib.IMAP4, mail_id: ImapId) -> bytes:
+    _readable_size(_imap_size(conn, mail_id.uid))
     return _imap_raw(conn, mail_id.uid)
 
 
@@ -2248,6 +2252,28 @@ def _reply_message(
     """A reply to `mail_id` as `reply` sends it -- and `draft` keeps it:
     the message, whom it goes to and a note about the target."""
     raw, _, _ = _with_message(account, guard, mail_id)
+    return _reply_from_raw(
+        account,
+        raw,
+        body=body,
+        reply_all=reply_all,
+        attachments=attachments,
+        auto_submitted=auto_submitted,
+    )
+
+
+def _reply_from_raw(
+    account: Account,
+    raw: bytes,
+    *,
+    body: str,
+    reply_all: bool,
+    attachments: Sequence[Mapping[str, Any]] | None,
+    auto_submitted: str = AUTO_REPLIED,
+) -> tuple[EmailMessage, Outgoing, str]:
+    """A reply to the mail `raw`, built without any server: the message,
+    whom it goes to and a note about the target. IMAP/POP3 and JMAP both
+    build their replies here."""
     original = parse(raw)
     own = account.own_addresses
 
@@ -2356,6 +2382,19 @@ def forward(
     recipients = _recipients(to, cc, None)
     files = _attachment_data(attachments)
     raw, _, _ = _with_message(account, guard, mail_id)
+    msg = _forward_message(account, raw, recipients, body, files)
+    return _deliver(account, guard, msg, recipients)
+
+
+def _forward_message(
+    account: Account,
+    raw: bytes,
+    recipients: Outgoing,
+    body: str,
+    files: list[tuple[str, str, bytes]],
+) -> EmailMessage:
+    """The mail `raw` forwarded, built without any server: attached whole
+    below `body`, `files` after it, all within the attachment limit."""
     if len(raw) > MAX_ATTACHMENT_BYTES:
         raise MailError(f"This mail is {_size(len(raw))}, too large to forward.")
     extra = sum(len(data) for _, _, data in files)
@@ -2368,7 +2407,7 @@ def forward(
     msg = _new_message(account, recipients, _prefixed("Fwd:", _header(original, "Subject")), body)
     msg.add_attachment(original)
     _attach(msg, files)
-    return _deliver(account, guard, msg, recipients)
+    return msg
 
 
 #: The note on a draft when the mailbox has no folder to keep it in.
@@ -2404,23 +2443,18 @@ def draft(
     into the inbox (where it would read as received) or into an outbox
     some providers send from."""
     _need_imap(account, "Keeping a draft")
-    if reply_to:
-        msg, recipients, note = _reply_message(
-            account,
-            guard,
-            reply_to,
-            body=body,
-            reply_all=reply_all,
-            attachments=attachments,
-            auto_submitted="",
-        )
-    else:
-        recipients = _recipients(to, cc, bcc)
-        msg = _new_message(account, recipients, subject, body, auto_submitted="")
-        _attach(msg, _attachment_data(attachments))
-        note = ""
-    if recipients.bcc:
-        msg["Bcc"] = ", ".join(recipients.bcc)
+    original = _with_message(account, guard, reply_to)[0] if reply_to else None
+    msg, recipients, note = _draft_message(
+        account,
+        original,
+        body=body,
+        reply_all=reply_all,
+        to=to,
+        subject=subject,
+        cc=cc,
+        bcc=bcc,
+        attachments=attachments,
+    )
     with imap_session(account, guard) as conn:
         target = drafts_folder_of(_folders(conn))
         if target is None:
@@ -2434,9 +2468,50 @@ def draft(
             ),
             f"The server refused to keep the draft in {target!r}.",
         )
+    return _draft_result(msg, recipients, target, note)
+
+
+def _draft_message(
+    account: Account,
+    original: bytes | None,
+    *,
+    body: str,
+    reply_all: bool,
+    to: Sequence[str] | None,
+    subject: str,
+    cc: Sequence[str] | None,
+    bcc: Sequence[str] | None,
+    attachments: Sequence[Mapping[str, Any]] | None,
+) -> tuple[EmailMessage, Outgoing, str]:
+    """A draft, built without any server: a reply to the mail `original`
+    when there is one, else a new mail; no Auto-Submitted, and its Bcc kept
+    as a mail program keeps it. IMAP and JMAP both build drafts here."""
+    if original is not None:
+        msg, recipients, note = _reply_from_raw(
+            account,
+            original,
+            body=body,
+            reply_all=reply_all,
+            attachments=attachments,
+            auto_submitted="",
+        )
+    else:
+        recipients = _recipients(to, cc, bcc)
+        msg = _new_message(account, recipients, subject, body, auto_submitted="")
+        _attach(msg, _attachment_data(attachments))
+        note = ""
+    if recipients.bcc:
+        msg["Bcc"] = ", ".join(recipients.bcc)
+    return msg, recipients, note
+
+
+def _draft_result(
+    msg: EmailMessage, recipients: Outgoing, folder: str, note: str
+) -> dict[str, Any]:
+    """What `draft` answers, on IMAP and JMAP alike."""
     result: dict[str, Any] = {
         "status": "draft_saved",
-        "folder": target,
+        "folder": folder,
         "message_id": str(msg["Message-ID"]),
         "to": [*recipients.to],
         "cc": [*recipients.cc],

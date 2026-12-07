@@ -534,15 +534,31 @@ def upload(
 # --- the connection test ----------------------------------------------------
 
 
-def _sends_as(identities: Sequence[Any], address: str) -> bool:
-    """Whether an identity sends as `address` (or as `*@its domain`)."""
+def identity_for(identities: Sequence[Any], address: str) -> str | None:
+    """The id of the identity that sends as `address`: one with exactly that
+    address, else one for `*@its domain`; None when there is neither."""
     address = address.lower()
     wildcard = "*@" + address.rsplit("@", 1)[-1]
+    found: dict[str, str] = {}
     for identity in identities:
-        email = identity.get("email") if isinstance(identity, dict) else None
-        if isinstance(email, str) and email.strip().lower() in (address, wildcard):
-            return True
-    return False
+        if not isinstance(identity, dict):
+            continue
+        email, identity_id = identity.get("email"), identity.get("id")
+        if isinstance(email, str) and isinstance(identity_id, str) and identity_id:
+            found.setdefault(email.strip().lower(), identity_id)
+    return found.get(address) or found.get(wildcard)
+
+
+def _sends_as(identities: Sequence[Any], address: str) -> bool:
+    """Whether an identity sends as `address` (or as `*@its domain`)."""
+    return identity_for(identities, address) is not None
+
+
+#: When no identity sends as the sender address (`check` and sending).
+NO_IDENTITY = (
+    "The JMAP server has no sending identity for the sender address; "
+    "add one there or use an address it has."
+)
 
 
 def _account_offers(session: Session, account_id: str, capability: str) -> bool:
@@ -586,10 +602,7 @@ def check(account: Account, *, guard: Guard | None) -> str:
         for identity in args["list"]
     ]
     if not _sends_as(identities, account.from_address):
-        raise MailError(
-            "The JMAP server has no sending identity for the sender address; "
-            "add one there or use an address it has."
-        )
+        raise MailError(NO_IDENTITY)
     label = f"JMAP at {urlsplit(session.api_url).hostname or ''}"
     if CALENDARS in session.capabilities:
         label += " · calendars"
