@@ -1,0 +1,179 @@
+"""Flow spec v2: agent and approval stages, joins, and result templates."""
+
+import copy
+import uuid
+from typing import Any
+
+import pytest
+
+from oc8.collab.flow_spec import FlowSpecError, parse_flow_spec, template_paths
+
+DEPT = str(uuid.uuid4())
+AGENT = str(uuid.uuid4())
+
+
+def _spec(*stages: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": "f",
+        "version": "1.0.0",
+        "trigger": {"event": "sales.deal.won", "from_department_id": DEPT},
+        "stages": list(stages),
+    }
+
+
+def _handoff(stage_id: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": stage_id,
+        "handoff": {"type": "t", "to_department_id": DEPT},
+        **extra,
+    }
+
+
+def _agent(stage_id: str, **extra: Any) -> dict[str, Any]:
+    body = {
+        "agent_id": AGENT,
+        "instruction": "Assess {{customer}}",
+        "result_fields": [{"name": "risk", "type": "number"}],
+    }
+    return {"id": stage_id, "kind": "agent", "agent": body, **extra}
+
+
+def _approval(stage_id: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": stage_id,
+        "kind": "approval",
+        "approval": {"department_id": DEPT, "title": "Go?"},
+        **extra,
+    }
+
+
+def test_old_spec_without_kind_still_parses() -> None:
+    spec = parse_flow_spec(
+        _spec(
+            {
+                "id": "kickoff",
+                "handoff": {
+                    "type": "project.kickoff",
+                    "to_department_id": DEPT,
+                    "gate": "approval",
+                    "payload_map": {"customer": "$.customer"},
+                },
+            },
+            _handoff("build", after="kickoff.completed"),
+            _handoff("invoice", after="build.completed"),
+        )
+    )
+    assert [s.kind for s in spec.stages] == ["handoff"] * 3
+    assert spec.stages[1].triggers() == ["kickoff.completed"]
+    assert spec.stages[0].triggers() == []
+    assert not spec.stages[1].joins_all()
+
+
+def test_agent_stage_needs_matching_body() -> None:
+    with pytest.raises(FlowSpecError):
+        parse_flow_spec(_spec({"id": "a", "kind": "agent"}))
+    with pytest.raises(FlowSpecError):
+        parse_flow_spec(_spec({**_agent("a"), "handoff": _handoff("x")["handoff"]}))
+    with pytest.raises(FlowSpecError):
+        parse_flow_spec(_spec({"id": "p", "kind": "approval", "agent": _agent("p")["agent"]}))
+    with pytest.raises(FlowSpecError):
+        parse_flow_spec(_spec({"id": "h", "kind": "handoff"}))
+    parse_flow_spec(_spec(_agent("a"), _approval("p")))
+
+
+def test_after_and_after_all_are_exclusive() -> None:
+    with pytest.raises(FlowSpecError, match="after_all"):
+        parse_flow_spec(
+            _spec(
+                _agent("a"),
+                _approval("p"),
+                _handoff("j", after="a.completed", after_all=["p.approved"]),
+            )
+        )
+
+
+def test_after_refers_to_known_stage_and_valid_outcome() -> None:
+    with pytest.raises(FlowSpecError, match=r"assess\.approved"):
+        parse_flow_spec(_spec(_agent("assess"), _handoff("h", after="assess.approved")))
+    with pytest.raises(FlowSpecError, match=r"ghost\.completed"):
+        parse_flow_spec(_spec(_handoff("h", after="ghost.completed")))
+    with pytest.raises(FlowSpecError, match="after_all"):
+        parse_flow_spec(_spec(_agent("a"), _handoff("h", after_all=[])))
+    spec = parse_flow_spec(
+        _spec(
+            _agent("a"),
+            _approval("p"),
+            _handoff("h1", after=["a.completed", "a.failed", "a.skipped"]),
+            _handoff("h2", after_all=["a.completed", "p.approved"]),
+        )
+    )
+    assert spec.stages[2].triggers() == ["a.completed", "a.failed", "a.skipped"]
+    assert spec.stages[3].joins_all()
+
+
+def test_cycle_is_rejected() -> None:
+    with pytest.raises(FlowSpecError, match="cycle"):
+        parse_flow_spec(
+            _spec(_handoff("a", after="b.completed"), _handoff("b", after="a.completed"))
+        )
+
+
+def test_duplicate_stage_ids_are_rejected() -> None:
+    with pytest.raises(FlowSpecError, match="twice"):
+        parse_flow_spec(_spec(_handoff("a"), _handoff("a")))
+
+
+def test_result_fields_reuse_batch_rules() -> None:
+    many = [{"name": f"f{i}", "type": "string"} for i in range(11)]
+    with pytest.raises(FlowSpecError):
+        parse_flow_spec(
+            _spec({**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": many}})
+        )
+    with pytest.raises(FlowSpecError):
+        parse_flow_spec(
+            _spec({**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": []}})
+        )
+    fields = [
+        {"name": "s", "type": "string"},
+        {"name": "n", "type": "number"},
+        {"name": "b", "type": "boolean"},
+        {"name": "d", "type": "date"},
+        {"name": "c", "type": "choice", "options": ["x", "y"]},
+    ]
+    parse_flow_spec(
+        _spec({**_agent("a"), "agent": {**_agent("a")["agent"], "result_fields": fields}})
+    )
+
+
+def test_template_placeholders_must_exist() -> None:
+    def with_instruction(text: str) -> dict[str, Any]:
+        later = _agent("b", after="a.completed")
+        later["agent"] = {**later["agent"], "instruction": text}
+        return _spec(_agent("a"), later)
+
+    parse_flow_spec(with_instruction("Risk {{stages.a.result.risk}} for {{anything}}"))
+    with pytest.raises(FlowSpecError, match="x"):
+        parse_flow_spec(with_instruction("{{stages.x.result.y}}"))
+    with pytest.raises(FlowSpecError, match="nope"):
+        parse_flow_spec(with_instruction("{{stages.a.result.nope}}"))
+    # approval title/detail are checked too, and the stage must be an agent stage
+    bad = _spec(_agent("a"), _approval("p", after="a.completed"))
+    bad["stages"][1]["approval"]["detail"] = "{{ stages.p.result.z }}"
+    with pytest.raises(FlowSpecError, match="not an agent stage"):
+        parse_flow_spec(bad)
+    ok = copy.deepcopy(bad)
+    ok["stages"][1]["approval"]["detail"] = "Risk {{ stages.a.result.risk }}"
+    parse_flow_spec(ok)
+
+
+def test_approval_expiry_bounds() -> None:
+    for hours in (0, 721):
+        spec = _approval("p")
+        spec["approval"]["expires_after_hours"] = hours
+        with pytest.raises(FlowSpecError):
+            parse_flow_spec(_spec(spec))
+    assert parse_flow_spec(_spec(_approval("p"))).stages[0].approval.expires_after_hours == 72  # type: ignore[union-attr]
+
+
+def test_template_paths() -> None:
+    assert template_paths("a {{ x }} b {{stages.a.result.r}}") == ["x", "stages.a.result.r"]
