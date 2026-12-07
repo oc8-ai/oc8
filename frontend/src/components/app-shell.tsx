@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
 import { MobileNavContext } from "@/components/mobile-nav-context";
+import { InstallHint } from "@/components/install-hint";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
 import {
   MOBILE_TAB_BAR_BOTTOM_INSET,
@@ -1246,6 +1247,12 @@ export function AppShell() {
                 "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
             )}
           >
+            {/* At the top of the page, in its flow: it covers neither the tab
+              bar nor anything on the page. Not on the Copilot, whose chat
+              needs the phone's whole height for the conversation. */}
+            {pathname !== "/copilot" && (
+              <InstallHint className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"} />
+            )}
             <EditionBanners />
             <EditionCapabilityGate path={pathname}>
               <Outlet />

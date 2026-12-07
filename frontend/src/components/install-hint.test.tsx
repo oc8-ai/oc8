@@ -1,0 +1,154 @@
+// The one-time hint to install oc8 on a phone: shown once, never when already
+// installed or framed, gone for good after it is dismissed.
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { INSTALL_HINT_DISMISSED_KEY, InstallHint } from "@/components/install-hint";
+import { LanguageProvider } from "@/lib/i18n";
+
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+const IPAD_AS_MAC =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+const ANDROID =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+
+const IOS_EN = "Tap Share → Add to Home Screen to get notifications.";
+const IOS_DE = "Tippe auf Teilen → Zum Home-Bildschirm, damit du Benachrichtigungen bekommst.";
+
+/** A device: its width, user agent, touch points and whether oc8 runs as
+ *  the installed app. */
+function device({
+  width = 390,
+  ua = IPHONE,
+  touch = 5,
+  standalone = false,
+}: { width?: number; ua?: string; touch?: number; standalone?: boolean } = {}) {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query.includes("display-mode: standalone")
+        ? standalone
+        : query.includes("max-width: 767px")
+          ? width < 768
+          : false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
+  Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: touch });
+}
+
+function renderHint() {
+  return render(<InstallHint />);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("InstallHint", () => {
+  it("shows the iOS steps once on a phone and is gone for good after dismissal", () => {
+    device();
+    const first = renderHint();
+    expect(screen.getByText(IOS_EN)).toBeInTheDocument();
+    // iOS has no install prompt to offer: only the steps.
+    expect(screen.queryByRole("button", { name: "Install" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(IOS_EN)).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(INSTALL_HINT_DISMISSED_KEY)).not.toBeNull();
+
+    first.unmount();
+    renderHint();
+    expect(screen.queryByText(IOS_EN)).not.toBeInTheDocument();
+  });
+
+  it("speaks German with du", async () => {
+    device();
+    window.localStorage.setItem("oc8-lang", "de");
+    render(
+      <LanguageProvider>
+        <InstallHint />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByText(IOS_DE)).toBeInTheDocument();
+  });
+
+  it("knows an iPad that reports itself as a Mac by its touch screen", () => {
+    device({ ua: IPAD_AS_MAC, touch: 5, width: 700 });
+    renderHint();
+    expect(screen.getByText(IOS_EN)).toBeInTheDocument();
+  });
+
+  it("does not show on desktop widths", () => {
+    device({ width: 1280 });
+    renderHint();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("does not show in the installed app", () => {
+    device({ standalone: true });
+    renderHint();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("does not show in iOS's installed app (navigator.standalone)", () => {
+    device();
+    Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+    try {
+      renderHint();
+      expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    } finally {
+      delete (navigator as Navigator & { standalone?: boolean }).standalone;
+    }
+  });
+
+  it("does not show inside a frame", () => {
+    device();
+    vi.spyOn(window, "top", "get").mockReturnValue({} as Window);
+    renderHint();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("shows nothing on other browsers until they offer to install", () => {
+    device({ ua: ANDROID, touch: 5 });
+    renderHint();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("offers the browser's install prompt once it was offered, then never again", async () => {
+    device({ ua: ANDROID, touch: 5 });
+    const prompt = vi.fn(() => Promise.resolve());
+    const event = Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+      prompt,
+      userChoice: Promise.resolve({ outcome: "accepted" as const }),
+    });
+    const first = renderHint();
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    // Held back from the browser's own banner while the hint offers it.
+    expect(event.defaultPrevented).toBe(true);
+    expect(screen.getByText("Install oc8 on your phone to get notifications.")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    });
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+
+    first.unmount();
+    renderHint();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+});
