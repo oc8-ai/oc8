@@ -4010,6 +4010,9 @@ msgstr "Letzte Aktion"
 msgid "Last checked {time}"
 msgstr ""
 
+msgid "Last message {time}"
+msgstr ""
+
 msgid "Last permission check: {when} · {status}"
 msgstr ""
 
@@ -4911,6 +4914,11 @@ msgstr ""
 
 msgid "No member has connected an account yet."
 msgstr "Noch kein Mitglied hat ein Konto verbunden."
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "No message yet"
+msgstr "Noch kein Verbrauch erfasst."
 
 #, fuzzy
 #| msgid "The call could not be made."
