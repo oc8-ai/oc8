@@ -202,15 +202,28 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
 async def fire_stages(
     db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stages: list[Stage]
 ) -> None:
-    """Fire stages `settle` returned, through the firer of each one's kind."""
+    """Fire stages `settle` returned, through the firer of each one's kind.
+
+    A stage that cannot fire (no firer for its kind, or the firer raises
+    `FlowError`) settles as `failed` with the reason, so the transition that
+    triggered it (a handoff completed, an approval decided) still stands.
+
+    Firers run inside the caller's transaction and must not commit: the
+    caller holds the flow run's lock and commits. A firer that needs a
+    committing call, such as `enqueue_run`, defers it to after commit.
+    """
     for stage in stages:
         if run.status != "running":
             return  # an earlier stage's failure ended the run
         firer = FIRERS.get(stage.kind)
-        if firer is None:
-            await _apply_outcome(db, run, spec, stage, "failed", error="stage kind not available")
-            continue
-        await firer(db, run, spec, stage)
+        error = "stage kind not available"
+        if firer is not None:
+            try:
+                await firer(db, run, spec, stage)
+                continue
+            except FlowError as exc:
+                error = str(exc)
+        await _apply_outcome(db, run, spec, stage, "failed", error=error)
 
 
 async def _advance(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> None:
@@ -280,6 +293,8 @@ async def record_outcome(
     already settled, an unknown stage and a run that is no longer running
     are ignored. The caller commits.
     """
+    if outcome == "skipped":
+        raise FlowError("only the flow engine skips a stage")
     run = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
     if run is None or run.status != "running":
         return

@@ -17,6 +17,7 @@ from oc8.auth import get_identity_provider
 from oc8.collab import flow_engine
 from oc8.collab.flow_context import stage_state
 from oc8.collab.flow_engine import (
+    FlowError,
     on_handoff_completed,
     record_outcome,
     stages_by_outcome,
@@ -401,3 +402,66 @@ async def test_run_started_before_stage_states_still_advances(
         await on_handoff_completed(db, handoff)
         assert _status(run, "kickoff") == "completed"
         assert _status(run, "build") == "waiting" and run.current_stages == ["build"]
+
+
+async def test_firer_error_fails_stage_without_breaking_the_route(
+    app_session: AppSessionFactory,
+) -> None:
+    first, second = f"ht.{uuid.uuid4().hex[:8]}", f"ht.{uuid.uuid4().hex[:8]}"
+    async with app_session(TENANT) as db:
+        for name in (first, second):
+            await create_handoff_type(
+                db, tenant_id=TENANT, name=name, payload_schema={"type": "object"}
+            )
+    spec = _spec(
+        {"id": "kickoff", "handoff": {"type": first, "to_department_id": DEPT}},
+        {
+            "id": "build",
+            "after": "kickoff.completed",
+            "handoff": {"type": second, "to_department_id": DEPT},
+        },
+    )
+    token = get_identity_provider().mint(tenant_id=TENANT, subject="u", role="org_admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    app = create_app()
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            pub = await client.post("/api/v1/flows", json={"spec": spec}, headers=headers)
+            assert pub.status_code == 201
+            started = await client.post(
+                f"/api/v1/flow-versions/{pub.json()['id']}/start",
+                json={"context": {}},
+                headers=headers,
+            )
+            run_id = uuid.UUID(started.json()["id"])
+            async with app_session(TENANT) as db:
+                kickoff = (
+                    await db.execute(select(m.Handoff).where(m.Handoff.flow_run_id == run_id))
+                ).scalar_one()
+                # the next stage's handoff type disappears before it can fire
+                ht = (
+                    await db.execute(select(m.HandoffType).where(m.HandoffType.name == second))
+                ).scalar_one()
+                await db.delete(ht)
+            await client.post(f"/api/v1/handoffs/{kickoff.id}/accept", json={}, headers=headers)
+            r = await client.post(f"/api/v1/handoffs/{kickoff.id}/complete", headers=headers)
+            assert r.status_code == 200
+            assert r.json()["status"] == "completed"
+    async with app_session(TENANT) as db:
+        stored = await db.get(m.FlowRun, run_id)
+        assert stored is not None
+        assert _status(stored, "kickoff") == "completed"
+        assert _status(stored, "build") == "failed"
+        assert stage_state(stored, "build")["error"] == f"unknown handoff type: {second}"
+        assert stored.status == "failed"
+
+
+async def test_callers_cannot_record_skipped(
+    app_session: AppSessionFactory, fired: list[str]
+) -> None:
+    async with app_session(TENANT) as db:
+        run = await _start(db, _spec(_agent("a")))
+        with pytest.raises(FlowError):
+            await record_outcome(db, flow_run_id=run.id, stage_id="a", outcome="skipped")
+        assert _status(run, "a") == "running"
