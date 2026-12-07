@@ -166,6 +166,8 @@ class FakeJmapCalendar(FakeJmap):
         self.race = False
         #: principal id -> (calendar address, busy periods as (utcStart, utcEnd)).
         self.principals: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+        #: principal id -> the email `Principal/get` gives instead of its own.
+        self.principal_emails: dict[str, str] = {}
 
     def set_max_expand(self, days: int) -> None:
         self.max_expand = days
@@ -314,6 +316,15 @@ class FakeJmapCalendar(FakeJmap):
         address = (args.get("filter") or {}).get("calendarAddress")
         ids = [p for p, (a, _) in self.principals.items() if a == address]
         return {"accountId": "A1", "ids": ids, "position": 0, "queryState": "p"}
+
+    def _Principal_get(self, args: dict[str, Any]) -> dict[str, Any]:
+        found = [
+            {"id": p, "type": "individual",
+             "email": self.principal_emails.get(p, self.principals[p][0].removeprefix("mailto:"))}
+            for p in args.get("ids") or []
+            if p in self.principals
+        ]  # fmt: skip
+        return {"accountId": "A1", "state": "p", "list": found, "notFound": []}
 
     def _Principal_getAvailability(self, args: dict[str, Any]) -> dict[str, Any]:
         if args["id"] not in self.principals:

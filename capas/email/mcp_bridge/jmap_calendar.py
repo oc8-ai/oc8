@@ -31,6 +31,7 @@ One backend serves one tool call, with the call's `WebClient` and session.
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from collections.abc import Mapping, Sequence
@@ -40,8 +41,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import calendar as model
 from . import jmap
-from .caldav_calendar import CHANGED, NOT_AN_EVENT, READ_ONLY
-from .caldav_calendar import _duration as parse_duration
+from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
 from .jmap import AVAILABILITY, CALENDARS, CORE, PRINCIPALS, MethodError, Session
 from .mailbox import Account, Guard, MailError
 from .webclient import WebClient
@@ -85,9 +85,13 @@ PROPERTIES = [
     "baseEventId",
 ]
 NO_COMMENT = (
-    "The comment was not sent: JMAP Calendars has no place for one. Write to "
-    "the people concerned if it matters."
+    "This calendar takes no comment: comments cannot be sent over JMAP Calendars; "
+    "call again without one and write to them separately."
 )
+#: The most requests one range is split into, whatever window the server names.
+MAX_WINDOWS = 64
+#: The smallest window a range is split into.
+MIN_WINDOW = timedelta(days=1)
 NOT_FOUND = "That event was not found; it may have been deleted or moved."
 
 
@@ -269,13 +273,36 @@ class JmapCalendar:
         """The event, the state it was read in, and its JSCalendar object."""
         if not isinstance(event_id, str) or not _ID.fullmatch(event_id):
             raise MailError(NOT_AN_EVENT)
-        got = self._one("CalendarEvent/get", {"ids": [event_id], "properties": PROPERTIES})
-        obj = next(
-            (o for o in got.get("list") or [] if isinstance(o, dict) and o.get("id") == event_id),
-            None,
-        )
+        # `recurrenceOverrides` cannot come with `utcStart`: asked for apart.
+        answers = [
+            answer
+            for name, answer in self._call(
+                [
+                    (
+                        "CalendarEvent/get",
+                        {"accountId": self.account_id, "ids": [event_id], "properties": PROPERTIES},
+                    ),
+                    (
+                        "CalendarEvent/get",
+                        {
+                            "accountId": self.account_id,
+                            "ids": [event_id],
+                            "properties": ["id", "recurrenceOverrides"],
+                        },
+                    ),
+                ]
+            )
+            if name == "CalendarEvent/get"
+        ]
+        if len(answers) != 2:
+            raise MailError("The JMAP server did not answer CalendarEvent/get.")
+        got, extra = answers
+        obj = _find(got, event_id)
         if obj is None:
             raise MailError(NOT_FOUND)
+        overrides = (_find(extra, event_id) or {}).get("recurrenceOverrides")
+        if overrides:
+            obj = {**obj, "recurrenceOverrides": overrides}
         inside = _calendar_ids(obj)
         if inside and not inside & {c["id"] for c in self._all_calendars()}:
             raise MailError(NOT_AN_EVENT)
@@ -328,19 +355,25 @@ class JmapCalendar:
         resources: list[str] = []
         my_status: str | None = None
         hidden = 0
+        seen: set[str] = set()
         people = obj.get("participants")
         for person in (people if isinstance(people, dict) else {}).values():
             if not isinstance(person, dict):
                 continue
-            address = _address(person)
+            if _conflicting(person) or (address := _address(person)) in seen:
+                # Which address would be written to is unclear, or one
+                # address is two participants: not shown, so not approved.
+                hidden += 1
+                continue
             if not address:
-                if _attending(person) or person.get("kind") in ("location", "resource"):
+                if _attending(person) or not _is_owner(person):
                     if len(resources) < model.MAX_ATTENDEES_SHOWN:
                         resources.append(_label(person))
                     else:
                         hidden += 1
                 continue
-            if not _attending(person):
+            seen.add(address)
+            if not _attending(person) and (address == organizer or address in own):
                 continue
             status = person.get("participationStatus")
             status = status if status in _PARTSTAT else "needs-action"
@@ -373,7 +406,7 @@ class JmapCalendar:
             attendees=tuple(attendees),
             my_status=my_status,
             status=status if status in _STATUS else "confirmed",
-            recurring=bool(obj.get("baseEventId")) or _repeats(obj),
+            recurring=bool(obj.get("baseEventId") or obj.get("recurrenceId")) or _repeats(obj),
             transparent=obj.get("freeBusyStatus") == "free",
             resources=tuple(resources),
             hidden_attendees=hidden,
@@ -401,11 +434,46 @@ class JmapCalendar:
             answers = [a for n, a in self._call(lookups, using) if n == "Principal/query"]
         except MethodError:
             return {}
-        principals: dict[str, str] = {}
-        for address, answer in zip(addresses, answers, strict=False):
+        if len(answers) != len(lookups):
+            return {}
+        candidates: dict[str, str] = {}
+        for address, answer in zip(addresses, answers, strict=True):
             ids = answer.get("ids")
             if isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str):
-                principals[address] = ids[0]
+                candidates[address] = ids[0]
+        if not candidates:
+            return {}
+        # Each principal must be the person asked about, by its own record.
+        try:
+            [(_, records)] = [
+                (n, a)
+                for n, a in self._call(
+                    [
+                        (
+                            "Principal/get",
+                            {
+                                "accountId": directory,
+                                "ids": sorted(set(candidates.values())),
+                                "properties": ["id", "email", "sendTo"],
+                            },
+                        )
+                    ],
+                    using,
+                )
+                if n == "Principal/get"
+            ]
+        except (MethodError, ValueError):
+            return {}
+        known: dict[str, set[str]] = {}
+        for record in records.get("list") or []:
+            if isinstance(record, dict) and isinstance(record.get("id"), str):
+                email = record.get("email")
+                send_to = record.get("sendTo")
+                known[record["id"]] = {
+                    email.strip().lower() if isinstance(email, str) else "",
+                    _mailto(send_to.get("imip")) if isinstance(send_to, dict) else "",
+                } - {""}
+        principals = {a: p for a, p in candidates.items() if a in known.get(p, set())}
         size = _max_span(self.session, account, AVAILABILITY, "maxAvailabilityDuration")
         asked: list[str] = []
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -425,8 +493,10 @@ class JmapCalendar:
             answers = [a for n, a in self._call(calls, using) if n == "Principal/getAvailability"]
         except MethodError:
             return {}
+        if len(answers) != len(calls):
+            return {}
         busy: dict[str, list[tuple[datetime, datetime]]] = {}
-        for address, answer in zip(asked, answers, strict=False):
+        for address, answer in zip(asked, answers, strict=True):
             blocks = busy.setdefault(address, [])
             for period in answer.get("list") or []:
                 if not isinstance(period, dict) or period.get("busyStatus") == "free":
@@ -563,6 +633,16 @@ class JmapCalendar:
             raise MailError(model.RECURRING)
         if not state or state != version:
             raise MailError(CHANGED)
+        named = {
+            "calendarAddress": obj.get("organizerCalendarAddress"),
+            "sendTo": obj.get("replyTo"),
+        }
+        if _conflicting(named):
+            raise MailError(
+                "This event names two different organizers ("
+                + " and ".join(sorted(_forms(named)))[:300]
+                + "); change or answer it in your calendar app."
+            )
         inside = [c for c in self._all_calendars() if c["id"] in _calendar_ids(obj)]
         if not inside or not all(
             _may_write(c) or (respond and _rights(c).get("mayRSVP") is True) for c in inside
@@ -578,6 +658,8 @@ class JmapCalendar:
             raise MailError("The JMAP server did not change the event.")
 
     def update(self, event_id: str, version: str, change: model.EventChange) -> dict[str, Any]:
+        if change.comment:
+            raise MailError(NO_COMMENT)
         event, obj = self._for_write(event_id, version)
         own = self.own_addresses()
         if event.organizer and event.organizer not in own:
@@ -592,7 +674,7 @@ class JmapCalendar:
             patch["locations"] = {"loc1": _location(change.location)} if change.location else None
         if change.body is not None:
             patch["description"] = _block(change.body)
-        people, removed = _participants(obj, change.attendees, own, moved)
+        people, removed = _participants(obj, change.attendees, own, moved, event.organizer)
         if change.attendees and not event.organizer:
             owner, fields = self._organizer()
             patch.update(fields)
@@ -600,11 +682,12 @@ class JmapCalendar:
                 people = {"owner": owner, **people}
         patch["participants"] = people or None
         self._update(event_id, version, patch)
-        notes = [NO_COMMENT] if change.comment else []
         reaches = bool(change.attendees) or removed
-        return self._result(event_id, "updated", notes, reaches=reaches)
+        return self._result(event_id, "updated", [], reaches=reaches)
 
     def cancel(self, event_id: str, version: str, comment: str) -> dict[str, Any]:
+        if comment:
+            raise MailError(NO_COMMENT)
         event, obj = self._for_write(event_id, version)
         own = self.own_addresses()
         if event.organizer and event.organizer not in own:
@@ -612,15 +695,18 @@ class JmapCalendar:
         # Never a destroy: the cancelled event stays, and the server tells
         # the attendees.
         self._update(event_id, version, {"status": "cancelled", "sequence": _sequence(obj) + 1})
-        notes = [NO_COMMENT] if comment else []
         reaches = any(a.email not in own for a in event.attendees)
-        return self._result(event_id, "cancelled", notes, reaches=reaches)
+        return self._result(event_id, "cancelled", [], reaches=reaches)
 
     def respond(self, event_id: str, version: str, response: str, comment: str) -> dict[str, Any]:
         answer = model.RESPONSES.get(response)
         if answer is None:
             raise MailError("`response` must be accept, decline or tentative.")
-        _, obj = self._for_write(event_id, version, respond=True)
+        if comment:
+            # Stalwart (v1.2.3) does not carry `participationComment` into
+            # the REPLY it sends, so a comment would be lost.
+            raise MailError(NO_COMMENT)
+        event, obj = self._for_write(event_id, version, respond=True)
         mine = self._identity_addresses() or self.account.own_addresses
         people = obj.get("participants")
         ours = [
@@ -637,9 +723,9 @@ class JmapCalendar:
         notes: list[str] = []
         if _repeats(obj):
             notes.append("This is a recurring invitation: your answer applies to the whole series.")
-        if comment:
-            notes.append(NO_COMMENT)
-        return self._result(event_id, response, notes, reaches=True)
+        own = self.own_addresses()
+        reaches = bool(event.organizer and event.organizer not in own)
+        return self._result(event_id, response, notes, reaches=reaches)
 
 
 # --- helpers ---------------------------------------------------------------------------
@@ -694,9 +780,31 @@ def _mailto(value: Any) -> str:
     return address if 0 < len(address) <= 254 and address.count("@") == 1 else ""
 
 
+def _forms(person: Mapping[str, Any]) -> set[str]:
+    """Every address a participant (or identity) is reached at:
+    `calendarAddress` and `sendTo.imip`, a `mailto:` as its address."""
+    send_to = person.get("sendTo")
+    values = [
+        person.get("calendarAddress"),
+        send_to.get("imip") if isinstance(send_to, dict) else None,
+    ]
+    return {
+        _mailto(v) or " ".join(v.split()).lower()
+        for v in values
+        if isinstance(v, str) and v.strip()
+    }
+
+
+def _conflicting(person: Mapping[str, Any]) -> bool:
+    """Whether its address forms disagree, so which one a server writes to is unclear."""
+    return len(_forms(person)) > 1
+
+
 def _address(person: Mapping[str, Any]) -> str:
     """A participant's (or identity's) mail address: `calendarAddress`, else
-    `sendTo.imip`; "" when it has none."""
+    `sendTo.imip`; "" when it has none, or when the two disagree."""
+    if _conflicting(person):
+        return ""
     found = _mailto(person.get("calendarAddress"))
     if found:
         return found
@@ -744,19 +852,21 @@ def _label(person: Mapping[str, Any]) -> str:
 
 
 def _participants(
-    obj: Mapping[str, Any], wanted: Sequence[str], own: set[str], moved: bool
+    obj: Mapping[str, Any], wanted: Sequence[str], own: set[str], moved: bool, organizer: str
 ) -> tuple[dict[str, Any], bool]:
     """The participants after an update, and whether anyone was removed.
-    Kept as they are: this mailbox, owners and every participant without a
-    mail address (rooms, resources). Mail attendees still wanted stay (asked
-    again when the time moved); the others go; new ones are added."""
+    Kept as they are: this mailbox, the organizer as such and every
+    participant without a mail address (rooms, resources). Every other mail
+    participant is an attendee, whatever its roles (as it is shown): kept
+    when still wanted (asked again when the time moved), else removed. New
+    ones are added."""
     current = obj.get("participants")
     out: dict[str, Any] = {}
     present: set[str] = set()
     removed = False
     for key, person in (current if isinstance(current, dict) else {}).items():
         address = _address(person) if isinstance(person, dict) else ""
-        if not address or address in own or not _attending(person):
+        if not address or address in own or (address == organizer and not _attending(person)):
             out[key] = person
         elif address in wanted and address not in present:
             if moved:
@@ -869,12 +979,27 @@ def _when(start: datetime | date, end: datetime | date, zone: tzinfo) -> dict[st
     }
 
 
+def _find(answer: Mapping[str, Any], event_id: str) -> dict[str, Any] | None:
+    return next(
+        (o for o in answer.get("list") or [] if isinstance(o, dict) and o.get("id") == event_id),
+        None,
+    )
+
+
 def _windows(
     start: datetime, end: datetime, size: timedelta | None
 ) -> list[tuple[datetime, datetime]]:
-    """[start, end) in consecutive windows of at most `size`."""
+    """[start, end) in consecutive windows of at most `size` (the server's
+    limit, but at least `MIN_WINDOW`), and at most `MAX_WINDOWS` of them."""
     if size is None or end - start <= size:
         return [(start, end)]
+    size = max(size, MIN_WINDOW)
+    if math.ceil((end - start) / size) > MAX_WINDOWS:
+        raise MailError(
+            f"The calendar server answers for at most {size.days} day(s) at a time, so "
+            f"{start.isoformat()} to {end.isoformat()} would take more than "
+            f"{MAX_WINDOWS} requests; ask for a shorter range."
+        )
     out: list[tuple[datetime, datetime]] = []
     cursor = start
     while cursor < end:

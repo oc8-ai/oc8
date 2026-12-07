@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from . import calendar as model
 from . import dav, ical
+from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
 from .dav import CALDAV, Collection, DavHome, DavResponse
 from .mailbox import Account, Guard, MailError
 from .webclient import WebClient, https_url
@@ -39,18 +40,11 @@ _CALENDAR_DATA = f"{{{CALDAV}}}calendar-data"
 _ETAG = "{DAV:}getetag"
 #: The part of an occurrence id after `#`: a UTC date-time or a date.
 _RECURRENCE = re.compile(r"[0-9]{8}(?:T[0-9]{6}Z)?")
-_DURATION = re.compile(
-    r"([+-])?P(?:([0-9]{1,6})W)?(?:([0-9]{1,6})D)?"
-    r"(?:T(?:([0-9]{1,6})H)?(?:([0-9]{1,6})M)?(?:([0-9]{1,6})S)?)?"
-)
 _PARTSTAT = {"accepted", "declined", "tentative", "delegated", "needs-action"}
 _STATUS = {"confirmed", "tentative", "cancelled"}
 _ONE_LINE = 500
 PRODID = "-//oc8//email capa//EN"
-READ_ONLY = "That calendar is read-only for this mailbox."
-CHANGED = "The event changed meanwhile; read it again and retry."
 _NAME_BAD = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029"]')
-NOT_AN_EVENT = "That is not an event id from calendar_list_events or calendar_get_event."
 
 
 def _text(prop: ical.Prop | None, limit: int | None = _ONE_LINE) -> str:
@@ -68,15 +62,6 @@ def _mailto(value: str) -> str:
         return ""
     address = value[7:].strip().lower()
     return address if 0 < len(address) <= 254 and address.count("@") == 1 else ""
-
-
-def _duration(value: str) -> timedelta | None:
-    match = _DURATION.fullmatch(value.strip().upper())
-    if not match or value.strip().upper() in ("P", "PT", "+P", "-P"):
-        return None
-    weeks, days, hours, minutes, seconds = (int(g or 0) for g in match.groups()[1:])
-    delta = timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds)
-    return -delta if match.group(1) == "-" else delta
 
 
 def recurrence_key(prop: ical.Prop, zone: ZoneInfo, notes: list[str]) -> str:
@@ -313,7 +298,7 @@ class CalDavCalendar:
         end: datetime | date
         if dtend is not None:
             end = ical.to_datetime(dtend, self.zone, notes)[0]
-        elif duration is not None and (delta := _duration(duration.value)) is not None:
+        elif duration is not None and (delta := parse_duration(duration.value)) is not None:
             end = start + delta
         else:
             end = start + timedelta(days=1) if all_day else start

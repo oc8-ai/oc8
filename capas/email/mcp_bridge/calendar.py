@@ -101,8 +101,8 @@ class Event:
     #: Attendees that are not mail addresses (rooms, `urn:uuid:` resources),
     #: shown read-only.
     resources: tuple[str, ...] = ()
-    #: Mail attendees beyond the ones in `attendees` (more than
-    #: `MAX_ATTENDEES_SHOWN`), not shown.
+    #: Attendees not shown: beyond `MAX_ATTENDEES_SHOWN`, or (JMAP) whose
+    #: address is unclear or repeated.
     hidden_attendees: int = 0
 
     def as_result(self, zone: ZoneInfo) -> dict[str, Any]:
@@ -379,10 +379,11 @@ def list_events(
     limit: Any = None,
     guard: Guard | None = None,
 ) -> dict[str, Any]:
+    text = _written(text, "text", MAX_TEXT_CHARS).strip()
     backend = backend_for(account, guard)
     zone = login_zone(account)
     since, until = time_range(start, end, zone)
-    events, notes = backend.events(since, until, calendar_id or None, text.strip(), _limit(limit))
+    events, notes = backend.events(since, until, calendar_id or None, text, _limit(limit))
     return {
         "start": iso(since, zone),
         "end": iso(until, zone),
@@ -421,10 +422,11 @@ def check_free_busy(
     `duration_minutes` the free gaps that long. Other people's busy times
     are shown when the calendar server shares them (JMAP's
     `principals:availability`); otherwise they are answered "unknown"."""
-    backend = backend_for(account, guard)
-    zone = login_zone(account)
     if not start or not end:
         raise MailError("`start` and `end` are required.")
+    asked = list(addresses([a for a in attendees if isinstance(a, str) and a.strip()], set()))
+    backend = backend_for(account, guard)
+    zone = login_zone(account)
     duration = _duration(duration_minutes)
     since, until = time_range(start, end, zone)
     since, until = since.astimezone(zone), until.astimezone(zone)
@@ -438,7 +440,6 @@ def check_free_busy(
     result = free_busy(events, since, until, duration)
     result["time_zone"] = zone_name(zone)
     own = backend.own_addresses()
-    asked = list(dict.fromkeys(a.strip().lower() for a in attendees if a.strip()))
     looked_up = [a for a in asked if a not in own][:MAX_ATTENDEES]
     shared = backend.availability(looked_up, since, until) if looked_up else {}
     answers: list[dict[str, Any]] = []
@@ -478,6 +479,8 @@ MAX_SUBJECT_CHARS = 1_000
 MAX_LOCATION_CHARS = 1_000
 MAX_WRITE_BODY_CHARS = 20_000
 MAX_COMMENT_CHARS = 1_000
+#: The longest text a listing searches for.
+MAX_TEXT_CHARS = 500
 RESPONSES = {"accept": "ACCEPTED", "decline": "DECLINED", "tentative": "TENTATIVE"}
 RECURRING = (
     "This is a recurring event (or one of its occurrences). Changing or "
@@ -609,8 +612,9 @@ def _require_organizer(event: Event, own: set[str]) -> None:
 def _refuse_hidden(event: Event, what: str) -> None:
     if event.hidden_attendees:
         raise MailError(
-            f"This event has more than {MAX_ATTENDEES_SHOWN} attendees, more than can be "
-            f"shown for approval; {what} it in your calendar app."
+            "This event has attendees that cannot be shown for approval (more than "
+            f"{MAX_ATTENDEES_SHOWN}, or with an unclear or repeated address); {what} it in "
+            "your calendar app."
         )
 
 

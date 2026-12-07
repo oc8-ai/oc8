@@ -385,7 +385,6 @@ def test_cancel_sets_the_status_and_never_destroys(
         subject="Kickoff",
         start="2026-12-10T10:00",
         attendees=["bob@example.test", "carol@example.test"],
-        comment="Sorry",
         guard=g,
     )
     [args] = fake.sets()
@@ -397,7 +396,6 @@ def test_cancel_sets_the_status_and_never_destroys(
     assert result["status"] == "cancelled"
     assert result["invitations_sent"] is True
     assert result["event"]["status"] == "cancelled"
-    assert any("comment" in n for n in result["notes"])
 
 
 def test_a_change_meanwhile_is_reported(
@@ -714,3 +712,199 @@ def test_stalwart_over_jmap_expands_and_refuses_series_and_stale_writes(
     )  # fmt: skip
     assert busy["attendees"][0]["availability"] == "unknown"
     assert busy["busy"]
+
+
+# --- fix round: what the approval card shows is all that is written -----------------------
+
+CANCEL = {"subject": "Kickoff", "start": "2026-12-10T10:00"}
+BOTH = ["bob@example.test", "carol@example.test"]
+
+
+def _refused_writes(
+    calendar: ModuleType, mailbox: ModuleType, acct: Any, g: Any, match: str
+) -> None:
+    with pytest.raises(mailbox.MailError, match=match):
+        calendar.cancel_event(acct, event_id="E1", attendees=BOTH, guard=g, **CANCEL)
+    with pytest.raises(mailbox.MailError, match=match):
+        calendar.update_event(
+            acct, event_id="E1", subject="Kickoff", start="2026-12-10T10:00",
+            end="2026-12-10T11:00", attendees=BOTH, current_subject="Kickoff",
+            current_start="2026-12-10T10:00", guard=g,
+        )  # fmt: skip
+
+
+def test_a_master_with_only_overrides_is_recurring(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    overrides = {"2026-12-17T10:00:00": {"title": "Kickoff, later"}}
+    fake.put("E1", plain_meeting(recurrenceOverrides=overrides))
+    assert calendar.get_event(acct, "E1", guard=g)["recurring"] is True
+    _refused_writes(calendar, mailbox, acct, g, "recurring")
+    assert fake.sets() == []
+
+
+def test_a_recurrence_id_without_a_base_event_is_recurring(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.put("E1", plain_meeting(recurrenceId="2026-12-10T10:00:00"))
+    assert calendar.get_event(acct, "E1", guard=g)["recurring"] is True
+    _refused_writes(calendar, mailbox, acct, g, "recurring")
+    assert fake.sets() == []
+
+
+def test_a_participant_whose_address_forms_disagree_is_not_shown_and_blocks_writes(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    event = plain_meeting()
+    event["participants"]["bob"]["sendTo"] = {"imip": "mailto:mallory@example.test"}
+    fake.put("E1", event)
+    shown = calendar.get_event(acct, "E1", guard=g)
+    assert "bob@example.test" not in {a["email"] for a in shown["attendees"]}
+    assert "mallory@example.test" not in {a["email"] for a in shown["attendees"]}
+    assert shown["more_attendees"] == 1
+    _refused_writes(calendar, mailbox, acct, g, "cannot be shown")
+    assert fake.sets() == []
+
+
+def test_participants_sharing_an_address_block_writes(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    event = plain_meeting()
+    event["participants"]["bob2"] = participant("bob@example.test", status="declined")
+    fake.put("E1", event)
+    assert calendar.get_event(acct, "E1", guard=g)["more_attendees"] == 1
+    _refused_writes(calendar, mailbox, acct, g, "cannot be shown")
+    assert fake.sets() == []
+
+
+def test_respond_refuses_an_invitation_with_two_organizers(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.put("I1", invitation(replyTo={"imip": "mailto:eve@example.test"}))
+    with pytest.raises(mailbox.MailError, match="two different organizers"):
+        calendar.respond_to_invite(
+            acct, event_id="I1", response="accept", subject="Budget review",
+            start="2026-12-11T13:00Z", organizer="bob@example.test", guard=g,
+        )  # fmt: skip
+    assert fake.sets() == []
+
+
+def test_mail_participants_in_other_roles_are_shown_as_attendees(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    event = plain_meeting()
+    event["participants"]["co"] = participant("dave@example.test", roles={"owner": True})
+    event["participants"]["ct"] = participant("erin@example.test", roles={"contact": True})
+    fake.put("E1", event)
+    shown = {a["email"] for a in calendar.get_event(acct, "E1", guard=g)["attendees"]}
+    assert {"dave@example.test", "erin@example.test"} <= shown
+    with pytest.raises(mailbox.MailError, match="attendees differ"):
+        calendar.cancel_event(acct, event_id="E1", attendees=BOTH, guard=g, **CANCEL)
+    with pytest.raises(mailbox.MailError, match="remove_attendees"):
+        calendar.update_event(
+            acct, event_id="E1", subject="Kickoff", start="2026-12-10T10:00",
+            end="2026-12-10T11:00", attendees=BOTH, current_subject="Kickoff",
+            current_start="2026-12-10T10:00", guard=g,
+        )  # fmt: skip
+    calendar.update_event(
+        acct, event_id="E1", subject="Kickoff", start="2026-12-10T10:00",
+        end="2026-12-10T11:00", attendees=BOTH, current_subject="Kickoff",
+        current_start="2026-12-10T10:00",
+        remove_attendees=["dave@example.test", "erin@example.test"], guard=g,
+    )  # fmt: skip
+    people = fake.sets()[0]["update"]["E1"]["participants"]
+    assert "co" not in people and "ct" not in people
+
+
+def test_a_comment_is_refused_before_any_write(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.put("E1", plain_meeting())
+    fake.put("I1", invitation())
+    with pytest.raises(mailbox.MailError, match="comments cannot be sent over JMAP"):
+        calendar.cancel_event(
+            acct, event_id="E1", attendees=BOTH, comment="Sorry", guard=g, **CANCEL
+        )
+    with pytest.raises(mailbox.MailError, match="comments cannot be sent over JMAP"):
+        calendar.update_event(
+            acct, event_id="E1", subject="Kickoff", start="2026-12-10T10:00",
+            end="2026-12-10T11:00", attendees=BOTH, current_subject="Kickoff",
+            current_start="2026-12-10T10:00", comment="Moved", guard=g,
+        )  # fmt: skip
+    with pytest.raises(mailbox.MailError, match="comments cannot be sent over JMAP"):
+        calendar.respond_to_invite(
+            acct, event_id="I1", response="decline", subject="Budget review",
+            start="2026-12-11T13:00Z", organizer="bob@example.test", comment="No", guard=g,
+        )  # fmt: skip
+    assert fake.sets() == []
+
+
+def test_answering_your_own_event_reaches_nobody(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.put("E1", plain_meeting())
+    result = calendar.respond_to_invite(
+        acct, event_id="E1", response="tentative", subject="Kickoff",
+        start="2026-12-10T10:00", organizer=ME, guard=g,
+    )  # fmt: skip
+    assert result["invitations_sent"] is False
+
+
+def test_server_window_sizes_are_bounded(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    caps = fake.session["accounts"]["A1"]["accountCapabilities"]
+    caps["urn:ietf:params:jmap:calendars"]["maxExpandedQueryDuration"] = "PT1M"
+    fake.max_expand = 1
+    calendar.list_events(acct, start="2026-12-01", end="2026-12-30", calendar_id="C1", guard=g)
+    assert len(fake.queries()) == 30  # at least a day per window
+    with pytest.raises(mailbox.MailError, match=r"2026-12-01.*shorter range"):
+        calendar.list_events(acct, start="2026-12-01", end="2027-03-10", guard=g)
+    caps["urn:ietf:params:jmap:calendars"]["maxExpandedQueryDuration"] = "P52W1D"
+    fake.max_expand = 365
+    caps["urn:ietf:params:jmap:principals:availability"]["maxAvailabilityDuration"] = "PT1S"
+    fake.principals["P2"] = ("mailto:carol@example.test", [])
+    with pytest.raises(mailbox.MailError, match="shorter range"):
+        calendar.check_free_busy(
+            acct, start="2026-12-01", end="2027-03-10", attendees=["carol@example.test"],
+            guard=g,
+        )  # fmt: skip
+
+
+def test_availability_goes_to_the_person_the_principal_really_is(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.principals["P2"] = (
+        "mailto:carol@example.test",
+        [("2026-12-10T09:00:00Z", "2026-12-10T10:00:00Z")],
+    )
+    fake.principals["P3"] = (
+        "mailto:erin@example.test",
+        [("2026-12-10T13:00:00Z", "2026-12-10T14:00:00Z")],
+    )
+    fake.principals["P4"] = (
+        "mailto:frank@example.test",
+        [("2026-12-10T15:00:00Z", "2026-12-10T16:00:00Z")],
+    )
+    fake.principal_emails["P4"] = "mallory@example.test"  # the directory answers for someone else
+    result = calendar.check_free_busy(
+        acct, start="2026-12-10T08:00", end="2026-12-10T18:00",
+        attendees=["erin@example.test", "frank@example.test", "carol@example.test"], guard=g,
+    )  # fmt: skip
+    answers = {a["email"]: a for a in result["attendees"]}
+    assert answers["carol@example.test"]["busy"][0]["start"] == "2026-12-10T10:00:00+01:00"
+    assert answers["erin@example.test"]["busy"][0]["start"] == "2026-12-10T14:00:00+01:00"
+    assert answers["frank@example.test"]["availability"] == "unknown"
+
+
+def test_free_busy_attendees_and_the_text_filter_are_checked(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    with pytest.raises(mailbox.MailError, match="not a valid email address"):
+        calendar.check_free_busy(
+            acct, start="2026-12-10T08:00", end="2026-12-10T18:00",
+            attendees=["carol@example.test\r\nX"], guard=g,
+        )  # fmt: skip
+    with pytest.raises(mailbox.MailError, match="at most 500"):
+        calendar.list_events(acct, text="x" * 501, guard=g)
+    assert not [m for m in fake.methods() if m.startswith(("CalendarEvent/", "Principal/"))]
