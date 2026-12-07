@@ -825,8 +825,10 @@ An organisation adds one under **Models → Add provider**:
   checked by an LLM (see the cascade below). Other decision models get up
   to 32 000 characters.
 
-The first decision model an organisation adds is the one used for decisions
-(**Use this model for decisions** on the model); at most one is. A decision
+At most one decision model is the one used for decisions (**Use this model
+for decisions** on the model). **Add provider** ticks it for a new decision
+model when the organisation has none in use yet; the model form
+(**New model**) never ticks it by itself. A decision
 model is never offered for chats, agents, the Copilot or the Auto tiers.
 Without one, nothing changes: a trigger condition is answered by the
 trigger's agent's model, and Auto keeps its keyword rules.
@@ -844,7 +846,11 @@ under `decision_thresholds`; there is no screen for it yet.
 in the audit log and the locality shows on the model). Restricted content
 never goes to a cloud decision model: a local one answers, else a local LLM,
 else nobody -- and then the trigger's run starts (a condition fails open)
-and Auto uses its keyword rules. *Local* counts only when both hold, checked
+and Auto uses its keyword rules. A trigger condition of an agent on a local
+model (Ollama, or the default model when that is local) counts as restricted
+too: the event's summary stays on your network like the run's task text, so
+a local decision model or the local LLM judges it, and without either the
+condition is not checked and the run starts. *Local* counts only when both hold, checked
 when the model is saved and again on every call, and the call goes to the
 address that was checked:
 
@@ -878,7 +884,7 @@ whether the LLM stepped in. Usage is metered and budgeted like any model
 | Variable | Meaning |
 | --- | --- |
 | `OC8_DECISION_LOCAL_ENDPOINTS` | Self-hosted decision servers approved as local: comma-separated CIDRs and/or exact host names, as in `OC8_OUTBOUND_ALLOWED_PRIVATE`. Default empty: no decision model is local. |
-| `OC8_DECISION_MAX_CONCURRENCY` | Trigger conditions that may wait for an answer at once, per process. Default `4` (1–64). Each holds a database connection while it waits; an event that finds no free slot within 2 s starts its run unchecked. |
+| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). Each check can hold up to two database connections while it runs. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
 | `OC8_DECISION_POLL_BUDGET_S` | Seconds one poll of an event source may spend checking its events' conditions. Default `30` (up to 300). |
 | `OC8_DECISION_PUSH_BUDGET_S` | The same for one pushed delivery (a capa webhook such as Teams), kept short because the sender waits. Default `5` (up to 60). |
 
@@ -907,6 +913,8 @@ decision call waits at most 20 s, the LLM included.
   provider's invoice when you start.
 - A pushed trigger updates its last-message time on every trigger that is
   ready for the event, also on one whose condition skipped it.
+- A decision-model call that Auto cuts off at its cap (4 s, 1.5 s while
+  comparing) is neither metered nor audited.
 
 ## Letting people connect their Microsoft or Google account
 
@@ -964,12 +972,16 @@ connections themselves.
     `OC8_DECISION_POLL_BUDGET_S` (30) and `OC8_DECISION_PUSH_BUDGET_S` (5);
     Helm `oc8.decision.*` (chart 0.15.0).
   - **Nothing changes without a decision model**: Auto keeps its keyword
-    rules, and a trigger checks nothing until someone gives it a condition
-    (then the agent's model answers it). With a decision model, Auto only
-    records what the decision model would have picked until an admin turns
-    *Compare decision-model routing before using it* off.
-  - Two new model providers, **TypeSafe Jev** and **Self-hosted decision
-    model (Laya)**, and a new audit category, `decision`.
+    rules (the Auto model form shows *Compare decision-model routing before
+    using it* only once there is one), and a trigger checks nothing until
+    someone gives it a condition (then the agent's model answers it). With
+    a decision model, Auto only records what the decision model would have
+    picked until an admin turns *Compare decision-model routing before
+    using it* off.
+  - What is new to see: the provider list (**Add provider**, **New model**)
+    now shows the two decision providers, **TypeSafe Jev** and
+    **Self-hosted decision model (Laya)**, and the audit log a new
+    category, `decision`.
 - **Upgrading to 0.53.0:** the `email` capa reaches mailboxes over JMAP and
   gains a calendar and contacts. No migration; rebuild the images, since the
   backend has a new dependency.

@@ -49,8 +49,9 @@ condition. Add one with **Add provider**: **TypeSafe Jev (decision model)**
 with your TypeSafe key, or **Self-hosted decision model (Laya)** with the
 address of a server your organisation runs. The list shows its capability
 **Decision**; it is never offered for chats, agents, the Copilot or the
-auto tiers. **Use this model for decisions** picks the one oc8 uses (the
-first one you add is picked). Only org admins can mark one *local*, and
+auto tiers. **Use this model for decisions** picks the one oc8 uses: **Add
+provider** ticks it when no decision model is in use yet; **New model**
+never ticks it by itself. Only org admins can mark one *local*, and
 *local* only counts on a server your platform operator has approved. See
 [Decision models](../decision-models.md).
 

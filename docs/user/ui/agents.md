@@ -103,8 +103,9 @@ Events are checked against a time budget your administrator sets (by
 default 30 seconds per check of a mailbox, 5 seconds per message an app
 pushes); what is not checked by then starts its run unchecked.
 
-Copilot can set or change a condition too, and its card for the agent shows
-it as **Condition — Only if: …**. Schedules and webhook triggers have no
+Copilot can set a condition when it creates a trigger, but it cannot change
+one later — do that here. Its card for the agent shows the condition as
+**Condition — Only if: …**. Schedules and webhook triggers have no
 condition.
 
 ## Web search

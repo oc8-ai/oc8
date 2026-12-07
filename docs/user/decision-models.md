@@ -47,8 +47,10 @@ Copilot or the tiers of an Auto model.
 ### Use this model for decisions
 
 Only one decision model is used at a time: the one with **Use this model for
-decisions** ticked. The first one you add is ticked for you; tick another to
-switch. Untick it and oc8 works as if there were none.
+decisions** ticked. **Add provider** ticks it for you when your organisation
+has no decision model in use yet; a model you create with **New model** is
+never ticked by itself. Tick another to switch. Untick it and oc8 works as
+if there were none.
 
 ## Cloud or local
 
@@ -57,6 +59,11 @@ That matters for restricted content: it never goes to a cloud decision
 model. With restricted content a local decision model answers, otherwise a
 local LLM; if there is neither, the question goes unanswered — a trigger
 then simply starts its run, and Auto uses its keyword rules.
+
+The same holds for a trigger condition of an agent that runs on a local
+model: the event's description stays on your network, like the run's own
+task, so a local decision model or the local LLM judges it. Without either,
+the condition is not checked — it fails open, and the run starts.
 
 *Local* only counts for a server on your own network that your platform
 operator has approved for it (`OC8_DECISION_LOCAL_ENDPOINTS`). oc8 checks
@@ -116,6 +123,9 @@ decision model, turn the setting off and it picks the tier.
   that LLM call's tokens are not counted on Costs.
 - A condition check cut off by the screening time budget leaves no
   *decision* audit entry; the run simply starts.
+- When Auto cuts off a decision model that is too slow (after 4 seconds,
+  1.5 while comparing), that call is neither counted on Costs nor recorded
+  in the audit log.
 
 ## Related
 
