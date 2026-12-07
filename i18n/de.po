@@ -4376,6 +4376,11 @@ msgstr "Nachricht"
 msgid "Message to the agent"
 msgstr "Nachrichten an diesen Lauf"
 
+#, fuzzy
+#| msgid "Messages to this run"
+msgid "Messages from your agents"
+msgstr "Nachrichten an diesen Lauf"
+
 msgid "Messages to this run"
 msgstr "Nachrichten an diesen Lauf"
 

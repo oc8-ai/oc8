@@ -5162,6 +5162,10 @@ msgid "Message to the agent"
 msgstr "Mensajes a esta ejecución"
 
 #, fuzzy
+msgid "Messages from your agents"
+msgstr "Mensajes a esta ejecución"
+
+#, fuzzy
 msgid "Messages to this run"
 msgstr "Mensajes a esta ejecución"
 
