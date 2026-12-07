@@ -185,4 +185,18 @@ describe("AgentBatchWizard", () => {
     await waitFor(() => expect(api.patch).toHaveBeenCalled());
     expect(api.patch).toHaveBeenCalledWith("/agents/a1/batches/b1", { tokenCap: 50000 });
   });
+
+  it("says what the default cap is per row", () => {
+    setup(
+      batch({
+        status: "ready",
+        versionNo: 3,
+        instruction: "Research {{Name}}",
+        resultColumns: [{ name: "Summary", description: "", type: "string" }],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText(/starts at 50,000 tokens per row/)).toBeInTheDocument();
+  });
 });

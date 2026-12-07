@@ -72,7 +72,7 @@ come from its own run.
 ## Pausing, the token cap and cancelling
 
 - **Pause** stops starting new rows; **Resume** continues.
-- The **token cap** limits what the batch may spend. The default is 20,000
+- The **token cap** limits what the batch may spend. The default is 50,000
   tokens times the number of rows, at least 1,000 and at most 100,000,000. When
   the batch has used the cap, it **pauses** and says so. Raise the cap to
   resume. The tokens of a row that waits for a person count once that row

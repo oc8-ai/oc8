@@ -435,8 +435,8 @@ export function AgentBatchWizard({
             />
             <p className="text-xs text-muted-foreground">
               {t(
-                "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000.",
-                "Der Batch pausiert sich selbst, wenn die Zeilen so viele Token verbraucht haben. Zwischen 1.000 und 100.000.000.",
+                "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000.",
+                "Der Batch pausiert sich selbst, wenn die Zeilen so viele Token verbraucht haben. Voreingestellt sind 50.000 Token pro Zeile; zwischen 1.000 und 100.000.000.",
               )}
             </p>
           </div>

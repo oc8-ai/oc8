@@ -155,7 +155,7 @@ async def test_upload_parses_and_previews(app_session: AppSessionFactory) -> Non
         assert body["name"] == "leads"
         assert body["status"] == "draft"
         assert body["columns"] == ["Company", "Country"]
-        assert body["tokenCap"] == 20_000 * 7
+        assert body["tokenCap"] == 50_000 * 7
         assert body["mayEdit"] is True and body["mayControl"] is True
         assert body["createdBy"]["name"] == "Anna"
         stored = await s3.get_object(f"{world.tenant}/agent_batch/{body['id']}/leads.csv")

@@ -78,7 +78,7 @@ _RunViewer = Annotated[HumanActor, Depends(require_departmental(perm(RUN, VIEW))
 _RunStarter = Annotated[HumanActor, Depends(require_departmental(RUN_START))]
 
 #: Tokens per row a fresh batch may spend before it pauses itself.
-_TOKENS_PER_ROW = 20_000
+_TOKENS_PER_ROW = 50_000
 _PREVIEW_ROWS = 5
 _MAX_BATCHES = 200
 _EDITABLE = ("draft", "ready")
