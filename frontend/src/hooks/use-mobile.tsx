@@ -3,21 +3,25 @@ import * as React from "react";
 const MOBILE_BREAKPOINT = 768;
 
 export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined);
+  const query = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`;
+  // Read the width in the initializer: on a phone the very first render is already
+  // the phone layout. No matchMedia (jsdom, very old browsers): measure once.
+  const [isMobile, setIsMobile] = React.useState(() =>
+    typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : window.innerWidth < MOBILE_BREAKPOINT,
+  );
 
   React.useEffect(() => {
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
-    // No matchMedia (jsdom, very old browsers): measure once, as `useIsNarrow` does.
     if (typeof window.matchMedia !== "function") return;
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
-    };
+    const mql = window.matchMedia(query);
+    const onChange = () => setIsMobile(mql.matches);
     mql.addEventListener("change", onChange);
+    onChange();
     return () => mql.removeEventListener("change", onChange);
-  }, []);
+  }, [query]);
 
-  return !!isMobile;
+  return isMobile;
 }
 
 const NARROW_BREAKPOINT = 640;
