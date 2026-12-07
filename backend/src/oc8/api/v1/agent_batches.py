@@ -58,6 +58,7 @@ from oc8.batches.template import (
     unknown_placeholders,
 )
 from oc8.config import get_settings
+from oc8.runtime.cancellation import PARKING_ACTIONS
 from oc8.runtime.states import RunState
 from oc8.schemas.dto import (
     AgentBatchCountsDTO,
@@ -636,11 +637,6 @@ async def retry_agent_batch(
     return await _one_dto(request, db, actor, agent, batch)
 
 
-#: The approvals a run parks on (`oc8.runtime.cancellation`): a `decision`
-#: card names a run too, but its run never waited for it.
-_PARKING_ACTIONS = ("tool_send", "direct_access")
-
-
 async def _waiting_items(db: AsyncSession, runs: Sequence[Any]) -> dict[uuid.UUID, str]:
     """For each waiting `(run id, state, task id)`: the id of the pending
     approval it parks on, or of its open question -- the item My work opens.
@@ -658,7 +654,7 @@ async def _waiting_items(db: AsyncSession, runs: Sequence[Any]) -> dict[uuid.UUI
             .where(
                 m.ApprovalRequest.task_id.in_(list(by_task)),
                 m.ApprovalRequest.status == "pending",
-                m.ApprovalRequest.action_type.in_(_PARKING_ACTIONS),
+                m.ApprovalRequest.action_type.in_(PARKING_ACTIONS),
             )
             .order_by(m.ApprovalRequest.created_at)
         )
