@@ -7,8 +7,9 @@ sure of goes to the LLM (`oc8.decide.llm`), and the LLM's answer counts:
 - A question is sure when its confidence reaches the purpose's threshold
   (`Organization.settings["decision_thresholds"][purpose]`, 0.5-0.99, default
   0.8). For yes/no the confidence is ``max(p, 1 - p)``.
-- A context cut to fit the decision model is never trusted: every question
-  then goes to the LLM, which reads up to `MAX_CONTEXT_CHARS`.
+- A context cut to fit the decision model is never trusted: the decision
+  model's answers are dropped, and every question goes to the LLM, which
+  reads up to `MAX_CONTEXT_CHARS`. If the LLM gives none, there is none.
 - Without a decision model every question goes to the LLM; with
   ``llm_fallback=False`` nothing is asked and every answer is ``None``.
 
@@ -28,9 +29,10 @@ a hard security decision. It raises `ValueError` only for invalid arguments.
 
 Every call writes one audit event (``category="decision"``) with the purpose,
 the question ids and kinds, the answers with confidence and path, who
-answered, the ids the cascade re-asked and whether the context was cut. The
-context, the instructions and the options are never in it. The decision call
-is metered with ``tokens_out=0``, the LLM call once with its summed usage."""
+answered, the ids the LLM re-asked, whether the context was cut and the
+caller's `subject` (ids only). The context, the instructions and the options
+are never in it. The decision call is metered with ``tokens_out=0``, the
+LLM call once with its summed usage."""
 
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ import asyncio
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
@@ -125,9 +128,8 @@ def _context_cap(provider_cap: int | None) -> int:
 
 async def decision_context_cap(db: AsyncSession, *, tenant_id: uuid.UUID) -> int | None:
     """How much context the tenant's decision model reads before `decide()`
-    cuts it (and the cut is never trusted); None without a decision model.
-    A caller holding a ``path="decision"`` answer for a longer context knows
-    that answer came from a cut one."""
+    cuts it (and drops its answers); None without a decision model. Auto
+    uses it to skip asking about a turn the decision model cannot read whole."""
     cfg = await configured_decision_model(db, tenant_id=tenant_id)
     if cfg is None:
         return None
@@ -173,8 +175,9 @@ class _Run:
     decision_provider: str | None = None
     decision_model: str | None = None
     decision: DecisionResult | None = None
-    #: Why the decision model gave nothing: ``restricted``, ``unavailable``,
-    #: ``budget`` or ``error``.
+    #: Why the decision model gave nothing: ``restricted``, ``not_local``
+    #: (marked local, not approved as local), ``unavailable``, ``budget``
+    #: or ``error``.
     decision_refused: str | None = None
     cascaded: list[str] = field(default_factory=list)
     context_truncated: bool = False
@@ -257,9 +260,10 @@ async def _dispatch_decision(run: _Run, req: DecisionRequest) -> None:
         )
         run.decision = await adapter.decide(guarded)
     except ClassificationViolation:
-        # This model may not see this content; the LLM path applies its own
-        # rules for restricted content.
-        run.decision_refused = "restricted"
+        # A model marked local is refused only when it does not prove local;
+        # any other model, for restricted content. The LLM path applies its
+        # own rules for restricted content.
+        run.decision_refused = "not_local" if req.locality == "local" else "restricted"
     except DecisionUnavailable:
         # No answer at all (or the cloud refusal): no retry, the LLM path.
         run.decision_refused = "unavailable"
@@ -386,6 +390,7 @@ async def _audit(
     questions: dict[str, Question],
     agent: m.Agent | None,
     contains_restricted: bool,
+    subject: Mapping[str, str] | None,
 ) -> None:
     """One event per call. Never the context, the instructions or the options."""
     llm = run.llm
@@ -406,6 +411,8 @@ async def _audit(
         resource["decision_refused"] = run.decision_refused
     if run.llm_skipped:
         resource["llm_skipped"] = run.llm_skipped
+    if subject:
+        resource["subject"] = {str(k): str(v) for k, v in subject.items()}
     answered = any(a is not None for a in run.answers.values())
     try:
         async with db.begin_nested():
@@ -434,6 +441,7 @@ async def decide(
     model_config: m.ModelConfig | None = None,
     contains_restricted: bool = False,
     llm_fallback: bool = True,
+    subject: Mapping[str, str] | None = None,
 ) -> dict[str, Answer | None]:
     """Each question's answer, ``None`` where there is none.
 
@@ -441,8 +449,11 @@ async def decide(
     for the threshold and the audit. `model_config` is the LLM to fall back on
     (else the agent's pinned model, else the default). An answer below the
     threshold that the LLM could not improve on is returned as it is, with its
-    confidence: callers judge it. Raises `ValueError` only for an invalid
-    purpose, context or question set."""
+    confidence: callers judge it. An answer from a context cut to fit the
+    decision model is never returned. `subject` names what is decided about,
+    ids only (``{"trigger_id": ..., "event_key": ...}``), for the audit.
+    Raises `ValueError` only for an invalid purpose, context or question
+    set."""
     if not isinstance(purpose, str) or not PURPOSE_RE.match(purpose):
         raise ValueError(f"purpose {purpose!r} must match {PURPOSE_RE.pattern}")
     if not isinstance(context, str):
@@ -510,17 +521,13 @@ async def decide(
             if not isinstance(answer, Answer) or answer.path != "decision":
                 continue
             # A cut context is never trusted, however sure the model is:
-            # without the LLM such an answer is no answer.
+            # its answer is no answer, and only the LLM's counts.
             if plan.truncated:
-                if llm_fallback:
-                    run.answers[qid] = answer
                 continue
             run.answers[qid] = answer
             if answer.confidence >= threshold:
                 sure.add(qid)
         pending = [qid for qid in questions if qid not in sure]
-    if run.decision_provider and llm_fallback:
-        run.cascaded = list(pending)
 
     # 3. The LLM: in a session of its own, within what is left.
     if pending and llm_fallback and plan.llm_ready and not run.timed_out:
@@ -534,6 +541,9 @@ async def decide(
         else:
             llm_text, llm_truncated = trim_middle(context, MAX_CONTEXT_CHARS)
             run.context_truncated = run.context_truncated or llm_truncated
+            if run.decision_provider:
+                # Re-asked: only when the LLM call really runs.
+                run.cascaded = list(pending)
             try:
                 outcome = await _within(
                     deadline,
@@ -566,5 +576,6 @@ async def decide(
         questions=questions,
         agent=agent,
         contains_restricted=contains_restricted,
+        subject=subject,
     )
     return dict(run.answers)

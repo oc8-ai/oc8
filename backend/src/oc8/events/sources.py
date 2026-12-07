@@ -83,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.db.session import tenant_session
+from oc8.decide.slots import decision_slots
 from oc8.tenants.activity import TenantInactive
 
 if TYPE_CHECKING:
@@ -1017,27 +1018,13 @@ def record_condition_skip(row: m.EventSourceCursor, key: str, when: datetime) ->
     row.skipped_event_keys = [*kept, key][-_SKIPPED_KEYS_LIMIT:]
 
 
-_decide_slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
-
-
-def _decision_slots() -> asyncio.Semaphore:
-    """The process's slots for preconditions waiting on `decide()`, sized by
-    `OC8_DECISION_MAX_CONCURRENCY`: each holds a database connection for up
-    to the decision timeout. One semaphore per event loop (a semaphore is
-    bound to the loop it first waits on)."""
-    global _decide_slots
-    loop = asyncio.get_running_loop()
-    if _decide_slots is None or _decide_slots[0] is not loop:
-        _decide_slots = (loop, asyncio.Semaphore(get_settings().decision_max_concurrency))
-    return _decide_slots[1]
-
-
 @asynccontextmanager
 async def _decision_slot(wait: bool = True) -> AsyncIterator[bool]:
-    """One of `_decision_slots`, held for the block; False when none came
-    free within `_DECIDE_SLOT_WAIT_S`. `wait=False`: no wait of its own --
-    the caller bounds the whole judgement (`_walk`, by the screening budget)."""
-    slots = _decision_slots()
+    """One of the process's decision slots (`oc8.decide.slots`, shared with
+    Auto), held for the block; False when none came free within
+    `_DECIDE_SLOT_WAIT_S`. `wait=False`: no wait of its own -- the caller
+    bounds the whole judgement (`_walk`, by the screening budget)."""
+    slots = decision_slots()
     try:
         if wait:
             await asyncio.wait_for(slots.acquire(), _DECIDE_SLOT_WAIT_S)
@@ -1058,15 +1045,26 @@ def _screens(trigger: m.Trigger, event: PolledEvent) -> bool:
     return bool((trigger.precondition or "").strip()) and bool(event.summary.strip())
 
 
-async def _judge(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bool:
-    """`precondition_holds` once a decision slot is held."""
+async def _judge(
+    db: AsyncSession, trigger: m.Trigger, event: PolledEvent, key: str | None = None
+) -> bool:
+    """`precondition_holds` once a decision slot is held. The summary of an
+    event for an agent kept on a local model (`agent_dispatches_locally`) is
+    judged as restricted: by a local decision model or a local LLM only,
+    like the run's own task text. `key`, the event's key, goes into the
+    decision audit with the trigger's id."""
     from oc8.decide import service as decide_service
+    from oc8.decide.llm import agent_dispatches_locally
     from oc8.decide.types import Question
 
     condition = (trigger.precondition or "").strip()
+    subject = {"trigger_id": str(trigger.id)}
+    if key is not None:
+        subject["event_key"] = key
     try:
         async with asyncio.timeout(PRECONDITION_TIMEOUT_S):
             agent = await db.get(m.Agent, trigger.agent_id)
+            local = await agent_dispatches_locally(db, tenant_id=trigger.tenant_id, agent=agent)
             answers = await decide_service.decide(
                 db,
                 tenant_id=trigger.tenant_id,
@@ -1079,16 +1077,12 @@ async def _judge(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bo
                     )
                 },
                 agent=agent,
+                contains_restricted=local,
+                subject=subject,
             )
             answer = answers.get("holds")
             if answer is None or answer.value is not False:
                 return True
-            if answer.path == "decision":
-                # The decision model read a summary cut to its cap: its "no"
-                # is about part of the event only, and is not trusted.
-                cap = await decide_service.decision_context_cap(db, tenant_id=trigger.tenant_id)
-                if cap is not None and len(event.summary) > cap:
-                    return True
             threshold = await decide_service.purpose_threshold(
                 db, tenant_id=trigger.tenant_id, purpose=PRECONDITION_PURPOSE
             )
@@ -1102,7 +1096,9 @@ async def _judge(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bo
     return answer.confidence < threshold
 
 
-async def precondition_holds(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bool:
+async def precondition_holds(
+    db: AsyncSession, trigger: m.Trigger, event: PolledEvent, key: str | None = None
+) -> bool:
     """False only when `decide()` is confident that `trigger.precondition`
     does not hold for `event`: its "no" reaches the purpose's threshold. Only
     the event's summary is judged, never its payload; an empty one is not
@@ -1117,7 +1113,7 @@ async def precondition_holds(db: AsyncSession, trigger: m.Trigger, event: Polled
         if not got:
             logger.warning("trigger %s: no free decision slot, starting the run", trigger.id)
             return True
-        return await _judge(db, trigger, event)
+        return await _judge(db, trigger, event, key)
 
 
 class Fired(enum.Enum):
@@ -1130,7 +1126,12 @@ class Fired(enum.Enum):
 
 
 async def _screened_out(
-    tenant_id: uuid.UUID, trigger_id: uuid.UUID, event: PolledEvent, *, slot_wait: bool = True
+    tenant_id: uuid.UUID,
+    trigger_id: uuid.UUID,
+    event: PolledEvent,
+    key: str,
+    *,
+    slot_wait: bool = True,
 ) -> bool:
     """`precondition_holds` turned around, judged in a session of its own,
     opened only once a decision slot is held: waiting for one holds no
@@ -1142,7 +1143,7 @@ async def _screened_out(
         try:
             async with tenant_session(tenant_id) as db:
                 trigger = await db.get(m.Trigger, trigger_id)
-                return trigger is not None and not await _judge(db, trigger, event)
+                return trigger is not None and not await _judge(db, trigger, event, key)
         except Exception as exc:  # the session's own failure: fail open too
             logger.warning(
                 "trigger %s: precondition not checked (%s), starting the run",
@@ -1182,7 +1183,7 @@ async def _fire(
                 event_label=label,
             )
             return Fired.STARTED
-    if await _screened_out(tenant_id, trigger_id, event):
+    if await _screened_out(tenant_id, trigger_id, event, key):
         return Fired.SKIPPED
     async with tenant_session(tenant_id) as db:
         trigger = await db.get(m.Trigger, trigger_id)
@@ -1254,6 +1255,7 @@ async def _walk(
     tenant_id: uuid.UUID,
     candidates: list[tuple[uuid.UUID, bool]],
     event: PolledEvent,
+    key: str,
     deadline: float,
 ) -> _Route:
     """Judge the candidates in order until one takes the event: one without a
@@ -1271,7 +1273,7 @@ async def _walk(
                     out = await asyncio.wait_for(
                         # Waits for a slot as long as the budget lasts: the
                         # budget, not the single-event slot wait, bounds it.
-                        _screened_out(tenant_id, trigger_id, event, slot_wait=False),
+                        _screened_out(tenant_id, trigger_id, event, key, slot_wait=False),
                         remaining,
                     )
                 except TimeoutError:
@@ -1289,16 +1291,17 @@ async def _routes(
     tenant_id: uuid.UUID,
     surveyed: list[list[tuple[uuid.UUID, bool]] | None],
     events: list[PolledEvent],
+    keys: list[str],
     deadline: float,
 ) -> list[_Route | None]:
-    """Each surveyed event's route, all judged at once (`_decision_slots`
-    bounds how many `decide()` calls run) until `deadline` (loop time). What
+    """Each surveyed event's route, all judged at once (the decision slots
+    bound how many `decide()` calls run) until `deadline` (loop time). What
     is not judged by then starts its run unscreened -- a precondition fails
     open, so an event is never held back or dropped for want of time."""
     routes: list[_Route | None] = [None] * len(surveyed)
     open_ = [i for i, candidates in enumerate(surveyed) if candidates]
     walked = await asyncio.gather(
-        *(_walk(tenant_id, surveyed[i] or [], events[i], deadline) for i in open_)
+        *(_walk(tenant_id, surveyed[i] or [], events[i], keys[i], deadline) for i in open_)
     )
     for i, route in zip(open_, walked, strict=True):
         routes[i] = route
@@ -1362,6 +1365,7 @@ async def _fire_events(
         tenant_id,
         surveyed,
         [event for _key, event in pending],
+        [key for key, _event in pending],
         _deadline(get_settings().decision_poll_budget_s),
     )
     for (key, event), route in zip(pending, routes, strict=True):
@@ -1768,6 +1772,7 @@ async def _poll_group(
                     tenant_id,
                     [candidates for _item, candidates in still],
                     [item[2] for item, _candidates in still],
+                    [item[0] for item, _candidates in still],
                     _deadline(get_settings().decision_poll_budget_s),
                 )
                 rows_of = {t.id: row for t, row, _c in ready}

@@ -1033,6 +1033,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
   const t = useT();
   const { data: providers = [] } = useModelProviders();
   const { data: allModels = [] } = useModels();
+  const hasDecisionModel = allModels.some((m) => m.usedForDecisions);
   const createModel = useCreateModel();
   const updateModel = useUpdateModel();
   const discoverModels = useDiscoverModels();
@@ -1492,20 +1493,23 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                     </span>
                   </span>
                 </label>
-                <label className="flex items-start gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={autoDecisionShadow}
-                    onChange={(e) => setAutoDecisionShadow(e.target.checked)}
-                  />
-                  <span className="font-medium">
-                    {t(
-                      "Compare decision-model routing before using it",
-                      "Routing per Entscheidungsmodell erst vergleichen",
-                    )}
-                  </span>
-                </label>
+                {/* Only with a decision model: without one there is nothing to compare. */}
+                {hasDecisionModel && (
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={autoDecisionShadow}
+                      onChange={(e) => setAutoDecisionShadow(e.target.checked)}
+                    />
+                    <span className="font-medium">
+                      {t(
+                        "Compare decision-model routing before using it",
+                        "Routing per Entscheidungsmodell erst vergleichen",
+                      )}
+                    </span>
+                  </label>
+                )}
               </div>
 
               <label className="flex items-center gap-2 text-sm">

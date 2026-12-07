@@ -65,11 +65,15 @@ class Settings(BaseSettings):
     # private. Default empty = no decision model is local, so a tenant can
     # never aim one at an internal service.
     decision_local_endpoints: str = ""
-    # How many trigger preconditions (oc8.events.sources.precondition_holds)
-    # may wait on decide() at once in one process. Each holds a database
-    # connection for up to decide's total timeout (20 s) next to the poll's
-    # own, and the pool is 5 + 10: a burst of events must not drain it. An
-    # event that finds no free slot within 2 s starts its run unscreened.
+    # How many decide() calls (trigger preconditions and Auto's complexity
+    # estimate, oc8.decide.slots) may run at once in one process. Each check
+    # can hold up to two database connections (its own and the LLM path's)
+    # for up to decide's total timeout (20 s), and the pool is 5 + 10: a
+    # burst of events must not drain it. The events of a poll or a push wait
+    # for a slot up to that poll's or push's budget (below); only a single
+    # event judged on its own (precondition_holds) gives up after 2 s. What
+    # finds no slot starts its run unscreened. Auto never waits: the regex
+    # answers.
     decision_max_concurrency: int = Field(default=4, ge=1, le=64)
     # The total time one poll of an event source may spend judging its
     # events' preconditions, judged at once within the slots above. What is

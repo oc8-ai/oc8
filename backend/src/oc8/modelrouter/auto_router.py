@@ -370,10 +370,12 @@ async def _ask_decision_model(
     agent_id: uuid.UUID | None,
     turn_text: str,
     contains_restricted: bool,
+    run_id: uuid.UUID | None = None,
 ) -> Any:
     """`decide()` in a session of its own: a call cut off at the cap can
     never leave the turn's session unusable. The agent is loaded there, so
-    the audit and the usage carry it and its department."""
+    the audit and the usage carry it and its department; the run is the
+    audit's subject."""
     from oc8.db.session import tenant_session
     from oc8.decide import service as decide_service
 
@@ -388,6 +390,7 @@ async def _ask_decision_model(
             agent=agent,
             contains_restricted=contains_restricted,
             llm_fallback=False,
+            subject={"run_id": str(run_id)} if run_id is not None else None,
         )
     return answers.get(_COMPLEXITY_QUESTION_ID)
 
@@ -408,9 +411,15 @@ async def _decided_tier(
     contains_restricted: bool,
     timeout_s: float,
     cache: dict[str, Any],
+    run_id: uuid.UUID | None = None,
 ) -> ComplexityTier | None:
     """The decision model's tier for `text`, None for none. Records on
-    `cache` that there is no decision model."""
+    `cache` that there is no decision model.
+
+    The call takes one of the process's decision slots (`oc8.decide.slots`,
+    shared with trigger preconditions) without waiting: with none free the
+    regex answers. The slot is held until the call ends, even when the turn
+    stopped waiting for it at the cap."""
     try:
         from oc8.decide import service as decide_service
 
@@ -429,15 +438,23 @@ async def _decided_tier(
         logger.warning("auto router: decision model not checked", exc_info=True)
         return None
 
+    from oc8.decide.slots import decision_slots, take_free_decision_slot
+
+    if not await take_free_decision_slot():
+        logger.info("auto router: no free decision slot, the regex answers")
+        return None
+    slots = decision_slots()
     task = asyncio.ensure_future(
         _ask_decision_model(
             tenant_id=tenant_id,
             agent_id=agent.id if agent is not None else None,
             turn_text=text,
             contains_restricted=contains_restricted,
+            run_id=run_id,
         )
     )
     task.add_done_callback(_drop_result)
+    task.add_done_callback(lambda _t: slots.release())
     try:
         done, _ = await asyncio.wait({task}, timeout=timeout_s)
     except asyncio.CancelledError:
@@ -474,6 +491,7 @@ async def estimate_complexity_decided(
     agent: m.Agent | None = None,
     timeout_s: float | None = None,
     cache: dict[str, Any] | None = None,
+    run_id: uuid.UUID | None = None,
 ) -> tuple[ComplexityTier, str]:
     """The turn's complexity and where it came from: ``"decision"`` when the
     tenant's decision model scored it confidently, else ``"regex"``
@@ -484,7 +502,8 @@ async def estimate_complexity_decided(
     one, `decide()` scores the turn (``llm_fallback=False``) within
     `timeout_s` (default `COMPLEXITY_DECISION_TIMEOUT_S`); no answer, an
     unsure one (below the purpose's threshold), an error, the cap reached or
-    a turn longer than the decision model reads all mean the regex.
+    a turn longer than the decision model reads all mean the regex, and so
+    does no free decision slot. `run_id` is the decision audit's subject.
     Restricted content follows `decide()`'s rules: a cloud decision model is
     refused, and the regex answers.
 
@@ -518,6 +537,7 @@ async def estimate_complexity_decided(
             contains_restricted=contains_restricted,
             timeout_s=COMPLEXITY_DECISION_TIMEOUT_S if timeout_s is None else timeout_s,
             cache=state,
+            run_id=run_id,
         )
         if state.get(_DECISION_MODEL_STATE) is not False:
             state[_COMPLEXITY_STATE] = {
@@ -919,6 +939,7 @@ async def resolve_auto_config(
         agent=agent,
         timeout_s=COMPLEXITY_SHADOW_TIMEOUT_S if decision_shadow else None,
         cache=state,
+        run_id=getattr(run, "id", None),
     )
     # Until the decision model is trusted (`decision_shadow`, on unless set
     # off), the regex routes and the decided tier is only recorded.

@@ -315,3 +315,16 @@ async def fallback_model(
     if restricted:
         return await _local_in_chain(db, config)
     return config
+
+
+async def agent_dispatches_locally(
+    db: AsyncSession, *, tenant_id: uuid.UUID, agent: m.Agent | None
+) -> bool:
+    """Whether `agent` is kept on a local model: the model the LLM path asks
+    for it (`fallback_model`, unrestricted), else the settings' default,
+    dispatches locally. A caller judging what such an agent is handed (an
+    event's summary) passes ``contains_restricted=True`` to `decide()`, so it
+    never leaves the network either."""
+    config = await fallback_model(db, tenant_id=tenant_id, agent=agent, explicit=None)
+    provider = config.provider if config is not None else get_settings().default_model_provider
+    return locality_for_provider(provider) == "local"

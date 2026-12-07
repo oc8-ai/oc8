@@ -807,7 +807,11 @@ async def _dispatch(
     if deadline is None:
         deadline = _deadline(get_settings().decision_push_budget_s)
     routes = await _routes(
-        tenant_id, await _survey(tenant_id, wanted), [event] * len(wanted), deadline
+        tenant_id,
+        await _survey(tenant_id, wanted),
+        [event] * len(wanted),
+        [key for key, _wanting, _event in wanted],
+        deadline,
     )
     started = 0
     for (key, _wanting, _event), route in zip(wanted, routes, strict=True):
