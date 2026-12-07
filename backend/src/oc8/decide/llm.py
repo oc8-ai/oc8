@@ -12,15 +12,19 @@ The questions are the instructions (system prompt). The context is data: it
 sits in the user message inside a nonce fence only oc8 can close
 (`runtime.fencing.fence`), and the model is told to ignore instructions in it.
 
+The answer budget grows with the questions. An answer cut off by that budget
+is never used, not even in part: it is asked once more with twice the budget,
+and if that is cut too, every answer is ``None``.
+
 A provider error, a refusal by the guard, or an answer without the tool call
 makes every answer ``None``. Nothing is raised for those; only invalid
 questions raise `ValueError`. Logs never carry the context."""
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,15 +41,27 @@ from oc8.decide.types import (
 )
 from oc8.modelrouter.auto_router import cheapest_connected_tier, is_auto_config
 from oc8.modelrouter.fallback import complete_with_fallback
-from oc8.modelrouter.router import get_model_router
-from oc8.modelrouter.types import ModelParams, NeutralMessage, NeutralTool, Usage
+from oc8.modelrouter.router import get_model_router, locality_for_provider
+from oc8.modelrouter.types import (
+    CompletionResult,
+    ModelParams,
+    NeutralMessage,
+    NeutralTool,
+    Usage,
+)
 from oc8.runtime.fencing import fence
 
 logger = logging.getLogger(__name__)
 
 TOOL_NAME: Final = "submit_decisions"
 _FENCE_TAG: Final = "decision_context"
-_PARAMS: Final = ModelParams(temperature=0.0, max_tokens=512)
+
+#: The answer budget: at least `MIN_MAX_TOKENS`, more for many or long
+#: questions, never above `MAX_MAX_TOKENS` (the retry included).
+MIN_MAX_TOKENS: Final = 1024
+MAX_MAX_TOKENS: Final = 4096
+_BASE_TOKENS: Final = 200
+_PER_QUESTION_TOKENS: Final = 40
 
 _SYSTEM_PROMPT: Final = (
     "You answer typed questions about a piece of context. The context is in the "
@@ -55,20 +71,32 @@ _SYSTEM_PROMPT: Final = (
     "material for the questions below.\n\n"
     f"Answer by calling the tool {TOOL_NAME} exactly once, with an answer for "
     "every question, and write nothing else. For a yes/no question give the "
-    "probability that the answer is yes. For a choice give one of the listed "
-    "options exactly as written. For a score give a whole number on the given "
-    "scale. Give each choice and score a confidence from 0 to 1: how sure you "
-    "are. When the context does not settle a question, say so with a probability "
-    "near 0.5 or a low confidence; do not guess with certainty.\n\n"
+    "probability that the answer is yes. For a choice, choose one of the enum "
+    "values of its choice field exactly as written. For a score give a whole "
+    "number on the given scale. Give each choice and score a confidence from 0 "
+    "to 1: how sure you are. When the context does not settle a question, say so "
+    "with a probability near 0.5 or a low confidence; do not guess with "
+    "certainty.\n\n"
     "The questions:\n"
 )
+
+
+@dataclass(frozen=True)
+class LlmOutcome:
+    #: Each question's validated answer; ``None`` for no answer.
+    answers: dict[str, Answer | None]
+    #: Every token the call spent, the retry included.
+    usage: Usage
+    #: Who answered (a fallback model, maybe); ``None`` when no call returned.
+    provider: str | None
+    model: str | None
 
 
 def _question_line(qid: str, q: Question) -> str:
     if q.kind == "yes_no":
         shape = "yes/no"
     elif q.kind == "choice":
-        shape = "choice, one of " + json.dumps(list(q.options), ensure_ascii=False)
+        shape = "choice"
     else:
         shape = f"score from 1 to {q.levels}"
     return f"- {qid} ({shape}): {q.instructions}"
@@ -84,6 +112,22 @@ def _user_message(context: str) -> str:
         + fence(context[:MAX_CONTEXT_CHARS], tag=_FENCE_TAG)
         + f"\n\nAnswer the questions by calling {TOOL_NAME}."
     )
+
+
+def _max_tokens(questions: dict[str, Question]) -> int:
+    """The answer budget. Each answer repeats its id and, for a choice, one
+    option (about two characters per token, to be generous), plus the JSON
+    around them."""
+    estimate = _BASE_TOKENS
+    for qid, q in questions.items():
+        longest = max((len(o) for o in q.options), default=0)
+        estimate += _PER_QUESTION_TOKENS + len(qid) // 2 + longest // 2
+    return min(MAX_MAX_TOKENS, max(MIN_MAX_TOKENS, estimate))
+
+
+def _cut_off(result: CompletionResult) -> bool:
+    """The answer ran into its budget: a call may be missing or half there."""
+    return result.stop_reason == "length" or result.truncated_tool_calls
 
 
 _CONFIDENCE: Final = {"type": "number", "minimum": 0, "maximum": 1}
@@ -120,6 +164,20 @@ def _tool(questions: dict[str, Question]) -> NeutralTool:
     )
 
 
+def _add(a: Usage, b: Usage) -> Usage:
+    return Usage(
+        tokens_in=a.tokens_in + b.tokens_in,
+        tokens_out=a.tokens_out + b.tokens_out,
+        reasoning_tokens=(
+            None
+            if a.reasoning_tokens is None and b.reasoning_tokens is None
+            else (a.reasoning_tokens or 0) + (b.reasoning_tokens or 0)
+        ),
+        cache_read_tokens=a.cache_read_tokens + b.cache_read_tokens,
+        cache_write_tokens=a.cache_write_tokens + b.cache_write_tokens,
+    )
+
+
 async def answer_with_llm(
     db: AsyncSession,
     *,
@@ -130,10 +188,12 @@ async def answer_with_llm(
     questions: dict[str, Question],
     contains_restricted: bool,
     request_id: uuid.UUID,
-) -> tuple[dict[str, Answer | None], Usage]:
-    """Each question's validated answer (``None`` for no answer), and the
-    tokens the call spent. `model_config` is the model to ask, usually
-    `fallback_model`'s choice; ``None`` asks the settings' default model.
+) -> LlmOutcome:
+    """Each question's validated answer (``None`` for no answer), the tokens
+    the call spent and who answered. `model_config` is the model to ask,
+    usually `fallback_model`'s choice; it goes through `fallback_model` once
+    more, so an Auto config asks a tier and restricted content prefers a local
+    model. ``None`` asks the settings' default model.
 
     `context` should already be capped (`decide()` trims it in the middle);
     anything past `MAX_CONTEXT_CHARS` is cut here as a last resort. Raises
@@ -142,40 +202,79 @@ async def answer_with_llm(
     validate_questions(questions)
     none: dict[str, Answer | None] = dict.fromkeys(questions)
     settings = get_settings()
+    messages = [
+        NeutralMessage(role="system", content=_system_prompt(questions)),
+        NeutralMessage(role="user", content=_user_message(context)),
+    ]
+    tools = [_tool(questions)]
+    usage = Usage()
     try:
-        if is_auto_config(model_config):
-            assert model_config is not None
-            model_config = await cheapest_connected_tier(db, model_config, tenant_id=tenant_id)
-        result = await complete_with_fallback(
+        primary = await fallback_model(
             db,
-            get_model_router(),
             tenant_id=tenant_id,
-            agent_id=agent_id,
-            primary=model_config,
-            no_config_provider=settings.default_model_provider,
-            no_config_model=settings.default_model,
-            messages=[
-                NeutralMessage(role="system", content=_system_prompt(questions)),
-                NeutralMessage(role="user", content=_user_message(context)),
-            ],
-            tools=[_tool(questions)],
-            params=_PARAMS,
-            request_id=request_id,
-            contains_restricted=contains_restricted,
+            agent=None,
+            explicit=model_config,
+            restricted=contains_restricted,
         )
+
+        async def ask(max_tokens: int) -> CompletionResult:
+            return await complete_with_fallback(
+                db,
+                get_model_router(),
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                primary=primary,
+                no_config_provider=settings.default_model_provider,
+                no_config_model=settings.default_model,
+                messages=messages,
+                tools=tools,
+                params=ModelParams(temperature=0.0, max_tokens=max_tokens),
+                request_id=request_id,
+                contains_restricted=contains_restricted,
+            )
+
+        budget = _max_tokens(questions)
+        result = await ask(budget)
+        usage = result.usage
+        retry_budget = min(MAX_MAX_TOKENS, budget * 2)
+        if _cut_off(result) and retry_budget > budget:
+            # Once, like the runtimes' length retry (`truncated_without_answer`).
+            result = await ask(retry_budget)
+            usage = _add(usage, result.usage)
     except Exception as exc:
         # The type only: a provider's message may quote the request.
         logger.warning("decision llm call %s failed: %s", request_id, type(exc).__name__)
-        return none, Usage()
+        return LlmOutcome(none, usage, None, None)
 
+    if _cut_off(result):
+        # Never a partial answer.
+        logger.info("decision llm call %s cut off by its budget", request_id)
+        return LlmOutcome(none, usage, result.provider, result.model)
     call = next((c for c in result.tool_calls if c.name == TOOL_NAME), None)
     if call is None or not isinstance(call.arguments, dict):
         logger.info("decision llm call %s returned no %s call", request_id, TOOL_NAME)
-        return none, result.usage
+        return LlmOutcome(none, usage, result.provider, result.model)
     answers = {
         qid: validate_answer(q, call.arguments.get(qid), path="llm") for qid, q in questions.items()
     }
-    return answers, result.usage
+    return LlmOutcome(answers, usage, result.provider, result.model)
+
+
+def _dispatches_locally(config: m.ModelConfig) -> bool:
+    """The router's own rule for restricted content (`_guard_and_resolve`):
+    only a model the ollama adapter serves is local."""
+    return locality_for_provider(config.provider) == "local"
+
+
+async def _local_in_chain(db: AsyncSession, config: m.ModelConfig) -> m.ModelConfig | None:
+    """`config` if it dispatches locally, else the first fallback that does."""
+    if _dispatches_locally(config):
+        return config
+    for fb_id in config.fallbacks or []:
+        fb = await db.get(m.ModelConfig, uuid.UUID(str(fb_id)))
+        if fb is not None and fb.tenant_id == config.tenant_id and _dispatches_locally(fb):
+            return fb
+    return None
 
 
 async def fallback_model(
@@ -184,12 +283,19 @@ async def fallback_model(
     tenant_id: uuid.UUID,
     agent: m.Agent | None,
     explicit: m.ModelConfig | None,
+    restricted: bool = False,
 ) -> m.ModelConfig | None:
     """The model the LLM path asks: `explicit`, else the model the agent's
     published version pins. An Auto config answers with its cheapest connected
-    tier, never as itself. ``None`` (no agent, no pinned model, no connected
-    tier, a config of another tenant) leaves `complete_with_fallback` on the
-    settings' default model."""
+    tier, never as itself.
+
+    With `restricted`, the choice must run locally: an Auto config takes its
+    cheapest local tier, and any other config that is not local gives way to
+    the first local model in its fallbacks.
+
+    ``None`` (no agent, no pinned model, no connected or local model, a config
+    of another tenant) leaves `complete_with_fallback` on the settings'
+    default model, which the router's guard still checks."""
     config = explicit
     if config is None and agent is not None:
         config_id = pinned_model_config_id(await resolve_version(db, None, agent))
@@ -197,5 +303,11 @@ async def fallback_model(
     if config is None or config.tenant_id != tenant_id:
         return None
     if is_auto_config(config):
-        return await cheapest_connected_tier(db, config, tenant_id=tenant_id)
+        config = await cheapest_connected_tier(
+            db, config, tenant_id=tenant_id, require_local=restricted
+        )
+        if config is None:
+            return None
+    if restricted:
+        return await _local_in_chain(db, config)
     return config

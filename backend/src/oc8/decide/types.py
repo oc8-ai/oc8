@@ -175,6 +175,9 @@ def validate_answer(q: Question, raw: object, *, path: AnswerPath = "decision") 
     - yes/no: ``{"probability": p}``
     - choice: ``{"choice": option, "confidence": c, "probabilities"?: {option: p}}``
     - score: ``{"score": level, "confidence": c, "probabilities"?: {"1".."levels": p}}``
+
+    On the ``"llm"`` path ``probabilities`` is ignored: an LLM's own numbers
+    for the other options are not a distribution oc8 can rely on.
     """
     if not isinstance(raw, Mapping):
         return None
@@ -191,6 +194,8 @@ def validate_answer(q: Question, raw: object, *, path: AnswerPath = "decision") 
         choice = raw.get("choice")
         if not isinstance(choice, str) or choice not in q.options:
             return None
+        if path == "llm":
+            return Answer(choice, confidence, None, path)
         ok, probs = _probabilities(raw.get("probabilities"), set(q.options))
         return Answer(choice, confidence, probs, path) if ok else None
     if q.kind == "score":
@@ -202,6 +207,8 @@ def validate_answer(q: Question, raw: object, *, path: AnswerPath = "decision") 
         level = int(score)
         if not 1 <= level <= q.levels:
             return None
+        if path == "llm":
+            return Answer(level, confidence, None, path)
         ok, probs = _probabilities(
             raw.get("probabilities"), {str(i) for i in range(1, q.levels + 1)}
         )

@@ -560,11 +560,17 @@ async def _load_capable(
 
 
 async def cheapest_connected_tier(
-    db: AsyncSession, auto_cfg: m.ModelConfig, *, tenant_id: uuid.UUID
+    db: AsyncSession,
+    auto_cfg: m.ModelConfig,
+    *,
+    tenant_id: uuid.UUID,
+    require_local: bool = False,
 ) -> m.ModelConfig | None:
     """The lowest tier (``fast`` first) of an Auto config that can be called
-    right now, or None. For small housekeeping calls -- a chat's title -- that
-    need no complexity estimate, no latch and no routing-decision log."""
+    right now, or None. For small housekeeping calls -- a chat's title, a
+    decision question -- that need no complexity estimate, no latch and no
+    routing-decision log. `require_local` skips tiers not marked local, for
+    restricted content."""
     try:
         tiers = tier_map(auto_cfg)
     except AutoRouterError:
@@ -575,7 +581,7 @@ async def cheapest_connected_tier(
         tenant_id=tenant_id,
         needs_vision=False,
         approx_tokens=0,
-        require_local=False,
+        require_local=require_local,
     )
     return next((capable[name] for name in TIER_ORDER if name in capable), None)
 
