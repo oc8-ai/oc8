@@ -190,3 +190,10 @@ def test_result_field_name_must_be_referenceable(bad: str) -> None:
     agent = {**_agent("a")["agent"], "result_fields": [{"name": bad, "type": "number"}]}
     with pytest.raises(FlowSpecError, match="result field"):
         parse_flow_spec(_spec({**_agent("a"), "agent": agent}))
+
+
+def test_stage_id_may_be_non_ascii_word() -> None:
+    spec = parse_flow_spec(_spec(_handoff("prüfung")))
+    assert spec.stages[0].id == "prüfung"
+    with pytest.raises(FlowSpecError, match="stage id"):
+        parse_flow_spec(_spec(_handoff("a.b")))

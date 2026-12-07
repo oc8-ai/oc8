@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from oc8.batches.template import PLACEHOLDER, ResultColumnsInvalid, parse_result_columns
 
-_STAGE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_STAGE_ID = re.compile(r"[\w-]+")
 
 
 class FlowSpecError(ValueError):
