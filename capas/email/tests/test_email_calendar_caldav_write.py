@@ -717,6 +717,41 @@ def test_an_organizer_address_with_a_hidden_character_blocks_every_write(
     assert puts(caldav) == []
 
 
+def test_an_address_that_only_lower_cases_to_ascii_is_hidden_and_blocks_writes(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    # The Kelvin sign lower-cases to an ASCII "k": checked before lower-casing.
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting("ATTENDEE;CN=Kate;PARTSTAT=ACCEPTED:mailto:\u212aate@example.test"),
+    )
+    got = calendar.get_event(cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback)
+    assert "ate@example.test" not in json.dumps(got, ensure_ascii=False)
+    assert got["more_attendees"] == 1
+    with pytest.raises(mailbox.MailError, match="cannot be shown"):
+        cancel(calendar, cal_account, caldav)
+    assert puts(caldav) == []
+
+
+def test_an_own_address_that_only_lower_cases_to_ascii_is_not_ours(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    """`dav._addresses`: the Kelvin sign is not an ASCII "k", so a meeting
+    organized by "kate" is not this mailbox's to cancel."""
+    caldav.addresses = [f"mailto:{ADDRESS}", "mailto:\u212aate@example.test"]
+    assert calendar.backend_for(cal_account, loopback).own_addresses() == {ADDRESS}
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting().replace(
+            f'ORGANIZER;CN="Alice":mailto:{ADDRESS}'.encode(),
+            b"ORGANIZER:mailto:kate@example.test",
+        ),
+    )
+    with pytest.raises(mailbox.MailError, match="not the organizer"):
+        cancel(calendar, cal_account, caldav)
+    assert puts(caldav) == []
+
+
 def test_an_own_address_with_a_hidden_character_is_not_ours(
     calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:

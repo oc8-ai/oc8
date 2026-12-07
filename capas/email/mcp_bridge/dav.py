@@ -572,9 +572,11 @@ def _addresses(prop: ET.Element | None) -> frozenset[str]:
         text = (href.text or "").strip()
         if text[:7].lower() != "mailto:":
             continue
-        address = unquote(text[7:]).strip().lower()
+        # Checked before lower-casing: some non-ASCII letters (the Kelvin
+        # sign) lower-case to ASCII ones.
+        address = unquote(text[7:]).strip()
         if is_plain_address(address):
-            found.add(address)
+            found.add(address.lower())
     return frozenset(found)
 
 

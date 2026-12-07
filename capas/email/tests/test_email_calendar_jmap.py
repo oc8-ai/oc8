@@ -889,6 +889,20 @@ def test_an_organizer_address_with_a_hidden_character_blocks_every_write(
     assert fake.sets() == []
 
 
+def test_an_address_that_only_lower_cases_to_ascii_is_hidden_and_blocks_writes(
+    calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    # The Kelvin sign lower-cases to an ASCII "k": checked before lower-casing.
+    event = plain_meeting()
+    event["participants"]["bob"] = participant("\u212aate@example.test", status="accepted")
+    fake.put("E1", event)
+    shown = calendar.get_event(acct, "E1", guard=g)
+    assert "ate@example.test" not in json.dumps(shown, ensure_ascii=False)
+    assert shown["more_attendees"] == 1
+    _refused_writes(calendar, mailbox, acct, g, "cannot be shown")
+    assert fake.sets() == []
+
+
 def test_an_identity_address_with_a_hidden_character_is_not_ours(
     calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
 ) -> None:

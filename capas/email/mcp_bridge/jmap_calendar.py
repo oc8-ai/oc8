@@ -794,8 +794,10 @@ def _mailto(value: Any) -> str:
     address (`mailbox.is_plain_address`); "" otherwise."""
     if not isinstance(value, str) or value[:7].lower() != "mailto:":
         return ""
-    address = value[7:].strip().lower()
-    return address if is_plain_address(address) else ""
+    # Checked before lower-casing: some non-ASCII letters (the Kelvin sign)
+    # lower-case to ASCII ones.
+    address = value[7:].strip()
+    return address.lower() if is_plain_address(address) else ""
 
 
 def _bad_mailto(value: Any) -> bool:
