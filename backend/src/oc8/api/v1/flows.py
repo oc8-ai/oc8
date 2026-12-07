@@ -13,15 +13,18 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 
 from oc8 import models as m
+from oc8.agents.repo import agent_runnable_in, start_reach
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.auth.principal import Principal
+from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import FLOW, MANAGE, RUN_START, VIEW, perm
-from oc8.authz.scope import scope_for_principal
+from oc8.authz.scope import scope_for_member, scope_for_principal
 from oc8.collab.flow_agent_stage import check_start_reach
 from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, parse_flow_spec
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -49,6 +52,10 @@ class FlowStageDTO(CamelModel):
     id: str
     kind: str
     status: str
+    #: An agent stage's agent (from the spec), so a run's row links to its log.
+    agent_id: str | None = None
+    #: A handoff stage's gate (`auto` or `approval`): a gated one waits in My work.
+    gate: str | None = None
     result: dict[str, Any] | None = None
     run_id: str | None = None
     approval_id: str | None = None
@@ -77,6 +84,8 @@ class FlowListDTO(CamelModel):
     id: str
     name: str
     semver: str
+    #: The current version: what `POST /flow-versions/{id}/start` starts.
+    version_id: str
     spec: dict[str, Any]
     run_count: int
 
@@ -325,6 +334,47 @@ async def list_runs(db: DbSession, principal: CurrentPrincipal) -> list[FlowRunD
     return [await _run_dto(db, r) for r in rows]
 
 
+class StartableAgentDTO(CamelModel):
+    id: str
+    name: str
+
+
+@router.get(
+    "/flows/startable-agents",
+    response_model=list[StartableAgentDTO],
+    dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
+)
+async def startable_agents(db: DbSession, principal: CurrentPrincipal) -> list[StartableAgentDTO]:
+    """The agents the caller may put in an agent stage: what publishing a
+    flow with them would admit (`_refuse_unreachable_agents`). Published, on
+    a built-in runtime, and inside the caller's own start reach, computed
+    once from their live token role. Only flow authors need it."""
+    member = await _caller_member(db, principal)
+    if member is None:
+        return []
+    reach = await start_reach(
+        db,
+        authority=await authority_for_member(db, member, token_role=principal.role),
+        scope=await scope_for_member(db, member, token_role=principal.role),
+    )
+    agents = (
+        await db.execute(
+            select(m.Agent)
+            .where(
+                m.Agent.tenant_id == principal.tenant_id,
+                m.Agent.deleted_at.is_(None),
+                m.Agent.current_version_id.is_not(None),
+            )
+            .order_by(m.Agent.name, m.Agent.id)
+        )
+    ).scalars()
+    return [
+        StartableAgentDTO(id=str(agent.id), name=agent.name)
+        for agent in agents
+        if agent_runnable_in(reach, agent) and await runtime_supports_rehearsal(db, agent)
+    ]
+
+
 @router.get(
     "/flows",
     response_model=list[FlowListDTO],
@@ -353,6 +403,7 @@ async def list_flows(db: DbSession, principal: CurrentPrincipal) -> list[FlowLis
                 id=str(flow.id),
                 name=flow.name,
                 semver=version.semver,
+                version_id=str(version.id),
                 spec=version.spec,
                 run_count=int(run_count),
             )
@@ -429,6 +480,8 @@ def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStage
                 run,
                 s.id,
                 s.kind,
+                agent_id=str(s.agent.agent_id) if s.agent is not None else None,
+                gate=s.handoff.gate if s.handoff is not None else None,
                 after=s.after,
                 after_all=s.after_all,
                 condition=s.condition,

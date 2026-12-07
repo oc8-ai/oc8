@@ -5,6 +5,7 @@ gets when the run ends."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -339,6 +340,9 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
     assert stages["rate"]["status"] == "completed"
     assert stages["rate"]["result"] == {"amount": 7}
     assert stages["rate"]["runId"] == str(agent_run.id)
+    assert stages["rate"]["agentId"] == str(world.agent)
+    assert stages["ok"]["agentId"] is None
+    assert stages["rate"]["gate"] is None
     assert stages["rate"]["firedAt"]
     assert stages["ok"]["status"] == "waiting"
     assert stages["ok"]["approvalId"]
@@ -347,6 +351,56 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
     assert stages["later"]["result"] is None
     assert got.json()["status"] == "running"
     assert got.json()["startedBy"] == str(world.root)
+
+
+async def test_flow_list_names_the_current_version(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _agent_stage("rate", world.agent)))
+        listed = await client.get("/api/v1/flows", headers=_h(world, "root"))
+    assert listed.status_code == 200, listed.text
+    (flow,) = [f for f in listed.json() if f["id"] == pub["flowId"]]
+    # What the page starts a run of.
+    assert flow["versionId"] == pub["id"]
+
+
+async def test_startable_agents_lists_only_what_a_stage_may_run(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        draft = m.Agent(
+            tenant_id=world.tenant, department_id=world.department, name="Draft", status="idle"
+        )
+        plugin = m.Agent(
+            tenant_id=world.tenant,
+            department_id=world.department,
+            name="Plugged",
+            status="idle",
+            runtime_ref="plugin:somewhere",
+        )
+        archived = m.Agent(
+            tenant_id=world.tenant,
+            department_id=world.department,
+            name="Gone",
+            status="idle",
+            deleted_at=dt.datetime.now(dt.UTC),
+        )
+        db.add_all([draft, plugin, archived])
+        await db.flush()
+        from oc8.agents.versioning import publish_version
+
+        await publish_version(db, plugin, origin="system")
+        await publish_version(db, archived, origin="system")
+    async with _http() as client:
+        got = await client.get("/api/v1/flows/startable-agents", headers=_h(world, "root"))
+        refused = await client.get("/api/v1/flows/startable-agents", headers=_h(world, "anna"))
+    assert got.status_code == 200, got.text
+    # Not the draft (unpublished), the plugin runtime, the archived agent, nor
+    # Pia: a personal agent of Anna's that root may not start.
+    assert got.json() == [{"id": str(world.agent), "name": "Rater"}]
+    # Only flow authors need the list.
+    assert refused.status_code == 403, refused.text
 
 
 # --------------------------------------------------------- cancel / archive

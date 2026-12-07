@@ -70,6 +70,8 @@ async def test_publish_start_and_advance_on_handoff_complete(
             assert started.status_code == 201
             run_id = started.json()["id"]
             assert started.json()["currentStages"] == ["kickoff"]
+            # A handoff stage says its gate: a gated one waits in My work.
+            assert [st["gate"] for st in started.json()["stages"]] == ["auto", "auto"]
 
             # find the kickoff handoff the flow created
             async with app_session(tenant) as db:
