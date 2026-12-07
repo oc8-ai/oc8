@@ -138,10 +138,7 @@ export const handoffs: Handoff[] = [
       budget_eur: 74000,
       deadline: "2026-09-30",
     },
-    attachments: [
-      { name: "Quote OFF-2026-0714.pdf" },
-      { name: "Requirements.md", kb: "kb-sales" },
-    ],
+    attachments: [{ name: "Quote OFF-2026-0714.pdf" }, { name: "Requirements.md", kb: "kb-sales" }],
     timeline: [
       { label: "Created", at: "14:38", done: true },
       { label: "Awaiting gate approval", at: "—", done: false },
@@ -220,6 +217,8 @@ export const handoffs: Handoff[] = [
 
 export interface FlowStage {
   id: string;
+  /** Absent on the mock flows: a handoff. */
+  kind?: "handoff" | "agent" | "approval";
   label: string;
   handoffType: string;
   sourceDept: string;
@@ -276,9 +275,7 @@ export const flows: FlowDef[] = [
         timeout: "24h",
       },
     ],
-    compensations: [
-      { from: "s-kickoff", toDept: "vertrieb", type: "sales.deal.rework" },
-    ],
+    compensations: [{ from: "s-kickoff", toDept: "vertrieb", type: "sales.deal.rework" }],
   },
   {
     id: "flow-onb",
@@ -377,6 +374,8 @@ export const statusMeta: Record<HandoffStatus, { label: string; color: string }>
 export function validateFlowContracts(flow: FlowDef) {
   const problems: { stageId: string; message: string }[] = [];
   for (const st of flow.stages) {
+    // Only a handoff needs the receiving department's intake contract.
+    if (st.kind && st.kind !== "handoff") continue;
     const tc = contractsFor(st.targetDept);
     if (!tc.intakes.some((i) => i.type === st.handoffType)) {
       problems.push({
@@ -398,6 +397,11 @@ export function flowToYaml(flow: FlowDef): string {
   for (const s of flow.stages) {
     lines.push(`  - id: ${s.id}`);
     lines.push(`    label: ${s.label}`);
+    if (s.kind && s.kind !== "handoff") {
+      lines.push(`    kind: ${s.kind}`);
+      lines.push(`    ${s.kind === "agent" ? "agent" : "department"}: ${s.targetDept}`);
+      continue;
+    }
     lines.push(`    handoff: ${s.handoffType}`);
     lines.push(`    from: ${s.sourceDept}`);
     lines.push(`    to: ${s.targetDept}`);

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -6,6 +6,7 @@ import {
   Archive,
   ArrowRight,
   Bolt,
+  Bot,
   Building2,
   CheckCircle2,
   ChevronRight,
@@ -17,55 +18,71 @@ import {
 } from "lucide-react";
 import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
+import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
+import { kindLabel } from "@/components/flows/flow-draft";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  FlowRunStages,
+  RunStatusBadge,
+  stageStatusColor,
+} from "@/components/flows/flow-run-stages";
 import {
   flowToYaml,
   validateFlowContracts,
   type FlowDef,
-  type FlowRun,
   type FlowStage,
 } from "@/lib/collaboration";
 import {
+  useAgents,
   useArchiveFlow,
   useCancelFlowRun,
   useDepartments,
   useFlows,
   useFlowRuns,
-  usePublishFlow,
   type FlowListDTO,
   type FlowRunDTO,
 } from "@/lib/hooks";
 import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
+import { urlId } from "@/lib/ids";
 import { cn } from "@/lib/utils";
 
 type SpecStage = {
   id: string;
+  kind?: FlowStage["kind"];
   handoff?: { type?: string; to_department_id?: string; gate?: string };
+  agent?: { agent_id?: string };
+  approval?: { department_id?: string };
 };
 type SpecShape = { trigger?: { from_department_id?: string }; stages?: SpecStage[] };
 
-function mapFlow(d: FlowListDTO, deptName: (id: string) => string): FlowDef {
+function mapFlow(
+  d: FlowListDTO,
+  deptName: (id: string) => string,
+  agentName: (id: string) => string,
+): FlowDef {
   const spec = d.spec as unknown as SpecShape;
   const fromDept = deptName(spec.trigger?.from_department_id ?? "");
-  const stages: FlowStage[] = (spec.stages ?? []).map((s) => ({
-    id: s.id,
-    label: s.id,
-    handoffType: s.handoff?.type ?? "",
-    sourceDept: fromDept,
-    targetDept: deptName(s.handoff?.to_department_id ?? ""),
-    gate: s.handoff?.gate === "approval" ? "approval" : "auto",
-    timeout: "",
-  }));
-  const departments = Array.from(new Set([fromDept, ...stages.map((s) => s.targetDept)])).filter(
-    Boolean,
-  );
+  const stages: FlowStage[] = (spec.stages ?? []).map((s) => {
+    const kind = s.kind ?? "handoff";
+    return {
+      id: s.id,
+      kind,
+      label: s.id,
+      handoffType: s.handoff?.type ?? "",
+      sourceDept: fromDept,
+      // Where the stage's work goes: the receiving department, the agent
+      // that runs, or the department that decides.
+      targetDept:
+        kind === "agent"
+          ? agentName(s.agent?.agent_id ?? "")
+          : deptName(s.approval?.department_id ?? s.handoff?.to_department_id ?? ""),
+      gate: kind === "approval" || s.handoff?.gate === "approval" ? "approval" : "auto",
+      timeout: "",
+    };
+  });
+  const departments = Array.from(
+    new Set([fromDept, ...stages.filter((s) => s.kind !== "agent").map((s) => s.targetDept)]),
+  ).filter(Boolean);
   return {
     id: d.id,
     name: d.name,
@@ -78,34 +95,38 @@ function mapFlow(d: FlowListDTO, deptName: (id: string) => string): FlowDef {
   };
 }
 
-function mapRun(d: FlowRunDTO): FlowRun {
-  const stages = (d.currentStages as string[]) ?? [];
-  const stageState: Record<string, "pending" | "gated" | "active" | "done"> = {};
-  for (const s of stages) stageState[s] = "active";
-  return {
-    id: d.id,
-    flowId: d.flowId,
-    currentStageId: stages[0] ?? null,
-    customer: String((d.context as Record<string, unknown>)?.customer ?? ""),
-    startedAt: "",
-    stageState,
-    events: [],
-  };
-}
-
 export const Route = createFileRoute("/flows")({
-  component: FlowsPage,
+  // `?runId=` opens that run (the `flow.finished` notification links here).
+  validateSearch: (search: Record<string, unknown>): { runId?: string } => {
+    const runId = urlId(search.runId);
+    return runId ? { runId } : {};
+  },
+  component: FlowsRoute,
 });
 
-export function FlowsPage() {
+function FlowsRoute() {
+  const { runId } = Route.useSearch();
+  return <FlowsPage initialRunId={runId} />;
+}
+
+/** A run's display name: the start data's customer, else its short id. */
+function runLabel(r: FlowRunDTO): string {
+  const customer = (r.context as Record<string, unknown> | undefined)?.customer;
+  return customer ? String(customer) : r.id.slice(0, 8);
+}
+
+export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   const { data: flowDtos = [] } = useFlows();
   const { data: runDtos = [] } = useFlowRuns();
   // Picker over the whole tenant, not a paginated list view.
   const { data: departmentsPage } = useDepartments({ pageSize: 200 });
   const departments = departmentsPage?.items ?? [];
-  const [selected, setSelected] = useState<string | null>(null);
+  const { data: agentsPage } = useAgents({ pageSize: 200 });
+  const [picked, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<"canvas" | "yaml">("canvas");
-  const [openRun, setOpenRun] = useState<string | null>(null);
+  const [openRun, setOpenRun] = useState<string | null>(initialRunId ?? null);
+  // Until a flow is picked, a run opened from the address bar shows its flow.
+  const selected = picked ?? runDtos.find((r) => r.id === openRun)?.flowId ?? null;
   const [createOpen, setCreateOpen] = useState(false);
   const t = useT();
   const may = useMay();
@@ -121,14 +142,21 @@ export function FlowsPage() {
     return (id: string) => map.get(id) ?? id;
   }, [departments]);
 
-  const flowList = useMemo(() => flowDtos.map((d) => mapFlow(d, deptName)), [flowDtos, deptName]);
-  const allRuns = useMemo(() => runDtos.map(mapRun), [runDtos]);
+  const agentName = useMemo(() => {
+    const map = new Map((agentsPage?.items ?? []).map((a) => [a.id, a.name]));
+    return (id: string) => map.get(id) ?? id;
+  }, [agentsPage]);
+
+  const flowList = useMemo(
+    () => flowDtos.map((d) => mapFlow(d, deptName, agentName)),
+    [flowDtos, deptName, agentName],
+  );
 
   const flow = flowList.find((f) => f.id === selected) ?? null;
+  const flowSpec = flowDtos.find((d) => d.id === selected)?.spec;
   const problems = flow ? validateFlowContracts(flow) : [];
-  const runs = flow ? allRuns.filter((r) => r.flowId === flow.id) : [];
-  const run = openRun ? (allRuns.find((r) => r.id === openRun) ?? null) : null;
-  const runStatus = useMemo(() => new Map(runDtos.map((d) => [d.id, d.status])), [runDtos]);
+  const runs = flow ? runDtos.filter((r) => r.flowId === flow.id) : [];
+  const run = openRun ? (runs.find((r) => r.id === openRun) ?? null) : null;
 
   async function onArchive(f: FlowDef) {
     const ok = await confirm({
@@ -154,7 +182,7 @@ export function FlowsPage() {
     });
   }
 
-  async function onCancelRun(r: FlowRun) {
+  async function onCancelRun(r: FlowRunDTO) {
     const ok = await confirm({
       title: t("Cancel flow run?", "Flow-Run abbrechen?"),
       description: t(
@@ -307,11 +335,10 @@ export function FlowsPage() {
                 className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-muted/30"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium">{r.customer}</div>
-                  <div className="text-[11px] text-muted-foreground">{r.startedAt}</div>
+                  <div className="text-sm font-medium">{runLabel(r)}</div>
                 </div>
-                <RunStatusBadge status={runStatus.get(r.id) ?? "running"} />
-                <RunPipelineMini flow={flow} run={r} />
+                <RunStatusBadge status={r.status} />
+                <RunPipelineMini run={r} />
                 <ChevronRight
                   className={cn(
                     "h-4 w-4 text-muted-foreground transition",
@@ -324,9 +351,9 @@ export function FlowsPage() {
 
           {run && (
             <RunDetail
-              flow={flow}
               run={run}
-              status={runStatus.get(run.id) ?? "running"}
+              spec={flowSpec}
+              agentName={agentName}
               cancelling={cancelRun.isPending}
               onCancel={mayManageFlows ? () => onCancelRun(run) : undefined}
             />
@@ -334,178 +361,6 @@ export function FlowsPage() {
         </section>
       )}
     </div>
-  );
-}
-
-function flowIdFromName(name: string) {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 60);
-}
-
-function CreateFlowDialog({
-  open,
-  onOpenChange,
-  departments,
-  onCreated,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  departments: { id: string; name: string }[];
-  onCreated: (id: string) => void;
-}) {
-  const publish = usePublishFlow();
-  const [name, setName] = useState("");
-  const [sourceDepartmentId, setSourceDepartmentId] = useState("");
-  const [targetDepartmentId, setTargetDepartmentId] = useState("");
-  const [event, setEvent] = useState("work.requested");
-  const [handoffType, setHandoffType] = useState("work_item");
-  const [gate, setGate] = useState("auto");
-
-  const submit = () => {
-    const id = flowIdFromName(name);
-    if (!id || !sourceDepartmentId || !targetDepartmentId || !event.trim() || !handoffType.trim()) {
-      toast.error("Please complete all flow fields.");
-      return;
-    }
-    if (sourceDepartmentId === targetDepartmentId) {
-      toast.error("Choose two different departments.");
-      return;
-    }
-    publish.mutate(
-      {
-        id,
-        version: "1.0.0",
-        trigger: { event: event.trim(), from_department_id: sourceDepartmentId },
-        stages: [
-          {
-            id: "handoff",
-            handoff: {
-              type: handoffType.trim(),
-              to_department_id: targetDepartmentId,
-              gate,
-            },
-          },
-        ],
-      },
-      {
-        onSuccess: (created) => {
-          toast.success("Flow published", { description: created.name });
-          onCreated(created.flowId);
-          setName("");
-          onOpenChange(false);
-        },
-        onError: (error) =>
-          toast.error("Could not publish flow", {
-            description: error instanceof Error ? error.message : String(error),
-          }),
-      },
-    );
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Create flow</DialogTitle>
-          <DialogDescription>
-            Publish a first handoff stage between two departments. It will appear in this list
-            immediately.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-3 text-sm">
-          <label className="grid gap-1.5">
-            <span>Flow name</span>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Customer onboarding"
-              className="rounded-md border border-input bg-background px-3 py-2"
-              autoFocus
-            />
-          </label>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-1.5">
-              <span>From department</span>
-              <select
-                value={sourceDepartmentId}
-                onChange={(e) => setSourceDepartmentId(e.target.value)}
-                className="rounded-md border border-input bg-background px-3 py-2"
-              >
-                <option value="">Select…</option>
-                {departments.map((department) => (
-                  <option key={department.id} value={department.id}>
-                    {department.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1.5">
-              <span>To department</span>
-              <select
-                value={targetDepartmentId}
-                onChange={(e) => setTargetDepartmentId(e.target.value)}
-                className="rounded-md border border-input bg-background px-3 py-2"
-              >
-                <option value="">Select…</option>
-                {departments.map((department) => (
-                  <option key={department.id} value={department.id}>
-                    {department.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-1.5">
-              <span>Trigger event</span>
-              <input
-                value={event}
-                onChange={(e) => setEvent(e.target.value)}
-                className="rounded-md border border-input bg-background px-3 py-2"
-              />
-            </label>
-            <label className="grid gap-1.5">
-              <span>Handoff type</span>
-              <input
-                value={handoffType}
-                onChange={(e) => setHandoffType(e.target.value)}
-                className="rounded-md border border-input bg-background px-3 py-2"
-              />
-            </label>
-          </div>
-          <label className="grid gap-1.5">
-            <span>Gate</span>
-            <select
-              value={gate}
-              onChange={(e) => setGate(e.target.value)}
-              className="rounded-md border border-input bg-background px-3 py-2"
-            >
-              <option value="auto">Automatic</option>
-              <option value="approval">Requires approval</option>
-            </select>
-          </label>
-        </div>
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={() => onOpenChange(false)}
-            className="rounded-md border border-border px-3 py-1.5 text-xs"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={submit}
-            disabled={publish.isPending || departments.length < 2}
-            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-          >
-            {publish.isPending ? "Publishing…" : "Publish flow"}
-          </button>
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -571,6 +426,7 @@ function FlowCanvas({
     () => Object.fromEntries(problems.map((p) => [p.stageId, p.message])),
     [problems],
   );
+  const t = useT();
   const rooms = flow.departments;
 
   return (
@@ -636,8 +492,16 @@ function FlowCanvas({
               />
               <div className="flex min-w-0 flex-1 flex-col">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs">{st.handoffType}</span>
-                  {st.gate === "approval" ? (
+                  {st.kind && st.kind !== "handoff" ? (
+                    <span className="font-mono text-xs">
+                      {st.id} · {kindLabel(st.kind, t)}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-xs">{st.handoffType}</span>
+                  )}
+                  {st.kind === "agent" ? (
+                    <Bot className="h-3.5 w-3.5 text-primary" />
+                  ) : st.gate === "approval" ? (
                     <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--status-warning)]" />
                   ) : (
                     <Bolt className="h-3.5 w-3.5 text-primary" />
@@ -685,80 +549,51 @@ function FlowCanvas({
   );
 }
 
-function RunPipelineMini({ flow, run }: { flow: FlowDef; run: FlowRun }) {
+function RunPipelineMini({ run }: { run: FlowRunDTO }) {
   return (
     <div className="flex items-center gap-1">
-      {flow.stages.map((st, i) => {
-        const s = run.stageState[st.id];
-        const color =
-          s === "done"
-            ? "var(--status-running)"
-            : s === "active"
-              ? "var(--primary)"
-              : s === "gated"
-                ? "var(--status-warning)"
-                : "var(--muted-foreground)";
-        return (
-          <span key={st.id} className="flex items-center gap-1">
-            <span
-              className={cn("h-2 w-6 rounded-full", s === "active" && "animate-pulse")}
-              style={{ background: color, opacity: s === "pending" ? 0.3 : 1 }}
-            />
-            {i < flow.stages.length - 1 && (
-              <span className="text-[10px] text-muted-foreground">·</span>
-            )}
-          </span>
-        );
-      })}
+      {run.stages.map((st, i) => (
+        <span key={st.id} className="flex items-center gap-1">
+          <span
+            className={cn("h-2 w-6 rounded-full", st.status === "running" && "animate-pulse")}
+            style={{
+              background: stageStatusColor(st.status),
+              opacity: st.status === "pending" || st.status === "skipped" ? 0.3 : 1,
+            }}
+          />
+          {i < run.stages.length - 1 && (
+            <span className="text-[10px] text-muted-foreground">·</span>
+          )}
+        </span>
+      ))}
     </div>
   );
 }
 
-function RunStatusBadge({ status }: { status: string }) {
-  const t = useT();
-  const meta: Record<string, { c: string; label: string }> = {
-    running: { c: "var(--status-running)", label: t("Running", "Läuft") },
-    suspended: { c: "var(--status-warning)", label: t("Suspended", "Pausiert") },
-    completed: { c: "var(--muted-foreground)", label: t("Completed", "Abgeschlossen") },
-    failed: { c: "var(--status-error)", label: t("Failed", "Fehlgeschlagen") },
-    cancelled: { c: "var(--muted-foreground)", label: t("Cancelled", "Abgebrochen") },
-  };
-  const m = meta[status] ?? { c: "var(--muted-foreground)", label: status };
-  return (
-    <span
-      className="rounded-full border px-1.5 py-0.5 text-[10px]"
-      style={{
-        color: m.c,
-        borderColor: `color-mix(in oklab, ${m.c} 35%, transparent)`,
-      }}
-    >
-      {m.label}
-    </span>
-  );
-}
-
 function RunDetail({
-  flow,
   run,
-  status,
+  spec,
+  agentName,
   cancelling,
   onCancel,
 }: {
-  flow: FlowDef;
-  run: FlowRun;
-  status: string;
+  run: FlowRunDTO;
+  spec: Record<string, unknown> | undefined;
+  agentName: (id: string) => string;
   cancelling: boolean;
   /** Absent when the caller may not cancel (flow:manage). */
   onCancel?: () => void;
 }) {
   const t = useT();
-  const cancellable = !!onCancel && (status === "running" || status === "suspended");
+  const cancellable = !!onCancel && (run.status === "running" || run.status === "suspended");
   return (
     <Panel className="mt-3 p-4">
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex items-center justify-between gap-2">
         <div>
-          <div className="font-serif text-base">{run.customer}</div>
-          <div className="text-[11px] text-muted-foreground">Run · started {run.startedAt}</div>
+          <div className="font-serif text-base">{runLabel(run)}</div>
+          <div className="text-[11px] text-muted-foreground">
+            {t("Run", "Run")} · <RunStatusBadge status={run.status} />
+          </div>
         </div>
         {cancellable && (
           <button
@@ -773,24 +608,15 @@ function RunDetail({
       </div>
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        {flow.stages.map((st, i) => {
-          const s = run.stageState[st.id];
-          const done = s === "done";
-          const active = s === "active";
-          const gated = s === "gated";
-          const color = done
-            ? "var(--status-running)"
-            : active
-              ? "var(--primary)"
-              : gated
-                ? "var(--status-warning)"
-                : "var(--muted-foreground)";
+        {run.stages.map((st, i) => {
+          const color = stageStatusColor(st.status);
+          const done = st.status === "completed" || st.status === "approved";
           return (
             <span key={st.id} className="flex items-center gap-2">
               <span
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs",
-                  active && "animate-pulse",
+                  st.status === "running" && "animate-pulse",
                 )}
                 style={{
                   color,
@@ -799,18 +625,10 @@ function RunDetail({
                 }}
               >
                 {done && <CheckCircle2 className="h-3 w-3" />}
-                {gated && <ShieldCheck className="h-3 w-3" />}
-                {st.label}
+                {st.status === "waiting" && <ShieldCheck className="h-3 w-3" />}
+                {st.id}
               </span>
-              {gated && (
-                <Link
-                  to="/workspace"
-                  className="text-[10px] text-primary underline-offset-2 hover:underline"
-                >
-                  Waiting for approval →
-                </Link>
-              )}
-              {i < flow.stages.length - 1 && (
+              {i < run.stages.length - 1 && (
                 <ArrowRight className="h-3 w-3 text-muted-foreground" />
               )}
             </span>
@@ -818,38 +636,10 @@ function RunDetail({
         })}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <div>
-          <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
-            Stages
-          </div>
-          <ul className="space-y-1.5 text-xs">
-            {flow.stages.map((st) => (
-              <li key={st.id} className="rounded-md border border-border bg-panel/50 px-2.5 py-1.5">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">{st.label}</span>
-                  <span className="ml-auto font-mono text-[10px] text-muted-foreground">
-                    {st.handoffType}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-        <div>
-          <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
-            Event log
-          </div>
-          <ol className="space-y-1.5 text-[11px]">
-            {run.events.map((e, i) => (
-              <li key={i} className="flex items-center gap-2">
-                <span className="font-mono text-muted-foreground">{e.at}</span>
-                <span>{e.label}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
+      <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
+        {t("Stages", "Stufen")}
       </div>
+      <FlowRunStages stages={run.stages} spec={spec} agentName={agentName} />
     </Panel>
   );
 }

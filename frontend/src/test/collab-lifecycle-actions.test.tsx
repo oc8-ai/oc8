@@ -174,6 +174,22 @@ describe("FlowsPage", () => {
     status: "running",
     currentStages: ["kickoff"],
     context: { customer: "Acme" },
+    stages: [
+      {
+        id: "kickoff",
+        kind: "handoff",
+        status: "running",
+        result: null,
+        runId: null,
+        approvalId: null,
+        handoffId: "h1",
+        error: null,
+        after: null,
+        afterAll: null,
+        condition: null,
+        firedAt: null,
+      },
+    ],
   };
 
   it("archives the selected flow after confirming", async () => {
@@ -271,6 +287,7 @@ describe("without the manage permission", () => {
             status: "running",
             currentStages: [],
             context: { customer: "Acme" },
+            stages: [],
           },
         ],
         "/departments": departments,

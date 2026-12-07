@@ -2757,14 +2757,54 @@ export function useEmitEvent() {
   });
 }
 
+export type FlowStageKind = "handoff" | "agent" | "approval";
+export type FlowStageStatus =
+  | "pending"
+  | "running"
+  | "waiting"
+  | "completed"
+  | "failed"
+  | "approved"
+  | "rejected"
+  | "skipped";
+export type FlowRunStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "cancelled"
+  | "suspended";
+
+/** One stage of a run (backend `FlowStageDTO`): what the spec says of it and
+ *  how far it got. */
+export interface FlowStageDTO {
+  id: string;
+  kind: FlowStageKind;
+  status: FlowStageStatus;
+  /** An agent stage's result fields, once its run handed them back. */
+  result: Record<string, unknown> | null;
+  runId: string | null;
+  approvalId: string | null;
+  handoffId: string | null;
+  error: string | null;
+  after: string | string[] | null;
+  afterAll: string[] | null;
+  condition: string | null;
+  firedAt: string | null;
+}
+
 export interface FlowRunDTO {
   id: string;
   flowVersionId: string;
   flowId: string;
-  status: string;
+  status: FlowRunStatus;
   currentStages: unknown[];
+  /** The start data and what the stages wrote; reserved `__` keys hidden. */
   context: Record<string, unknown>;
   triggerEvent?: string | null;
+  startedBy?: string | null;
+  /** Every stage of the run's spec, in spec order. */
+  stages: FlowStageDTO[];
 }
 
 export interface FlowListDTO {

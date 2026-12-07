@@ -1,0 +1,560 @@
+// The Flows page's "New flow" dialog: the trigger, then the stages in order.
+// A stage hands work to a department, runs an agent, or asks a department yes
+// or no; a later stage may wait for earlier stages' outcomes and read an
+// earlier agent stage's result in its text.
+
+import { useRef, useState } from "react";
+import { toast } from "sonner";
+import { Plus, Trash2 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ResultFieldsEditor } from "@/components/result-fields-editor";
+import {
+  MAX_EXPIRY_HOURS,
+  MIN_EXPIRY_HOURS,
+  buildFlowSpec,
+  flowProblems,
+  kindLabel,
+  newStageDraft,
+  nextStageId,
+  outcomeOptions,
+  resultPlaceholders,
+  type StageDraft,
+} from "@/components/flows/flow-draft";
+import { describeFlowRefusal, useFlowStartableAgents, type FlowRefusal } from "@/lib/flows";
+import { usePublishFlow, type FlowStageKind } from "@/lib/hooks";
+import { useT } from "@/lib/i18n";
+
+type Tr = (en: string, de: string) => string;
+type Option = { id: string; name: string };
+
+const FIELD = "rounded-md border border-input bg-background px-3 py-2";
+
+function flowIdFromName(name: string) {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 60);
+}
+
+export function CreateFlowDialog({
+  open,
+  onOpenChange,
+  departments,
+  onCreated,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  departments: Option[];
+  onCreated: (id: string) => void;
+}) {
+  const t = useT();
+  const publish = usePublishFlow();
+  const [name, setName] = useState("");
+  const [sourceDepartmentId, setSourceDepartmentId] = useState("");
+  const [event, setEvent] = useState("work.requested");
+  const [stages, setStages] = useState<StageDraft[]>([newStageDraft("handoff")]);
+  const [refusal, setRefusal] = useState<FlowRefusal | null>(null);
+  const startable = useFlowStartableAgents(open && stages.some((s) => s.kind === "agent"));
+  const agentName = (id: string) => startable.agents.find((a) => a.id === id)?.name ?? id;
+
+  const patchStage = (i: number, next: StageDraft) =>
+    setStages((all) => all.map((s, j) => (j === i ? next : s)));
+
+  const submit = () => {
+    setRefusal(null);
+    const problems = flowProblems({ name, fromDepartmentId: sourceDepartmentId, event, stages }, t);
+    const id = flowIdFromName(name);
+    if (!id && problems.length === 0) {
+      problems.push(
+        t(
+          "Give the flow a name with letters or digits.",
+          "Gib dem Flow einen Namen mit Buchstaben oder Ziffern.",
+        ),
+      );
+    }
+    if (problems.length > 0) {
+      toast.error(problems[0]);
+      return;
+    }
+    publish.mutate(buildFlowSpec({ id, event, fromDepartmentId: sourceDepartmentId, stages }), {
+      onSuccess: (created) => {
+        toast.success(t("Flow published", "Flow veröffentlicht"), { description: created.name });
+        onCreated(created.flowId);
+        setName("");
+        setStages([newStageDraft("handoff")]);
+        onOpenChange(false);
+      },
+      onError: (error) => setRefusal(describeFlowRefusal(error, t, agentName)),
+    });
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t("Create flow", "Flow erstellen")}</DialogTitle>
+          <DialogDescription>
+            {t(
+              "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run.",
+              "Stufen übergeben Arbeit an eine Abteilung, lassen einen Agenten laufen oder fragen eine Abteilung nach Ja oder Nein. Eine Stufe ohne Vorgänger startet mit dem Run.",
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3 text-sm">
+          <label className="grid gap-1.5">
+            <span>{t("Flow name", "Flow-Name")}</span>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("Customer onboarding", "Kunden-Onboarding")}
+              className={FIELD}
+              autoFocus
+            />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1.5">
+              <span>{t("From department", "Von Abteilung")}</span>
+              <DepartmentSelect
+                value={sourceDepartmentId}
+                onChange={setSourceDepartmentId}
+                departments={departments}
+              />
+            </label>
+            <label className="grid gap-1.5">
+              <span>{t("Trigger event", "Auslöser-Ereignis")}</span>
+              <input value={event} onChange={(e) => setEvent(e.target.value)} className={FIELD} />
+            </label>
+          </div>
+
+          {stages.map((stage, i) => (
+            <StageEditor
+              key={i}
+              index={i}
+              stage={stage}
+              stages={stages}
+              departments={departments}
+              agents={startable.agents}
+              agentsLoading={startable.isLoading}
+              onChange={(next) => patchStage(i, next)}
+              onRemove={
+                stages.length > 1
+                  ? () => setStages((all) => all.filter((_, j) => j !== i))
+                  : undefined
+              }
+            />
+          ))}
+          <button
+            type="button"
+            onClick={() => setStages((all) => [...all, newStageDraft(nextStageId(all))])}
+            className="inline-flex items-center gap-1 self-start rounded-md border border-border px-2.5 py-1 text-xs"
+          >
+            <Plus className="h-3.5 w-3.5" /> {t("Add stage", "Stufe hinzufügen")}
+          </button>
+
+          {refusal && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <p className="font-medium">{refusal.message}</p>
+              {refusal.lines.length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {refusal.lines.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            className="rounded-md border border-border px-3 py-1.5 text-xs"
+          >
+            {t("Cancel", "Abbrechen")}
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={publish.isPending || departments.length === 0}
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+          >
+            {publish.isPending
+              ? t("Publishing…", "Wird veröffentlicht…")
+              : t("Publish flow", "Flow veröffentlichen")}
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DepartmentSelect({
+  value,
+  onChange,
+  departments,
+  label,
+}: {
+  value: string;
+  onChange: (id: string) => void;
+  departments: Option[];
+  label?: string;
+}) {
+  const t = useT();
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={FIELD}
+    >
+      <option value="">{t("Select…", "Auswählen…")}</option>
+      {departments.map((d) => (
+        <option key={d.id} value={d.id}>
+          {d.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function StageEditor({
+  index,
+  stage,
+  stages,
+  departments,
+  agents,
+  agentsLoading,
+  onChange,
+  onRemove,
+}: {
+  index: number;
+  stage: StageDraft;
+  stages: StageDraft[];
+  departments: Option[];
+  agents: Option[];
+  agentsLoading: boolean;
+  onChange: (next: StageDraft) => void;
+  onRemove?: () => void;
+}) {
+  const t = useT();
+  const n = index + 1;
+  const label = (en: string, de: string) => t(`Stage ${n} ${en}`, `Stufe ${n} ${de}`);
+  const outcomes = outcomeOptions(stages, index);
+  const set = <K extends "handoff" | "agent" | "approval">(key: K, over: Partial<StageDraft[K]>) =>
+    onChange({ ...stage, [key]: { ...stage[key], ...over } });
+
+  // The text a placeholder goes into: an agent's instruction, an approval's detail.
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const text = stage.kind === "agent" ? stage.agent.instruction : stage.approval.detail;
+  function insert(path: string) {
+    const token = `{{${path}}}`;
+    const el = textRef.current;
+    const at = el?.selectionStart ?? text.length;
+    const to = el?.selectionEnd ?? at;
+    const next = text.slice(0, at) + token + text.slice(to);
+    if (stage.kind === "agent") set("agent", { instruction: next });
+    else set("approval", { detail: next });
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(at + token.length, at + token.length);
+    });
+  }
+
+  return (
+    <fieldset
+      data-testid={`stage-${n}`}
+      className="grid gap-3 rounded-xl border border-border bg-panel/50 p-3"
+    >
+      <legend className="px-1 text-[10px] uppercase tracking-widest text-muted-foreground">
+        {t(`Stage ${n}`, `Stufe ${n}`)}
+      </legend>
+      <div className="flex items-end gap-2">
+        <label className="grid flex-1 gap-1.5">
+          <span>{t("Stage id", "Stufen-ID")}</span>
+          <input
+            aria-label={label("id", "ID")}
+            value={stage.id}
+            onChange={(e) => onChange({ ...stage, id: e.target.value })}
+            className={`${FIELD} font-mono text-xs`}
+          />
+        </label>
+        <label className="grid flex-1 gap-1.5">
+          <span>{t("Kind", "Art")}</span>
+          <select
+            aria-label={label("kind", "Art")}
+            value={stage.kind}
+            onChange={(e) => onChange({ ...stage, kind: e.target.value as FlowStageKind })}
+            className={FIELD}
+          >
+            {(["handoff", "agent", "approval"] as const).map((k) => (
+              <option key={k} value={k}>
+                {kindLabel(k, t)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {onRemove && (
+          <button
+            type="button"
+            onClick={onRemove}
+            aria-label={label("remove", "entfernen")}
+            className="rounded-md border border-border p-2 text-muted-foreground transition hover:border-destructive/50 hover:text-destructive"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      {stage.kind === "handoff" && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1.5">
+              <span>{t("To department", "An Abteilung")}</span>
+              <DepartmentSelect
+                label={label("to department", "an Abteilung")}
+                value={stage.handoff.toDepartmentId}
+                onChange={(id) => set("handoff", { toDepartmentId: id })}
+                departments={departments}
+              />
+            </label>
+            <label className="grid gap-1.5">
+              <span>{t("Handoff type", "Übergabetyp")}</span>
+              <input
+                aria-label={label("handoff type", "Übergabetyp")}
+                value={stage.handoff.type}
+                onChange={(e) => set("handoff", { type: e.target.value })}
+                className={FIELD}
+              />
+            </label>
+          </div>
+          <label className="grid gap-1.5">
+            <span>{t("Gate", "Gate")}</span>
+            <select
+              aria-label={label("gate", "Gate")}
+              value={stage.handoff.gate}
+              onChange={(e) => set("handoff", { gate: e.target.value })}
+              className={FIELD}
+            >
+              <option value="auto">{t("Automatic", "Automatisch")}</option>
+              <option value="approval">{t("Requires approval", "Erfordert Freigabe")}</option>
+            </select>
+          </label>
+        </>
+      )}
+
+      {stage.kind === "agent" && (
+        <>
+          <label className="grid gap-1.5">
+            <span>{t("Agent", "Agent")}</span>
+            <select
+              aria-label={label("agent", "Agent")}
+              value={stage.agent.agentId}
+              onChange={(e) => set("agent", { agentId: e.target.value })}
+              className={FIELD}
+            >
+              <option value="">
+                {agentsLoading ? t("Loading…", "Lädt…") : t("Select…", "Auswählen…")}
+              </option>
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] text-muted-foreground">
+              {t(
+                "Only published agents on a built-in runtime that you may start.",
+                "Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst.",
+              )}
+            </span>
+          </label>
+          <label className="grid gap-1.5">
+            <span>{t("Instruction", "Anweisung")}</span>
+            <textarea
+              ref={textRef}
+              aria-label={label("instruction", "Anweisung")}
+              rows={4}
+              value={stage.agent.instruction}
+              placeholder={t(
+                "Rate the lead {{company}} for a budget of {{budget_eur}} EUR.",
+                "Bewerte den Lead {{company}} für ein Budget von {{budget_eur}} EUR.",
+              )}
+              onChange={(e) => set("agent", { instruction: e.target.value })}
+              className={FIELD}
+            />
+          </label>
+          <Placeholders n={n} paths={resultPlaceholders(stages, index)} onInsert={insert} />
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "What the agent hands back: 1 to 10 result fields. Later stages can read them.",
+              "Was der Agent zurückgibt: 1 bis 10 Ergebnisfelder. Spätere Stufen können sie lesen.",
+            )}
+          </p>
+          <ResultFieldsEditor
+            noun="field"
+            value={stage.agent.fields}
+            onChange={(fields) => set("agent", { fields })}
+          />
+        </>
+      )}
+
+      {stage.kind === "approval" && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1.5">
+              <span>{t("Department that decides", "Entscheidende Abteilung")}</span>
+              <DepartmentSelect
+                label={label("department", "Abteilung")}
+                value={stage.approval.departmentId}
+                onChange={(id) => set("approval", { departmentId: id })}
+                departments={departments}
+              />
+            </label>
+            <label className="grid gap-1.5">
+              <span>{t("Expires after (hours)", "Läuft ab nach (Stunden)")}</span>
+              <input
+                type="number"
+                aria-label={label("expires after (hours)", "läuft ab nach (Stunden)")}
+                min={MIN_EXPIRY_HOURS}
+                max={MAX_EXPIRY_HOURS}
+                value={stage.approval.expiresAfterHours}
+                onChange={(e) => set("approval", { expiresAfterHours: Number(e.target.value) })}
+                className={FIELD}
+              />
+            </label>
+          </div>
+          <label className="grid gap-1.5">
+            <span>{t("Title", "Titel")}</span>
+            <input
+              aria-label={label("title", "Titel")}
+              value={stage.approval.title}
+              onChange={(e) => set("approval", { title: e.target.value })}
+              className={FIELD}
+            />
+          </label>
+          <label className="grid gap-1.5">
+            <span>{t("Detail", "Details")}</span>
+            <textarea
+              ref={textRef}
+              aria-label={label("detail", "Details")}
+              rows={3}
+              value={stage.approval.detail}
+              onChange={(e) => set("approval", { detail: e.target.value })}
+              className={FIELD}
+            />
+          </label>
+          <Placeholders n={n} paths={resultPlaceholders(stages, index)} onInsert={insert} />
+          <p className="text-[11px] text-muted-foreground">
+            {t(
+              "If nobody decides in time, the approval counts as rejected.",
+              "Entscheidet niemand rechtzeitig, gilt die Freigabe als abgelehnt.",
+            )}
+          </p>
+        </>
+      )}
+
+      {outcomes.length > 0 && (
+        <div className="grid gap-1.5">
+          <span>{t("Starts after", "Startet nach")}</span>
+          <div className="flex flex-wrap gap-x-3 gap-y-1">
+            {outcomes.map((o) => (
+              <label key={o} className="inline-flex items-center gap-1.5 font-mono text-xs">
+                <input
+                  type="checkbox"
+                  aria-label={o}
+                  checked={stage.after.includes(o)}
+                  onChange={(e) =>
+                    onChange({
+                      ...stage,
+                      after: e.target.checked
+                        ? [...stage.after, o]
+                        : stage.after.filter((x) => x !== o),
+                    })
+                  }
+                />
+                {o}
+              </label>
+            ))}
+          </div>
+          <div className="flex gap-3 text-xs" role="radiogroup">
+            {([false, true] as const).map((all) => (
+              <label key={String(all)} className="inline-flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name={`stage-${n}-join`}
+                  checked={stage.joinAll === all}
+                  onChange={() => onChange({ ...stage, joinAll: all })}
+                />
+                {all ? t("All of them", "Alle davon") : t("Any of them", "Eines davon")}
+              </label>
+            ))}
+          </div>
+          <span className="text-[11px] text-muted-foreground">
+            {t(
+              "Nothing ticked: the stage starts with the run.",
+              "Nichts angehakt: Die Stufe startet mit dem Run.",
+            )}
+          </span>
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
+/** Clickable placeholders: an earlier agent stage's result fields, and any
+ *  key of the start data typed in by name. */
+function Placeholders({
+  n,
+  paths,
+  onInsert,
+}: {
+  n: number;
+  paths: string[];
+  onInsert: (path: string) => void;
+}) {
+  const t = useT();
+  const [key, setKey] = useState("");
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      {paths.map((p) => (
+        <button
+          key={p}
+          type="button"
+          onClick={() => onInsert(p)}
+          className="rounded-full border border-border bg-background/40 px-2 py-0.5 font-mono text-[11px] text-primary hover:border-primary/50"
+        >
+          {`{{${p}}}`}
+        </button>
+      ))}
+      <input
+        aria-label={t(`Stage ${n} start data field`, `Stufe ${n} Startdaten-Feld`)}
+        placeholder={t("start data field, e.g. budget_eur", "Startdaten-Feld, z. B. budget_eur")}
+        value={key}
+        onChange={(e) => setKey(e.target.value)}
+        className="w-48 rounded-md border border-input bg-background px-2 py-1 font-mono text-[11px]"
+      />
+      <button
+        type="button"
+        disabled={!key.trim()}
+        onClick={() => {
+          onInsert(key.trim());
+          setKey("");
+        }}
+        className="rounded-md border border-border px-2 py-0.5 disabled:opacity-50"
+      >
+        {t("Insert", "Einfügen")}
+      </button>
+    </div>
+  );
+}

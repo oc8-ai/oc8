@@ -248,7 +248,7 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
         subject_id=run.id,
         title=(f"Flow '{name}' {verb[0]}", f"Flow '{name}' {verb[1]}"),
         body=reason,
-        link="/flows",
+        link=f"/flows?runId={run.id}",
     )
 
 

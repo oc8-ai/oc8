@@ -513,6 +513,8 @@ async def test_one_flow_finished_notification(app_session: AppSessionFactory) ->
     assert note.subject_id == done_run.id
     assert flow_name in note.title["en"] and "completed" in note.title["en"]
     assert flow_name in note.title["de"]
+    # The link opens this run on the Flows page.
+    assert note.link == f"/flows?runId={done_run.id}"
 
     failed_run = await _flow_run(app_session, world, failed.json()["id"])
     failing = await _stage_run(app_session, failed_run, "rate")

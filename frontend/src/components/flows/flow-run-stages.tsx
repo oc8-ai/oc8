@@ -1,0 +1,181 @@
+// A flow run, stage by stage: each stage's kind, status, the result an agent
+// stage handed back, a way to the agent's run or the approval card, and why it
+// failed.
+
+import { useState, type ReactNode } from "react";
+import { MyWorkSheet } from "@/components/my-work-sheet";
+import { kindLabel } from "@/components/flows/flow-draft";
+import { specStages } from "@/lib/flows";
+import type { FlowStageDTO, FlowStageStatus } from "@/lib/hooks";
+import { useT } from "@/lib/i18n";
+
+type Tr = (en: string, de: string) => string;
+
+/** The colour a stage status reads in, shared by the chips and the pipeline. */
+export function stageStatusColor(status: FlowStageStatus): string {
+  switch (status) {
+    case "completed":
+    case "approved":
+      return "var(--status-running)";
+    case "running":
+      return "var(--primary)";
+    case "waiting":
+      return "var(--status-warning)";
+    case "failed":
+    case "rejected":
+      return "var(--status-error)";
+    default:
+      return "var(--muted-foreground)";
+  }
+}
+
+function stageStatusText(status: FlowStageStatus, t: Tr): string {
+  const labels: Record<FlowStageStatus, string> = {
+    pending: t("Pending", "Ausstehend"),
+    running: t("Running", "Läuft"),
+    waiting: t("Waiting", "Wartet"),
+    completed: t("Completed", "Abgeschlossen"),
+    failed: t("Failed", "Fehlgeschlagen"),
+    approved: t("Approved", "Freigegeben"),
+    rejected: t("Rejected", "Abgelehnt"),
+    skipped: t("Skipped", "Übersprungen"),
+  };
+  return labels[status] ?? status;
+}
+
+function Chip({ color, children }: { color: string; children: ReactNode }) {
+  return (
+    <span
+      className="rounded-full border px-1.5 py-0.5 text-[10px]"
+      style={{ color, borderColor: `color-mix(in oklab, ${color} 35%, transparent)` }}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function RunStatusBadge({ status }: { status: string }) {
+  const t = useT();
+  const meta: Record<string, { c: string; label: string }> = {
+    running: { c: "var(--status-running)", label: t("Running", "Läuft") },
+    suspended: { c: "var(--status-warning)", label: t("Suspended", "Pausiert") },
+    completed: { c: "var(--muted-foreground)", label: t("Completed", "Abgeschlossen") },
+    failed: { c: "var(--status-error)", label: t("Failed", "Fehlgeschlagen") },
+    rejected: { c: "var(--status-error)", label: t("Rejected", "Abgelehnt") },
+    cancelled: { c: "var(--muted-foreground)", label: t("Cancelled", "Abgebrochen") },
+  };
+  const m = meta[status] ?? { c: "var(--muted-foreground)", label: status };
+  return <Chip color={m.c}>{m.label}</Chip>;
+}
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function triggerText(stage: FlowStageDTO, t: Tr): string | null {
+  if (stage.afterAll && stage.afterAll.length > 0)
+    return t(
+      `after all of ${stage.afterAll.join(", ")}`,
+      `nach allen von ${stage.afterAll.join(", ")}`,
+    );
+  const after = typeof stage.after === "string" ? [stage.after] : (stage.after ?? []);
+  if (after.length === 0) return null;
+  return t(`after ${after.join(" or ")}`, `nach ${after.join(" oder ")}`);
+}
+
+export function FlowRunStages({
+  stages,
+  spec,
+  agentName,
+}: {
+  stages: FlowStageDTO[];
+  /** The run's flow spec: an agent stage's run links to its agent. */
+  spec: Record<string, unknown> | undefined;
+  agentName: (id: string) => string;
+}) {
+  const t = useT();
+  const [approvalOpen, setApprovalOpen] = useState<string | null>(null);
+  const refs = new Map(specStages(spec).map((s) => [s.id, s]));
+
+  return (
+    <>
+      <ul className="space-y-2 text-xs">
+        {stages.map((stage) => {
+          const ref = refs.get(stage.id);
+          const agentId = stage.kind === "agent" ? ref?.agentId : undefined;
+          const trigger = triggerText(stage, t);
+          const result = stage.result ? Object.entries(stage.result) : [];
+          return (
+            <li
+              key={stage.id}
+              data-testid={`run-stage-${stage.id}`}
+              className="rounded-md border border-border bg-panel/50 px-2.5 py-2"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-medium">{stage.id}</span>
+                <span className="rounded-full border border-border bg-background/40 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  {kindLabel(stage.kind, t)}
+                </span>
+                {agentId && <span className="text-muted-foreground">{agentName(agentId)}</span>}
+                <span className="ml-auto flex items-center gap-2">
+                  {agentId && stage.runId && (
+                    <a
+                      href={`/agents/${agentId}?tab=livelog&runId=${stage.runId}`}
+                      className="text-primary hover:underline"
+                    >
+                      {t("Open run", "Lauf öffnen")}
+                    </a>
+                  )}
+                  {stage.kind === "approval" && stage.status === "waiting" && stage.approvalId && (
+                    <button
+                      type="button"
+                      onClick={() => setApprovalOpen(stage.approvalId)}
+                      className="text-primary hover:underline"
+                    >
+                      {t("Open in My work", "In Meine Arbeit öffnen")}
+                    </button>
+                  )}
+                  <Chip color={stageStatusColor(stage.status)}>
+                    {stageStatusText(stage.status, t)}
+                  </Chip>
+                </span>
+              </div>
+              {(trigger || stage.condition) && (
+                <div className="mt-1 font-mono text-[10px] text-muted-foreground">
+                  {[
+                    trigger,
+                    stage.condition ? t(`if ${stage.condition}`, `wenn ${stage.condition}`) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              )}
+              {result.length > 0 && (
+                <table className="mt-2 w-full text-left text-[11px]">
+                  <tbody>
+                    {result.map(([key, value]) => (
+                      <tr key={key} className="border-t border-border first:border-0">
+                        <td className="w-1/3 py-1 pr-2 font-mono text-muted-foreground">{key}</td>
+                        <td className="py-1">{formatValue(value)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {stage.error && (
+                <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{stage.error}</p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <MyWorkSheet
+        open={approvalOpen !== null}
+        onOpenChange={(open) => !open && setApprovalOpen(null)}
+        selectedId={approvalOpen ?? undefined}
+      />
+    </>
+  );
+}
