@@ -61,6 +61,7 @@ def session(
     host: str = "api.example.test",
     capabilities: tuple[str, ...] = (CORE, MAIL, SUBMISSION),
     limits: dict[str, int] | None = None,
+    account_capabilities: tuple[str, ...] | None = None,
     **urls: str,
 ) -> dict[str, Any]:
     base = f"https://{host}:{server.port}"
@@ -69,7 +70,12 @@ def session(
         caps[CORE] = {"maxCallsInRequest": 16, "maxObjectsInGet": 500, **(limits or {})}
     return {
         "capabilities": caps,
-        "accounts": {"A1": {"name": "agent@example.test", "accountCapabilities": {}}},
+        "accounts": {
+            "A1": {
+                "name": "agent@example.test",
+                "accountCapabilities": {c: {} for c in account_capabilities or capabilities},
+            }
+        },
         "primaryAccounts": {c: "A1" for c in capabilities if c != CORE},
         "username": "agent",
         "apiUrl": urls.get("apiUrl", f"{base}/jmap/api"),
@@ -661,3 +667,92 @@ def test_no_session_at_the_domain_asks_for_the_session_url(
 ) -> None:
     with pytest.raises(mailbox.MailError, match="enter the JMAP session URL"):
         jmap.check(account(mailbox, login(https_server)), guard=mail_guard(mailbox))
+
+
+def test_a_back_reference_to_an_earlier_batch_keeps_the_calls_together(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    def answer(method: str, args: dict[str, Any], call_id: str) -> list[Any]:
+        return [[method, {"ids": ["e1"], "list": []}, call_id]]
+
+    got = serve_api(https_server, answer=answer)
+    client, found = opened(jmap, mailbox, https_server, maxCallsInRequest=2)
+    back = {"resultOf": "c0", "name": "Email/query", "path": "/ids"}
+    answers = jmap.call(
+        client,
+        found,
+        [CORE, MAIL],
+        [
+            ("Email/query", {"accountId": "A1"}),
+            ("Mailbox/get", {"accountId": "A1"}),
+            ("Identity/get", {"accountId": "A1"}),
+            ("Email/get", {"accountId": "A1", "#ids": back}),
+        ],
+    )
+    batches = [[call[2] for call in body["methodCalls"]] for body in got]
+    assert batches == [["c0", "c3"], ["c1", "c2"]]
+    assert [name for name, _ in answers] == [
+        "Email/query",
+        "Mailbox/get",
+        "Identity/get",
+        "Email/get",
+    ]
+
+
+def test_requests_stay_within_the_servers_size_limit(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    def answer(method: str, args: dict[str, Any], call_id: str) -> list[Any]:
+        return [[method, {"list": []}, call_id]]
+
+    got = serve_api(https_server, answer=answer)
+    client, found = opened(jmap, mailbox, https_server, maxSizeRequest=300)
+    padded = {"accountId": "A1", "properties": ["x" * 60]}
+    jmap.call(client, found, [CORE, MAIL], [("Mailbox/get", padded)] * 3)
+    assert len(got) > 1
+    assert all(len(json.dumps(body)) <= 300 for body in got)
+    with pytest.raises(mailbox.MailError, match="larger than the server takes"):
+        jmap.call(
+            client, found, [CORE, MAIL], [("Mailbox/get", {"accountId": "A1", "x": "y" * 400})]
+        )
+    assert jmap._DEFAULT_LIMITS["maxSizeRequest"] == 10_000_000
+
+
+def test_a_session_url_template_may_not_fill_in_the_host(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    serve_session(
+        https_server,
+        session(https_server, downloadUrl="https://{accountId}.example.test/d/{blobId}"),
+    )
+    with pytest.raises(mailbox.MailError, match="download address is not valid"):
+        jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))
+
+
+def test_a_403_without_credentials_is_asked_again_with_them(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    body = json.dumps(session(https_server)).encode()
+
+    def route(handler: Any, request: WebRequest) -> None:
+        if request.headers.get("authorization") != BASIC:
+            handler.reply(403, b"")
+        else:
+            handler.reply(200, body)
+
+    https_server.routes["/jmap/session"] = route
+    serve_api(https_server)
+    assert jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))
+    auths = [r.headers.get("authorization") for r in https_server.requests]
+    assert auths == [None, BASIC, BASIC]
+
+
+@pytest.mark.parametrize("dropped", [MAIL, SUBMISSION])
+def test_the_primary_account_must_offer_mail_and_sending(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps, dropped: str
+) -> None:
+    offered = tuple(c for c in (CORE, MAIL, SUBMISSION) if c != dropped)
+    serve_session(https_server, session(https_server, account_capabilities=offered))
+    serve_api(https_server)
+    with pytest.raises(mailbox.MailError, match="no mail account it may send from"):
+        jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))

@@ -19,7 +19,6 @@ help = "IMAP keeps folders and read flags on the server. POP3 only reads, search
 [[fields]]
 key = "incoming_host"
 shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
-required = false
 label = "Incoming server"
 kind = "text"
 placeholder = "imap.example.com"
@@ -27,7 +26,6 @@ placeholder = "imap.example.com"
 [[fields]]
 key = "incoming_port"
 shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
-required = false
 label = "Incoming port"
 kind = "text"
 default = "993"
@@ -36,7 +34,6 @@ help = "Usually 993 for IMAP with ssl, 143 with starttls; 995 for POP3 with ssl,
 [[fields]]
 key = "incoming_security"
 shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
-required = false
 label = "Incoming encryption"
 kind = "select"
 options = ["ssl", "starttls"]
@@ -45,7 +42,6 @@ default = "ssl"
 [[fields]]
 key = "smtp_host"
 shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
-required = false
 label = "Outgoing server (SMTP)"
 kind = "text"
 placeholder = "smtp.example.com"
@@ -53,7 +49,6 @@ placeholder = "smtp.example.com"
 [[fields]]
 key = "smtp_port"
 shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
-required = false
 label = "Outgoing port"
 kind = "text"
 default = "465"
@@ -62,7 +57,6 @@ help = "Usually 465 with ssl, 587 with starttls."
 [[fields]]
 key = "smtp_security"
 shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
-required = false
 label = "Outgoing encryption"
 kind = "select"
 options = ["ssl", "starttls"]
@@ -165,7 +159,7 @@ key = "dav_password"
 label = "Calendar and contacts password"
 kind = "password"
 required = false
-help = "Only if the calendar and contacts server needs a different password; leave empty to use the password above."
+help = "Only if the calendar and contacts server needs a different password; leave empty to use the password above. Required for a CalDAV or CardDAV URL when JMAP signs in with bearer: an API token does not open them."
 
 [[fields]]
 key = "time_zone"

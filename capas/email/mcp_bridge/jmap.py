@@ -67,6 +67,7 @@ _DEFAULT_LIMITS = {
     "maxObjectsInGet": 500,
     "maxObjectsInSet": 500,
     "maxSizeUpload": 50_000_000,
+    "maxSizeRequest": 10_000_000,
 }
 
 
@@ -156,7 +157,7 @@ def discover_session(account: Account, client: WebClient) -> Session:
                 raise MailError("The JMAP server redirected too many times.")
             url = _same_origin_target(client, url, response)
             continue
-        if not auth and response.status in (200, 401) and client.allows_credentials_for(url):
+        if not auth and response.status in (200, 401, 403) and client.allows_credentials_for(url):
             # Asked again with credentials: only an authenticated answer may
             # name the hosts credentials go to, so a session given without
             # them is not used.
@@ -252,6 +253,9 @@ def _session_url(
         example = https_url(_expand(resolved, variables))
     except (MailError, ValueError):
         raise MailError(f"The JMAP session's {what} address is not https.") from None
+    if "{" in urlsplit(resolved).netloc or "}" in urlsplit(resolved).netloc:
+        # The host must be fixed: a template may only fill in the path.
+        raise MailError(f"The JMAP session's {what} address is not valid.")
     client.vet(example, who=f"The JMAP {what} server")
     return resolved
 
@@ -341,15 +345,16 @@ def call(
     `Email/set` after `EmailSubmission/set`, for example).
 
     Call `i` has the call id `c<i>`, which a later call's back-reference
-    (`"#ids": {"resultOf": "c0", ...}`) names. Calls are sent in batches of
-    at most `maxCallsInRequest`, a call that refers back staying in the
-    batch of the call before it. A `/get` or `/set` over more objects than
+    (`"#ids": {"resultOf": "c0", ...}`) names. Calls linked by
+    back-references form a group that is always sent in one request; whole
+    groups are packed into requests of at most `maxCallsInRequest` calls and
+    `maxSizeRequest` bytes. A group too big for one request is refused. A
+    `/get` or `/set` over more objects than
     the server takes at once is split and its answers merged (not for calls
     another refers back to). Any method error is raised as `MailError`
     naming the method and the error type only."""
     if not calls:
         return []
-    max_calls = session.limit("maxCallsInRequest")
     # (call id, method, arguments, original index) per wire call.
     wire: list[tuple[str, str, dict[str, Any], int]] = []
     referenced = {
@@ -365,24 +370,14 @@ def call(
             wire.append((call_id, method, parts[0], index))
         else:
             wire += [(f"{call_id}.{n}", method, part, index) for n, part in enumerate(parts)]
-    batches: list[list[tuple[str, str, dict[str, Any], int]]] = []
-    for item in wire:
-        if batches and (len(batches[-1]) < max_calls or _references(item[2])):
-            if len(batches[-1]) >= max_calls:
-                raise MailError("The JMAP server takes too few method calls at once.")
-            batches[-1].append(item)
-        else:
-            batches.append([item])
+    batches = _batches(
+        wire, list(using), session.limit("maxCallsInRequest"), session.limit("maxSizeRequest")
+    )
     answers: dict[int, list[tuple[str, dict[str, Any]]]] = {}
     for batch in batches:
         names = {call_id: method for call_id, method, _, _ in batch}
         origin = {call_id: index for call_id, _, _, index in batch}
-        body = json.dumps(
-            {
-                "using": list(using),
-                "methodCalls": [[method, args, call_id] for call_id, method, args, _ in batch],
-            }
-        ).encode()
+        body = _request_body(list(using), batch)
         response = client.request(
             "POST",
             session.api_url,
@@ -406,6 +401,54 @@ def call(
             by_name.setdefault(name, []).append(arguments)
         out += [(name, _merge(parts)) for name, parts in by_name.items()]
     return out
+
+
+_Wire = tuple[str, str, dict[str, Any], int]
+
+
+def _request_body(using: list[str], batch: Sequence[_Wire]) -> bytes:
+    calls = [[method, args, call_id] for call_id, method, args, _ in batch]
+    return json.dumps({"using": using, "methodCalls": calls}).encode()
+
+
+def _batches(
+    wire: Sequence[_Wire], using: list[str], max_calls: int, max_size: int
+) -> list[list[_Wire]]:
+    """`wire` packed into requests. Calls linked by back-references (in
+    either direction, transitively) form one group, kept in one request;
+    whole groups are packed in order, each request within `max_calls`
+    calls and `max_size` bytes."""
+    parent = list(range(len(wire)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    position = {call_id: i for i, (call_id, _, _, _) in enumerate(wire)}
+    for i, (_, _, arguments, _) in enumerate(wire):
+        for key, ref in arguments.items():
+            if isinstance(key, str) and key.startswith("#") and isinstance(ref, dict):
+                target = position.get(str(ref.get("resultOf")))
+                if target is not None:
+                    parent[find(i)] = find(target)
+    groups: dict[int, list[_Wire]] = {}
+    for i, item in enumerate(wire):
+        groups.setdefault(find(i), []).append(item)
+    batches: list[list[_Wire]] = []
+    for group in groups.values():  # in order of each group's first call
+        if len(group) > max_calls:
+            raise MailError("The JMAP server takes too few method calls at once.")
+        if len(_request_body(using, group)) > max_size:
+            raise MailError("The JMAP request is larger than the server takes.")
+        if batches:
+            joined = batches[-1] + group
+            if len(joined) <= max_calls and len(_request_body(using, joined)) <= max_size:
+                batches[-1] = joined
+                continue
+        batches.append(list(group))
+    return batches
 
 
 def _responses(client: WebClient, response: Response) -> list[tuple[str, str, dict[str, Any]]]:
@@ -500,6 +543,12 @@ def _sends_as(identities: Sequence[Any], address: str) -> bool:
     return False
 
 
+def _account_offers(session: Session, account_id: str, capability: str) -> bool:
+    """Whether the account lists `capability` in its `accountCapabilities`."""
+    offered = session.accounts.get(account_id, {}).get("accountCapabilities")
+    return isinstance(offered, Mapping) and capability in offered
+
+
 def check(account: Account, *, guard: Guard | None) -> str:
     """Open the session, check it offers mail and sending for the sender
     address, and return a short label for "Save & test", such as
@@ -515,7 +564,12 @@ def check(account: Account, *, guard: Guard | None) -> str:
         raise MailError(f"The JMAP server does not offer {', '.join(missing)}.")
     mail_account = session.account_for(MAIL)
     sending_account = session.account_for(SUBMISSION)
-    if mail_account is None or sending_account is None:
+    if (
+        mail_account is None
+        or sending_account is None
+        or not _account_offers(session, mail_account, MAIL)
+        or not _account_offers(session, sending_account, SUBMISSION)
+    ):
         raise MailError("The JMAP login has no mail account it may send from.")
     answers = call(
         client,

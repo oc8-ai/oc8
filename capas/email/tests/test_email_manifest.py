@@ -168,7 +168,20 @@ def test_the_login_type_has_the_mail_account_fields_and_no_plain_text_option(
         "carddav_url",
     }
     required = {k for k, f in fields.items() if f.get("required") is not False}
-    assert required == {"incoming_protocol", "username", "password", "from_address"}
+    # The mail servers stay required, but only while they are shown (a
+    # hidden field is never required).
+    assert required == {
+        "incoming_protocol",
+        "incoming_host",
+        "incoming_port",
+        "incoming_security",
+        "smtp_host",
+        "smtp_port",
+        "smtp_security",
+        "username",
+        "password",
+        "from_address",
+    }
     # IMAP/POP3 and SMTP fields only for those; JMAP fields only for JMAP;
     # the rest for every protocol.
     shown = {k: f["shown_when"] for k, f in fields.items() if f.get("shown_when")}
