@@ -7,6 +7,7 @@ fall back to the local default model.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -29,7 +30,7 @@ from oc8.modelrouter.types import (
     CompletionResult,
     ModelAdapter,
 )
-from oc8.net.outbound import OutboundBlocked, PinnedTransport, private_endpoint_ip
+from oc8.net.outbound import OutboundBlocked, guard_outbound_url, private_endpoint_ip
 from oc8.observability import record_model_latency
 
 if TYPE_CHECKING:
@@ -207,36 +208,31 @@ class ModelRouter:
     ) -> DecisionRequest:
         """The pre-dispatch guard for a decision call. Call it before EVERY
         dispatch, never once at save time: the address is checked again each
-        time because DNS can change.
+        time because DNS can change. It resolves DNS, so it blocks; async
+        callers use `guard_decision_async`.
 
-        - Strict BYOK, as for chat: refused without a tenant key. Every
-          decision provider counts, as none has a platform key.
         - A model is local only when it is marked ``locality="local"`` AND
-          every address of the URL its adapter really calls is private,
-          loopback or allowlisted (`private_endpoint_ip`). Restricted content
-          goes to such a model only.
-        - A model marked local that fails that check is refused even for
-          unrestricted content, so a cloud endpoint cannot pass as local.
+          every address of the URL its adapter really calls is loopback,
+          private or allowlisted (`private_endpoint_ip`). Restricted content
+          goes to such a model only. A model marked local that fails that
+          check is refused even for unrestricted content, so a cloud
+          endpoint cannot pass as local.
+        - Strict BYOK, as for chat: refused without a tenant key, checked
+          first. A verified-local model is exempt, as ollama is for chat.
+        - A cloud model's own base URL gets the outbound rules
+          (`guard_outbound_url`): it must not reach an internal host.
 
-        Returns the request with the canonical provider and, for a local
-        model, a `PinnedTransport` to the checked address. `resolver` is for
-        tests.
+        Returns the request with the canonical provider and ``pinned_ip``,
+        the checked address the adapter connects to. `resolver` is for tests.
         """
         entry = decision_provider_entry(req.provider.strip())
         if entry is None:
             raise DecisionUnavailable(f"'{req.provider}' is not a decision provider")
         canonical = entry.canonical
-        self._require_tenant_key(canonical, req.api_key)
-
-        local = req.locality == "local"
-        if req.contains_restricted and not local:
-            raise ClassificationViolation(
-                "request contains restricted-classified content; cannot dispatch to "
-                f"cloud decision provider '{canonical}'"
-            )
-        transport: PinnedTransport | None = None
         url = entry.fixed_base_url or req.base_url
-        if local:
+
+        if req.locality == "local":
+            # Locality first: a model that proves local needs no tenant key.
             if not url:
                 raise ClassificationViolation(
                     f"decision model on '{canonical}' is marked local but has no base URL"
@@ -248,8 +244,33 @@ class ModelRouter:
                     f"decision model on '{canonical}' is marked local but its address is "
                     f"not private: {exc}"
                 ) from exc
-            transport = PinnedTransport(ip)
-        return replace(req, provider=canonical, base_url=url, transport=transport)
+            return replace(req, provider=canonical, base_url=url, pinned_ip=ip)
+
+        self._require_tenant_key(canonical, req.api_key)
+        if req.contains_restricted:
+            raise ClassificationViolation(
+                "request contains restricted-classified content; cannot dispatch to "
+                f"cloud decision provider '{canonical}'"
+            )
+        pinned: str | None = None
+        if url and not entry.fixed_base_url:
+            try:
+                pinned = guard_outbound_url(url, resolver)
+            except OutboundBlocked as exc:
+                raise DecisionUnavailable(
+                    f"decision model on '{canonical}' is refused: {exc}; "
+                    "a private address must be marked local, or allowlisted"
+                ) from exc
+        return replace(req, provider=canonical, base_url=url, pinned_ip=pinned)
+
+    async def guard_decision_async(
+        self,
+        req: DecisionRequest,
+        *,
+        resolver: Callable[[str], list[str]] | None = None,
+    ) -> DecisionRequest:
+        """`guard_decision` off the event loop: its DNS lookup blocks."""
+        return await asyncio.to_thread(self.guard_decision, req, resolver=resolver)
 
     @staticmethod
     def _retry_trimmed(req: CompletionRequest, exc: Exception) -> CompletionRequest | None:

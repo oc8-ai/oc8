@@ -246,3 +246,43 @@ def test_private_endpoint_ip_refuses_unresolvable() -> None:
         private_endpoint_ip("http://laya.lan", resolver=fail)
     with pytest.raises(OutboundBlocked):
         private_endpoint_ip("http://laya.lan", resolver=lambda h: [])
+
+
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "2002:a00:7::1",  # 6to4 wrapping 10.0.0.7: never unwrapped
+        "2001:0:a00:7::1",  # Teredo
+        "64:ff9b::a00:7",  # NAT64 wrapping 10.0.0.7
+        "198.18.0.1",  # benchmarking
+        "0.0.0.1",  # "this network"
+        "192.0.0.8",  # IETF protocol assignments
+        "192.0.2.1",  # documentation
+    ],
+)
+def test_private_endpoint_ip_uses_a_positive_list(ip: str) -> None:
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=lambda h: [ip])
+
+
+def test_private_endpoint_ip_unwraps_v4_mapped_only() -> None:
+    assert private_endpoint_ip("http://laya.lan", resolver=lambda h: ["::ffff:10.0.0.7"]) == (
+        "::ffff:10.0.0.7"
+    )
+
+
+def test_private_endpoint_ip_warns_once_for_a_global_allowlisted_cidr(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _allow(monkeypatch, "93.184.0.0/16")
+    with caplog.at_level("WARNING", logger="oc8.net.outbound"):
+        for _ in range(2):
+            assert (
+                private_endpoint_ip("http://laya.example", resolver=lambda h: ["93.184.216.34"])
+                == "93.184.216.34"
+            )
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "93.184.0.0/16" in message
+    assert "93.184.216.34" not in message and "laya.example" not in message

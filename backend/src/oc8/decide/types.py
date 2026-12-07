@@ -20,10 +20,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, Protocol, get_args
-
-if TYPE_CHECKING:
-    import httpx
+from typing import Literal, Protocol, get_args
 
 QuestionKind = Literal["yes_no", "choice", "score"]
 AnswerPath = Literal["decision", "llm"]
@@ -85,11 +82,10 @@ class DecisionRequest:
     base_url: str | None = None
     api_key: str | None = field(default=None, repr=False)
     locality: str = "cloud"
-    #: Set by `ModelRouter.guard_decision` for a local model: a
-    #: `PinnedTransport` to the address it checked, so the call cannot reach
-    #: another one DNS hands out later. Adapters send through it. One
-    #: dispatch only: the adapter's client closes it.
-    transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False, compare=False)
+    #: Set by `ModelRouter.guard_decision`: the address it checked. The
+    #: adapter connects to it (`PinnedTransport`, keeping Host and SNI) on
+    #: every call, so DNS cannot move the call elsewhere after the check.
+    pinned_ip: str | None = None
 
 
 @dataclass(frozen=True)

@@ -73,6 +73,7 @@ from oc8.decide.types import (
     validate_answer,
     validate_questions,
 )
+from oc8.net.outbound import PinnedTransport
 
 TYPESAFE_BASE_URL = "https://api.typesafe.ai"
 #: Hard limit on one decision call, connect to last byte.
@@ -222,16 +223,17 @@ class TypeSafeAdapter:
         # Callers validate already; a broken question must not reach the wire.
         validate_questions(req.questions)
         timeout = TIMEOUT_S
-        # The guard's pinned transport, when it set one, wins: it is the
-        # address the locality check approved.
+        # The address the router's guard checked, when it set one: a fresh
+        # pin per call, around the injected transport if there is one.
+        transport: httpx.AsyncBaseTransport | None = self._transport
+        if req.pinned_ip:
+            transport = PinnedTransport(req.pinned_ip, inner=self._transport)
         try:
             # httpx enforces its timeout per phase; asyncio.timeout bounds the
             # whole call, whatever the transport does.
             async with (
                 asyncio.timeout(timeout),
-                httpx.AsyncClient(
-                    timeout=timeout, transport=req.transport or self._transport
-                ) as client,
+                httpx.AsyncClient(timeout=timeout, transport=transport) as client,
             ):
                 resp = await client.post(
                     f"{self._base_url}{_PATH}", json=build_payload(req), headers=self._headers()

@@ -206,25 +206,56 @@ def guard_outbound_host(host: str, resolver: Callable[[str], list[str]] | None =
     return _check_host(value, resolver)
 
 
+#: What counts as inside the deployment for a "local" endpoint: loopback and
+#: the RFC 1918 / ULA private ranges, and nothing else. A positive list on
+#: purpose: `is_private` also covers documentation, benchmarking, "this
+#: network" and tunnel ranges (6to4, Teredo, NAT64) that can reach elsewhere.
+_LOCAL_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7")
+)
+
+#: Allowlisted CIDRs already warned about, so each warns once per process.
+_WARNED_GLOBAL_CIDRS: set[str] = set()
+
+
+def _local_addr(ip: str) -> _Addr | None:
+    """The address `ip` names, unwrapping a v4-mapped IPv6 (``::ffff:a.b.c.d``)
+    only. NAT64, 6to4 and Teredo stay IPv6 and fall outside every local range."""
+    try:
+        addr: _Addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
 def _private_ip(ip: str, host: str, nets: list[Any], hosts: set[str]) -> bool:
-    """Whether `ip` stays inside the deployment: loopback or private, an
-    address in an allowlisted network, or a non-public address of an
-    allowlisted host. Never an always-blocked one (cloud metadata)."""
+    """Whether `ip` stays inside the deployment: in `_LOCAL_NETS`, in an
+    allowlisted network, or a non-public address of an allowlisted host.
+    Never an always-blocked one (cloud metadata)."""
     if _always_blocked(ip):
         return False
-    addr = _parse(ip)
+    addr = _local_addr(ip)
     if addr is None or addr.is_multicast or addr.is_unspecified:
         return False
-    if any(addr in net for net in nets if net.version == addr.version):
+    if any(addr in net for net in _LOCAL_NETS if net.version == addr.version):
         return True
-    if addr.is_global:
-        # An allowlisted NAME never makes a public address local: DNS for it
-        # can change, and then the data would leave the deployment.
-        return False
-    if addr.is_loopback or (addr.is_private and not addr.is_reserved):
-        return True
-    # Neither private nor public (CGNAT, a tailnet): only the operator's word.
-    return host.lower() in hosts
+    for net in nets:
+        if net.version == addr.version and addr in net:
+            if addr.is_global and str(net) not in _WARNED_GLOBAL_CIDRS:
+                _WARNED_GLOBAL_CIDRS.add(str(net))
+                logger.warning(
+                    "OC8_OUTBOUND_ALLOWED_PRIVATE entry %s holds public addresses; "
+                    "endpoints in it count as local for restricted content",
+                    net,
+                )
+            return True
+    # Neither in a local range nor allowlisted: only a non-public address of
+    # a host the operator named (CGNAT, a tailnet). An allowlisted NAME never
+    # makes a public address local, since DNS for it can change.
+    return not addr.is_global and host.lower() in hosts
 
 
 def private_endpoint_ip(url: str, resolver: Callable[[str], list[str]] | None = None) -> str:

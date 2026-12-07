@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # CIDRs and/or exact hostnames (e.g. "10.20.0.0/16,host.docker.internal").
     # Default empty = nothing private is reachable. The cloud metadata
     # addresses stay refused whatever is listed.
+    # It has a second meaning: a self-hosted decision model marked local
+    # counts as local (may see restricted content) only if its address is
+    # loopback, RFC 1918/ULA, or listed here. So a CIDR listed here that holds
+    # public addresses makes those addresses "local" too (logged as a warning).
     outbound_allowed_private: str = ""
 
     # Web search for every tenant that has not chosen a provider of its own
