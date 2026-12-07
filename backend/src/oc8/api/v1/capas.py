@@ -67,6 +67,7 @@ from oc8.capas.service import (
     MissingDependencyError,
     PluginError,
     SetupValidationError,
+    blank_hidden_setup_values,
     install_plugin,
     install_with_dependencies,
     instantiate_agent,
@@ -732,6 +733,7 @@ async def _apply_plugin_setup(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
     values = {key: body.values.get(key, field.default).strip() for key, field in fields.items()}
+    values = blank_hidden_setup_values(setup, values)
     # A tool whose bridge takes a login only CHOOSES one here: the login is
     # checked for completeness before anything is written, and none of its
     # values is copied onto the tool's row or into a secret of the plugin.

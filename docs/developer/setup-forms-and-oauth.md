@@ -37,6 +37,11 @@ folder* (`channel/`, per [Capa Types](plugin-types.md)), never the
 capa's own name — `telegram_approvals.setup:validate` would be wrong.
 Every entry point anywhere in a manifest follows this rule.
 
+A field can be shown only while a `select` field above it has a given value,
+with `shown_when = { field = "mode", any_of = ["token"] }`; see
+[Manifest Reference](manifest-reference.md#showing-a-field-only-when-a-choice-is-made-shown_when).
+A hidden field is neither required nor validated.
+
 ### `validation.toml` — optional
 
 The `any_of` rule, for a form where "at least one of these fields must be

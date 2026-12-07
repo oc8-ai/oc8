@@ -8,11 +8,15 @@
 # can read; the summary says so and points sensitive mailboxes at
 # send_with_approval. A reply follows Reply-To only on the sender's own
 # domain (mailbox.reply), so a mail cannot point the answer elsewhere.
+# Of the calendar and contacts it only checks free/busy: whoever writes could
+# otherwise ask it about the owner's appointments or other people, and it
+# answers without a person. It changes no event, since a calendar write
+# reaches the attendees.
 kind = "preset"
 connection = "primary"
 key = "answer_on_its_own"
 label = "Answer on its own"
-summary = "Reads mail and answers it on its own, without approval: it can reply (also to everyone on a mail) and mark mail read. It answers anyone who writes, and may tell them what it knows. It cannot send new mail, forward, move or delete mail. There is no daily limit; in each task it replies to a mail at most once. For a mailbox with sensitive mail, choose Approval before sending."
+summary = "Reads mail and answers it on its own, without approval: it can reply (also to everyone on a mail) and mark mail read. It answers anyone who writes, and may tell them what it knows. It can tell when you are free, but sees nothing about your appointments or contacts. It cannot send new mail, forward, move or delete mail, or change a calendar event. There is no daily limit; in each task it replies to a mail at most once. For a mailbox with sensitive mail, choose Approval before sending."
 recommended = false
 read = true
 modify = true
@@ -21,4 +25,5 @@ approval_eur = ""
 only = [
     "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
     "mail_reply", "mail_mark_read",
+    "calendar_check_free_busy",
 ]

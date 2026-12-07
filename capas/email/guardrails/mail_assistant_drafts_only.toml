@@ -1,12 +1,13 @@
 # Curated use-case library entry, as google_workspace's and microsoft365's:
 # the mail assistant prepares, a person sends. What it grants: reading, and
-# keeping answers as drafts in the Drafts folder, and marking mail read.
+# keeping answers as drafts in the Drafts folder, and marking mail read;
+# the calendars and contacts are read, never changed.
 # What it deliberately does not: mail_send, mail_reply and mail_forward are
 # unreachable entirely, not merely approval-gated; nothing is moved or deleted.
 kind = "library"
 key = "mail_assistant_drafts_only"
 label = "Mail assistant, drafts only"
-summary = "Reads and drafts, but never sends on its own — mail_send, mail_reply and mail_forward are unreachable entirely, not merely approval-gated. Needs an IMAP mailbox."
+summary = "Reads and drafts, but never sends on its own — mail_send, mail_reply and mail_forward are unreachable entirely, not merely approval-gated. Reads the calendars and contacts, but changes no calendar event. Needs an IMAP or JMAP mailbox."
 use_case = "mail"
 read = true
 modify = true
@@ -15,4 +16,6 @@ approval_eur = ""
 only = [
     "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
     "mail_draft", "mail_mark_read",
+    "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+    "calendar_check_free_busy", "contacts_search", "contacts_get",
 ]

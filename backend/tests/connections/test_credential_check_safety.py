@@ -369,7 +369,9 @@ def test_a_scheme_less_url_value_is_guarded_but_not_rewritten(spy: Spy) -> None:
 
     from oc8.credentials.service import _guard_url_fields
 
-    cred_type = SimpleNamespace(fields=[SimpleNamespace(key="endpoint", kind="url")])
+    cred_type = SimpleNamespace(
+        fields=[SimpleNamespace(key="endpoint", kind="url", shown_when=None)]
+    )
     values = {"endpoint": "minio:9000"}
     _guard_url_fields(cred_type, values)
     assert values == {"endpoint": "minio:9000"}

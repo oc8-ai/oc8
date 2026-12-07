@@ -30,43 +30,87 @@ MAIL_SMTP_PASSWORD = "smtp_password"
 MAIL_FROM_ADDRESS = "from_address"
 MAIL_FROM_NAME = "from_name"
 MAIL_SENT_FOLDER = "sent_folder"
+MAIL_JMAP_URL = "jmap_url"
+MAIL_JMAP_AUTH = "jmap_auth"
+MAIL_CALDAV_URL = "caldav_url"
+MAIL_CARDDAV_URL = "carddav_url"
+MAIL_DAV_USERNAME = "dav_username"
+MAIL_DAV_PASSWORD = "dav_password"
+MAIL_TIME_ZONE = "time_zone"
 MAIL_CA_CERTIFICATE = "ca_certificate"
 
-# Reading changes nothing (not even the read flag: mail is fetched with PEEK).
+# Reading changes nothing (not even the read flag: mail is fetched with PEEK;
+# calendars are only queried; contacts are read-only, with no tool to write
+# them).
 # Everything else changes the mailbox or reaches a person.
 [connections.scopes]
-read = ["mail_list_folders", "mail_search", "mail_get", "mail_get_attachment"]
+read = [
+    "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
+    "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+    "calendar_check_free_busy",
+    "contacts_search", "contacts_get",
+]
 modify = [
     "mail_send", "mail_reply", "mail_draft", "mail_forward", "mail_move", "mail_mark_read",
     "mail_delete",
+    "calendar_create_event", "calendar_update_event", "calendar_cancel_event",
+    "calendar_respond_to_invite",
 ]
 
 # `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
 # container mount (docker-compose.yml), as for microsoft365. Standard library
-# only, so the backend's own python runs it.
+# and defusedxml (for CalDAV and CardDAV), which the backend already has, so
+# the backend's own python runs it.
 [connections.config]
 command = "python"
 args = ["-m", "mcp_bridge"]
 
 # These reach a person. Core allows one per record per task: one reply or
 # forward per mail (focus_spec below names the mail), one new mail per task.
-outward_tools = ["mail_send", "mail_reply", "mail_forward"]
+# A calendar write with attendees reaches them too, through the invitations
+# and updates the calendar server sends (as in google_workspace), so the
+# calendar writes are outward; each event is its own record (`eventId`, or
+# `start` for a new one). They are not irreversible: an event can be changed
+# again, and what reached people is covered by `outward`. Cancelling marks
+# the event cancelled (never a DELETE) but is destructive, as in microsoft365.
+outward_tools = [
+    "mail_send", "mail_reply", "mail_forward",
+    "calendar_create_event", "calendar_update_event", "calendar_cancel_event",
+    "calendar_respond_to_invite",
+]
 irreversible_tools = ["mail_send", "mail_reply", "mail_forward"]
-destructive_tools = ["mail_delete"]
+destructive_tools = ["mail_delete", "calendar_cancel_event"]
 read_before_write = true
+# A new event has no id to have read first.
+create_tools = ["calendar_create_event"]
+# Not calendar_list_events: core suggests the first of these that is not a
+# search for any unread record, mail or event; calendar_get_event reads one.
 entity_lookup_tools = ["mail_search"]
 
 [connections.config.env]
 PYTHONPATH = "/app/capas/email"
 
-# Which mail a call is about: the tool names the entity, `id` the record.
+# Which mail, event or contact a call is about: the tool names the entity,
+# `id` (a mail), `eventId` (an event) or `contactId` (a contact) the record;
+# a new event has none and is told apart by its `start`, so booking three
+# slots is three records.
 [connections.config.focus_spec]
-id_fields = ["id"]
+id_fields = ["id", "eventId", "start", "contactId"]
 search_tools = ["mail_search"]
 
 # Who a send or forward reaches: core keys the one-per-task guard on these
 # people, so a reworded mail to the same person is refused and one to somebody
 # else is not. A reply has no such field; it is keyed by the mail it answers.
+# The calendar writes have none either (as in microsoft365 and
+# google_workspace): "book three slots with one candidate" must not trip the
+# once-per-person guard. What they bind instead is checked by the bridge:
+# create writes exactly the `attendees` of the call (the approval shows
+# them); update is refused unless `current_subject` and `current_start`
+# match the event on the server and `remove_attendees` names exactly who
+# its new `attendees` leave out; cancel and respond are refused unless
+# `subject`, `start` and `attendees` (cancel) or `organizer` (respond)
+# match. The event is then written only if unchanged since that check
+# (If-Match over CalDAV, `ifInState` over JMAP).
 [connections.config.focus_spec.outward_fields]
 mail_send = ["to", "cc", "bcc"]
 mail_forward = ["to", "cc"]
@@ -79,3 +123,9 @@ mail_forward = "mail"
 mail_move = "mail"
 mail_mark_read = "mail"
 mail_delete = "mail"
+calendar_get_event = "calendar_event"
+calendar_create_event = "calendar_event"
+calendar_update_event = "calendar_event"
+calendar_cancel_event = "calendar_event"
+calendar_respond_to_invite = "calendar_event"
+contacts_get = "contact"

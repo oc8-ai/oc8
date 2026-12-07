@@ -30,6 +30,7 @@ from oc8.capas.manifest import (
     PluginSetupSpec,
     SetupFieldSpec,
     check_manifest_limits,
+    field_shown,
     http_api_login_in_base_url,
     parse_manifest,
 )
@@ -75,6 +76,7 @@ __all__ = [
     "MissingDependencyError",
     "PluginError",
     "SetupValidationError",
+    "blank_hidden_setup_values",
     "install_plugin",
     "install_with_dependencies",
     "instantiate_agent",
@@ -127,6 +129,8 @@ def validate_setup_values(
     if unknown:
         raise SetupValidationError(f"unknown setup fields: {', '.join(unknown)}")
     for field in setup.fields:
+        if not field_shown(field, values, setup.fields):
+            continue
         if field.required and not values.get(field.key, field.default).strip():
             raise SetupValidationError(f"setup field {field.key!r} is required")
     for alternative in setup.validation.any_of:
@@ -141,6 +145,13 @@ def validate_setup_values(
     ):
         alternatives = " or ".join(" + ".join(group) for group in setup.validation.any_of)
         raise SetupValidationError(f"provide one complete credential set: {alternatives}")
+
+
+def blank_hidden_setup_values(setup: PluginSetupSpec, values: dict[str, str]) -> dict[str, str]:
+    """`values` with the value of every hidden field (`shown_when`) emptied, so
+    it is neither stored, nor mapped, nor handed to a validator."""
+    hidden = {f.key for f in setup.fields if not field_shown(f, values, setup.fields)}
+    return {key: "" if key in hidden else value for key, value in values.items()}
 
 
 def _artifact_hash(manifest: Manifest) -> bytes:

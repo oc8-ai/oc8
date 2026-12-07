@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.capas.loader import TRUSTED, import_entry_point
+from oc8.capas.manifest import field_shown
 from oc8.connections.checks import reason_for_exception
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.credentials.registry import find_credential_type_owner, get_credential_type
@@ -167,6 +168,8 @@ def missing_required(
     strip in `values`, and (for a secret) no stored ref in `secret_refs`."""
     missing: list[str] = []
     for field in cred_type.fields:
+        if not field_shown(field, values, cred_type.fields):
+            continue
         if not field.required or secret_refs.get(field.key):
             continue
         raw = values.get(field.key)
@@ -563,7 +566,7 @@ def _guard_url_fields(cred_type: Any, values: dict[str, str]) -> None:
     field named `host` (database, SMTP) as a bare host."""
     for field in cred_type.fields:
         value = values.get(field.key)
-        if not value:
+        if not value or not field_shown(field, values, cred_type.fields):
             continue
         try:
             if field.kind == "url":
@@ -664,6 +667,8 @@ def collect_required_values(cred_type: Any, field_values: dict[str, Any]) -> dic
     empty raises CredentialCheckFailed (reason "invalid")."""
     values: dict[str, str] = {}
     for field in cred_type.fields:
+        if not field_shown(field, values, cred_type.fields):
+            continue
         raw = field_values.get(field.key)
         value = str(raw).strip() if raw is not None else ""
         if not value and field.default:
@@ -693,6 +698,8 @@ async def test_credential(
         return None
     values: dict[str, str] = {}
     for field in cred_type.fields:
+        if not field_shown(field, values, cred_type.fields):
+            continue
         try:
             values[field.key] = await resolve_credential_field(
                 db, tenant_id=tenant_id, credential_id=credential_id, field_key=field.key

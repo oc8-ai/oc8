@@ -59,6 +59,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'MICROSOFT365',
         'GOOGLE_WORKSPACE',
+        'user/integrations/email',
         'user/integrations/discord',
         'user/integrations/slack',
         'user/integrations/teams',

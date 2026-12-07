@@ -827,7 +827,7 @@ async def test_the_bridge_reports_a_tool_error_as_an_error_result(
     assert "wrong-password-xyz" not in text
 
     listed = await bridge._on_list_tools(None, None)
-    assert len(listed.tools) == 11
+    assert len(listed.tools) == 21
 
 
 async def test_the_bridge_returns_an_attachment_as_binary_content(

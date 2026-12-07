@@ -2,9 +2,10 @@
 
 One module serves three callers: the MCP bridge's tools (`tools.py`), the
 `mail.received` poller (`events/source.py`) and the connection test
-(`credential.py`). The latter two run in the core process and load this file
-by path under a name of their own, so it imports nothing but the standard
-library and nothing relative.
+(`credential.py`). The latter two run in the core process and load this
+package by path under a name of its own, so it imports nothing but the
+standard library and its sibling modules (relatively). A JMAP login is
+checked and read by `jmap.py`; IMAP, POP3 and SMTP are this module's own.
 
 Every function here is blocking and meant to run in a thread
 (`asyncio.to_thread`). Each socket operation has a timeout below the 60
@@ -53,6 +54,7 @@ import smtplib
 import socket
 import ssl
 import time
+import zoneinfo
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -72,6 +74,7 @@ from email.utils import (
 )
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 #: Seconds for any one socket operation; well below core's 60-second poll.
 TIMEOUT_SECONDS = 20.0
@@ -93,7 +96,10 @@ MAX_SEARCH_LIMIT = 100
 POP3_SEARCH_WINDOW = 200
 #: How many UIDLs a POP3 cursor remembers.
 POP3_SEEN_CAP = 5_000
-PROTOCOLS = ("imap", "pop3")
+PROTOCOLS = ("imap", "pop3", "jmap")
+#: How a JMAP login signs in: username and password, or an API token (in
+#: the password field) as a bearer token.
+JMAP_AUTH = ("basic", "bearer")
 SECURITY = ("ssl", "starttls")
 #: Marks everything this capa sends, so other systems' loop protection (and
 #: ours) recognises it (RFC 3834): a reply answers a mail, a new mail or a
@@ -125,6 +131,13 @@ ENV_FIELDS: dict[str, str] = {
     "MAIL_FROM_ADDRESS": "from_address",
     "MAIL_FROM_NAME": "from_name",
     "MAIL_SENT_FOLDER": "sent_folder",
+    "MAIL_JMAP_URL": "jmap_url",
+    "MAIL_JMAP_AUTH": "jmap_auth",
+    "MAIL_CALDAV_URL": "caldav_url",
+    "MAIL_CARDDAV_URL": "carddav_url",
+    "MAIL_DAV_USERNAME": "dav_username",
+    "MAIL_DAV_PASSWORD": "dav_password",
+    "MAIL_TIME_ZONE": "time_zone",
     "MAIL_CA_CERTIFICATE": "ca_certificate",
 }
 
@@ -386,13 +399,28 @@ class Account:
     #: The organisation's own CA (PEM) the servers' certificates come from,
     #: trusted besides the system trust store; empty for none.
     ca_certificate: str = ""
+    #: JMAP: the session URL; empty means found from the sender's domain.
+    jmap_url: str = ""
+    #: JMAP: "basic" (username and password) or "bearer" (the password is
+    #: an API token).
+    jmap_auth: str = "basic"
+    #: The CalDAV and CardDAV servers the person named; empty for none (then
+    #: JMAP Calendars and Contacts are used when the JMAP server offers them).
+    caldav_url: str = ""
+    carddav_url: str = ""
+    #: The calendar and contacts login; the mailbox's own when none was given.
+    dav_username: str = ""
+    dav_password: str = ""
+    #: The owner's IANA time zone.
+    time_zone: str = "UTC"
 
     def __repr__(self) -> str:
-        return f"Account({self.username!r} at {self.incoming_host!r})"
+        where = self.incoming_host if self.incoming_protocol != "jmap" else "jmap"
+        return f"Account({self.username!r} at {where!r})"
 
     @property
     def secrets(self) -> list[str]:
-        return [s for s in (self.password, self.smtp_password) if s]
+        return [s for s in (self.password, self.smtp_password, self.dav_password) if s]
 
     @property
     def own_addresses(self) -> set[str]:
@@ -408,37 +436,59 @@ class Account:
     @classmethod
     def from_fields(cls, values: Mapping[str, Any]) -> Account:
         """The login's fields, checked. Raises `MailError` naming the first
-        bad setting (never its value when it is a password)."""
+        bad setting (never its value when it is a password).
+
+        A login stored before JMAP, calendars and contacts existed has none
+        of their fields: no protocol means imap, no time zone UTC, and no
+        DAV address no calendar or contacts server. IMAP and POP3 need the
+        incoming and SMTP servers; JMAP needs neither (it also sends)."""
 
         def get(key: str) -> str:
             return str(values.get(key) or "").strip()
 
-        protocol = get("incoming_protocol").lower()
+        protocol = get("incoming_protocol").lower() or "imap"
         if protocol not in PROTOCOLS:
-            raise MailError("The incoming protocol must be imap or pop3.")
-        for key in ("incoming_security", "smtp_security"):
-            if get(key).lower() not in SECURITY:
-                raise MailError(
-                    f"{key.replace('_', ' ').capitalize()} must be ssl or starttls; "
-                    "unencrypted connections are not supported."
-                )
-        for key in ("incoming_host", "smtp_host", "username", "from_address"):
+            raise MailError("The protocol must be imap, pop3 or jmap.")
+        jmap = protocol == "jmap"
+        if not jmap:
+            for key in ("incoming_security", "smtp_security"):
+                if get(key).lower() not in SECURITY:
+                    raise MailError(
+                        f"{key.replace('_', ' ').capitalize()} must be ssl or starttls; "
+                        "unencrypted connections are not supported."
+                    )
+        required = ("username", "from_address")
+        for key in required if jmap else ("incoming_host", "smtp_host", *required):
             if not get(key):
                 raise MailError(f"{key.replace('_', ' ').capitalize()} is required.")
+        jmap_auth = get("jmap_auth").lower() or "basic"
+        if jmap and jmap_auth not in JMAP_AUTH:
+            raise MailError("The JMAP sign-in must be basic or bearer.")
         password = str(values.get("password") or "")
         if not password:
+            if jmap and jmap_auth == "bearer":
+                raise MailError("Password is required: for bearer, enter the API token there.")
             raise MailError("Password is required.")
         from_address = get("from_address")
         if not _is_address(from_address):
             raise MailError("The sender address is not a valid email address.")
+        dav_password = str(values.get("dav_password") or "")
+        bearer = jmap and jmap_auth == "bearer"
+        if bearer and not dav_password and (get("caldav_url") or get("carddav_url")):
+            # An API token does not open a CalDAV/CardDAV server, and must
+            # not be sent to one as a password.
+            raise MailError(
+                "Calendar and contacts password is required for a CalDAV or CardDAV URL "
+                "when JMAP signs in with bearer."
+            )
         return cls(
             incoming_protocol=protocol,
-            incoming_host=get("incoming_host"),
-            incoming_port=_port(get("incoming_port"), "incoming port"),
-            incoming_security=get("incoming_security").lower(),
-            smtp_host=get("smtp_host"),
-            smtp_port=_port(get("smtp_port"), "SMTP port"),
-            smtp_security=get("smtp_security").lower(),
+            incoming_host="" if jmap else get("incoming_host"),
+            incoming_port=0 if jmap else _port(get("incoming_port"), "incoming port"),
+            incoming_security="" if jmap else get("incoming_security").lower(),
+            smtp_host="" if jmap else get("smtp_host"),
+            smtp_port=0 if jmap else _port(get("smtp_port"), "SMTP port"),
+            smtp_security="" if jmap else get("smtp_security").lower(),
             username=get("username"),
             password=password,
             smtp_username=get("smtp_username") or get("username"),
@@ -447,7 +497,57 @@ class Account:
             from_name=_one_line(get("from_name")),
             sent_folder=_one_line(get("sent_folder"), 200),
             ca_certificate=ca_certificate_pem(get("ca_certificate")),
+            jmap_url=_https_field(get("jmap_url"), "JMAP session URL") if jmap else "",
+            jmap_auth=jmap_auth if jmap else "basic",
+            caldav_url=_https_field(get("caldav_url"), "CalDAV URL"),
+            carddav_url=_https_field(get("carddav_url"), "CardDAV URL"),
+            dav_username=get("dav_username") or get("username"),
+            dav_password=dav_password or ("" if bearer else password),
+            time_zone=time_zone(get("time_zone")),
         )
+
+
+_UNSAFE_URL = re.compile(r"[\x00-\x20\x7f\\]")
+
+
+def _https_field(value: str, label: str) -> str:
+    """`value`, a URL setting (a bare host gets `https://`); empty stays
+    empty. Refuses anything but a plain https URL, naming the setting, not
+    the value. `webclient.https_url` checks it again before any request."""
+    if not value:
+        return ""
+    url = value if "//" in value else f"https://{value}"
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises for a bad port
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or _UNSAFE_URL.search(url)
+        or parts.scheme.lower() != "https"
+        or not parts.hostname
+        or "@" in parts.netloc
+        or parts.fragment
+    ):
+        raise MailError(f"The {label} must be an https address.")
+    return url
+
+
+_TIME_ZONE = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
+
+
+def time_zone(value: str) -> str:
+    """`value` as a known IANA time zone name; empty means UTC."""
+    name = value.strip() or "UTC"
+    if len(name) <= 64 and _TIME_ZONE.fullmatch(name):
+        try:
+            zoneinfo.ZoneInfo(name)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+        else:
+            return name
+    raise MailError("The time zone must be an IANA name such as Europe/Berlin or UTC.")
 
 
 def _port(value: str, label: str) -> int:
@@ -460,11 +560,12 @@ def _port(value: str, label: str) -> int:
     return port
 
 
-def scrub(text: str, account: Account | None) -> str:
-    """`text` with every password of the login removed."""
-    if account is not None:
-        for secret in account.secrets:
-            text = text.replace(secret, "***")
+def scrub(text: str, account: Account | Sequence[str] | None) -> str:
+    """`text` with every password of the login (or every one of the secrets
+    given) removed."""
+    secrets = account.secrets if isinstance(account, Account) else account or ()
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        text = text.replace(secret, "***")
     return text
 
 
@@ -509,6 +610,18 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
 
 def _is_address(value: str) -> bool:
     return bool(_ADDRESS.match(value))
+
+
+def is_plain_address(value: str) -> bool:
+    """Whether `value`, an address a server gave, is a plain mail address:
+    printable ASCII without spaces, exactly one `@`, and all of it `_ADDRESS`."""
+    return (
+        0 < len(value) <= 254
+        and value.isascii()
+        and value.isprintable()
+        and value.count("@") == 1
+        and _ADDRESS.fullmatch(value) is not None
+    )
 
 
 def _one_line(value: str, limit: int = 500) -> str:
@@ -1188,10 +1301,14 @@ def _imap_raw(
     return items[0][1]
 
 
-def _imap_message(conn: imaplib.IMAP4, mail_id: ImapId) -> bytes:
-    size = _imap_size(conn, mail_id.uid)
+def _readable_size(size: int) -> None:
+    """Refuse a whole mail larger than `MAX_MESSAGE_BYTES` before reading it."""
     if size > MAX_MESSAGE_BYTES:
         raise MailError(f"This mail is too large to read here ({_size(size)}).")
+
+
+def _imap_message(conn: imaplib.IMAP4, mail_id: ImapId) -> bytes:
+    _readable_size(_imap_size(conn, mail_id.uid))
     return _imap_raw(conn, mail_id.uid)
 
 
@@ -2156,6 +2273,28 @@ def _reply_message(
     """A reply to `mail_id` as `reply` sends it -- and `draft` keeps it:
     the message, whom it goes to and a note about the target."""
     raw, _, _ = _with_message(account, guard, mail_id)
+    return _reply_from_raw(
+        account,
+        raw,
+        body=body,
+        reply_all=reply_all,
+        attachments=attachments,
+        auto_submitted=auto_submitted,
+    )
+
+
+def _reply_from_raw(
+    account: Account,
+    raw: bytes,
+    *,
+    body: str,
+    reply_all: bool,
+    attachments: Sequence[Mapping[str, Any]] | None,
+    auto_submitted: str = AUTO_REPLIED,
+) -> tuple[EmailMessage, Outgoing, str]:
+    """A reply to the mail `raw`, built without any server: the message,
+    whom it goes to and a note about the target. IMAP/POP3 and JMAP both
+    build their replies here."""
     original = parse(raw)
     own = account.own_addresses
 
@@ -2264,6 +2403,19 @@ def forward(
     recipients = _recipients(to, cc, None)
     files = _attachment_data(attachments)
     raw, _, _ = _with_message(account, guard, mail_id)
+    msg = _forward_message(account, raw, recipients, body, files)
+    return _deliver(account, guard, msg, recipients)
+
+
+def _forward_message(
+    account: Account,
+    raw: bytes,
+    recipients: Outgoing,
+    body: str,
+    files: list[tuple[str, str, bytes]],
+) -> EmailMessage:
+    """The mail `raw` forwarded, built without any server: attached whole
+    below `body`, `files` after it, all within the attachment limit."""
     if len(raw) > MAX_ATTACHMENT_BYTES:
         raise MailError(f"This mail is {_size(len(raw))}, too large to forward.")
     extra = sum(len(data) for _, _, data in files)
@@ -2276,7 +2428,7 @@ def forward(
     msg = _new_message(account, recipients, _prefixed("Fwd:", _header(original, "Subject")), body)
     msg.add_attachment(original)
     _attach(msg, files)
-    return _deliver(account, guard, msg, recipients)
+    return msg
 
 
 #: The note on a draft when the mailbox has no folder to keep it in.
@@ -2312,23 +2464,18 @@ def draft(
     into the inbox (where it would read as received) or into an outbox
     some providers send from."""
     _need_imap(account, "Keeping a draft")
-    if reply_to:
-        msg, recipients, note = _reply_message(
-            account,
-            guard,
-            reply_to,
-            body=body,
-            reply_all=reply_all,
-            attachments=attachments,
-            auto_submitted="",
-        )
-    else:
-        recipients = _recipients(to, cc, bcc)
-        msg = _new_message(account, recipients, subject, body, auto_submitted="")
-        _attach(msg, _attachment_data(attachments))
-        note = ""
-    if recipients.bcc:
-        msg["Bcc"] = ", ".join(recipients.bcc)
+    original = _with_message(account, guard, reply_to)[0] if reply_to else None
+    msg, recipients, note = _draft_message(
+        account,
+        original,
+        body=body,
+        reply_all=reply_all,
+        to=to,
+        subject=subject,
+        cc=cc,
+        bcc=bcc,
+        attachments=attachments,
+    )
     with imap_session(account, guard) as conn:
         target = drafts_folder_of(_folders(conn))
         if target is None:
@@ -2342,9 +2489,50 @@ def draft(
             ),
             f"The server refused to keep the draft in {target!r}.",
         )
+    return _draft_result(msg, recipients, target, note)
+
+
+def _draft_message(
+    account: Account,
+    original: bytes | None,
+    *,
+    body: str,
+    reply_all: bool,
+    to: Sequence[str] | None,
+    subject: str,
+    cc: Sequence[str] | None,
+    bcc: Sequence[str] | None,
+    attachments: Sequence[Mapping[str, Any]] | None,
+) -> tuple[EmailMessage, Outgoing, str]:
+    """A draft, built without any server: a reply to the mail `original`
+    when there is one, else a new mail; no Auto-Submitted, and its Bcc kept
+    as a mail program keeps it. IMAP and JMAP both build drafts here."""
+    if original is not None:
+        msg, recipients, note = _reply_from_raw(
+            account,
+            original,
+            body=body,
+            reply_all=reply_all,
+            attachments=attachments,
+            auto_submitted="",
+        )
+    else:
+        recipients = _recipients(to, cc, bcc)
+        msg = _new_message(account, recipients, subject, body, auto_submitted="")
+        _attach(msg, _attachment_data(attachments))
+        note = ""
+    if recipients.bcc:
+        msg["Bcc"] = ", ".join(recipients.bcc)
+    return msg, recipients, note
+
+
+def _draft_result(
+    msg: EmailMessage, recipients: Outgoing, folder: str, note: str
+) -> dict[str, Any]:
+    """What `draft` answers, on IMAP and JMAP alike."""
     result: dict[str, Any] = {
         "status": "draft_saved",
-        "folder": target,
+        "folder": folder,
         "message_id": str(msg["Message-ID"]),
         "to": [*recipients.to],
         "cc": [*recipients.cc],
@@ -2359,7 +2547,10 @@ def draft(
 
 
 def check_login(account: Account, *, guard: Guard | None = None) -> None:
-    """Log in to the incoming server and to SMTP; send nothing."""
+    """Log in to the incoming server and to SMTP; send nothing. A JMAP login
+    is checked by `jmap.check` (`credential.py` picks)."""
+    if account.incoming_protocol == "jmap":
+        raise MailError("A JMAP login is checked over JMAP.")
     if account.incoming_protocol == "pop3":
         with pop3_session(account, guard):
             pass
@@ -2378,7 +2569,8 @@ class Fetched:
     """A new mail as the poller read it. `raw` is the whole mail when it fits
     in MAX_EVENT_FETCH_BYTES (`complete`). Otherwise `raw` is its headers, and
     on IMAP `text` is the start of its text and `listed` its attachments, both
-    from its structure (None when the server gave none)."""
+    from its structure (None when the server gave none). On JMAP `listed` is
+    the server's own list of attachments, also for a complete mail."""
 
     id: str
     folder: str | None
@@ -2630,7 +2822,9 @@ def mail_event(
     if fetched.complete:
         msg = parse(fetched.raw)
         text = body_text(msg)
-        listed = attachments(msg)
+        # A server's own listing wins (JMAP): the attachment ids must be the
+        # ones its mail_get_attachment takes.
+        listed = fetched.listed if fetched.listed is not None else attachments(msg)
         notes: list[str] = []
     else:
         msg = parse_headers(fetched.raw)

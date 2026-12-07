@@ -1,8 +1,11 @@
+# As "Approval before sending", minus what removes something: mail_delete,
+# and calendar_cancel_event (destructive, as in microsoft365). Every change
+# left, calendar writes included, waits for a person.
 kind = "preset"
 connection = "primary"
 key = "no_deletions"
 label = "With approval, never deletes"
-summary = "Like \"Approval before sending\", except deleting mail is not possible at all."
+summary = "Like \"Approval before sending\", except deleting mail and cancelling a calendar event are not possible at all."
 recommended = false
 read = true
 modify = true
@@ -11,4 +14,7 @@ approval_eur = ""
 only = [
     "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
     "mail_send", "mail_reply", "mail_draft", "mail_forward", "mail_move", "mail_mark_read",
+    "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+    "calendar_check_free_busy", "contacts_search", "contacts_get",
+    "calendar_create_event", "calendar_update_event", "calendar_respond_to_invite",
 ]

@@ -3,13 +3,15 @@
 # reaches nobody. Sending, replying and forwarding are not in the list, so
 # nothing ever leaves the mailbox on the agent's word; the person opens the
 # draft in their mail program, changes it if needed and sends it. It may
-# also mark mail read. It cannot move or delete mail. IMAP only: on POP3
+# also mark mail read and read the calendars and contacts (to propose a
+# time, or check who wrote), but changes no event: a calendar write reaches
+# the attendees. It cannot move or delete mail. IMAP or JMAP only: on POP3
 # there is no Drafts folder, and mail_draft says so.
 kind = "preset"
 connection = "primary"
 key = "drafts_only"
 label = "Drafts only"
-summary = "Reads mail and writes its answers as drafts in your Drafts folder, without approval. It never sends anything: you open the draft in your mail program, change it if needed and send it yourself. It can mark mail read, but cannot move or delete mail. Needs an IMAP mailbox."
+summary = "Reads mail and writes its answers as drafts in your Drafts folder, without approval. It never sends anything: you open the draft in your mail program, change it if needed and send it yourself. It can mark mail read and read your calendars and contacts, but cannot change a calendar event, move or delete mail. Needs an IMAP or JMAP mailbox."
 recommended = false
 read = true
 modify = true
@@ -18,4 +20,6 @@ approval_eur = ""
 only = [
     "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
     "mail_draft", "mail_mark_read",
+    "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+    "calendar_check_free_busy", "contacts_search", "contacts_get",
 ]
