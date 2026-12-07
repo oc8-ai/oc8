@@ -1556,6 +1556,9 @@ msgstr ""
 msgid "Condense this conversation into a decision record."
 msgstr ""
 
+msgid "Condition"
+msgstr ""
+
 msgid "Condition not met"
 msgstr ""
 
@@ -4986,6 +4989,9 @@ msgid "Only for me"
 msgstr ""
 
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
+msgstr ""
+
+msgid "Only if: {text}"
 msgstr ""
 
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."

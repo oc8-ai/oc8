@@ -137,8 +137,9 @@ class TriggerCreate(_Operation):
         | None
     ) = Field(default=None, max_length=16)
     #: kind event only: "Only start if ...", checked on each event's summary
-    #: before its run starts. The trigger API's rule (`clean_precondition`).
-    precondition: str | None = None
+    #: before its run starts. The trigger API's rule (`clean_precondition`),
+    #: the raw text at most 4,000 characters.
+    precondition: str | None = Field(default=None, max_length=4000)
 
     @field_validator("timezone")
     @classmethod

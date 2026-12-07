@@ -121,10 +121,13 @@ _SKIPPED_KEYS_LIMIT: Final = 200
 #: How long a precondition waits for a free decision slot before it gives up
 #: and starts the run.
 _DECIDE_SLOT_WAIT_S: float = 2.0
-#: How long a precondition waits for `decide()` before it starts the run:
-#: decide's own total (`oc8.decide.service.TOTAL_TIMEOUT_S`, 20 s of network
-#: time) and a little for its database work before that.
-PRECONDITION_TIMEOUT_S: float = 22.0
+#: The backstop on one `decide()` for a precondition, after which the run
+#: starts: well past decide's own total (`oc8.decide.service.TOTAL_TIMEOUT_S`,
+#: 20 s of network time after its database work), so decide's own deadline
+#: normally ends the call and its audit is written. A poll's or a push's
+#: screening budget (`OC8_DECISION_POLL_BUDGET_S`, `..._PUSH_BUDGET_S`) cuts
+#: it shorter.
+PRECONDITION_TIMEOUT_S: float = 28.0
 #: How long the poll tick leaves a trigger on a webhook event before it looks
 #: at it again (in case its capa now polls the event instead).
 _PUSHED_RECHECK_SECONDS: Final = 86400
@@ -1076,6 +1079,12 @@ async def _judge(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bo
             answer = answers.get("holds")
             if answer is None or answer.value is not False:
                 return True
+            if answer.path == "decision":
+                # The decision model read a summary cut to its cap: its "no"
+                # is about part of the event only, and is not trusted.
+                cap = await decide_service.decision_context_cap(db, tenant_id=trigger.tenant_id)
+                if cap is not None and len(event.summary) > cap:
+                    return True
             threshold = await decide_service.purpose_threshold(
                 db, tenant_id=trigger.tenant_id, purpose=PRECONDITION_PURPOSE
             )
@@ -1138,19 +1147,26 @@ async def _screened_out(tenant_id: uuid.UUID, trigger_id: uuid.UUID, event: Poll
 
 
 async def _fire(
-    tenant_id: uuid.UUID, trigger_id: uuid.UUID, key: str, event: PolledEvent, label: str
+    tenant_id: uuid.UUID,
+    trigger_id: uuid.UUID,
+    key: str,
+    event: PolledEvent,
+    label: str,
+    *,
+    screen: bool = True,
 ) -> Fired | None:
     """None, firing nothing, when the trigger is gone or was switched off
     since the poll began. `Fired.SKIPPED` when its precondition does not
     hold (`precondition_holds`): the event is handled, and the caller, which
-    may hold the trigger's cursor row, records the skip."""
+    may hold the trigger's cursor row, records the skip. `screen=False`: the
+    precondition was judged already (`_routes`), or ran out of time; fire."""
     from oc8.triggers import scheduler
 
     async with tenant_session(tenant_id) as db:
         trigger = await db.get(m.Trigger, trigger_id)
         if trigger is None or not trigger.enabled:
             return None
-        if not _screens(trigger, event):
+        if not screen or not _screens(trigger, event):
             await scheduler.fire_trigger(
                 db,
                 trigger,
@@ -1172,6 +1188,121 @@ async def _fire(
         return Fired.STARTED
 
 
+@dataclass
+class _Route:
+    """Where one event goes for one agent: the triggers whose precondition
+    said no, in order, and the trigger that takes it -- None when every one
+    said no."""
+
+    skipped: list[uuid.UUID] = field(default_factory=list)
+    chosen: uuid.UUID | None = None
+    #: The screening budget ran out before a precondition on the way was
+    #: judged: the chosen trigger fires unscreened.
+    unscreened: bool = False
+
+
+async def _survey(
+    tenant_id: uuid.UUID,
+    items: list[tuple[str, list[uuid.UUID], PolledEvent]],
+    *,
+    check_run: bool = True,
+) -> list[list[tuple[uuid.UUID, bool]] | None]:
+    """For each `(key, candidates, event)`, the agent's triggers that want the
+    event, oldest first: None when it is handled -- a run holds `key`
+    (`check_run`), or every candidate's precondition skipped it before --
+    else the candidates still open, each with whether its precondition is to
+    be judged. One session, read only, no decision: cheap, so a caller may
+    survey every event a source handed back before it caps them."""
+    surveyed: list[list[tuple[uuid.UUID, bool]] | None] = []
+    async with tenant_session(tenant_id) as db:
+        for key, candidates, event in items:
+            if check_run and (
+                await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
+                is not None
+            ):
+                surveyed.append(None)
+                continue
+            remembered = set(
+                (
+                    await db.execute(
+                        select(m.EventSourceCursor.trigger_id).where(
+                            m.EventSourceCursor.trigger_id.in_(candidates),
+                            m.EventSourceCursor.skipped_event_keys.contains([key]),
+                        )
+                    )
+                ).scalars()
+            )
+            still: list[tuple[uuid.UUID, bool]] = []
+            for trigger_id in candidates:
+                if trigger_id in remembered:
+                    continue
+                trigger = await db.get(m.Trigger, trigger_id)
+                # One gone or switched off stays in: `_fire` finds it so.
+                screens = trigger is not None and trigger.enabled and _screens(trigger, event)
+                still.append((trigger_id, screens))
+            surveyed.append(still or None)
+    return surveyed
+
+
+async def _walk(
+    tenant_id: uuid.UUID,
+    candidates: list[tuple[uuid.UUID, bool]],
+    event: PolledEvent,
+    deadline: float,
+) -> _Route:
+    """Judge the candidates in order until one takes the event: one without a
+    precondition, one whose precondition holds (or is unsure), or the first
+    met after the budget ran out."""
+    route = _Route()
+    loop = asyncio.get_running_loop()
+    for trigger_id, screens in candidates:
+        if screens:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                route.unscreened = True
+            else:
+                try:
+                    out = await asyncio.wait_for(
+                        _screened_out(tenant_id, trigger_id, event), remaining
+                    )
+                except TimeoutError:
+                    route.unscreened = True
+                else:
+                    if out:
+                        route.skipped.append(trigger_id)
+                        continue
+        route.chosen = trigger_id
+        return route
+    return route
+
+
+async def _routes(
+    tenant_id: uuid.UUID,
+    surveyed: list[list[tuple[uuid.UUID, bool]] | None],
+    events: list[PolledEvent],
+    deadline: float,
+) -> list[_Route | None]:
+    """Each surveyed event's route, all judged at once (`_decision_slots`
+    bounds how many `decide()` calls run) until `deadline` (loop time). What
+    is not judged by then starts its run unscreened -- a precondition fails
+    open, so an event is never held back or dropped for want of time."""
+    routes: list[_Route | None] = [None] * len(surveyed)
+    open_ = [i for i, candidates in enumerate(surveyed) if candidates]
+    walked = await asyncio.gather(
+        *(_walk(tenant_id, surveyed[i] or [], events[i], deadline) for i in open_)
+    )
+    for i, route in zip(open_, walked, strict=True):
+        routes[i] = route
+    unscreened = sum(1 for route in walked if route.unscreened)
+    if unscreened:
+        logger.warning("screening budget ran out: %d event(s) start unscreened", unscreened)
+    return routes
+
+
+def _deadline(budget_s: float) -> float:
+    return asyncio.get_running_loop().time() + budget_s
+
+
 async def _fire_events(
     tenant_id: uuid.UUID,
     trigger_id: uuid.UUID,
@@ -1188,7 +1319,8 @@ async def _fire_events(
     every event is now fired, so the cursor may move past them. An event one
     of the agent's other triggers already fired counts as fired, and so does
     one the trigger's precondition skipped: `on_skip(key)` records it."""
-    fired = 0
+    pending: list[tuple[str, PolledEvent]] = []
+    capped = False
     for event in events:
         key = event_key(
             source, event.delivery_id, trigger_id, target, baseline_id, agent_id=agent_id
@@ -1209,17 +1341,32 @@ async def _fire_events(
                 break
         if fired_before:
             continue
-        if fired >= MAX_EVENTS_PER_TICK:
-            return False
+        if len(pending) >= MAX_EVENTS_PER_TICK:
+            capped = True
+            break
+        pending.append((key, event))
+    # Judged all at once within the poll's budget, then fired in order.
+    surveyed = await _survey(
+        tenant_id, [(key, [trigger_id], event) for key, event in pending], check_run=False
+    )
+    routes = await _routes(
+        tenant_id,
+        surveyed,
+        [event for _key, event in pending],
+        _deadline(get_settings().decision_poll_budget_s),
+    )
+    for (key, event), route in zip(pending, routes, strict=True):
+        if route is None:
+            continue
+        if route.skipped and on_skip is not None:
+            on_skip(key)
+        if route.chosen is None:
+            continue
         # Each fire in its own session: fire_trigger commits (enqueue_run),
         # which ends the transaction-local tenant binding.
-        outcome = await _fire(tenant_id, trigger_id, key, event, label)
-        if outcome is None:
+        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is None:
             return False  # switched off meanwhile; re-enabling takes a baseline
-        if outcome is Fired.SKIPPED and on_skip is not None:
-            on_skip(key)
-        fired += 1
-    return True
+    return not capped
 
 
 async def _event_label(db: AsyncSession, spec: PolledEventSpec, target: LoginTarget) -> str:
@@ -1581,39 +1728,52 @@ async def _poll_group(
             else:
                 label = await _event_label(db, spec, target)
                 done = True
-                fired = 0
+                # Every trigger of the agent that wants an event, oldest
+                # first: one whose precondition skips it hands it on.
+                wanted: list[tuple[str, list[uuid.UUID], PolledEvent]] = []
                 for event in result.events:
-                    wants = next(
-                        (t for t, _row, config in ready if registered.match(config, event.payload)),
-                        None,
-                    )
-                    if wants is None:
+                    wanting = [
+                        t.id for t, _row, config in ready if registered.match(config, event.payload)
+                    ]
+                    if not wanting:
                         continue
                     key = event_key(
                         spec.source,
                         event.delivery_id,
-                        wants.id,
+                        wanting[0],
                         target,
                         baseline_id,
                         agent_id=lead.agent_id,
                     )
-                    if await _already_fired(tenant_id, key, wants.id):
+                    wanted.append((key, wanting, event))
+                surveyed = await _survey(tenant_id, wanted)
+                still = [
+                    (item, candidates)
+                    for item, candidates in zip(wanted, surveyed, strict=True)
+                    if candidates is not None
+                ]
+                if len(still) > MAX_EVENTS_PER_TICK:
+                    still = still[:MAX_EVENTS_PER_TICK]
+                    done = False
+                routes = await _routes(
+                    tenant_id,
+                    [candidates for _item, candidates in still],
+                    [item[2] for item, _candidates in still],
+                    _deadline(get_settings().decision_poll_budget_s),
+                )
+                rows_of = {t.id: row for t, row, _c in ready}
+                for ((key, _wanting, event), _candidates), route in zip(still, routes, strict=True):
+                    assert route is not None  # surveyed open
+                    for skipped_id in route.skipped:
+                        record_condition_skip(rows_of[skipped_id], key, datetime.now(tz=UTC))
+                    if route.chosen is None:
                         continue
-                    outcome = (
-                        await _fire(tenant_id, wants.id, key, event, label)
-                        if fired < MAX_EVENTS_PER_TICK
-                        else None
-                    )
-                    if outcome is None:
+                    if (
+                        await _fire(tenant_id, route.chosen, key, event, label, screen=False)
+                        is None
+                    ):
                         done = False
                         break
-                    if outcome is Fired.SKIPPED:
-                        record_condition_skip(
-                            next(row for t, row, _c in ready if t.id == wants.id),
-                            key,
-                            datetime.now(tz=UTC),
-                        )
-                    fired += 1
         except TenantInactive:
             raise
         except Exception as exc:  # recorded on the triggers, never raised

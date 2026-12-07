@@ -1796,6 +1796,8 @@ class BuilderTriggerDTO(CamelModel):
     task_text: str = ""
     #: A polled event's settings (`eventConfig`), in the order proposed.
     settings: list[BuilderTriggerSettingDTO] = []
+    #: "Only start if ...": free text, shown like the task.
+    precondition: str | None = None
 
 
 class BuilderLimitDTO(CamelModel):

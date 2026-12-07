@@ -86,6 +86,7 @@ __all__ = [
     "TOTAL_TIMEOUT_S",
     "configured_decision_model",
     "decide",
+    "decision_context_cap",
     "purpose_threshold",
     "trim_middle",
 ]
@@ -116,6 +117,22 @@ def _threshold(settings: dict[str, Any], purpose: str) -> float:
         if MIN_THRESHOLD <= float(raw) <= MAX_THRESHOLD:
             return float(raw)
     return DEFAULT_THRESHOLD
+
+
+def _context_cap(provider_cap: int | None) -> int:
+    return min(MAX_CONTEXT_CHARS, provider_cap or MAX_CONTEXT_CHARS)
+
+
+async def decision_context_cap(db: AsyncSession, *, tenant_id: uuid.UUID) -> int | None:
+    """How much context the tenant's decision model reads before `decide()`
+    cuts it (and the cut is never trusted); None without a decision model.
+    A caller holding a ``path="decision"`` answer for a longer context knows
+    that answer came from a cut one."""
+    cfg = await configured_decision_model(db, tenant_id=tenant_id)
+    if cfg is None:
+        return None
+    entry = decision_provider_entry(cfg.provider.strip())
+    return _context_cap(entry.max_context_chars) if entry is not None else None
 
 
 async def purpose_threshold(db: AsyncSession, *, tenant_id: uuid.UUID, purpose: str) -> float:
@@ -199,7 +216,7 @@ async def _plan_decision(
     entry = decision_provider_entry(cfg.provider.strip())
     assert entry is not None  # configured_decision_model checked it
     run.decision_provider, run.decision_model = entry.canonical, cfg.model
-    cap = min(MAX_CONTEXT_CHARS, entry.max_context_chars or MAX_CONTEXT_CHARS)
+    cap = _context_cap(entry.max_context_chars)
     text, plan.truncated = trim_middle(context, cap)
     run.context_truncated = plan.truncated
     budget = await check_provider_budget(db, tenant_id=tenant_id, provider=entry.canonical)

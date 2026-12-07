@@ -300,3 +300,67 @@ async def test_the_precondition_is_read_by_the_secret_gate_and_the_flat_builder(
             frame=None,
         )
     assert refused.value.code == "precondition_without_event"
+
+
+async def test_a_raw_precondition_over_4000_characters_is_refused_by_the_schema(
+    client: AsyncClient, polled: Polled
+) -> None:
+    from oc8.schemas.requests import CreateTriggerRequest, UpdateTriggerRequest
+
+    for model in (CreateTriggerRequest, UpdateTriggerRequest):
+        assert model.model_fields["precondition"].metadata, model
+    resp = await client.post(
+        f"/api/v1/agents/{polled.agent_id}/triggers",
+        json={
+            "kind": "event",
+            "taskText": "Sort the mail",
+            "eventSource": polled.source,
+            "eventType": EVENT_TYPE,
+            "precondition": " " * 4001,
+        },
+        headers=_headers(polled.tenant),
+    )
+    assert resp.status_code == 422
+    with pytest.raises(ValueError):
+        parse_operations([_operation(polled, precondition=" " * 4001)])
+    # Whitespace within the raw cap is stripped as before.
+    [operation] = parse_operations([_operation(polled, precondition=" " * 3999)])
+    assert isinstance(operation, TriggerCreate) and operation.precondition is None
+
+
+async def test_the_copilot_card_shows_the_condition(app_session: AppSessionFactory) -> None:
+    import datetime as dt
+
+    from oc8.api.v1.copilot_builder import builder_dto
+    from oc8.copilot.builder import load_steps
+    from tests.copilot.builder_helpers import builder_office, invoice_checker_ops, propose_as_admin
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        ops = [
+            *invoice_checker_ops(office),
+            {
+                "type": "trigger.create",
+                "agentRef": "$new",
+                "kind": "event",
+                "taskText": "Sort the mail",
+                "eventSource": "mail",
+                "eventType": "mail.received",
+                "precondition": "it is an invoice",
+            },
+        ]
+        proposal = await propose_as_admin(
+            db, office, ops, now=dt.datetime(2026, 11, 20, 9, 0, tzinfo=dt.UTC)
+        )
+        steps = await load_steps(db, proposal)
+        shown = await builder_dto(
+            db, proposal, steps, may_create=True, read_only=False, show_mission=True
+        )
+        hidden = await builder_dto(
+            db, proposal, steps, may_create=False, read_only=True, show_mission=False
+        )
+    event = next(t for t in shown.triggers if t.kind == "event")
+    assert event.precondition == "it is an invoice"
+    # Free text like the task: only for whoever may see the mission.
+    assert next(t for t in hidden.triggers if t.kind == "event").precondition is None

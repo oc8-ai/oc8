@@ -718,8 +718,9 @@ class CreateTriggerRequest(CamelModel):
     name: str | None = Field(default=None, max_length=200)
     #: An event a capa polls or pushes only: "Only start if ...", checked on
     #: each event's summary. At most 1,000 characters once stripped
-    #: (`triggers.service.clean_precondition`, a 422 past it).
-    precondition: str | None = None
+    #: (`triggers.service.clean_precondition`, a 422 past it); the raw text
+    #: at most 4,000.
+    precondition: str | None = Field(default=None, max_length=4000)
 
 
 class UpdateTriggerRequest(CamelModel):
@@ -737,7 +738,7 @@ class UpdateTriggerRequest(CamelModel):
     #: A new name; empty removes it, omitted keeps it.
     name: str | None = Field(default=None, max_length=200)
     #: A new precondition; empty removes it, omitted keeps it.
-    precondition: str | None = None
+    precondition: str | None = Field(default=None, max_length=4000)
 
 
 class CreateSecretRequest(CamelModel):

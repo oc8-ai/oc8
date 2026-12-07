@@ -296,6 +296,7 @@ async def builder_dto(
                     # The trigger's task is mission text too.
                     task_text=op.taskText if show_mission else "",
                     settings=settings,
+                    precondition=op.precondition if show_mission else None,
                 )
             )
         elif isinstance(op, AgentNarrowingSet):

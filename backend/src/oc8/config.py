@@ -71,6 +71,14 @@ class Settings(BaseSettings):
     # own, and the pool is 5 + 10: a burst of events must not drain it. An
     # event that finds no free slot within 2 s starts its run unscreened.
     decision_max_concurrency: int = Field(default=4, ge=1, le=64)
+    # The total time one poll of an event source may spend judging its
+    # events' preconditions, judged at once within the slots above. What is
+    # not judged when it runs out starts its run unscreened: a precondition
+    # fails open, so an event is never held back or dropped for it.
+    decision_poll_budget_s: float = Field(default=30.0, gt=0, le=300)
+    # The same for one pushed delivery (POST /events/{capa}/webhook/...),
+    # kept short: the sender waits for the answer and may retry on a slow one.
+    decision_push_budget_s: float = Field(default=5.0, gt=0, le=60)
 
     # Web search for every tenant that has not chosen a provider of its own
     # (oc8.websearch): "searxng" (with web_search_base_url, which may be an

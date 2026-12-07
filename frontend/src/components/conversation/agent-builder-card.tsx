@@ -210,6 +210,17 @@ export function AgentBuilderCard({
               </ul>
             ),
           }))),
+    ...(isBoard
+      ? []
+      : card.triggers
+          .filter((tr) => tr.precondition)
+          .map((tr) => ({
+            label: t("Condition", "Bedingung"),
+            value: t("Only if: {text}", "Nur wenn: {text}").replace(
+              "{text}",
+              () => tr.precondition ?? "",
+            ),
+          }))),
     ...(!isBoard && card.systems.length
       ? [{ label: t("Connected systems", "Systeme"), value: card.systems.join(", ") }]
       : []),

@@ -708,11 +708,14 @@ async def _cursor_row(db: AsyncSession, trigger: m.Trigger) -> m.EventSourceCurs
 
 async def _choose(
     tenant_id: uuid.UUID, verified: Verified, trigger_ids: list[uuid.UUID], event: PolledEvent
-) -> uuid.UUID | None:
-    """The first of one agent's triggers that is ready and wants `event`."""
+) -> list[uuid.UUID]:
+    """Every one of one agent's triggers that is ready and wants `event`,
+    oldest first: the first takes it, unless its precondition skips it and
+    hands it on. Empty for an agent that was retired."""
     from oc8.events.sources import _agent_retired, _ready
 
     match = verified.source.match
+    wanting: list[uuid.UUID] = []
     async with tenant_session(tenant_id) as db:
         now = datetime.now(tz=UTC)
         for trigger_id in trigger_ids:
@@ -720,7 +723,7 @@ async def _choose(
             if trigger is None or not trigger.enabled:
                 continue
             if await _agent_retired(db, trigger):
-                return None
+                return []
             cursor_row = await _cursor_row(db, trigger)
             ready = await _ready(db, trigger, cursor_row, verified.spec, now, _RECHECK_SECONDS)
             if ready is None:
@@ -728,27 +731,50 @@ async def _choose(
             cursor_row.last_ok_at = now
             config = ready[2]
             if match is None:
-                return trigger.id
+                wanting.append(trigger.id)
+                continue
             try:
                 if match(config, event.payload):
-                    return trigger.id
+                    wanting.append(trigger.id)
             except Exception as exc:
                 logger.warning(
                     "webhook trigger %s: match failed (%s)", trigger.id, type(exc).__name__
                 )
-    return None
+    return wanting
 
 
-async def _dispatch(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent) -> int:
-    """Fire `event` once for each agent listening on the verified login.
-    Returns how many runs it started."""
-    from oc8.events.sources import (
-        Fired,
-        _already_fired,
-        _event_label,
-        _fire,
-        record_condition_skip,
-    )
+async def _record_skips(tenant_id: uuid.UUID, trigger_ids: list[uuid.UUID], key: str) -> None:
+    """The preconditions of `trigger_ids` skipped the event under `key`:
+    handled, shown on each trigger, and never asked about again on a
+    redelivery. Each cursor row is read locked, so two deliveries at once
+    cannot lose one another's key."""
+    from oc8.events.sources import record_condition_skip
+
+    async with tenant_session(tenant_id) as db:
+        for trigger_id in trigger_ids:
+            trigger = await db.get(m.Trigger, trigger_id)
+            if trigger is None:
+                continue
+            await _cursor_row(db, trigger)
+            row = await db.scalar(
+                select(m.EventSourceCursor)
+                .where(m.EventSourceCursor.trigger_id == trigger_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if row is not None:
+                record_condition_skip(row, key, datetime.now(tz=UTC))
+
+
+async def _dispatch(
+    tenant_id: uuid.UUID, verified: Verified, event: PolledEvent, *, deadline: float | None = None
+) -> int:
+    """Fire `event` once for each agent listening on the verified login: the
+    agent's first trigger that wants it, or the next when a precondition
+    skips it. The agents' preconditions are judged at once until `deadline`
+    (loop time; else `OC8_DECISION_PUSH_BUDGET_S` from now), after which the
+    rest fire unscreened. Returns how many runs it started."""
+    from oc8.events.sources import _deadline, _event_label, _fire, _routes, _survey
 
     spec = verified.spec
     target = LoginTarget("credential", verified.credential_id)
@@ -770,25 +796,29 @@ async def _dispatch(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent
     by_agent: dict[uuid.UUID, list[uuid.UUID]] = {}
     for trigger_id, agent_id in rows:
         by_agent.setdefault(agent_id, []).append(trigger_id)
-    started = 0
+    wanted: list[tuple[str, list[uuid.UUID], PolledEvent]] = []
     for agent_id, trigger_ids in by_agent.items():
-        chosen = await _choose(tenant_id, verified, trigger_ids, event)
-        if chosen is None:
+        wanting = await _choose(tenant_id, verified, trigger_ids, event)
+        if wanting:
+            key = pushed_event_key(spec.source, event.delivery_id, agent_id, target)
+            wanted.append((key, wanting, event))
+    if not wanted:
+        return 0
+    if deadline is None:
+        deadline = _deadline(get_settings().decision_push_budget_s)
+    routes = await _routes(
+        tenant_id, await _survey(tenant_id, wanted), [event] * len(wanted), deadline
+    )
+    started = 0
+    for (key, _wanting, _event), route in zip(wanted, routes, strict=True):
+        if route is None:
+            continue  # handled before
+        if route.skipped:
+            await _record_skips(tenant_id, route.skipped, key)
+        if route.chosen is None:
             continue
-        key = pushed_event_key(spec.source, event.delivery_id, agent_id, target)
-        if await _already_fired(tenant_id, key, chosen):
-            continue
-        outcome = await _fire(tenant_id, chosen, key, event, label)
-        if outcome is Fired.STARTED:
+        if await _fire(tenant_id, route.chosen, key, event, label, screen=False) is not None:
             started += 1
-        elif outcome is Fired.SKIPPED:
-            # Its precondition did not hold: handled, shown on the trigger,
-            # and never asked about again on a redelivery.
-            async with tenant_session(tenant_id) as db:
-                trigger = await db.get(m.Trigger, chosen)
-                if trigger is not None:
-                    row = await _cursor_row(db, trigger)
-                    record_condition_skip(row, key, datetime.now(tz=UTC))
     return started
 
 
@@ -841,13 +871,15 @@ async def deliver(delivery: Delivery) -> int:
     releasing that event's claim, so the sender's retry delivers it; the
     events taken in before it stay claimed and are not repeated."""
     started = 0
+    # One screening budget for the whole call: the sender waits for it.
+    deadline = asyncio.get_running_loop().time() + get_settings().decision_push_budget_s
     for verified in delivery.verified:
         for event in await _events_of(verified, delivery.body, delivery.tenant_id):
             key = _seen_key(delivery.tenant_id, verified, event.delivery_id)
             if not await _claim(key):
                 continue
             try:
-                started += await _dispatch(delivery.tenant_id, verified, event)
+                started += await _dispatch(delivery.tenant_id, verified, event, deadline=deadline)
             except Exception as exc:
                 await _release(key)
                 logger.exception(
@@ -857,4 +889,10 @@ async def deliver(delivery: Delivery) -> int:
                     delivery.tenant_id,
                 )
                 raise WebhookIntakeFailed from exc
+            except BaseException:
+                # Cancelled mid-intake (a cancel re-raised as it came): the
+                # claim must not hold the event back from the sender's retry
+                # for a day.
+                await asyncio.shield(_release(key))
+                raise
     return started

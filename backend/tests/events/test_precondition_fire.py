@@ -516,3 +516,234 @@ async def test_precondition_holds_is_false_only_for_a_confident_no(
             assert trigger is not None
             assert await sources.precondition_holds(db, trigger, item) is holds, answer
             assert await sources.precondition_holds(db, trigger, PolledEvent("d-2", {"id": 2}, ""))
+
+
+# --- fix round: the agent's other triggers, the screening budget ----------------------
+
+
+async def _pushed_setup(app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from oc8.config import get_settings
+    from tests.events.test_webhook_sources import _setup
+
+    monkeypatch.setattr(get_settings(), "trusted_proxies", "127.0.0.1/32")
+    monkeypatch.setattr(get_settings(), "trusted_proxy_hops", 1)
+    pushed, _fake_source = await _setup(app_session)
+    return pushed
+
+
+async def _pushed_trigger(
+    app_session: AppSessionFactory, pushed: Any, *, task: str, precondition: str | None
+) -> uuid.UUID:
+    from tests.events.test_webhook_sources import EVENT_TYPE as PUSHED_EVENT
+
+    async with app_session(pushed.tenant) as db:
+        trigger = await create_trigger(
+            db,
+            tenant_id=pushed.tenant,
+            agent_id=pushed.agent_id,
+            kind="event",
+            task_text=task,
+            event_source=pushed.source,
+            event_type=PUSHED_EVENT,
+            event_target_credential_id=pushed.credential_id,
+            precondition=precondition,
+        )
+        return trigger.id
+
+
+async def test_a_pushed_skip_tries_the_agents_next_trigger(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.events.test_webhook_sources import _body, _http, _post, _url
+
+    fake = _use(monkeypatch, FakeDecide(_no()))
+    pushed = await _pushed_setup(app_session, monkeypatch)
+    screened = await _pushed_trigger(app_session, pushed, task="Invoices", precondition=CONDITION)
+    plain = await _pushed_trigger(app_session, pushed, task="Everything", precondition=None)
+
+    async with _http() as http:
+        got = await _post(http, _url(pushed), _body({"id": "a-1", "text": "lunch is ready"}))
+
+    assert got.status_code == 200
+    assert len(fake.calls) == 1
+    runs = await _runs(app_session, pushed.tenant)
+    assert [run.context["trigger_id"] for run in runs] == [str(plain)]
+    assert (await _cursor(app_session, pushed.tenant, screened)).last_skipped == CONDITION_NOT_MET
+    assert (await _cursor(app_session, pushed.tenant, plain)).last_skipped is None
+
+
+async def test_a_shared_poll_skip_tries_the_agents_next_trigger(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _use(monkeypatch, FakeDecide(_no()))
+    polled = await polled_setup(
+        app_session, config=[{"key": "channel", "label": "Channel", "default": ""}]
+    )
+    arrived: list[PolledEvent] = []
+
+    async def poller(
+        _login: dict[str, str], _config: dict[str, Any], cursor: dict[str, Any] | None
+    ) -> sources.PollResult:
+        return sources.PollResult(next_cursor={"n": 1}, events=list(arrived) if cursor else [])
+
+    sources.register_poller(
+        polled.source,
+        EVENT_TYPE,
+        poller,
+        credential_type=CREDENTIAL_TYPE,
+        merge=lambda configs: configs[0],
+        match=lambda config, payload: payload["channel"] == config["channel"],
+    )
+    ids = []
+    async with app_session(polled.tenant) as db:
+        for task, condition in (("Invoices", CONDITION), ("Everything in a", None)):
+            trigger = await create_trigger(
+                db,
+                tenant_id=polled.tenant,
+                agent_id=polled.agent_id,
+                kind="event",
+                task_text=task,
+                event_source=polled.source,
+                event_type=EVENT_TYPE,
+                event_target_credential_id=polled.credential_id,
+                event_config={"channel": "a"},
+                precondition=condition,
+            )
+            ids.append(trigger.id)
+    screened, plain = ids
+    await poll_tick()
+    arrived[:] = [PolledEvent("m-1", {"channel": "a"}, "a lunch menu")]
+    await _due(app_session, polled.tenant)
+    await poll_tick()
+
+    assert len(fake.calls) == 1
+    runs = await _runs(app_session, polled.tenant)
+    assert [run.context["trigger_id"] for run in runs] == [str(plain)]
+    assert (await _cursor(app_session, polled.tenant, screened)).last_skipped == CONDITION_NOT_MET
+
+    await _due(app_session, polled.tenant)
+    await poll_tick()
+    assert len(fake.calls) == 1 and len(await _runs(app_session, polled.tenant)) == 1
+
+
+async def test_a_polls_events_are_judged_at_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three events, each judged for 0.4 s, in a 1 s budget: only judged
+    together do all three come back in time (and all three are skipped)."""
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "decision_poll_budget_s", 1.0)
+    fake = _use(monkeypatch, FakeDecide(_no(), delay=0.4))
+
+    polled, trigger_id = await _polled_once(app_session, [event(1), event(2), event(3)])
+
+    assert len(fake.calls) == 3
+    assert await _runs(app_session, polled.tenant) == []
+    assert (await _cursor(app_session, polled.tenant, trigger_id)).cursor == {"pos": 8}
+
+
+async def test_a_slow_decide_across_a_poll_stays_within_the_budget_and_the_rest_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "decision_poll_budget_s", 0.5)
+    fake = _use(monkeypatch, FakeDecide(_no(), delay=60))
+    events = [event(n) for n in range(1, 7)]  # more than the 4 decision slots
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    polled, trigger_id = await _polled_once(app_session, events)
+
+    assert loop.time() - started < 15
+    assert 1 <= len(fake.calls) <= 4
+    assert len(await _runs(app_session, polled.tenant)) == 6  # unjudged: they run
+    row = await _cursor(app_session, polled.tenant, trigger_id)
+    assert row.last_skipped is None and row.cursor == {"pos": 11}
+
+
+async def test_a_slow_decide_on_push_answers_within_the_budget(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+    from tests.events.test_webhook_sources import _body, _http, _post, _url
+
+    monkeypatch.setattr(get_settings(), "decision_push_budget_s", 0.3)
+    fake = _use(monkeypatch, FakeDecide(_no(), delay=60))
+    pushed = await _pushed_setup(app_session, monkeypatch)
+    await _pushed_trigger(app_session, pushed, task="Invoices", precondition=CONDITION)
+
+    async with _http() as http:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        got = await _post(http, _url(pushed), _body({"id": "a-1", "text": "lunch is ready"}))
+        took = loop.time() - started
+
+    assert got.status_code == 200
+    assert took < 5
+    assert len(fake.calls) == 1
+    assert len(await _runs(app_session, pushed.tenant)) == 1
+
+
+async def test_a_cancelled_deliver_releases_its_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    claimed: list[str] = []
+    released: list[str] = []
+
+    async def claim(key: str) -> bool:
+        claimed.append(key)
+        return True
+
+    async def release(key: str) -> None:
+        released.append(key)
+
+    async def events_of(*_args: Any, **_kwargs: Any) -> list[PolledEvent]:
+        return [PolledEvent("a-1", {"id": "a-1"}, "hello")]
+
+    async def dispatch(*_args: Any, **_kwargs: Any) -> int:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(webhooks, "_claim", claim)
+    monkeypatch.setattr(webhooks, "_release", release)
+    monkeypatch.setattr(webhooks, "_events_of", events_of)
+    monkeypatch.setattr(webhooks, "_dispatch", dispatch)
+
+    class _Spec:
+        source = "push"
+        event_type = "message.pushed"
+
+    verified = webhooks.Verified(
+        spec=_Spec(),  # type: ignore[arg-type]
+        source=None,  # type: ignore[arg-type]
+        credential_id=uuid.uuid4(),
+        fields={},
+    )
+    delivery = webhooks.Delivery(
+        tenant_id=uuid.uuid4(), capa="push", body=b"[]", verified=(verified,)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await webhooks.deliver(delivery)
+    assert released == claimed and len(claimed) == 1
+
+
+@pytest.mark.parametrize(("path", "skips"), [("decision", False), ("llm", True)])
+async def test_a_decision_models_answer_on_a_cut_summary_does_not_skip(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, path: str, skips: bool
+) -> None:
+    """The decision model saw the summary cut to its cap: its "no" is not
+    trusted. The LLM read the whole summary: its "no" is."""
+    answer = Answer(value=False, confidence=0.99, probabilities=None, path=path)  # type: ignore[arg-type]
+    _use(monkeypatch, FakeDecide(answer))
+
+    async def cap(*_args: Any, **_kwargs: Any) -> int:
+        return 4  # shorter than "item 1"
+
+    monkeypatch.setattr(decide_service, "decision_context_cap", cap)
+
+    polled, _trigger_id = await _polled_once(app_session)
+
+    assert len(await _runs(app_session, polled.tenant)) == (0 if skips else 1)
+
+
+async def test_the_outer_backstop_leaves_decide_its_own_deadline() -> None:
+    assert sources.PRECONDITION_TIMEOUT_S == 28.0
