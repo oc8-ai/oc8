@@ -961,6 +961,11 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.55.0:** oc8 on the phone. No migration. Phones get a
+  navigation drawer and a bottom tab bar, `/approvals` is a full-screen page,
+  and an approval push notification opens that approval. iPhone web push needs
+  the app added to the Home Screen (iOS 16.4 or later); see
+  [Install oc8 as an app](user/install-as-app.md).
 - **Upgrading to 0.54.0:** decision models and trigger conditions. See
   [Decision models](#decision-models).
   - **Migration 0159** adds `trigger.precondition` (the "Only start if …"

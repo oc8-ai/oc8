@@ -20,6 +20,7 @@ core contributors.
 | Test an agent before publishing | [Agent tests](agent-tests.md) |
 | Run an agent over a spreadsheet | [Agent batches](ui/agent-batches.md) |
 | Screen events, cheaper Auto routing | [Decision models](decision-models.md) |
+| Use oc8 on your phone, push notifications | [Install oc8 as an app](install-as-app.md) |
 | Connect M365 / Google / … | [Integrations](integrations/index.md) — capa overview + guides |
 
 ## Install the stack
