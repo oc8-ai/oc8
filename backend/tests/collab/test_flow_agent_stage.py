@@ -566,3 +566,48 @@ async def test_reach_check_names_a_pending_hire_agent(app_session: AppSessionFac
             db, member_id=member.id, agent_ids=[agent.id]
         )
     assert reasons == [f"The agent '{agent.name}' is awaiting hire approval"]
+
+
+async def test_invalid_stored_spec_fails_the_stage_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost: list[str] = []
+    monkeypatch.setattr(
+        flow_agent_stage,
+        "schedule_start",
+        lambda *, tenant_id, flow_run_id, stage_id: lost.append(stage_id),
+    )
+    agent, _member, run = await _start_one(app_session)
+    assert lost == ["rate"]
+    async with app_session(agent.tenant_id) as db:
+        # The stored spec stops parsing, and the stage's start is due.
+        await db.execute(
+            update(m.FlowVersion)
+            .where(m.FlowVersion.id == run.flow_version_id)
+            .values(spec={"broken": True})
+        )
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        stages = dict(live.context["stages"])
+        old = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=3)).isoformat()
+        stages["rate"] = {**stages["rate"], "fired_at": old}
+        live.context = {**live.context, "stages": stages}
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage.sweep_flow_agent_stages(db)
+
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"].startswith("The flow's spec is invalid")
+    assert run.status == "failed"
+    # Settled: a later sweep finds nothing to retry.
+    retried: list[str] = []
+    real = flow_agent_stage._start_stage
+
+    async def spy(db: Any, **kw: Any) -> None:
+        retried.append(kw["stage_id"])
+        await real(db, **kw)
+
+    monkeypatch.setattr(flow_agent_stage, "_start_stage", spy)
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage.sweep_flow_agent_stages(db)
+    assert retried == []

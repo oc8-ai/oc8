@@ -169,9 +169,14 @@ async def fire_agent_stage(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, sta
 async def _fail(
     db: AsyncSession, tenant_id: uuid.UUID, flow_run_id: uuid.UUID, stage_id: str, error: str
 ) -> None:
-    await record_outcome(
-        db, flow_run_id=flow_run_id, stage_id=stage_id, outcome="failed", error=error
-    )
+    try:
+        await record_outcome(
+            db, flow_run_id=flow_run_id, stage_id=stage_id, outcome="failed", error=error
+        )
+    except FlowSpecError:
+        # The stored spec no longer parses: the engine cannot settle by it,
+        # so the spec-less path below ends the run.
+        pass
     locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
     if (
         locked is not None
