@@ -280,6 +280,9 @@ async def calendar_update_event(args: dict[str, Any]) -> Any:
         start=_text(args, "start", required=True),
         end=_text(args, "end", required=True),
         attendees=_attendees(args),
+        current_subject=_text(args, "current_subject", required=True),
+        current_start=_text(args, "current_start", required=True),
+        remove_attendees=_list(args, "remove_attendees"),
         location=_optional(args, "location"),
         body=_optional(args, "body"),
         comment=_text(args, "comment"),
@@ -617,9 +620,13 @@ TOOLS: list[Tool] = [
         name="calendar_update_event",
         description=(
             "Change an event you organize to the state given: `subject`, `start`, `end` "
-            "and `attendees` are the full state after the change (attendees left out are "
-            "removed, new ones invited). `location` and `body` change only when given. "
-            "Recurring events cannot be changed here." + _SHOWN
+            "and `attendees` are the full state after the change; new attendees are "
+            "invited, and a new time asks everyone again. `current_subject` and "
+            "`current_start` must be the event's present ones, and `remove_attendees` "
+            "must name exactly the attendees the change leaves out, as calendar_get_event "
+            "shows them; otherwise the call is refused with the current values. "
+            "`location` and `body` change only when given. Recurring events cannot be "
+            "changed here." + _SHOWN
         ),
         inputSchema={
             "type": "object",
@@ -632,11 +639,25 @@ TOOLS: list[Tool] = [
                     **_ADDRESSES,
                     "description": "Everyone invited after the change; [] for nobody.",
                 },
+                "remove_attendees": {
+                    **_ADDRESSES,
+                    "description": "The present attendees the change removes; [] for none.",
+                },
+                "current_subject": {"type": "string", "description": "The title it has now."},
+                "current_start": {"type": "string", "description": "The start it has now."},
                 "location": {"type": "string"},
                 "body": {"type": "string"},
                 "comment": {"type": "string", "description": "A note to the attendees."},
             },
-            "required": ["eventId", "subject", "start", "end", "attendees"],
+            "required": [
+                "eventId",
+                "subject",
+                "start",
+                "end",
+                "attendees",
+                "current_subject",
+                "current_start",
+            ],
         },
     ),
     Tool(
@@ -665,8 +686,9 @@ TOOLS: list[Tool] = [
         description=(
             "Accept, decline or tentatively accept an invitation. `subject`, `start` and "
             "`organizer` must be the event's current ones, as calendar_get_event shows "
-            "them; otherwise the call is refused with the current values. For a "
-            "recurring invitation the answer applies to the whole series."
+            "them; otherwise the call is refused with the current values. A recurring "
+            "invitation is answered as a whole, by its series id (the id without the "
+            "part after #)."
         ),
         inputSchema={
             "type": "object",

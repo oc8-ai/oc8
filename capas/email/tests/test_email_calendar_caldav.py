@@ -227,7 +227,7 @@ def test_get_event_reads_one_event(
 
 
 def test_get_event_reads_an_occurrence_of_a_series(
-    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     caldav.add(
         PERSONAL + "d.ics",
@@ -242,6 +242,12 @@ def test_get_event_reads_an_occurrence_of_a_series(
             ),
         ),
     )
+    # The server's expanded answer for one occurrence (asked for with expand).
+    caldav.query_answer[PERSONAL + "d.ics"] = calendar_object(
+        vevent(
+            "d", ":20261207T090000Z", ":20261207T093000Z", "Daily", "RECURRENCE-ID:20261207T090000Z"
+        )
+    )
     base = ev_url(caldav, "d.ics")
     moved = calendar.get_event(cal_account, base + "#20261205T090000Z", guard=loopback)
     assert moved["subject"] == "Daily (moved)" and moved["start"] == "2026-12-05T12:00:00+01:00"
@@ -249,6 +255,53 @@ def test_get_event_reads_an_occurrence_of_a_series(
     assert plain["start"] == "2026-12-07T10:00:00+01:00"
     assert plain["end"] == "2026-12-07T10:30:00+01:00"
     assert plain["recurring"] is True and plain["id"] == base + "#20261207T090000Z"
+    multiget = caldav.requests("REPORT")[-1].body.decode()
+    assert "calendar-multiget" in multiget and "<c:expand" in multiget
+    # An occurrence the server does not return is not made up.
+    with pytest.raises(mailbox.MailError, match="occurrence was not found"):
+        calendar.get_event(cal_account, base + "#20261208T090000Z", guard=loopback)
+    with pytest.raises(mailbox.MailError, match="occurrence was not found"):
+        calendar.get_event(cal_account, base + "#20261207T091500Z", guard=loopback)
+
+
+def test_an_unreadable_recurrence_id_is_skipped(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "u.ics", calendar_object(vevent("u", ":20261201T090000Z", ":20261201T093000Z"))
+    )
+    caldav.query_answer[PERSONAL + "u.ics"] = calendar_object(
+        vevent("u", ":20261210T090000Z", ":20261210T093000Z", "Bad", "RECURRENCE-ID:garbage"),
+        vevent(
+            "u", ":20261211T090000Z", ":20261211T093000Z", "Good", "RECURRENCE-ID:20261211T090000Z"
+        ),
+    )
+    result = calendar.list_events(cal_account, start="2026-12-10", end="2026-12-12", guard=loopback)
+    assert [e["subject"] for e in result["events"]] == ["Good"]
+    assert any("could not be read" in n for n in result["notes"])
+
+
+def test_free_busy_says_once_when_the_list_was_cut(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    for i in range(250):
+        minute = f"{i % 60:02d}"
+        hour = f"{8 + i // 60:02d}"
+        caldav.add(
+            PERSONAL + f"n{i}.ics",
+            calendar_object(
+                vevent(f"n{i}", f":20261210T{hour}{minute}00Z", f":20261210T{hour}{minute}30Z")
+            ),
+        )
+    window = {"start": "2026-12-10T00:00", "end": "2026-12-11T00:00"}
+    full = calendar.check_free_busy(cal_account, guard=loopback, **window)
+    assert full["notes"] == []
+    caldav.add(
+        PERSONAL + "n250.ics",
+        calendar_object(vevent("n250", ":20261210T200000Z", ":20261210T201000Z")),
+    )
+    cut = calendar.check_free_busy(cal_account, guard=loopback, **window)
+    assert len(cut["notes"]) == 1 and "250" in cut["notes"][0], cut["notes"]
 
 
 @pytest.mark.parametrize(
@@ -364,6 +417,8 @@ CALENDAR_CALLS: dict[str, dict[str, Any]] = {
         "start": "2026-12-10T08:00",
         "end": "2026-12-10T09:00",
         "attendees": [],
+        "current_subject": "X",
+        "current_start": "2026-12-10T08:00",
     },
     "calendar_cancel_event": {
         "eventId": "https://dav.example.test/a.ics",

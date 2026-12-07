@@ -26,14 +26,14 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from . import calendar as model
 from . import dav, ical
 from .dav import CALDAV, Collection, DavHome, DavResponse
 from .mailbox import Account, Guard, MailError
-from .webclient import WebClient
+from .webclient import WebClient, https_url
 
 _CALENDAR_DATA = f"{{{CALDAV}}}calendar-data"
 _ETAG = "{DAV:}getetag"
@@ -46,7 +46,6 @@ _DURATION = re.compile(
 _PARTSTAT = {"accepted", "declined", "tentative", "delegated", "needs-action"}
 _STATUS = {"confirmed", "tentative", "cancelled"}
 _ONE_LINE = 500
-_MAX_ATTENDEES_SHOWN = 200
 PRODID = "-//oc8//email capa//EN"
 READ_ONLY = "That calendar is read-only for this mailbox."
 CHANGED = "The event changed meanwhile; read it again and retry."
@@ -80,12 +79,31 @@ def _duration(value: str) -> timedelta | None:
     return -delta if match.group(1) == "-" else delta
 
 
-def recurrence_key(prop: ical.Prop, zone: ZoneInfo) -> str:
-    """A RECURRENCE-ID as an id suffix: UTC `YYYYMMDDTHHMMSSZ`, or `YYYYMMDD`."""
-    value, all_day = ical.to_datetime(prop, zone)
+def recurrence_key(prop: ical.Prop, zone: ZoneInfo, notes: list[str]) -> str:
+    """A RECURRENCE-ID as an id suffix: UTC `YYYYMMDDTHHMMSSZ`, or `YYYYMMDD`.
+    Raises `MailError` when it cannot be read."""
+    value, all_day = ical.to_datetime(prop, zone, notes)
     if all_day or not isinstance(value, datetime):
         return f"{value.year:04d}{value.month:02d}{value.day:02d}"
     return ical.utc_stamp(value)
+
+
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+
+def canonical(url: str) -> str:
+    """`url` in the one form event ids are issued in: `https_url`'s, with
+    percent-escapes of unreserved characters decoded and the others in
+    upper case (RFC 3986 §6.2.2). Ids are compared, and core keys its
+    once-per-record guard on them, in this form only."""
+
+    def one(match: re.Match[str]) -> str:
+        char = chr(int(match.group(1), 16))
+        return char if char in _UNRESERVED else "%" + match.group(1).upper()
+
+    parts = urlsplit(https_url(url))
+    return urlunsplit((parts.scheme, parts.netloc, _ESCAPE.sub(one, parts.path), parts.query, ""))
 
 
 def _repeats(component: ical.Component) -> bool:
@@ -117,6 +135,10 @@ class CalDavCalendar:
     def _own(self, home: DavHome) -> set[str]:
         return set(home.addresses) | self.account.own_addresses
 
+    def own_addresses(self) -> set[str]:
+        """The account's calendar-user-address-set and the login's addresses."""
+        return self._own(self._open()[1])
+
     def _pick(self, home: DavHome, calendar_id: str | None) -> list[Collection]:
         calendars = self._event_calendars(home)
         if not calendar_id:
@@ -137,7 +159,15 @@ class CalDavCalendar:
         href, _, recurrence = event_id.partition("#")
         if "#" in event_id and not _RECURRENCE.fullmatch(recurrence):
             raise MailError(NOT_AN_EVENT)
+        try:
+            issued = canonical(href) == href
+        except MailError:
+            issued = False
+        if not issued:
+            raise MailError(NOT_AN_EVENT)
         collection, url = dav.resolve_member(home, href)
+        if url != href:
+            raise MailError(NOT_AN_EVENT)
         if "VEVENT" not in collection.components:
             raise MailError("That id is not in one of your calendars or address books.")
         return collection, url, recurrence
@@ -170,9 +200,10 @@ class CalDavCalendar:
                 except MailError:
                     unreadable += 1
                     continue
+                href = canonical(response.href)
                 for component in _vevents(root):
                     try:
-                        event = self._event(component, response.href, collection, own, notes)
+                        event = self._event(component, href, collection, own, notes)
                     except MailError:
                         unreadable += 1
                         continue
@@ -188,10 +219,7 @@ class CalDavCalendar:
             notes.append(f"{unreadable} event(s) could not be read and are left out.")
         found.sort(key=lambda e: (model.as_datetime(e.start, self.zone), e.id))
         if len(found) > limit:
-            notes.append(
-                f"{len(found) - limit} more event(s) in this range are not shown; "
-                "narrow the range or the text."
-            )
+            notes.append(model.more_note(len(found) - limit))
             found = found[:limit]
         return found, notes
 
@@ -203,31 +231,41 @@ class CalDavCalendar:
         """The event (or occurrence), its ETag and the whole calendar object."""
         client, home = self._open()
         collection, url, recurrence = self._locate(home, event_id)
-        body = _multiget(urlsplit(url).path)
-        match: DavResponse | None = None
-        for response in dav.report(client, collection.href, body):
-            if dav.same_resource(response.href, url):
-                match = response
-        if match is None or match.status == 404 or not match.text(_CALENDAR_DATA):
-            raise MailError("That event was not found; it may have been deleted or moved.")
+        match = self._fetch(client, collection, url, _multiget(urlsplit(url).path))
         root = self._parse(match)
         own = self._own(home)
         notes: list[str] = []
         components = _vevents(root)
         if not components:
             raise MailError("That event was not found; it may have been deleted or moved.")
+        event: model.Event | None
         if recurrence:
-            event = self._occurrence(components, recurrence, url, collection, own, notes)
+            event = self._override(components, recurrence, url, collection, own, notes)
+            if event is None:
+                # Not overridden: only an occurrence the server itself
+                # returns when asked to expand around it counts.
+                body = _multiget(urlsplit(url).path, _around(recurrence))
+                expanded = self._parse(self._fetch(client, collection, url, body))
+                event = self._override(_vevents(expanded), recurrence, url, collection, own, notes)
+            if event is None:
+                raise MailError("That occurrence was not found; list the events again.")
         else:
-            master = next(
-                (c for c in components if c.first("RECURRENCE-ID") is None), components[0]
-            )
-            event = self._event(master, url, collection, own, notes)
+            event = self._event(_master(root), url, collection, own, notes)
         if event is None:
             raise MailError("That event cannot be read.")
         return event, match.text(_ETAG), root
 
-    def _occurrence(
+    @staticmethod
+    def _fetch(client: WebClient, collection: Collection, url: str, body: bytes) -> DavResponse:
+        match: DavResponse | None = None
+        for response in dav.report(client, collection.href, body):
+            if dav.same_resource(response.href, url):
+                match = response
+        if match is None or match.status == 404 or not match.text(_CALENDAR_DATA):
+            raise MailError("That event was not found; it may have been deleted or moved.")
+        return match
+
+    def _override(
         self,
         components: Sequence[ical.Component],
         recurrence: str,
@@ -236,49 +274,19 @@ class CalDavCalendar:
         own: set[str],
         notes: list[str],
     ) -> model.Event | None:
-        """One occurrence: its own VEVENT when the series overrides it, else
-        the series moved to that time (keeping its length)."""
-        master: ical.Component | None = None
+        """The VEVENT whose RECURRENCE-ID is `recurrence`, as an event; None
+        when there is none (a RECURRENCE-ID that cannot be read is skipped)."""
         for component in components:
             prop = component.first("RECURRENCE-ID")
             if prop is None:
-                master = master or component
-            elif recurrence_key(prop, self.zone) == recurrence:
+                continue
+            try:
+                key = recurrence_key(prop, self.zone, notes)
+            except MailError:
+                continue
+            if key == recurrence:
                 return self._event(component, url, collection, own, notes)
-        if master is None or not _repeats(master):
-            raise MailError("That occurrence was not found; list the events again.")
-        series = self._event(master, url, collection, own, notes)
-        if series is None:
-            return None
-        if len(recurrence) == 8:
-            start: datetime | date = date(
-                int(recurrence[:4]), int(recurrence[4:6]), int(recurrence[6:8])
-            )
-        else:
-            start = datetime.strptime(recurrence, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        length = model.as_datetime(series.end, self.zone) - model.as_datetime(
-            series.start, self.zone
-        )
-        if isinstance(start, datetime):
-            end: datetime | date = start + length
-        else:
-            end = start + timedelta(days=max(1, length.days))
-        return model.Event(
-            id=f"{url}#{recurrence}",
-            calendar_id=series.calendar_id,
-            subject=series.subject,
-            start=start,
-            end=end,
-            all_day=not isinstance(start, datetime),
-            location=series.location,
-            body=series.body,
-            organizer=series.organizer,
-            attendees=series.attendees,
-            my_status=series.my_status,
-            status=series.status,
-            recurring=True,
-            transparent=series.transparent,
-        )
+        return None
 
     def _parse(self, response: DavResponse) -> ical.Component:
         data = response.text(_CALENDAR_DATA).encode("utf-8")
@@ -312,21 +320,31 @@ class CalDavCalendar:
         if type(end) is not type(start):
             end = start + timedelta(days=1) if all_day else model.as_datetime(end, self.zone)
         recurrence = component.first("RECURRENCE-ID")
-        event_id = url if recurrence is None else f"{url}#{recurrence_key(recurrence, self.zone)}"
+        event_id = (
+            url if recurrence is None else f"{url}#{recurrence_key(recurrence, self.zone, notes)}"
+        )
         organizer = component.first("ORGANIZER")
         attendees: list[model.Attendee] = []
         my_status: str | None = None
+        resources: list[str] = []
+        hidden = 0
         for prop in component.find("ATTENDEE"):
             email = _mailto(prop.value)
             if not email:
+                if len(resources) < model.MAX_ATTENDEES_SHOWN:
+                    resources.append(" ".join(prop.value.split())[:_ONE_LINE])
+                else:
+                    hidden += 1
                 continue
             status = (prop.params.get("PARTSTAT") or ["needs-action"])[0].lower()
             status = status if status in _PARTSTAT else "needs-action"
             if email in own and my_status is None:
                 my_status = status
-            if len(attendees) < _MAX_ATTENDEES_SHOWN:
+            if len(attendees) < model.MAX_ATTENDEES_SHOWN:
                 name = " ".join((prop.params.get("CN") or [""])[0].split())[:200]
                 attendees.append(model.Attendee(email, name, status))
+            else:
+                hidden += 1
         status = _text(component.first("STATUS")).lower() or "confirmed"
         transp = _text(component.first("TRANSP")).upper()
         return model.Event(
@@ -344,6 +362,8 @@ class CalDavCalendar:
             status=status if status in _STATUS else "confirmed",
             recurring=recurrence is not None or _repeats(component),
             transparent=transp == "TRANSPARENT",
+            resources=tuple(resources),
+            hidden_attendees=hidden,
         )
 
     # --- writing ---------------------------------------------------------------------
@@ -443,7 +463,7 @@ class CalDavCalendar:
             ],
             [event],
         )
-        url = f"{collection.href}{token.hex}.ics"
+        url = canonical(f"{collection.href}{token.hex}.ics")
         dav.resolve_member(home, url)
         etag = dav.put(client, url, ical.serialize(root), etag=None, create=True)
         return self._result(
@@ -460,8 +480,12 @@ class CalDavCalendar:
         collection, url, recurrence = self._locate(home, event_id)
         if not collection.writable:
             raise MailError(READ_ONLY)
-        if recurrence and not series:
-            raise MailError(model.RECURRING)
+        if recurrence:
+            raise MailError(
+                "Answer a recurring invitation by its series id, without the part after #."
+                if series
+                else model.RECURRING
+            )
         _, etag, root = self._read(url)
         if not etag or etag != version:
             raise MailError(CHANGED)
@@ -477,6 +501,10 @@ class CalDavCalendar:
         event = _master(root)
         own = self._own(home)
         _require_organizer(event, own)
+        before = self._event(event, url, collection, own, [])
+        moved = before is None or not (
+            _same_time(before.start, change.start) and _same_time(before.end, change.end)
+        )
         _set(event, "SUMMARY", ical.text_prop("SUMMARY", change.subject))
         start, end = _times(change.start, change.end)
         _set(event, "DTSTART", start)
@@ -488,27 +516,42 @@ class CalDavCalendar:
         if change.body is not None:
             body = change.body
             _set(event, "DESCRIPTION", ical.text_prop("DESCRIPTION", body) if body else None)
-        kept = {_mailto(p.value): p for p in event.find("ATTENDEE")}
-        attendees = [p for address, p in kept.items() if address in own]
-        attendees += [kept.get(address) or _invitee(address) for address in change.attendees]
+        # Kept in their place: our own lines, rooms and other non-mail
+        # attendees (byte for byte), and the mail attendees still invited;
+        # a new time asks those again (RFC 5546 §2.1.4). New ones follow.
+        wanted = set(change.attendees)
+        attendees: list[ical.Prop] = []
+        present: set[str] = set()
+        removed = False
+        for prop in event.find("ATTENDEE"):
+            address = _mailto(prop.value)
+            if not address or address in own:
+                attendees.append(prop)
+            elif address in wanted and address not in present:
+                if moved:
+                    prop.params["PARTSTAT"] = ["NEEDS-ACTION"]
+                    prop.params["RSVP"] = ["TRUE"]
+                attendees.append(prop)
+                present.add(address)
+            else:
+                removed = removed or address not in wanted
+        attendees += [_invitee(a) for a in change.attendees if a not in present]
         _set_all(event, "ATTENDEE", attendees)
         if change.attendees and event.first("ORGANIZER") is None:
             _set(event, "ORGANIZER", self._organizer(home))
-        if change.comment:
-            _set(event, "COMMENT", ical.text_prop("COMMENT", change.comment))
+        comment = change.comment
+        _set(event, "COMMENT", ical.text_prop("COMMENT", comment) if comment else None)
         _bump(event)
         etag = dav.put(client, url, ical.serialize(root), etag=version, create=False)
-        return self._result(
-            url, etag, root, collection, home, "updated", [], reaches=bool(change.attendees)
-        )
+        reaches = bool(change.attendees) or removed
+        return self._result(url, etag, root, collection, home, "updated", [], reaches=reaches)
 
     def cancel(self, event_id: str, version: str, comment: str) -> dict[str, Any]:
         client, home, collection, url, root = self._for_write(event_id, version)
         event = _master(root)
         _require_organizer(event, self._own(home))
         _set(event, "STATUS", ical.Prop("STATUS", {}, "CANCELLED"))
-        if comment:
-            _set(event, "COMMENT", ical.text_prop("COMMENT", comment))
+        _set(event, "COMMENT", ical.text_prop("COMMENT", comment) if comment else None)
         _bump(event)
         # Never a DELETE: the cancelled event stays, and the server tells
         # the attendees (RFC 6638).
@@ -536,7 +579,7 @@ class CalDavCalendar:
             _set(master, "COMMENT", ical.text_prop("COMMENT", comment))
         etag = dav.put(client, url, ical.serialize(root), etag=version, create=False)
         notes: list[str] = []
-        if "#" in event_id or _repeats(master):
+        if _repeats(master):
             notes.append("This is a recurring invitation: your answer applies to the whole series.")
         return self._result(
             url, etag, root, collection, home, response, notes, reaches=True, reply=True
@@ -544,6 +587,13 @@ class CalDavCalendar:
 
 
 # --- helpers ---------------------------------------------------------------------------
+
+
+def _same_time(a: datetime | date, b: datetime | date) -> bool:
+    """The same instant (aware times) or the same date; a date is never a time."""
+    if isinstance(a, datetime) != isinstance(b, datetime):
+        return False
+    return a == b
 
 
 def _require_organizer(event: ical.Component, own: set[str]) -> None:
@@ -633,12 +683,27 @@ def _query(start: datetime, end: datetime) -> bytes:
     ).encode()
 
 
-def _multiget(path: str) -> bytes:
-    """A calendar-multiget for the one `.ics` at `path` (already percent-encoded)."""
+def _around(recurrence: str) -> tuple[datetime, datetime]:
+    """A window around an occurrence's RECURRENCE-ID key, for expand: a day
+    either side, so an all-day occurrence in any zone is inside it."""
+    if len(recurrence) == 8:
+        at = datetime(int(recurrence[:4]), int(recurrence[4:6]), int(recurrence[6:8]), tzinfo=UTC)
+    else:
+        at = datetime.strptime(recurrence, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    return at - timedelta(days=1), at + timedelta(days=2)
+
+
+def _multiget(path: str, expand: tuple[datetime, datetime] | None = None) -> bytes:
+    """A calendar-multiget for the one `.ics` at `path` (already
+    percent-encoded); with `expand`, its occurrences in that window."""
     safe = path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    data = "<c:calendar-data/>"
+    if expand is not None:
+        since, until = ical.utc_stamp(expand[0]), ical.utc_stamp(expand[1])
+        data = f'<c:calendar-data><c:expand start="{since}" end="{until}"/></c:calendar-data>'
     return (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
-        "<d:prop><d:getetag/><c:calendar-data/></d:prop>"
+        f"<d:prop><d:getetag/>{data}</d:prop>"
         f"<d:href>{safe}</d:href></c:calendar-multiget>"
     ).encode()

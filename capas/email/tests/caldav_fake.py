@@ -111,6 +111,10 @@ class FakeCalDav:
         #: When set, reads report this ETag instead of the stored one (the
         #: event changed after it was read).
         self.stale_etag = ""
+        #: After this many multiget REPORTs, the objects they read change
+        #: (a new ETag): a change between two reads. 0: never.
+        self.bump_after_reads = 0
+        self._multigets = 0
         self.addresses = [f"mailto:{ADDRESS}"]
         self._counter = 0
         fake = self
@@ -225,10 +229,17 @@ class FakeCalDav:
         body = request.body.decode()
         out: list[str] = []
         if "calendar-multiget" in body:
+            self._multigets += 1
+            expand = "expand" in body
             for href in re.findall(r"<(?:\w+:)?href>([^<]*)</(?:\w+:)?href>", body):
-                path = unquote(href)
+                path = next((p for p in self.objects if unquote(p) == unquote(href)), href)
                 if path in self.objects:
-                    out.append(self._found(path, self.objects[path][1]))
+                    data = self.objects[path][1]
+                    if expand:
+                        data = self.query_answer.get(path, data)
+                    out.append(self._found(path, data))
+                    if self._multigets == self.bump_after_reads:
+                        self.add(path, self.objects[path][1])
                 else:
                     out.append(missing(path))
         else:

@@ -30,6 +30,8 @@ from . import caldav_calendar
 from .mailbox import _ADDRESS, Account, Guard, MailError, time_zone
 
 MAX_EVENTS = 250
+#: The most attendees one event shows; the rest are counted.
+MAX_ATTENDEES_SHOWN = 200
 DEFAULT_EVENTS = 50
 MAX_BODY_CHARS = 4_000
 MAX_RANGE = timedelta(days=366)
@@ -48,6 +50,14 @@ UNEXPANDED = (
     "shown once, at its first occurrence, with recurring: true. Their later "
     "occurrences are not listed, and free/busy does not count them."
 )
+
+_MORE = " more event(s) in this range are not shown"
+
+
+def more_note(count: int) -> str:
+    """The note of a listing cut at its limit, `count` events short."""
+    return f"{count}{_MORE}; narrow the range or the text."
+
 
 _DATE_ONLY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _ISO = re.compile(r"[0-9T:+\-.Z ]{4,40}")
@@ -86,6 +96,12 @@ class Event:
     recurring: bool
     #: Shown as free (TRANSP:TRANSPARENT): not busy time.
     transparent: bool = False
+    #: Attendees that are not mail addresses (rooms, `urn:uuid:` resources),
+    #: shown read-only.
+    resources: tuple[str, ...] = ()
+    #: Mail attendees beyond the ones in `attendees` (more than
+    #: `MAX_ATTENDEES_SHOWN`), not shown.
+    hidden_attendees: int = 0
 
     def as_result(self, zone: ZoneInfo) -> dict[str, Any]:
         body, cut = self.body, False
@@ -103,12 +119,15 @@ class Event:
             "body": body,
             "organizer": self.organizer,
             "attendees": [a.as_result() for a in self.attendees],
+            "resources": list(self.resources),
             "my_status": self.my_status,
             "status": self.status,
             "recurring": self.recurring,
         }
         if cut:
             result["body_truncated"] = True
+        if self.hidden_attendees:
+            result["more_attendees"] = self.hidden_attendees
         return result
 
 
@@ -139,6 +158,11 @@ class EventChange:
 
 
 class CalendarBackend(Protocol):
+    def own_addresses(self) -> set[str]:
+        """Every address that is this mailbox on the calendar server (its
+        calendar addresses and the login's own), lower-cased."""
+        ...
+
     def calendars(self) -> list[dict[str, Any]]: ...
 
     def events(
@@ -377,14 +401,15 @@ def check_free_busy(
     since, until = time_range(start, end, zone)
     since, until = since.astimezone(zone), until.astimezone(zone)
     events, notes = backend.events(since, until, None, "", MAX_EVENTS)
-    if len(events) >= MAX_EVENTS:
+    if any(_MORE in n for n in notes):
+        notes = [n for n in notes if _MORE not in n]
         notes.append(
             f"The range holds more than {MAX_EVENTS} events; busy times after the "
             f"{MAX_EVENTS}th are missing. Ask for a shorter range."
         )
     result = free_busy(events, since, until, duration)
     result["time_zone"] = zone_name(zone)
-    own = account.own_addresses
+    own = backend.own_addresses()
     answers: list[dict[str, str]] = []
     others: list[str] = []
     for address in dict.fromkeys(a.strip().lower() for a in attendees if a.strip()):
@@ -521,14 +546,50 @@ def check_binding(
     )
 
 
-def _refuse_recurring(event: Event, event_id: str) -> None:
-    if event.recurring or "#" in event_id:
+def _refuse_recurring(event: Event | None, event_id: str) -> None:
+    if "#" in event_id or (event is not None and event.recurring):
         raise MailError(RECURRING)
+
+
+def _invitees(backend: CalendarBackend, account: Account, values: Sequence[str]) -> tuple[str, ...]:
+    """`addresses()` checked before any request, then without every address
+    the server knows as this mailbox."""
+    checked = addresses(values, account.own_addresses)
+    if not checked:
+        return checked
+    own = backend.own_addresses()
+    return tuple(a for a in checked if a not in own)
 
 
 def _require_organizer(event: Event, own: set[str]) -> None:
     if event.organizer and event.organizer not in own:
         raise MailError(NOT_ORGANIZER)
+
+
+def _refuse_hidden(event: Event, what: str) -> None:
+    if event.hidden_attendees:
+        raise MailError(
+            f"This event has more than {MAX_ATTENDEES_SHOWN} attendees, more than can be "
+            f"shown for approval; {what} it in your calendar app."
+        )
+
+
+def _check_removed(event: Event, own: set[str], change: EventChange, named: Sequence[str]) -> None:
+    """Refuse unless `named` (the call's `remove_attendees`) is exactly who
+    the update drops, so the approval shows everyone it changes."""
+    skip = own | {event.organizer}
+    current = sorted({a.email for a in event.attendees} - skip)
+    removed = set(current) - set(change.attendees)
+    given = {a.strip().lower() for a in named if isinstance(a, str)} - skip
+    if given == removed:
+        return
+    raise MailError(
+        "`remove_attendees` must name exactly the attendees this update removes ("
+        + (", ".join(sorted(removed)) or "none")
+        + "). The event's attendees are now: "
+        + (", ".join(current) or "none")
+        + ". Call again with these values, so that the approval shows them."
+    )
 
 
 def create_event(
@@ -551,7 +612,7 @@ def create_event(
         subject=_written(subject, "subject", MAX_SUBJECT_CHARS, required=True),
         start=since,
         end=until,
-        attendees=addresses(attendees, account.own_addresses),
+        attendees=_invitees(backend, account, attendees),
         location=_written(location, "location", MAX_LOCATION_CHARS),
         body=_written(body, "body", MAX_WRITE_BODY_CHARS),
         calendar_id=calendar_id or None,
@@ -567,6 +628,9 @@ def update_event(
     start: str,
     end: str,
     attendees: Sequence[str],
+    current_subject: str,
+    current_start: str,
+    remove_attendees: Sequence[str] = (),
     location: str | None = None,
     body: str | None = None,
     comment: str = "",
@@ -574,22 +638,32 @@ def update_event(
 ) -> dict[str, Any]:
     """Set the event to the state given (title, times, attendees; place and
     description only when given). Only the organizer may; a recurring event
-    is refused."""
+    is refused. Bound to what was approved: the event must still have
+    `current_subject` and `current_start`, and `remove_attendees` must name
+    exactly who the new `attendees` leave out."""
     backend = backend_for(account, guard)
     zone = login_zone(account)
+    _refuse_recurring(None, event_id)
     since, until = event_times(start, end, zone)
+    for value in (current_subject, current_start):
+        if not isinstance(value, str) or not value.strip():
+            raise MailError("`current_subject` and `current_start` are required.")
     change = EventChange(
         subject=_written(subject, "subject", MAX_SUBJECT_CHARS, required=True),
         start=since,
         end=until,
-        attendees=addresses(attendees, account.own_addresses),
+        attendees=_invitees(backend, account, attendees),
         location=None if location is None else _written(location, "location", MAX_LOCATION_CHARS),
         body=None if body is None else _written(body, "body", MAX_WRITE_BODY_CHARS),
         comment=_written(comment, "comment", MAX_COMMENT_CHARS),
     )
+    own = backend.own_addresses()
     event, version = backend.event(event_id)
     _refuse_recurring(event, event_id)
-    _require_organizer(event, account.own_addresses)
+    _require_organizer(event, own)
+    _refuse_hidden(event, "change")
+    check_binding(event, own, zone, subject=current_subject, start=current_start)
+    _check_removed(event, own, change, remove_attendees)
     return backend.update(event_id, version, change)
 
 
@@ -608,12 +682,20 @@ def cancel_event(
     backend = backend_for(account, guard)
     zone = login_zone(account)
     comment = _written(comment, "comment", MAX_COMMENT_CHARS)
+    _refuse_recurring(None, event_id)
+    own = backend.own_addresses()
     event, version = backend.event(event_id)
     _refuse_recurring(event, event_id)
-    _require_organizer(event, account.own_addresses)
-    check_binding(
-        event, account.own_addresses, zone, subject=subject, start=start, attendees=attendees
-    )
+    _require_organizer(event, own)
+    _refuse_hidden(event, "cancel")
+    if event.resources:
+        raise MailError(
+            "This event also invites rooms or resources ("
+            + ", ".join(event.resources)
+            + ") that would be told of the cancellation without being shown for "
+            "approval; cancel it in your calendar app."
+        )
+    check_binding(event, own, zone, subject=subject, start=start, attendees=attendees)
     return backend.cancel(event_id, version, comment)
 
 
@@ -629,15 +711,22 @@ def respond_to_invite(
     guard: Guard | None = None,
 ) -> dict[str, Any]:
     """Answer an invitation, after checking it is the one approved: same
-    title, start and organizer. An answer to an occurrence of a recurring
-    invitation answers the whole series."""
+    title, start and organizer. A recurring invitation is answered as a
+    whole, by its series id; an occurrence id is refused."""
     if response not in RESPONSES:
         raise MailError("`response` must be accept, decline or tentative.")
+    if isinstance(event_id, str) and "#" in event_id:
+        series = event_id.partition("#")[0]
+        raise MailError(
+            "An answer applies to the whole series of a recurring invitation: call "
+            f"again with the series id `{series}` and the series' first start "
+            "(calendar_get_event shows it)."
+        )
     backend = backend_for(account, guard)
     zone = login_zone(account)
     comment = _written(comment, "comment", MAX_COMMENT_CHARS)
     event, version = backend.event(event_id)
     check_binding(
-        event, account.own_addresses, zone, subject=subject, start=start, organizer=organizer
+        event, backend.own_addresses(), zone, subject=subject, start=start, organizer=organizer
     )
     return backend.respond(event_id, version, response, comment)

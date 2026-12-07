@@ -271,6 +271,9 @@ def update(calendar: ModuleType, cal_account: Any, caldav: FakeCalDav, **overrid
         "start": "2026-12-10T14:00",
         "end": "2026-12-10T15:00",
         "attendees": ["bob@example.test", "dora@example.test"],
+        "remove_attendees": ["carol@example.test"],
+        "current_subject": "Kickoff",
+        "current_start": "2026-12-10T10:00",
         "guard": loopback,
     }
     args.update(overrides)
@@ -309,7 +312,8 @@ def test_update_edits_in_place_and_keeps_what_it_does_not_change(
     attendees = [line for line in body if line.startswith("ATTENDEE")]
     assert attendees == [
         f"ATTENDEE;PARTSTAT=ACCEPTED:mailto:{ADDRESS}",
-        "ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:bob@example.test",
+        # The time moved: Bob is asked again; our own answer stays.
+        'ATTENDEE;CN="Bob";PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.test',
         "ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:dora@example.test",
     ]
     assert "COMMENT:New room" in body
@@ -328,7 +332,16 @@ def test_an_update_keeps_location_and_body_unless_given(
     update(calendar, cal_account, caldav)
     body = stored(caldav, "m.ics")
     assert "LOCATION:Room 1" in body and "DESCRIPTION:Old text" in body
-    update(calendar, cal_account, caldav, location="", body="New text")
+    update(
+        calendar,
+        cal_account,
+        caldav,
+        location="",
+        body="New text",
+        remove_attendees=[],
+        current_subject="Kickoff (moved)",
+        current_start="2026-12-10T14:00",
+    )
     body = stored(caldav, "m.ics")
     assert not any(line.startswith("LOCATION") for line in body)
     assert "DESCRIPTION:New text" in body
@@ -434,7 +447,7 @@ def test_cancel_with_an_attendee_missing_is_refused(
     caldav.add(PERSONAL + "m.ics", meeting())
     with pytest.raises(mailbox.MailError, match=r"carol@example\.test"):
         cancel(calendar, cal_account, caldav, attendees=["bob@example.test"])
-    with pytest.raises(mailbox.MailError, match="attendees"):
+    with pytest.raises(mailbox.MailError, match=r"\(subject differ"):
         cancel(calendar, cal_account, caldav, subject="Other title")
     assert puts(caldav) == []
 
@@ -522,22 +535,222 @@ def test_respond_when_not_invited_is_refused(
         respond(calendar, cal_account, caldav, event_id=caldav.url(PERSONAL + "o.ics"))
 
 
-def test_respond_on_an_occurrence_answers_the_series(
+def test_respond_refuses_an_occurrence_and_names_the_series(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "i.ics", invite("RRULE:FREQ=WEEKLY"))
+    series = caldav.url(PERSONAL + "i.ics")
+    with pytest.raises(mailbox.MailError, match="series") as caught:
+        respond(calendar, cal_account, caldav, event_id=series + "#20261218T130000Z")
+    assert series + "`" in str(caught.value) or series in str(caught.value)
+    assert puts(caldav) == []
+
+
+def test_respond_on_a_series_answers_all_of_it(
     calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     caldav.add(PERSONAL + "i.ics", invite("RRULE:FREQ=WEEKLY"))
-    result = respond(
-        calendar,
-        cal_account,
-        caldav,
-        event_id=caldav.url(PERSONAL + "i.ics#20261218T130000Z"),
-        start="2026-12-18T14:00",
-        response="decline",
-    )
+    result = respond(calendar, cal_account, caldav, response="decline")
     assert f'ATTENDEE;CN="Alice";PARTSTAT=DECLINED;RSVP=TRUE:mailto:{ADDRESS}' in stored(
         caldav, "i.ics"
     )
     assert any("whole series" in n for n in result["notes"])
+
+
+# --- fix round: binding an update, ids, resources, own addresses -----------------------
+
+
+def test_an_update_may_not_drop_attendees_the_approval_did_not_name(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting())
+    with pytest.raises(mailbox.MailError, match="remove_attendees") as caught:
+        update(calendar, cal_account, caldav, remove_attendees=[])
+    assert "bob@example.test, carol@example.test" in str(caught.value)
+    with pytest.raises(mailbox.MailError, match="remove_attendees"):
+        update(
+            calendar,
+            cal_account,
+            caldav,
+            remove_attendees=["carol@example.test", "bob@example.test"],
+        )
+    assert puts(caldav) == []
+    update(calendar, cal_account, caldav, remove_attendees=["Carol@Example.test"])
+    assert len(puts(caldav)) == 1
+
+
+def test_an_update_checks_the_current_subject_and_start(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting())
+    with pytest.raises(mailbox.MailError, match=r"\(start differ.*2026-12-10T10:00:00\+01:00"):
+        update(calendar, cal_account, caldav, current_start="2026-12-10T09:00")
+    with pytest.raises(mailbox.MailError, match=r"\(subject differ"):
+        update(calendar, cal_account, caldav, current_subject="Retro")
+    assert puts(caldav) == []
+
+
+def test_removing_everyone_still_reaches_them(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting())
+    result = update(
+        calendar,
+        cal_account,
+        caldav,
+        attendees=[],
+        remove_attendees=["bob@example.test", "carol@example.test"],
+    )
+    assert result["invitations_sent"] is True
+    attendees = [line for line in stored(caldav, "m.ics") if line.startswith("ATTENDEE")]
+    assert attendees == [f"ATTENDEE;PARTSTAT=ACCEPTED:mailto:{ADDRESS}"]
+
+
+def test_an_update_without_a_new_time_keeps_the_answers(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting("COMMENT:Old note"))
+    update(
+        calendar,
+        cal_account,
+        caldav,
+        start="2026-12-10T10:00",
+        end="2026-12-10T11:00",
+    )
+    body = stored(caldav, "m.ics")
+    assert "ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:bob@example.test" in body
+    # No comment in the call: the old one does not travel with the update.
+    assert not any(line.startswith("COMMENT") for line in body)
+
+
+ROOM = "ATTENDEE;CUTYPE=ROOM;CN=Room 7;PARTSTAT=ACCEPTED:urn:uuid:5a1c-room-7"
+
+
+def test_rooms_survive_an_update_and_are_shown_as_resources(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting(ROOM))
+    got = calendar.get_event(cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback)
+    assert got["resources"] == ["urn:uuid:5a1c-room-7"]
+    assert "urn:uuid:5a1c-room-7" not in {a["email"] for a in got["attendees"]}
+    update(calendar, cal_account, caldav)
+    assert ROOM in stored(caldav, "m.ics")
+
+
+def test_cancel_refuses_unseen_resources_and_hidden_attendees(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting(ROOM))
+    with pytest.raises(mailbox.MailError, match="calendar app"):
+        cancel(calendar, cal_account, caldav)
+    many = [f"ATTENDEE:mailto:p{i}@example.test" for i in range(201)]
+    caldav.add(PERSONAL + "big.ics", meeting(*many))
+    with pytest.raises(mailbox.MailError, match="200"):
+        cancel(
+            calendar,
+            cal_account,
+            caldav,
+            event_id=caldav.url(PERSONAL + "big.ics"),
+            attendees=[f"p{i}@example.test" for i in range(201)],
+        )
+    assert puts(caldav) == []
+
+
+ALIAS = "alice.smith@example.test"
+
+
+def test_an_alias_organizer_is_this_mailbox(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.addresses = [f"mailto:{ADDRESS}", f"mailto:{ALIAS}"]
+    caldav.add(
+        PERSONAL + "a.ics",
+        calendar_object(
+            vevent(
+                "a-1",
+                ":20261210T090000Z",
+                ":20261210T100000Z",
+                "Alias meeting",
+                f"ORGANIZER:mailto:{ALIAS}",
+                f"ATTENDEE;PARTSTAT=ACCEPTED:mailto:{ALIAS}",
+                "ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.test",
+            )
+        ),
+    )
+    result = cancel(
+        calendar,
+        cal_account,
+        caldav,
+        event_id=caldav.url(PERSONAL + "a.ics"),
+        subject="Alias meeting",
+        attendees=["bob@example.test", ALIAS],
+    )
+    assert result["event"]["status"] == "cancelled"
+    busy = calendar.check_free_busy(
+        cal_account,
+        start="2026-12-10T08:00",
+        end="2026-12-10T18:00",
+        attendees=[ALIAS],
+        guard=loopback,
+    )
+    assert busy["attendees"] == [{"email": ALIAS, "availability": "busy times above"}]
+    calendar.create_event(
+        cal_account,
+        subject="X",
+        start="2026-12-11T10:00",
+        end="2026-12-11T11:00",
+        attendees=[ALIAS, "bob@example.test"],
+        guard=loopback,
+    )
+    body = lines(puts(caldav)[-1].body)
+    assert [line for line in body if line.startswith("ATTENDEE")] == [
+        "ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.test"
+    ]
+
+
+def test_a_change_between_the_two_reads_is_a_conflict(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting())
+    caldav.bump_after_reads = 1
+    with pytest.raises(mailbox.MailError, match="changed meanwhile"):
+        cancel(calendar, cal_account, caldav)
+    assert puts(caldav) == []
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "{base}/dav/cal/alice/personal/%6d.ics",  # "m", percent-encoded
+        "{base}/dav/cal/alice/personal/m.ics?x=1",
+        "{upper}/dav/cal/alice/personal/m.ics",  # another spelling of the host
+        "{base}/dav/cal/alice/personal//m.ics",
+    ],
+)
+def test_only_the_canonical_id_is_accepted(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, variant: str
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting())
+    base = caldav.url("").rstrip("/")
+    event_id = variant.format(base=base, upper=base.replace("localhost", "LOCALHOST"))
+    with pytest.raises(mailbox.MailError, match=r"not an event id|not in one of your calendars"):
+        cancel(calendar, cal_account, caldav, event_id=event_id)
+    assert puts(caldav) == []
+
+
+def test_ids_with_escapes_are_issued_in_one_form(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "a%2bb.ics",
+        calendar_object(vevent("p", ":20261210T090000Z", ":20261210T100000Z", "Plus")),
+    )
+    [event] = calendar.list_events(cal_account, start="2026-12-10", guard=loopback)["events"]
+    assert event["id"] == caldav.url(PERSONAL + "a%2Bb.ics")
+    got = calendar.get_event(cal_account, event["id"], guard=loopback)
+    assert got["subject"] == "Plus"
+    with pytest.raises(mailbox.MailError, match="not an event id"):
+        calendar.get_event(cal_account, caldav.url(PERSONAL + "a%2bb.ics"), guard=loopback)
 
 
 # --- the tools ------------------------------------------------------------------------
@@ -564,6 +777,8 @@ async def test_the_tools_write_the_calendar(
             "start": "2026-12-10T12:00",
             "end": "2026-12-10T13:00",
             "attendees": ["bob@example.test"],
+            "current_subject": "Tool meeting",
+            "current_start": "2026-12-10T10:00",
         }
     )
     assert updated["event"]["start"] == "2026-12-10T12:00:00+01:00"
@@ -588,6 +803,8 @@ async def test_update_needs_the_full_state(
                 "subject": "X",
                 "start": "2026-12-10T12:00",
                 "end": "2026-12-10T13:00",
+                "current_subject": "X",
+                "current_start": "2026-12-10T12:00",
             }
         )
 
@@ -620,6 +837,8 @@ def test_stalwart_creates_changes_and_cancels(
         start=later,
         end=(day + timedelta(hours=3)).isoformat(),
         attendees=[ALICE["address"]],
+        current_subject="Live meeting",
+        current_start=start,
     )
     assert updated["event"]["subject"] == "Live meeting, moved"
 
@@ -652,6 +871,8 @@ def test_stalwart_creates_changes_and_cancels(
         start=later,
         end=(day + timedelta(hours=3)).isoformat(),
         attendees=[ALICE["address"]],
+        current_subject="Live meeting, moved",
+        current_start=later,
     )
     with pytest.raises(mailbox.MailError, match="changed meanwhile"):
         calendar.backend_for(account, None).cancel(event_id, stale, "")
@@ -678,4 +899,6 @@ def test_stalwart_creates_changes_and_cancels(
             start=start,
             end=end,
             attendees=[],
+            current_subject="Live series",
+            current_start=start,
         )
