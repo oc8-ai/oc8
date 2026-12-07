@@ -928,6 +928,11 @@ def _check_shown_when(fields: Sequence[SetupFieldSpec]) -> None:
                     f"field {field.key!r} has shown_when on {cond.field!r}, which is not "
                     "a field declared earlier in the same form -- or is missing"
                 )
+            if controller.shown_when is not None:
+                raise ValueError(
+                    f"field {field.key!r} has shown_when on {cond.field!r}, which has a "
+                    "shown_when of its own -- a condition cannot depend on a conditional field"
+                )
             if controller.kind != "select":
                 raise ValueError(
                     f"field {field.key!r} has shown_when on {cond.field!r}, which is not "

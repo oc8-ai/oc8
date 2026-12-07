@@ -176,3 +176,30 @@ def test_setup_validation_ignores_a_hidden_required_field() -> None:
     validate_setup_values(setup, fields, {"mode": "b", "b_token": "t", "name": "n"})
     with pytest.raises(SetupValidationError, match="b_token"):
         validate_setup_values(setup, fields, {"mode": "b", "name": "n"})
+
+
+def test_a_controller_with_its_own_condition_is_refused() -> None:
+    mode = SetupFieldSpec(key="mode", label="Mode", kind="select", options=["a"])
+    inner = SetupFieldSpec(
+        key="inner",
+        label="Inner",
+        kind="select",
+        options=["x"],
+        shown_when=ShownWhen(field="mode", any_of=["a"]),
+    )
+    leaf = SetupFieldSpec(
+        key="leaf", label="Leaf", shown_when=ShownWhen(field="inner", any_of=["x"])
+    )
+    with pytest.raises(ValidationError, match="of its own"):
+        CredentialTypeSpec(name="t", display_name="T", fields=[mode, inner, leaf])
+
+
+def test_copied_missing_reads_the_controller_from_an_unmapped_env_key() -> None:
+    from oc8.connections.credential_env import copied_missing
+
+    spec = _spec()
+    # `mode` is not mapped to an env name: it is read under its own key.
+    cfg: dict[str, Any] = {"env": {"mode": "b", "name": "n"}, "secret_env": {}}
+    assert copied_missing(cfg, spec, {"name": "name"}) == ["b_token"]
+    cfg = {"env": {"mode": "a", "name": "n"}, "secret_env": {}}
+    assert copied_missing(cfg, spec, {"name": "name"}) == ["a_host"]

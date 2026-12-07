@@ -76,6 +76,7 @@ __all__ = [
     "MissingDependencyError",
     "PluginError",
     "SetupValidationError",
+    "blank_hidden_setup_values",
     "install_plugin",
     "install_with_dependencies",
     "instantiate_agent",
@@ -144,6 +145,13 @@ def validate_setup_values(
     ):
         alternatives = " or ".join(" + ".join(group) for group in setup.validation.any_of)
         raise SetupValidationError(f"provide one complete credential set: {alternatives}")
+
+
+def blank_hidden_setup_values(setup: PluginSetupSpec, values: dict[str, str]) -> dict[str, str]:
+    """`values` with the value of every hidden field (`shown_when`) emptied, so
+    it is neither stored, nor mapped, nor handed to a validator."""
+    hidden = {f.key for f in setup.fields if not field_shown(f, values, setup.fields)}
+    return {key: "" if key in hidden else value for key, value in values.items()}
 
 
 def _artifact_hash(manifest: Manifest) -> bytes:

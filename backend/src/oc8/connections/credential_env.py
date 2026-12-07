@@ -83,9 +83,15 @@ def copied_missing(
     env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
     secret_env = cfg.get("secret_env") if isinstance(cfg.get("secret_env"), dict) else {}
     plain = {
-        key: str((env or {}).get(names[0]) or "")
-        for key, names in by_field.items()
-        if names[0] in (env or {})
+        field.key: next(
+            (
+                str(env[t])
+                for t in by_field.get(field.key, [field.key])
+                if env and str(env.get(t) or "").strip()
+            ),
+            "",
+        )
+        for field in cred_type.fields
     }
     missing: list[str] = []
     for field in cred_type.fields:

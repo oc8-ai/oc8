@@ -353,14 +353,10 @@ async def test_plugin_icon_404s_without_one_and_200s_for_github_mcp(
                 assert has_icon.status_code == 201, has_icon.text
                 has_icon_capa_id = has_icon.json()["pluginId"]
 
-                missing = await client.get(
-                    f"/api/v1/capas/{no_icon_capa_id}/icon", headers=headers
-                )
+                missing = await client.get(f"/api/v1/capas/{no_icon_capa_id}/icon", headers=headers)
                 assert missing.status_code == 404
 
-                found = await client.get(
-                    f"/api/v1/capas/{has_icon_capa_id}/icon", headers=headers
-                )
+                found = await client.get(f"/api/v1/capas/{has_icon_capa_id}/icon", headers=headers)
                 assert found.status_code == 200, found.text
                 assert found.headers["content-type"] == "image/svg+xml"
                 assert found.text.strip().startswith("<svg")
@@ -471,5 +467,92 @@ kind = "password"
                 assert accepted.status_code == 200, accepted.text
                 secrets = await client.get("/api/v1/secrets", headers=headers)
                 assert any(item["name"] == f"plugin:{plugin_name}:token" for item in secrets.json())
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_setup_drops_a_hidden_field_before_storing_or_validating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app_session: AppSessionFactory
+) -> None:
+    """A field hidden by `shown_when` is neither stored as a secret nor handed
+    to the plugin's setup_validate hook, even when the request carries it."""
+    plugin_name = f"acme_hidden_{uuid.uuid4().hex[:8]}"
+    folder = tmp_path / plugin_name
+    pkg = folder / plugin_name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "setup.py").write_text(
+        "async def validate(values):\n"
+        "    if values.get('token'):\n"
+        "        raise ValueError('a hidden field reached the validator')\n"
+    )
+    (folder / "plugin.toml").write_text(
+        f"""
+[plugin]
+name = "{plugin_name}"
+version = "1.0.0"
+type = "approval_channel"
+trust = "first_party"
+"""
+    )
+    (folder / "setup").mkdir()
+    (folder / "setup" / "fields.toml").write_text(
+        f"""
+title = "Connect the channel"
+validate_entry_point = "{plugin_name}.setup:validate"
+
+[[fields]]
+key = "mode"
+label = "Mode"
+kind = "select"
+options = ["basic", "token"]
+default = "basic"
+
+[[fields]]
+key = "token"
+label = "Token"
+kind = "password"
+shown_when = {{ field = "mode", any_of = ["token"] }}
+"""
+    )
+    monkeypatch.setenv("OC8_CAPAS_PATH", str(tmp_path))
+    get_settings.cache_clear()
+    from oc8 import config
+
+    monkeypatch.setattr(
+        config.get_settings(), "secret_kek", base64.b64encode(bytes(range(32))).decode()
+    )
+
+    tenant = uuid.uuid4()
+    app = create_app()
+    headers = {"Authorization": f"Bearer {_token(tenant)}"}
+    try:
+        async with LifespanManager(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+                installed = await client.post(
+                    "/api/v1/capas/install-from-disk",
+                    json={"pluginId": plugin_name},
+                    headers=headers,
+                )
+                assert installed.status_code == 201, installed.text
+                capa_id = installed.json()["pluginId"]
+                assert (
+                    await client.post(
+                        f"/api/v1/capas/{capa_id}/enable",
+                        json={"grantedPermissions": []},
+                        headers=headers,
+                    )
+                ).status_code == 200
+
+                done = await client.post(
+                    f"/api/v1/capas/{capa_id}/setup",
+                    json={"values": {"mode": "basic", "token": "stale-secret"}},
+                    headers=headers,
+                )
+                assert done.status_code == 200, done.text
+                secrets = await client.get("/api/v1/secrets", headers=headers)
+                assert not any(
+                    item["name"] == f"plugin:{plugin_name}:token" for item in secrets.json()
+                )
     finally:
         get_settings.cache_clear()
