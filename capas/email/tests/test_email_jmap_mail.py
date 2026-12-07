@@ -12,6 +12,7 @@ import ssl
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 
@@ -78,7 +79,7 @@ class FakeJmap:
 
         server.routes["/jmap/session"] = session_route
         server.routes["/jmap/api"] = self._api
-        for blob_id in ("B1", "B2", "B3", "BIG"):
+        for blob_id in ("B1", "B2", "B3", "BIG", "B%2F1%20x%3F"):
             server.routes[f"/jmap/download/A1/{blob_id}/blob"] = self._download
 
     def login(self, **overrides: str) -> dict[str, str]:
@@ -105,7 +106,7 @@ class FakeJmap:
         if request.headers.get("authorization") != BASIC:
             handler.reply(401, b"")
             return
-        blob_id = request.path.split("/")[4]
+        blob_id = unquote(request.path.split("/")[4])
         self.downloads.append(blob_id)
         handler.reply(200, self.blobs[blob_id], {"Content-Type": "application/octet-stream"})
 
@@ -547,8 +548,11 @@ def test_an_attachment_bigger_than_announced_is_cut_off_while_reading(
     monkeypatch.setattr(jmap_mail, "MAX_ATTACHMENT_BYTES", 100)
     fake.blobs["B1"] = b"x" * 101
     fake.add("E1", attachments=[pdf_part("B1", 50)])
-    with pytest.raises(mailbox.MailError, match="too large"):
+    with pytest.raises(
+        mailbox.MailError, match=r"is more than 100 B, larger than the 100 B that can be read"
+    ) as raised:
         jmap_mail.get_attachment(acct, "E1", "1", guard=g)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
 
 
 @pytest.mark.parametrize("bad", ["0", "3", "-1", "x", ""])
@@ -701,7 +705,7 @@ async def test_the_answers_have_the_shape_of_the_imap_ones(
             attachments=[("report.pdf", "application/pdf", pdf), ("a.txt", "text/plain", b"hi")],
         )
     )
-    imap_hits = await tools.CALL_HANDLERS["mail_search"]({})
+    imap_hits = await tools.CALL_HANDLERS["mail_search"]({"text": "look"})
     imap_mail = await tools.CALL_HANDLERS["mail_get"]({"id": imap_hits[0]["id"]})
     imap_folders = await tools.CALL_HANDLERS["mail_list_folders"]({})
     imap_att = mailbox.get_attachment(mailbox.Account.from_env(os.environ), imap_hits[0]["id"], "2")
@@ -710,7 +714,10 @@ async def test_the_answers_have_the_shape_of_the_imap_ones(
     fake.add("E1", subject="Invoice 7", attachments=[pdf_part("B1", len(pdf)), txt])
     fake.blobs["B1"], fake.blobs["B2"] = pdf, b"hi"
     acct = mailbox.Account.from_fields(fake.login())
-    jmap_hits = jmap_mail.search(acct, guard=g)
+    fake.snippets["E1"] = "please have a <mark>look</mark>"
+    jmap_hits = jmap_mail.search(acct, text="look", guard=g)
+    # `snippet` is JMAP's own addition, only with a text filter.
+    assert jmap_hits[0].pop("snippet") == "please have a look"
     jmap_got = jmap_mail.get(acct, "E1", guard=g)
     jmap_folders = jmap_mail.list_folders(acct, guard=g)
     jmap_att = jmap_mail.get_attachment(acct, "E1", "2", guard=g)
@@ -729,3 +736,37 @@ async def test_the_answers_have_the_shape_of_the_imap_ones(
     assert {k: v for k, v in jmap_att.items() if k != "id"} == {
         k: v for k, v in imap_att.items() if k != "id"
     }
+
+
+def test_a_blob_id_is_percent_encoded_into_the_download_url(
+    jmap_mail: ModuleType, acct: Any, g: Any, fake: FakeJmap
+) -> None:
+    fake.blobs["B/1 x?"] = b"odd"
+    fake.add("E1", attachments=[pdf_part("B/1 x?", 3)])
+    assert jmap_mail.get_attachment(acct, "E1", "1", guard=g)["data"] == b"odd"
+    (download,) = [r for r in fake.server.requests if "/download/" in r.path]
+    assert download.path.startswith("/jmap/download/A1/B%2F1%20x%3F/blob?")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["text/html\r\nX-Evil: 1", "a pdf file", "application/pdf; name=x", "", None, 7, "/pdf"],
+)
+def test_an_attachment_type_that_is_not_a_media_type_is_octet_stream(
+    jmap_mail: ModuleType, acct: Any, g: Any, fake: FakeJmap, bad: Any
+) -> None:
+    fake.blobs["B1"] = b"%PDF"
+    fake.add("E1", attachments=[{**pdf_part(name="x"), "type": bad}])
+    listed = jmap_mail.get(acct, "E1", guard=g)["attachments"]
+    assert listed[0]["type"] == "application/octet-stream"
+    got = jmap_mail.get_attachment(acct, "E1", "1", guard=g)
+    assert got["type"] == "application/octet-stream" and "text" not in got
+
+
+def test_without_an_inbox_role_a_folder_named_inbox_in_any_case_is_used(
+    jmap_mail: ModuleType, acct: Any, g: Any, fake: FakeJmap
+) -> None:
+    fake.mailboxes[0]["role"] = None
+    fake.mailboxes[0]["name"] = "Inbox"
+    jmap_mail.search(acct, folder="INBOX", guard=g)
+    assert fake.args("Email/query")["filter"]["inMailbox"] == "M1"

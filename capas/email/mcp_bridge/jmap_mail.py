@@ -180,10 +180,15 @@ def _fetch_folders(
 
 def _resolve(folders: Sequence[Mapping[str, Any]], folder: str) -> str:
     """The mailbox id for `folder`: INBOX (in any case) is the mailbox with
-    the inbox role; any other name is the full path, case-sensitive."""
+    the inbox role, else one named INBOX in any case; any other name is the
+    full path, case-sensitive."""
     if folder.upper() == "INBOX":
         for found in folders:
             if found["role"] == "inbox":
+                return str(found["id"])
+        # No mailbox has the inbox role: one named INBOX, in any case.
+        for found in folders:
+            if str(found["name"]).upper() == "INBOX":
                 return str(found["id"])
     for found in folders:
         if found["name"] == folder:
@@ -437,8 +442,13 @@ class _Part:
         return name if isinstance(name, str) else None
 
     def get_content_type(self) -> str:
+        """The part's media type when it is a well-formed `type/subtype`;
+        anything else the server sends (free text, line breaks) is
+        `application/octet-stream`."""
         mime = self.part.get("type")
-        return mime.strip().lower() if isinstance(mime, str) and mime.strip() else "text/plain"
+        if isinstance(mime, str) and jmap._MIME_TYPE.fullmatch(mime):
+            return mime.lower()
+        return "application/octet-stream"
 
     def get_content_maintype(self) -> str:
         return self.get_content_type().partition("/")[0]
@@ -502,6 +512,16 @@ def get(account: Account, mail_id: str, *, guard: Guard | None = None) -> dict[s
     }
 
 
+def _too_large(size: int | None) -> str:
+    """The IMAP wording for an attachment over the limit; `size` is None
+    when only reading showed it is larger than the server said."""
+    shown = _size(size) if size is not None else f"more than {_size(MAX_ATTACHMENT_BYTES)}"
+    return (
+        f"This attachment is {shown}, larger than the "
+        f"{_size(MAX_ATTACHMENT_BYTES)} that can be read."
+    )
+
+
 def get_attachment(
     account: Account, mail_id: str, attachment_id: str, *, guard: Guard | None = None
 ) -> dict[str, Any]:
@@ -526,14 +546,21 @@ def get_attachment(
         ) from None
     size = _int(part.part.get("size"))
     if size > MAX_ATTACHMENT_BYTES:
-        raise MailError(
-            f"This attachment is {_size(size)}, larger than the "
-            f"{_size(MAX_ATTACHMENT_BYTES)} that can be read."
-        )
+        raise MailError(_too_large(size))
     blob_id = part.part.get("blobId")
     if not isinstance(blob_id, str) or not blob_id:
         raise MailError("The JMAP server gave no content for this attachment.")
-    data = jmap.download(client, session, account_id, blob_id, max_bytes=MAX_ATTACHMENT_BYTES)
+    failure: MailError | None = None
+    data = b""
+    try:
+        data = jmap.download(client, session, account_id, blob_id, max_bytes=MAX_ATTACHMENT_BYTES)
+    except MailError as exc:
+        if "too large" not in str(exc):
+            raise
+        failure = MailError(_too_large(None))
+    if failure is not None:
+        # Raised outside the handler: no cause and no context.
+        raise failure
     mime = part.get_content_type()
     result: dict[str, Any] = {
         "id": mail_id,
