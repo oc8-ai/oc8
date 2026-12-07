@@ -18,7 +18,12 @@ guard refuses it, and the LLM path answers with a local model only. If there
 is none, every answer is ``None``.
 
 `decide()` never raises for a provider or model problem and never waits more
-than `TOTAL_TIMEOUT_S`: what is not answered by then is ``None``. It is never
+than `TOTAL_TIMEOUT_S` for the network: what is not answered by then is
+``None``. The caller's session is safe from it: all database work (settings,
+the model, its key, address and budget, the LLM fallback model) happens
+before the deadline, each part in a savepoint, and the LLM path, which
+writes and may be cut off, runs in a session of its own. A caller's
+cancellation propagates. It is never
 a hard security decision. It raises `ValueError` only for invalid arguments.
 
 Every call writes one audit event (``category="decision"``) with the purpose,
@@ -41,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import append_event
 from oc8.config import get_settings
+from oc8.db.session import tenant_session
 from oc8.decide.llm import LlmOutcome, answer_with_llm, fallback_model
 from oc8.decide.types import (
     MAX_CONTEXT_CHARS,
@@ -53,7 +59,7 @@ from oc8.decide.types import (
 )
 from oc8.metering.provider_budget import check_provider_budget
 from oc8.metering.usage import record_usage
-from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
+from oc8.modelrouter.keys import decision_base_url, resolve_model_key
 from oc8.modelrouter.registry import build_decision_adapter, decision_provider_entry
 from oc8.modelrouter.router import (
     ClassificationViolation,
@@ -133,15 +139,6 @@ async def configured_decision_model(
     return cfg
 
 
-async def _base_url(db: AsyncSession, cfg: m.ModelConfig, tenant_id: uuid.UUID) -> str | None:
-    stored = (cfg.params or {}).get("base_url")
-    if stored:
-        return str(stored)
-    return await resolve_model_base_url(
-        db, tenant_id=tenant_id, provider=cfg.provider, credential_id=cfg.credential_id
-    )
-
-
 @dataclass
 class _Run:
     answers: dict[str, Answer | None]
@@ -160,146 +157,138 @@ class _Run:
     timed_out: bool = False
 
 
-async def _ask_decision_model(
+@dataclass
+class _Plan:
+    """What the database decided before the deadline starts counting
+    network time: the settings, the decision request (unguarded) and the
+    model the LLM path asks."""
+
+    settings: dict[str, Any] = field(default_factory=dict)
+    request: DecisionRequest | None = None
+    truncated: bool = False
+    llm_config: m.ModelConfig | None = None
+    llm_ready: bool = False
+
+
+async def _plan_decision(
     db: AsyncSession,
-    cfg: m.ModelConfig,
+    run: _Run,
+    plan: _Plan,
     *,
     tenant_id: uuid.UUID,
+    context: str,
+    questions: dict[str, Question],
+    contains_restricted: bool,
+) -> None:
+    """Settings, the decision model, its key, address and budget. Database
+    only; raises what the database raises."""
+    org = await db.get(m.Organization, tenant_id)
+    plan.settings = dict(org.settings or {}) if org is not None else {}
+    cfg = await configured_decision_model(db, tenant_id=tenant_id, settings=plan.settings)
+    if cfg is None:
+        return
+    entry = decision_provider_entry(cfg.provider.strip())
+    assert entry is not None  # configured_decision_model checked it
+    run.decision_provider, run.decision_model = entry.canonical, cfg.model
+    cap = min(MAX_CONTEXT_CHARS, entry.max_context_chars or MAX_CONTEXT_CHARS)
+    text, plan.truncated = trim_middle(context, cap)
+    run.context_truncated = plan.truncated
+    budget = await check_provider_budget(db, tenant_id=tenant_id, provider=entry.canonical)
+    if budget.exhausted:
+        run.decision_refused = "budget"
+        return
+    plan.request = DecisionRequest(
+        provider=cfg.provider,
+        model=cfg.model,
+        context=text,
+        questions=questions,
+        tenant_id=tenant_id,
+        request_id=run.decision_request_id,
+        contains_restricted=contains_restricted,
+        base_url=await decision_base_url(
+            db,
+            tenant_id=tenant_id,
+            provider=cfg.provider,
+            credential_id=cfg.credential_id,
+            params=cfg.params,
+        ),
+        api_key=await resolve_model_key(
+            db, tenant_id=tenant_id, provider=cfg.provider, credential_id=cfg.credential_id
+        ),
+        locality=cfg.locality,
+    )
+
+
+async def _dispatch_decision(run: _Run, req: DecisionRequest) -> None:
+    """Guard, then call. No database. Every provider problem is recorded on
+    `run`, never raised; a timeout or a cancellation is."""
+    try:
+        # Before every dispatch: the address is checked again each time,
+        # and the adapter connects to the IP the guard pinned.
+        guarded = await get_model_router().guard_decision_async(req)
+        adapter = build_decision_adapter(
+            guarded.provider, get_settings(), guarded.base_url, guarded.api_key
+        )
+        run.decision = await adapter.decide(guarded)
+    except ClassificationViolation:
+        # This model may not see this content; the LLM path applies its own
+        # rules for restricted content.
+        run.decision_refused = "restricted"
+    except DecisionUnavailable:
+        # No answer at all (or the cloud refusal): no retry, the LLM path.
+        run.decision_refused = "unavailable"
+    except Exception as exc:
+        logger.warning("decision call %s failed: %s", run.decision_request_id, type(exc).__name__)
+        run.decision_refused = "error"
+
+
+async def _ask_llm_in_own_session(
+    *,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID | None,
+    model_config: m.ModelConfig | None,
     context: str,
     questions: dict[str, Question],
     contains_restricted: bool,
     request_id: uuid.UUID,
-) -> DecisionResult:
-    """One call, guarded right before dispatch. Raises what the guard or the
-    adapter raises."""
-    api_key = await resolve_model_key(
-        db, tenant_id=tenant_id, provider=cfg.provider, credential_id=cfg.credential_id
-    )
-    req = DecisionRequest(
-        provider=cfg.provider,
-        model=cfg.model,
-        context=context,
-        questions=questions,
-        tenant_id=tenant_id,
-        request_id=request_id,
-        contains_restricted=contains_restricted,
-        base_url=await _base_url(db, cfg, tenant_id),
-        api_key=api_key,
-        locality=cfg.locality,
-    )
-    # Before every dispatch: the address is checked again each time, and the
-    # adapter connects to the IP the guard pinned.
-    guarded = await get_model_router().guard_decision_async(req)
-    budget = await check_provider_budget(db, tenant_id=tenant_id, provider=guarded.provider)
-    if budget.exhausted:
-        raise _BudgetUsedUp
-    adapter = build_decision_adapter(
-        guarded.provider, get_settings(), guarded.base_url, guarded.api_key
-    )
-    return await adapter.decide(guarded)
+) -> LlmOutcome:
+    """The LLM path writes too (the fallback chain's audit events), and it
+    may be cut off by the deadline. It runs in a session of its own, so a
+    cancelled statement can never leave the caller's session unusable."""
+    async with tenant_session(tenant_id) as llm_db:
+        return await answer_with_llm(
+            llm_db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            model_config=model_config,
+            context=context,
+            questions=questions,
+            contains_restricted=contains_restricted,
+            request_id=request_id,
+        )
 
 
-class _BudgetUsedUp(Exception):
-    pass
+#: How long a cut-off LLM call may take to clean up its own session.
+_CLEANUP_S: Final = 2.0
 
 
-async def _run(
-    db: AsyncSession,
-    run: _Run,
-    *,
-    tenant_id: uuid.UUID,
-    purpose: str,
-    context: str,
-    questions: dict[str, Question],
-    agent: m.Agent | None,
-    model_config: m.ModelConfig | None,
-    contains_restricted: bool,
-    llm_fallback: bool,
-) -> None:
-    org = await db.get(m.Organization, tenant_id)
-    settings: dict[str, Any] = (org.settings or {}) if org is not None else {}
-    cfg = await configured_decision_model(db, tenant_id=tenant_id, settings=settings)
-    if cfg is None and not llm_fallback:
-        return
-
-    pending = list(questions)
-    if cfg is not None:
-        entry = decision_provider_entry(cfg.provider.strip())
-        assert entry is not None  # configured_decision_model checked it
-        cap = min(MAX_CONTEXT_CHARS, entry.max_context_chars or MAX_CONTEXT_CHARS)
-        text, truncated = trim_middle(context, cap)
-        run.context_truncated = truncated
-        run.decision_provider, run.decision_model = entry.canonical, cfg.model
-        try:
-            result = await _ask_decision_model(
-                db,
-                cfg,
-                tenant_id=tenant_id,
-                context=text,
-                questions=questions,
-                contains_restricted=contains_restricted,
-                request_id=run.decision_request_id,
-            )
-        except ClassificationViolation:
-            # This model may not see this content; the LLM path applies its
-            # own rules for restricted content.
-            run.decision_refused = "restricted"
-        except DecisionUnavailable:
-            # No answer at all (or the cloud refusal): no retry, the LLM path.
-            run.decision_refused = "unavailable"
-        except _BudgetUsedUp:
-            run.decision_refused = "budget"
-        except Exception as exc:
-            logger.warning(
-                "decision call %s failed: %s", run.decision_request_id, type(exc).__name__
-            )
-            run.decision_refused = "error"
-        else:
-            result = replace(result, context_truncated=truncated)
-            run.decision = result
-            threshold = _threshold(settings, purpose)
-            sure: set[str] = set()
-            for qid in questions:
-                answer = result.answers.get(qid)
-                if not isinstance(answer, Answer) or answer.path != "decision":
-                    continue
-                run.answers[qid] = answer
-                # A cut context is never trusted, however sure the model is.
-                if not truncated and answer.confidence >= threshold:
-                    sure.add(qid)
-            pending = [qid for qid in questions if qid not in sure]
-        if llm_fallback:
-            run.cascaded = list(pending)
-
-    if not pending or not llm_fallback:
-        return
-    llm_text, llm_truncated = trim_middle(context, MAX_CONTEXT_CHARS)
-    run.context_truncated = run.context_truncated or llm_truncated
-    chosen = await fallback_model(
-        db, tenant_id=tenant_id, agent=agent, explicit=model_config, restricted=contains_restricted
-    )
-    if (
-        contains_restricted
-        and chosen is None
-        and locality_for_provider(get_settings().default_model_provider) != "local"
-    ):
-        # No local model to ask: the router would refuse anyway.
-        run.llm_skipped = "no_local_model"
-        return
-    outcome = await answer_with_llm(
-        db,
-        tenant_id=tenant_id,
-        agent_id=agent.id if agent is not None else None,
-        model_config=chosen,
-        context=llm_text,
-        questions={qid: questions[qid] for qid in pending},
-        contains_restricted=contains_restricted,
-        request_id=run.llm_request_id,
-    )
-    run.llm = outcome
-    for qid, answer in outcome.answers.items():
-        if answer is not None:
-            run.answers[qid] = answer
+async def _within(deadline: float, coro: Any) -> Any:
+    """`coro` as a task until `deadline` (loop time). On time-out the task is
+    cancelled and given `_CLEANUP_S` to close its session, and `TimeoutError`
+    is raised. The caller's task is never cancelled for it, so a caller's
+    cancellation still propagates as it is."""
+    task = asyncio.ensure_future(coro)
+    remaining = deadline - asyncio.get_running_loop().time()
+    try:
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, remaining))
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if task in done:
+        return task.result()
+    task.cancel()
+    await asyncio.wait({task}, timeout=_CLEANUP_S)
+    raise TimeoutError
 
 
 async def _meter(
@@ -424,26 +413,112 @@ async def decide(
     validate_questions(questions)
 
     run = _Run(answers=dict.fromkeys(questions))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TOTAL_TIMEOUT_S
+    plan = _Plan()
+
+    # 1. The database, before any network call and outside the deadline:
+    #    a cancelled statement could leave the caller's session unusable.
+    #    Each part in a savepoint, so a failing statement is rolled back to
+    #    it and the caller's transaction stays usable.
     try:
-        async with asyncio.timeout(TOTAL_TIMEOUT_S):
-            await _run(
+        async with db.begin_nested():
+            await _plan_decision(
                 db,
                 run,
+                plan,
                 tenant_id=tenant_id,
-                purpose=purpose,
                 context=context,
                 questions=questions,
-                agent=agent,
-                model_config=model_config,
                 contains_restricted=contains_restricted,
-                llm_fallback=llm_fallback,
             )
-    except TimeoutError:
-        run.timed_out = True
-        logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
     except Exception as exc:
-        # Never a hard failure: what is not answered is None.
-        logger.warning("decide %s failed: %s", purpose, type(exc).__name__)
+        logger.warning("decide %s: no decision model: %s", purpose, type(exc).__name__)
+        plan.request = None
+        if run.decision_provider:
+            run.decision_refused = "error"
+    if llm_fallback:
+        try:
+            async with db.begin_nested():
+                plan.llm_config = await fallback_model(
+                    db,
+                    tenant_id=tenant_id,
+                    agent=agent,
+                    explicit=model_config,
+                    restricted=contains_restricted,
+                )
+            plan.llm_ready = True
+        except Exception as exc:
+            logger.warning("decide %s: no llm model: %s", purpose, type(exc).__name__)
+            run.llm_skipped = "error"
+
+    # 2. The decision model: network only, within the deadline.
+    if plan.request is not None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                await _dispatch_decision(run, plan.request)
+        except TimeoutError:
+            run.timed_out = True
+            logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
+
+    pending = list(questions)
+    if run.decision is not None:
+        result = replace(run.decision, context_truncated=plan.truncated)
+        run.decision = result
+        threshold = _threshold(plan.settings, purpose)
+        sure: set[str] = set()
+        for qid in questions:
+            answer = result.answers.get(qid)
+            if not isinstance(answer, Answer) or answer.path != "decision":
+                continue
+            # A cut context is never trusted, however sure the model is:
+            # without the LLM such an answer is no answer.
+            if plan.truncated:
+                if llm_fallback:
+                    run.answers[qid] = answer
+                continue
+            run.answers[qid] = answer
+            if answer.confidence >= threshold:
+                sure.add(qid)
+        pending = [qid for qid in questions if qid not in sure]
+    if run.decision_provider and llm_fallback:
+        run.cascaded = list(pending)
+
+    # 3. The LLM: in a session of its own, within what is left.
+    if pending and llm_fallback and plan.llm_ready and not run.timed_out:
+        if (
+            contains_restricted
+            and plan.llm_config is None
+            and locality_for_provider(get_settings().default_model_provider) != "local"
+        ):
+            # No local model to ask: the router would refuse anyway.
+            run.llm_skipped = "no_local_model"
+        else:
+            llm_text, llm_truncated = trim_middle(context, MAX_CONTEXT_CHARS)
+            run.context_truncated = run.context_truncated or llm_truncated
+            try:
+                outcome = await _within(
+                    deadline,
+                    _ask_llm_in_own_session(
+                        tenant_id=tenant_id,
+                        agent_id=agent.id if agent is not None else None,
+                        model_config=plan.llm_config,
+                        context=llm_text,
+                        questions={qid: questions[qid] for qid in pending},
+                        contains_restricted=contains_restricted,
+                        request_id=run.llm_request_id,
+                    ),
+                )
+            except TimeoutError:
+                run.timed_out = True
+                logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
+            except Exception as exc:
+                logger.warning("decide %s: llm path failed: %s", purpose, type(exc).__name__)
+            else:
+                run.llm = outcome
+                for qid, answer in outcome.answers.items():
+                    if answer is not None:
+                        run.answers[qid] = answer
     await _meter(db, run, tenant_id=tenant_id, agent=agent)
     await _audit(
         db,

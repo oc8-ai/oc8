@@ -33,7 +33,11 @@ from oc8.credentials.service import (
     CredentialNotFound,
     resolve_credential_field,
 )
-from oc8.modelrouter.registry import canonical_decision_provider, canonical_provider
+from oc8.modelrouter.registry import (
+    canonical_decision_provider,
+    canonical_provider,
+    decision_provider_entry,
+)
 from oc8.oauth.errors import OAuthError
 from oc8.oauth.tokens import get_access_token
 
@@ -196,3 +200,29 @@ async def resolve_model_base_url(
         return None
     value = (row.field_values or {}).get("base_url")
     return str(value) if value else None
+
+
+async def decision_base_url(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    provider: str,
+    credential_id: uuid.UUID | None = None,
+    params: dict[str, object] | None = None,
+) -> str | None:
+    """The address a decision model is called at: the provider's fixed URL,
+    else a stored ``params["base_url"]``, else its credential's. One rule for
+    the catalog's save-time check and for every dispatch, so the two can
+    never judge different addresses. None for a name that is not a decision
+    provider."""
+    entry = decision_provider_entry(provider.strip())
+    if entry is None:
+        return None
+    if entry.fixed_base_url:
+        return entry.fixed_base_url
+    stored = (params or {}).get("base_url")
+    if stored:
+        return str(stored)
+    return await resolve_model_base_url(
+        db, tenant_id=tenant_id, provider=entry.canonical, credential_id=credential_id
+    )

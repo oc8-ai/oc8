@@ -77,4 +77,17 @@ describe("ModelPicker", () => {
     expect(screen.getByLabelText(/model tag/i)).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /auto/i })).toBeNull();
   });
+
+  it("never offers a decision provider in the connect-a-model form", () => {
+    const withDecision: ModelProviderDTO[] = [
+      { canonical: "typesafe", locality: "cloud", available: true, decision: true },
+      ...providers,
+    ];
+    renderWithClient(
+      <ModelPicker models={[]} providers={withDecision} selectedId="" onSelect={vi.fn()} />,
+    );
+    expect(screen.queryByRole("option", { name: /typesafe/i })).toBeNull();
+    const select = screen.getAllByRole("combobox")[0] as HTMLSelectElement;
+    expect(select.value).toBe("anthropic");
+  });
 });

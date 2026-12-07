@@ -359,3 +359,19 @@ async def test_adapter_sends_through_the_pinned_transport() -> None:
 
 async def test_typesafe_default_url_is_unchanged() -> None:
     assert TYPESAFE_BASE_URL == "https://api.typesafe.ai"
+
+
+async def test_a_login_in_the_base_url_is_refused_with_generic_text() -> None:
+    router = _router()
+    hosts = {**_HOSTS, "laya.lan": ["10.0.0.7"]}
+    with pytest.raises(ClassificationViolation) as local:
+        router.guard_decision(
+            _req(base_url="http://user:pw@laya.lan:8000"), resolver=_resolver(hosts)
+        )
+    assert str(local.value) == _NOT_APPROVED
+    with pytest.raises(DecisionUnavailable) as cloud:
+        router.guard_decision(
+            _req(base_url="https://user:pw@laya.example.com", locality="cloud"),
+            resolver=_resolver(hosts),
+        )
+    assert "pw" not in str(cloud.value) and "laya" not in str(cloud.value)

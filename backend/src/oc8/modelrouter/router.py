@@ -30,7 +30,12 @@ from oc8.modelrouter.types import (
     CompletionResult,
     ModelAdapter,
 )
-from oc8.net.outbound import OutboundBlocked, guard_outbound_url, local_decision_ip
+from oc8.net.outbound import (
+    OutboundBlocked,
+    base_url_has_login,
+    guard_outbound_url,
+    local_decision_ip,
+)
 from oc8.observability import record_model_latency
 
 if TYPE_CHECKING:
@@ -131,6 +136,11 @@ class TenantKeyRequired(RuntimeError):
 
 logger = logging.getLogger(__name__)
 
+CLOUD_DECISION_UNREACHABLE = (
+    "this address is not reachable for a cloud decision model; "
+    "a self-hosted model must be approved by the platform operator"
+)
+
 LOCAL_DECISION_NOT_APPROVED = (
     "local decision models need an endpoint the platform operator has approved "
     "(OC8_DECISION_LOCAL_ENDPOINTS)"
@@ -226,6 +236,7 @@ class ModelRouter:
         - Strict BYOK, as for chat: refused without a tenant key, checked
           first. A model that passed the local check above is exempt, as
           ollama is for chat.
+        - A base URL that carries a login is refused, with the generic text.
         - A cloud model's own base URL gets the outbound rules
           (`guard_outbound_url`): it must not reach an internal host.
 
@@ -237,6 +248,13 @@ class ModelRouter:
             raise DecisionUnavailable(f"'{req.provider}' is not a decision provider")
         canonical = entry.canonical
         url = entry.fixed_base_url or req.base_url
+        if url and base_url_has_login(url):
+            # httpx would send the login as Basic auth on every call. The
+            # text stays generic: the address is not the tenant's business.
+            logger.info("decision model on %r refused: a login in its base URL", canonical)
+            if req.locality == "local":
+                raise ClassificationViolation(LOCAL_DECISION_NOT_APPROVED)
+            raise DecisionUnavailable(CLOUD_DECISION_UNREACHABLE)
 
         if req.locality == "local":
             # Locality first: a model that proves local needs no tenant key.
@@ -268,10 +286,7 @@ class ModelRouter:
                 pinned = guard_outbound_url(url, resolver)
             except OutboundBlocked as exc:
                 logger.info("cloud decision model on %r refused: %s", canonical, exc)
-                raise DecisionUnavailable(
-                    "this address is not reachable for a cloud decision model; "
-                    "a self-hosted model must be approved by the platform operator"
-                ) from None
+                raise DecisionUnavailable(CLOUD_DECISION_UNREACHABLE) from None
         return replace(req, provider=canonical, base_url=url, pinned_ip=pinned)
 
     async def guard_decision_async(

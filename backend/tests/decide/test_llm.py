@@ -597,3 +597,14 @@ async def test_restricted_with_only_cloud_never_dispatches(
     assert outcome.answers == ALL_NONE
     assert outcome.provider is None
     assert dispatched == []
+
+
+async def test_llm_retry_error_still_reports_the_first_calls_usage(
+    app_session: AppSessionFactory, router: Any
+) -> None:
+    router([_result([], stop_reason="length"), RuntimeError("provider down")])
+    async with app_session(TENANT) as db:
+        outcome = await _ask(db)
+    assert outcome.answers == ALL_NONE
+    assert outcome.usage == Usage(tokens_in=120, tokens_out=40)
+    assert (outcome.provider, outcome.model) == ("ollama", "mistral:latest")

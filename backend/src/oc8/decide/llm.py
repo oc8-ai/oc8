@@ -208,6 +208,9 @@ async def answer_with_llm(
     ]
     tools = [_tool(questions)]
     usage = Usage()
+    # Who answered the first call: a retry that fails still leaves its
+    # tokens spent, and they are metered under this provider and model.
+    first: tuple[str | None, str | None] = (None, None)
     try:
         primary = await fallback_model(
             db,
@@ -236,6 +239,7 @@ async def answer_with_llm(
         budget = _max_tokens(questions)
         result = await ask(budget)
         usage = result.usage
+        first = (result.provider, result.model)
         retry_budget = min(MAX_MAX_TOKENS, budget * 2)
         if _cut_off(result) and retry_budget > budget:
             # Once, like the runtimes' length retry (`truncated_without_answer`).
@@ -244,7 +248,7 @@ async def answer_with_llm(
     except Exception as exc:
         # The type only: a provider's message may quote the request.
         logger.warning("decision llm call %s failed: %s", request_id, type(exc).__name__)
-        return LlmOutcome(none, usage, None, None)
+        return LlmOutcome(none, usage, *first)
 
     if _cut_off(result):
         # Never a partial answer.

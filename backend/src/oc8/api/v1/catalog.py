@@ -28,7 +28,7 @@ from oc8.modelrouter.auto_router import (
     is_auto_config,
 )
 from oc8.modelrouter.discovery import DiscoveryError, discover_models
-from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
+from oc8.modelrouter.keys import decision_base_url, resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import (
     DECISION_PROVIDERS,
     MIN_CONTEXT_WINDOW,
@@ -38,7 +38,7 @@ from oc8.modelrouter.registry import (
     provider_infos,
     resolve_provider,
 )
-from oc8.modelrouter.router import LOCAL_DECISION_NOT_APPROVED
+from oc8.modelrouter.router import CLOUD_DECISION_UNREACHABLE, LOCAL_DECISION_NOT_APPROVED
 from oc8.modelrouter.speech import (
     CAPABILITY_KEY,
     CHAT,
@@ -446,10 +446,34 @@ async def _check_capability(
     return capability
 
 
-_CLOUD_DECISION_UNREACHABLE = (
-    "this address is not reachable for a cloud decision model; a self-hosted model "
-    "must be approved by the platform operator"
-)
+async def _check_credential_kind(
+    db: DbSession, tenant_id: uuid.UUID, canon: str, credential_id: str | None
+) -> None:
+    """A model's bound credential must be its provider's kind: a decision
+    model's `{canonical}_api_key`, and never a decision provider's for a chat
+    model. Otherwise a key (and a base URL) meant for one provider would be
+    sent to another."""
+    if not credential_id or canon == AUTO_PROVIDER:
+        return
+    try:
+        row = await db.get(m.Credential, uuid.UUID(credential_id))
+    except ValueError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown credential") from None
+    if row is None or row.tenant_id != tenant_id:
+        return  # resolve_model_key treats it as no key, as before
+    kind = row.credential_type
+    decision_kinds = {f"{e.canonical}_api_key" for e in DECISION_PROVIDERS}
+    if decision_provider_entry(canon) is not None:
+        if kind != f"{canon}_api_key":
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"this credential is not a {canon} credential",
+            )
+    elif kind in decision_kinds:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "a decision provider's credential cannot serve a chat model",
+        )
 
 
 async def _check_decision(
@@ -469,8 +493,12 @@ async def _check_decision(
         credential_id = uuid.UUID(body.credential_id) if body.credential_id else None
     else:
         credential_id = cfg.credential_id
-    url = entry.fixed_base_url or await resolve_model_base_url(
-        db, tenant_id=tenant_id, provider=canon, credential_id=credential_id
+    url = await decision_base_url(
+        db,
+        tenant_id=tenant_id,
+        provider=canon,
+        credential_id=credential_id,
+        params=cfg.params if cfg is not None else None,
     )
     if url and base_url_has_login(url):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, LOGIN_IN_BASE_URL)
@@ -495,7 +523,7 @@ async def _check_decision(
             await asyncio.to_thread(guard_outbound_url, url)
         except OutboundBlocked:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, _CLOUD_DECISION_UNREACHABLE
+                status.HTTP_422_UNPROCESSABLE_ENTITY, CLOUD_DECISION_UNREACHABLE
             ) from None
 
 
@@ -588,6 +616,7 @@ async def create_model(
 ) -> ModelDTO:
     canon, model = await _validated(body, db, _p.tenant_id)
     capability = await _check_capability(db, _p.tenant_id, canon, body)
+    await _check_credential_kind(db, _p.tenant_id, canon, body.credential_id)
     if capability == DECISION:
         await _check_decision(db, _p.tenant_id, canon, body)
     elif body.used_for_decisions:
@@ -685,6 +714,14 @@ async def update_model(
     was_auto = is_auto_config(cfg)
     canon, model = await _validated(body, db, _p.tenant_id, cfg)
     capability = await _check_capability(db, _p.tenant_id, canon, body, cfg)
+    await _check_credential_kind(
+        db,
+        _p.tenant_id,
+        canon,
+        body.credential_id
+        if "credential_id" in body.model_fields_set
+        else (str(cfg.credential_id) if cfg.credential_id else None),
+    )
     if capability == DECISION:
         await _check_decision(db, _p.tenant_id, canon, body, cfg)
     elif body.used_for_decisions:

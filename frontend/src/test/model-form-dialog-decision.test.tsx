@@ -167,6 +167,46 @@ describe("Model form dialog for a decision model", () => {
   });
 });
 
+async function createThroughWizard() {
+  fireEvent.click(screen.getAllByRole("button", { name: /add model provider/i })[0]);
+  const tile = screen.getByRole("button", { name: /^. typesafe(cloud|local)/ });
+  const wizard = tile.closest(".shadow-2xl")!;
+  fireEvent.click(tile);
+  fireEvent.click(within(wizard as HTMLElement).getByRole("button", { name: /continue/i }));
+  fireEvent.change(within(wizard as HTMLElement).getByPlaceholderText("llama3.1:8b"), {
+    target: { value: "jev-latest" },
+  });
+  fireEvent.click(within(wizard as HTMLElement).getByRole("button", { name: /continue/i }));
+  fireEvent.click(within(wizard as HTMLElement).getByRole("button", { name: /add model/i }));
+  await waitFor(() => expect(createModelMutateAsync).toHaveBeenCalled());
+  return createModelMutateAsync.mock.calls[0][0] as ModelWriteBody;
+}
+
+describe("Add-provider wizard with a decision provider", () => {
+  beforeEach(() => {
+    credentialsMock.mockReset().mockReturnValue({ data: [] });
+    providersMock.mockReset().mockReturnValue({ data: PROVIDERS });
+    modelPricesMock.mockReset().mockReturnValue({ data: [] });
+    createModelMutateAsync.mockReset().mockResolvedValue({});
+  });
+
+  it("makes the first decision model the organisation's decision model", async () => {
+    modelsMock.mockReset().mockReturnValue({ data: [] });
+    renderPage();
+    const body = await createThroughWizard();
+    expect(body.capability).toBe("decision");
+    expect(body.usedForDecisions).toBe(true);
+  });
+
+  it("leaves an existing decision model in place", async () => {
+    modelsMock.mockReset().mockReturnValue({ data: [model({ usedForDecisions: true })] });
+    renderPage();
+    const body = await createThroughWizard();
+    expect(body.capability).toBe("decision");
+    expect(body.usedForDecisions).toBeUndefined();
+  });
+});
+
 describe("chat pickers", () => {
   it("never list a decision model", () => {
     const models = [model({ id: "d1" }), model({ id: "c1", capability: "chat" })];

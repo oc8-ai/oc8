@@ -637,7 +637,13 @@ export function ModelsPage() {
 
       <ModelPricingPanel />
 
-      {wizardOpen && <AddProviderWizard includeDecision onClose={() => setWizardOpen(false)} />}
+      {wizardOpen && (
+        <AddProviderWizard
+          includeDecision
+          hasDecisionModel={models.some((m) => m.usedForDecisions)}
+          onClose={() => setWizardOpen(false)}
+        />
+      )}
       {ConfirmDialog}
     </div>
   );
@@ -1761,11 +1767,14 @@ export function AddProviderWizard({
   onClose,
   onCreated,
   includeDecision = false,
+  hasDecisionModel = false,
 }: {
   onClose: () => void;
   /** Also offer decision providers (oc8.decide); their model is created as a
    * decision model. Off where the wizard picks a chat or agent model. */
   includeDecision?: boolean;
+  /** The tenant already has a decision model: a new one does not replace it. */
+  hasDecisionModel?: boolean;
   /** Called with the newly created model right before onClose -- lets a
    * caller (e.g. onboarding's AgentModelStep) select it immediately instead
    * of waiting for the models list to refetch. */
@@ -1825,7 +1834,13 @@ export function AddProviderWizard({
         displayName: displayName.trim() || undefined,
         credentialId: credentialId || undefined,
         ...(provider.decision
-          ? { capability: "decision" as const, chatEnabled: false, usedByCopilot: false }
+          ? {
+              capability: "decision" as const,
+              chatEnabled: false,
+              usedByCopilot: false,
+              // The tenant's first decision model is the one decisions use.
+              ...(hasDecisionModel ? {} : { usedForDecisions: true }),
+            }
           : {}),
       });
       toast.success(t(`${modelTag} added`, `${modelTag} hinzugefügt`), {

@@ -275,3 +275,55 @@ async def test_catalog_providers_list_decision_providers(
     assert set(decision) == {"typesafe", "decision_compatible"}
     assert decision["decision_compatible"]["selfHosted"] is True
     assert all(p["locality"] == "cloud" for p in decision.values())
+
+
+async def test_catalog_used_for_decisions_on_a_chat_model_is_refused(
+    app_session: AppSessionFactory, client: AsyncClient
+) -> None:
+    tenant = await _org(app_session)
+    r = await client.post(
+        "/api/v1/models",
+        json={
+            "provider": "ollama",
+            "model": "llama3",
+            "locality": "local",
+            "usedForDecisions": True,
+        },
+        headers=_headers(tenant),
+    )
+    assert r.status_code == 422, r.text
+    assert "decision" in r.json()["detail"]
+
+
+async def test_catalog_refuses_a_credential_of_the_wrong_kind(
+    app_session: AppSessionFactory, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config.get_settings(), "decision_local_endpoints", "")
+    tenant = await _org(app_session)
+    h = _headers(tenant)
+    laya = await _laya(app_session, tenant, "https://laya.example.com")
+    # A decision model bound to another provider's credential type.
+    r = await client.post("/api/v1/models", json={**_JEV, "credentialId": str(laya)}, headers=h)
+    assert r.status_code == 422, r.text
+    assert "credential" in r.json()["detail"]
+    # A chat model bound to a decision provider's credential.
+    r = await client.post(
+        "/api/v1/models",
+        json={"provider": "openai_compatible", "model": "m", "credentialId": str(laya)},
+        headers=h,
+    )
+    assert r.status_code == 422, r.text
+    assert "credential" in r.json()["detail"]
+    # Also on update.
+    r = await client.post(
+        "/api/v1/models",
+        json={"provider": "ollama", "model": "llama3", "locality": "local"},
+        headers=h,
+    )
+    model_id = r.json()["id"]
+    r = await client.patch(
+        f"/api/v1/models/{model_id}",
+        json={"provider": "openai_compatible", "model": "m", "credentialId": str(laya)},
+        headers=h,
+    )
+    assert r.status_code == 422, r.text

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.config import get_settings
@@ -435,7 +435,7 @@ async def test_decide_trims_context_to_the_provider_cap_and_cascades(
     )
     monkeypatch.setattr(
         service,
-        "_base_url",
+        "decision_base_url",
         _const("https://laya.example.com"),  # skip the credential lookup
     )
     monkeypatch.setattr(ModelRouter, "guard_decision", lambda self, req, resolver=None: req)
@@ -591,3 +591,200 @@ async def test_decide_refuses_invalid_questions(app_session: AppSessionFactory) 
                 context="x",
                 questions={},
             )
+
+
+# ---------------------------------------------------------------- fix round
+
+
+async def test_decide_timeout_during_a_db_bound_llm_call_keeps_the_callers_session(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """The deadline fires while the LLM path is inside a database statement.
+    The caller's session must still run a query and commit."""
+    monkeypatch.setattr(service, "TOTAL_TIMEOUT_S", 0.5)
+    tenant, _ = await _tenant(app_session)
+    seen: list[Any] = []
+
+    async def slow_llm(db: Any, **kwargs: Any) -> LlmOutcome:
+        seen.append(db)
+        await db.execute(text("SELECT pg_sleep(30)"))
+        raise AssertionError("not reached")
+
+    _install(monkeypatch, None, _FakeLlm({}))
+    monkeypatch.setattr(service, "answer_with_llm", slow_llm)
+
+    started = time.monotonic()
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+        assert answers == {"q1": None, "q2": None}
+        assert seen and seen[0] is not db
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+    assert time.monotonic() - started < 10
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["timed_out"] is True
+
+
+async def test_decide_db_error_leaves_the_callers_transaction_usable(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+
+    async def broken_key(db: Any, **_k: Any) -> str:
+        await db.execute(text("SELECT * FROM no_such_table_for_decide"))
+        raise AssertionError("not reached")
+
+    monkeypatch.setattr(service, "resolve_model_key", broken_key)
+    llm = _FakeLlm({"q1": _yes(0.9, "llm")})
+    _install(monkeypatch, _FakeAdapter({}), llm)
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+    assert answers["q1"] is not None and answers["q1"].path == "llm"
+    assert len(await _audits(app_session, tenant)) == 1
+
+
+async def test_decide_without_llm_fallback_drops_answers_from_a_cut_context(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(
+        app_session, decision={"provider": "decision_compatible", "model": "laya-auto"}
+    )
+    monkeypatch.setattr(service, "decision_base_url", _const("https://laya.example.com"))
+    monkeypatch.setattr(ModelRouter, "guard_decision", lambda self, req, resolver=None: req)
+    adapter = _FakeAdapter({"q1": _yes(0.99), "q2": _choice("OPT-sales", 0.99)})
+    _install(monkeypatch, adapter, _FakeLlm({}))
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context="x" * 5000,
+            questions=QUESTIONS,
+            llm_fallback=False,
+        )
+    assert len(adapter.calls) == 1
+    assert answers == {"q1": None, "q2": None}
+
+
+async def test_restricted_through_the_real_router_uses_the_agents_local_fallback(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """A cloud decision model, restricted content and an agent pinned to a
+    cloud model whose fallback is local: the real `fallback_model` and the
+    real router send it to the local model only."""
+    from oc8.decide import llm as llm_module
+    from oc8.modelrouter.types import CompletionResult, ToolCall
+
+    tenant, _ = await _tenant(app_session, decision={"locality": "cloud"})
+    local = await _model(app_session, tenant, "ollama", "qwen-small", "local")
+    async with app_session(tenant) as db:
+        cloud = m.ModelConfig(
+            tenant_id=tenant,
+            provider="openai",
+            model="gpt-4o",
+            locality="cloud",
+            fallbacks=[str(local.id)],
+        )
+        db.add(cloud)
+        await db.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="Responder")
+        db.add(agent)
+        await db.flush()
+
+    async def fake_resolve_version(_db: Any, run: Any, _agent: Any) -> dict[str, Any]:
+        return {"model_config_id": str(cloud.id)}
+
+    monkeypatch.setattr(llm_module, "resolve_version", fake_resolve_version)
+
+    def no_decision_adapter(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("restricted content reached the cloud decision model")
+
+    monkeypatch.setattr(service, "build_decision_adapter", no_decision_adapter)
+
+    class _Ollama:
+        provider = "ollama"
+
+        def __init__(self) -> None:
+            self.calls: list[Any] = []
+
+        async def complete(self, req: Any) -> CompletionResult:
+            self.calls.append(req)
+            return CompletionResult(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="submit_decisions",
+                        arguments={
+                            "q1": {"probability": 0.9},
+                            "q2": {"choice": "OPT-sales", "confidence": 0.9},
+                        },
+                    )
+                ],
+                usage=Usage(tokens_in=10, tokens_out=5),
+                stop_reason="tool_use",
+                provider="ollama",
+                model=req.model,
+            )
+
+    ollama = _Ollama()
+    built: list[str] = []
+    real = ModelRouter(get_settings())
+
+    def adapter(canonical: str, *, base_url: Any = None, api_key: Any = None) -> Any:
+        built.append(canonical)
+        if canonical != "ollama":
+            raise AssertionError(f"restricted content reached {canonical}")
+        return ollama
+
+    monkeypatch.setattr(real, "_adapter", adapter)
+    monkeypatch.setattr(llm_module, "get_model_router", lambda: real)
+
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            agent=agent,
+            contains_restricted=True,
+        )
+    assert built == ["ollama"]
+    assert [c.model for c in ollama.calls] == ["qwen-small"]
+    assert answers["q1"] is not None and answers["q1"].path == "llm"
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["decision_refused"] == "restricted"
+
+
+async def test_decide_lets_cancellation_through(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+    async with app_session(tenant) as db:
+        task = asyncio.create_task(
+            decide(
+                db,
+                tenant_id=tenant,
+                purpose="trigger.precondition",
+                context=CONTEXT,
+                questions=QUESTIONS,
+            )
+        )
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
