@@ -4268,6 +4268,9 @@ msgstr "Sidste handling"
 msgid "Last checked {time}"
 msgstr ""
 
+msgid "Last message {time}"
+msgstr ""
+
 msgid "Last permission check: {when} · {status}"
 msgstr ""
 
@@ -5219,6 +5222,11 @@ msgstr ""
 
 msgid "No member has connected an account yet."
 msgstr ""
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "No message yet"
+msgstr "Endnu intet forbrug registreret."
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
