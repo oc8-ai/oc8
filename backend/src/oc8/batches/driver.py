@@ -139,9 +139,11 @@ async def _lock_row(db: AsyncSession, row_id: uuid.UUID) -> m.AgentBatchRow | No
 
 
 def _run_key(batch: m.AgentBatch, row: m.AgentBatchRow) -> str:
-    """One run per attempt of a row: a second start of the same attempt (two
-    recorders racing) reuses the first run."""
-    return f"batch:{batch.id}:{row.id}:{row.attempts}"
+    """One run per start of a row: a second start of the same one (two
+    recorders racing) reuses the first run. Counted by `runs_started`, not
+    `attempts`: a run the budget stopped gives its attempt back, and its
+    successor must not be taken for it."""
+    return f"batch:{batch.id}:{row.id}:{row.runs_started}"
 
 
 async def _counts(db: AsyncSession, batch_id: uuid.UUID, *, rehearsal: bool) -> dict[str, int]:
@@ -282,6 +284,7 @@ async def _enqueue(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow) 
         source = BATCH_SOURCE
     row.status = "running"
     row.attempts += 1
+    row.runs_started += 1
     row.agent_run_id = None
     key = _run_key(batch, row)
     await db.commit()
@@ -325,6 +328,7 @@ async def _put_back(db: AsyncSession, batch: m.AgentBatch, row: m.AgentBatchRow)
     if fresh.status == "running" and fresh.agent_run_id is None:
         fresh.status = "queued"
         fresh.attempts -= 1
+        fresh.runs_started -= 1
     if locked.status == "running":
         locked.status = "paused"
         locked.pause_reason = TENANT_INACTIVE
@@ -556,20 +560,22 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
     ctx = run.context or {}
     if await _stopped_by_budget(db, run):
         # Not a person's wait: set aside, the row would wait for ever. Its run
-        # is stopped and the row starts over on a fresh run (the attempt
-        # stays counted, so the next run gets a key of its own) once the
-        # budget allows; a trial row just fails.
+        # is stopped and the row starts over on a fresh run once the budget
+        # allows, without using up an attempt (`runs_started` still gives the
+        # next run a key of its own); a trial row just fails.
         from oc8.runtime.cancellation import record_operator_cancel
 
         await record_operator_cancel(
             db, run=run, principal=None, actor_id=None, actor_type="system"
         )
         row.agent_run_id = None
+        row.tokens += run_tokens(ctx.get("stepTimings") or [])
         if row.rehearsal:
             row.status = "failed"
             row.error = BUDGET_STOPPED
         else:
             row.status = "queued"
+            row.attempts -= 1
             if batch.status == "running":
                 batch.status = "paused"
                 batch.pause_reason = AGENT_PAUSED
@@ -872,7 +878,7 @@ async def sweep_batches(db: AsyncSession) -> None:
                         ":",
                         m.AgentBatchRow.id,
                         ":",
-                        m.AgentBatchRow.attempts,
+                        m.AgentBatchRow.runs_started,
                     ),
                 )
                 .where(

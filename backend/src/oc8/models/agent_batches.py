@@ -82,7 +82,12 @@ class AgentBatchRow(Base, PkMixin, TenantMixin, TimestampMixin):
     error: Mapped[str | None] = mapped_column(Text)
     agent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    #: Runs the row used up, at most `MAX_ATTEMPTS`; a budget stop gives its
+    #: run back.
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    #: Runs the row was given (migration 0158): its runs' idempotency keys
+    #: count these, so a run given back never shares its key with the next.
+    runs_started: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
     __table_args__ = (
         UniqueConstraint("batch_id", "rehearsal", "row_index", name="uq_agent_batch_row_index"),

@@ -891,6 +891,50 @@ async def test_a_row_stopped_by_the_budget_goes_back_to_the_queue(
     assert runs[1].id != run.id
 
 
+async def test_a_budget_stop_costs_no_attempt_but_counts_its_tokens(
+    app_session: AppSessionFactory,
+) -> None:
+    """A row the budget stopped goes back without using one of its attempts,
+    and the tokens its run used count like those of any other ending. Its
+    next run still gets a key of its own: the stopped run, recorded late,
+    is not taken for the new one."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (stopped,) = await _runs(app_session, agent.tenant_id)
+    await _stop_by_the_budget(app_session, agent, stopped, tokens=7)
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].attempts, rows[0].tokens) == ("queued", 0, 7)
+    async with app_session(agent.tenant_id) as db:
+        assert await driver.tokens_used(db, batch_id) == 7
+
+    await _set_agent(app_session, agent, **_UNPAUSED)
+    await _resume(app_session, agent.tenant_id, batch_id)
+    runs = await _runs(app_session, agent.tenant_id)
+    assert len(runs) == 2
+    fresh = runs[1]
+    assert fresh.id != stopped.id
+    assert fresh.idempotency_key == f"batch:{batch_id}:{rows[0].id}:2"
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].attempts, rows[0].agent_run_id) == ("running", 1, fresh.id)
+
+    # The stopped run ends (its cancel honoured) and is recorded late: the
+    # row keeps its new run.
+    await _end(
+        app_session,
+        stopped,
+        state=RunState.INTERRUPTED,
+        tokens=0,
+        extra={"cancellation_kind": "operator_interrupted"},
+    )
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].agent_run_id, rows[0].tokens) == ("running", fresh.id, 7)
+
+    await _end(app_session, fresh, result={"Score": 3}, tokens=10)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].attempts, rows[0].tokens) == ("done", 1, 17)
+
+
 async def test_a_real_approval_wait_survives_a_budget_paused_agent(
     app_session: AppSessionFactory,
 ) -> None:
