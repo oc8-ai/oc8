@@ -10,6 +10,7 @@ import { MyWorkSheet } from "@/components/my-work-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { downloadBatch, downloadBatchSource, type BatchDownload } from "@/lib/api";
+import { useAuth } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import {
   MAX_TOKEN_CAP,
@@ -87,6 +88,7 @@ export function AgentBatchDetail({
 }) {
   const t = useT();
   const { data: batch, isError } = useAgentBatch(agentId, batchId);
+  const me = useAuth().data;
   const act = useBatchAction(agentId, batchId);
   const update = useUpdateBatch(agentId, batchId);
   const [filter, setFilter] = useState<BatchRowStatus | "">("");
@@ -177,6 +179,7 @@ export function AgentBatchDetail({
   const editable = batch.mayEdit && (batch.status === "draft" || batch.status === "ready");
   const hasOutput = batch.status !== "draft" && batch.status !== "rehearsing";
   const onlyWaiting = c.queued + c.running === 0 && c.waiting > 0;
+  const mine = !!me?.memberId && me.memberId === batch.createdBy.id;
   const total = rows.data?.totalCount ?? 0;
   const inputColumns = showAllInputs ? batch.columns : batch.columns.slice(0, INPUT_COLUMNS_SHOWN);
   const hiddenInputs = batch.columns.length - INPUT_COLUMNS_SHOWN;
@@ -426,7 +429,7 @@ export function AgentBatchDetail({
                       ))}
                       <td className="px-2 py-1 text-destructive">{r.error}</td>
                       <td className="px-2 py-1">
-                        <RunLink agentId={agentId} row={r} t={t} />
+                        <RunLink agentId={agentId} row={r} mine={mine} t={t} />
                       </td>
                     </tr>
                   ))}
@@ -463,10 +466,23 @@ export function AgentBatchDetail({
   );
 }
 
-function RunLink({ agentId, row, t }: { agentId: string; row: AgentBatchRow; t: Tr }) {
+function RunLink({
+  agentId,
+  row,
+  mine,
+  t,
+}: {
+  agentId: string;
+  row: AgentBatchRow;
+  /** The viewer created the batch: its questions are theirs to answer. */
+  mine: boolean;
+  t: Tr;
+}) {
   const [answering, setAnswering] = useState(false);
-  if (row.status === "waiting" && row.waitingOnId) {
+  if (mine && row.status === "waiting" && row.waitingOnId) {
     // The approval or question itself, in My work, without leaving the batch.
+    // Only for the creator: who else may decide an approval is not known
+    // here, so everyone else keeps the run's live log.
     return (
       <>
         <button
