@@ -21,8 +21,10 @@ base URL (e.g. ``http://laya.internal:8080``), registered as
 ``decision_compatible`` with the alias ``laya``. UNVERIFIED: only the README
 was read, not Laya's own OpenAPI document; the live check is Task 7.
 
-Its locality comes from the model config, not from this provider: a model
-marked ``local`` must also resolve to a private address (the router's guard)."""
+Its locality comes from the model config, not from this provider, and
+defaults to ``cloud``: a model is local only when an admin marks it so, and
+then it must also resolve to a private address (the router's guard). The
+registry caps its context at 2000 characters for Laya's 512-token input."""
 
 from __future__ import annotations
 

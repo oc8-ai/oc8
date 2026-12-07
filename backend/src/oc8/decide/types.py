@@ -16,9 +16,10 @@ This module imports nothing from the model router, so the router can import it."
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol, get_args
 
 QuestionKind = Literal["yes_no", "choice", "score"]
@@ -30,6 +31,9 @@ MIN_OPTIONS = 2
 MIN_LEVELS = 2
 MAX_LEVELS = 10
 MAX_INSTRUCTIONS_CHARS = 2000
+MAX_OPTION_CHARS = 200
+#: Question ids: lower-case letters, digits and underscores, 1-64 characters.
+QUESTION_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 _KINDS: frozenset[str] = frozenset(get_args(QuestionKind))
 
@@ -69,13 +73,14 @@ class DecisionRequest:
 
     provider: str
     model: str
-    context: str
+    #: Kept out of repr: it may hold restricted content.
+    context: str = field(repr=False)
     questions: dict[str, Question]
     tenant_id: uuid.UUID
     request_id: uuid.UUID
     contains_restricted: bool = False
     base_url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     locality: str = "cloud"
 
 
@@ -86,6 +91,8 @@ class DecisionResult:
     model: str
     #: Billable input tokens. Decision providers bill input only.
     tokens_in: int
+    #: Set by `decide()` when the context was cut to the provider's cap.
+    context_truncated: bool = False
 
 
 class DecisionAdapter(Protocol):
@@ -101,11 +108,11 @@ def validate_questions(questions: Mapping[str, Question]) -> None:
     if len(questions) > MAX_QUESTIONS:
         raise ValueError(f"at most {MAX_QUESTIONS} questions per call, got {len(questions)}")
     for qid, q in questions.items():
-        if not isinstance(qid, str) or not qid.strip():
-            raise ValueError("every question needs a non-empty id")
+        if not isinstance(qid, str) or not QUESTION_ID_RE.match(qid):
+            raise ValueError(f"question id {qid!r} must match {QUESTION_ID_RE.pattern}")
         if q.kind not in _KINDS:
             raise ValueError(f"question {qid!r}: unknown kind {q.kind!r}")
-        if not q.instructions.strip():
+        if not isinstance(q.instructions, str) or not q.instructions.strip():
             raise ValueError(f"question {qid!r}: instructions are required")
         if len(q.instructions) > MAX_INSTRUCTIONS_CHARS:
             raise ValueError(
@@ -116,8 +123,14 @@ def validate_questions(questions: Mapping[str, Question]) -> None:
                 raise ValueError(
                     f"question {qid!r}: a choice needs {MIN_OPTIONS}-{MAX_OPTIONS} options"
                 )
-            if any(not o.strip() for o in q.options) or len(set(q.options)) != len(q.options):
-                raise ValueError(f"question {qid!r}: options must be non-empty and distinct")
+            if any(not isinstance(o, str) or not o.strip() for o in q.options):
+                raise ValueError(f"question {qid!r}: options must be non-empty strings")
+            if any(len(o) > MAX_OPTION_CHARS for o in q.options):
+                raise ValueError(
+                    f"question {qid!r}: an option exceeds {MAX_OPTION_CHARS} characters"
+                )
+            if len(set(q.options)) != len(q.options):
+                raise ValueError(f"question {qid!r}: options must be distinct")
         if q.kind == "score" and not MIN_LEVELS <= q.levels <= MAX_LEVELS:
             raise ValueError(f"question {qid!r}: a score needs {MIN_LEVELS}-{MAX_LEVELS} levels")
 

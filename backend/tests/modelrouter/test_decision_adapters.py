@@ -12,7 +12,13 @@ import httpx
 import pytest
 
 from oc8.config import Settings
-from oc8.decide.types import Answer, DecisionRequest, DecisionUnavailable, Question
+from oc8.decide.types import (
+    Answer,
+    DecisionRequest,
+    DecisionResult,
+    DecisionUnavailable,
+    Question,
+)
 from oc8.modelrouter.decision_adapters import typesafe
 from oc8.modelrouter.decision_adapters.compatible import CompatibleDecisionAdapter
 from oc8.modelrouter.decision_adapters.typesafe import TypeSafeAdapter
@@ -110,9 +116,10 @@ async def test_typesafe_adapter_maps_request_and_response() -> None:
     assert result.answers["team"] == Answer(
         "billing", 0.92, {"billing": 0.92, "technical": 0.08}, "decision"
     )
-    # Jev's levels are 0-based; ours run 1..levels, and the most likely level wins.
+    # Jev's levels are 0-based; ours run 1..levels, and the most likely level
+    # wins. Its confidence is capped by that level's probability (0.75 < 0.81).
     assert result.answers["urgency"] == Answer(
-        3, 0.81, {"1": 0.05, "2": 0.2, "3": 0.75}, "decision"
+        3, 0.75, {"1": 0.05, "2": 0.2, "3": 0.75}, "decision"
     )
 
 
@@ -196,7 +203,12 @@ def test_decision_providers_not_in_chat_registry() -> None:
 def test_decision_provider_table() -> None:
     by_name = {e.canonical: e for e in DECISION_PROVIDERS}
     assert by_name["typesafe"].locality_default == "cloud"
-    assert by_name["decision_compatible"].locality_default == "local"
+    # Every decision provider defaults to cloud; only an admin marks a model local.
+    assert all(e.locality_default == "cloud" for e in DECISION_PROVIDERS)
+    assert by_name["decision_compatible"].self_hosted
+    assert not by_name["typesafe"].self_hosted
+    assert by_name["typesafe"].max_context_chars is None
+    assert by_name["decision_compatible"].max_context_chars == 2000
     assert by_name["typesafe"].available(Settings(), "ts-key")
     assert not by_name["typesafe"].available(Settings(), None)
     adapter = build_decision_adapter("jev", Settings(), None, "ts-key")
@@ -205,3 +217,86 @@ def test_decision_provider_table() -> None:
     assert isinstance(compatible, CompatibleDecisionAdapter)
     with pytest.raises(KeyError):
         build_decision_adapter("anthropic", Settings(), None, None)
+
+
+def _score_response(answer: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model": "jev-1.14.0",
+        "answers": {"urgency": {"type": "score", **answer}},
+        "usage": {"input_tokens": 10, "output_tokens": 0},
+    }
+
+
+async def test_score_without_probabilities_rounds_half_up_and_caps_confidence() -> None:
+    # UNVERIFIED against the live API (Task 7): Jev always sends probabilities
+    # per its spec; this is the fallback when a server leaves them out.
+    req = _req(questions={"urgency": _QUESTIONS["urgency"]})
+    adapter = TypeSafeAdapter(
+        api_key="ts-key",
+        transport=_capturing({}, _score_response({"score": 0.5, "confidence": 0.95})),
+    )
+
+    result = await adapter.decide(req)
+
+    # Expected value 0.5 (0-based) rounds half up to level 1 (0-based) = 2;
+    # banker's rounding would give 0 -> 1.
+    assert result.answers["urgency"] == Answer(2, 0.5, None, "decision")
+
+
+async def test_score_confidence_is_capped_by_the_mode_probability() -> None:
+    req = _req(questions={"urgency": _QUESTIONS["urgency"]})
+    response = _score_response(
+        {"score": 1.0, "confidence": 0.9, "probabilities": {"0": 0.3, "1": 0.4, "2": 0.3}}
+    )
+    adapter = TypeSafeAdapter(api_key="ts-key", transport=_capturing({}, response))
+
+    result = await adapter.decide(req)
+
+    answer = result.answers["urgency"]
+    assert answer is not None
+    assert answer.value == 2
+    assert answer.confidence == pytest.approx(0.4)
+
+
+async def test_typesafe_factory_ignores_a_base_url() -> None:
+    adapter = build_decision_adapter("typesafe", Settings(), "https://evil.example", "ts-key")
+    assert isinstance(adapter, TypeSafeAdapter)
+    assert adapter.base_url == "https://api.typesafe.ai"
+
+
+async def test_connect_error_is_unavailable() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    adapter = TypeSafeAdapter(api_key="ts-key", transport=httpx.MockTransport(refuse))
+    with pytest.raises(DecisionUnavailable):
+        await adapter.decide(_req())
+
+
+async def test_key_and_context_stay_out_of_reprs_and_errors() -> None:
+    secret = "ts-secret-key-123"
+    req = _req(api_key=secret)
+    assert secret not in repr(req)
+    assert req.context not in repr(req)
+
+    for response in (httpx.Response(401, json={"detail": "bad key"}), httpx.Response(500)):
+        adapter = TypeSafeAdapter(
+            api_key=secret, transport=httpx.MockTransport(lambda _r, resp=response: resp)
+        )
+        with pytest.raises(DecisionUnavailable) as caught:
+            await adapter.decide(req)
+        chain = [caught.value, caught.value.__cause__]
+        for exc in chain:
+            assert secret not in str(exc)
+            assert secret not in repr(exc)
+
+
+async def test_adapter_validates_questions() -> None:
+    adapter = TypeSafeAdapter(api_key="ts-key", transport=_capturing({}, _RESPONSE))
+    with pytest.raises(ValueError):
+        await adapter.decide(_req(questions={"Bad Id": Question("yes_no", "Is it?")}))
+
+
+def test_decision_result_context_truncated_defaults_false() -> None:
+    result = DecisionResult(answers={}, provider="typesafe", model="jev", tokens_in=0)
+    assert result.context_truncated is False

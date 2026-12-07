@@ -41,10 +41,16 @@ Mapping onto `oc8.decide.types`:
   k-1. The answer is the most likely level (argmax of ``probabilities``) + 1,
   not the rounded expected value: our scores are integers and the mode is
   the level the confidence speaks about. Probabilities are re-keyed to
-  ``"1".."levels"``. Without probabilities, ``round(score) + 1`` is used.
+  ``"1".."levels"``. The confidence is ``min(confidence, p[mode])``.
+  Without probabilities the level is ``score`` rounded half up, + 1, and the
+  confidence is capped at 0.5 so the cascade asks the LLM. UNVERIFIED: how
+  Jev's score confidence relates to the mode; Task 7's live check settles it.
 - Every answer goes through `validate_answer`; a missing, mistyped or invalid
   answer is ``None``. A timeout, HTTP error or non-JSON body raises
   `DecisionUnavailable`.
+
+Error messages carry the provider, the status or the exception type only,
+never the key or the context.
 
 The context goes in ``state``, a data field apart from every question's
 instructions, so text inside it is never sent as an instruction."""
@@ -52,6 +58,7 @@ instructions, so text inside it is never sent as an instruction."""
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -64,6 +71,7 @@ from oc8.decide.types import (
     DecisionUnavailable,
     Question,
     validate_answer,
+    validate_questions,
 )
 
 TYPESAFE_BASE_URL = "https://api.typesafe.ai"
@@ -96,25 +104,49 @@ def build_payload(req: DecisionRequest) -> dict[str, Any]:
     }
 
 
+#: Confidence ceiling for a score answer without per-level probabilities:
+#: below any cascade threshold (>= 0.5), so the question goes to the LLM.
+_NO_PROBABILITIES_CONFIDENCE = 0.5
+
+
+def _capped(confidence: object, cap: float) -> object:
+    """``min(confidence, cap)`` for a number; anything else is passed on for
+    `validate_answer` to reject."""
+    if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+        return confidence
+    return min(float(confidence), cap)
+
+
 def _score_raw(answer: Mapping[str, Any], levels: int) -> dict[str, Any] | None:
+    """Jev's score answer -> neutral. UNVERIFIED (Task 7 live check): how Jev's
+    ``confidence`` relates to the mode level. Until then the confidence is
+    ``min(confidence, p[mode])``, and 0.5 at most without probabilities."""
     raw_probs = answer.get("probabilities")
     probs: dict[str, Any] | None = None
-    level: Any
     if isinstance(raw_probs, Mapping) and raw_probs:
         try:
             probs = {str(int(k) + 1): v for k, v in raw_probs.items()}
-            best = max(raw_probs.items(), key=lambda kv: float(kv[1]))
-            level = int(best[0]) + 1
+            mode_key, mode_p = max(raw_probs.items(), key=lambda kv: float(kv[1]))
+            level = int(mode_key) + 1
+            cap = float(mode_p)
         except (TypeError, ValueError):
+            return None
+        if len(probs) != levels:
             return None
     else:
         score = answer.get("score")
         if isinstance(score, bool) or not isinstance(score, int | float):
             return None
-        level = round(score) + 1
-    if len(probs or {}) not in (0, levels):
-        return None
-    return {"score": level, "confidence": answer.get("confidence"), "probabilities": probs}
+        if not math.isfinite(score):
+            return None
+        # Round half up (not banker's rounding) from 0-based to 1-based.
+        level = math.floor(score + 0.5) + 1
+        cap = _NO_PROBABILITIES_CONFIDENCE
+    return {
+        "score": level,
+        "confidence": _capped(answer.get("confidence"), cap),
+        "probabilities": probs,
+    }
 
 
 def _neutral_raw(q: Question, answer: object) -> dict[str, Any] | None:
@@ -187,6 +219,8 @@ class TypeSafeAdapter:
         return headers
 
     async def decide(self, req: DecisionRequest) -> DecisionResult:
+        # Callers validate already; a broken question must not reach the wire.
+        validate_questions(req.questions)
         timeout = TIMEOUT_S
         try:
             # httpx enforces its timeout per phase; asyncio.timeout bounds the

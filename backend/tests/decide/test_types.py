@@ -29,6 +29,8 @@ def test_validate_questions_rejects_limits(questions: dict[str, Question]) -> No
 
 def test_validate_questions_accepts_the_limits() -> None:
     validate_questions({f"q{i}": _yes_no() for i in range(16)})
+    validate_questions({"q" * 64: _yes_no()})
+    validate_questions({"choice": Question("choice", "Pick one", options=("a" * 200, "b"))})
     validate_questions(
         {
             "choice": Question("choice", "x" * 2000, options=tuple(f"o{i}" for i in range(255))),
@@ -47,8 +49,27 @@ def test_validate_questions_accepts_the_limits() -> None:
         {"q": Question("choice", "Pick one", options=("a",))},
         {"q": Question("choice", "Pick one", options=("a", "a"))},
         {"": _yes_no()},
+        {"Upper": _yes_no()},
+        {"has space": _yes_no()},
+        {"q" * 65: _yes_no()},
+        {"q": Question("choice", "Pick one", options=("a", 2))},  # type: ignore[arg-type]
+        {"q": Question("yes_no", 42)},  # type: ignore[arg-type]
+        {"q": Question("choice", "Pick one", options=("a", "b" * 201))},
     ],
-    ids=["empty", "unknown-kind", "blank-instructions", "one-option", "duplicate-option", "no-id"],
+    ids=[
+        "empty",
+        "unknown-kind",
+        "blank-instructions",
+        "one-option",
+        "duplicate-option",
+        "no-id",
+        "upper-case-id",
+        "id-with-space",
+        "65-char-id",
+        "non-str-option",
+        "non-str-instructions",
+        "201-char-option",
+    ],
 )
 def test_validate_questions_rejects_malformed(questions: dict[str, Question]) -> None:
     with pytest.raises(ValueError):

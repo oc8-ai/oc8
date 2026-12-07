@@ -179,11 +179,17 @@ class DecisionProviderEntry:
 
     canonical: str
     aliases: tuple[str, ...]
-    #: Prefill for a new model's locality. The model config decides; a
-    #: ``local`` one must also resolve to a private address at dispatch.
+    #: Prefill for a new model's locality: always ``cloud``. A model becomes
+    #: local only when an admin marks it so, and then it must also resolve to
+    #: a private address at dispatch.
     locality_default: str
     factory: Callable[[Settings, str | None, str | None], DecisionAdapter]
     available: Callable[[Settings, str | None], bool]
+    #: Context cap in characters; ``decide()`` applies ``min(32000, cap)`` and
+    #: flags `DecisionResult.context_truncated`. ``None``: no provider cap.
+    max_context_chars: int | None = None
+    #: A UI hint ("runs on your own server"). Never feeds the stored locality.
+    self_hosted: bool = False
 
 
 def _compatible_decision(_s: Settings, base_url: str | None, key: str | None) -> DecisionAdapter:
@@ -197,7 +203,9 @@ DECISION_PROVIDERS: tuple[DecisionProviderEntry, ...] = (
         "typesafe",
         ("jev",),
         "cloud",
-        lambda _s, b, key: TypeSafeAdapter(key or "", b or TYPESAFE_BASE_URL),
+        # Always TypeSafe's own URL, whatever base URL is stored, so the key
+        # can never be sent anywhere else.
+        lambda _s, _b, key: TypeSafeAdapter(key or "", TYPESAFE_BASE_URL),
         # No platform-wide key: a tenant brings its own TypeSafe key.
         lambda _s, key: bool(key),
     ),
@@ -205,10 +213,14 @@ DECISION_PROVIDERS: tuple[DecisionProviderEntry, ...] = (
         # A self-hosted server speaking Jev's API, e.g. Laya (laya-serve).
         "decision_compatible",
         ("laya",),
-        "local",
+        "cloud",
         _compatible_decision,
         # Self-hosted servers may run without a key; the base URL is required.
         lambda _s, _key: True,
+        # Laya truncates input past 512 tokens (English); 2000 characters
+        # stays under that.
+        max_context_chars=2000,
+        self_hosted=True,
     ),
 )
 
