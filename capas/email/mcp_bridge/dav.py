@@ -486,6 +486,16 @@ def _first(client: WebClient, url: str, body: bytes, name: str) -> tuple[str, Da
     raise MailError(f"The {name} server's answer does not describe the address it was asked.")
 
 
+def same_resource(href: str, url: str) -> bool:
+    """Whether `href` and `url` name one resource (same origin, same decoded
+    path, a trailing slash aside); False when either is not a valid https
+    address."""
+    try:
+        return _same_resource(href, url)
+    except MailError:
+        return False
+
+
 def _same_resource(href: str, url: str) -> bool:
     """Whether `href` and `url` name one resource: same origin and the same
     decoded path, a trailing slash aside."""

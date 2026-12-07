@@ -18,7 +18,7 @@ from typing import Any
 
 from mcp.types import Tool
 
-from . import jmap_mail, mailbox
+from . import calendar, jmap_mail, mailbox
 from .mailbox import Account, MailError
 
 
@@ -45,11 +45,11 @@ def _mail(account: Account) -> ModuleType:
     return jmap_mail if account.incoming_protocol == "jmap" else mailbox
 
 
-async def _run(fn: str, *args: Any, **kwargs: Any) -> Any:
-    """Run the function `fn` of the login's module (`_mail`) with the login,
-    in a thread."""
+async def _run(fn: str, *args: Any, module: ModuleType | None = None, **kwargs: Any) -> Any:
+    """Run the function `fn` of `module` (else the login's mail module,
+    `_mail`) with the login, in a thread."""
     account = _account()
-    work = getattr(_mail(account), fn)
+    work = getattr(module or _mail(account), fn)
     try:
         return await asyncio.to_thread(work, account, *args, **kwargs)
     except MailError:
@@ -203,6 +203,47 @@ async def mail_delete(args: dict[str, Any]) -> Any:
     return await _run("delete", _text(args, "id", required=True))
 
 
+# --- calendar ---------------------------------------------------------------------
+
+
+def _int(args: dict[str, Any], key: str) -> Any:
+    value = args.get(key)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return value
+
+
+async def calendar_list_calendars(args: dict[str, Any]) -> Any:
+    return await _run("list_calendars", module=calendar)
+
+
+async def calendar_list_events(args: dict[str, Any]) -> Any:
+    return await _run(
+        "list_events",
+        module=calendar,
+        start=_text(args, "start"),
+        end=_text(args, "end"),
+        calendar_id=_text(args, "calendarId"),
+        text=_text(args, "text"),
+        limit=_int(args, "limit"),
+    )
+
+
+async def calendar_get_event(args: dict[str, Any]) -> Any:
+    return await _run("get_event", _text(args, "eventId", required=True), module=calendar)
+
+
+async def calendar_check_free_busy(args: dict[str, Any]) -> Any:
+    return await _run(
+        "check_free_busy",
+        module=calendar,
+        start=_text(args, "start", required=True),
+        end=_text(args, "end", required=True),
+        attendees=_list(args, "attendees"),
+        duration_minutes=_int(args, "duration_minutes"),
+    )
+
+
 _ID = {
     "type": "string",
     "description": "The mail id from mail_search, mail_get or the new-mail event.",
@@ -237,6 +278,17 @@ _LIMITS = (
     "unless the login turns that off or the provider keeps its own; a note says when none "
     "was kept."
 )
+
+_EVENT_ID = {
+    "type": "string",
+    "description": "The event id from calendar_list_events or calendar_get_event.",
+}
+_TIME = (
+    "ISO 8601. With an offset (2026-12-10T14:00+01:00) it is that instant; without "
+    "one (2026-12-10T14:00) it is read in the mailbox's time zone; a date alone "
+    "(2026-12-10) is a whole day."
+)
+_SHOWN = " Times are shown in the mailbox's time zone (ISO 8601 with offset, and `time_zone`)."
 
 TOOLS: list[Tool] = [
     Tool(
@@ -395,6 +447,75 @@ TOOLS: list[Tool] = [
         description="Delete a mail for good.",
         inputSchema={"type": "object", "properties": {"id": _ID}, "required": ["id"]},
     ),
+    Tool(
+        name="calendar_list_calendars",
+        description=(
+            "List the mailbox's calendars that hold events: each one's id (for "
+            "`calendarId`), name and whether events may be written to it."
+        ),
+        inputSchema={"type": "object", "properties": {}},
+    ),
+    Tool(
+        name="calendar_list_events",
+        description=(
+            "List the events between `start` and `end`, earliest first; a recurring "
+            "event shows each occurrence in the range. Only `start` reads the 7 days "
+            "after it; only `end` reads from now until then (or the 7 days before it, "
+            "if it has passed); neither reads the coming 7 days. A range spans at most "
+            "366 days. Each event's description is cut at 4,000 characters." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME + " Exclusive."},
+                "calendarId": {
+                    "type": "string",
+                    "description": "Only this calendar (from calendar_list_calendars).",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Only events whose title, place or description contains it.",
+                },
+                "limit": {"type": "integer", "description": "1 to 250, default 50."},
+            },
+        },
+    ),
+    Tool(
+        name="calendar_get_event",
+        description=(
+            "Read one event: title, times, place, description (cut at 4,000 "
+            "characters), organizer, attendees and their answers, and your own answer." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {"eventId": _EVENT_ID},
+            "required": ["eventId"],
+        },
+    ),
+    Tool(
+        name="calendar_check_free_busy",
+        description=(
+            "When the mailbox's own calendars are busy between `start` and `end`: "
+            "merged busy times, without what the events are (free, cancelled and "
+            "declined events do not count). With `duration_minutes`, also the free "
+            "gaps at least that long. Other people's calendars cannot be seen: "
+            '`attendees` other than this mailbox are answered "unknown".' + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME},
+                "attendees": _ADDRESSES,
+                "duration_minutes": {
+                    "type": "integer",
+                    "description": "The length of the meeting to find time for.",
+                },
+            },
+            "required": ["start", "end"],
+        },
+    ),
 ]
 
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
@@ -409,4 +530,8 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "mail_move": mail_move,
     "mail_mark_read": mail_mark_read,
     "mail_delete": mail_delete,
+    "calendar_list_calendars": calendar_list_calendars,
+    "calendar_list_events": calendar_list_events,
+    "calendar_get_event": calendar_get_event,
+    "calendar_check_free_busy": calendar_check_free_busy,
 }

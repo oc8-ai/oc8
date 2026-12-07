@@ -98,7 +98,17 @@ def _import_capa() -> dict[str, ModuleType]:
         import credential
         import events.source as source
         from mcp_bridge import __main__ as bridge
-        from mcp_bridge import dav, ical, jmap, jmap_mail, mailbox, tools, webclient
+        from mcp_bridge import (
+            caldav_calendar,
+            calendar,
+            dav,
+            ical,
+            jmap,
+            jmap_mail,
+            mailbox,
+            tools,
+            webclient,
+        )
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
         _evict()
@@ -110,6 +120,8 @@ def _import_capa() -> dict[str, ModuleType]:
         "jmap_mail": jmap_mail,
         "ical": ical,
         "dav": dav,
+        "calendar": calendar,
+        "caldav_calendar": caldav_calendar,
         "bridge": bridge,
         "source": source,
         "credential": credential,
@@ -150,6 +162,16 @@ def ical() -> ModuleType:
 @pytest.fixture
 def dav() -> ModuleType:
     return _CAPA["dav"]
+
+
+@pytest.fixture
+def calendar() -> ModuleType:
+    return _CAPA["calendar"]
+
+
+@pytest.fixture
+def caldav_calendar() -> ModuleType:
+    return _CAPA["caldav_calendar"]
 
 
 @pytest.fixture

@@ -39,10 +39,15 @@ MAIL_DAV_PASSWORD = "dav_password"
 MAIL_TIME_ZONE = "time_zone"
 MAIL_CA_CERTIFICATE = "ca_certificate"
 
-# Reading changes nothing (not even the read flag: mail is fetched with PEEK).
+# Reading changes nothing (not even the read flag: mail is fetched with PEEK;
+# calendars are only queried).
 # Everything else changes the mailbox or reaches a person.
 [connections.scopes]
-read = ["mail_list_folders", "mail_search", "mail_get", "mail_get_attachment"]
+read = [
+    "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
+    "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+    "calendar_check_free_busy",
+]
 modify = [
     "mail_send", "mail_reply", "mail_draft", "mail_forward", "mail_move", "mail_mark_read",
     "mail_delete",

@@ -99,7 +99,16 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
     assert manifest.tool_pack is not None
     scopes = manifest.tool_pack.connections[0].scopes
     assert isinstance(scopes, dict)
-    assert scopes["read"] == ["mail_list_folders", "mail_search", "mail_get", "mail_get_attachment"]
+    assert scopes["read"] == [
+        "mail_list_folders",
+        "mail_search",
+        "mail_get",
+        "mail_get_attachment",
+        "calendar_list_calendars",
+        "calendar_list_events",
+        "calendar_get_event",
+        "calendar_check_free_busy",
+    ]
     assert scopes["modify"] == [
         "mail_send",
         "mail_reply",
