@@ -24,11 +24,14 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.config import Settings
+from oc8.decide.types import DecisionAdapter
 from oc8.modelrouter.adapters.anthropic import AnthropicAdapter
 from oc8.modelrouter.adapters.chatgpt_subscription import ChatGptSubscriptionAdapter
 from oc8.modelrouter.adapters.ollama import OllamaAdapter
 from oc8.modelrouter.adapters.openai import OpenAIAdapter
 from oc8.modelrouter.adapters.openai_compatible import OpenAICompatibleAdapter
+from oc8.modelrouter.decision_adapters.compatible import CompatibleDecisionAdapter
+from oc8.modelrouter.decision_adapters.typesafe import TYPESAFE_BASE_URL, TypeSafeAdapter
 from oc8.modelrouter.reasoning_support import (
     anthropic_thinks,
     ollama_thinks,
@@ -164,6 +167,79 @@ def build_adapter(
     entry = _BY_CANONICAL.get(canonical) or _plugin_entries().get(canonical)
     if entry is None:
         raise KeyError(canonical)
+    return entry.factory(settings, base_url, api_key)
+
+
+@dataclass(frozen=True)
+class DecisionProviderEntry:
+    """A decision provider: answers typed questions (`oc8.decide`), never chats.
+
+    Kept in its own table, apart from `_PROVIDERS`, so `canonical_provider`
+    and `build_adapter` (the chat paths) can never resolve one."""
+
+    canonical: str
+    aliases: tuple[str, ...]
+    #: Prefill for a new model's locality. The model config decides; a
+    #: ``local`` one must also resolve to a private address at dispatch.
+    locality_default: str
+    factory: Callable[[Settings, str | None, str | None], DecisionAdapter]
+    available: Callable[[Settings, str | None], bool]
+
+
+def _compatible_decision(_s: Settings, base_url: str | None, key: str | None) -> DecisionAdapter:
+    if not base_url:
+        raise ValueError("decision_compatible needs a base URL")
+    return CompatibleDecisionAdapter(base_url, key or "")
+
+
+DECISION_PROVIDERS: tuple[DecisionProviderEntry, ...] = (
+    DecisionProviderEntry(
+        "typesafe",
+        ("jev",),
+        "cloud",
+        lambda _s, b, key: TypeSafeAdapter(key or "", b or TYPESAFE_BASE_URL),
+        # No platform-wide key: a tenant brings its own TypeSafe key.
+        lambda _s, key: bool(key),
+    ),
+    DecisionProviderEntry(
+        # A self-hosted server speaking Jev's API, e.g. Laya (laya-serve).
+        "decision_compatible",
+        ("laya",),
+        "local",
+        _compatible_decision,
+        # Self-hosted servers may run without a key; the base URL is required.
+        lambda _s, _key: True,
+    ),
+)
+
+_DECISION_ALIAS_TO_CANONICAL: dict[str, str] = {
+    alias: e.canonical for e in DECISION_PROVIDERS for alias in (e.canonical, *e.aliases)
+}
+_DECISION_BY_CANONICAL: dict[str, DecisionProviderEntry] = {
+    e.canonical: e for e in DECISION_PROVIDERS
+}
+
+
+def canonical_decision_provider(name: str) -> str | None:
+    """Alias or canonical decision provider name (case-insensitive) -> canonical."""
+    return _DECISION_ALIAS_TO_CANONICAL.get(name.lower())
+
+
+def decision_provider_entry(name: str) -> DecisionProviderEntry | None:
+    canonical = canonical_decision_provider(name)
+    return _DECISION_BY_CANONICAL.get(canonical) if canonical else None
+
+
+def build_decision_adapter(
+    name: str, settings: Settings, base_url: str | None = None, api_key: str | None = None
+) -> DecisionAdapter:
+    """Build the adapter for a decision provider (alias or canonical name).
+
+    Raises `KeyError` for a name that is not a decision provider and
+    `ValueError` when ``decision_compatible`` has no base URL."""
+    entry = decision_provider_entry(name)
+    if entry is None:
+        raise KeyError(name)
     return entry.factory(settings, base_url, api_key)
 
 
