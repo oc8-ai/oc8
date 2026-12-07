@@ -2,32 +2,15 @@
 // stage handed back, a way to the agent's run or the approval card, and why it
 // failed.
 
+import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { kindLabel } from "@/components/flows/flow-draft";
-import { specStages } from "@/lib/flows";
+import { stageStatusColor } from "@/lib/flows";
 import type { FlowStageDTO, FlowStageStatus } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
 type Tr = (en: string, de: string) => string;
-
-/** The colour a stage status reads in, shared by the chips and the pipeline. */
-export function stageStatusColor(status: FlowStageStatus): string {
-  switch (status) {
-    case "completed":
-    case "approved":
-      return "var(--status-running)";
-    case "running":
-      return "var(--primary)";
-    case "waiting":
-      return "var(--status-warning)";
-    case "failed":
-    case "rejected":
-      return "var(--status-error)";
-    default:
-      return "var(--muted-foreground)";
-  }
-}
 
 function stageStatusText(status: FlowStageStatus, t: Tr): string {
   const labels: Record<FlowStageStatus, string> = {
@@ -87,24 +70,19 @@ function triggerText(stage: FlowStageDTO, t: Tr): string | null {
 
 export function FlowRunStages({
   stages,
-  spec,
   agentName,
 }: {
   stages: FlowStageDTO[];
-  /** The run's flow spec: an agent stage's run links to its agent. */
-  spec: Record<string, unknown> | undefined;
   agentName: (id: string) => string;
 }) {
   const t = useT();
   const [approvalOpen, setApprovalOpen] = useState<string | null>(null);
-  const refs = new Map(specStages(spec).map((s) => [s.id, s]));
 
   return (
     <>
       <ul className="space-y-2 text-xs">
         {stages.map((stage) => {
-          const ref = refs.get(stage.id);
-          const agentId = stage.kind === "agent" ? ref?.agentId : undefined;
+          const agentId = stage.kind === "agent" ? stage.agentId : null;
           const trigger = triggerText(stage, t);
           const result = stage.result ? Object.entries(stage.result) : [];
           return (
@@ -121,13 +99,23 @@ export function FlowRunStages({
                 {agentId && <span className="text-muted-foreground">{agentName(agentId)}</span>}
                 <span className="ml-auto flex items-center gap-2">
                   {agentId && stage.runId && (
-                    <a
-                      href={`/agents/${agentId}?tab=livelog&runId=${stage.runId}`}
+                    <Link
+                      to="/agents/$id"
+                      params={{ id: agentId }}
+                      search={{ tab: "livelog", runId: stage.runId }}
                       className="text-primary hover:underline"
                     >
                       {t("Open run", "Lauf öffnen")}
-                    </a>
+                    </Link>
                   )}
+                  {stage.kind === "handoff" &&
+                    stage.gate === "approval" &&
+                    stage.status === "waiting" && (
+                      // A handoff held at its approval gate: decided in My work.
+                      <Link to="/workspace" className="text-primary hover:underline">
+                        {t("Waiting for approval →", "Wartet auf Freigabe →")}
+                      </Link>
+                    )}
                   {stage.kind === "approval" && stage.status === "waiting" && stage.approvalId && (
                     <button
                       type="button"

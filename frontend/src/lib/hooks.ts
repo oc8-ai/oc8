@@ -2781,6 +2781,10 @@ export interface FlowStageDTO {
   id: string;
   kind: FlowStageKind;
   status: FlowStageStatus;
+  /** An agent stage's agent: its run's live log lives under it. */
+  agentId: string | null;
+  /** A handoff stage's gate: `approval` holds it for a decision in My work. */
+  gate: "auto" | "approval" | null;
   /** An agent stage's result fields, once its run handed them back. */
   result: Record<string, unknown> | null;
   runId: string | null;
@@ -2811,6 +2815,8 @@ export interface FlowListDTO {
   id: string;
   name: string;
   semver: string;
+  /** The current version: what starting a run starts. */
+  versionId: string;
   spec: Record<string, unknown>;
   runCount: number;
 }
@@ -2819,10 +2825,17 @@ export function useFlows() {
   return useQuery({ queryKey: ["flows"], queryFn: () => api.get<FlowListDTO[]>("/flows") });
 }
 
+/** Poll every 5 s while a run is still going, so its stages move on the
+ *  page; nothing to poll once every run has ended. */
+export function flowRunsRefetchInterval(runs: FlowRunDTO[] | undefined): number | false {
+  return runs?.some((r) => r.status === "running") ? 5000 : false;
+}
+
 export function useFlowRuns() {
   return useQuery({
     queryKey: ["flow-runs"],
     queryFn: () => api.get<FlowRunDTO[]>("/flow-runs"),
+    refetchInterval: (q) => flowRunsRefetchInterval(q.state.data),
   });
 }
 
@@ -3044,9 +3057,19 @@ export function usePublishFlow() {
 }
 
 export function useStartFlow() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ versionId, context }: { versionId: string; context: Record<string, unknown> }) =>
       api.post<FlowRunDTO>(`/flow-versions/${versionId}/start`, { context }),
+    onSuccess: (run) => {
+      // Show the new run at once; the refetch then brings the list up to date.
+      qc.setQueryData<FlowRunDTO[]>(["flow-runs"], (runs) => [
+        run,
+        ...(runs ?? []).filter((r) => r.id !== run.id),
+      ]);
+      qc.invalidateQueries({ queryKey: ["flow-runs"] });
+      qc.invalidateQueries({ queryKey: ["flows"] });
+    },
   });
 }
 

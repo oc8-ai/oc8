@@ -8,7 +8,7 @@ import {
   resultFieldsValid,
   toResultFields,
   type ResultFieldDraft,
-} from "@/components/result-fields-editor";
+} from "@/lib/result-fields";
 import type { FlowStageKind } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
@@ -26,24 +26,32 @@ export const MAX_EXPIRY_HOURS = 720;
 export const DEFAULT_EXPIRY_HOURS = 72;
 
 export interface StageDraft {
+  /** The card's React key: stays put while the id is retyped or a card goes. */
+  key: string;
   id: string;
   kind: FlowStageKind;
   /** `<stage>.<outcome>` entries of earlier stages this one waits for. */
   after: string[];
   /** Wait for all of `after` (`after_all`) rather than any (`after`). */
   joinAll: boolean;
+  /** Optional, e.g. `$.stages.rate.result.amount > 1000`; empty for none. */
+  condition: string;
   // Every kind's body is kept, so switching the kind back loses nothing.
   handoff: { type: string; toDepartmentId: string; gate: string };
   agent: { agentId: string; instruction: string; fields: ResultFieldDraft[] };
   approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
 }
 
+let keys = 0;
+
 export function newStageDraft(id: string): StageDraft {
   return {
+    key: `stage-card-${++keys}`,
     id,
     kind: "handoff",
     after: [],
     joinAll: false,
+    condition: "",
     handoff: { type: "work_item", toDepartmentId: "", gate: "auto" },
     agent: { agentId: "", instruction: "", fields: [emptyResultField()] },
     approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
@@ -173,6 +181,7 @@ function toSpecStage(stage: StageDraft, valid: string[]): Record<string, unknown
     if (stage.joinAll) out.after_all = after;
     else out.after = after.length === 1 ? after[0] : after;
   }
+  if (stage.condition.trim()) out.condition = stage.condition.trim();
   if (stage.kind === "handoff") {
     out.handoff = {
       type: stage.handoff.type.trim(),

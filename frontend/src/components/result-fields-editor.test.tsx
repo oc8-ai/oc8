@@ -2,13 +2,13 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 
+import { ResultFieldsEditor } from "@/components/result-fields-editor";
 import {
-  ResultFieldsEditor,
   resultFieldsValid,
   toResultFieldDrafts,
   toResultFields,
   type ResultFieldDraft,
-} from "@/components/result-fields-editor";
+} from "@/lib/result-fields";
 
 function Harness({ noun }: { noun?: "column" | "field" }) {
   const [value, setValue] = useState<ResultFieldDraft[]>(toResultFieldDrafts([]));

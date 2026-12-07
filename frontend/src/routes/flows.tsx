@@ -14,17 +14,15 @@ import {
   Plus,
   ShieldCheck,
   Sparkles,
+  Play,
   Square,
 } from "lucide-react";
 import { Panel } from "@/components/app-shell";
 import { useConfirm } from "@/hooks/use-confirm";
 import { CreateFlowDialog } from "@/components/flows/create-flow-dialog";
 import { kindLabel } from "@/components/flows/flow-draft";
-import {
-  FlowRunStages,
-  RunStatusBadge,
-  stageStatusColor,
-} from "@/components/flows/flow-run-stages";
+import { FlowRunStages, RunStatusBadge } from "@/components/flows/flow-run-stages";
+import { StartFlowDialog } from "@/components/flows/start-flow-dialog";
 import {
   flowToYaml,
   validateFlowContracts,
@@ -41,6 +39,7 @@ import {
   type FlowListDTO,
   type FlowRunDTO,
 } from "@/lib/hooks";
+import { stageStatusColor } from "@/lib/flows";
 import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { urlId } from "@/lib/ids";
@@ -133,6 +132,9 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   // Archive, cancel and publish all need flow:manage (cancel too: it rejects
   // handoffs and stops agent runs in every department the flow reaches).
   const mayManageFlows = may("flow:manage");
+  // Starting a run takes run:start, as `POST /flow-versions/{id}/start` does.
+  const mayStartRuns = may("run:start");
+  const [startOpen, setStartOpen] = useState(false);
   const { confirm, ConfirmDialog } = useConfirm();
   const archiveFlow = useArchiveFlow();
   const cancelRun = useCancelFlowRun();
@@ -153,7 +155,7 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
   );
 
   const flow = flowList.find((f) => f.id === selected) ?? null;
-  const flowSpec = flowDtos.find((d) => d.id === selected)?.spec;
+  const flowDto = flowDtos.find((d) => d.id === selected);
   const problems = flow ? validateFlowContracts(flow) : [];
   const runs = flow ? runDtos.filter((r) => r.flowId === flow.id) : [];
   const run = openRun ? (runs.find((r) => r.id === openRun) ?? null) : null;
@@ -282,20 +284,40 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
                 <AlertTriangle className="h-3 w-3" /> {problems.length} contract issue
               </span>
             )}
+            {mayStartRuns && flowDto && (
+              <button
+                type="button"
+                onClick={() => setStartOpen(true)}
+                className="ml-auto inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+              >
+                <Play className="h-3 w-3" /> {t("Start run", "Run starten")}
+              </button>
+            )}
             {mayManageFlows && (
               <button
                 type="button"
                 onClick={() => onArchive(flow)}
                 disabled={archiveFlow.isPending}
-                className="ml-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition hover:border-destructive/50 hover:text-destructive disabled:opacity-50"
               >
                 <Archive className="h-3 w-3" /> {t("Archive", "Archivieren")}
               </button>
             )}
+            {startOpen && flowDto && (
+              <StartFlowDialog
+                open
+                onOpenChange={setStartOpen}
+                flowName={flowDto.name}
+                versionId={flowDto.versionId}
+                spec={flowDto.spec}
+                agentName={agentName}
+                onStarted={(started) => setOpenRun(started.id)}
+              />
+            )}
             <div
               className={cn(
                 "flex overflow-hidden rounded-md border border-border",
-                !mayManageFlows && "ml-auto",
+                !mayManageFlows && !mayStartRuns && "ml-auto",
               )}
             >
               {(["canvas", "yaml"] as const).map((v) => (
@@ -352,7 +374,6 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
           {run && (
             <RunDetail
               run={run}
-              spec={flowSpec}
               agentName={agentName}
               cancelling={cancelRun.isPending}
               onCancel={mayManageFlows ? () => onCancelRun(run) : undefined}
@@ -572,13 +593,11 @@ function RunPipelineMini({ run }: { run: FlowRunDTO }) {
 
 function RunDetail({
   run,
-  spec,
   agentName,
   cancelling,
   onCancel,
 }: {
   run: FlowRunDTO;
-  spec: Record<string, unknown> | undefined;
   agentName: (id: string) => string;
   cancelling: boolean;
   /** Absent when the caller may not cancel (flow:manage). */
@@ -639,7 +658,7 @@ function RunDetail({
       <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
         {t("Stages", "Stufen")}
       </div>
-      <FlowRunStages stages={run.stages} spec={spec} agentName={agentName} />
+      <FlowRunStages stages={run.stages} agentName={agentName} />
     </Panel>
   );
 }

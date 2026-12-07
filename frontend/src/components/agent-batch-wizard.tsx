@@ -7,17 +7,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
-import {
-  ResultFieldsEditor,
-  resultFieldsValid,
-  toResultFieldDrafts,
-  toResultFields,
-  type ResultFieldDraft,
-} from "@/components/result-fields-editor";
+import { ResultFieldsEditor } from "@/components/result-fields-editor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/lib/i18n";
+import {
+  resultFieldsValid,
+  toResultFieldDrafts,
+  toResultFields,
+  type ResultFieldDraft,
+} from "@/lib/result-fields";
 import {
   MAX_TOKEN_CAP,
   MIN_TOKEN_CAP,

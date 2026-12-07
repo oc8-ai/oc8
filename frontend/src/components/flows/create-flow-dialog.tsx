@@ -29,6 +29,7 @@ import {
 import { describeFlowRefusal, useFlowStartableAgents, type FlowRefusal } from "@/lib/flows";
 import { usePublishFlow, type FlowStageKind } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
+import { RefusalAlert } from "@/components/flows/refusal-alert";
 
 type Tr = (en: string, de: string) => string;
 type Option = { id: string; name: string };
@@ -136,7 +137,7 @@ export function CreateFlowDialog({
 
           {stages.map((stage, i) => (
             <StageEditor
-              key={i}
+              key={stage.key}
               index={i}
               stage={stage}
               stages={stages}
@@ -159,21 +160,7 @@ export function CreateFlowDialog({
             <Plus className="h-3.5 w-3.5" /> {t("Add stage", "Stufe hinzufügen")}
           </button>
 
-          {refusal && (
-            <div
-              role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            >
-              <p className="font-medium">{refusal.message}</p>
-              {refusal.lines.length > 0 && (
-                <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                  {refusal.lines.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
+          {refusal && <RefusalAlert refusal={refusal} />}
         </div>
         <div className="flex justify-end gap-2">
           <button
@@ -254,22 +241,58 @@ function StageEditor({
   const set = <K extends "handoff" | "agent" | "approval">(key: K, over: Partial<StageDraft[K]>) =>
     onChange({ ...stage, [key]: { ...stage[key], ...over } });
 
-  // The text a placeholder goes into: an agent's instruction, an approval's detail.
-  const textRef = useRef<HTMLTextAreaElement>(null);
-  const text = stage.kind === "agent" ? stage.agent.instruction : stage.approval.detail;
-  function insert(path: string) {
-    const token = `{{${path}}}`;
-    const el = textRef.current;
-    const at = el?.selectionStart ?? text.length;
+  // Where a placeholder goes: an agent's instruction, an approval's title or
+  // detail (whichever had the focus last), or the condition.
+  const instructionRef = useRef<HTMLTextAreaElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const detailRef = useRef<HTMLTextAreaElement>(null);
+  const conditionRef = useRef<HTMLInputElement>(null);
+  const [approvalTarget, setApprovalTarget] = useState<"title" | "detail">("detail");
+  type Target = "instruction" | "title" | "detail" | "condition";
+  const targets: Record<
+    Target,
+    {
+      ref: { current: HTMLInputElement | HTMLTextAreaElement | null };
+      value: string;
+      write: (v: string) => void;
+    }
+  > = {
+    instruction: {
+      ref: instructionRef,
+      value: stage.agent.instruction,
+      write: (v) => set("agent", { instruction: v }),
+    },
+    title: {
+      ref: titleRef,
+      value: stage.approval.title,
+      write: (v) => set("approval", { title: v }),
+    },
+    detail: {
+      ref: detailRef,
+      value: stage.approval.detail,
+      write: (v) => set("approval", { detail: v }),
+    },
+    condition: {
+      ref: conditionRef,
+      value: stage.condition,
+      write: (v) => onChange({ ...stage, condition: v }),
+    },
+  };
+  function insertInto(target: Target, token: string) {
+    const { ref, value, write } = targets[target];
+    const el = ref.current;
+    const at = el?.selectionStart ?? value.length;
     const to = el?.selectionEnd ?? at;
-    const next = text.slice(0, at) + token + text.slice(to);
-    if (stage.kind === "agent") set("agent", { instruction: next });
-    else set("approval", { detail: next });
+    write(value.slice(0, at) + token + value.slice(to));
     requestAnimationFrame(() => {
       el?.focus();
       el?.setSelectionRange(at + token.length, at + token.length);
     });
   }
+  const insertText = (path: string) =>
+    insertInto(stage.kind === "agent" ? "instruction" : approvalTarget, `{{${path}}}`);
+  const insertCondition = (path: string) => insertInto("condition", `$.${path}`);
+  const paths = resultPlaceholders(stages, index);
 
   return (
     <fieldset
@@ -382,7 +405,7 @@ function StageEditor({
           <label className="grid gap-1.5">
             <span>{t("Instruction", "Anweisung")}</span>
             <textarea
-              ref={textRef}
+              ref={instructionRef}
               aria-label={label("instruction", "Anweisung")}
               rows={4}
               value={stage.agent.instruction}
@@ -394,7 +417,13 @@ function StageEditor({
               className={FIELD}
             />
           </label>
-          <Placeholders n={n} paths={resultPlaceholders(stages, index)} onInsert={insert} />
+          <Placeholders
+            paths={paths}
+            format={(p) => `{{${p}}}`}
+            fieldLabel={label("start data field", "Startdaten-Feld")}
+            insertLabel={t("Insert", "Einfügen")}
+            onInsert={insertText}
+          />
           <p className="text-xs text-muted-foreground">
             {t(
               "What the agent hands back: 1 to 10 result fields. Later stages can read them.",
@@ -437,7 +466,9 @@ function StageEditor({
           <label className="grid gap-1.5">
             <span>{t("Title", "Titel")}</span>
             <input
+              ref={titleRef}
               aria-label={label("title", "Titel")}
+              onFocus={() => setApprovalTarget("title")}
               value={stage.approval.title}
               onChange={(e) => set("approval", { title: e.target.value })}
               className={FIELD}
@@ -446,15 +477,22 @@ function StageEditor({
           <label className="grid gap-1.5">
             <span>{t("Detail", "Details")}</span>
             <textarea
-              ref={textRef}
+              ref={detailRef}
               aria-label={label("detail", "Details")}
+              onFocus={() => setApprovalTarget("detail")}
               rows={3}
               value={stage.approval.detail}
               onChange={(e) => set("approval", { detail: e.target.value })}
               className={FIELD}
             />
           </label>
-          <Placeholders n={n} paths={resultPlaceholders(stages, index)} onInsert={insert} />
+          <Placeholders
+            paths={paths}
+            format={(p) => `{{${p}}}`}
+            fieldLabel={label("start data field", "Startdaten-Feld")}
+            insertLabel={t("Insert", "Einfügen")}
+            onInsert={insertText}
+          />
           <p className="text-[11px] text-muted-foreground">
             {t(
               "If nobody decides in time, the approval counts as rejected.",
@@ -463,6 +501,33 @@ function StageEditor({
           </p>
         </>
       )}
+
+      <div className="grid gap-1.5">
+        <label className="grid gap-1.5">
+          <span>{t("Condition (optional)", "Bedingung (optional)")}</span>
+          <input
+            ref={conditionRef}
+            aria-label={label("condition", "Bedingung")}
+            value={stage.condition}
+            placeholder="$.budget_eur > 1000"
+            onChange={(e) => onChange({ ...stage, condition: e.target.value })}
+            className={`${FIELD} font-mono text-xs`}
+          />
+        </label>
+        <Placeholders
+          paths={paths}
+          format={(p) => `$.${p}`}
+          fieldLabel={label("condition start data field", "Bedingung Startdaten-Feld")}
+          insertLabel={t("Insert into condition", "In Bedingung einfügen")}
+          onInsert={insertCondition}
+        />
+        <span className="text-[11px] text-muted-foreground">
+          {t(
+            "When it is false the stage is skipped, and so is what waits only for it.",
+            "Ist sie falsch, wird die Stufe übersprungen und mit ihr, was nur auf sie wartet.",
+          )}
+        </span>
+      </div>
 
       {outcomes.length > 0 && (
         <div className="grid gap-1.5">
@@ -513,14 +578,19 @@ function StageEditor({
 }
 
 /** Clickable placeholders: an earlier agent stage's result fields, and any
- *  key of the start data typed in by name. */
+ *  key of the start data typed in by name. `format` writes a path the way
+ *  its target reads it: `{{path}}` in text, `$.path` in a condition. */
 function Placeholders({
-  n,
   paths,
+  format,
+  fieldLabel,
+  insertLabel,
   onInsert,
 }: {
-  n: number;
   paths: string[];
+  format: (path: string) => string;
+  fieldLabel: string;
+  insertLabel: string;
   onInsert: (path: string) => void;
 }) {
   const t = useT();
@@ -534,11 +604,11 @@ function Placeholders({
           onClick={() => onInsert(p)}
           className="rounded-full border border-border bg-background/40 px-2 py-0.5 font-mono text-[11px] text-primary hover:border-primary/50"
         >
-          {`{{${p}}}`}
+          {format(p)}
         </button>
       ))}
       <input
-        aria-label={t(`Stage ${n} start data field`, `Stufe ${n} Startdaten-Feld`)}
+        aria-label={fieldLabel}
         placeholder={t("start data field, e.g. budget_eur", "Startdaten-Feld, z. B. budget_eur")}
         value={key}
         onChange={(e) => setKey(e.target.value)}
@@ -553,7 +623,7 @@ function Placeholders({
         }}
         className="rounded-md border border-border px-2 py-0.5 disabled:opacity-50"
       >
-        {t("Insert", "Einfügen")}
+        {insertLabel}
       </button>
     </div>
   );

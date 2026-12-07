@@ -179,6 +179,8 @@ describe("FlowsPage", () => {
         id: "kickoff",
         kind: "handoff",
         status: "running",
+        agentId: null,
+        gate: "auto",
         result: null,
         runId: null,
         approvalId: null,

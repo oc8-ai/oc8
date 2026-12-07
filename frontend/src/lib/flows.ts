@@ -1,41 +1,30 @@
 // What the Flows page needs beyond the plain flow hooks in lib/hooks.ts: the
 // agents a flow's agent stage may run, the server's refusals in readable form,
-// and the parts of a stored spec the run view links from.
+// and how a stage's status reads.
 
-import { useQueries } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api";
-import { agentBatchKeys, type AgentBatches } from "@/lib/agent-batches";
-import { useAgents, type FlowStageKind } from "@/lib/hooks";
+import type { FlowStageStatus } from "@/lib/hooks";
 
 type Tr = (en: string, de: string) => string;
 
-/** The agents an agent stage may run: published, on a built-in runtime, and
- *  startable by this person. There is no list endpoint that says so, so this
- *  asks each agent what its Batch tab asks (`GET /agents/{id}/batches`:
- *  `available` = published on a built-in runtime, `mayStart` = in the
- *  caller's start reach), the same rule the server applies to a flow. Only
- *  asked while `enabled`, i.e. while the form has an agent stage. */
+export interface StartableAgent {
+  id: string;
+  name: string;
+}
+
+/** The agents an agent stage may run, as the server decides it for this
+ *  person (`GET /flows/startable-agents`): published, on a built-in runtime,
+ *  inside their start reach. Only asked while `enabled`, i.e. while the form
+ *  has an agent stage. */
 export function useFlowStartableAgents(enabled: boolean) {
-  const list = useAgents({ pageSize: 200 });
-  const agents = list.data?.items ?? [];
-  const checks = useQueries({
-    queries: agents.map((a) => ({
-      queryKey: agentBatchKeys.list(a.id),
-      queryFn: () => api.get<AgentBatches>(`/agents/${a.id}/batches`),
-      enabled,
-      retry: false,
-      staleTime: 30_000,
-    })),
+  const q = useQuery({
+    queryKey: ["flows", "startable-agents"],
+    queryFn: () => api.get<StartableAgent[]>("/flows/startable-agents"),
+    enabled,
+    staleTime: 30_000,
   });
-  return {
-    agents: agents
-      .filter((_, i) => {
-        const data = checks[i]?.data;
-        return !!data && data.available && data.mayStart;
-      })
-      .map((a) => ({ id: a.id, name: a.name })),
-    isLoading: list.isLoading || (enabled && checks.some((c) => c.isLoading)),
-  };
+  return { agents: q.data ?? [], isLoading: enabled && q.isLoading };
 }
 
 export interface FlowRefusal {
@@ -85,28 +74,54 @@ export function describeFlowRefusal(
   return { message: err instanceof Error ? err.message : String(err), lines: [] };
 }
 
-export interface SpecStageRef {
-  id: string;
-  kind: FlowStageKind;
-  agentId?: string;
-  departmentId?: string;
-  handoffType?: string;
+const NUMBER = /^-?\d+(\.\d+)?$/;
+
+/** Start data from key/value rows: blank keys dropped, keys trimmed, a value
+ *  that reads as a number stored as one (a condition compares it). */
+export function startData(rows: { key: string; value: string }[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const { key, value } of rows) {
+    const k = key.trim();
+    if (!k) continue;
+    const v = value.trim();
+    out[k] = NUMBER.test(v) ? Number(v) : value;
+  }
+  return out;
 }
 
-/** The stages of a stored spec, as far as the page links from them. */
-export function specStages(spec: Record<string, unknown> | undefined): SpecStageRef[] {
+/** The start-data fields a spec reads: `{{field}}` in a stage's texts and
+ *  `$.field` in its condition, never an earlier stage's result. */
+export function startDataKeys(spec: Record<string, unknown> | undefined): string[] {
   const stages = (spec?.stages ?? []) as {
-    id: string;
-    kind?: FlowStageKind;
-    agent?: { agent_id?: string };
-    approval?: { department_id?: string };
-    handoff?: { type?: string; to_department_id?: string };
+    condition?: string | null;
+    agent?: { instruction?: string };
+    approval?: { title?: string; detail?: string };
   }[];
-  return stages.map((s) => ({
-    id: s.id,
-    kind: s.kind ?? "handoff",
-    agentId: s.agent?.agent_id,
-    departmentId: s.approval?.department_id ?? s.handoff?.to_department_id,
-    handoffType: s.handoff?.type,
-  }));
+  const keys = new Set<string>();
+  for (const s of stages) {
+    const texts = [s.agent?.instruction, s.approval?.title, s.approval?.detail];
+    for (const text of texts) {
+      for (const m of (text ?? "").matchAll(/\{\{\s*([^{}]+?)\s*\}\}/g)) keys.add(m[1]);
+    }
+    for (const m of (s.condition ?? "").matchAll(/\$\.([\w-]+(?:\.[\w-]+)*)/g)) keys.add(m[1]);
+  }
+  return [...keys].filter((k) => k !== "stages" && !k.startsWith("stages."));
+}
+
+/** The colour a stage status reads in, shared by the chips and the pipeline. */
+export function stageStatusColor(status: FlowStageStatus): string {
+  switch (status) {
+    case "completed":
+    case "approved":
+      return "var(--status-running)";
+    case "running":
+      return "var(--primary)";
+    case "waiting":
+      return "var(--status-warning)";
+    case "failed":
+    case "rejected":
+      return "var(--status-error)";
+    default:
+      return "var(--muted-foreground)";
+  }
 }
