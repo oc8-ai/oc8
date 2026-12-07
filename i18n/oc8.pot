@@ -5234,6 +5234,9 @@ msgstr ""
 msgid "Paused by a person."
 msgstr ""
 
+msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
+msgstr ""
+
 msgid "Paused: this organisation can't run agents right now."
 msgstr ""
 
@@ -7476,6 +7479,9 @@ msgid "This agent has not run yet. Its runs will appear here."
 msgstr ""
 
 msgid "This agent hasn't written any memories yet."
+msgstr ""
+
+msgid "This agent is archived."
 msgstr ""
 
 msgid "This agent only"
