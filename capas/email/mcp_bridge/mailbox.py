@@ -2,9 +2,10 @@
 
 One module serves three callers: the MCP bridge's tools (`tools.py`), the
 `mail.received` poller (`events/source.py`) and the connection test
-(`credential.py`). The latter two run in the core process and load this file
-by path under a name of their own, so it imports nothing but the standard
-library and nothing relative.
+(`credential.py`). The latter two run in the core process and load this
+package by path under a name of its own, so it imports nothing but the
+standard library and its sibling modules (relatively). A JMAP login is
+checked and read by `jmap.py`; IMAP, POP3 and SMTP are this module's own.
 
 Every function here is blocking and meant to run in a thread
 (`asyncio.to_thread`). Each socket operation has a timeout below the 60
@@ -53,6 +54,7 @@ import smtplib
 import socket
 import ssl
 import time
+import zoneinfo
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -72,6 +74,7 @@ from email.utils import (
 )
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 #: Seconds for any one socket operation; well below core's 60-second poll.
 TIMEOUT_SECONDS = 20.0
@@ -93,7 +96,10 @@ MAX_SEARCH_LIMIT = 100
 POP3_SEARCH_WINDOW = 200
 #: How many UIDLs a POP3 cursor remembers.
 POP3_SEEN_CAP = 5_000
-PROTOCOLS = ("imap", "pop3")
+PROTOCOLS = ("imap", "pop3", "jmap")
+#: How a JMAP login signs in: username and password, or an API token (in
+#: the password field) as a bearer token.
+JMAP_AUTH = ("basic", "bearer")
 SECURITY = ("ssl", "starttls")
 #: Marks everything this capa sends, so other systems' loop protection (and
 #: ours) recognises it (RFC 3834): a reply answers a mail, a new mail or a
@@ -125,6 +131,13 @@ ENV_FIELDS: dict[str, str] = {
     "MAIL_FROM_ADDRESS": "from_address",
     "MAIL_FROM_NAME": "from_name",
     "MAIL_SENT_FOLDER": "sent_folder",
+    "MAIL_JMAP_URL": "jmap_url",
+    "MAIL_JMAP_AUTH": "jmap_auth",
+    "MAIL_CALDAV_URL": "caldav_url",
+    "MAIL_CARDDAV_URL": "carddav_url",
+    "MAIL_DAV_USERNAME": "dav_username",
+    "MAIL_DAV_PASSWORD": "dav_password",
+    "MAIL_TIME_ZONE": "time_zone",
     "MAIL_CA_CERTIFICATE": "ca_certificate",
 }
 
@@ -386,13 +399,28 @@ class Account:
     #: The organisation's own CA (PEM) the servers' certificates come from,
     #: trusted besides the system trust store; empty for none.
     ca_certificate: str = ""
+    #: JMAP: the session URL; empty means found from the sender's domain.
+    jmap_url: str = ""
+    #: JMAP: "basic" (username and password) or "bearer" (the password is
+    #: an API token).
+    jmap_auth: str = "basic"
+    #: The CalDAV and CardDAV servers the person named; empty for none (then
+    #: JMAP Calendars and Contacts are used when the JMAP server offers them).
+    caldav_url: str = ""
+    carddav_url: str = ""
+    #: The calendar and contacts login; the mailbox's own when none was given.
+    dav_username: str = ""
+    dav_password: str = ""
+    #: The owner's IANA time zone.
+    time_zone: str = "UTC"
 
     def __repr__(self) -> str:
-        return f"Account({self.username!r} at {self.incoming_host!r})"
+        where = self.incoming_host if self.incoming_protocol != "jmap" else "jmap"
+        return f"Account({self.username!r} at {where!r})"
 
     @property
     def secrets(self) -> list[str]:
-        return [s for s in (self.password, self.smtp_password) if s]
+        return [s for s in (self.password, self.smtp_password, self.dav_password) if s]
 
     @property
     def own_addresses(self) -> set[str]:
@@ -408,37 +436,50 @@ class Account:
     @classmethod
     def from_fields(cls, values: Mapping[str, Any]) -> Account:
         """The login's fields, checked. Raises `MailError` naming the first
-        bad setting (never its value when it is a password)."""
+        bad setting (never its value when it is a password).
+
+        A login stored before JMAP, calendars and contacts existed has none
+        of their fields: no protocol means imap, no time zone UTC, and no
+        DAV address no calendar or contacts server. IMAP and POP3 need the
+        incoming and SMTP servers; JMAP needs neither (it also sends)."""
 
         def get(key: str) -> str:
             return str(values.get(key) or "").strip()
 
-        protocol = get("incoming_protocol").lower()
+        protocol = get("incoming_protocol").lower() or "imap"
         if protocol not in PROTOCOLS:
-            raise MailError("The incoming protocol must be imap or pop3.")
-        for key in ("incoming_security", "smtp_security"):
-            if get(key).lower() not in SECURITY:
-                raise MailError(
-                    f"{key.replace('_', ' ').capitalize()} must be ssl or starttls; "
-                    "unencrypted connections are not supported."
-                )
-        for key in ("incoming_host", "smtp_host", "username", "from_address"):
+            raise MailError("The protocol must be imap, pop3 or jmap.")
+        jmap = protocol == "jmap"
+        if not jmap:
+            for key in ("incoming_security", "smtp_security"):
+                if get(key).lower() not in SECURITY:
+                    raise MailError(
+                        f"{key.replace('_', ' ').capitalize()} must be ssl or starttls; "
+                        "unencrypted connections are not supported."
+                    )
+        required = ("username", "from_address")
+        for key in required if jmap else ("incoming_host", "smtp_host", *required):
             if not get(key):
                 raise MailError(f"{key.replace('_', ' ').capitalize()} is required.")
+        jmap_auth = get("jmap_auth").lower() or "basic"
+        if jmap and jmap_auth not in JMAP_AUTH:
+            raise MailError("The JMAP sign-in must be basic or bearer.")
         password = str(values.get("password") or "")
         if not password:
+            if jmap and jmap_auth == "bearer":
+                raise MailError("Password is required: for bearer, enter the API token there.")
             raise MailError("Password is required.")
         from_address = get("from_address")
         if not _is_address(from_address):
             raise MailError("The sender address is not a valid email address.")
         return cls(
             incoming_protocol=protocol,
-            incoming_host=get("incoming_host"),
-            incoming_port=_port(get("incoming_port"), "incoming port"),
-            incoming_security=get("incoming_security").lower(),
-            smtp_host=get("smtp_host"),
-            smtp_port=_port(get("smtp_port"), "SMTP port"),
-            smtp_security=get("smtp_security").lower(),
+            incoming_host="" if jmap else get("incoming_host"),
+            incoming_port=0 if jmap else _port(get("incoming_port"), "incoming port"),
+            incoming_security="" if jmap else get("incoming_security").lower(),
+            smtp_host="" if jmap else get("smtp_host"),
+            smtp_port=0 if jmap else _port(get("smtp_port"), "SMTP port"),
+            smtp_security="" if jmap else get("smtp_security").lower(),
             username=get("username"),
             password=password,
             smtp_username=get("smtp_username") or get("username"),
@@ -447,7 +488,57 @@ class Account:
             from_name=_one_line(get("from_name")),
             sent_folder=_one_line(get("sent_folder"), 200),
             ca_certificate=ca_certificate_pem(get("ca_certificate")),
+            jmap_url=_https_field(get("jmap_url"), "JMAP session URL") if jmap else "",
+            jmap_auth=jmap_auth if jmap else "basic",
+            caldav_url=_https_field(get("caldav_url"), "CalDAV URL"),
+            carddav_url=_https_field(get("carddav_url"), "CardDAV URL"),
+            dav_username=get("dav_username") or get("username"),
+            dav_password=str(values.get("dav_password") or "") or password,
+            time_zone=time_zone(get("time_zone")),
         )
+
+
+_UNSAFE_URL = re.compile(r"[\x00-\x20\x7f\\]")
+
+
+def _https_field(value: str, label: str) -> str:
+    """`value`, a URL setting (a bare host gets `https://`); empty stays
+    empty. Refuses anything but a plain https URL, naming the setting, not
+    the value. `webclient.https_url` checks it again before any request."""
+    if not value:
+        return ""
+    url = value if "//" in value else f"https://{value}"
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises for a bad port
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or _UNSAFE_URL.search(url)
+        or parts.scheme.lower() != "https"
+        or not parts.hostname
+        or "@" in parts.netloc
+        or parts.fragment
+    ):
+        raise MailError(f"The {label} must be an https address.")
+    return url
+
+
+_TIME_ZONE = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
+
+
+def time_zone(value: str) -> str:
+    """`value` as a known IANA time zone name; empty means UTC."""
+    name = value.strip() or "UTC"
+    if len(name) <= 64 and _TIME_ZONE.fullmatch(name):
+        try:
+            zoneinfo.ZoneInfo(name)
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+        else:
+            return name
+    raise MailError("The time zone must be an IANA name such as Europe/Berlin or UTC.")
 
 
 def _port(value: str, label: str) -> int:
@@ -2360,7 +2451,10 @@ def draft(
 
 
 def check_login(account: Account, *, guard: Guard | None = None) -> None:
-    """Log in to the incoming server and to SMTP; send nothing."""
+    """Log in to the incoming server and to SMTP; send nothing. A JMAP login
+    is checked by `jmap.check` (`credential.py` picks)."""
+    if account.incoming_protocol == "jmap":
+        raise MailError("A JMAP login is checked over JMAP.")
     if account.incoming_protocol == "pop3":
         with pop3_session(account, guard):
             pass

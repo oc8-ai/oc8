@@ -94,7 +94,7 @@ def _import_capa() -> dict[str, ModuleType]:
         import credential
         import events.source as source
         from mcp_bridge import __main__ as bridge
-        from mcp_bridge import mailbox, tools, webclient
+        from mcp_bridge import jmap, mailbox, tools, webclient
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
         _evict()
@@ -102,11 +102,13 @@ def _import_capa() -> dict[str, ModuleType]:
         "mailbox": mailbox,
         "tools": tools,
         "webclient": webclient,
+        "jmap": jmap,
         "bridge": bridge,
         "source": source,
         "credential": credential,
         # The copy the core-process modules load by file path.
         "core_mailbox": source.mailbox,
+        "core_jmap": credential.load_bridge_module("jmap"),
     }
 
 
@@ -121,6 +123,16 @@ def mailbox() -> ModuleType:
 @pytest.fixture
 def webclient() -> ModuleType:
     return _CAPA["webclient"]
+
+
+@pytest.fixture
+def jmap() -> ModuleType:
+    return _CAPA["jmap"]
+
+
+@pytest.fixture
+def core_jmap() -> ModuleType:
+    return _CAPA["core_jmap"]
 
 
 @pytest.fixture
@@ -618,7 +630,13 @@ def make_mail() -> Callable[..., bytes]:
 
 #: Extra names the fake HTTPS server's certificate carries. Tests map them to
 #: loopback with their own guard.
-WEB_NAMES = ("dav.example.test", "p52-dav.example.test", "evil.test")
+WEB_NAMES = (
+    "dav.example.test",
+    "p52-dav.example.test",
+    "evil.test",
+    "example.test",
+    "api.example.test",
+)
 
 
 @dataclass

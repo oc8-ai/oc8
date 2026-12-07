@@ -30,6 +30,13 @@ MAIL_SMTP_PASSWORD = "smtp_password"
 MAIL_FROM_ADDRESS = "from_address"
 MAIL_FROM_NAME = "from_name"
 MAIL_SENT_FOLDER = "sent_folder"
+MAIL_JMAP_URL = "jmap_url"
+MAIL_JMAP_AUTH = "jmap_auth"
+MAIL_CALDAV_URL = "caldav_url"
+MAIL_CARDDAV_URL = "carddav_url"
+MAIL_DAV_USERNAME = "dav_username"
+MAIL_DAV_PASSWORD = "dav_password"
+MAIL_TIME_ZONE = "time_zone"
 MAIL_CA_CERTIFICATE = "ca_certificate"
 
 # Reading changes nothing (not even the read flag: mail is fetched with PEEK).

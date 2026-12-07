@@ -1,5 +1,6 @@
 """The connection test for a `mail_account` login: log in to the incoming
-server (IMAP or POP3) and to SMTP, and send nothing.
+server (IMAP or POP3) and to SMTP, or open the JMAP session and check it can
+send as the sender address; send nothing.
 
 Runs in the core process, under core's outbound rule for addresses a person
 typed (`events.source.guard` does the same for the poller). The protocol work
@@ -45,8 +46,10 @@ def load_bridge_module(name: str) -> ModuleType:
     return importlib.import_module(f"{_PACKAGE}.{name}")
 
 
-async def validate_mail_account(values: dict[str, str]) -> None:
+async def validate_mail_account(values: dict[str, str]) -> str | None:
+    """Check the login; return a short label for it (JMAP) or None."""
     mailbox = load_bridge_module("mailbox")
+    jmap = load_bridge_module("jmap")
 
     def guard(host: str) -> list[str]:
         # As `events.source.guard`: resolved once, and only what core
@@ -67,6 +70,11 @@ async def validate_mail_account(values: dict[str, str]) -> None:
 
     try:
         account = mailbox.Account.from_fields(values)
-        await asyncio.to_thread(mailbox.check_login, account, guard=guard)
+        if account.incoming_protocol == "jmap":
+            label: str | None = await asyncio.to_thread(jmap.check, account, guard=guard)
+        else:
+            await asyncio.to_thread(mailbox.check_login, account, guard=guard)
+            label = None
     except mailbox.MailError as exc:
         raise CredentialCheckFailed(str(exc), reason=exc.reason) from None
+    return label

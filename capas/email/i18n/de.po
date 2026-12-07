@@ -2,9 +2,6 @@
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\n"
 
-msgid "An app password works too."
-msgstr "Ein App-Passwort geht auch."
-
 msgid "Answer on its own"
 msgstr "Selbstständig antworten"
 
@@ -58,21 +55,11 @@ msgstr ""
 "Gib einem Agenten sein eigenes Postfach über IMAP oder POP3 und SMTP: lesen,"
 " suchen, senden, antworten und auf neue E-Mails reagieren"
 
-msgid ""
-"IMAP keeps folders and read flags on the server. POP3 only reads, searches "
-"and deletes the mail in the inbox."
-msgstr ""
-"IMAP hält Ordner und Gelesen-Markierungen auf dem Server. POP3 kann E-Mails "
-"im Posteingang nur lesen, durchsuchen und löschen."
-
 msgid "Incoming encryption"
 msgstr "Verschlüsselung eingehend"
 
 msgid "Incoming port"
 msgstr "Port für eingehende E-Mails"
-
-msgid "Incoming protocol"
-msgstr "Protokoll für eingehende E-Mails"
 
 msgid "Incoming server"
 msgstr "Server für eingehende E-Mails"
@@ -199,9 +186,6 @@ msgstr "Nur wenn das Zertifikat des Mailservers von der eigenen Zertifizierungss
 msgid "Sent folder"
 msgstr "Ordner für gesendete Mails"
 
-msgid "IMAP only: where a copy of each sent mail is kept, marked read. Leave empty to use the folder the server marks as Sent, or one named like it. Enter - to keep no copy. Gmail and Microsoft 365 keep their own copy, so none is added there."
-msgstr "Nur IMAP: Hier wird eine Kopie jeder gesendeten Mail abgelegt, als gelesen markiert. Leer lassen, um den Ordner zu nutzen, den der Server als „Gesendet“ kennzeichnet, oder einen so benannten. Mit - wird keine Kopie abgelegt. Gmail und Microsoft 365 legen selbst eine Kopie ab, dort kommt keine hinzu."
-
 msgid "Set up Email"
 msgstr "E-Mail einrichten"
 
@@ -284,3 +268,111 @@ msgid ""
 msgstr ""
 "Nur E-Mails, deren Betreff diesen Text enthält. Mehrere Werte, durch Kommas "
 "getrennt, passen, wenn einer zutrifft. Leer lassen für jeden Betreff."
+
+msgid "Protocol"
+msgstr "Protokoll"
+
+msgid ""
+"IMAP keeps folders and read flags on the server. POP3 only reads, searches "
+"and deletes the mail in the inbox. JMAP reads and also sends, so it needs no"
+" SMTP server."
+msgstr ""
+"IMAP hält Ordner und Gelesen-Markierungen auf dem Server. POP3 kann E-Mails "
+"im Posteingang nur lesen, durchsuchen und löschen. JMAP liest und sendet "
+"auch, braucht also keinen SMTP-Server."
+
+msgid ""
+"An app password works too. For JMAP with an API token (bearer), enter the "
+"token here."
+msgstr ""
+"Ein App-Passwort geht auch. Für JMAP mit API-Token (bearer) trägst du hier "
+"das Token ein."
+
+msgid ""
+"IMAP and JMAP: where a copy of each sent mail is kept, marked read. Leave "
+"empty to use the folder the server marks as Sent, or one named like it. "
+"Enter - to keep no copy. Gmail and Microsoft 365 keep their own copy, so "
+"none is added there."
+msgstr ""
+"IMAP und JMAP: Hier wird eine Kopie jeder gesendeten Mail abgelegt, als "
+"gelesen markiert. Leer lassen, um den Ordner zu nutzen, den der Server als "
+"„Gesendet“ kennzeichnet, oder einen so benannten. Mit - wird keine Kopie "
+"abgelegt. Gmail und Microsoft 365 legen selbst eine Kopie ab, dort kommt "
+"keine hinzu."
+
+msgid "JMAP session URL"
+msgstr "JMAP-Session-URL"
+
+msgid ""
+"Leave empty to find it at https://<domain of the sender address>/.well-"
+"known/jmap. A server address alone gets /.well-known/jmap added. Fastmail: "
+"https://api.fastmail.com/jmap/session with an API token and bearer sign-in."
+msgstr ""
+"Leer lassen, um sie unter https://<Domain der Absenderadresse>/.well-"
+"known/jmap zu suchen. An eine reine Serveradresse wird /.well-known/jmap "
+"angehängt. Fastmail: https://api.fastmail.com/jmap/session mit API-Token und"
+" Anmeldung per bearer."
+
+msgid "JMAP sign-in"
+msgstr "JMAP-Anmeldung"
+
+msgid ""
+"basic: username and password. bearer: an API token, entered as the password "
+"(Fastmail, for example)."
+msgstr ""
+"basic: Benutzername und Passwort. bearer: ein API-Token, als Passwort "
+"eingetragen (zum Beispiel bei Fastmail)."
+
+msgid "CalDAV URL"
+msgstr "CalDAV-URL"
+
+msgid ""
+"Your calendar server. Leave empty when your JMAP server offers calendars; an"
+" address entered here is used even then, for example for a calendar on "
+"another server."
+msgstr ""
+"Dein Kalenderserver. Leer lassen, wenn dein JMAP-Server Kalender anbietet; "
+"eine hier eingetragene Adresse gilt auch dann, zum Beispiel für einen "
+"Kalender auf einem anderen Server."
+
+msgid "CardDAV URL"
+msgstr "CardDAV-URL"
+
+msgid ""
+"Your contacts server. Leave empty when your JMAP server offers contacts; an "
+"address entered here is used even then, for example for contacts on another "
+"server."
+msgstr ""
+"Dein Kontaktserver. Leer lassen, wenn dein JMAP-Server Kontakte anbietet; "
+"eine hier eingetragene Adresse gilt auch dann, zum Beispiel für Kontakte auf"
+" einem anderen Server."
+
+msgid "Calendar and contacts username"
+msgstr "Benutzername für Kalender und Kontakte"
+
+msgid ""
+"Only if the calendar and contacts server needs a different login; leave "
+"empty to use the username above."
+msgstr ""
+"Nur wenn der Kalender- und Kontaktserver eine andere Anmeldung braucht; leer"
+" lassen, um den Benutzernamen oben zu nutzen."
+
+msgid "Calendar and contacts password"
+msgstr "Passwort für Kalender und Kontakte"
+
+msgid ""
+"Only if the calendar and contacts server needs a different password; leave "
+"empty to use the password above."
+msgstr ""
+"Nur wenn der Kalender- und Kontaktserver ein anderes Passwort braucht; leer "
+"lassen, um das Passwort oben zu nutzen."
+
+msgid "Time zone"
+msgstr "Zeitzone"
+
+msgid ""
+"The mailbox owner's time zone as an IANA name, such as Europe/Berlin. Times "
+"without a zone are read in it. Empty means UTC."
+msgstr ""
+"Die Zeitzone der Person, der das Postfach gehört, als IANA-Name, etwa "
+"Europe/Berlin. Zeiten ohne Zone werden darin gelesen. Leer heißt UTC."

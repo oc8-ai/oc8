@@ -1,26 +1,33 @@
-# One mailbox: where mail comes in, where it goes out, the login and the sender.
-# There is no unencrypted option: ssl (implicit TLS) or starttls only, and the
-# server's certificate is always verified.
+# One mailbox: where mail comes in, where it goes out, the login and the sender,
+# and optionally the calendar and contacts servers. IMAP/POP3 with SMTP, or
+# JMAP for both. There is no unencrypted option: ssl (implicit TLS), starttls
+# or https only, and the server's certificate is always verified. Fields that
+# do not apply to the chosen protocol are hidden (`shown_when`); a login stored
+# before they existed reads as IMAP/POP3 in UTC without calendar or contacts.
 name = "mail_account"
 display_name = "Mailbox"
 validate_entry_point = "credential:validate_mail_account"
 
 [[fields]]
 key = "incoming_protocol"
-label = "Incoming protocol"
+label = "Protocol"
 kind = "select"
-options = ["imap", "pop3"]
+options = ["imap", "pop3", "jmap"]
 default = "imap"
-help = "IMAP keeps folders and read flags on the server. POP3 only reads, searches and deletes the mail in the inbox."
+help = "IMAP keeps folders and read flags on the server. POP3 only reads, searches and deletes the mail in the inbox. JMAP reads and also sends, so it needs no SMTP server."
 
 [[fields]]
 key = "incoming_host"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
+required = false
 label = "Incoming server"
 kind = "text"
 placeholder = "imap.example.com"
 
 [[fields]]
 key = "incoming_port"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
+required = false
 label = "Incoming port"
 kind = "text"
 default = "993"
@@ -28,6 +35,8 @@ help = "Usually 993 for IMAP with ssl, 143 with starttls; 995 for POP3 with ssl,
 
 [[fields]]
 key = "incoming_security"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
+required = false
 label = "Incoming encryption"
 kind = "select"
 options = ["ssl", "starttls"]
@@ -35,12 +44,16 @@ default = "ssl"
 
 [[fields]]
 key = "smtp_host"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
+required = false
 label = "Outgoing server (SMTP)"
 kind = "text"
 placeholder = "smtp.example.com"
 
 [[fields]]
 key = "smtp_port"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
+required = false
 label = "Outgoing port"
 kind = "text"
 default = "465"
@@ -48,6 +61,8 @@ help = "Usually 465 with ssl, 587 with starttls."
 
 [[fields]]
 key = "smtp_security"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
+required = false
 label = "Outgoing encryption"
 kind = "select"
 options = ["ssl", "starttls"]
@@ -63,10 +78,11 @@ help = "Usually the full email address."
 key = "password"
 label = "Password"
 kind = "password"
-help = "An app password works too."
+help = "An app password works too. For JMAP with an API token (bearer), enter the token here."
 
 [[fields]]
 key = "smtp_username"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
 label = "SMTP username"
 kind = "text"
 required = false
@@ -74,6 +90,7 @@ help = "Only if sending needs a different login; leave empty to use the username
 
 [[fields]]
 key = "smtp_password"
+shown_when = { field = "incoming_protocol", any_of = ["imap", "pop3"] }
 label = "SMTP password"
 kind = "password"
 required = false
@@ -99,7 +116,65 @@ label = "Sent folder"
 kind = "text"
 required = false
 placeholder = "Sent"
-help = "IMAP only: where a copy of each sent mail is kept, marked read. Leave empty to use the folder the server marks as Sent, or one named like it. Enter - to keep no copy. Gmail and Microsoft 365 keep their own copy, so none is added there."
+help = "IMAP and JMAP: where a copy of each sent mail is kept, marked read. Leave empty to use the folder the server marks as Sent, or one named like it. Enter - to keep no copy. Gmail and Microsoft 365 keep their own copy, so none is added there."
+
+[[fields]]
+key = "jmap_url"
+shown_when = { field = "incoming_protocol", any_of = ["jmap"] }
+label = "JMAP session URL"
+kind = "url"
+required = false
+placeholder = "https://mail.example.com/.well-known/jmap"
+help = "Leave empty to find it at https://<domain of the sender address>/.well-known/jmap. A server address alone gets /.well-known/jmap added. Fastmail: https://api.fastmail.com/jmap/session with an API token and bearer sign-in."
+
+[[fields]]
+key = "jmap_auth"
+shown_when = { field = "incoming_protocol", any_of = ["jmap"] }
+label = "JMAP sign-in"
+kind = "select"
+options = ["basic", "bearer"]
+default = "basic"
+required = false
+help = "basic: username and password. bearer: an API token, entered as the password (Fastmail, for example)."
+
+[[fields]]
+key = "caldav_url"
+label = "CalDAV URL"
+kind = "url"
+required = false
+placeholder = "https://dav.example.com/"
+help = "Your calendar server. Leave empty when your JMAP server offers calendars; an address entered here is used even then, for example for a calendar on another server."
+
+[[fields]]
+key = "carddav_url"
+label = "CardDAV URL"
+kind = "url"
+required = false
+placeholder = "https://dav.example.com/"
+help = "Your contacts server. Leave empty when your JMAP server offers contacts; an address entered here is used even then, for example for contacts on another server."
+
+[[fields]]
+key = "dav_username"
+label = "Calendar and contacts username"
+kind = "text"
+required = false
+help = "Only if the calendar and contacts server needs a different login; leave empty to use the username above."
+
+[[fields]]
+key = "dav_password"
+label = "Calendar and contacts password"
+kind = "password"
+required = false
+help = "Only if the calendar and contacts server needs a different password; leave empty to use the password above."
+
+[[fields]]
+key = "time_zone"
+label = "Time zone"
+kind = "text"
+required = false
+default = "UTC"
+placeholder = "Europe/Berlin"
+help = "The mailbox owner's time zone as an IANA name, such as Europe/Berlin. Times without a zone are read in it. Empty means UTC."
 
 [[fields]]
 key = "ca_certificate"

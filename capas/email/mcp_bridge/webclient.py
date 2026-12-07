@@ -311,6 +311,20 @@ class WebClient:
         for url in urls:
             self._origins.add(_origin(url))
 
+    def vet(self, url: str, who: str = "") -> None:
+        """Resolve and guard the host of the https `url` now, as a request
+        to it would; the answer is kept for this client, so a later request
+        connects to what was checked here. Raises `MailError` (worded with
+        `who`, else as for a request) when it is not reachable from here."""
+        url = https_url(url)
+        try:
+            self._addresses(scope_host(url), who or self._who(url))
+        except MailError as exc:
+            failure = MailError(self.scrub(str(exc)), reason=exc.reason)
+        else:
+            return
+        raise failure from None
+
     def allows_credentials_for(self, url: str) -> bool:
         """Whether `Authorization` may go to `url`: only when its exact
         origin (host and port) is the configured one or was added with

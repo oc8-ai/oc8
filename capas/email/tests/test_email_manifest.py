@@ -146,21 +146,51 @@ def test_the_login_type_has_the_mail_account_fields_and_no_plain_text_option(
         "from_address",
         "from_name",
         "sent_folder",
+        "jmap_url",
+        "jmap_auth",
+        "caldav_url",
+        "carddav_url",
+        "dav_username",
+        "dav_password",
+        "time_zone",
         "ca_certificate",
     ]
-    assert fields["incoming_protocol"]["options"] == ["imap", "pop3"]
+    assert fields["incoming_protocol"]["options"] == ["imap", "pop3", "jmap"]
     assert fields["incoming_security"]["options"] == ["ssl", "starttls"]
     assert fields["smtp_security"]["options"] == ["ssl", "starttls"]
+    assert fields["jmap_auth"]["options"] == ["basic", "bearer"]
+    assert fields["time_zone"]["default"] == "UTC"
     secret = {k for k, f in fields.items() if f.get("kind") == "password"}
-    assert secret == {"password", "smtp_password"}
-    optional = {k for k, f in fields.items() if f.get("required") is False}
-    assert optional == {
-        "smtp_username",
-        "smtp_password",
-        "from_name",
-        "sent_folder",
-        "ca_certificate",
+    assert secret == {"password", "smtp_password", "dav_password"}
+    assert {k for k, f in fields.items() if f.get("kind") == "url"} == {
+        "jmap_url",
+        "caldav_url",
+        "carddav_url",
     }
+    required = {k for k, f in fields.items() if f.get("required") is not False}
+    assert required == {"incoming_protocol", "username", "password", "from_address"}
+    # IMAP/POP3 and SMTP fields only for those; JMAP fields only for JMAP;
+    # the rest for every protocol.
+    shown = {k: f["shown_when"] for k, f in fields.items() if f.get("shown_when")}
+    mail_servers = {"field": "incoming_protocol", "any_of": ["imap", "pop3"]}
+    assert shown == {
+        **{
+            key: mail_servers
+            for key in (
+                "incoming_host",
+                "incoming_port",
+                "incoming_security",
+                "smtp_host",
+                "smtp_port",
+                "smtp_security",
+                "smtp_username",
+                "smtp_password",
+            )
+        },
+        "jmap_url": {"field": "incoming_protocol", "any_of": ["jmap"]},
+        "jmap_auth": {"field": "incoming_protocol", "any_of": ["jmap"]},
+    }
+    assert "api.fastmail.com/jmap/session" in fields["jmap_url"]["help"]
     assert spec["validate_entry_point"] == "credential:validate_mail_account"
     # Every field reaches the bridge under the name the bridge reads.
     manifest = _manifest()
