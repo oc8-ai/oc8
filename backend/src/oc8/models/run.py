@@ -64,7 +64,7 @@ class AgentRun(Base, PkMixin, TenantMixin, TimestampMixin):
         ),
         CheckConstraint(
             "source IN "
-            "('manual','cron','event','webhook','delegation','decision','handoff','chat','rehearsal','batch')",
+            "('manual','cron','event','webhook','delegation','decision','handoff','chat','rehearsal','batch','flow')",
             name="ck_agent_run_source",
         ),
         CheckConstraint(

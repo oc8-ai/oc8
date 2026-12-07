@@ -45,10 +45,12 @@ class FlowRun(Base, PkMixin, TenantMixin, TimestampMixin):
     current_stages: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     trigger_event: Mapped[str | None] = mapped_column(Text)
+    #: The member who started the run; agent stages re-check their reach.
+    started_by: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('running','completed','failed','suspended','cancelled')",
+            "status IN ('running','completed','failed','suspended','cancelled','rejected')",
             name="ck_flow_run_status",
         ),
     )
