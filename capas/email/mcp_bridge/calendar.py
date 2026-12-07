@@ -1,5 +1,6 @@
 """The calendar tools, independent of the protocol: the neutral `Event`, the
-`CalendarBackend` each protocol implements (CalDAV in `caldav_calendar`),
+`CalendarBackend` each protocol implements (CalDAV in `caldav_calendar`,
+JMAP Calendars in `jmap_calendar`),
 which backend a login uses, what a time the agent writes means, and free
 time.
 
@@ -10,7 +11,8 @@ the offset of the login's zone, next to `time_zone`. Daylight saving is
 `zoneinfo`'s.
 
 **Privacy.** Free/busy answers with times only: never a title, place,
-description, attendee or id of an event.
+description, attendee or id of an event, also for other people whose
+availability the server shares.
 
 **Limits.** At most `MAX_EVENTS` (250) events per listing, a range of at
 most `MAX_RANGE` (366 days), and an event's description cut at
@@ -26,7 +28,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from . import caldav_calendar
+from . import caldav_calendar, jmap_calendar
 from .mailbox import _ADDRESS, Account, Guard, MailError, time_zone
 
 MAX_EVENTS = 250
@@ -186,13 +188,24 @@ class CalendarBackend(Protocol):
         self, event_id: str, version: str, response: str, comment: str
     ) -> dict[str, Any]: ...
 
+    def availability(
+        self, addresses: Sequence[str], start: datetime, end: datetime
+    ) -> dict[str, list[tuple[datetime, datetime]]]:
+        """The busy times of other people, by address, for those the server
+        shares them for; the others are left out."""
+        ...
+
 
 def backend_for(account: Account, guard: Guard | None) -> CalendarBackend:
-    """The calendar of this login: CalDAV when a CalDAV URL is set (it wins
-    over a JMAP server's own calendars). Without one there is no calendar
-    yet; JMAP Calendars are added in their own module."""
+    """The calendar of this login: CalDAV when a CalDAV URL is set (the
+    person typed it, so it wins over a JMAP server's own calendars), else
+    JMAP Calendars when the login's JMAP server offers them, else none."""
     if account.caldav_url:
         return caldav_calendar.CalDavCalendar(account, guard)
+    if account.incoming_protocol == "jmap":
+        backend = jmap_calendar.for_account(account, guard)
+        if backend is not None:
+            return backend
     raise MailError(NO_CALENDAR)
 
 
@@ -287,6 +300,24 @@ def span(event: Event, zone: tzinfo) -> tuple[datetime, datetime]:
 # --- free time ------------------------------------------------------------------------
 
 
+def merge_busy(
+    blocks: Sequence[tuple[datetime, datetime]], start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """`blocks` clipped to [start, end), sorted, and merged where they touch."""
+    clipped = sorted(
+        (max(begin, start), min(finish, end))
+        for begin, finish in blocks
+        if min(finish, end) > max(begin, start)
+    )
+    merged: list[tuple[datetime, datetime]] = []
+    for begin, finish in clipped:
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], finish))
+        else:
+            merged.append((begin, finish))
+    return merged
+
+
 def free_busy(
     events: Sequence[Event], start: datetime, end: datetime, duration: int | None
 ) -> dict[str, Any]:
@@ -295,21 +326,17 @@ def free_busy(
     also the free gaps of at least that long. Times only: nothing of what
     an event is about. Shown in `start`'s zone."""
     zone = start.tzinfo or UTC
-    blocks: list[tuple[datetime, datetime]] = []
-    for event in events:
-        if event.transparent or event.status == "cancelled" or event.my_status == "declined":
-            continue
-        begin, finish = span(event, zone)
-        begin, finish = max(begin, start), min(finish, end)
-        if finish > begin:
-            blocks.append((begin, finish))
-    blocks.sort()
-    merged: list[tuple[datetime, datetime]] = []
-    for begin, finish in blocks:
-        if merged and begin <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], finish))
-        else:
-            merged.append((begin, finish))
+    merged = merge_busy(
+        [
+            span(event, zone)
+            for event in events
+            if not (
+                event.transparent or event.status == "cancelled" or event.my_status == "declined"
+            )
+        ],
+        start,
+        end,
+    )
     result: dict[str, Any] = {
         "start": iso(start, zone),
         "end": iso(end, zone),
@@ -391,8 +418,9 @@ def check_free_busy(
     guard: Guard | None = None,
 ) -> dict[str, Any]:
     """When the mailbox's own calendars are busy in [start, end), and with
-    `duration_minutes` the free gaps that long. Other people's calendars
-    cannot be seen here: they are answered "unknown"."""
+    `duration_minutes` the free gaps that long. Other people's busy times
+    are shown when the calendar server shares them (JMAP's
+    `principals:availability`); otherwise they are answered "unknown"."""
     backend = backend_for(account, guard)
     zone = login_zone(account)
     if not start or not end:
@@ -410,11 +438,23 @@ def check_free_busy(
     result = free_busy(events, since, until, duration)
     result["time_zone"] = zone_name(zone)
     own = backend.own_addresses()
-    answers: list[dict[str, str]] = []
+    asked = list(dict.fromkeys(a.strip().lower() for a in attendees if a.strip()))
+    looked_up = [a for a in asked if a not in own][:MAX_ATTENDEES]
+    shared = backend.availability(looked_up, since, until) if looked_up else {}
+    answers: list[dict[str, Any]] = []
     others: list[str] = []
-    for address in dict.fromkeys(a.strip().lower() for a in attendees if a.strip()):
+    for address in asked:
         if address in own:
             answers.append({"email": address, "availability": "busy times above"})
+        elif address in shared:
+            busy = merge_busy(shared[address], since, until)
+            answers.append(
+                {
+                    "email": address,
+                    "availability": "busy times listed",
+                    "busy": [{"start": iso(b, zone), "end": iso(f, zone)} for b, f in busy],
+                }
+            )
         else:
             answers.append({"email": address, "availability": "unknown"})
             others.append(address)

@@ -45,6 +45,7 @@ MAIL = "urn:ietf:params:jmap:mail"
 SUBMISSION = "urn:ietf:params:jmap:submission"
 CALENDARS = "urn:ietf:params:jmap:calendars"
 CONTACTS = "urn:ietf:params:jmap:contacts"
+PRINCIPALS = "urn:ietf:params:jmap:principals"
 AVAILABILITY = "urn:ietf:params:jmap:principals:availability"
 
 #: The largest JSON answer read (session or method responses).

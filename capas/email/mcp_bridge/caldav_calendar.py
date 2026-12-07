@@ -366,6 +366,12 @@ class CalDavCalendar:
             hidden_attendees=hidden,
         )
 
+    def availability(
+        self, addresses: Sequence[str], start: datetime, end: datetime
+    ) -> dict[str, list[tuple[datetime, datetime]]]:
+        """Other people's busy times are not asked for over CalDAV."""
+        return {}
+
     # --- writing ---------------------------------------------------------------------
 
     def _writable(self, home: DavHome, calendar_id: str | None) -> Collection:

@@ -100,10 +100,13 @@ search_tools = ["mail_search"]
 # The calendar writes have none either (as in microsoft365 and
 # google_workspace): "book three slots with one candidate" must not trip the
 # once-per-person guard. What they bind instead is checked by the bridge:
-# create and update write exactly the `attendees` of the call (the approval
-# shows them), and cancel and respond are refused unless `subject`, `start`
-# and `attendees` (cancel) or `organizer` (respond) match the event on the
-# server, which is then written only if unchanged (If-Match).
+# create writes exactly the `attendees` of the call (the approval shows
+# them); update is refused unless `current_subject` and `current_start`
+# match the event on the server and `remove_attendees` names exactly who
+# its new `attendees` leave out; cancel and respond are refused unless
+# `subject`, `start` and `attendees` (cancel) or `organizer` (respond)
+# match. The event is then written only if unchanged since that check
+# (If-Match over CalDAV, `ifInState` over JMAP).
 [connections.config.focus_spec.outward_fields]
 mail_send = ["to", "cc", "bcc"]
 mail_forward = ["to", "cc"]

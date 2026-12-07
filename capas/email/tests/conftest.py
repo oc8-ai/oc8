@@ -104,6 +104,7 @@ def _import_capa() -> dict[str, ModuleType]:
             dav,
             ical,
             jmap,
+            jmap_calendar,
             jmap_mail,
             mailbox,
             tools,
@@ -122,6 +123,7 @@ def _import_capa() -> dict[str, ModuleType]:
         "dav": dav,
         "calendar": calendar,
         "caldav_calendar": caldav_calendar,
+        "jmap_calendar": jmap_calendar,
         "bridge": bridge,
         "source": source,
         "credential": credential,
@@ -172,6 +174,11 @@ def calendar() -> ModuleType:
 @pytest.fixture
 def caldav_calendar() -> ModuleType:
     return _CAPA["caldav_calendar"]
+
+
+@pytest.fixture
+def jmap_calendar() -> ModuleType:
+    return _CAPA["jmap_calendar"]
 
 
 @pytest.fixture
@@ -921,11 +928,14 @@ class FakeJmap:
             "state": "s1",
         }
 
+        #: The session resource, as served (a subclass may add capabilities).
+        self.session = session
+
         def session_route(handler: Any, request: WebRequest) -> None:
             if request.headers.get("authorization") != BASIC:
                 handler.reply(401, b"")
             else:
-                handler.reply(200, json.dumps(session).encode())
+                handler.reply(200, json.dumps(self.session).encode())
 
         server.routes["/jmap/session"] = session_route
         server.routes["/jmap/api"] = self._api

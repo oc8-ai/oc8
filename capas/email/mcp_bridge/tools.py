@@ -569,8 +569,9 @@ TOOLS: list[Tool] = [
             "When the mailbox's own calendars are busy between `start` and `end`: "
             "merged busy times, without what the events are (free, cancelled and "
             "declined events do not count). With `duration_minutes`, also the free "
-            "gaps at least that long. Other people's calendars cannot be seen: "
-            '`attendees` other than this mailbox are answered "unknown".' + _SHOWN
+            "gaps at least that long. For other `attendees`, their busy times "
+            "(times only) when the calendar server shares them, else "
+            '"unknown".' + _SHOWN
         ),
         inputSchema={
             "type": "object",
