@@ -1,13 +1,18 @@
 """The `mail.received` event: core polls the agent's mailbox through this
 poller and starts the agent for each new mail (`oc8.events.sources`).
 
-Runs in the core process. The protocol work lives in `mcp_bridge/mailbox.py`,
-which is loaded here by path, inside the bridge package (`load_bridge_module`):
-importing it as `mcp_bridge.mailbox` would leave the generic name
-`mcp_bridge` cached in the core process, where another capa's bridge package
-of the same name could be handed ours (see `oc8.capas.loader`).
+Runs in the core process. The protocol work lives in `mcp_bridge/mailbox.py`
+(IMAP and POP3) and `mcp_bridge/jmap_mail.py` (JMAP), picked by the login's
+protocol. They are loaded here by path, inside the bridge package
+(`load_bridge_module`): importing them as `mcp_bridge.mailbox` would leave
+the generic name `mcp_bridge` cached in the core process, where another
+capa's bridge package of the same name could be handed ours (see
+`oc8.capas.loader`).
 
-What a poll does is described on `mailbox.poll`; what the agent receives is
+What a poll does is described on `mailbox.poll` and `jmap_mail.poll` (each
+keeps a cursor of its own shape, and a cursor of the other kind only takes a
+new baseline); the events are built by the same code, so a trigger, a skill
+or core cannot tell which protocol found the mail. What the agent receives is
 `mailbox.render_summary`, which carries the mail id and the attachment ids
 the tools take, since the run's stored payload is not shown to the model.
 Mail the loop protection skips (`mailbox.skip_reason`) moves the cursor on
@@ -59,6 +64,12 @@ def load_bridge_module(name: str) -> ModuleType:
 
 
 mailbox = load_bridge_module("mailbox")
+jmap_mail = load_bridge_module("jmap_mail")
+
+
+def _protocol(account: Any) -> ModuleType:
+    """The module that speaks the login's protocol."""
+    return jmap_mail if getattr(account, "incoming_protocol", "") == "jmap" else mailbox
 
 
 def guard(host: str) -> list[str]:
@@ -86,7 +97,9 @@ def _poll(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     account = mailbox.Account.from_fields(login_fields)
     skipped: list[str] = []
-    next_cursor, events = mailbox.poll(account, folder, cursor, MAX_EVENTS_PER_TICK, guard, skipped)
+    next_cursor, events = _protocol(account).poll(
+        account, folder, cursor, MAX_EVENTS_PER_TICK, guard, skipped
+    )
     return next_cursor, events, skipped
 
 
@@ -149,7 +162,7 @@ async def folder_options(login_fields: dict[str, str]) -> list[dict[str, str]]:
     """The mailbox's folders, for the trigger's `folder` setting. A POP3
     mailbox has none: that raises, and the editor takes a typed name."""
     account = mailbox.Account.from_fields(login_fields)
-    folders = await asyncio.to_thread(mailbox.list_folders, account, guard=guard)
+    folders = await asyncio.to_thread(_protocol(account).list_folders, account, guard=guard)
     return [
         {"value": str(folder["name"]), "label": str(folder["name"])}
         for folder in folders

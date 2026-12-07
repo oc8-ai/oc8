@@ -45,7 +45,9 @@ session's own hosts, bounded answers, no secret in any error.
 from __future__ import annotations
 
 import html
+import logging
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -55,6 +57,7 @@ from email.utils import format_datetime
 from typing import Any
 
 from . import jmap
+from . import mailbox as _mailbox
 from .mailbox import (
     _NOT_MARKED_NOTE,
     _TEXT_TYPES,
@@ -91,6 +94,8 @@ from .mailbox import (
     truncate,
 )
 from .webclient import WebClient
+
+logger = logging.getLogger(__name__)
 
 _USING = [jmap.CORE, jmap.MAIL]
 _SEND_USING = [jmap.CORE, jmap.MAIL, jmap.SUBMISSION]
@@ -510,6 +515,20 @@ def _attachment_parts(email: Mapping[str, Any]) -> list[_Part]:
     return [_Part(p) for p in found if isinstance(p, dict)] if isinstance(found, list) else []
 
 
+def _attachment_list(email: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The attachments as `get` (and IMAP) lists them; the id is the
+    position, from 1."""
+    return [
+        {
+            "id": str(index),
+            "name": _attachment_name(part, index),
+            "type": part.get_content_type(),
+            "size": _int(part.part.get("size")),
+        }
+        for index, part in enumerate(_attachment_parts(email), start=1)
+    ]
+
+
 def get(account: Account, mail_id: str, *, guard: Guard | None = None) -> dict[str, Any]:
     mail_id = _mail_id(mail_id)
     client, session, account_id = _open(account, guard)
@@ -547,15 +566,7 @@ def get(account: Account, mail_id: str, *, guard: Guard | None = None) -> dict[s
         "unread": not _keyword(email, "$seen"),
         "text": text,
         "text_truncated": truncated,
-        "attachments": [
-            {
-                "id": str(index),
-                "name": _attachment_name(part, index),
-                "type": part.get_content_type(),
-                "size": _int(part.part.get("size")),
-            }
-            for index, part in enumerate(_attachment_parts(email), start=1)
-        ],
+        "attachments": _attachment_list(email),
     }
 
 
@@ -1138,3 +1149,322 @@ def delete(account: Account, mail_id: str, *, guard: Guard | None = None) -> dic
         "The server refused to delete the mail.",
     )
     return {"status": "deleted", "id": mail_id}
+
+
+# --- the new-mail trigger ---------------------------------------------------
+#
+# `mail.received` on a JMAP login (`events/source.py` picks this `poll` for
+# it). The cursor is the Email state plus a queue of new mail ids not yet
+# handed on:
+#
+#     {"jmap": 1, "account": <accountId>, "mailbox": <mailboxId>,
+#      "state": <Email state>, "queue": [<emailId>, ...]}
+#
+# While the queue is empty, `Email/changes` since that state lists what was
+# created; the mails among them that are in the watched mailbox join the
+# queue, oldest first. Then up to `limit` of the queue are read and turned
+# into events by the very code IMAP uses (`mailbox._safe_event`): loop
+# protection, the summary, the payload and the trigger's filters are the
+# same, and so is the time budget (`mailbox._out_of_time`).
+#
+# Known difference from IMAP: only mail *created* in the watched mailbox
+# starts a run. Mail moved there later (by a person or a client-side rule)
+# shows up in `Email/changes` as updated, not created, and starts nothing;
+# on IMAP it gets a new UID and does. Telling a move from a flag change
+# would need the mailbox's own `Email/queryChanges`, which servers may not
+# offer for it.
+
+#: The most new mail ids a JMAP cursor keeps waiting; more found at once
+#: are dropped, and the poll says so.
+POLL_QUEUE_CAP = 500
+#: How many changes one `Email/changes` call asks for.
+POLL_MAX_CHANGES = 256
+#: The longest Email state a cursor keeps (the server's opaque string).
+_MAX_STATE = 1_000
+_CANNOT_CALCULATE = "the server could not list changes; mail in between was not handed on"
+#: A header field name (RFC 5322 §3.6.8): printable ASCII but ":".
+_HEADER_NAME = re.compile(r"[!-9;-~]{1,200}")
+#: A line break inside a raw header value that does not fold it.
+_BARE_BREAK = re.compile(r"\r?\n(?![ \t])|\r(?!\n)")
+#: Failures that end the poll (it is retried) rather than pass a mail over.
+_FATAL = ("auth", "unreachable")
+
+
+def poll(
+    account: Account,
+    folder: str,
+    cursor: Mapping[str, Any] | None,
+    limit: int,
+    guard: Guard | None = None,
+    skipped: list[str] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """`(next_cursor, events)` for the new mail in `folder`, at most `limit`,
+    oldest first; each event is `{delivery_id, payload, summary}` as on IMAP
+    (`mailbox.poll`). A cursor of None, one of IMAP or POP3, or one for
+    another account or mailbox only records the current Email state.
+
+    The delivery id is the JMAP `Email` id. A mail gone before it is read is
+    passed over. When the server cannot list the changes since the stored
+    state (`cannotCalculateChanges`), the poll starts again from the current
+    state without handing on the mail in between, and says so in `skipped`
+    and the log."""
+    deadline = time.monotonic() + _mailbox.POLL_BUDGET_SECONDS
+    starved = isinstance(cursor, Mapping) and cursor.get("starved") is True
+    client, session, account_id = _open(account, guard)
+    folders = _fetch_folders(client, session, account_id)
+    mailbox_id = _resolve(folders, folder or "INBOX")
+    folder_name = next(str(f["name"]) for f in folders if f["id"] == mailbox_id)
+    position = _position(cursor, account_id, mailbox_id)
+    if position is None:
+        state = _email_state(client, session, account_id)
+        return _poll_cursor(account_id, mailbox_id, state, []), []
+    state, queue = position
+    if not queue:
+        state, queue = _new_mail(client, session, account_id, mailbox_id, state, deadline, skipped)
+    events: list[dict[str, Any]] = []
+    count = 0
+    batch = queue[:limit]
+    if batch:
+        found = _poll_details(client, session, account_id, batch)
+        for email_id in batch:
+            if _mailbox._out_of_time(deadline, count, starved):
+                break
+            details = found.get(email_id)
+            fetched = (
+                _event_mail(client, session, account_id, details, folder_name)
+                if details is not None
+                else None
+            )
+            if fetched is not None and (event := _mailbox._safe_event(fetched, account, skipped)):
+                events.append(event)
+            count += 1
+    next_cursor = _poll_cursor(account_id, mailbox_id, state, queue[count:])
+    if queue and count == 0:
+        next_cursor["starved"] = True
+    return next_cursor, events
+
+
+def _poll_cursor(account_id: str, mailbox_id: str, state: str, queue: list[str]) -> dict[str, Any]:
+    return {
+        "jmap": 1,
+        "account": account_id,
+        "mailbox": mailbox_id,
+        "state": state,
+        "queue": list(queue),
+    }
+
+
+def _position(
+    cursor: Mapping[str, Any] | None, account_id: str, mailbox_id: str
+) -> tuple[str, list[str]] | None:
+    """The stored `(state, queue)`, when `cursor` is a JMAP cursor for this
+    account and mailbox; None for anything else."""
+    if not isinstance(cursor, Mapping):
+        return None
+    version = cursor.get("jmap")
+    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+        return None
+    if cursor.get("account") != account_id or cursor.get("mailbox") != mailbox_id:
+        return None
+    state, queue = cursor.get("state"), cursor.get("queue")
+    if not isinstance(state, str) or not state or len(state) > _MAX_STATE:
+        return None
+    if not isinstance(queue, list):
+        return None
+    ids = [i for i in queue if isinstance(i, str) and _EMAIL_ID.fullmatch(i)]
+    return state, ids[:POLL_QUEUE_CAP]
+
+
+def _state_of(arguments: Mapping[str, Any], key: str) -> str:
+    value = arguments.get(key)
+    if not isinstance(value, str) or not value or len(value) > _MAX_STATE:
+        raise MailError("The JMAP server gave no valid state for its mail.")
+    return value
+
+
+def _email_state(client: WebClient, session: jmap.Session, account_id: str) -> str:
+    """The mailbox's current Email state (an `Email/get` of no mail)."""
+    call = ("Email/get", {"accountId": account_id, "ids": [], "properties": ["id"]})
+    answers = jmap.call(client, session, _USING, [call])
+    return _state_of(_answer(answers, "Email/get"), "state")
+
+
+def _new_mail(
+    client: WebClient,
+    session: jmap.Session,
+    account_id: str,
+    mailbox_id: str,
+    state: str,
+    deadline: float,
+    skipped: list[str] | None,
+) -> tuple[str, list[str]]:
+    """`(state, queue)` after reading `Email/changes` since `state`, page by
+    page, until a page brings new mail for the queue, the server has no
+    more changes, or the time is up (one page is always read)."""
+    queue: list[str] = []
+    while True:
+        call = (
+            "Email/changes",
+            {"accountId": account_id, "sinceState": state, "maxChanges": POLL_MAX_CHANGES},
+        )
+        try:
+            answers = jmap.call(client, session, _USING, [call])
+        except jmap.MethodError as exc:
+            if exc.kind != "cannotCalculateChanges":
+                raise
+            # Not from `exc`: the poll goes on from the current state.
+            logger.warning(
+                "mail.received over JMAP: the server could not list the changes since the "
+                "last poll; starting again from its current state, so mail in between "
+                "was not handed on"
+            )
+            if skipped is not None:
+                skipped.append(_CANNOT_CALCULATE)
+            return _email_state(client, session, account_id), []
+        changes = _answer(answers, "Email/changes")
+        new_state = _state_of(changes, "newState")
+        created = changes.get("created")
+        ids = (
+            [i for i in created if isinstance(i, str) and _EMAIL_ID.fullmatch(i)]
+            if isinstance(created, list)
+            else []
+        )
+        queue += _arrived(client, session, account_id, mailbox_id, ids)
+        more = changes.get("hasMoreChanges") is True and new_state != state
+        state = new_state
+        if queue or not more or time.monotonic() >= deadline:
+            break
+    if len(queue) > POLL_QUEUE_CAP:
+        dropped = len(queue) - POLL_QUEUE_CAP
+        queue = queue[:POLL_QUEUE_CAP]
+        if skipped is not None:
+            skipped.append(
+                f"{dropped} new mails were not handed on: more than {POLL_QUEUE_CAP} were waiting"
+            )
+    return state, queue
+
+
+def _received(email: Mapping[str, Any]) -> float:
+    value = email.get("receivedAt")
+    try:
+        return datetime.fromisoformat(str(value)).timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return float("inf")
+
+
+def _arrived(
+    client: WebClient,
+    session: jmap.Session,
+    account_id: str,
+    mailbox_id: str,
+    created: list[str],
+) -> list[str]:
+    """Of the `created` mails, those now in the watched mailbox, oldest
+    first (by `receivedAt`, then in the server's order)."""
+    if not created:
+        return []
+    call = (
+        "Email/get",
+        {"accountId": account_id, "ids": created, "properties": ["id", "mailboxIds", "receivedAt"]},
+    )
+    answers = jmap.call(client, session, _USING, [call])
+    by_id = {e.get("id"): e for e in _list(_answer(answers, "Email/get"))}
+    found: list[tuple[float, int, str]] = []
+    for index, email_id in enumerate(dict.fromkeys(created)):
+        email = by_id.get(email_id)
+        boxes = email.get("mailboxIds") if email is not None else None
+        if email is not None and isinstance(boxes, dict) and boxes.get(mailbox_id) is True:
+            found.append((_received(email), index, email_id))
+    return [email_id for _, _, email_id in sorted(found)]
+
+
+def _poll_details(
+    client: WebClient, session: jmap.Session, account_id: str, ids: list[str]
+) -> dict[str, dict[str, Any]]:
+    """`id -> {id, blobId, size}` for the queued mails that still exist."""
+    call = (
+        "Email/get",
+        {"accountId": account_id, "ids": ids, "properties": ["id", "blobId", "size"]},
+    )
+    answers = jmap.call(client, session, _USING, [call])
+    return {
+        str(e["id"]): e
+        for e in _list(_answer(answers, "Email/get"))
+        if isinstance(e.get("id"), str) and e["id"] in ids
+    }
+
+
+def _header_block(headers: Any) -> bytes:
+    """A JMAP `headers` list (raw values, RFC 8621 §4.1.3) as the header
+    block of a message. A line break that does not fold a value is made a
+    space, so no value can add a field or end the block early; a field with
+    a name that is not one is left out."""
+    lines: list[str] = []
+    for field in headers if isinstance(headers, list) else []:
+        if not isinstance(field, dict):
+            continue
+        name, value = field.get("name"), field.get("value")
+        if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
+            continue
+        if not isinstance(value, str):
+            continue
+        lines.append(f"{name}:{_BARE_BREAK.sub(' ', value)}")
+    if not lines:
+        return b""
+    return ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8", "replace")
+
+
+def _event_mail(
+    client: WebClient,
+    session: jmap.Session,
+    account_id: str,
+    details: Mapping[str, Any],
+    folder_name: str,
+) -> _mailbox.Fetched | None:
+    """One new mail, read for its event as on IMAP (`_imap_event_mail`):
+    the whole message when it fits in MAX_EVENT_FETCH_BYTES, else its
+    headers, the start of its text and its attachments. None when it
+    cannot be read; a failure to reach or sign in to the server ends the
+    poll instead, so the mail is tried again."""
+    email_id = str(details["id"])
+    size = _int(details.get("size"))
+    cap = _mailbox.MAX_EVENT_FETCH_BYTES
+    blob_id = details.get("blobId")
+    if size <= cap and isinstance(blob_id, str) and blob_id:
+        try:
+            raw = jmap.download(client, session, account_id, blob_id, max_bytes=cap)
+        except MailError as exc:
+            if exc.reason in _FATAL:
+                raise
+            # Larger than the server said, or its blob is gone: its headers.
+        else:
+            return _mailbox.Fetched(email_id, folder_name, raw, size or len(raw), complete=True)
+    try:
+        email, _ = _email(
+            client,
+            session,
+            account_id,
+            email_id,
+            ["id", "headers", "size", "textBody", "htmlBody", "bodyValues", "attachments"],
+            {
+                "fetchTextBodyValues": True,
+                "fetchHTMLBodyValues": True,
+                "maxBodyValueBytes": MAX_DECODE_BYTES,
+            },
+        )
+    except MailError as exc:
+        if exc.reason in _FATAL:
+            raise
+        return None
+    head = _header_block(email.get("headers"))
+    if not head:
+        return None
+    return _mailbox.Fetched(
+        email_id,
+        folder_name,
+        head,
+        size or _int(email.get("size")),
+        complete=False,
+        text=_body_text(email),
+        listed=_attachment_list(email),
+    )

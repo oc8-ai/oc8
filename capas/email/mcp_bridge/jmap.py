@@ -71,6 +71,17 @@ _DEFAULT_LIMITS = {
 }
 
 
+class MethodError(MailError):
+    """A method call the server answered with an error (RFC 8620 §3.6.2):
+    `method` and the error's `kind` (its `type`, sanitised), nothing else of
+    the server's answer."""
+
+    def __init__(self, method: str, kind: str) -> None:
+        super().__init__(f"The JMAP method {method} failed: {kind}.")
+        self.method = method
+        self.kind = kind
+
+
 @dataclass(frozen=True)
 class Session:
     """The parts of a JMAP session resource this capa uses."""
@@ -353,7 +364,7 @@ def call(
     `/get` or `/set` over more objects than
     the server takes at once is split and its answers merged (not for calls
     another refers back to). Any method error is raised as `MailError`
-    naming the method and the error type only."""
+    naming the method and the error type only (`MethodError`)."""
     if not calls:
         return []
     # (call id, method, arguments, original index) per wire call.
@@ -390,8 +401,7 @@ def call(
             if call_id not in names:
                 continue
             if name == "error":
-                kind = _error_type(arguments.get("type"))
-                raise MailError(f"The JMAP method {names[call_id]} failed: {kind}.")
+                raise MethodError(names[call_id], _error_type(arguments.get("type")))
             answers.setdefault(origin[call_id], []).append((name, arguments))
     out: list[tuple[str, dict[str, Any]]] = []
     for index in range(len(calls)):

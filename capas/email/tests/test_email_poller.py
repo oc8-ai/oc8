@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from .conftest import _CAPA, PASSWORD, FakeHttps, FakeJmap
+
 pytestmark = pytest.mark.usefixtures("trust_test_certificates", "allow_loopback")
 
 INBOX = {"folder": "INBOX"}
@@ -618,3 +620,410 @@ async def test_a_mail_whose_text_cannot_be_read_does_not_stop_the_poll(
     assert [e.payload["subject"] for e in result.events] == ["Big", "Small"]
     assert "only its headers" in result.events[0].summary
     assert (await source.poll(fields, INBOX, result.next_cursor)).events == []
+
+
+# --- JMAP -----------------------------------------------------------------------
+#
+# The same trigger on a JMAP login, against the fake JMAP server (`FakeJmap`):
+# an `Email/changes` state cursor and a queue of new mail ids, and events
+# exactly like the IMAP ones.
+
+#: The real TLS policy. The module's `trust_test_certificates` swaps it for
+#: GreenMail's; the fake JMAP server's own CA comes with its login.
+_TLS_CONTEXT = _CAPA["core_mailbox"].tls_context
+
+
+@pytest.fixture
+def jfake(
+    https_server: FakeHttps,
+    source: ModuleType,
+    trust_test_certificates: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> FakeJmap:
+    """The fake JMAP server; a login that brings its own CA is checked with
+    the real policy, GreenMail as before."""
+
+    def context(host: str, ca_certificate: str = "") -> Any:
+        if ca_certificate:
+            return _TLS_CONTEXT(host, ca_certificate)
+        return trust_test_certificates(host, ca_certificate)
+
+    monkeypatch.setattr(source.mailbox, "tls_context", context)
+    return FakeJmap(https_server)
+
+
+async def jbaseline(source: ModuleType, jfake: FakeJmap, config: Any = INBOX) -> Any:
+    result = await source.poll(jfake.login(), config, None)
+    assert result.events == []
+    return result.next_cursor
+
+
+async def test_jmap_the_first_poll_records_the_state_only(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    for i in range(2):
+        jfake.add_raw(f"OLD{i}", make_mail(message_id=f"<old{i}@x>"))
+    cursor = await jbaseline(source, jfake)
+    assert cursor == {"jmap": 1, "account": "A1", "mailbox": "M1", "state": "e2", "queue": []}
+    assert "Email/changes" not in jfake.methods()
+    assert not jfake.downloads
+
+    again = await source.poll(jfake.login(), INBOX, cursor)
+    assert again.events == [] and again.skipped == []
+    assert again.next_cursor == cursor
+
+
+async def test_jmap_two_new_mails_are_two_events_oldest_first(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw(
+        "E7", make_mail(subject="Later", message_id="<b@x>"), received="2026-11-20T10:05:00Z"
+    )
+    jfake.add_raw(
+        "E3", make_mail(subject="Earlier", message_id="<a@x>"), received="2026-11-20T10:01:00Z"
+    )
+
+    result = await source.poll(jfake.login(), INBOX, cursor)
+    assert [e.payload["subject"] for e in result.events] == ["Earlier", "Later"]
+    first = result.events[0]
+    assert first.delivery_id == "E3"
+    assert first.payload == {
+        "id": "E3",
+        "folder": "Inbox",
+        "message_id": "<a@x>",
+        "from": "Alice <alice@example.com>",
+        "to": "agent@example.com",
+        "cc": "",
+        "date": "Fri, 20 Nov 2026 10:00:00 +0000",
+        "subject": "Earlier",
+        "attachments": [],
+    }
+    assert "Mail id: E3 (pass it to mail_get" in first.summary
+    assert "> please have a look." in first.summary
+    assert result.next_cursor == {
+        "jmap": 1,
+        "account": "A1",
+        "mailbox": "M1",
+        "state": "e2",
+        "queue": [],
+    }
+    # Polled once, fired once.
+    assert (await source.poll(jfake.login(), INBOX, result.next_cursor)).events == []
+
+
+async def test_jmap_events_have_exactly_the_imap_payload_and_summary(
+    source: ModuleType, jfake: FakeJmap, greenmail: Any, make_mail: Any
+) -> None:
+    raw = make_mail(
+        subject="Order 4711",
+        message_id="<order-4711@shop.example>",
+        headers={"Cc": "bob@example.com"},
+        body="Please ship it today.",
+        attachments=[("order.pdf", "application/pdf", b"%PDF" * 300)],
+    )
+    imap_fields = greenmail.fields()
+    imap_cursor = await baseline(source, imap_fields)
+    greenmail.append(raw)
+    [imap] = (await source.poll(imap_fields, INBOX, imap_cursor)).events
+
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", raw)
+    [event] = (await source.poll(jfake.login(), INBOX, cursor)).events
+
+    assert set(event.payload) == set(imap.payload)
+    for key in imap.payload:
+        if key not in ("id", "folder"):
+            assert event.payload[key] == imap.payload[key], key
+    assert event.payload["folder"] == "Inbox"
+
+    def same(summary: str, payload: dict[str, Any]) -> str:
+        return summary.replace(payload["id"], "<id>").replace(
+            f"Folder: {payload['folder']}", "Folder: <folder>"
+        )
+
+    assert same(event.summary, event.payload) == same(imap.summary, imap.payload)
+
+
+async def test_jmap_mail_created_in_another_mailbox_is_ignored(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(subject="Elsewhere"), mailbox="M3")
+    result = await source.poll(jfake.login(), INBOX, cursor)
+    assert result.events == [] and result.skipped == []
+    assert result.next_cursor["state"] == "e1" and result.next_cursor["queue"] == []
+    assert not jfake.downloads
+
+    # Moved into the watched folder later: on JMAP that starts nothing (only
+    # mail created there does).
+    jfake.emails["E1"]["mailboxIds"] = {"M1": True}
+    again = await source.poll(jfake.login(), INBOX, result.next_cursor)
+    assert again.events == []
+
+
+async def test_jmap_a_mail_from_the_own_address_is_skipped_with_the_reason(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(sender="Agent <agent@example.test>", message_id="<own@x>"))
+    jfake.add_raw("E2", make_mail(message_id="<real@x>"))
+    result = await source.poll(jfake.login(), INBOX, cursor)
+    assert [e.payload["message_id"] for e in result.events] == ["<real@x>"]
+    assert result.skipped == ["mail sent from this mailbox"]
+    assert result.next_cursor["queue"] == []
+
+
+async def test_jmap_a_limit_leaves_the_rest_queued_for_the_next_poll(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source, "MAX_EVENTS_PER_TICK", 1)
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(message_id="<1@x>"), received="2026-11-20T10:01:00Z")
+    jfake.add_raw("E2", make_mail(message_id="<2@x>"), received="2026-11-20T10:02:00Z")
+
+    first = await source.poll(jfake.login(), INBOX, cursor)
+    assert [e.delivery_id for e in first.events] == ["E1"]
+    assert first.next_cursor["queue"] == ["E2"]
+    assert first.next_cursor["state"] == "e2"
+
+    # A third mail arrives; the queue goes first and no changes are asked
+    # for while it is not empty.
+    jfake.add_raw("E3", make_mail(message_id="<3@x>"), received="2026-11-20T10:03:00Z")
+    jfake.calls.clear()
+    second = await source.poll(jfake.login(), INBOX, first.next_cursor)
+    assert [e.delivery_id for e in second.events] == ["E2"]
+    assert "Email/changes" not in jfake.methods()
+    assert second.next_cursor["queue"] == []
+
+    third = await source.poll(jfake.login(), INBOX, second.next_cursor)
+    assert [e.delivery_id for e in third.events] == ["E3"]
+
+
+async def test_jmap_changes_are_read_page_by_page(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    jfake.max_changes = 1
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(), mailbox="M3")
+    jfake.add_raw("E2", make_mail(), mailbox="M5")
+    jfake.add_raw("E3", make_mail(message_id="<in@x>"))
+    result = await source.poll(jfake.login(), INBOX, cursor)
+    assert [e.delivery_id for e in result.events] == ["E3"]
+    assert jfake.methods().count("Email/changes") == 3
+    assert [args["maxChanges"] for name, args in jfake.calls if name == "Email/changes"] == [
+        256
+    ] * 3
+    assert result.next_cursor["state"] == "e3"
+
+
+async def test_jmap_cannot_calculate_changes_starts_again_from_now(
+    source: ModuleType,
+    jfake: FakeJmap,
+    make_mail: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(message_id="<lost@x>"))
+    jfake.cannot_calculate = True
+    with caplog.at_level(logging.WARNING):
+        result = await source.poll(jfake.login(), INBOX, cursor)
+    assert result.events == []
+    assert result.skipped == [
+        "the server could not list changes; mail in between was not handed on"
+    ]
+    assert result.next_cursor["state"] == "e1" and result.next_cursor["queue"] == []
+    [record] = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    message = record.getMessage()
+    assert "could not list" in message
+    assert PASSWORD not in message and "lost@x" not in message
+
+    # From there on, new mail is new again; the old one is not replayed.
+    jfake.cannot_calculate = False
+    jfake.add_raw("E2", make_mail(message_id="<after@x>"))
+    again = await source.poll(jfake.login(), INBOX, result.next_cursor)
+    assert [e.payload["message_id"] for e in again.events] == ["<after@x>"]
+
+
+async def test_jmap_a_3_mb_mail_becomes_a_headers_and_start_event(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    cursor = await jbaseline(source, jfake)
+    raw = make_mail(
+        subject="Big one",
+        message_id="<big@x>",
+        body="Please read the plan.\n",
+        attachments=[("plan.bin", "application/octet-stream", b"\x00" * (3 * 1024 * 1024))],
+    )
+    assert len(raw) > 3 * 1024 * 1024
+    stored = jfake.add_raw("E1", raw)
+    stored["headers"] = [
+        {"name": "From", "value": " Alice <alice@example.com>"},
+        {"name": "To", "value": " agent@example.com"},
+        {"name": "Subject", "value": " Big one\r\n\r\nX-Injected: yes"},
+        {"name": "Date", "value": " Fri, 20 Nov 2026 10:00:00 +0000"},
+        {"name": "Message-ID", "value": " <big@x>"},
+        {"name": "Bad Name", "value": " dropped"},
+    ]
+    stored["textBody"] = [{"partId": "1", "type": "text/plain", "charset": "utf-8"}]
+    stored["htmlBody"] = stored["textBody"]
+    stored["bodyValues"] = {"1": "Please read the plan.\n"}
+    stored["attachments"] = [
+        {
+            "partId": "2",
+            "blobId": "B9",
+            "size": 3 * 1024 * 1024,
+            "name": "plan.bin",
+            "type": "application/octet-stream",
+        }
+    ]
+
+    [event] = (await source.poll(jfake.login(), INBOX, cursor)).events
+    assert not jfake.downloads  # the mail itself was never downloaded
+    assert event.payload["subject"] == "Big one X-Injected: yes"
+    assert event.payload["message_id"] == "<big@x>"
+    assert event.payload["attachments"] == [
+        {"id": "1", "name": "plan.bin", "type": "application/octet-stream", "size": 3145728}
+    ]
+    assert "> Please read the plan." in event.summary
+    assert "only the start of its text was read" in event.summary
+    get = [
+        args
+        for name, args in jfake.calls
+        if name == "Email/get" and "headers" in (args.get("properties") or [])
+    ]
+    assert get and get[0]["maxBodyValueBytes"] <= 2 * 1024 * 1024
+
+
+async def test_jmap_another_folder_or_account_takes_a_new_baseline(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(), mailbox="M4")
+    projects = {"folder": "Projects/Alpha"}
+    result = await source.poll(jfake.login(), projects, cursor)
+    assert result.events == []
+    assert result.next_cursor["mailbox"] == "M4" and result.next_cursor["state"] == "e1"
+
+    for stale in (
+        {**cursor, "account": "A9"},
+        {**cursor, "jmap": True},
+        {**cursor, "state": 7},
+        {**cursor, "queue": "E1"},
+    ):
+        again = await source.poll(jfake.login(), INBOX, stale)
+        assert again.events == []
+        assert again.next_cursor == {**cursor, "state": "e1"}
+
+
+async def test_jmap_and_imap_cursors_do_not_cross(
+    source: ModuleType, jfake: FakeJmap, greenmail: Any, make_mail: Any
+) -> None:
+    imap_fields = greenmail.fields()
+    imap_cursor = await baseline(source, imap_fields)
+    jmap_cursor = await jbaseline(source, jfake)
+
+    # An IMAP cursor on a JMAP login: a new JMAP baseline, nothing fired.
+    jfake.add_raw("E1", make_mail())
+    result = await source.poll(jfake.login(), INBOX, imap_cursor)
+    assert result.events == [] and result.next_cursor == {**jmap_cursor, "state": "e1"}
+
+    # A JMAP cursor on an IMAP login: a new IMAP baseline, as before.
+    greenmail.append(make_mail())
+    again = await source.poll(imap_fields, INBOX, jmap_cursor)
+    assert again.events == []
+    assert set(again.next_cursor) == {"folder", "uidvalidity", "last_uid"}
+
+    # And IMAP goes on with its own cursor, untouched.
+    greenmail.append(make_mail(message_id="<imap@x>"))
+    [event] = (await source.poll(imap_fields, INBOX, again.next_cursor)).events
+    assert event.payload["message_id"] == "<imap@x>"
+    assert imap_cursor.keys() == again.next_cursor.keys()
+
+
+async def test_jmap_a_slow_poll_stops_at_its_time_budget_and_the_next_continues(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cursor = await jbaseline(source, jfake)
+    for i in range(3):
+        jfake.add_raw(
+            f"E{i}", make_mail(message_id=f"<slow{i}@x>"), received=f"2026-11-20T10:0{i}:00Z"
+        )
+    monkeypatch.setattr(source.mailbox, "POLL_BUDGET_SECONDS", 0.0)
+
+    empty = await source.poll(jfake.login(), INBOX, cursor)
+    assert empty.events == []
+    assert empty.next_cursor["queue"] == ["E0", "E1", "E2"]
+    assert empty.next_cursor.get("starved") is True
+
+    seen: list[str] = []
+    cursor = empty.next_cursor
+    for _ in range(6):
+        result = await source.poll(jfake.login(), INBOX, cursor)
+        assert len(result.events) <= 1
+        seen += [e.payload["message_id"] for e in result.events]
+        if result.events:
+            assert "starved" not in result.next_cursor
+        cursor = result.next_cursor
+    assert seen == ["<slow0@x>", "<slow1@x>", "<slow2@x>"]
+
+
+async def test_jmap_the_queue_is_capped_and_says_what_it_dropped(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source.jmap_mail, "POLL_QUEUE_CAP", 2)
+    monkeypatch.setattr(source, "MAX_EVENTS_PER_TICK", 1)
+    cursor = await jbaseline(source, jfake)
+    for i in range(4):
+        jfake.add_raw(f"E{i}", make_mail(), received=f"2026-11-20T10:0{i}:00Z")
+    result = await source.poll(jfake.login(), INBOX, cursor)
+    assert [e.delivery_id for e in result.events] == ["E0"]
+    assert result.next_cursor["queue"] == ["E1"]
+    assert result.skipped == ["2 new mails were not handed on: more than 2 were waiting"]
+
+
+async def test_jmap_a_mail_gone_before_it_is_read_is_passed_over(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source, "MAX_EVENTS_PER_TICK", 1)
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(), received="2026-11-20T10:01:00Z")
+    jfake.add_raw("E2", make_mail(), received="2026-11-20T10:02:00Z")
+    jfake.add_raw("E3", make_mail(), received="2026-11-20T10:03:00Z")
+    first = await source.poll(jfake.login(), INBOX, cursor)
+    del jfake.emails["E2"]
+    second = await source.poll(jfake.login(), INBOX, first.next_cursor)
+    assert second.events == [] and second.next_cursor["queue"] == ["E3"]
+
+
+async def test_jmap_a_wrong_password_fails_the_poll_as_auth_without_the_secret(
+    source: ModuleType, jfake: FakeJmap
+) -> None:
+    secret = "bad-pw-#1"
+    with pytest.raises(source.mailbox.MailError, match="username or password") as caught:
+        await source.poll(jfake.login(password=secret), INBOX, None)
+    assert caught.value.reason == "auth"
+    assert secret not in str(caught.value)
+
+
+async def test_jmap_core_refuses_an_internal_server_unless_allowed(
+    source: ModuleType, jfake: FakeJmap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "outbound_allowed_private", "")
+    with pytest.raises(source.mailbox.MailError) as caught:
+        await source.poll(jfake.login(), INBOX, None)
+    assert caught.value.reason == "unreachable"
+
+
+async def test_jmap_folder_options_list_the_mailbox_names(
+    source: ModuleType, jfake: FakeJmap
+) -> None:
+    options = await source.folder_options(jfake.login())
+    assert options == [
+        {"value": name, "label": name}
+        for name in ("Inbox", "Projects", "Projects/Alpha", "Sent", "Trash")
+    ]
