@@ -4222,6 +4222,18 @@ async def _web_search(
     )
 
 
+#: Why a batch row may not call a tool its offer leaves out.
+_NOT_IN_A_BATCH = "is not available in a batch run"
+
+
+async def _in_batch_run(db: AsyncSession, run_id: uuid.UUID | None) -> bool:
+    """Whether the run names a batch row: the run `submit_result` is offered in."""
+    if run_id is None:
+        return False
+    run = await db.get(m.AgentRun, run_id)
+    return run is not None and batch_of(run.context) is not None
+
+
 async def execute_control_tool(
     db: AsyncSession,
     *,
@@ -5102,6 +5114,10 @@ async def execute_control_tool(
     if tc.name == NOTIFY_OWNER.name:
         from oc8.agent import notify_owner
 
+        if await _in_batch_run(db, run_id):
+            # Withheld from a row's offer (`offered_tools`); refused here too, for
+            # a call made anyway: a batch notifies once, when it ends.
+            return ControlOutcome(output=f"ERROR: {NOTIFY_OWNER.name} {_NOT_IN_A_BATCH}")
         if decision.effect is not Effect.ALLOW:
             return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
         notifying = await db.get(m.AgentRun, run_id) if run_id is not None else None
@@ -5301,6 +5317,10 @@ async def execute_control_tool(
         return ControlOutcome(output=f"memory recorded ({record.id})")
 
     if tc.name == DELEGATE_TASK.name:
+        if await _in_batch_run(db, run_id):
+            # Withheld from a row's offer (`offered_tools`); refused here too, for
+            # a call made anyway: a row's work ends in its own run.
+            return ControlOutcome(output=f"ERROR: {DELEGATE_TASK.name} {_NOT_IN_A_BATCH}")
         if decision.effect is Effect.DENY:
             if decision.reason == DEPTH_LIMIT_REASON:
                 # Gate on the ACTUAL deny reason, not a re-derived depth check: an
