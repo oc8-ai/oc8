@@ -22,9 +22,11 @@ base URL (e.g. ``http://laya.internal:8080``), registered as
 was read, not Laya's own OpenAPI document; the live check is Task 7.
 
 Its locality comes from the model config, not from this provider, and
-defaults to ``cloud``: a model is local only when an admin marks it so, and
-then it must also resolve to a private address (the router's guard). The
-registry caps its context at 2000 characters for Laya's 512-token input."""
+defaults to ``cloud``. A model is local only when an admin marks it so AND,
+on every call, its endpoint is one the platform operator approved
+(OC8_DECISION_LOCAL_ENDPOINTS) and resolves only to loopback or private
+addresses (the router's guard). The registry caps its context at 2000
+characters for Laya's 512-token input."""
 
 from __future__ import annotations
 

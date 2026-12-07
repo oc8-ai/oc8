@@ -1123,7 +1123,7 @@ async def test_the_gateway_refuses_an_agent_pinned_to_a_speech_model(
                 headers={"Authorization": f"Bearer {token}"},
             )
             assert r.status_code == 409, (stream, r.text)
-            assert "speech model" in r.json()["detail"]
+            assert "speech or decision model" in r.json()["detail"]
 
 
 async def test_parallel_dictations_are_reserved_not_raced(

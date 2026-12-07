@@ -725,6 +725,9 @@ msgstr ""
 msgid "Answers to the questions"
 msgstr ""
 
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
 msgid "Any origin"
 msgstr ""
 
@@ -3903,6 +3906,9 @@ msgid "Local library"
 msgstr ""
 
 msgid "local model"
+msgstr ""
+
+msgid "Local only counts if the address is in your own network."
 msgstr ""
 
 msgid "Locality"
@@ -8151,6 +8157,9 @@ msgid "Use the code by email instead"
 msgstr ""
 
 msgid "use the department's"
+msgstr ""
+
+msgid "Use this model for decisions"
 msgstr ""
 
 msgid "Use this model for the Copilot"

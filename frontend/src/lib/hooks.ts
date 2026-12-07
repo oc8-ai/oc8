@@ -360,8 +360,12 @@ export interface ModelDTO {
   // these, the provider does. null/undefined means "none set".
   extra?: Record<string, unknown> | null;
   usedByCopilot: boolean;
-  /** What the model is for (spec 2026-11-27 §9). A speech model is never
-   *  offered to chats (`chatEnabled` false). Absent on an older backend: chat. */
+  /** Whether this is the organisation's decision model (oc8.decide). Absent
+   *  on an older backend. */
+  usedForDecisions?: boolean;
+  /** What the model is for (spec 2026-11-27 §9). A speech or decision model
+   *  is never offered to chats (`chatEnabled` false). Absent on an older
+   *  backend: chat. */
   capability?: ModelCapability;
   // Whether members may pick this model in a chat. Absent on an older
   // backend, where every model was pickable.
@@ -381,7 +385,7 @@ export interface ModelDTO {
   autoPreferenceExamples?: Array<Record<string, unknown>> | null;
 }
 
-export type ModelCapability = "chat" | "speech_to_text" | "text_to_speech";
+export type ModelCapability = "chat" | "speech_to_text" | "text_to_speech" | "decision";
 
 export interface ModelProviderDTO {
   canonical: string;
@@ -393,6 +397,11 @@ export interface ModelProviderDTO {
   connected?: boolean;
   /** Optional display label (e.g. Auto's "Auto (complexity router)"). */
   label?: string;
+  /** A decision provider (oc8.decide): its models answer typed questions
+   * and never chat; they carry the "decision" capability. */
+  decision?: boolean;
+  /** A decision provider that runs on the tenant's own server. */
+  selfHosted?: boolean;
 }
 
 export interface OrganizationSettingsDTO {
@@ -423,6 +432,9 @@ export interface ModelWriteBody {
   effort?: string;
   extra?: Record<string, unknown>;
   usedByCopilot?: boolean;
+  /** Decision models only: make this the organisation's decision model
+   * (true) or stop using it (false). Left out, nothing changes. */
+  usedForDecisions?: boolean;
   chatEnabled?: boolean;
   /** Left out on an update, the stored capability is kept. */
   capability?: ModelCapability;

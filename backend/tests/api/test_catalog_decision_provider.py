@@ -1,8 +1,8 @@
 """A chat or agent model cannot name a decision provider.
 
-Decision providers answer typed questions and never chat. Until a model can
-carry the decision capability (decision models plan, Task 4), every attempt to
-save one through the chat model catalog is refused.
+Decision providers answer typed questions and never chat. Only a model with
+the "decision" capability may name one (`test_catalog_decision.py`); every
+attempt to save one as a chat model is refused.
 """
 
 from __future__ import annotations

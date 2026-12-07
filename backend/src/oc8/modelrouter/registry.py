@@ -180,8 +180,9 @@ class DecisionProviderEntry:
     canonical: str
     aliases: tuple[str, ...]
     #: Prefill for a new model's locality: always ``cloud``. A model becomes
-    #: local only when an admin marks it so, and then it must also resolve to
-    #: a private address at dispatch.
+    #: local only when an admin marks it so, and then, at save time and on
+    #: every dispatch, its endpoint must be approved by the platform operator
+    #: (OC8_DECISION_LOCAL_ENDPOINTS) and resolve only to private addresses.
     locality_default: str
     factory: Callable[[Settings, str | None, str | None], DecisionAdapter]
     available: Callable[[Settings, str | None], bool]

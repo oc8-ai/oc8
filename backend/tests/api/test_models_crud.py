@@ -42,6 +42,9 @@ async def test_list_providers_returns_every_canonical() -> None:
                 # it is authorised by a per-connection login, not an env key.
                 "openai_chatgpt": "cloud",
                 "ollama": "local",
+                # Decision providers (`oc8.decide`): decision models only.
+                "typesafe": "cloud",
+                "decision_compatible": "cloud",
                 "auto": "cloud",
             }
             assert all("available" in p for p in r.json())

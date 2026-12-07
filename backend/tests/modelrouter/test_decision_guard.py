@@ -1,9 +1,10 @@
 """The router's pre-dispatch guard for decision calls (`ModelRouter.guard_decision`).
 
-A decision model counts as local only if an admin marked it local AND its base
-URL resolves, at dispatch time, only to private, loopback or allowlisted
+A decision model counts as local only if an admin marked it local AND, at
+dispatch time, its endpoint is one the platform operator approved
+(OC8_DECISION_LOCAL_ENDPOINTS) and resolves only to loopback or private
 addresses. Restricted content never reaches anything else, and a model marked
-local that resolves publicly is refused even for unrestricted content.
+local that fails either check is refused even for unrestricted content.
 """
 
 from __future__ import annotations

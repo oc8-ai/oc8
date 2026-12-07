@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
@@ -12,6 +13,8 @@ from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.api.v1._listquery import apply_group_order, apply_search, paginate
 from oc8.api.v1._serializers import integration_to_dto, model_to_dto, skill_to_dto
+from oc8.audit.chain import append_event
+from oc8.auth import Principal
 from oc8.authz.permissions import INTEGRATION, MANAGE, MODEL, SKILL, VIEW, perm
 from oc8.config import get_settings
 from oc8.credentials.service import create_credential
@@ -27,6 +30,7 @@ from oc8.modelrouter.auto_router import (
 from oc8.modelrouter.discovery import DiscoveryError, discover_models
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import (
+    DECISION_PROVIDERS,
     MIN_CONTEXT_WINDOW,
     available_provider_entries,
     decision_provider_entry,
@@ -34,18 +38,28 @@ from oc8.modelrouter.registry import (
     provider_infos,
     resolve_provider,
 )
+from oc8.modelrouter.router import LOCAL_DECISION_NOT_APPROVED
 from oc8.modelrouter.speech import (
     CAPABILITY_KEY,
     CHAT,
-    SPEECH_CAPABILITIES,
+    DECISION,
+    NON_CHAT_CAPABILITIES,
     capability_of,
     chat_capable,
-    is_speech_model,
+    is_decision_model,
+    not_a_chat_model,
     speaks_openai_audio,
 )
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_credential_bind_safe,
+)
+from oc8.net.outbound import (
+    LOGIN_IN_BASE_URL,
+    OutboundBlocked,
+    base_url_has_login,
+    guard_outbound_url,
+    local_decision_ip,
 )
 from oc8.oauth.device_flow import poll_device_login, start_device_login
 from oc8.oauth.errors import OAuthExchangeFailed
@@ -70,8 +84,21 @@ from oc8.schemas.requests import DevicePollRequest, ModelConfigWrite, ModelDisco
 
 router = APIRouter()
 
-# Shared row->DTO mapping used by GET/POST/PATCH so the DTO shape is defined once.
-_model_to_dto = model_to_dto
+#: `Organization.settings` key of the tenant's decision model (`oc8.decide`).
+DECISION_MODEL_KEY = "decision_model_id"
+
+
+async def _decision_model_id(db: DbSession, tenant_id: uuid.UUID) -> str | None:
+    org = await db.get(m.Organization, tenant_id)
+    raw = (org.settings or {}).get(DECISION_MODEL_KEY) if org is not None else None
+    return str(raw) if raw else None
+
+
+async def _dto(
+    db: DbSession, tenant_id: uuid.UUID, mc: m.ModelConfig, assigned_to: list[str]
+) -> ModelDTO:
+    """Shared row->DTO mapping used by GET/POST/PATCH so the DTO shape is defined once."""
+    return model_to_dto(mc, assigned_to, decision_model_id=await _decision_model_id(db, tenant_id))
 
 
 async def _agent_slug_to_id(db: DbSession) -> dict[str, str]:
@@ -84,7 +111,7 @@ async def _agent_slug_to_id(db: DbSession) -> dict[str, str]:
     response_model=list[ModelDTO],
     dependencies=[Depends(require_permission(perm(MODEL, VIEW)))],
 )
-async def list_models(db: DbSession) -> list[ModelDTO]:
+async def list_models(db: DbSession, _p: CurrentPrincipal) -> list[ModelDTO]:
     models = (
         (await db.execute(select(m.ModelConfig).order_by(m.ModelConfig.created_at))).scalars().all()
     )
@@ -93,7 +120,11 @@ async def list_models(db: DbSession) -> list[ModelDTO]:
     for a in agents:
         if a.model_config_id:
             assigned.setdefault(str(a.model_config_id), []).append(str(a.id))
-    return [_model_to_dto(mc, assigned.get(str(mc.id), [])) for mc in models]
+    decision_model_id = await _decision_model_id(db, _p.tenant_id)
+    return [
+        model_to_dto(mc, assigned.get(str(mc.id), []), decision_model_id=decision_model_id)
+        for mc in models
+    ]
 
 
 @router.get(
@@ -141,6 +172,32 @@ async def list_providers(db: DbSession, _p: CurrentPrincipal) -> list[dict[str, 
         canonical = info["canonical"]
         info["connected"] = canonical in tenant_keys or (
             bool(info["available"]) and canonical not in always
+        )
+    # Decision providers (`oc8.decide`): models with the "decision" capability
+    # only, never a chat or agent model.
+    settings = get_settings()
+    for decision in DECISION_PROVIDERS:
+        key = await resolve_model_key(db, tenant_id=_p.tenant_id, provider=decision.canonical)
+        base_url = (
+            await resolve_model_base_url(db, tenant_id=_p.tenant_id, provider=decision.canonical)
+            if decision.self_hosted
+            else None
+        )
+        usable = bool(base_url) if decision.self_hosted else decision.available(settings, key)
+        infos.append(
+            {
+                "canonical": decision.canonical,
+                "locality": decision.locality_default,
+                "available": usable,
+                "connected": usable,
+                "label": (
+                    "Self-hosted decision model (Laya)"
+                    if decision.self_hosted
+                    else "TypeSafe Jev (decision model)"
+                ),
+                "decision": True,
+                "selfHosted": decision.self_hosted,
+            }
         )
     # Virtual auto-router: always offered. It has no completion key of its own;
     # concrete tiers carry credentials / BYOK.
@@ -246,8 +303,16 @@ async def discover_provider_models(
     return ModelDiscoverResponse(models=models)
 
 
+def _capability_of_write(body: ModelConfigWrite, cfg: m.ModelConfig | None) -> str:
+    """The capability this write leaves the model with: the body's, else the
+    stored one on update, else chat."""
+    if body.capability is not None:
+        return body.capability
+    return capability_of(cfg) if cfg is not None else CHAT
+
+
 async def _validated(
-    body: ModelConfigWrite, db: DbSession, tenant_id: uuid.UUID
+    body: ModelConfigWrite, db: DbSession, tenant_id: uuid.UUID, cfg: m.ModelConfig | None = None
 ) -> tuple[str, str]:
     """This is the gate for plugin-contributed providers. The completion path
     has no db session, so entitlement is decided here, at configuration time: a
@@ -260,7 +325,12 @@ async def _validated(
             "chat turn; leave it empty to use the default (also for a small local "
             "model whose window you do not know)",
         )
+    wants_decision = _capability_of_write(body, cfg) == DECISION
     if body.provider.strip().lower() == AUTO_PROVIDER:
+        if wants_decision:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "a decision model cannot be the auto router"
+            )
         if body.locality not in ("cloud", "local"):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "locality must be cloud|local"
@@ -269,11 +339,24 @@ async def _validated(
         return AUTO_PROVIDER, (body.model.strip() or AUTO_MODEL)
     decision = decision_provider_entry(body.provider.strip())
     if decision is not None:
-        # TODO(decision-models Task 4): allow it when the write sets the
-        # "decision" capability; such a model is never a chat or agent model.
+        # Only a decision model may name one; it is never a chat or agent model.
+        if not wants_decision:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"{decision.canonical!r} is a decision provider; a chat or agent model "
+                "cannot use it",
+            )
+        if body.locality not in ("cloud", "local"):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "locality must be cloud|local"
+            )
+        if not body.model.strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "a model is required")
+        return decision.canonical, body.model.strip()
+    if wants_decision:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"{decision.canonical!r} is a decision provider; a chat or agent model cannot use it",
+            "a decision model needs a decision provider",
         )
     entry = await resolve_provider(db, tenant_id=tenant_id, name=body.provider)
     if entry is None:
@@ -285,7 +368,7 @@ async def _validated(
     return entry.canonical, body.model
 
 
-async def _check_speech(
+async def _check_capability(
     db: DbSession,
     tenant_id: uuid.UUID,
     canon: str,
@@ -293,36 +376,41 @@ async def _check_speech(
     cfg: m.ModelConfig | None = None,
 ) -> str:
     """The capability this write leaves the model with, refused (422) where a
-    speech model would end up a chat model (spec 2026-11-27 §9): only a
-    provider whose adapter speaks OpenAI's audio endpoints, never the auto
-    router, never the Copilot's model nor a chat-enabled one, and no model an
-    agent runs on. On update `cfg` is the stored row; a capability left out
-    keeps the stored one."""
-    capability: str
-    if body.capability is not None:
-        capability = body.capability
-    else:
-        capability = capability_of(cfg) if cfg is not None else CHAT
-    if capability not in SPEECH_CAPABILITIES:
+    speech model (spec 2026-11-27 §9) or a decision model (`oc8.decide`)
+    would end up a chat model: never the auto router, never the Copilot's
+    model nor a chat-enabled one, and no model an agent runs on. A speech
+    model needs a provider whose adapter speaks OpenAI's audio endpoints, a
+    decision model a decision provider (`_validated`). On update `cfg` is the
+    stored row; a capability left out keeps the stored one."""
+    capability = _capability_of_write(body, cfg)
+    if cfg is not None and is_decision_model(cfg) and capability != DECISION:
+        if await _decision_model_id(db, tenant_id) == str(cfg.id):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "this model is the organisation's decision model; pick another one first",
+            )
+    if capability not in NON_CHAT_CAPABILITIES:
         return capability
+    kind = "decision" if capability == DECISION else "speech"
 
     def refuse(reason: str) -> HTTPException:
-        return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"a speech model {reason}")
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"a {kind} model {reason}")
 
     if canon == AUTO_PROVIDER:
         raise refuse("cannot be the auto router")
-    entry = await resolve_provider(db, tenant_id=tenant_id, name=canon)
-    try:
-        adapter = entry.factory(get_settings(), None, None) if entry is not None else None
-    except Exception:
-        adapter = None
-    if not speaks_openai_audio(adapter):
-        raise refuse(f"needs an OpenAI or OpenAI-compatible provider, not {canon!r}")
+    if capability != DECISION:
+        entry = await resolve_provider(db, tenant_id=tenant_id, name=canon)
+        try:
+            adapter = entry.factory(get_settings(), None, None) if entry is not None else None
+        except Exception:
+            adapter = None
+        if not speaks_openai_audio(adapter):
+            raise refuse(f"needs an OpenAI or OpenAI-compatible provider, not {canon!r}")
     if body.used_by_copilot:
         raise refuse("cannot be the Copilot's model")
     if body.chat_enabled:
         raise refuse("cannot be offered in the chat")
-    if cfg is not None and not is_speech_model(cfg):
+    if cfg is not None and not not_a_chat_model(cfg):
         if cfg.used_by_copilot:
             raise refuse("cannot be the Copilot's model; pick another Copilot model first")
         pinned = await db.scalar(
@@ -358,11 +446,111 @@ async def _check_speech(
     return capability
 
 
+_CLOUD_DECISION_UNREACHABLE = (
+    "this address is not reachable for a cloud decision model; a self-hosted model "
+    "must be approved by the platform operator"
+)
+
+
+async def _check_decision(
+    db: DbSession,
+    tenant_id: uuid.UUID,
+    canon: str,
+    body: ModelConfigWrite,
+    cfg: m.ModelConfig | None = None,
+) -> None:
+    """Save-time checks of a decision model's endpoint, the same rules the
+    router's guard applies again on every call (`guard_decision`). Errors
+    never name the address or what it resolved to."""
+    entry = decision_provider_entry(canon)
+    assert entry is not None  # `_validated` checked it
+    locality = body.locality if cfg is None or "locality" in body.model_fields_set else cfg.locality
+    if cfg is None or "credential_id" in body.model_fields_set:
+        credential_id = uuid.UUID(body.credential_id) if body.credential_id else None
+    else:
+        credential_id = cfg.credential_id
+    url = entry.fixed_base_url or await resolve_model_base_url(
+        db, tenant_id=tenant_id, provider=canon, credential_id=credential_id
+    )
+    if url and base_url_has_login(url):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, LOGIN_IN_BASE_URL)
+    if locality == "local":
+        approved = get_settings().decision_local_endpoints
+        if not url or not approved.replace(",", "").strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, LOCAL_DECISION_NOT_APPROVED)
+        try:
+            await asyncio.to_thread(local_decision_ip, url, approved)
+        except OutboundBlocked:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, LOCAL_DECISION_NOT_APPROVED
+            ) from None
+        return
+    if entry.self_hosted and not url:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "a self-hosted decision model needs a server URL: connect the provider first",
+        )
+    if url and not entry.fixed_base_url:
+        try:
+            await asyncio.to_thread(guard_outbound_url, url)
+        except OutboundBlocked:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, _CLOUD_DECISION_UNREACHABLE
+            ) from None
+
+
+async def _apply_decision_flag(
+    db: DbSession,
+    tenant_id: uuid.UUID,
+    cfg: m.ModelConfig,
+    requested: bool | None,
+    *,
+    principal: Principal,
+    old_locality: str | None,
+    was_picked: bool,
+) -> None:
+    """``used_for_decisions``: true makes this the organisation's decision
+    model (`Organization.settings["decision_model_id"]`), false clears the
+    setting when it points here. Writes one admin audit event whenever the
+    flag or the locality changes."""
+    org = await db.get(m.Organization, tenant_id)
+    if org is None:
+        if requested:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "organisation not found")
+        return
+    settings = dict(org.settings or {})
+    if requested:
+        settings[DECISION_MODEL_KEY] = str(cfg.id)
+    elif requested is False and settings.get(DECISION_MODEL_KEY) == str(cfg.id):
+        settings.pop(DECISION_MODEL_KEY)
+    # jsonb: replaced whole, or SQLAlchemy never notices the mutation.
+    org.settings = settings
+    picked = settings.get(DECISION_MODEL_KEY) == str(cfg.id)
+    if picked == was_picked and cfg.locality == old_locality:
+        return
+    await append_event(
+        db,
+        tenant_id=tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="decision_model.updated",
+        resource={
+            "model_id": str(cfg.id),
+            "locality": cfg.locality,
+            "used_for_decisions": picked,
+            "by": principal.subject,
+        },
+        principal=principal,
+    )
+
+
 def _set_capability(cfg: m.ModelConfig, capability: str) -> None:
-    """Record `capability` on the row; a speech model is never chat-enabled."""
+    """Record `capability` on the row; a speech or decision model is never
+    chat-enabled."""
     # jsonb: replaced whole, or SQLAlchemy never notices the mutation.
     params = dict(cfg.params or {})
-    if capability in SPEECH_CAPABILITIES:
+    if capability in NON_CHAT_CAPABILITIES:
         params[CAPABILITY_KEY] = capability
         cfg.chat_enabled = False
     else:
@@ -399,7 +587,13 @@ async def create_model(
     _p: CurrentPrincipal,
 ) -> ModelDTO:
     canon, model = await _validated(body, db, _p.tenant_id)
-    capability = await _check_speech(db, _p.tenant_id, canon, body)
+    capability = await _check_capability(db, _p.tenant_id, canon, body)
+    if capability == DECISION:
+        await _check_decision(db, _p.tenant_id, canon, body)
+    elif body.used_for_decisions:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "only a decision model can be used for decisions"
+        )
     if canon == AUTO_PROVIDER:
         params = _auto_params_from_body(body)
         await _validate_auto_tier_targets(db, _p.tenant_id, params["tiers"])
@@ -440,10 +634,20 @@ async def create_model(
         if body.extra:
             params["extra"] = body.extra
         cfg.params = params
-    if capability in SPEECH_CAPABILITIES:
+    if capability in NON_CHAT_CAPABILITIES:
         _set_capability(cfg, capability)
+        if capability == DECISION:
+            await _apply_decision_flag(
+                db,
+                _p.tenant_id,
+                cfg,
+                body.used_for_decisions,
+                principal=_p,
+                old_locality=None,
+                was_picked=False,
+            )
         await db.flush()
-        return _model_to_dto(cfg, [])
+        return await _dto(db, _p.tenant_id, cfg, [])
     # Counted among the models a chat can run on: a speech model never is the
     # Copilot's, so the first chat model after one still becomes it.
     existing_count = (
@@ -461,7 +665,7 @@ async def create_model(
     elif body.used_by_copilot is not None:
         await _apply_copilot_flag(db, _p.tenant_id, cfg, body.used_by_copilot)
     await db.flush()
-    return _model_to_dto(cfg, [])
+    return await _dto(db, _p.tenant_id, cfg, [])
 
 
 @router.patch(
@@ -479,8 +683,16 @@ async def update_model(
     if cfg is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "model config not found")
     was_auto = is_auto_config(cfg)
-    canon, model = await _validated(body, db, _p.tenant_id)
-    capability = await _check_speech(db, _p.tenant_id, canon, body, cfg)
+    canon, model = await _validated(body, db, _p.tenant_id, cfg)
+    capability = await _check_capability(db, _p.tenant_id, canon, body, cfg)
+    if capability == DECISION:
+        await _check_decision(db, _p.tenant_id, canon, body, cfg)
+    elif body.used_for_decisions:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "only a decision model can be used for decisions"
+        )
+    old_locality = cfg.locality
+    was_picked = await _decision_model_id(db, _p.tenant_id) == str(cfg.id)
     cfg.provider = canon
     cfg.model = model
     if canon == AUTO_PROVIDER:
@@ -515,7 +727,7 @@ async def update_model(
         if "used_by_copilot" in body.model_fields_set:
             await _apply_copilot_flag(db, _p.tenant_id, cfg, body.used_by_copilot)
         await db.flush()
-        return _model_to_dto(cfg, [])
+        return await _dto(db, _p.tenant_id, cfg, [])
     if was_auto:
         # Leaving Auto: drop router-only keys so they don't leak onto a concrete model.
         params = dict(cfg.params or {})
@@ -586,8 +798,18 @@ async def update_model(
         except SubscriptionModelNotManualOnly as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
         cfg.credential_id = new_credential_id
+    if capability == DECISION:
+        await _apply_decision_flag(
+            db,
+            _p.tenant_id,
+            cfg,
+            body.used_for_decisions,
+            principal=_p,
+            old_locality=old_locality,
+            was_picked=was_picked,
+        )
     await db.flush()
-    return _model_to_dto(cfg, [])
+    return await _dto(db, _p.tenant_id, cfg, [])
 
 
 @router.post(
@@ -632,7 +854,7 @@ async def test_model(model_id: uuid.UUID, db: DbSession, _p: CurrentPrincipal) -
             else:
                 cfg.health = {"status": "healthy", "checkedAt": now}
         await db.commit()
-        return _model_to_dto(cfg, [])
+        return await _dto(db, _p.tenant_id, cfg, [])
     api_key = await resolve_model_key(
         db, tenant_id=_p.tenant_id, provider=cfg.provider, credential_id=cfg.credential_id
     )
@@ -661,7 +883,7 @@ async def test_model(model_id: uuid.UUID, db: DbSession, _p: CurrentPrincipal) -
                 "error": f'"{cfg.model}" was not found in the provider\'s current model list.',
             }
     await db.commit()
-    return _model_to_dto(cfg, [])
+    return await _dto(db, _p.tenant_id, cfg, [])
 
 
 @router.delete(
@@ -686,6 +908,16 @@ async def delete_model(
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"assigned to {assigned} agent(s); reassign before deleting",
+        )
+    if await _decision_model_id(db, _p.tenant_id) == str(cfg.id):
+        await _apply_decision_flag(
+            db,
+            _p.tenant_id,
+            cfg,
+            False,
+            principal=_p,
+            old_locality=cfg.locality,
+            was_picked=True,
         )
     await db.delete(cfg)
 

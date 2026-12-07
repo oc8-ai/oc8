@@ -131,7 +131,7 @@ class TenantKeyRequired(RuntimeError):
 
 logger = logging.getLogger(__name__)
 
-_LOCAL_NOT_APPROVED = (
+LOCAL_DECISION_NOT_APPROVED = (
     "local decision models need an endpoint the platform operator has approved "
     "(OC8_DECISION_LOCAL_ENDPOINTS)"
 )
@@ -246,14 +246,14 @@ class ModelRouter:
                 )
             approved = self._settings.decision_local_endpoints
             if not approved.replace(",", "").strip():
-                raise ClassificationViolation(_LOCAL_NOT_APPROVED)
+                raise ClassificationViolation(LOCAL_DECISION_NOT_APPROVED)
             try:
                 ip = local_decision_ip(url, approved, resolver)
             except OutboundBlocked as exc:
                 # The detail (address, resolution) stays in the server log: a
                 # tenant must not learn the internal network from it.
                 logger.info("local decision model on %r refused: %s", canonical, exc)
-                raise ClassificationViolation(_LOCAL_NOT_APPROVED) from None
+                raise ClassificationViolation(LOCAL_DECISION_NOT_APPROVED) from None
             return replace(req, provider=canonical, base_url=url, pinned_ip=ip)
 
         self._require_tenant_key(canonical, req.api_key)

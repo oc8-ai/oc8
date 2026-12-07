@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
-from oc8.modelrouter.speech import is_speech_model
+from oc8.modelrouter.speech import not_a_chat_model
 
 logger = logging.getLogger(__name__)
 
@@ -163,8 +163,10 @@ async def check_auto_tier_targets(
             raise AutoRouterError(f"auto tier {name!r} points at an unknown model config")
         if is_auto_config(target):
             raise AutoRouterError(f"auto tier {name!r} must not point at another auto model")
-        if is_speech_model(target):
-            raise AutoRouterError(f"auto tier {name!r} must not point at a speech model")
+        if not_a_chat_model(target):
+            raise AutoRouterError(
+                f"auto tier {name!r} must not point at a speech or decision model"
+            )
 
 
 def _run_state(run: m.AgentRun | None) -> dict[str, Any]:
@@ -324,8 +326,9 @@ def _capability_ok(
     approx_tokens: int,
     require_local: bool,
 ) -> bool:
-    if is_speech_model(cfg):
-        # A speech model cannot answer a chat; a tier pointing at one is skipped.
+    if not_a_chat_model(cfg):
+        # A speech or decision model cannot answer a chat; a tier pointing at
+        # one is skipped.
         return False
     if require_local and cfg.locality != "local":
         return False

@@ -33,7 +33,7 @@ from oc8.credentials.service import (
     CredentialNotFound,
     resolve_credential_field,
 )
-from oc8.modelrouter.registry import canonical_provider
+from oc8.modelrouter.registry import canonical_decision_provider, canonical_provider
 from oc8.oauth.errors import OAuthError
 from oc8.oauth.tokens import get_access_token
 
@@ -52,6 +52,12 @@ def model_admin_key_ref(canonical: str) -> str:
     Storage reuses the existing generic /secrets API -- there is no dedicated
     admin-key endpoint."""
     return f"model/{canonical}/admin_key"
+
+
+def _key_canonical(provider: str) -> str | None:
+    """The canonical name whose `{canonical}_api_key` credential holds the
+    key: a chat provider's, or a decision provider's (`oc8.decide`)."""
+    return canonical_provider(provider) or canonical_decision_provider(provider.strip())
 
 
 async def _bound_credential(
@@ -108,7 +114,7 @@ async def resolve_model_key(
     """The tenant's own key for `provider`, or None to fall back to the platform
     env key. Providers with no key concept (ollama) and unknown providers return
     None. `SecretStoreUnavailable` propagates."""
-    canonical = canonical_provider(provider)
+    canonical = _key_canonical(provider)
     if canonical is None or canonical == "ollama":
         return None
     row = await _bound_credential(
@@ -180,7 +186,7 @@ async def resolve_model_base_url(
     None if unset. Unlike `api_key`, `base_url` is a non-secret field: it
     lives directly on the `Credential` row's `field_values`, so this needs
     no secret-store round trip once the row is fetched."""
-    canonical = canonical_provider(provider)
+    canonical = _key_canonical(provider)
     if canonical is None or canonical == "ollama":
         return None
     row = await _bound_credential(

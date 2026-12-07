@@ -64,8 +64,13 @@ CAPABILITY_KEY: Final = "capability"
 CHAT: Final = "chat"
 SPEECH_TO_TEXT: Final = "speech_to_text"
 TEXT_TO_SPEECH: Final = "text_to_speech"
-CAPABILITIES: Final = (CHAT, SPEECH_TO_TEXT, TEXT_TO_SPEECH)
+#: A decision model (`oc8.decide`): answers typed questions, never chats. Like
+#: a speech model it is never a chat, Copilot, agent or auto-tier model.
+DECISION: Final = "decision"
+CAPABILITIES: Final = (CHAT, SPEECH_TO_TEXT, TEXT_TO_SPEECH, DECISION)
 SPEECH_CAPABILITIES: Final = frozenset({SPEECH_TO_TEXT, TEXT_TO_SPEECH})
+#: Every capability whose model cannot answer a chat.
+NON_CHAT_CAPABILITIES: Final = SPEECH_CAPABILITIES | {DECISION}
 
 #: Where the tenant's two picks live in `Organization.settings`.
 SETTINGS_KEY: Final = "speech"
@@ -108,11 +113,21 @@ def is_speech_model(cfg: m.ModelConfig | None) -> bool:
     return capability_of(cfg) in SPEECH_CAPABILITIES
 
 
+def is_decision_model(cfg: m.ModelConfig | None) -> bool:
+    return capability_of(cfg) == DECISION
+
+
+def not_a_chat_model(cfg: m.ModelConfig | None) -> bool:
+    """A speech or decision model: never a chat, Copilot, agent or auto-tier
+    model. ``None`` is not refused here; callers handle a missing model."""
+    return capability_of(cfg) in NON_CHAT_CAPABILITIES
+
+
 def chat_capable() -> ColumnElement[bool]:
-    """SQL twin of `not is_speech_model(cfg)`, for the queries that list the
+    """SQL twin of `not not_a_chat_model(cfg)`, for the queries that list the
     models a chat or the Copilot may run on."""
     return func.coalesce(m.ModelConfig.params[CAPABILITY_KEY].astext, CHAT).notin_(
-        tuple(SPEECH_CAPABILITIES)
+        tuple(NON_CHAT_CAPABILITIES)
     )
 
 
@@ -150,12 +165,12 @@ class SpeechAllowanceUsedUp(RuntimeError):
 
 
 class NotAChatModel(RuntimeError):
-    """A completion was asked of a speech model. Raised by the router's
-    fallback layer before any call, whatever path pinned the model."""
+    """A completion was asked of a speech or decision model. Raised by the
+    router's fallback layer before any call, whatever path pinned the model."""
 
 
 def refuse_speech_model(cfg: m.ModelConfig) -> None:
-    if is_speech_model(cfg):
+    if not_a_chat_model(cfg):
         raise NotAChatModel(
             f"model {cfg.provider}/{cfg.model} is a {capability_of(cfg).replace('_', '-')} "
             "model and cannot answer a chat"
