@@ -41,7 +41,6 @@ from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
 from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
-from oc8.batches.context import batch_label
 from oc8.db.session import tenant_session
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.notifications.events import on_approval_decided
@@ -305,9 +304,14 @@ class DecisionResult:
     started_run_id: uuid.UUID | None = None
 
 
-async def _batch_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -> str | None:
-    """The batch row label (`batches.context.batch_label`) of this
-    organisation's run `run_id` names, or None for any other run, or none."""
+async def _run_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -> str | None:
+    """The label of the work this organisation's run `run_id` owes a result
+    for (`agent.result_request`): a batch row's or a flow stage's. None for
+    any other run, or none."""
+    # Imported here: oc8.agent's package import loads the engine, which
+    # raises approvals through this module.
+    from oc8.agent.result_request import result_request_of
+
     try:
         rid = uuid.UUID(str(run_id)) if run_id else None
     except ValueError:
@@ -317,7 +321,8 @@ async def _batch_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -
     context = await db.scalar(
         select(m.AgentRun.context).where(m.AgentRun.id == rid, m.AgentRun.tenant_id == tenant_id)
     )
-    return batch_label(context)
+    request = result_request_of(context)
+    return request.label if request is not None and request.label else None
 
 
 async def raise_approval(
@@ -384,10 +389,11 @@ async def raise_approval(
     """
     if isinstance(department_id, _Derive):
         department_id = await _department_of(db, tenant_id=tenant_id, agent_id=agent_id)
-    label = await _batch_label_of(db, tenant_id, (payload or {}).get("run_id"))
+    label = await _run_label_of(db, tenant_id, (payload or {}).get("run_id"))
     if label is not None:
-        # A batch row's card says which row asks: a hundred "Send mail" cards
-        # from one batch are otherwise indistinguishable.
+        # A batch row's or flow stage's card says which row or stage asks: a
+        # hundred "Send mail" cards from one batch are otherwise
+        # indistinguishable.
         title = f"{label}: {title}"
     approval = m.ApprovalRequest(
         tenant_id=tenant_id,

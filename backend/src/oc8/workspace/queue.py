@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from oc8.departments.repo import personal_content_hidden, private_department_ids
 from oc8.models.core import Agent, Department
@@ -80,9 +80,9 @@ class ClarificationRow:
     created_at: dt.datetime
     #: `run.context["pending_questions"]` of the run that asked (spec §4.1).
     pending_questions: Any = None
-    #: The batch row the asking run works (`batches.context.batch_label`),
-    #: or None for any other run.
-    batch_label: str | None = None
+    #: The batch row or flow stage the asking run works (the label of its
+    #: `agent.result_request`), or None for any other run.
+    run_label: str | None = None
 
 
 async def open_clarifications(
@@ -116,7 +116,11 @@ async def open_clarifications(
             Agent.department_id,
             Department.name,
             AgentRun.context["pending_questions"],
-            AgentRun.context["batch"]["label"].astext,
+            # A run older than `result_request` names its batch row alone.
+            func.coalesce(
+                AgentRun.context["result_request"]["label"].astext,
+                AgentRun.context["batch"]["label"].astext,
+            ),
         )
         # INNER on agent: the department comes from it, so a clarification whose
         # agent is unreadable here has no department and must not be shown to
@@ -166,7 +170,7 @@ async def open_clarifications(
             department_id=row[7],
             department_name=row[8] or "",
             pending_questions=row[9],
-            batch_label=row[10],
+            run_label=row[10],
         )
         for row in (await db.execute(stmt)).all()
     ]

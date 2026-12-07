@@ -94,8 +94,15 @@ async def fire_handoff_stage(
     set_stage(run, stage.id, handoff_id=str(handoff.id))
 
 
-#: How each stage kind is fired. Agent and approval stages register here.
-FIRERS: dict[str, Firer] = {"handoff": fire_handoff_stage}
+async def _fire_agent_stage(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, stage: Stage) -> None:
+    # Imported here: flow_agent_stage records outcomes through this module.
+    from oc8.collab.flow_agent_stage import fire_agent_stage
+
+    await fire_agent_stage(db, run, spec, stage)
+
+
+#: How each stage kind is fired. Approval stages register here.
+FIRERS: dict[str, Firer] = {"handoff": fire_handoff_stage, "agent": _fire_agent_stage}
 
 
 def stages_by_outcome(run: m.FlowRun) -> set[str]:
