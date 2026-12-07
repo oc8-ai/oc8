@@ -98,7 +98,7 @@ def _import_capa() -> dict[str, ModuleType]:
         import credential
         import events.source as source
         from mcp_bridge import __main__ as bridge
-        from mcp_bridge import jmap, jmap_mail, mailbox, tools, webclient
+        from mcp_bridge import ical, jmap, jmap_mail, mailbox, tools, webclient
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
         _evict()
@@ -108,6 +108,7 @@ def _import_capa() -> dict[str, ModuleType]:
         "webclient": webclient,
         "jmap": jmap,
         "jmap_mail": jmap_mail,
+        "ical": ical,
         "bridge": bridge,
         "source": source,
         "credential": credential,
@@ -138,6 +139,11 @@ def jmap() -> ModuleType:
 @pytest.fixture
 def jmap_mail() -> ModuleType:
     return _CAPA["jmap_mail"]
+
+
+@pytest.fixture
+def ical() -> ModuleType:
+    return _CAPA["ical"]
 
 
 @pytest.fixture
