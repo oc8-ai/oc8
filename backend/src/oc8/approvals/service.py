@@ -41,6 +41,7 @@ from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
 from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
+from oc8.batches.context import batch_label
 from oc8.db.session import tenant_session
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.notifications.events import on_approval_decided
@@ -304,6 +305,21 @@ class DecisionResult:
     started_run_id: uuid.UUID | None = None
 
 
+async def _batch_label_of(db: AsyncSession, tenant_id: uuid.UUID, run_id: Any) -> str | None:
+    """The batch row label (`batches.context.batch_label`) of this
+    organisation's run `run_id` names, or None for any other run, or none."""
+    try:
+        rid = uuid.UUID(str(run_id)) if run_id else None
+    except ValueError:
+        return None
+    if rid is None:
+        return None
+    context = await db.scalar(
+        select(m.AgentRun.context).where(m.AgentRun.id == rid, m.AgentRun.tenant_id == tenant_id)
+    )
+    return batch_label(context)
+
+
 async def raise_approval(
     db: AsyncSession,
     *,
@@ -368,6 +384,11 @@ async def raise_approval(
     """
     if isinstance(department_id, _Derive):
         department_id = await _department_of(db, tenant_id=tenant_id, agent_id=agent_id)
+    label = await _batch_label_of(db, tenant_id, (payload or {}).get("run_id"))
+    if label is not None:
+        # A batch row's card says which row asks: a hundred "Send mail" cards
+        # from one batch are otherwise indistinguishable.
+        title = f"{label}: {title}"
     approval = m.ApprovalRequest(
         tenant_id=tenant_id,
         agent_id=agent_id,

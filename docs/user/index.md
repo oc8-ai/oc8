@@ -18,6 +18,7 @@ core contributors.
 | Day-to-day rhythm | [Daily workflow](daily-workflow.md) |
 | Approvals & autonomy | [Governance and approvals](governance-and-approvals.md) |
 | Test an agent before publishing | [Agent tests](agent-tests.md) |
+| Run an agent over a spreadsheet | [Agent batches](ui/agent-batches.md) |
 | Connect M365 / Google / … | [Integrations](integrations/index.md) — capa overview + guides |
 
 ## Install the stack

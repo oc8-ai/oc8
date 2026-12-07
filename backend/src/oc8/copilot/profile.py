@@ -209,4 +209,8 @@ async def offboard_member(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: 
     await delete_member_skills(db, tenant_id=tenant_id, member_id=member_id)
     await delete_member_notes(db, tenant_id=tenant_id, member_id=member_id)
     await delete_member_projects(db, tenant_id=tenant_id, member_id=member_id)
+    from oc8.batches.driver import cancel_member_batches
+
+    # Every row of a batch acts as its creator: none runs once they are gone.
+    await cancel_member_batches(db, tenant_id=tenant_id, member_id=member_id)
     await db.flush()

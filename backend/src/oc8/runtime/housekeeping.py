@@ -18,6 +18,7 @@ from typing import Any
 
 from oc8.agent.usage_limits import prune_all_usage_counters
 from oc8.agent_tests.suites import sweep_all_suites
+from oc8.batches.driver import sweep_all_batches
 from oc8.chat.temporary import purge_all_temporary_chats
 from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
@@ -86,8 +87,10 @@ async def run_worker_housekeeping() -> None:
         them); their runs, approvals, audit events and usage records stay;
     12. grade test runs that ended ungraded and fail test suites running for
         more than 30 minutes -- after 1, so a test run closed this tick is
-        graded now.
-    13. queue the knowledge source syncs and access sweeps that are due
+        graded now;
+    13. record batch runs that ended with nobody recording them, fail rows
+        whose run vanished and move on idle batches -- after 1, likewise;
+    14. queue the knowledge source syncs and access sweeps that are due
         (`knowledge.schedule`); the ingestion worker runs them.
 
     Only the run queue gets these -- an ingestion job has no containers, no
@@ -106,6 +109,7 @@ async def run_worker_housekeeping() -> None:
     await _run("prune_usage_counters", prune_all_usage_counters)
     await _run("purge_temporary_chats", purge_all_temporary_chats)
     await _run("sweep_agent_test_suites", sweep_all_suites)
+    await _run("sweep_agent_batches", sweep_all_batches)
     await _run("run_source_schedules", run_source_schedules)
 
 

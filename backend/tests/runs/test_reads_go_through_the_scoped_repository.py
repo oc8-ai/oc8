@@ -88,6 +88,12 @@ ALLOWED: dict[str, str] = {
         "run ids are read only for runs of those cards' own agents"
     ),
     # --- Metadata only (ruling R2): ids and state, never content.
+    "api/v1/agent_batches.py": (
+        "the batch rows page reads the state of the runs its own rows point at, to "
+        "say whether a row waits on an approval or on input: ids and state only (R2), "
+        "after _agent_in_view_reach (run_reachable_agent, private applied) admitted "
+        "the agent"
+    ),
     "api/v1/agents.py": (
         "the agent detail's current_run is a run id only (R2 metadata); the "
         "instruction files are read after _refuse_personal_content refused a "

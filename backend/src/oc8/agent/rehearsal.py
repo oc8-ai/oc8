@@ -53,6 +53,7 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "search_chat_files",
         "search_knowledge",
         "search_memory",
+        "submit_result",
         "suggest_replies",
         "todo_write",
         "view_images",
@@ -116,13 +117,17 @@ class Simulated:
 
 def is_rehearsal(run: Any) -> bool:
     """Whether `run` (an `AgentRun`, or None) is a rehearsal: its server-set
-    `source` says so AND its context names a suite. The context alone never
-    counts -- a trigger's payload is merged into it, so a `rehearsal` key there
-    must not switch a real run into rehearsal behaviour."""
+    `source` says so AND its context names what it rehearses -- a test suite
+    (`suite_run_id`) or a batch's trial row (`batch_row_id`). The context
+    alone never counts -- a trigger's payload is merged into it, so a
+    `rehearsal` key there must not switch a real run into rehearsal
+    behaviour."""
     if run is None or getattr(run, "source", None) != REHEARSAL_SOURCE:
         return False
     rehearsal = (getattr(run, "context", None) or {}).get("rehearsal")
-    return isinstance(rehearsal, dict) and bool(rehearsal.get("suite_run_id"))
+    return isinstance(rehearsal, dict) and bool(
+        rehearsal.get("suite_run_id") or rehearsal.get("batch_row_id")
+    )
 
 
 def _uuid(raw: Any) -> uuid.UUID | None:
@@ -130,6 +135,42 @@ def _uuid(raw: Any) -> uuid.UUID | None:
         return uuid.UUID(str(raw)) if raw else None
     except ValueError:
         return None
+
+
+def names_batch_row(run: Any) -> bool:
+    """Whether `run` is a rehearsal of a batch's trial row rather than of a
+    test suite: its context names a `batch_row_id`. Such a run is never
+    graded, and every lookup of what it rehearses goes through its batch."""
+    if not is_rehearsal(run):
+        return False
+    return bool(((getattr(run, "context", None) or {}).get("rehearsal") or {}).get("batch_row_id"))
+
+
+async def rehearsed_batch(db: AsyncSession, run: m.AgentRun | None) -> m.AgentBatch | None:
+    """The batch whose trial row the rehearsal `run` runs, or None.
+
+    Found through the row the context names, and only when that row exists,
+    is a trial row, and its batch belongs to the run's own organisation and
+    agent: a context naming another agent's row finds nothing, so every
+    caller fails closed."""
+    if run is None or not names_batch_row(run):
+        return None
+    row_id = _uuid(((run.context or {}).get("rehearsal") or {}).get("batch_row_id"))
+    if row_id is None:
+        return None
+    batch: m.AgentBatch | None = await db.scalar(
+        select(m.AgentBatch)
+        .join(m.AgentBatchRow, m.AgentBatchRow.batch_id == m.AgentBatch.id)
+        .where(
+            m.AgentBatchRow.id == row_id,
+            m.AgentBatchRow.rehearsal.is_(True),
+            m.AgentBatchRow.tenant_id == run.tenant_id,
+            m.AgentBatch.tenant_id == run.tenant_id,
+            m.AgentBatch.agent_id == run.agent_id,
+        )
+        .limit(1)
+    )
+    return batch
 
 
 async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) -> bool:
@@ -150,12 +191,20 @@ async def withholds_personal_accounts(db: AsyncSession, run: m.AgentRun | None) 
     snapshot. The suite (and so its starter) is found through the run's
     result row (`agent_run_id`) for the case the snapshot names, never from
     the context alone. Fails closed: anything that cannot be traced
-    withholds. Any other run withholds nothing here."""
+    withholds. Any other run withholds nothing here.
+
+    A batch's trial row acts as the batch's creator, who wrote its input and
+    has no expectation to grade: their accounts are lent when the row exists
+    and its batch is this agent's in this organisation (`rehearsed_batch`)
+    with a creator; anything else withholds."""
     if run is None or getattr(run, "source", None) != REHEARSAL_SOURCE:
         return False
     snapshot = (run.context or {}).get("rehearsal")
     if not isinstance(snapshot, dict):
         return True
+    if snapshot.get("batch_row_id"):
+        batch = await rehearsed_batch(db, run)
+        return batch is None or batch.created_by is None
     case_id = _uuid(snapshot.get("case_id"))
     input_by = _uuid(snapshot.get("input_by"))
     expectation_by = _uuid(snapshot.get("expectation_by"))

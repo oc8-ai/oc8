@@ -581,6 +581,67 @@ export async function previewBackup(file: File): Promise<BackupPreviewDTO> {
   return (await res.json()) as BackupPreviewDTO;
 }
 
+// ---- Batch runs ----------------------------------------------------------
+// The sheet goes up as multipart (same shape as previewBackup) and the result
+// files come back as blobs (same shape as exportBackup): neither can use `api.*`.
+
+export async function uploadBatch(agentId: string, file: File, name?: string): Promise<unknown> {
+  const token = await getToken();
+  const body = new FormData();
+  body.append("file", file);
+  if (name) body.append("name", name);
+  const res = await fetch(`${API_URL}/agents/${agentId}/batches`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body,
+  });
+  if (!res.ok) throw await toError(res);
+  return res.json();
+}
+
+export interface BatchDownload {
+  blob: Blob;
+  filename: string;
+}
+
+/** The server sends an RFC 6266 pair: an ASCII `filename` fallback and the
+ *  real name percent-encoded in `filename*`. Prefer the latter. */
+function batchFilename(res: Response, fallback: string): string {
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1]);
+    } catch {
+      // fall through to the ASCII name
+    }
+  }
+  return /filename="?([^";]+)"?/i.exec(disposition)?.[1] ?? fallback;
+}
+
+async function fetchBatchFile(path: string, fallback: string): Promise<BatchDownload> {
+  const token = await getToken();
+  const res = await fetch(`${API_URL}${path}`, { headers: { authorization: `Bearer ${token}` } });
+  if (!res.ok) throw await toError(res);
+  return { blob: await res.blob(), filename: batchFilename(res, fallback) };
+}
+
+export function downloadBatch(
+  agentId: string,
+  batchId: string,
+  format: "xlsx" | "csv",
+): Promise<BatchDownload> {
+  return fetchBatchFile(
+    `/agents/${agentId}/batches/${batchId}/download?format=${format}`,
+    `batch-results.${format}`,
+  );
+}
+
+/** The uploaded sheet itself; a 404 `source_missing` when it is gone. */
+export function downloadBatchSource(agentId: string, batchId: string): Promise<BatchDownload> {
+  return fetchBatchFile(`/agents/${agentId}/batches/${batchId}/source`, "source");
+}
+
 export async function restoreBackup(
   file: File,
   confirmName: string,

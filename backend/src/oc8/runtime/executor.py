@@ -13,10 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.preamble import Resume
-from oc8.agent.rehearsal import REHEARSAL_SOURCE, is_rehearsal
-from oc8.agents.versioning import resolve_version
+from oc8.agent.rehearsal import (
+    REHEARSAL_SOURCE,
+    is_rehearsal,
+    names_batch_row,
+    rehearsed_batch,
+)
+from oc8.agents.versioning import resolve_version, resolved_payload
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
+from oc8.batches.context import BATCH_SOURCE
 from oc8.chat.digest import build_work_digest
 from oc8.chat.replay import chat_replay_of
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, is_temporary_run
@@ -620,6 +626,17 @@ async def _person_of_task_runs(
     return people.pop() if len(people) == 1 else SEVERAL_PEOPLE
 
 
+def _rehearses_a_suite(run: m.AgentRun) -> bool:
+    """Whether a rehearsal-source run's context names a test suite -- the only
+    rehearsal the judge grades -- and no batch row."""
+    rehearsal = (run.context or {}).get("rehearsal")
+    return (
+        isinstance(rehearsal, dict)
+        and bool(rehearsal.get("suite_run_id"))
+        and not rehearsal.get("batch_row_id")
+    )
+
+
 async def _act_as_rehearsing_member(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent
 ) -> str | None:
@@ -635,7 +652,12 @@ async def _act_as_rehearsing_member(
     The runtime is checked here again, against the ref the suite froze (what
     `resolve_version` will hand the run), before any runtime is resolved: the
     check at suite start saw the draft of that moment, and only a runtime that
-    simulates side effects may ever get a rehearsal."""
+    simulates side effects may ever get a rehearsal.
+
+    A batch's trial row (`batch_row_id`) runs the same way as the member who
+    created the batch, on the version the batch froze."""
+    if names_batch_row(run):
+        return await _act_as_batch_creator(db, run, agent)
     raw = ((run.context or {}).get("rehearsal") or {}).get("suite_run_id")
     try:
         suite_id = uuid.UUID(str(raw))
@@ -652,6 +674,27 @@ async def _act_as_rehearsing_member(
     member = await db.get(m.OrgMember, suite.started_by) if suite.started_by else None
     if member is None or member.tenant_id != run.tenant_id:
         return "rehearsal suite has no member to run as"
+    await merge_context(
+        db, run, {"originating_operator": member.subject, "on_behalf_of": str(member.id)}
+    )
+    return None
+
+
+async def _act_as_batch_creator(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> str | None:
+    """`_act_as_rehearsing_member` for a batch's trial row: the batch comes
+    from the row the context names, and only if it is this agent's
+    (`rehearsed_batch`); the person is the batch's creator; the runtime is
+    checked against the version the batch froze."""
+    batch = await rehearsed_batch(db, run)
+    if batch is None:
+        return "rehearsal batch not found"
+    frozen = await resolved_payload(db, agent, batch.agent_version_id)
+    frozen_ref = (frozen or {}).get("runtime_ref", agent.runtime_ref)
+    if not await runtime_supports_rehearsal(db, agent, runtime_ref=frozen_ref):
+        return "runtime cannot rehearse"
+    member = await db.get(m.OrgMember, batch.created_by) if batch.created_by else None
+    if member is None or member.deleted_at is not None or member.tenant_id != run.tenant_id:
+        return "rehearsal batch has no member to run as"
     await merge_context(
         db, run, {"originating_operator": member.subject, "on_behalf_of": str(member.id)}
     )
@@ -1157,9 +1200,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # Gated on the server-set source alone: a rehearsal-source run
             # whose context names no suite is no ordinary run either -- it
             # fails below (`_act_as_rehearsing_member`), never runs for real.
-            if run.source == REHEARSAL_SOURCE:
+            if run.source in (REHEARSAL_SOURCE, BATCH_SOURCE):
                 # A test run leaves no line in the activity feed, whichever
-                # way it ends (`keep_off_the_feed`).
+                # way it ends (`keep_off_the_feed`); nor does a batch row,
+                # whose thousand runs would bury every other line there.
                 keep_off_the_feed(db)
 
             span.set_attribute("agent_id", str(run.agent_id))
@@ -2241,11 +2285,12 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
         for pending_id in pending_runs:
             await publish_run(run_id=pending_id, tenant_id=tenant_id)
 
-        if run.source == REHEARSAL_SOURCE:
+        if run.source == REHEARSAL_SOURCE and _rehearses_a_suite(run):
             # A test run's ending is graded by the judge -- a model call, so
             # in the background and in a session of its own, never inside
             # this run's committed transaction. A no-op for a run that has
             # not ended; housekeeping grades one whose grading never ran.
+            # A batch's trial row has no expectation: nothing to grade.
             from oc8.agent_tests.suites import schedule_grading
 
             schedule_grading(tenant_id=tenant_id, run_id=run.id)
@@ -2294,8 +2339,9 @@ async def recover_reclaimed(message: RunMessage) -> None:
         run = await repo.get(run_id, for_update=True)
         if run is None or run.state in (RunState.DONE.value, RunState.FAILED.value):
             return
-        if run.source == REHEARSAL_SOURCE:
-            # A test run leaves no line in the activity feed, however it ends.
+        if run.source in (REHEARSAL_SOURCE, BATCH_SOURCE):
+            # A test run or a batch row leaves no line in the activity feed,
+            # however it ends.
             keep_off_the_feed(db)
         if run.state == RunState.RUNNING.value:
             # Read before anything writes this row: `updated_at` carries

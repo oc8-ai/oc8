@@ -57,6 +57,8 @@ from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.pdp import NOT_THIS_CONNECTION, Decision, Effect
 from oc8.authz.permissions import AGENT, APPROVAL, BUDGET, DEPARTMENT, STATISTICS, VIEW, perm
 from oc8.authz.scope import AgentActor, scope_for_member
+from oc8.batches.context import RESULT_KEY, BatchRef, batch_of
+from oc8.batches.template import result_schema, validate_result
 from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
@@ -140,6 +142,24 @@ SUGGEST_REPLIES = NeutralTool(
         "required": ["options"],
     },
 )
+
+SUBMIT_RESULT = NeutralTool(
+    name="submit_result",
+    description="Record the result of this batch row. Call it once, when you are done.",
+    parameters={"type": "object"},
+)
+
+
+def submit_result_tool(ref: BatchRef | None) -> NeutralTool | None:
+    """submit_result with the batch's own result columns as its schema."""
+    if ref is None:
+        return None
+    return NeutralTool(
+        name=SUBMIT_RESULT.name,
+        description=SUBMIT_RESULT.description,
+        parameters=result_schema(ref.result_columns),
+    )
+
 
 TODO_WRITE = NeutralTool(
     name="todo_write",
@@ -1744,6 +1764,7 @@ BUILDER_TOOL_NAMES: frozenset[str] = frozenset(t.name for t in BUILDER_TOOLS)
 CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     MEMORY_WRITE.name: MEMORY_WRITE,
     TODO_WRITE.name: TODO_WRITE,
+    SUBMIT_RESULT.name: SUBMIT_RESULT,
     SUGGEST_REPLIES.name: SUGGEST_REPLIES,
     FIND_TOOLS.name: FIND_TOOLS,
     READ_RESOURCE.name: READ_RESOURCE,
@@ -1826,6 +1847,7 @@ def offered_tools(
     offer_web_search: bool = False,
     temporary_chat: bool = False,
     offer_fetch_url: bool = True,
+    submit_result: NeutralTool | None = None,
 ) -> list[NeutralTool]:
     """The full tool list to offer the model this step.
 
@@ -1887,6 +1909,10 @@ def offered_tools(
     (`oc8.edition.tools.edition_offer`); a writing one is dropped in a
     read-only mode like a writing core tool.
 
+    `submit_result` is `submit_result_tool(batch_of(run.context))`: only a run
+    whose context names a batch row is offered it, and such a run is never
+    offered delegate_task.
+
     `chat_mode` withholds what the mode would deny anyway (`oc8.chat.modes`):
     nothing at all for /ask and /summarise, and the writing core tools for
     /plan. This is an EFFICIENCY measure, not the enforcement -- `_authorize`
@@ -1915,6 +1941,8 @@ def offered_tools(
         READ_RESOURCE,
         READ_RUN_FILE,
     ]
+    if submit_result is not None:
+        offered.append(submit_result)
     if temporary_chat or (
         agent.is_tenant_assistant and (not copilot_has_member or copilot_door == "followup")
     ):
@@ -1962,9 +1990,15 @@ def offered_tools(
         # Every other agent has someone to tell (`agent.notify_owner`): its
         # person, else its department's agent managers; the dispatch refuses
         # the rare one with nobody. Never the Assistant: it answers its person
-        # in the chat and follows up through its responsibilities.
-        offered.append(NOTIFY_OWNER)
-    if is_team_lead:
+        # in the chat and follows up through its responsibilities. Nor a
+        # batch row (`submit_result` offered): its batch notifies once, when
+        # it ends, and a row of hundreds must not tell the person per row.
+        if submit_result is None:
+            offered.append(NOTIFY_OWNER)
+    # Never in a batch row (`submit_result` offered): a sub-task's outcome
+    # reaches the lead in another run, not the row's, and a retried row would
+    # hand the same work out again.
+    if is_team_lead and submit_result is None:
         offered.append(DELEGATE_TASK)
     if agent.is_tenant_assistant:
         # Only the Assistant is the one that talks to a human about how oc8
@@ -5139,6 +5173,19 @@ async def execute_control_tool(
             if run_row is not None:
                 await merge_context(db, run_row, {"suggestions": chips})
         return ControlOutcome(output=f"Offered {len(chips)} suggested replies.")
+
+    if tc.name == SUBMIT_RESULT.name:
+        run_row = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        ref = batch_of(run_row.context if run_row is not None else None)
+        if run_row is None or ref is None:
+            return ControlOutcome(output="ERROR: submit_result is only available in a batch run")
+        values, errors = validate_result(ref.result_columns, tc.arguments)
+        if values is None:
+            return ControlOutcome(output="ERROR: " + "; ".join(errors))
+        from oc8.runtime.run_context import merge_context
+
+        await merge_context(db, run_row, {RESULT_KEY: values})
+        return ControlOutcome(output="Result recorded.")
 
     if tc.name == TODO_WRITE.name:
         raw_todos = tc.arguments.get("todos")

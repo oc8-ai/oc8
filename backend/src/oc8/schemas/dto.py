@@ -377,6 +377,9 @@ class ClarificationDTO(CamelModel):
     #: The structured questions behind `question` (spec §4.1); empty for a
     #: plain question.
     questions: list[QuestionDTO] = []
+    #: Where the asking run comes from, when that is worth a line of its own:
+    #: a batch row's label ("Batch 'Leads Q1', row 37"); None otherwise.
+    context_label: str | None = None
 
 
 class TaskBoardRowDTO(CamelModel):
@@ -2865,7 +2868,9 @@ class UnreadCountDTO(CamelModel):
 
 
 class NotificationSettingDTO(CamelModel):
-    kind: Literal["board.available", "run.failed", "approval.decided", "agent.message"]
+    kind: Literal[
+        "board.available", "run.failed", "approval.decided", "agent.message", "batch.finished"
+    ]
     push_enabled: bool = True
     messenger_enabled: bool = True
 
@@ -2931,3 +2936,73 @@ class DataBoardDTO(BoardSummaryDTO):
 
     spec: dict[str, Any]
     spec_version: int
+
+
+class AgentBatchCountsDTO(CamelModel):
+    queued: int = 0
+    running: int = 0
+    waiting: int = 0
+    done: int = 0
+    failed: int = 0
+    skipped: int = 0
+
+
+class AgentBatchCreatorDTO(CamelModel):
+    id: str
+    name: str
+
+
+class AgentBatchDTO(CamelModel):
+    id: str
+    agent_id: str
+    name: str
+    status: Literal[
+        "draft", "rehearsing", "ready", "running", "paused", "completed", "cancelled", "failed"
+    ]
+    pause_reason: Literal["manual", "token_cap", "tenant_inactive", "agent_paused"] | None = None
+    error: str | None = None
+    instruction: str
+    columns: list[str]
+    result_columns: list[dict[str, Any]]
+    token_cap: int
+    tokens_used: int
+    rehearsal_tokens: int
+    counts: AgentBatchCountsDTO
+    row_count: int
+    #: Version the batch is frozen to (null until rehearsed or started) and the
+    #: agent's current one.
+    version_no: int | None = None
+    current_version_no: int | None = None
+    created_by: AgentBatchCreatorDTO
+    #: Pause and cancel: the creator, or anyone whose run:control reach
+    #: admits the agent.
+    may_control: bool
+    #: Resume, retry: the creator inside their run:start reach, the agent
+    #: not archived (rows start, acting as the creator).
+    may_resume: bool
+    may_edit: bool
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    #: The first rows of the sheet; filled on upload and on the detail.
+    preview: list[dict[str, str]] = []
+
+
+class AgentBatchesDTO(CamelModel):
+    available: bool
+    unavailable_reason: Literal["runtime", "unpublished"] | None = None
+    may_start: bool
+    batches: list[AgentBatchDTO]
+
+
+class AgentBatchRowDTO(CamelModel):
+    #: 1-based position in the sheet.
+    index: int
+    status: Literal["queued", "running", "waiting", "done", "failed", "skipped"]
+    input: dict[str, str]
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    run_id: str | None = None
+    waiting_for: Literal["approval", "input"] | None = None
+    attempts: int
+    tokens: int

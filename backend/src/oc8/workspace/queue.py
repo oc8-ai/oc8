@@ -80,6 +80,9 @@ class ClarificationRow:
     created_at: dt.datetime
     #: `run.context["pending_questions"]` of the run that asked (spec §4.1).
     pending_questions: Any = None
+    #: The batch row the asking run works (`batches.context.batch_label`),
+    #: or None for any other run.
+    batch_label: str | None = None
 
 
 async def open_clarifications(
@@ -113,6 +116,7 @@ async def open_clarifications(
             Agent.department_id,
             Department.name,
             AgentRun.context["pending_questions"],
+            AgentRun.context["batch"]["label"].astext,
         )
         # INNER on agent: the department comes from it, so a clarification whose
         # agent is unreadable here has no department and must not be shown to
@@ -162,6 +166,7 @@ async def open_clarifications(
             department_id=row[7],
             department_name=row[8] or "",
             pending_questions=row[9],
+            batch_label=row[10],
         )
         for row in (await db.execute(stmt)).all()
     ]

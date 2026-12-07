@@ -50,6 +50,7 @@ from oc8.agent.control_tools import (
     person_web_consent,
     pinned_model_locality,
     runs_under_routine_denial,
+    submit_result_tool,
     web_call_refusal,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
@@ -179,6 +180,7 @@ from oc8.authz.pdp import (
     offers_tool,
     required_right,
 )
+from oc8.batches.context import RESULT_KEY, batch_of
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.chat.files_kb import chat_has_files
 from oc8.chat.modes import ChatMode, mode_from_context, mode_refusal
@@ -2221,6 +2223,7 @@ async def _step(
         copilot_has_member=copilot_has_member,
         has_context=has_readable_context(ctx),
         has_chat_files=bool(ctx.get("has_chat_files", False)),
+        submit_result=submit_result_tool(batch_of(ctx)),
         offer_web_search=bool(ctx.get("has_web_search", False)),
         offer_write_output_file=offer_write_output_file,
         offer_run_shell=offer_run_shell,
@@ -2784,10 +2787,19 @@ async def _step(
             # D1 through the shared Harness: the model tried to finish while
             # its own todo_write checklist still has open items.
             open_todos = [t for t in ctx.get("todos", []) if t.get("status") != "completed"]
+            # Only a batch row looks for its result, with a fresh read:
+            # submit_result merged it into the row mid-request. Every other
+            # step skips the read.
+            result_missing = False
+            if batch_of(ctx) is not None:
+                await db.refresh(run, ["context"])
+                fresh_ctx = run.context if isinstance(run.context, dict) else {}
+                result_missing = RESULT_KEY not in fresh_ctx
             verdict = harness.may_finish(
                 open_todos,
                 can_continue=int(ctx["steps"]) < max_steps,
                 procedures=_active_procedures(active_skills),
+                result_missing=result_missing,
             )
             if not verdict.ok:
                 note_tools(step_rec, 0)

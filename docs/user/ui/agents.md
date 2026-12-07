@@ -34,6 +34,7 @@ Department exists + model + capas → ★ Agent configured → Run / schedule / 
 | **Skills** | Which procedures this agent may load |
 | **Memory** | What it is allowed to remember |
 | **History** | Past runs |
+| **Batch** | Run the agent over the rows of a spreadsheet; see [Agent batches](agent-batches.md) |
 | **Tests** | Test cases, run them against the draft, set the publish gate; see [Agent tests](../agent-tests.md) |
 
 ## Triggers

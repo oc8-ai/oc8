@@ -167,10 +167,16 @@ msgstr ""
 msgid "A Basic username cannot contain a colon."
 msgstr ""
 
+msgid "A batch run has ended. Open the bell for the result."
+msgstr ""
+
 msgid "A capa installed under an earlier name could not be disabled. Disable it on the Capas page."
 msgstr ""
 
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
+msgstr ""
+
+msgid "A cell has more than 2,000 characters."
 msgstr ""
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
@@ -213,6 +219,9 @@ msgid "A newer shipped version is available"
 msgstr ""
 
 msgid "A newer shipped version is available. Your changes stay until you reset the skill to it."
+msgstr ""
+
+msgid "A newer version was published after the test."
 msgstr ""
 
 msgid "A reset email was sent to them"
@@ -357,6 +366,9 @@ msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr ""
 
 msgid "Add Auto router"
+msgstr ""
+
+msgid "Add column"
 msgstr ""
 
 msgid "Add connection"
@@ -543,6 +555,9 @@ msgid "All agents, roles, and responsibilities."
 msgstr ""
 
 msgid "All apps"
+msgstr ""
+
+msgid "All batches"
 msgstr ""
 
 msgid "all departments"
@@ -1094,6 +1109,21 @@ msgstr ""
 msgid "Basics"
 msgstr ""
 
+msgid "Batch"
+msgstr ""
+
+msgid "Batch finished"
+msgstr ""
+
+msgid "Batch runs are not available for this runtime"
+msgstr ""
+
+msgid "Batch started"
+msgstr ""
+
+msgid "Batches could not be loaded."
+msgstr ""
+
 msgid "Becomes the next message when the answer is done"
 msgstr ""
 
@@ -1172,6 +1202,9 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
+msgid "Cancel batch"
+msgstr ""
+
 msgid "Cancel flow run?"
 msgstr ""
 
@@ -1182,6 +1215,9 @@ msgid "Cancel responsibility"
 msgstr ""
 
 msgid "Cancel run"
+msgstr ""
+
+msgid "Cancel this batch?"
 msgstr ""
 
 msgid "Cancel this responsibility?"
@@ -1356,6 +1392,9 @@ msgid "Checking what needs a decision"
 msgstr ""
 
 msgid "Checking your approvals …"
+msgstr ""
+
+msgid "Choice"
 msgstr ""
 
 msgid "Choose a company, or create a safely isolated one for local testing."
@@ -1644,6 +1683,9 @@ msgid "Continue"
 msgstr ""
 
 msgid "Continue in Copilot"
+msgstr ""
+
+msgid "Continue setup"
 msgstr ""
 
 msgid "Continue to configure the selected index."
@@ -2318,6 +2360,9 @@ msgstr ""
 msgid "Data sources (optional)"
 msgstr ""
 
+msgid "Date"
+msgstr ""
+
 msgid "day"
 msgstr ""
 
@@ -2373,6 +2418,9 @@ msgid "Default: in the user's context"
 msgstr ""
 
 msgid "Default: the organisation's access"
+msgstr ""
+
+msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
 msgid "Defined in code — not editable"
@@ -2663,10 +2711,19 @@ msgstr ""
 msgid "Download backup"
 msgstr ""
 
+msgid "Download CSV"
+msgstr ""
+
 msgid "Download failed."
 msgstr ""
 
+msgid "Download XLSX"
+msgstr ""
+
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
+msgstr ""
+
+msgid "Draft"
 msgstr ""
 
 msgid "Draft not tested yet"
@@ -2676,6 +2733,9 @@ msgid "Draft with copilot"
 msgstr ""
 
 msgid "Drift guard — pause on off-role actions"
+msgstr ""
+
+msgid "Drop a .csv or .xlsx file here, or click to choose one"
 msgstr ""
 
 msgid "Duplicate"
@@ -3047,6 +3107,9 @@ msgstr ""
 msgid "Fetching models…"
 msgstr ""
 
+msgid "Fewer columns"
+msgstr ""
+
 msgid "Field"
 msgstr ""
 
@@ -3089,6 +3152,9 @@ msgstr ""
 msgid "Filter"
 msgstr ""
 
+msgid "Filter by status"
+msgstr ""
+
 msgid "Filter skills"
 msgstr ""
 
@@ -3099,6 +3165,9 @@ msgid "Find more integrations under Capas →"
 msgstr ""
 
 msgid "Find similar"
+msgstr ""
+
+msgid "Finished batches"
 msgstr ""
 
 msgid "Finishing the connection …"
@@ -3513,6 +3582,9 @@ msgid "Instance already initialized. Please log in."
 msgstr ""
 
 msgid "Instance not yet initialized. Please complete setup."
+msgstr ""
+
+msgid "Instruction"
 msgstr ""
 
 msgid "Instructions"
@@ -4190,6 +4262,9 @@ msgstr ""
 msgid "New approval requested"
 msgstr ""
 
+msgid "New batch"
+msgstr ""
+
 msgid "New chat"
 msgstr ""
 
@@ -4268,6 +4343,9 @@ msgstr ""
 msgid "Newer"
 msgstr ""
 
+msgid "Newer version published"
+msgstr ""
+
 msgid "Next"
 msgstr ""
 
@@ -4317,6 +4395,9 @@ msgid "No approval-channel capa is installed and enabled yet."
 msgstr ""
 
 msgid "No audit events for this filter."
+msgstr ""
+
+msgid "No batches yet."
 msgstr ""
 
 msgid "No budget — nothing is refused for its size"
@@ -4799,6 +4880,9 @@ msgstr ""
 msgid "Now: {decision}"
 msgstr ""
 
+msgid "Number"
+msgstr ""
+
 msgid "OAuth2 client credentials"
 msgstr ""
 
@@ -4871,6 +4955,9 @@ msgstr ""
 msgid "One sentence"
 msgstr ""
 
+msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
@@ -4902,6 +4989,9 @@ msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
 msgid "Only the ones I release"
+msgstr ""
+
+msgid "Only the person who created this batch can do that."
 msgstr ""
 
 msgid "Only the text and the subject can be changed."
@@ -4958,6 +5048,9 @@ msgstr ""
 msgid "Open responsibilities and follow-ups"
 msgstr ""
 
+msgid "Open run"
+msgstr ""
+
 msgid "Open Schedule"
 msgstr ""
 
@@ -4994,6 +5087,9 @@ msgstr ""
 msgid "optional, e.g. up to 100 units on its own, above that approval"
 msgstr ""
 
+msgid "Options, separated by commas"
+msgstr ""
+
 msgid "Or answer freely …"
 msgstr ""
 
@@ -5025,6 +5121,9 @@ msgid "Organization"
 msgstr ""
 
 msgid "Organization updated"
+msgstr ""
+
+msgid "Original file"
 msgstr ""
 
 msgid "other"
@@ -5130,6 +5229,18 @@ msgid "paused"
 msgstr ""
 
 msgid "Paused"
+msgstr ""
+
+msgid "Paused by a person."
+msgstr ""
+
+msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
+msgstr ""
+
+msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
 
 msgid "People"
@@ -5378,6 +5489,9 @@ msgstr ""
 msgid "Publish gate"
 msgstr ""
 
+msgid "Publish the agent before running a batch"
+msgstr ""
+
 msgid "Published"
 msgstr ""
 
@@ -5426,6 +5540,9 @@ msgstr ""
 msgid "queued"
 msgstr ""
 
+msgid "Queued"
+msgstr ""
+
 msgid "Queued messages"
 msgstr ""
 
@@ -5433,6 +5550,9 @@ msgid "Quick access — built-in roles"
 msgstr ""
 
 msgid "Quick check only covers entries since the last checkpoint; full check re-verifies the entire chain from the beginning."
+msgstr ""
+
+msgid "Raise cap and resume"
 msgstr ""
 
 msgid "Ran a command"
@@ -5630,6 +5750,9 @@ msgstr ""
 msgid "Remove {name}"
 msgstr ""
 
+msgid "Remove column"
+msgstr ""
+
 msgid "Remove contract binding?"
 msgstr ""
 
@@ -5717,6 +5840,9 @@ msgstr ""
 msgid "Required by your organisation"
 msgstr ""
 
+msgid "Research {{Company}} and summarise what it does."
+msgstr ""
+
 msgid "Reset"
 msgstr ""
 
@@ -5780,6 +5906,9 @@ msgstr ""
 msgid "Retry"
 msgstr ""
 
+msgid "Retry failed rows"
+msgstr ""
+
 msgid "Reusable capabilities agents can be composed from."
 msgstr ""
 
@@ -5834,10 +5963,19 @@ msgstr ""
 msgid "Routes each turn to a configured tier model"
 msgstr ""
 
+msgid "rows"
+msgstr ""
+
+msgid "Rows"
+msgstr ""
+
 msgid "run"
 msgstr ""
 
 msgid "Run"
+msgstr ""
+
+msgid "Run a spreadsheet through this agent, one row at a time."
 msgstr ""
 
 msgid "Run agent"
@@ -6353,6 +6491,9 @@ msgstr ""
 msgid "Show the rights a role may not hold, and why"
 msgstr ""
 
+msgid "Show waiting rows"
+msgstr ""
+
 msgid "Show work panel"
 msgstr ""
 
@@ -6470,6 +6611,9 @@ msgstr ""
 msgid "Skip for now"
 msgstr ""
 
+msgid "Skipped"
+msgstr ""
+
 msgid "Skipped: Copilot was paused"
 msgstr ""
 
@@ -6570,6 +6714,12 @@ msgid "Start"
 msgstr ""
 
 msgid "Start from"
+msgstr ""
+
+msgid "Start with the tested version"
+msgstr ""
+
+msgid "Start without trying"
 msgstr ""
 
 msgid "Started by hand"
@@ -6788,6 +6938,9 @@ msgstr ""
 msgid "Test"
 msgstr ""
 
+msgid "Test again"
+msgstr ""
+
 msgid "Test an MCP connection"
 msgstr ""
 
@@ -6804,6 +6957,9 @@ msgid "Test now"
 msgstr ""
 
 msgid "Test runs use the same queue as real work and can delay it."
+msgstr ""
+
+msgid "Testing"
 msgstr ""
 
 msgid "Testing…"
@@ -6828,6 +6984,9 @@ msgid "tests running"
 msgstr ""
 
 msgid "Tests running…"
+msgstr ""
+
+msgid "Text"
 msgstr ""
 
 msgid "Text starting with / is sent as written, not run as a command."
@@ -6941,6 +7100,9 @@ msgstr ""
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr ""
 
+msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgstr ""
+
 msgid "The call could not be made."
 msgstr ""
 
@@ -7034,13 +7196,34 @@ msgstr ""
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr ""
 
+msgid "The file could not be read."
+msgstr ""
+
 msgid "The file could not be rendered."
+msgstr ""
+
+msgid "The file has more than 1,000 rows."
+msgstr ""
+
+msgid "The file has more than 50 columns."
+msgstr ""
+
+msgid "The file has no data rows."
+msgstr ""
+
+msgid "The file has no header row."
+msgstr ""
+
+msgid "The file is larger than 5 MB."
 msgstr ""
 
 msgid "The folder could not be loaded. Try again."
 msgstr ""
 
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
+msgstr ""
+
+msgid "The instruction uses columns the file does not have."
 msgstr ""
 
 msgid "The integrations could not be loaded. Please try again later."
@@ -7142,6 +7325,9 @@ msgstr ""
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr ""
 
+msgid "The result columns are not valid."
+msgstr ""
+
 msgid "The role list could not be loaded."
 msgstr ""
 
@@ -7205,10 +7391,16 @@ msgstr ""
 msgid "The timeline didn't load. Reload the page to try again."
 msgstr ""
 
+msgid "The token cap is used up. Raise it first."
+msgstr ""
+
 msgid "The token limit per run must be a positive whole number"
 msgstr ""
 
 msgid "The update changed the setup form -- click Enable to review and confirm it."
+msgstr ""
+
+msgid "The uploaded file is no longer available."
 msgstr ""
 
 msgid "The user list could not be loaded."
@@ -7289,6 +7481,9 @@ msgstr ""
 msgid "This agent hasn't written any memories yet."
 msgstr ""
 
+msgid "This agent is archived."
+msgstr ""
+
 msgid "This agent only"
 msgstr ""
 
@@ -7320,6 +7515,12 @@ msgid "This assistant isn't allowed by your organisation's rules"
 msgstr ""
 
 msgid "This base already has ingested content, so its embedding model can't change -- old and new chunks would no longer be comparable. Delete and recreate the base to use a different model."
+msgstr ""
+
+msgid "This batch can no longer be changed."
+msgstr ""
+
+msgid "This batch was not found."
 msgstr ""
 
 msgid "This block can't be shown"
@@ -7649,6 +7850,9 @@ msgstr ""
 msgid "Token Budgets (live)"
 msgstr ""
 
+msgid "Token cap"
+msgstr ""
+
 msgid "Token limit per run"
 msgstr ""
 
@@ -7736,6 +7940,9 @@ msgstr ""
 msgid "Transport"
 msgstr ""
 
+msgid "Trial on 3 rows"
+msgstr ""
+
 msgid "Trigger"
 msgstr ""
 
@@ -7760,6 +7967,9 @@ msgstr ""
 msgid "Try again"
 msgstr ""
 
+msgid "Try on 3 rows"
+msgstr ""
+
 msgid "Turn off"
 msgstr ""
 
@@ -7779,6 +7989,9 @@ msgid "Turning this off shows these documents to everyone who can use this knowl
 msgstr ""
 
 msgid "Turning your dictation into text …"
+msgstr ""
+
+msgid "Two columns have the same name. Rename one and upload again."
 msgstr ""
 
 msgid "Two-factor authentication"
@@ -7820,6 +8033,9 @@ msgstr ""
 msgid "Unchanged settings"
 msgstr ""
 
+msgid "Unknown columns"
+msgstr ""
+
 msgid "unknown error"
 msgstr ""
 
@@ -7848,6 +8064,9 @@ msgid "unsupported file type"
 msgstr ""
 
 msgid "Untested"
+msgstr ""
+
+msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
 msgstr ""
 
 msgid "Update"
@@ -8243,6 +8462,9 @@ msgstr ""
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr ""
 
+msgid "What should this column hold?"
+msgstr ""
+
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
 
@@ -8363,6 +8585,9 @@ msgstr ""
 msgid "Write the steps your Copilot should follow."
 msgstr ""
 
+msgid "Write what the agent should do for each row. Click a column name to insert it at the cursor."
+msgstr ""
+
 msgid "Writing a file"
 msgstr ""
 
@@ -8381,7 +8606,13 @@ msgstr ""
 msgid "yes"
 msgstr ""
 
+msgid "Yes / no"
+msgstr ""
+
 msgid "Yes, approve"
+msgstr ""
+
+msgid "Yes, cancel batch"
 msgstr ""
 
 msgid "you"

@@ -48,3 +48,25 @@ describe("agent_test.suite", () => {
     expect(qc.getQueryState(["agents", "a1", "tests"])?.isInvalidated).toBe(false);
   });
 });
+
+describe("agent_batch.changed", () => {
+  it("refreshes the batch list and that batch, not another agent's", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["agents", "a1", "batches"], {});
+    qc.setQueryData(["agents", "a1", "batches", "b1"], {});
+    qc.setQueryData(["agents", "a1", "batches", "b1", "rows", { rehearsal: false }], {});
+    qc.setQueryData(["agents", "a2", "batches"], {});
+    applyEvent(qc, {
+      id: "e3",
+      type: "agent_batch.changed",
+      data: { agent_id: "a1", batch_id: "b1", status: "running" },
+    } as unknown as RealtimeEvent);
+    expect(qc.getQueryState(["agents", "a1", "batches"])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["agents", "a1", "batches", "b1"])?.isInvalidated).toBe(true);
+    expect(
+      qc.getQueryState(["agents", "a1", "batches", "b1", "rows", { rehearsal: false }])
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(qc.getQueryState(["agents", "a2", "batches"])?.isInvalidated).toBe(false);
+  });
+});

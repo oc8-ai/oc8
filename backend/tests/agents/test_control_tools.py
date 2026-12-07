@@ -224,6 +224,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "propose_agent",
         "propose_board",
         "offer_direct_access",
+        "submit_result",
     }
 
 
@@ -1619,6 +1620,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         # `question` OR `questions` (spec §4.1) -- a JSON-schema "one of these"
         # many providers reject, so the handler enforces it instead.
         "ask_user",
+        # The columns are the batch's own: the bare schema has none, the offered one does.
+        "submit_result",
         # The builder's door and its read of the options take no arguments.
         "enter_agent_mode",
         "builder_options",

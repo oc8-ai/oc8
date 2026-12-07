@@ -842,6 +842,12 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.52.0:** batch runs. Migration 0157 adds the tables
+  `agent_batch` and `agent_batch_row` and the run source `batch`. No new
+  permission. Batch runs count in KPIs and budgets, stay off the activity feed
+  and notify once per batch. The original files sit in the object store under
+  `<tenant>/agent_batch/` and are not part of backups; the rows are. See
+  [Agent batches](user/ui/agent-batches.md).
 - **Upgrading to 0.51.0:** agents can notify their person, and the mail
   assistant watches deadlines. No migration.
   - **New core tool `notify_owner`** for every agent except the Copilot: a

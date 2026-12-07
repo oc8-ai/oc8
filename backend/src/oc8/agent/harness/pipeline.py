@@ -40,6 +40,7 @@ from oc8.agent.harness.stages.c_reminders import (
     track_same_tool_streak,
 )
 from oc8.agent.harness.stages.c_spill import Spill, maybe_spill
+from oc8.agent.harness.stages.d_result import RESULT_NUDGE_MAX_ROUNDS, RESULT_REMINDER
 from oc8.agent.harness.stages.d_todo import (
     TODO_CONTINUATION_MAX_ROUNDS,
     todo_continuation_exhausted_note,
@@ -287,6 +288,7 @@ class Harness:
         *,
         can_continue: bool = True,
         procedures: Sequence[tuple[str, str, tuple[Step, ...]]] | None = None,
+        result_missing: bool = False,
     ) -> FinishVerdict:
         """Run D1 todo continuation, then D2 procedure, then D3 verification.
 
@@ -334,5 +336,8 @@ class Harness:
             return FinishVerdict(ok=False, reminder=verify_reminder(pending))
         if pending:
             d3_note = verify_exhausted_note(pending)
+        if result_missing and can_continue and self.state.result_rounds < RESULT_NUDGE_MAX_ROUNDS:
+            self.state.result_rounds += 1
+            return FinishVerdict(ok=False, reminder=RESULT_REMINDER)
         notes = [note for note in (d1_note, d2_note, d3_note) if note]
         return FinishVerdict(ok=True, exhausted_note="\n\n".join(notes) or None)

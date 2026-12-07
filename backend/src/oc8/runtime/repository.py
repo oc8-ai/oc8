@@ -99,6 +99,30 @@ def _delete_state_after_commit(
     event.listen(session.sync_session, "after_commit", _after_commit, once=True)
 
 
+def _record_batch_row_after_commit(session: AsyncSession, run: AgentRun) -> None:
+    """A batch row's run ended or started waiting for a person: once that is
+    committed, the batch records the row and starts its next one. Best-effort;
+    housekeeping (`batches.driver.sweep_batches`) catches up on a miss."""
+    from sqlalchemy import event
+
+    from oc8.batches.context import batch_of
+
+    if batch_of(run.context) is None:
+        return
+    tenant_id, run_id = run.tenant_id, run.id
+
+    def _after_commit(_session: object) -> None:
+        from oc8.batches import driver
+
+        try:
+            driver.schedule_record(tenant_id=tenant_id, run_id=run_id)
+        except RuntimeError:
+            # No running event loop (a synchronous commit): the sweep records it.
+            logger.warning("run %s: could not schedule recording its batch row", run_id)
+
+    event.listen(session.sync_session, "after_commit", _after_commit, once=True)
+
+
 class RunRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._s = session
@@ -113,6 +137,7 @@ class RunRepository:
         idempotency_key: str | None = None,
         coalesce_key: str | None = None,
         task_id: uuid.UUID | None = None,
+        agent_version_id: uuid.UUID | None = None,
     ) -> AgentRun:
         """Insert a queued run. The one funnel every run row is created
         through -- intake, a delegated sub-run, a lead's wake-up -- so it is
@@ -124,10 +149,14 @@ class RunRepository:
         A publish after this point gives the run the version it replaced,
         never a mixture, because a version is immutable. `None` (an agent
         with no version yet, or an id this tenant cannot see) leaves the run
-        unpinned, and `resolve_version` falls back as before."""
-        agent_version_id = (
-            await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
-        ).scalar_one_or_none()
+        unpinned, and `resolve_version` falls back as before.
+
+        `agent_version_id` pins the run to that version instead: a batch row
+        runs the version its batch was frozen to, whatever was published since."""
+        if agent_version_id is None:
+            agent_version_id = (
+                await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
+            ).scalar_one_or_none()
         run = AgentRun(
             tenant_id=tenant_id,
             agent_id=agent_id,
@@ -227,6 +256,8 @@ class RunRepository:
                 at=dt.datetime.now(dt.UTC),
             )
         )
+        if dst in TERMINAL or dst in (RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT):
+            _record_batch_row_after_commit(self._s, run)
         if dst in TERMINAL:
             # Whatever records this run was working, it is no longer working
             # them. Released HERE because this is the single funnel every run
@@ -248,11 +279,16 @@ class RunRepository:
             from oc8.runtime.run_context import drop_context_keys
 
             await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY])
-        if dst is RunState.FAILED and run.source != "rehearsal":
+        from oc8.agent.rehearsal import REHEARSAL_SOURCE
+        from oc8.batches.context import BATCH_SOURCE
+
+        if dst is RunState.FAILED and run.source not in (REHEARSAL_SOURCE, BATCH_SOURCE):
             # Past the already-terminal return above, so once per run that
             # FAILS, whichever of the executor's sites or closers got here,
             # and in the same transaction as the ending itself. A rehearsal
-            # (test run) notifies nobody: its result is on the Tests tab.
+            # (test run) notifies nobody: its result is on the Tests tab. Nor
+            # does a batch row: its failure is on its batch, and a thousand
+            # rows must not become a thousand notifications.
             await on_run_failed(self._s, run)
         from oc8.realtime.bus import get_event_bus
 

@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
+from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
 from oc8.models.run import AgentRun
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
@@ -30,6 +31,7 @@ async def enqueue_run(
     coalesce_key: str | None = None,
     fold_running: bool = False,
     task_id: uuid.UUID | None = None,
+    agent_version_id: uuid.UUID | None = None,
 ) -> tuple[AgentRun, bool]:
     """Create-and-publish a run, or reuse an existing one. The single intake
     point every run source funnels through.
@@ -43,6 +45,9 @@ async def enqueue_run(
     the task themselves -- an accepted handoff becoming work on a lead's desk --
     must pass it here rather than setting it afterwards: a worker can claim the
     run in between and open a second task for the same piece of work.
+
+    ``agent_version_id`` pins the run to that version instead of the agent's
+    current one -- a batch row runs the version its batch was frozen to.
 
     COMMITS ``db``. ``set_config('app.tenant_id', ..., is_local => true)`` is
     transaction-local, so the tenant binding ends at that commit: callers must
@@ -75,6 +80,11 @@ async def enqueue_run(
         # dropped rather than carried -- inert anyway, as `is_rehearsal` reads
         # the run's source first.
         context = {k: v for k, v in context.items() if k != "rehearsal"}
+    if source not in (BATCH_SOURCE, "rehearsal"):
+        # Likewise the batch keys: only a batch starts a batch row's run (a
+        # trial row's is a rehearsal), and a forged `batch` key would label a
+        # trigger's run as a spreadsheet row and let it submit a row result.
+        context = {k: v for k, v in context.items() if k not in (BATCH_KEY, RESULT_KEY)}
     # 1. Coalesce (best-effort): fold a repeat fire onto a still-queued run so
     #    it doesn't stack a second identical job. RLS scopes this to the tenant.
     #    Gate on ``idempotency_key is None``: coalescing only matches
@@ -153,6 +163,7 @@ async def enqueue_run(
                 idempotency_key=idempotency_key,
                 coalesce_key=coalesce_key,
                 task_id=task_id,
+                agent_version_id=agent_version_id,
             )
     except IntegrityError:
         existing = (

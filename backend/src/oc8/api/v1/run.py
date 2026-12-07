@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
@@ -285,6 +285,7 @@ async def list_agent_runs(
     actor: _RunViewer,
     limit: Annotated[int, Query(ge=1, le=_MAX_HISTORY)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
+    source: Literal["batch"] | None = None,
 ) -> Page[RunSummaryDTO]:
     """One agent's runs, newest first, a page at a time (the History tab).
 
@@ -312,6 +313,8 @@ async def list_agent_runs(
         # A rehearsal (test run) is seen only on the agent's Tests tab.
         m.AgentRun.source != "rehearsal",
     )
+    if source is not None:
+        base = base.where(m.AgentRun.source == source)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
     rows = list(
         (
