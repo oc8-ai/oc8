@@ -460,11 +460,12 @@ def _port(value: str, label: str) -> int:
     return port
 
 
-def scrub(text: str, account: Account | None) -> str:
-    """`text` with every password of the login removed."""
-    if account is not None:
-        for secret in account.secrets:
-            text = text.replace(secret, "***")
+def scrub(text: str, account: Account | Sequence[str] | None) -> str:
+    """`text` with every password of the login (or every one of the secrets
+    given) removed."""
+    secrets = account.secrets if isinstance(account, Account) else account or ()
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        text = text.replace(secret, "***")
     return text
 
 

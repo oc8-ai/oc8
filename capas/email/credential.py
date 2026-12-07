@@ -22,6 +22,7 @@ from oc8.net.outbound import OutboundBlocked, guard_outbound_host, resolve_ips
 _PACKAGE = "oc8_capa_email_bridge"
 
 
+# Keep in sync with the copy in events/source.py.
 def load_bridge_module(name: str) -> ModuleType:
     """A module of the `mcp_bridge` package, which is loaded once by path
     under a name of its own, so its modules can import each other relatively
@@ -39,7 +40,7 @@ def load_bridge_module(name: str) -> ModuleType:
         try:
             spec.loader.exec_module(package)
         except BaseException:
-            del sys.modules[_PACKAGE]
+            sys.modules.pop(_PACKAGE, None)
             raise
     return importlib.import_module(f"{_PACKAGE}.{name}")
 

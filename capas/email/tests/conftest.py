@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -94,13 +94,14 @@ def _import_capa() -> dict[str, ModuleType]:
         import credential
         import events.source as source
         from mcp_bridge import __main__ as bridge
-        from mcp_bridge import mailbox, tools
+        from mcp_bridge import mailbox, tools, webclient
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
         _evict()
     return {
         "mailbox": mailbox,
         "tools": tools,
+        "webclient": webclient,
         "bridge": bridge,
         "source": source,
         "credential": credential,
@@ -115,6 +116,11 @@ _CAPA = _import_capa()
 @pytest.fixture
 def mailbox() -> ModuleType:
     return _CAPA["mailbox"]
+
+
+@pytest.fixture
+def webclient() -> ModuleType:
+    return _CAPA["webclient"]
 
 
 @pytest.fixture
@@ -151,7 +157,9 @@ class TestPki:
     server_context: ssl.SSLContext
 
 
-def _make_pki() -> TestPki:
+def _make_pki(names: Sequence[str] = ()) -> TestPki:
+    """A test CA and a server certificate from it for `FRONT_HOST`, `HOST`
+    and the extra DNS `names`."""
     now = dt.datetime.now(dt.UTC)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "oc8 email capa test CA")])
@@ -194,7 +202,11 @@ def _make_pki() -> TestPki:
         .not_valid_after(now + dt.timedelta(days=2))
         .add_extension(
             x509.SubjectAlternativeName(
-                [x509.DNSName(FRONT_HOST), x509.IPAddress(ipaddress.ip_address(HOST))]
+                [
+                    x509.DNSName(FRONT_HOST),
+                    *(x509.DNSName(name) for name in names),
+                    x509.IPAddress(ipaddress.ip_address(HOST)),
+                ]
             ),
             critical=False,
         )
@@ -600,3 +612,125 @@ def raw_mail(
 @pytest.fixture
 def make_mail() -> Callable[..., bytes]:
     return raw_mail
+
+
+# --- a fake HTTPS server (JMAP, CalDAV, CardDAV) ----------------------------
+
+#: Extra names the fake HTTPS server's certificate carries. Tests map them to
+#: loopback with their own guard.
+WEB_NAMES = ("dav.example.test", "p52-dav.example.test", "evil.test")
+
+
+@dataclass
+class WebRequest:
+    method: str
+    path: str
+    headers: dict[str, str]  # lower-cased names
+    body: bytes
+
+
+#: A route answers one request: it gets the handler (`handler.reply(...)`,
+#: or anything at all written to `handler.wfile`) and the request.
+Route = Callable[[Any, WebRequest], None]
+
+
+def send(
+    handler: Any,
+    status: int = 200,
+    body: bytes = b"",
+    headers: dict[str, str] | None = None,
+    *,
+    length: bool = True,
+) -> None:
+    """Write a whole HTTP/1.1 answer, then close."""
+    head = f"HTTP/1.1 {status} {'OK' if status < 300 else 'Status'}\r\n"
+    out = dict(headers or {})
+    if length:
+        out.setdefault("Content-Length", str(len(body)))
+    out["Connection"] = "close"
+    head += "".join(f"{k}: {v}\r\n" for k, v in out.items())
+    handler.wfile.write(head.encode("latin-1") + b"\r\n" + body)
+    handler.close_connection = True
+
+
+class FakeHttps:
+    """A threaded HTTPS server on loopback with a certificate from its own
+    test CA (`ca_pem`) for `localhost`, 127.0.0.1 and `WEB_NAMES`. Paths are
+    answered by `routes`; every request is recorded in `requests`."""
+
+    def __init__(self, pki: TestPki) -> None:
+        import http.server
+
+        self.ca_pem = pki.ca_pem
+        self.routes: dict[str, Route] = {}
+        self.requests: list[WebRequest] = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                self.request.settimeout(10)
+                self.request = pki.server_context.wrap_socket(self.request, server_side=True)
+                super().setup()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def reply(
+                self,
+                status: int = 200,
+                body: bytes = b"",
+                headers: dict[str, str] | None = None,
+            ) -> None:
+                send(self, status, body, headers)
+
+            def _any(self) -> None:
+                size = int(self.headers.get("Content-Length") or 0)
+                request = WebRequest(
+                    self.command,
+                    self.path,
+                    {k.lower(): v for k, v in self.headers.items()},
+                    self.rfile.read(size) if size else b"",
+                )
+                fake.requests.append(request)
+                route = fake.routes.get(self.path.split("?", 1)[0])
+                if route is None:
+                    send(self, 404, b"not found")
+                else:
+                    route(self, request)
+
+            do_GET = do_POST = do_PUT = do_PROPFIND = do_REPORT = do_HEAD = _any
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                pass  # failed handshakes are part of the tests
+
+        self.server = Server((HOST, 0), Handler)
+        self.port = int(self.server.server_address[1])
+        threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        ).start()
+
+    def url(self, path: str = "/", host: str = FRONT_HOST) -> str:
+        return f"https://{host}:{self.port}{path}"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture(scope="session")
+def web_pki() -> TestPki:
+    return _make_pki(WEB_NAMES)
+
+
+@pytest.fixture
+def https_server(web_pki: TestPki) -> Iterator[FakeHttps]:
+    server = FakeHttps(web_pki)
+    try:
+        yield server
+    finally:
+        server.close()
