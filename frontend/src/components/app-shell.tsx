@@ -645,11 +645,7 @@ export function AppShell() {
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
-      <CopilotAvatar
-        avatar={copilotProfile?.avatar ?? { shape: "round", color: "indigo" }}
-        state={mascotState(copilotProfile?.status ?? "ready")}
-        size={16}
-      />
+      <CopilotAvatar state={mascotState(copilotProfile?.status ?? "ready")} size={16} />
       {copilotProfile?.status === "working" && (
         <span className="h-1.5 w-1.5 rounded-full bg-[color:var(--status-running)]" />
       )}

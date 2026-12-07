@@ -277,11 +277,7 @@ export function CopilotPage({
       promptStarters={starters}
       emptyState={
         <div className="flex flex-col items-center gap-3 pt-12 pb-6 text-center">
-          <CopilotAvatar
-            avatar={profile?.avatar ?? { shape: "round", color: "indigo" }}
-            state={mascotState(profile?.status ?? "ready")}
-            size={64}
-          />
+          <CopilotAvatar state={mascotState(profile?.status ?? "ready")} size={64} />
           <p className="text-sm text-foreground">
             {t(
               "I'm {name}. Tell me what to keep an eye on and I'll take it from there.",
