@@ -359,13 +359,21 @@ _SPELLED_OUT = str.maketrans(
 )
 
 
+#: What a quoted `filename` parameter must never hold.
+_HEADER_UNSAFE = '"\\/;'
+
+
 def _ascii_filename(filename: str) -> str:
     """`filename` in ASCII, still readable: umlauts spelled out, accents
-    dropped (NFKD), anything left "_"."""
+    dropped (NFKD), anything left "_". Cleaned after normalising, as the
+    last step: NFKD turns a fullwidth quote, backslash or semicolon into the
+    plain one `_safe_filename` already removed."""
     composed = unicodedata.normalize("NFC", filename)  # "a" + U+0308 is an "ä" too
     decomposed = unicodedata.normalize("NFKD", composed.translate(_SPELLED_OUT))
     stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return "".join(c if c.isascii() else "_" for c in stripped)
+    return "".join(
+        c if c.isascii() and c.isprintable() and c not in _HEADER_UNSAFE else "_" for c in stripped
+    )
 
 
 def _attachment(filename: str) -> dict[str, str]:

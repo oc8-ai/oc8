@@ -535,6 +535,36 @@ async def test_the_ascii_file_name_transliterates(app_session: AppSessionFactory
     )
 
 
+async def test_the_ascii_file_name_cannot_break_out_of_its_quotes(
+    app_session: AppSessionFactory,
+) -> None:
+    """Compatibility characters decompose into ones the name was cleaned of
+    (fullwidth quote, backslash and semicolon): the ASCII fallback is
+    cleaned after spelling it out, so the header keeps its two quotes."""
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="completed")
+    async with app_session(world.tenant) as db:
+        batch = await db.get(m.AgentBatch, bid)
+        assert batch is not None
+        batch.name = 'Leads\uff02; evil=\uff3cx\uff1b\r\n"y'
+        batch.source_filename = "a\uff02b\uff3cc\uff1bd\re.csv"
+        batch.source_key = f"{world.tenant}/agent_batch/{bid}/src.csv"
+        await db.flush()
+    await s3.put_object(f"{world.tenant}/agent_batch/{bid}/src.csv", b"a\n1\n", "text/csv")
+    base = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        for url in (f"{base}/download?format=csv", f"{base}/source"):
+            res = await client.get(url, headers=_h(world, "vera"))
+            assert res.status_code == 200, (url, res.text)
+            header = res.headers["content-disposition"]
+            plain = header.split("; filename*=", 1)[0]
+            assert plain.count('"') == 2, header
+            assert header.count('"') == 2, header
+            for bad in ("\r", "\n", "\\"):
+                assert bad not in header, header
+            assert ";" not in plain.removeprefix("attachment;"), header
+
+
 async def test_downloads_survive_a_non_ascii_name(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     bid = await _batch(app_session, world, status="completed")
