@@ -394,18 +394,125 @@ def test_a_principal_href_to_http_is_refused(
     assert [r.path for r in https_server.requests] == [NC]
 
 
-def test_a_principal_href_the_guard_refuses_is_not_asked_or_trusted(
+@pytest.mark.parametrize(("kind", "name"), [("calendar", "CalDAV"), ("addressbook", "CardDAV")])
+def test_a_principal_on_another_origin_is_refused_and_named(
+    kind: str,
+    name: str,
+    dav: ModuleType,
+    webclient: ModuleType,
+    mailbox: ModuleType,
+    https_server: FakeHttps,
+) -> None:
+    nextcloud(https_server)
+    elsewhere = https_server.url(NC_PRINCIPAL, host="dav.example.test")
+    https_server.routes[NC] = authed(multistatus(response(NC, principal_of(elsewhere))))
+    url = https_server.url(NC)
+    web = client(webclient, mailbox, https_server, url)
+    with pytest.raises(mailbox.MailError) as caught:
+        dav.discover(web, url, kind)
+    assert str(caught.value) == (
+        f"The {name} server names your account at dav.example.test:{https_server.port}. "
+        f"If you trust it, enter that address as the {name} URL."
+    )
+    assert "dav.example.test" not in hosts(https_server)
+    assert not web.allows_credentials_for(elsewhere)
+    assert caught.value.__context__ is None
+
+
+def test_a_principal_on_another_port_is_refused(
     dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
 ) -> None:
     nextcloud(https_server)
-    inside = https_server.url(NC_PRINCIPAL, host="evil.test")
-    https_server.routes[NC] = authed(multistatus(response(NC, principal_of(inside))))
+    https_server.routes[NC] = authed(
+        multistatus(response(NC, principal_of(f"https://localhost:1{NC_PRINCIPAL}")))
+    )
     url = https_server.url(NC)
-    web = client(webclient, mailbox, https_server, url, refuse=("evil.test",))
-    with pytest.raises(mailbox.MailError, match="not reachable"):
-        dav.discover(web, url, "calendar")
-    assert "evil.test" not in hosts(https_server)
-    assert not web.allows_credentials_for(inside)
+    with pytest.raises(mailbox.MailError, match="names your account at localhost:1"):
+        dav.discover(client(webclient, mailbox, https_server, url), url, "calendar")
+
+
+def test_the_home_may_change_origin_once(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    # The iCloud shape: principal on the origin asked, home on a partition.
+    icloud(https_server)
+    base = https_server.url("/", host="dav.example.test")
+    home = dav.discover(client(webclient, mailbox, https_server, base), base, "calendar")
+    assert home.principal == https_server.url("/123/principal/", host="dav.example.test")
+    assert home.home == https_server.url(ICLOUD_HOME, host="p52-dav.example.test")
+
+
+def test_a_principal_href_with_user_info_is_not_called_not_https(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    nextcloud(https_server)
+    sneaky = f"https://alice@localhost:{https_server.port}{NC_PRINCIPAL}"
+    https_server.routes[NC] = authed(multistatus(response(NC, principal_of(sneaky))))
+    url = https_server.url(NC)
+    with pytest.raises(mailbox.MailError) as caught:
+        dav.discover(client(webclient, mailbox, https_server, url), url, "calendar")
+    assert "not a valid https address" in str(caught.value)
+
+
+def test_a_listed_href_with_user_info_is_not_called_not_https(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    https_server.routes[NC] = authed(
+        multistatus(response(f"https://x@localhost:{https_server.port}/a/", COLLECTION))
+    )
+    url = https_server.url(NC)
+    with pytest.raises(mailbox.MailError, match="not a valid https address"):
+        dav.propfind(client(webclient, mailbox, https_server, url), url, b"<x/>", "0")
+
+
+def test_the_principal_answer_must_describe_the_address_asked(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    nextcloud(https_server)
+    # Another resource's principal, listed first, is not ours.
+    https_server.routes[NC] = authed(
+        multistatus(response(NC + "other/", principal_of("/remote.php/dav/principals/bob/")))
+    )
+    url = https_server.url(NC)
+    with pytest.raises(mailbox.MailError, match="does not describe the address"):
+        dav.discover(client(webclient, mailbox, https_server, url), url, "calendar")
+    assert all("bob" not in r.path for r in https_server.requests)
+
+
+def test_the_matching_response_is_used_whatever_its_place(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    nextcloud(https_server)
+    https_server.routes[NC] = authed(
+        multistatus(
+            response(NC + "other/", principal_of("/remote.php/dav/principals/bob/")),
+            # Without the trailing slash and with an encoded letter: the same.
+            response("/remote.php/%64av", principal_of(NC_PRINCIPAL)),
+        )
+    )
+    url = https_server.url(NC)
+    home = dav.discover(client(webclient, mailbox, https_server, url), url, "calendar")
+    assert home.principal == https_server.url(NC_PRINCIPAL)
+
+
+def test_a_home_redirected_in_scope_lists_only_children_of_the_final_url(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    moved = "/remote.php/dav/calendars/alice-new/"
+    nextcloud(https_server)
+    https_server.routes[NC_CALENDARS] = redirect(moved)
+    https_server.routes[moved] = authed(
+        multistatus(
+            response(moved, COLLECTION),
+            response(moved + "personal/", CALENDAR + WRITE),
+            # A child of the home asked for, not of the one that answered.
+            response(NC_CALENDARS + "old/", CALENDAR + WRITE),
+        )
+    )
+    base = https_server.url("/")
+    home = dav.discover(client(webclient, mailbox, https_server, base), base, "calendar")
+    assert [c.href for c in home.collections] == [https_server.url(moved + "personal/")]
+    assert home.home == https_server.url(moved)
 
 
 def test_a_home_the_guard_refuses_is_not_asked(
@@ -592,6 +699,37 @@ def test_an_oversized_multistatus_is_refused(
         dav.propfind(client(webclient, mailbox, https_server, url), url, b"<x/>", "0")
 
 
+def test_too_many_elements_are_refused(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    # Small in bytes (well under the cap), large in elements.
+    many = "<d:x/>" * (dav.MAX_XML_ELEMENTS + 1)
+    https_server.routes[NC] = authed(multistatus(response(NC, many)))
+    url = https_server.url(NC)
+    with pytest.raises(mailbox.MailError, match="too many elements") as caught:
+        dav.propfind(client(webclient, mailbox, https_server, url), url, b"<x/>", "0")
+    assert caught.value.__context__ is None
+
+
+def test_deep_nesting_is_refused_and_a_normal_depth_is_not(
+    dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    url = https_server.url(NC)
+    web = client(webclient, mailbox, https_server, url)
+    # multistatus > response > propstat > prop: 4 levels before the nest.
+    deep = "<d:x>" * (dav.MAX_XML_DEPTH - 3) + "</d:x>" * (dav.MAX_XML_DEPTH - 3)
+    https_server.routes[NC] = authed(multistatus(response(NC, deep)))
+    with pytest.raises(mailbox.MailError, match="nested too deeply"):
+        dav.propfind(web, url, b"<x/>", "0")
+    fits = "<d:x>" * (dav.MAX_XML_DEPTH - 4) + "</d:x>" * (dav.MAX_XML_DEPTH - 4)
+    https_server.routes[NC] = authed(multistatus(response(NC, fits)))
+    assert len(dav.propfind(web, url, b"<x/>", "0")) == 1
+
+
+def test_the_xml_limits(dav: ModuleType) -> None:
+    assert dav.MAX_XML_ELEMENTS == 100_000 and dav.MAX_XML_DEPTH == 64
+
+
 def test_the_size_cap_is_eight_megabytes(dav: ModuleType) -> None:
     assert dav.MAX_MULTISTATUS == 8 * 1024 * 1024
 
@@ -696,6 +834,13 @@ def test_resolve_member_finds_the_collection(dav: ModuleType) -> None:
         "https://dav.example.test/cal/alice/personal/..%2f..%2fbob%2fx.ics",
         "https://dav.example.test/cal/alice/personal/%2e%2e",
         "https://dav.example.test/cal/alice/personal/x%252f.ics",
+        "https://dav.example.test/cal/alice/personal/..;/x.ics",
+        "https://dav.example.test/cal/alice/personal/.;/x.ics",
+        "https://dav.example.test/cal/alice/personal/..%3b/x.ics",
+        "https://dav.example.test/cal/alice/personal/..;",
+        "https://dav.example.test/cal/alice/personal/x.ics;jsessionid=1",
+        "https://dav.example.test/cal/alice/personal/.hidden.ics",
+        "https://dav.example.test/cal/alice/personal%3b/x.ics",
         "https://dav.example.test/cal/alice/personal//x.ics",
         "https://dav.example.test/cal/alice/personal/x.ics?a=b",
         "https://evil.test/cal/alice/personal/x.ics",

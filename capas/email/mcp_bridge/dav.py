@@ -26,7 +26,10 @@ error. On top of them:
   delegated or proxy homes), and only those directly inside it.
   `resolve_member` accepts an id only when it is one path segment inside a
   discovered collection, on its origin, with no dot segments, no encoded
-  slashes and no query.
+  slashes and no query. Tools must pass every id they are given through
+  `resolve_member` before `put`, `propfind` or `report` touch it: those
+  check only that the URL is in the credential scope, not that it is a
+  member of one of the account's own collections.
 """
 
 from __future__ import annotations
@@ -59,6 +62,9 @@ MAX_SMALL_ANSWER = 64 * 1024
 MAX_COLLECTIONS = 200
 #: The longest collection name kept.
 MAX_NAME = 200
+#: The most elements, and the deepest nesting, one XML answer may have.
+MAX_XML_ELEMENTS = 100_000
+MAX_XML_DEPTH = 64
 
 Kind = Literal["calendar", "addressbook"]
 
@@ -254,14 +260,57 @@ def parse_multistatus(client: WebClient, body: bytes, base: str) -> list[DavResp
     return out
 
 
+class _TooBig(Exception):
+    """An XML answer with too many elements or nested too deeply."""
+
+
+class _BoundedBuilder:
+    """A parser target that builds the tree like `TreeBuilder` but stops at
+    `MAX_XML_ELEMENTS` elements or `MAX_XML_DEPTH` levels, so a body within
+    the byte cap cannot still cost a great deal of memory or time."""
+
+    def __init__(self) -> None:
+        self._builder = ET.TreeBuilder()
+        self._count = 0
+        self._depth = 0
+
+    def start(self, tag: str, attrs: dict[str, str]) -> ET.Element:
+        self._count += 1
+        self._depth += 1
+        if self._count > MAX_XML_ELEMENTS or self._depth > MAX_XML_DEPTH:
+            raise _TooBig
+        return self._builder.start(tag, attrs)
+
+    def end(self, tag: str) -> ET.Element:
+        self._depth -= 1
+        return self._builder.end(tag)
+
+    def data(self, data: str) -> None:
+        self._builder.data(data)
+
+    def close(self) -> ET.Element:
+        return self._builder.close()
+
+
 def _xml(body: bytes) -> ET.Element:
     if len(body) > MAX_MULTISTATUS:
         raise MailError("The server's answer is too large.")
     failure: MailError | None = None
     try:
-        root = SafeET.fromstring(body, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+        parser = SafeET.DefusedXMLParser(
+            target=_BoundedBuilder(),
+            forbid_dtd=True,
+            forbid_entities=True,
+            forbid_external=True,
+        )
+        parser.feed(body)
+        root = parser.close()
     except defusedxml.DefusedXmlException:
         failure = MailError("The server's answer was refused: it declares a DTD or entities.")
+    except _TooBig:
+        failure = MailError(
+            "The server's answer was refused: it has too many elements or is nested too deeply."
+        )
     except (ET.ParseError, ValueError, UnicodeError):
         failure = MailError("The server's answer is not valid XML.")
     if failure is not None:
@@ -280,13 +329,22 @@ def _href(client: WebClient, text: str, base: str) -> str:
     failure: MailError
     try:
         url = https_url(text.strip(), base=base)
-    except MailError:
-        failure = MailError("The server's answer names an address that is not https.")
+    except MailError as exc:
+        failure = MailError(f"The server's answer names an address that {_why(exc)}.")
     else:
         if client.allows_credentials_for(url):
             return url
         failure = MailError("The server's answer names an address on another server.")
     raise failure
+
+
+def _why(exc: MailError) -> str:
+    """Why `https_url` refused an address, in a clause: "is not https" for
+    another scheme, else "is not a valid https address" (user info, a
+    numeric host, characters that do not belong)."""
+    if str(exc) == "Only https addresses are allowed.":
+        return "is not https"
+    return "is not a valid https address"
 
 
 # --- discovery ----------------------------------------------------------------
@@ -322,7 +380,11 @@ def discover(client: WebClient, url: str, kind: Kind) -> DavHome:
     context = _context_url(client, url, protocol)
     body = _propfind_body(_PRINCIPAL, *_COLLECTION_PROPS)
     answered, responses = _first(client, context, body, name)
-    principal = _named(client, answered, responses.props.get(_PRINCIPAL), name, "account")
+    # The account must be on the origin that answered; only the home set
+    # may move to another origin (iCloud's partition hosts), once.
+    principal = _named(
+        client, answered, responses.props.get(_PRINCIPAL), name, "account", same_origin=True
+    )
     if _is_kind(responses, protocol):
         # The URL is a calendar (or address book) itself: the only one.
         only = _collection(responses, kind)
@@ -346,6 +408,9 @@ def discover(client: WebClient, url: str, kind: Kind) -> DavHome:
     listed_at, members = _multistatus(
         client, "PROPFIND", home, _propfind_body(*_COLLECTION_PROPS), "1", name
     )
+    # After a redirect within the scope the home is where it was listed, and
+    # only that collection's children count.
+    home = _collection_url(listed_at)
     collections: list[Collection] = []
     for member in members:
         if len(collections) >= MAX_COLLECTIONS:
@@ -398,8 +463,8 @@ def _in_scope_target(client: WebClient, url: str, response: Response, name: str)
     failure: MailError
     try:
         target = https_url(location, base=url)
-    except MailError:
-        failure = MailError(f"The {name} server redirected to an address that is not https.")
+    except MailError as exc:
+        failure = MailError(f"The {name} server redirected to an address that {_why(exc)}.")
     else:
         if client.allows_credentials_for(target):
             return target
@@ -415,15 +480,34 @@ def _first(client: WebClient, url: str, body: bytes, name: str) -> tuple[str, Da
     """A Depth-0 PROPFIND with credentials; the URL that answered and its
     one response."""
     answered, responses = _multistatus(client, "PROPFIND", url, body, "0", name)
-    if not responses:
-        raise MailError(f"The {name} server's answer is empty.")
-    return answered, responses[0]
+    for response in responses:
+        if _same_resource(response.href, answered):
+            return answered, response
+    raise MailError(f"The {name} server's answer does not describe the address it was asked.")
 
 
-def _named(client: WebClient, base: str, prop: ET.Element | None, name: str, what: str) -> str:
+def _same_resource(href: str, url: str) -> bool:
+    """Whether `href` and `url` name one resource: same origin and the same
+    decoded path, a trailing slash aside."""
+    a, b = _place(https_url(href)), _place(https_url(url))
+    if a is not None and b is not None:
+        return a == b
+    return https_url(href).rstrip("/") == https_url(url).rstrip("/")
+
+
+def _named(
+    client: WebClient,
+    base: str,
+    prop: ET.Element | None,
+    name: str,
+    what: str,
+    *,
+    same_origin: bool = False,
+) -> str:
     """The href inside `prop` of an authenticated answer from `base`
     (`current-user-principal`, `calendar-home-set`, ...): https, passed by
-    the guard, then added to the scope. "" when there is none."""
+    the guard, then added to the scope. With `same_origin` it must be on
+    `base`'s origin. "" when there is none."""
     href = prop.find(f"{{{DAV}}}href") if prop is not None else None
     text = (href.text or "").strip() if href is not None else ""
     if not text:
@@ -431,12 +515,18 @@ def _named(client: WebClient, base: str, prop: ET.Element | None, name: str, wha
     failure: MailError
     try:
         url = https_url(text, base=base)
-    except MailError:
-        failure = MailError(f"The {name} server names an {what} address that is not https.")
+    except MailError as exc:
+        failure = MailError(f"The {name} server names an {what} address that {_why(exc)}.")
     else:
         # Only an answer that carried credentials may widen the scope.
         if not client.allows_credentials_for(base):
             raise MailError(f"The {name} server's answer was not signed in.")
+        if same_origin and urlsplit(url).netloc != urlsplit(https_url(base)).netloc:
+            shown = client.scrub(urlsplit(url).netloc)[:200]
+            raise MailError(
+                f"The {name} server names your account at {shown}. If you trust it, "
+                f"enter that address as the {name} URL."
+            )
         client.vet(url, who=f"The {name} {what} server")
         client.extend_scope([url])
         return url
@@ -540,9 +630,14 @@ def _collection_url(url: str) -> str:
 
 
 def _segments(path: str) -> list[str] | None:
-    """The decoded segments of `path`, or None when it is not plain: a dot
-    segment, an empty one (but a trailing slash), an encoded slash or
-    backslash, a "%" left after decoding, or a control character."""
+    """The decoded segments of `path`, or None when it is not plain: a
+    segment starting with "." (dot segments and `..;` tricks), an empty one
+    (but a trailing slash), an encoded slash or backslash, a ";" (path
+    parameters some servers strip), a "%" left after decoding, or a control
+    character.
+
+    A name with a literal "%" (sent as `%25`) is therefore not supported: it
+    is refused like a double-encoded slash, which it cannot be told from."""
     if not path.startswith("/"):
         return None
     raw = path[1:].split("/")
@@ -556,8 +651,8 @@ def _segments(path: str) -> list[str] | None:
             return None
         if (
             not decoded
-            or decoded in (".", "..")
-            or any(c in decoded for c in "/\\%")
+            or decoded.startswith(".")
+            or any(c in decoded for c in "/\\%;")
             or _CONTROL.search(decoded)
         ):
             return None
@@ -590,7 +685,8 @@ def _child_of(parent: str, href: str) -> bool:
 def resolve_member(home: DavHome, href: str) -> tuple[Collection, str]:
     """The collection `href` (an absolute https URL, as the tools give out)
     is directly inside, and `href` normalised. Refuses the collection itself,
-    anything nested deeper, another origin and any path trick."""
+    anything nested deeper, another origin and any path trick. Every id a
+    tool is given goes through here before `put`, `propfind` or `report`."""
     failure = MailError("That id is not in one of your calendars or address books.")
     try:
         url = https_url(href) if isinstance(href, str) and href else ""
