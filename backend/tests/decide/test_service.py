@@ -788,3 +788,37 @@ async def test_decide_lets_cancellation_through(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+async def test_within_retrieves_an_orphaned_tasks_exception() -> None:
+    """A task cut off by the deadline that raises while cleaning up, after
+    its grace period, never leaves "Task exception was never retrieved"."""
+    import gc
+
+    loop = asyncio.get_running_loop()
+    unretrieved: list[dict[str, Any]] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _l, ctx: unretrieved.append(ctx))
+    cleaned = asyncio.Event()
+
+    async def slow_then_broken_cleanup() -> None:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)  # longer than the grace period
+            cleaned.set()
+            raise RuntimeError("cleanup failed") from None
+
+    original = service._CLEANUP_S
+    service._CLEANUP_S = 0.05  # type: ignore[misc]
+    try:
+        with pytest.raises(TimeoutError):
+            await service._within(loop.time() + 0.05, slow_then_broken_cleanup())
+        await asyncio.wait_for(cleaned.wait(), 2)
+        await asyncio.sleep(0.05)
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        service._CLEANUP_S = original  # type: ignore[misc]
+        loop.set_exception_handler(previous)
+    assert not [c for c in unretrieved if "never retrieved" in str(c.get("message"))]

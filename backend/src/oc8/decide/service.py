@@ -272,12 +272,23 @@ async def _ask_llm_in_own_session(
 _CLEANUP_S: Final = 2.0
 
 
+def _retrieve(task: asyncio.Future[Any]) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.debug("decide: a cut-off llm task ended with %s", type(exc).__name__)
+
+
 async def _within(deadline: float, coro: Any) -> Any:
     """`coro` as a task until `deadline` (loop time). On time-out the task is
     cancelled and given `_CLEANUP_S` to close its session, and `TimeoutError`
     is raised. The caller's task is never cancelled for it, so a caller's
     cancellation still propagates as it is."""
     task = asyncio.ensure_future(coro)
+    # Whatever the task ends with after it was left behind is retrieved, so
+    # it never surfaces as "Task exception was never retrieved".
+    task.add_done_callback(_retrieve)
     remaining = deadline - asyncio.get_running_loop().time()
     try:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, remaining))
@@ -413,8 +424,6 @@ async def decide(
     validate_questions(questions)
 
     run = _Run(answers=dict.fromkeys(questions))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + TOTAL_TIMEOUT_S
     plan = _Plan()
 
     # 1. The database, before any network call and outside the deadline:
@@ -451,6 +460,9 @@ async def decide(
         except Exception as exc:
             logger.warning("decide %s: no llm model: %s", purpose, type(exc).__name__)
             run.llm_skipped = "error"
+
+    # The deadline counts network time only, from here.
+    deadline = asyncio.get_running_loop().time() + TOTAL_TIMEOUT_S
 
     # 2. The decision model: network only, within the deadline.
     if plan.request is not None:
