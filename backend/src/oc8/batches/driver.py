@@ -234,15 +234,16 @@ async def _stopped_by_budget(db: AsyncSession, run: m.AgentRun) -> bool:
     return task is not None and task.state == "budget_exceeded"
 
 
-async def _cancelled_by_budget(db: AsyncSession, run: m.AgentRun) -> bool:
+def _cancelled_by_budget(run: m.AgentRun) -> bool:
     """The run ended because a hard budget stop (`trigger_budget_hard_stop`)
-    cancelled it while it was queued: its cancellation says so."""
-    if run.state not in _TERMINAL_STATES:
-        return False
-    kind = await db.scalar(
-        select(m.RunCancellation.cancellation_kind).where(m.RunCancellation.run_id == run.id)
+    cancelled it while it was queued: interrupted, with the kind the executor
+    writes onto its context. Not the cancellation row alone: the hard stop
+    picks queued runs without a lock and writes the row afterwards, so a run
+    claimed in between may have finished all the same."""
+    return (
+        run.state == RunState.INTERRUPTED.value
+        and (run.context or {}).get("cancellation_kind") == BUDGET_HARD_STOP
     )
-    return kind == BUDGET_HARD_STOP
 
 
 async def _end_batch(
@@ -610,28 +611,32 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
     assert run is not None
     row.agent_run_id = run.id
     ctx = run.context or {}
+    # A fresh start, not a waiting row's run resumed after its decision:
+    # only a fresh start is the budget's to give back.
+    fresh_start = row.status == "running"
     parked_on_budget = await _stopped_by_budget(db, run)
-    if parked_on_budget or await _cancelled_by_budget(db, run):
+    if parked_on_budget or (fresh_start and _cancelled_by_budget(run)):
         # The budget's doing, not the row's: a run parked on a hard budget
         # stop (nothing ever wakes it, so the row would wait for ever) is
         # stopped; a run a hard stop elsewhere in its scope cancelled before
-        # it started has ended already. Either way the row starts over on a
+        # it started has ended already. A fresh start then starts over on a
         # fresh run once the budget allows, without using up an attempt
         # (`runs_started` still gives the next run a key of its own); a trial
-        # row just fails.
+        # row, or a resumed one, fails.
         if parked_on_budget:
             from oc8.runtime.cancellation import record_operator_cancel
 
             await record_operator_cancel(
                 db, run=run, principal=None, actor_id=None, actor_type="system"
             )
-        row.agent_run_id = None
         row.tokens += run_tokens(ctx.get("stepTimings") or [])
-        if row.rehearsal:
+        if row.rehearsal or not fresh_start:
             row.status = "failed"
             row.error = BUDGET_STOPPED
-            await _fail_queued_trial_rows(db, batch)
+            if row.rehearsal:
+                await _fail_queued_trial_rows(db, batch)
         else:
+            row.agent_run_id = None
             row.status = "queued"
             row.attempts -= 1
             if batch.status == "running":
@@ -809,10 +814,12 @@ async def end_archived_agent_batches(db: AsyncSession, *, agent_id: uuid.UUID) -
     ids = (
         (
             await db.execute(
-                select(m.AgentBatch.id).where(
+                select(m.AgentBatch.id)
+                .where(
                     m.AgentBatch.agent_id == agent_id,
                     m.AgentBatch.status.in_(("rehearsing", "running", "paused")),
                 )
+                .order_by(m.AgentBatch.id)
             )
         )
         .scalars()
@@ -836,11 +843,13 @@ async def cancel_member_batches(
     ids = (
         (
             await db.execute(
-                select(m.AgentBatch.id).where(
+                select(m.AgentBatch.id)
+                .where(
                     m.AgentBatch.tenant_id == tenant_id,
                     m.AgentBatch.created_by == member_id,
                     m.AgentBatch.status.notin_(_ENDED_BATCHES),
                 )
+                .order_by(m.AgentBatch.id)
             )
         )
         .scalars()
@@ -1040,6 +1049,35 @@ async def sweep_batches(db: AsyncSession) -> None:
                 await _rebind(db, tenant_id)
         except Exception:
             logger.exception("batches: moving on batch %s failed", batch_id)
+            await db.rollback()
+            await _rebind(db, tenant_id)
+
+    # Paused batches of an agent archived before archiving ended them: no
+    # resume will ever start a row of them again.
+    orphaned = (
+        (
+            await db.execute(
+                select(m.AgentBatch.id)
+                .outerjoin(m.Agent, m.Agent.id == m.AgentBatch.agent_id)
+                .where(
+                    m.AgentBatch.status == "paused",
+                    or_(m.Agent.id.is_(None), m.Agent.deleted_at.is_not(None)),
+                )
+                .order_by(m.AgentBatch.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for batch_id in orphaned:
+        try:
+            batch = await _lock_batch(db, batch_id)
+            if batch is None or batch.status != "paused" or not await _agent_archived(db, batch):
+                continue
+            await _end_archived(db, batch)
+            await _commit(db, batch)
+        except Exception:
+            logger.exception("batches: ending batch %s of an archived agent failed", batch_id)
             await db.rollback()
             await _rebind(db, tenant_id)
 

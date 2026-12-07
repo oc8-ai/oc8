@@ -117,6 +117,12 @@ async def retire_agent(
                 select(m.AgentRun).where(
                     m.AgentRun.agent_id == agent_id,
                     m.AgentRun.state.notin_([s.value for s in TERMINAL]),
+                    # A run already cancelled (its batch ended above) is
+                    # honoured as it is: a second cancel would only add a
+                    # second audit event.
+                    ~select(m.RunCancellation.id)
+                    .where(m.RunCancellation.run_id == m.AgentRun.id)
+                    .exists(),
                 )
             )
         )

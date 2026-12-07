@@ -930,6 +930,25 @@ async def test_a_budget_stop_costs_no_attempt_but_counts_its_tokens(
     rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
     assert (rows[0].status, rows[0].agent_run_id, rows[0].tokens) == ("running", fresh.id, 7)
 
+    # The same before the row learnt its new run's id (a crash in between):
+    # neither a late record of the stopped run nor the sweep over unstamped
+    # rows takes the `:1` run for it; the sweep stamps the `:2` one.
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.AgentBatchRow)
+            .where(m.AgentBatchRow.id == rows[0].id)
+            .values(agent_run_id=None)
+        )
+    async with app_session(agent.tenant_id) as db:
+        await record_run(db, stopped.id)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].agent_run_id, rows[0].attempts) == ("running", None, 1)
+    async with app_session(agent.tenant_id) as db:
+        await sweep_batches(db)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].agent_run_id, rows[0].tokens) == ("running", fresh.id, 7)
+    assert len(await _runs(app_session, agent.tenant_id)) == 2
+
     await _end(app_session, fresh, result={"Score": 3}, tokens=10)
     rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
     assert (rows[0].status, rows[0].attempts, rows[0].tokens) == ("done", 1, 17)
@@ -1008,6 +1027,72 @@ async def test_a_run_a_budget_hard_stop_cancelled_puts_its_row_back(
     rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
     assert (rows[0].status, rows[0].attempts, rows[0].agent_run_id) == ("running", 1, runs[1].id)
     assert runs[1].idempotency_key == f"batch:{batch_id}:{rows[0].id}:2"
+
+
+async def test_a_run_that_finished_despite_a_hard_stop_keeps_its_result(
+    app_session: AppSessionFactory,
+) -> None:
+    """The hard stop picks the queued runs without a lock and writes their
+    cancellation afterwards: a worker can claim the run in between and
+    finish it. A run that ended DONE keeps its row's result, cancellation
+    row or not; only one interrupted for the hard stop goes back."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.RunCancellation(
+                tenant_id=agent.tenant_id,
+                run_id=run.id,
+                requested_at=dt.datetime.now(dt.UTC),
+                cancellation_kind="budget_hard_stop",
+            )
+        )
+    await _end(app_session, run, result={"Score": 5})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].result, rows[0].attempts) == ("done", {"Score": 5}, 1)
+    assert rows[1].status == "running"
+
+
+@pytest.mark.parametrize("stop", ["parked", "hard_stop"])
+async def test_a_resumed_row_the_budget_stops_fails(
+    app_session: AppSessionFactory, stop: str
+) -> None:
+    """Only a fresh start gets its attempt back: a waiting row whose approval
+    was decided and whose resumed run the budget then stopped fails, as any
+    ended run of a waiting row does, rather than starting over."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, state=RunState.WAITING_FOR_APPROVAL)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert rows[0].status == "waiting"
+    if stop == "parked":
+        await _stop_by_the_budget(app_session, agent, run)
+    else:
+        async with app_session(agent.tenant_id) as db:
+            db.add(
+                m.RunCancellation(
+                    tenant_id=agent.tenant_id,
+                    run_id=run.id,
+                    requested_at=dt.datetime.now(dt.UTC),
+                    cancellation_kind="budget_hard_stop",
+                )
+            )
+        await _end(
+            app_session,
+            run,
+            state=RunState.INTERRUPTED,
+            tokens=0,
+            extra={"cancellation_kind": "budget_hard_stop"},
+        )
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].attempts) == ("failed", 1)
+    runs = await _runs(app_session, agent.tenant_id)
+    assert run.id in {r.id for r in runs}
+    assert len(runs) == 2  # only row 1's run started meanwhile
 
 
 async def test_a_real_approval_wait_survives_a_budget_paused_agent(
@@ -1144,6 +1229,37 @@ async def test_an_archived_agent_ends_a_batch_with_only_waiting_rows(
     assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
 
 
+async def test_the_sweep_ends_a_paused_batch_of_an_archived_agent(
+    app_session: AppSessionFactory,
+) -> None:
+    """An agent archived before archiving ended its batches leaves a paused
+    batch nothing would ever resume: housekeeping fails it."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await pause(db, live)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, result={"Score": 1})
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.Agent).where(m.Agent.id == agent.id).values(deleted_at=func.now())
+        )
+    async with app_session(agent.tenant_id) as db:
+        await sweep_batches(db)
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "skipped"]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.error, batch.pause_reason) == (
+        "failed",
+        driver.AGENT_ARCHIVED,
+        None,
+    )
+    assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
+
+
 async def test_archiving_the_agent_ends_its_batches_at_once(
     app_session: AppSessionFactory,
 ) -> None:
@@ -1166,6 +1282,13 @@ async def test_archiving_the_agent_ends_its_batches_at_once(
     assert row.status == "skipped"
     batch = await _batch(app_session, agent.tenant_id, batch_id)
     assert (batch.status, batch.error) == ("failed", driver.AGENT_ARCHIVED)
+    async with app_session(agent.tenant_id) as db:
+        cancels = await db.scalar(
+            select(func.count())
+            .select_from(m.AuditEvent)
+            .where(m.AuditEvent.action == "run.cancel")
+        )
+    assert cancels == 1
     assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
 
     await _end(app_session, run, state=RunState.INTERRUPTED, tokens=0)
