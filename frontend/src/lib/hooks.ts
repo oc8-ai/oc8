@@ -2445,9 +2445,11 @@ export function useAgentRuns(
     // (the page header asks for them too).
     retry: retryUnlessRefused,
     // Keep the current page on screen while the next one loads -- but never
-    // another agent's page.
+    // another agent's page, nor one of the other filter.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2] === agentId ? previous : undefined,
+      previousQuery?.queryKey[2] === agentId && previousQuery?.queryKey[5] === (opts.source ?? null)
+        ? previous
+        : undefined,
   });
 }
 

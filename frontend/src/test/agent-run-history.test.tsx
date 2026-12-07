@@ -150,4 +150,18 @@ describe("AgentRunHistory", () => {
     fireEvent.click(screen.getByRole("button", { name: "All runs" }));
     await waitFor(() => expect(screen.getAllByTestId("run-history-row")).toHaveLength(20));
   });
+
+  it("does not keep the other filter's runs on screen while one loads", async () => {
+    getMock.mockImplementation((url: string) => {
+      if (url === "/agents/a1/runs?limit=20&offset=0")
+        return Promise.resolve({ items: FIRST_PAGE, totalCount: 25 });
+      if (url.endsWith("&source=batch")) return new Promise(() => {});
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+    renderHistory();
+    expect(await screen.findAllByTestId("run-history-row")).toHaveLength(20);
+    fireEvent.click(screen.getByRole("button", { name: "Batch" }));
+    await waitFor(() => expect(screen.queryAllByTestId("run-history-row")).toHaveLength(0));
+    expect(screen.getByText("Loading runs…")).toBeTruthy();
+  });
 });
