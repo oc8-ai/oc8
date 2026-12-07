@@ -346,6 +346,7 @@ function NavItemSection({
   onReveal,
   sidebarCollapsed = false,
   onExpandSidebar,
+  panelIdPrefix = "",
 }: {
   section: NavSection;
   items: NavLink[];
@@ -360,6 +361,9 @@ function NavItemSection({
   /** Un-collapses the whole sidebar -- the same setter the dock's toggle
    *  button uses. Only called from the rail-mode click handler below. */
   onExpandSidebar?: () => void;
+  /** Keeps panel ids unique when a second copy of the navigation (the phone
+   *  drawer) renders next to the sidebar's. */
+  panelIdPrefix?: string;
 }) {
   const t = useT();
   const holdsActive = items.some((c) => (c.exact ? pathname === c.to : pathname.startsWith(c.to)));
@@ -369,7 +373,7 @@ function NavItemSection({
   }, [holdsActive, id, onReveal]);
   const open = !collapsed;
   const Icon = section.icon;
-  const panelId = `nav-section-${section.section}`;
+  const panelId = `${panelIdPrefix}nav-section-${section.section}`;
 
   // The rail has no room for a chevron or its children -- clicking the
   // section here does two things at once: it un-collapses the whole sidebar
@@ -469,6 +473,7 @@ function SidebarNavigation({
   onToggleSection,
   onRevealSection,
   onExpandSidebar,
+  panelIdPrefix,
 }: {
   entries: NavEntry[];
   /** Whether the caller may open a screen (see `visible` in `AppShell`). */
@@ -480,6 +485,8 @@ function SidebarNavigation({
   onToggleSection: (id: string) => void;
   onRevealSection: (id: string) => void;
   onExpandSidebar: () => void;
+  /** See `NavItemSection`; the drawer passes one, the sidebar none. */
+  panelIdPrefix?: string;
 }) {
   return (
     <>
@@ -509,6 +516,7 @@ function SidebarNavigation({
               onReveal={onRevealSection}
               sidebarCollapsed={collapsed}
               onExpandSidebar={onExpandSidebar}
+              panelIdPrefix={panelIdPrefix}
             />
           );
         })}
@@ -834,6 +842,11 @@ export function AppShell() {
   useEffect(() => {
     setNavOpen(false);
   }, [pathname]);
+  // Widening past the breakpoint unmounts the drawer; it must not come back
+  // open when the window narrows again.
+  useEffect(() => {
+    if (!isMobile) setNavOpen(false);
+  }, [isMobile]);
 
   const pageTitle = (p: string) =>
     corePageTitle(p, t) ?? editionPageTitle(edition.navigation, p, t) ?? "oc8";
@@ -1267,7 +1280,7 @@ export function AppShell() {
                   draggable={false}
                 />
               </SheetTitle>
-              <SidebarNavigation {...navigationProps} collapsed={false} />
+              <SidebarNavigation {...navigationProps} collapsed={false} panelIdPrefix="drawer-" />
             </SheetContent>
           </Sheet>
         )}

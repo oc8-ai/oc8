@@ -166,6 +166,39 @@ describe("AppShell navigation drawer on phones", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("points each drawer section at the drawer's own panel", async () => {
+    renderShell();
+    fireEvent.click(menuButton()!);
+    const drawer = await screen.findByRole("dialog");
+    const toggles = within(drawer)
+      .getAllByRole("button", { expanded: true })
+      .filter((b) => b.hasAttribute("aria-controls"));
+    expect(toggles.length).toBeGreaterThan(0);
+    for (const toggle of toggles) {
+      const id = toggle.getAttribute("aria-controls")!;
+      expect(document.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+      expect(drawer).toContainElement(document.getElementById(id));
+    }
+  });
+
+  it("does not reopen the drawer after a trip to desktop width", async () => {
+    const { rerender } = renderShell();
+    fireEvent.click(menuButton()!);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const tree = () => (
+      <QueryClientProvider client={new QueryClient()}>
+        <EditionCompositionProvider extensions={edition}>
+          <AppShell />
+        </EditionCompositionProvider>
+      </QueryClientProvider>
+    );
+    m.mobile = false;
+    rerender(tree());
+    m.mobile = true;
+    rerender(tree());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
   it("has no menu button on desktop and keeps the sidebar as it was", () => {
     m.mobile = false;
     renderShell();
@@ -186,6 +219,10 @@ describe("AppShell navigation drawer in German", () => {
     m.pathname = "/agents";
     localStorage.setItem("oc8-lang", "de");
     vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it("labels the menu button in German", async () => {
