@@ -6,6 +6,7 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.control_tools import execute_control_tool, offered_tools, submit_result_tool
@@ -214,3 +215,56 @@ def test_one_nudge_then_finish() -> None:
 
 def test_submit_result_runs_in_a_rehearsal() -> None:
     assert decide("submit_result", tier="read", is_control=True) is None
+
+
+async def _call_tool(
+    db: Any, tenant: Any, agent: Any, task: Any, run: Any, name: str, args: dict[str, Any]
+) -> str:
+    out = await execute_control_tool(
+        db, tenant_id=tenant, agent=agent, task=task,
+        tc=ToolCall(id="1", name=name, arguments=args),
+        decision=Decision(Effect.ALLOW), assigned_skills=[], active_skills=[],
+        mcp_conn=None, originating_operator=None, run_id=run.id, pinned=None,
+    )  # fmt: skip
+    assert out is not None
+    return out.output
+
+
+async def test_a_batch_row_cannot_delegate_even_unoffered(app_session: AppSessionFactory) -> None:
+    """Not offering delegate_task is not the enforcement: a call made anyway
+    (a model that guessed the name) is refused, and no sub-run starts."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _setup(db, tenant, batch=True)
+        agent.is_team_lead = True
+        other = m.Agent(tenant_id=tenant, department_id=agent.department_id, name="B")
+        db.add(other)
+        await db.flush()
+        out = await _call_tool(
+            db, tenant, agent, task, run, "delegate_task",
+            {"agent_id": str(other.id), "task_text": "Rate Acme"},
+        )  # fmt: skip
+        assert out == "ERROR: delegate_task is not available in a batch run"
+        runs = (await db.execute(select(m.AgentRun.id))).scalars().all()
+        assert runs == [run.id]
+
+
+async def test_a_batch_row_cannot_notify_its_owner_even_unoffered(
+    app_session: AppSessionFactory,
+) -> None:
+    """A batch notifies once, when it ends: a row's notify_owner call made
+    anyway is refused and nobody is notified."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run = await _setup(db, tenant, batch=True)
+        out = await _call_tool(
+            db,
+            tenant,
+            agent,
+            task,
+            run,
+            "notify_owner",
+            {"title": "Row 37", "text": "Row 37 is done"},
+        )
+        assert out == "ERROR: notify_owner is not available in a batch run"
+        assert (await db.execute(select(m.MemberNotification))).first() is None

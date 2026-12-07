@@ -3004,5 +3004,8 @@ class AgentBatchRowDTO(CamelModel):
     error: str | None = None
     run_id: str | None = None
     waiting_for: Literal["approval", "input"] | None = None
+    #: The pending approval or open question a waiting row's run waits on,
+    #: so the Batch tab opens that item itself.
+    waiting_on_id: str | None = None
     attempts: int
     tokens: int

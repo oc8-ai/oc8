@@ -43,6 +43,11 @@ const aBatch = (over: Partial<AgentBatch> = {}): AgentBatch => ({
   ...over,
 });
 
+vi.mock("@/components/my-work-sheet", () => ({
+  MyWorkSheet: ({ open, selectedId }: { open: boolean; selectedId?: string }) =>
+    open ? <div data-testid="my-work" data-selected={selectedId ?? ""} /> : null,
+}));
+
 const row = (over: Partial<AgentBatchRow> = {}): AgentBatchRow => ({
   index: 1,
   status: "done",
@@ -51,14 +56,19 @@ const row = (over: Partial<AgentBatchRow> = {}): AgentBatchRow => ({
   error: null,
   runId: "r1",
   waitingFor: null,
+  waitingOnId: null,
   attempts: 1,
   tokens: 10,
   ...over,
 });
 
-function setup(batch: AgentBatch, rows: AgentBatchRow[] = []) {
+function setup(batch: AgentBatch, rows: AgentBatchRow[] = [], memberId = "m1") {
   vi.mocked(api.get).mockImplementation(async (path: string) =>
-    path.includes("/rows") ? { items: rows, totalCount: rows.length } : batch,
+    path === "/me"
+      ? { subject: "ada", role: "operator", kind: "human", memberId }
+      : path.includes("/rows")
+        ? { items: rows, totalCount: rows.length }
+        : batch,
   );
   vi.mocked(api.patch).mockResolvedValue(batch);
   vi.mocked(api.post).mockResolvedValue(batch);
@@ -111,6 +121,30 @@ describe("AgentBatchDetail", () => {
     expect((await screen.findByRole("link", { name: "Answer" })).getAttribute("href")).toBe(
       "/agents/a1?tab=livelog&runId=r1",
     );
+  });
+
+  it("opens the approval or question a waiting row waits on", async () => {
+    setup(
+      aBatch({ counts: { queued: 0, running: 0, waiting: 1, done: 2, failed: 0, skipped: 0 } }),
+      [row({ index: 3, status: "waiting", waitingFor: "approval", waitingOnId: "ap1" })],
+    );
+    expect(screen.queryByTestId("my-work")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Answer" }));
+    expect(screen.getByTestId("my-work").getAttribute("data-selected")).toBe("ap1");
+  });
+
+  it("links someone other than the creator to the waiting row's run", async () => {
+    setup(
+      aBatch({ counts: { queued: 0, running: 0, waiting: 1, done: 2, failed: 0, skipped: 0 } }),
+      [row({ index: 3, status: "waiting", waitingFor: "approval", waitingOnId: "ap1" })],
+      "m2",
+    );
+    await waitFor(() =>
+      expect(vi.mocked(api.get).mock.calls.some(([p]) => p === "/me")).toBe(true),
+    );
+    const link = await screen.findByRole("link", { name: "Answer" });
+    expect(link.getAttribute("href")).toBe("/agents/a1?tab=livelog&runId=r1");
+    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   });
 
   it("shows a token-cap pause without the cap field or Resume to someone who may not edit", async () => {

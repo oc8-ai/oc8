@@ -1109,6 +1109,9 @@ msgstr ""
 msgid "Basics"
 msgstr ""
 
+msgid "batch"
+msgstr ""
+
 msgid "Batch"
 msgstr ""
 
@@ -4397,6 +4400,9 @@ msgstr ""
 msgid "No audit events for this filter."
 msgstr ""
 
+msgid "No batch runs yet."
+msgstr ""
+
 msgid "No batches yet."
 msgstr ""
 
@@ -6455,6 +6461,9 @@ msgstr ""
 msgid "show"
 msgstr ""
 
+msgid "Show"
+msgstr ""
+
 msgid "Show archived"
 msgstr ""
 
@@ -7100,7 +7109,7 @@ msgstr ""
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr ""
 
-msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
 
 msgid "The call could not be made."
@@ -8292,6 +8301,9 @@ msgid "waiting"
 msgstr ""
 
 msgid "Waiting"
+msgstr ""
+
+msgid "Waiting for a person"
 msgstr ""
 
 msgid "Waiting for an approver."

@@ -98,7 +98,7 @@ logger = logging.getLogger(__name__)
 
 #: The holds a run parks on and is resumed from. A `decision` card carries a
 #: run id too, but its run never waited for it.
-_PARKING_ACTIONS: Final = ("tool_send", "direct_access")
+PARKING_ACTIONS: Final = ("tool_send", "direct_access")
 
 
 async def _parking_cards(
@@ -111,7 +111,7 @@ async def _parking_cards(
     if run.task_id is None:
         return []
     return await open_parking_cards(
-        db, task_id=run.task_id, actions=_PARKING_ACTIONS, skip_locked=skip_locked
+        db, task_id=run.task_id, actions=PARKING_ACTIONS, skip_locked=skip_locked
     )
 
 

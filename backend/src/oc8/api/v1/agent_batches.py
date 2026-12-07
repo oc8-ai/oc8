@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 import uuid
+from collections.abc import Sequence
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -33,6 +35,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.repo import (
@@ -54,6 +57,8 @@ from oc8.batches.template import (
     parse_result_columns,
     unknown_placeholders,
 )
+from oc8.config import get_settings
+from oc8.runtime.cancellation import PARKING_ACTIONS
 from oc8.runtime.states import RunState
 from oc8.schemas.dto import (
     AgentBatchCountsDTO,
@@ -76,7 +81,7 @@ _RunViewer = Annotated[HumanActor, Depends(require_departmental(perm(RUN, VIEW))
 _RunStarter = Annotated[HumanActor, Depends(require_departmental(RUN_START))]
 
 #: Tokens per row a fresh batch may spend before it pauses itself.
-_TOKENS_PER_ROW = 20_000
+_TOKENS_PER_ROW = 50_000
 _PREVIEW_ROWS = 5
 _MAX_BATCHES = 200
 _EDITABLE = ("draft", "ready")
@@ -350,10 +355,34 @@ def _safe_filename(name: str, fallback: str) -> str:
     return cleaned or fallback
 
 
+#: Letters an ASCII spelling writes out rather than strips: German readers
+#: expect "ae" for "ä", not "a".
+_SPELLED_OUT = str.maketrans(
+    {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ẞ": "SS"}
+)
+
+
+#: What a quoted `filename` parameter must never hold.
+_HEADER_UNSAFE = '"\\/;'
+
+
+def _ascii_filename(filename: str) -> str:
+    """`filename` in ASCII, still readable: umlauts spelled out, accents
+    dropped (NFKD), anything left "_". Cleaned after normalising, as the
+    last step: NFKD turns a fullwidth quote, backslash or semicolon into the
+    plain one `_safe_filename` already removed."""
+    composed = unicodedata.normalize("NFC", filename)  # "a" + U+0308 is an "ä" too
+    decomposed = unicodedata.normalize("NFKD", composed.translate(_SPELLED_OUT))
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return "".join(
+        c if c.isascii() and c.isprintable() and c not in _HEADER_UNSAFE else "_" for c in stripped
+    )
+
+
 def _attachment(filename: str) -> dict[str, str]:
     """A Content-Disposition that survives any name: an ASCII fallback in
     `filename` and the real one percent-encoded in `filename*` (RFC 6266)."""
-    ascii_name = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    ascii_name = _ascii_filename(filename)
     return {
         "Content-Disposition": (
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
@@ -608,6 +637,44 @@ async def retry_agent_batch(
     return await _one_dto(request, db, actor, agent, batch)
 
 
+async def _waiting_items(db: AsyncSession, runs: Sequence[Any]) -> dict[uuid.UUID, str]:
+    """For each waiting `(run id, state, task id)`: the id of the pending
+    approval it parks on, or of its open question -- the item My work opens.
+    The newest one when there are several; a card naming another run of the
+    same task is not this run's."""
+    found: dict[uuid.UUID, str] = {}
+    by_task = {
+        task_id: run_id
+        for run_id, state, task_id in runs
+        if state == RunState.WAITING_FOR_APPROVAL.value and task_id is not None
+    }
+    if by_task:
+        cards = await db.execute(
+            select(m.ApprovalRequest)
+            .where(
+                m.ApprovalRequest.task_id.in_(list(by_task)),
+                m.ApprovalRequest.status == "pending",
+                m.ApprovalRequest.action_type.in_(PARKING_ACTIONS),
+            )
+            .order_by(m.ApprovalRequest.created_at)
+        )
+        for card in cards.scalars().all():
+            run_id = by_task[card.task_id]
+            named = (card.payload or {}).get("run_id")
+            if named is None or str(named) == str(run_id):
+                found[run_id] = str(card.id)
+    asking = [run_id for run_id, state, _task in runs if state == RunState.WAITING_FOR_INPUT.value]
+    if asking:
+        questions = await db.execute(
+            select(m.Clarification.run_id, m.Clarification.id)
+            .where(m.Clarification.run_id.in_(asking), m.Clarification.status == "open")
+            .order_by(m.Clarification.created_at)
+        )
+        for run_id, clar_id in questions.all():
+            found[run_id] = str(clar_id)
+    return found
+
+
 @router.get("/agents/{agent_id}/batches/{batch_id}/rows", response_model=Page[AgentBatchRowDTO])
 async def list_agent_batch_rows(
     agent_id: uuid.UUID,
@@ -634,16 +701,18 @@ async def list_agent_batch_rows(
         (await db.execute(base.order_by(row.row_index).limit(limit).offset(offset))).scalars().all()
     )
     waiting_on: dict[uuid.UUID, str] = {}
+    items_of: dict[uuid.UUID, str] = {}
     run_ids = [r.agent_run_id for r in rows if r.status == "waiting" and r.agent_run_id]
     if run_ids:
-        waiting_on = {
-            rid: state
-            for rid, state in (
-                await db.execute(
-                    select(m.AgentRun.id, m.AgentRun.state).where(m.AgentRun.id.in_(run_ids))
+        waiting_runs = (
+            await db.execute(
+                select(m.AgentRun.id, m.AgentRun.state, m.AgentRun.task_id).where(
+                    m.AgentRun.id.in_(run_ids)
                 )
-            ).all()
-        }
+            )
+        ).all()
+        waiting_on = {rid: state for rid, state, _task in waiting_runs}
+        items_of = await _waiting_items(db, waiting_runs)
     kind = {
         RunState.WAITING_FOR_APPROVAL.value: "approval",
         RunState.WAITING_FOR_INPUT.value: "input",
@@ -660,6 +729,7 @@ async def list_agent_batch_rows(
                 waiting_for=(
                     kind.get(waiting_on.get(r.agent_run_id, "")) if r.agent_run_id else None
                 ),
+                waiting_on_id=items_of.get(r.agent_run_id) if r.agent_run_id else None,
                 attempts=r.attempts,
                 tokens=r.tokens,
             )
@@ -680,7 +750,9 @@ async def download_agent_batch(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
-    base = (request.headers.get("origin") or str(request.base_url)).rstrip("/")
+    # The configured public URL, as every other link oc8 hands out: never the
+    # request's Origin, which the client chooses.
+    base = (get_settings().frontend_base_url.strip() or str(request.base_url)).rstrip("/")
     rows = (
         (
             await db.execute(
