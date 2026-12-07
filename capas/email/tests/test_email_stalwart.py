@@ -146,7 +146,7 @@ async def test_save_and_test_checks_caldav_and_carddav_on_the_server(
 ) -> None:
     values = stalwart.fields(caldav_url=stalwart.base, carddav_url=stalwart.base)
     label = await credential.validate_mail_account(values)
-    assert label == f"JMAP at {FRONT_HOST} · calendar (CalDAV) · contacts (CardDAV)"
+    assert label == f"JMAP at {FRONT_HOST} · CalDAV at {FRONT_HOST} · CardDAV at {FRONT_HOST}"
 
 
 def test_discovery_by_the_sender_domain(

@@ -220,7 +220,7 @@ async def test_an_imap_login_with_a_working_caldav_server_passes_with_the_label(
     from .caldav_fake import login
 
     label = await credential.validate_mail_account(login(caldav))
-    assert label == "IMAP at imap.example.test · calendar (CalDAV)"
+    assert label == "IMAP at imap.example.test · CalDAV at localhost"
     assert mail_login_passes and caldav.requests("PROPFIND")
 
 
@@ -233,18 +233,90 @@ async def test_an_imap_login_without_calendar_or_contacts_still_has_no_label(
     assert caldav.server.requests == []
 
 
-async def test_a_caldav_url_on_an_internal_address_is_refused_by_cores_guard(
+async def test_a_caldav_url_on_an_internal_address_is_refused_by_the_checks_guard(
     credential: ModuleType, caldav: Any, mail_login_passes: list[Any]
 ) -> None:
-    # No `allow_loopback`: core's rule for addresses a person typed refuses
-    # the fake server's loopback address before anything is sent.
+    # The check's own guard (`credential.validate_mail_account`, on core's
+    # `guard_outbound_host`): without `allow_loopback` it refuses the fake
+    # server's loopback address before anything is sent.
     from .caldav_fake import login
 
     with pytest.raises(CredentialCheckFailed) as caught:
         await credential.validate_mail_account(login(caldav))
     assert caught.value.reason == "unreachable"
-    assert caught.value.detail and caught.value.detail.startswith("Calendar: ")
+    assert caught.value.detail == (
+        "Mail signs in, but calendar: the server localhost is not reachable from here."
+    )
     assert caldav.server.requests == []
+
+
+def mail_account_type() -> Any:
+    import tomllib
+
+    from oc8.capas.manifest import CredentialTypeSpec
+
+    from .conftest import PLUGIN_ROOT
+
+    path = PLUGIN_ROOT / "credential_types" / "mail_account.toml"
+    return CredentialTypeSpec(**tomllib.loads(path.read_text()))
+
+
+async def test_save_and_test_in_core_guards_the_caldav_url_before_the_check_runs(
+    credential: ModuleType,
+    caldav: Any,
+    mail_login_passes: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The way "Save & test" runs it (`credentials.service._run_validate`,
+    # which `test_credential` and `check_credential_values` call): core's
+    # guard for `url` fields refuses the loopback CalDAV URL first.
+    import uuid
+
+    from oc8.credentials import service
+
+    from .caldav_fake import login
+
+    async def load(*args: Any, **kwargs: Any) -> Any:
+        return credential.validate_mail_account
+
+    monkeypatch.setattr(service, "_load_validator", load)
+    with pytest.raises(CredentialCheckFailed) as caught:
+        await service._run_validate(
+            None,  # type: ignore[arg-type]
+            tenant_id=uuid.uuid4(),
+            credential_type="mail_account",
+            cred_type=mail_account_type(),
+            values=login(caldav),
+        )
+    assert caught.value.reason == "unreachable"
+    assert mail_login_passes == [] and caldav.server.requests == []
+
+
+async def test_save_and_test_in_core_returns_the_label_when_the_operator_allows_it(
+    credential: ModuleType,
+    caldav: Any,
+    mail_login_passes: list[Any],
+    allow_loopback: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uuid
+
+    from oc8.credentials import service
+
+    from .caldav_fake import login
+
+    async def load(*args: Any, **kwargs: Any) -> Any:
+        return credential.validate_mail_account
+
+    monkeypatch.setattr(service, "_load_validator", load)
+    label = await service._run_validate(
+        None,  # type: ignore[arg-type]
+        tenant_id=uuid.uuid4(),
+        credential_type="mail_account",
+        cred_type=mail_account_type(),
+        values=login(caldav),
+    )
+    assert label == "IMAP at imap.example.test · CalDAV at localhost"
 
 
 async def test_a_wrong_dav_password_is_auth_without_the_password(
@@ -259,7 +331,7 @@ async def test_a_wrong_dav_password_is_auth_without_the_password(
     with pytest.raises(CredentialCheckFailed) as caught:
         await credential.validate_mail_account(login(caldav, dav_password=wrong))
     assert caught.value.reason == "auth"
-    assert caught.value.detail and caught.value.detail.startswith("Calendar: ")
+    assert caught.value.detail and caught.value.detail.startswith("Mail signs in, but calendar: ")
     for text in (str(caught.value), caught.value.detail, caught.value.internal or ""):
         assert wrong not in text
 
@@ -290,7 +362,9 @@ async def test_a_caldav_server_without_an_event_calendar_fails(
     with pytest.raises(CredentialCheckFailed) as caught:
         await credential.validate_mail_account(login(caldav))
     assert caught.value.reason == "invalid"
-    assert caught.value.detail and caught.value.detail.startswith("Calendar: no calendar found")
+    assert caught.value.detail and caught.value.detail.startswith(
+        "Mail signs in, but calendar: no calendar found"
+    )
 
 
 async def test_an_imap_login_with_a_working_carddav_server_passes_with_the_label(
@@ -303,7 +377,7 @@ async def test_an_imap_login_with_a_working_carddav_server_passes_with_the_label
 
     carddav = FakeCardDav(https_server)
     label = await credential.validate_mail_account(card_login(carddav))
-    assert label == "IMAP at imap.example.test · contacts (CardDAV)"
+    assert label == "IMAP at imap.example.test · CardDAV at localhost"
 
 
 async def test_a_carddav_server_without_an_address_book_fails(
@@ -330,7 +404,9 @@ async def test_a_carddav_server_without_an_address_book_fails(
     with pytest.raises(CredentialCheckFailed) as caught:
         await credential.validate_mail_account(card_login(carddav))
     assert caught.value.reason == "invalid"
-    assert caught.value.detail and caught.value.detail.startswith("Contacts: no address book found")
+    assert caught.value.detail and caught.value.detail.startswith(
+        "Mail signs in, but contacts: no address book found"
+    )
 
 
 # --- where the bridge connects ------------------------------------------------------

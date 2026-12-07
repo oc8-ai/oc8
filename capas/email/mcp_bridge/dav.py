@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
@@ -747,23 +747,47 @@ def resolve_issued(home: DavHome, href: str) -> tuple[Collection, str]:
 
 # --- "Save & test" ------------------------------------------------------------
 
-#: What the check calls each kind, in its errors ("Calendar: ...") and label.
-_PART = {"calendar": ("Calendar", "calendar"), "addressbook": ("Contacts", "contacts")}
+#: The longest check label (core cuts there too, `CHECK_LABEL_MAX`).
+MAX_LABEL = 80
+#: The longest host a label names before it is shortened.
+MAX_LABEL_HOST = 40
+#: The room the mail part ("IMAP …") always keeps.
+MIN_LABEL_MAIL = 6
+_SEPARATOR = " · "
+_ELLIPSIS = "…"
+_STATUS_IN_ERROR = re.compile(r"\(HTTP (\d{3})\)")
+_WORD = {"calendar": "calendar", "addressbook": "contacts"}
+
+
+def lower_first(text: str) -> str:
+    """`text` with its first word lower-cased, when it is an ordinary word
+    ("The server ...", "Another server ..."), not a name such as CalDAV."""
+    word = text.split(" ", 1)[0]
+    if word[:1].isupper() and word[1:] == word[1:].lower():
+        return text[:1].lower() + text[1:]
+    return text
+
+
+def _shorten(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: max(limit - 1, 0)] + _ELLIPSIS
 
 
 def check(account: Account, kind: Kind, guard: Guard | None) -> str:
-    """For "Save & test": sign in to the login's CalDAV (`kind` "calendar")
-    or CardDAV server and find the account's calendars or address books,
-    with the same discovery and credential rules as the tools. At least one
-    calendar that holds events (or one address book) must be there. Returns
-    the label's part, `calendar (CalDAV)`, naming the host the home is on
-    when discovery found it on another one than the URL entered (iCloud's
-    partition hosts): `calendar (CalDAV at p52-caldav.icloud.com)`.
+    """For "Save & test", once the mail part passed: sign in to the login's
+    CalDAV (`kind` "calendar") or CardDAV server and find the account's
+    calendars or address books, with the same discovery and credential rules
+    as the tools. At least one calendar that holds events (or one address
+    book) must be there. Returns the host the home is on (iCloud's
+    partition host, say, rather than the URL entered), with `:port` when
+    its port differs from the URL entered.
 
-    Raises `MailError` worded "Calendar: ..." or "Contacts: ...", with the
-    reason of the failure underneath."""
+    Raises `MailError` worded "Mail signs in, but calendar: ..." (or
+    "... contacts: ..."), with the reason of the failure underneath, and
+    never with the server's own text: a failed request is named by its
+    status only."""
     protocol = _PROTOCOLS[kind]
-    part, word = _PART[kind]
     entered = account.caldav_url if kind == "calendar" else account.carddav_url
     try:
         client = client_for(account, kind, guard)
@@ -777,12 +801,69 @@ def check(account: Account, kind: Kind, guard: Guard | None) -> str:
         if not found:
             raise MailError(missing)
         host = scope_host(home.home)
-        moved = host != scope_host(entered)
+        port = urlsplit(home.home).port or 443
+        moved_port = port != (urlsplit(https_url(entered)).port or 443)
     except MailError as exc:
-        text = str(exc)
-        if text.startswith("The "):
-            text = "the " + text[4:]
-        failure = MailError(f"{part}: {text}", reason=exc.reason)
+        status = _STATUS_IN_ERROR.search(str(exc))
+        text = (
+            f"the {protocol.name} server answered HTTP {status.group(1)}."
+            if status
+            else lower_first(str(exc))
+        )
+        failure = MailError(f"Mail signs in, but {_WORD[kind]}: {text}", reason=exc.reason)
     else:
-        return f"{word} ({protocol.name} at {host})" if moved else f"{word} ({protocol.name})"
+        return f"{host}:{port}" if moved_port else host
     raise failure from None
+
+
+def fit_label(mail: str, dav_parts: Sequence[tuple[str, str]], other_parts: Sequence[str]) -> str:
+    """The check label: `mail`, then each `(protocol, host)` as
+    `CalDAV at host`, then `other_parts`, joined by " · ", at most
+    `MAX_LABEL` characters. The parts stay whole. A host is shortened with
+    an ellipsis only when it is longer than `MAX_LABEL_HOST` or than its
+    share of the room (a shorter host leaves its unused share to the
+    other); the mail part gets what is left, at least `MIN_LABEL_MAIL`."""
+    fixed = (
+        sum(len(f"{name} at ") for name, _ in dav_parts)
+        + sum(len(part) for part in other_parts)
+        + len(_SEPARATOR) * (len(dav_parts) + len(other_parts))
+        + MIN_LABEL_MAIL
+    )
+    budget = MAX_LABEL - fixed
+    allotted: dict[int, int] = {}
+    order = sorted(range(len(dav_parts)), key=lambda i: len(dav_parts[i][1]))
+    for left, index in zip(range(len(order), 0, -1), order, strict=True):
+        share = min(len(dav_parts[index][1]), MAX_LABEL_HOST, max(budget // left, 1))
+        allotted[index] = share
+        budget -= share
+    parts = [
+        f"{name} at {_shorten(host, allotted[i])}" for i, (name, host) in enumerate(dav_parts)
+    ] + list(other_parts)
+    room = MAX_LABEL - len(_SEPARATOR.join(parts)) - (len(_SEPARATOR) if parts else 0)
+    return _SEPARATOR.join([_shorten(mail, max(room, len(_ELLIPSIS))), *parts])[:MAX_LABEL]
+
+
+def check_label(
+    mail: str,
+    account: Account,
+    guard: Guard | None,
+    *,
+    jmap_calendars: bool = False,
+    jmap_contacts: bool = False,
+) -> str:
+    """The "Save & test" label after the mail part (`mail`, "IMAP at host")
+    passed: each CalDAV/CardDAV URL of the login is checked (`check`) and
+    named by where its home is; without one, the JMAP server's own calendars
+    or contacts are named when it offers them. A URL the person entered wins
+    over JMAP, as in `calendar.backend_for` and `contacts.backend_for`."""
+    dav_parts: list[tuple[str, str]] = []
+    other: list[str] = []
+    if account.caldav_url:
+        dav_parts.append(("CalDAV", check(account, "calendar", guard)))
+    elif jmap_calendars:
+        other.append("calendars (JMAP)")
+    if account.carddav_url:
+        dav_parts.append(("CardDAV", check(account, "addressbook", guard)))
+    elif jmap_contacts:
+        other.append("contacts (JMAP)")
+    return fit_label(mail, dav_parts, other)

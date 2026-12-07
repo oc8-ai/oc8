@@ -54,8 +54,6 @@ MAX_JSON_BYTES = 8 * 1024 * 1024
 #: Where discovery by domain asks; tests point it at their fake server.
 WELL_KNOWN_PORT = 443
 WELL_KNOWN_PATH = "/.well-known/jmap"
-#: The longest label `check` returns (core's CHECK_LABEL_MAX).
-MAX_LABEL = 80
 
 _JSON = {"Accept": "application/json"}
 _REDIRECTS = {301, 302, 303, 307, 308}
@@ -633,18 +631,13 @@ def check(account: Account, *, guard: Guard | None) -> str:
     ]
     if not _sends_as(identities, account.from_address):
         raise MailError(NO_IDENTITY)
-    parts = [f"JMAP at {urlsplit(session.api_url).hostname or ''}"]
-    # A CalDAV/CardDAV URL the person entered wins over the JMAP server's
-    # own calendars and contacts, as in `calendar.backend_for`; it is checked.
-    if account.caldav_url:
-        parts.append(dav.check(account, "calendar", guard))
-    elif _offers(session, CALENDARS):
-        parts.append("calendars (JMAP)")
-    if account.carddav_url:
-        parts.append(dav.check(account, "addressbook", guard))
-    elif _offers(session, CONTACTS):
-        parts.append("contacts (JMAP)")
-    return " · ".join(parts)[:MAX_LABEL]
+    return dav.check_label(
+        f"JMAP at {urlsplit(session.api_url).hostname or ''}",
+        account,
+        guard,
+        jmap_calendars=_offers(session, CALENDARS),
+        jmap_contacts=_offers(session, CONTACTS),
+    )
 
 
 def _offers(session: Session, capability: str) -> bool:

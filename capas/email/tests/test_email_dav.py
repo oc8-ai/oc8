@@ -341,28 +341,148 @@ def test_icloud_home_on_a_sibling_host_gets_credentials_from_the_authenticated_a
     assert web.allows_credentials_for(sibling)
 
 
-def test_the_check_names_the_host_the_calendars_live_on_when_it_differs(
+def imap_login(**overrides: str) -> dict[str, str]:
+    values = {
+        "incoming_protocol": "imap",
+        "incoming_host": "imap.mail.me.com",
+        "incoming_security": "ssl",
+        "incoming_port": "993",
+        "smtp_host": "smtp.mail.me.com",
+        "smtp_security": "ssl",
+        "smtp_port": "465",
+        "username": "alice",
+        "password": PASSWORD,
+        "from_address": "alice@example.test",
+    }
+    values.update(overrides)
+    return values
+
+
+def icloud_both(server: FakeHttps) -> None:
+    """iCloud-shaped: calendars and contacts each on their own partition
+    host, named by the principal's authenticated answer."""
+    cal_home = server.url(ICLOUD_HOME, host="p52-caldav.icloud.com")
+    card_home = server.url("/123/carddavhome/", host="p52-contacts.icloud.com")
+    server.routes["/.well-known/caldav"] = redirect("/")
+    server.routes["/.well-known/carddav"] = redirect("/")
+    server.routes["/"] = authed(multistatus(response("/", principal_of("/123/principal/"))))
+    server.routes["/123/principal/"] = authed(
+        multistatus(
+            response(
+                "/123/principal/",
+                f"<c:calendar-home-set><d:href>{cal_home}</d:href></c:calendar-home-set>"
+                f"<card:addressbook-home-set><d:href>{card_home}</d:href>"
+                "</card:addressbook-home-set>",
+            )
+        )
+    )
+    server.routes[ICLOUD_HOME] = authed(
+        multistatus(
+            response(ICLOUD_HOME, COLLECTION),
+            response(ICLOUD_HOME + "home/", CALENDAR + components("VEVENT") + WRITE),
+        )
+    )
+    server.routes["/123/carddavhome/"] = authed(
+        multistatus(
+            response("/123/carddavhome/", COLLECTION),
+            response("/123/carddavhome/card/", ADDRESSBOOK),
+        )
+    )
+
+
+def test_the_check_label_keeps_both_partition_hosts_whole(
     dav: ModuleType, mailbox: ModuleType, https_server: FakeHttps
 ) -> None:
-    icloud(https_server)
+    icloud_both(https_server)
     acct = mailbox.Account.from_fields(
-        {
-            "incoming_protocol": "imap",
-            "incoming_host": "imap.example.test",
-            "incoming_security": "ssl",
-            "incoming_port": "993",
-            "smtp_host": "smtp.example.test",
-            "smtp_security": "ssl",
-            "smtp_port": "465",
-            "username": "alice",
-            "password": PASSWORD,
-            "from_address": "alice@example.test",
-            "caldav_url": https_server.url("/", host="dav.example.test"),
-            "ca_certificate": https_server.ca_pem,
-        }
+        imap_login(
+            caldav_url=https_server.url("/", host="caldav.icloud.com"),
+            carddav_url=https_server.url("/", host="contacts.icloud.com"),
+            ca_certificate=https_server.ca_pem,
+        )
     )
-    part = dav.check(acct, "calendar", loopback_guard(mailbox))
-    assert part == "calendar (CalDAV at p52-dav.example.test)"
+    label = dav.check_label("IMAP at imap.mail.me.com", acct, loopback_guard(mailbox))
+    assert len(label) <= 80
+    assert "CalDAV at p52-caldav.icloud.com" in label
+    assert "CardDAV at p52-contacts.icloud.com" in label
+    assert label.startswith("IMAP")
+    # Credentials went to the partition hosts only after the principal named them.
+    homes = [r for r in https_server.requests if r.path in (ICLOUD_HOME, "/123/carddavhome/")]
+    assert homes and all(r.headers.get("authorization") == BASIC for r in homes)
+
+
+def test_a_home_on_another_port_of_the_same_host_names_the_port(
+    dav: ModuleType, mailbox: ModuleType, https_server: FakeHttps, web_pki: Any
+) -> None:
+    from .conftest import FakeHttps as Server
+
+    other = Server(web_pki)
+    try:
+        home = other.url(ICLOUD_HOME)
+        https_server.routes["/dav/"] = authed(multistatus(response("/dav/", principal_of("/p/"))))
+        https_server.routes["/p/"] = authed(
+            multistatus(
+                response(
+                    "/p/", f"<c:calendar-home-set><d:href>{home}</d:href></c:calendar-home-set>"
+                )
+            )
+        )
+        other.routes[ICLOUD_HOME] = authed(
+            multistatus(
+                response(ICLOUD_HOME, COLLECTION),
+                response(ICLOUD_HOME + "home/", CALENDAR + components("VEVENT") + WRITE),
+            )
+        )
+        acct = mailbox.Account.from_fields(
+            imap_login(caldav_url=https_server.url("/dav/"), ca_certificate=https_server.ca_pem)
+        )
+        assert dav.check(acct, "calendar", loopback_guard(mailbox)) == f"localhost:{other.port}"
+    finally:
+        other.close()
+
+
+def test_the_label_fits_long_hosts_and_shortens_the_mail_part(dav: ModuleType) -> None:
+    long_host = "a" * 60 + ".example.test"
+    label = dav.fit_label(
+        "IMAP at " + "m" * 70 + ".example.test",
+        [("CalDAV", long_host), ("CardDAV", "p52-contacts.icloud.com")],
+        [],
+    )
+    assert len(label) <= 80
+    mail, cal, card = label.split(" · ")
+    assert mail.startswith("IMAP") and mail.endswith("…")
+    assert cal.startswith("CalDAV at aaaa") and cal.endswith("…") and len(cal) <= 10 + 40
+    assert card == "CardDAV at p52-contacts.icloud.com"
+    # Short enough: nothing is cut.
+    assert (
+        dav.fit_label("JMAP at api.example.test", [], ["calendars (JMAP)", "contacts (JMAP)"])
+        == "JMAP at api.example.test · calendars (JMAP) · contacts (JMAP)"
+    )
+
+
+def test_a_check_error_names_the_status_but_never_the_servers_text(
+    dav: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    def not_found(handler: Any, request: WebRequest) -> None:
+        handler.reply(404, b"<html>internal-build-1234 at dav-07.corp</html>")
+
+    https_server.routes["/dav/"] = not_found
+    acct = mailbox.Account.from_fields(
+        imap_login(caldav_url=https_server.url("/dav/"), ca_certificate=https_server.ca_pem)
+    )
+    with pytest.raises(mailbox.MailError) as caught:
+        dav.check(acct, "calendar", loopback_guard(mailbox))
+    assert str(caught.value) == (
+        "Mail signs in, but calendar: the CalDAV server answered HTTP 404."
+    )
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+def test_a_message_starting_with_another_server_is_lower_cased(dav: ModuleType) -> None:
+    assert dav.lower_first("Another server is not reachable.") == (
+        "another server is not reachable."
+    )
+    assert dav.lower_first("CalDAV server refused") == "CalDAV server refused"
 
 
 def test_a_cross_host_well_known_redirect_is_refused_and_named(

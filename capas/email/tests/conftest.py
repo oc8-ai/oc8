@@ -714,6 +714,10 @@ WEB_NAMES = (
     "evil.test",
     "example.test",
     "api.example.test",
+    "caldav.icloud.com",
+    "contacts.icloud.com",
+    "p52-caldav.icloud.com",
+    "p52-contacts.icloud.com",
 )
 
 

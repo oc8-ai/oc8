@@ -67,7 +67,7 @@ async def validate_mail_account(values: dict[str, str]) -> str | None:
             guard_outbound_host(host, resolver=resolve)
         except OutboundBlocked:
             raise mailbox.MailError(
-                f"The mail server {host} is not reachable from here.", reason="unreachable"
+                f"The server {host} is not reachable from here.", reason="unreachable"
             ) from None
         return checked
 
@@ -85,14 +85,10 @@ async def validate_mail_account(values: dict[str, str]) -> str | None:
 
 def _dav_label(dav: ModuleType, account: Any, guard: Any) -> str | None:
     """For an IMAP/POP3 login: check the CalDAV and CardDAV servers it names
-    (`dav.check`) and label what was found, `IMAP at imap.example.com ·
-    calendar (CalDAV)`; None when it names neither, as before they existed."""
-    parts = [
-        dav.check(account, kind, guard)
-        for kind, url in (("calendar", account.caldav_url), ("addressbook", account.carddav_url))
-        if url
-    ]
-    if not parts:
+    and label what was found (`dav.check_label`), `IMAP at imap.example.com
+    · CalDAV at dav.example.com`; None when it names neither, as before
+    they existed."""
+    if not (account.caldav_url or account.carddav_url):
         return None
     where = f"{account.incoming_protocol.upper()} at {account.incoming_host}"
-    return " · ".join([where, *parts])
+    return str(dav.check_label(where, account, guard))

@@ -568,7 +568,7 @@ def test_a_caldav_url_is_checked_and_named_instead_of_jmap_calendars(
         dav_password=DAV_PASSWORD,
     )
     label = jmap.check(account(mailbox, values), guard=mail_guard(mailbox))
-    assert label == "JMAP at api.example.test · calendar (CalDAV) · contacts (JMAP)"
+    assert label == "JMAP at api.example.test · CalDAV at localhost · contacts (JMAP)"
     propfinds = caldav.requests("PROPFIND")
     assert propfinds and all(r.headers.get("host", "").startswith("localhost") for r in propfinds)
     # The mailbox's own password never goes to the calendar server.
@@ -595,7 +595,7 @@ def test_a_wrong_dav_password_fails_the_check_naming_the_calendar(
     )
     with pytest.raises(mailbox.MailError) as caught:
         jmap.check(account(mailbox, values), guard=mail_guard(mailbox))
-    assert str(caught.value).startswith("Calendar: ")
+    assert str(caught.value).startswith("Mail signs in, but calendar: ")
     assert caught.value.reason == "auth"
     assert wrong not in str(caught.value)
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
