@@ -164,7 +164,8 @@ self.addEventListener("notificationclick", (event) => {
         }
       });
       if (target) {
-        await target.navigate(url);
+        // The open app routes itself (no reload, no sign-in bounce).
+        target.postMessage({ type: "navigate", url });
         await target.focus();
       } else {
         await self.clients.openWindow(url);
