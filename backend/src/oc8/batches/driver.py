@@ -405,6 +405,20 @@ async def _agent_stops(db: AsyncSession, batch: m.AgentBatch) -> bool:
     return False
 
 
+async def _fail_queued_trial_rows(db: AsyncSession, batch: m.AgentBatch) -> None:
+    """The budget stopped a trial row: every trial row not started yet would
+    only be stopped too, so each fails with the budget's reason, unrun."""
+    await db.execute(
+        update(m.AgentBatchRow)
+        .where(
+            m.AgentBatchRow.batch_id == batch.id,
+            m.AgentBatchRow.rehearsal.is_(True),
+            m.AgentBatchRow.status == "queued",
+        )
+        .values(status="failed", error=BUDGET_STOPPED)
+    )
+
+
 async def _advance(db: AsyncSession, batch: m.AgentBatch) -> bool:
     """Start the next row, or end the stage with none left. The caller holds
     the batch's row lock. Rows `waiting` for a person never hold up the next
@@ -573,6 +587,7 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
         if row.rehearsal:
             row.status = "failed"
             row.error = BUDGET_STOPPED
+            await _fail_queued_trial_rows(db, batch)
         else:
             row.status = "queued"
             row.attempts -= 1

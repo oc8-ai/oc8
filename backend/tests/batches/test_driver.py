@@ -935,6 +935,30 @@ async def test_a_budget_stop_costs_no_attempt_but_counts_its_tokens(
     assert (rows[0].status, rows[0].attempts, rows[0].tokens) == ("done", 1, 17)
 
 
+async def test_a_budget_stop_in_a_rehearsal_fails_the_trial_rows_left(
+    app_session: AppSessionFactory,
+) -> None:
+    """Once the budget stopped one trial row, every trial row still queued
+    would only be stopped too: they fail with the budget's reason, and no
+    further trial run starts."""
+    agent, _member_id, batch_id = await _setup(app_session, 5)
+    async with app_session(agent.tenant_id) as db:
+        batch = await db.get(m.AgentBatch, batch_id)
+        live = await db.get(m.Agent, agent.id)
+        assert batch is not None and live is not None
+        await rehearse(db, batch=batch, agent=live)
+    (trial_run,) = await _runs(app_session, agent.tenant_id, "rehearsal")
+    await _set_agent(app_session, agent, **_BUDGET_PAUSED)
+    await _stop_by_the_budget(app_session, agent, trial_run)
+
+    trial = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=True)
+    assert [r.status for r in trial] == ["failed"] * 3
+    assert {r.error for r in trial} == {driver.BUDGET_STOPPED}
+    assert [r.attempts for r in trial] == [1, 0, 0]
+    assert len(await _runs(app_session, agent.tenant_id, "rehearsal")) == 1
+    assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "ready"
+
+
 async def test_a_real_approval_wait_survives_a_budget_paused_agent(
     app_session: AppSessionFactory,
 ) -> None:
