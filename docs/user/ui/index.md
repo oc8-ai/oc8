@@ -24,6 +24,7 @@ Start here if Flows and Handoffs feel abstract:
 | My work | [my-work.md](my-work.md) |
 | Departments | [departments.md](departments.md) |
 | Agents | [agents.md](agents.md) |
+| Agent batches | [agent-batches.md](agent-batches.md) |
 | Skills | [skills.md](skills.md) |
 | Handoffs | [handoffs.md](handoffs.md) |
 | Flows | [flows.md](flows.md) |

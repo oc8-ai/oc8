@@ -140,6 +140,15 @@ site (engine, isolated runtime, MCP gateway), and a runtime must declare the
 `rehearsal` capability or it never gets such a run. The suite, the judge and the
 publish hook live in `agent_tests/`.
 
+**Batch runs** live in `oc8/batches/`: `sheet.py` parses CSV and XLSX,
+`template.py` renders the row placeholders and validates the result columns,
+`export.py` writes the download, and `driver.py` runs one row at a time as a
+run with source `batch`. The repository's after-commit hook advances the batch
+when a row's run ends. A trial goes through the same driver with a second
+rehearsal parent: its rows run as `rehearsal` runs, so `agent/rehearsal.py`
+still decides what may happen. Rows needing a person are set aside and the
+driver moves on.
+
 ## Knowledge that follows source access
 
 Core never learns what a source's permissions mean. A connector hands over
