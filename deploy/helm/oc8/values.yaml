@@ -49,6 +49,21 @@ oc8:
   # Private targets live checks and website sources may reach: comma-separated
   # CIDRs and/or exact hostnames. Empty = none (cloud metadata is always refused).
   outboundAllowedPrivate: ""
+  # Decision models (docs/DEPLOY.md, "Decision models").
+  decision:
+    # Self-hosted decision model servers approved as local
+    # (OC8_DECISION_LOCAL_ENDPOINTS): comma-separated CIDRs and/or exact
+    # hostnames. Empty = no decision model is local. List dedicated hosts or
+    # /32s; CGNAT/tailnet addresses (100.64.0.0/10) never count as local.
+    localEndpoints: ""
+    # Trigger conditions waiting for an answer at once per process
+    # (OC8_DECISION_MAX_CONCURRENCY), and the seconds one poll / one pushed
+    # delivery may spend checking them (OC8_DECISION_POLL_BUDGET_S,
+    # OC8_DECISION_PUSH_BUDGET_S). Unset (~) keeps the backend defaults: 4,
+    # 30 and 5.
+    maxConcurrency: ~
+    pollBudgetSeconds: ~
+    pushBudgetSeconds: ~
   pythonPath: /app/capas/cli_harness
 
   # Model provider keys (optional — can also configure in the UI).

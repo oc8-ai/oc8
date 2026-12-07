@@ -94,6 +94,10 @@ _REFUSALS: dict[str, str] = {
         "eventConfig belongs to an event trigger: pass eventSource and eventType "
         "with it, or leave it out"
     ),
+    "precondition_without_event": (
+        "precondition belongs to an event trigger: pass eventSource and eventType "
+        "with it, or leave it out"
+    ),
     "missing_agent": "give at least departmentId, name and mission",
     "department_create_not_allowed": (
         "this person may not create departments; pick the best-fitting existing "

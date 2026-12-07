@@ -4,7 +4,8 @@ Shared by every place that hands such text to a model as DATA: a message
 someone sent into a running run and the answers to its questions
 (`run_inputs`), what a member pinned to a chat (`chat.context.manifest`:
 the manifest, pages, knowledge-base names), and what an edition tool returned
-(`agent.control_tools._execute_edition_tool`).
+(`agent.control_tools._execute_edition_tool`), and the context a decision
+question is asked about (`decide.llm`).
 
 The fence is unforgeable by construction, not by escaping: every block is
 opened and closed with a fresh random nonce (`<tag nonce="…">` …
@@ -33,6 +34,7 @@ FENCE_TAGS: Final = (
     "tool_output",
     "asked_question",
     "board_spec",
+    "decision_context",
 )
 _ASCII_CLOSE: Final = re.compile(
     r"</(?=\s*(?:" + "|".join(FENCE_TAGS) + r"))", re.IGNORECASE | re.ASCII

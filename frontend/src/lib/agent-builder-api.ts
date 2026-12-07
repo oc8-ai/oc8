@@ -29,6 +29,8 @@ export interface BuilderTriggerDTO {
   taskText: string;
   /** A polled event's settings (`eventConfig`), with the event's labels. */
   settings?: BuilderTriggerSettingDTO[];
+  /** "Only start if ...": checked on each event before its run starts. */
+  precondition?: string | null;
 }
 
 export interface BuilderTriggerSettingDTO {

@@ -94,6 +94,11 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
     event_config: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )
+    #: kind='event' on a polled or pushed event only: "Only start if ...",
+    #: judged by `oc8.decide` on each event's summary before its run starts
+    #: (`oc8.events.sources.precondition_holds`). Only a confident "no" skips
+    #: the event; NULL is no condition.
+    precondition: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         CheckConstraint("kind IN ('cron','event','webhook','once')", name="ck_trigger_kind"),
@@ -162,5 +167,12 @@ class EventSourceCursor(Base, PkMixin, TenantMixin, TimestampMixin):
     #: Why the source last left an event out (`PollResult.skipped`), and when.
     last_skipped: Mapped[str | None] = mapped_column(Text)
     last_skipped_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The idempotency keys of the latest events the trigger's precondition
+    #: skipped, newest last (`oc8.events.sources.record_condition_skip`): a
+    #: skip starts no run whose key would mark the event handled, so a source
+    #: that hands one back is neither asked about nor fired again.
+    skipped_event_keys: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
 
     __table_args__ = (UniqueConstraint("trigger_id", name="uq_event_source_cursor_trigger"),)

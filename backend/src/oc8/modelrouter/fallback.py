@@ -16,7 +16,7 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.router import ModelRouter
-from oc8.modelrouter.speech import is_speech_model, refuse_speech_model
+from oc8.modelrouter.speech import not_a_chat_model, refuse_speech_model
 from oc8.modelrouter.types import (
     CompletionChunk,
     CompletionRequest,
@@ -98,7 +98,7 @@ async def _chain(db: AsyncSession, primary: m.ModelConfig) -> list[m.ModelConfig
     chain: list[m.ModelConfig] = [primary]
     for fb_id in primary.fallbacks or []:
         fb = await db.get(m.ModelConfig, uuid.UUID(str(fb_id)))
-        if fb is not None and not is_speech_model(fb):
+        if fb is not None and not not_a_chat_model(fb):
             chain.append(fb)
     return chain
 

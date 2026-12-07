@@ -30,7 +30,7 @@ import {
 } from "@/components/raw-params-editor";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
-import { chatModels, isSpeechModel } from "@/lib/model-capability";
+import { chatModels, isDecisionModel, isSpeechModel } from "@/lib/model-capability";
 import { useMay } from "@/lib/governance-hooks";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
@@ -576,12 +576,14 @@ export function ModelsPage() {
                     <td className="px-5 py-4">
                       {isAutoProvider(m.provider) ? (
                         <span className="text-xs text-muted-foreground">—</span>
-                      ) : isSpeechModel(m) ? (
+                      ) : isSpeechModel(m) || isDecisionModel(m) ? (
                         // Never offered in a chat: the capability says what it is for.
                         <span className="text-xs text-muted-foreground">
                           {m.capability === "speech_to_text"
                             ? t("Speech to text", "Sprache zu Text")
-                            : t("Text to speech", "Text zu Sprache")}
+                            : m.capability === "decision"
+                              ? t("Decision", "Entscheidung")
+                              : t("Text to speech", "Text zu Sprache")}
                         </span>
                       ) : (
                         <ChatAvailabilitySwitch model={m} mayManage={mayManage} />
@@ -635,7 +637,13 @@ export function ModelsPage() {
 
       <ModelPricingPanel />
 
-      {wizardOpen && <AddProviderWizard onClose={() => setWizardOpen(false)} />}
+      {wizardOpen && (
+        <AddProviderWizard
+          includeDecision
+          hasDecisionModel={models.some((m) => m.usedForDecisions)}
+          onClose={() => setWizardOpen(false)}
+        />
+      )}
       {ConfirmDialog}
     </div>
   );
@@ -1025,6 +1033,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
   const t = useT();
   const { data: providers = [] } = useModelProviders();
   const { data: allModels = [] } = useModels();
+  const hasDecisionModel = allModels.some((m) => m.usedForDecisions);
   const createModel = useCreateModel();
   const updateModel = useUpdateModel();
   const discoverModels = useDiscoverModels();
@@ -1034,6 +1043,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
   const [locality, setLocality] = useState<"cloud" | "local">(editing?.locality ?? "cloud");
   const [displayName, setDisplayName] = useState(editing?.displayName ?? "");
   const [usedByCopilot, setUsedByCopilot] = useState(editing?.usedByCopilot ?? false);
+  const [usedForDecisions, setUsedForDecisions] = useState(editing?.usedForDecisions ?? false);
   const [capability, setCapability] = useState<ModelCapability>(editing?.capability ?? "chat");
   const [supportsVision, setSupportsVision] = useState(editing?.supportsVision ?? false);
   const [maxTokens, setMaxTokens] = useState(
@@ -1065,6 +1075,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
   const [tierBalanced, setTierBalanced] = useState(editing?.autoTiers?.balanced ?? "");
   const [tierStrong, setTierStrong] = useState(editing?.autoTiers?.strong ?? "");
   const [autoShadowOnly, setAutoShadowOnly] = useState(editing?.autoShadowOnly ?? false);
+  const [autoDecisionShadow, setAutoDecisionShadow] = useState(editing?.autoDecisionShadow ?? true);
   const [autoCascadeVerify, setAutoCascadeVerify] = useState(editing?.autoCascadeVerify ?? false);
   const [autoPreferenceRouter, setAutoPreferenceRouter] = useState(
     editing?.autoPreferenceRouter ?? false,
@@ -1072,12 +1083,18 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
 
   const effectiveProvider = provider || providers[0]?.canonical || "";
   const isAuto = isAutoProvider(effectiveProvider);
-  const speechCapable = supportsSpeech(effectiveProvider);
-  // A speech model is never a chat or Copilot model (the server refuses it).
+  // A decision provider (oc8.decide) only ever serves decision models.
+  const decisionProvider =
+    providers.find((p) => p.canonical === effectiveProvider)?.decision === true;
+  const speechCapable = !decisionProvider && supportsSpeech(effectiveProvider);
+  // A speech or decision model is never a chat or Copilot model (the server
+  // refuses it).
   const speech = speechCapable && capability !== "chat";
-  const capabilityFields: Partial<ModelWriteBody> = speechCapable
-    ? { capability, ...(speech ? { usedByCopilot: false, chatEnabled: false } : {}) }
-    : {};
+  const capabilityFields: Partial<ModelWriteBody> = decisionProvider
+    ? { capability: "decision", usedByCopilot: false, chatEnabled: false, usedForDecisions }
+    : speechCapable
+      ? { capability, ...(speech ? { usedByCopilot: false, chatEnabled: false } : {}) }
+      : {};
   const suggestion = useReasoningSupport(
     editing ? "" : effectiveProvider,
     editing ? "" : modelTag.trim(),
@@ -1159,6 +1176,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
         usedByCopilot,
         autoTiers,
         autoShadowOnly,
+        autoDecisionShadow,
         autoCascadeVerify,
         autoPreferenceRouter,
       };
@@ -1327,6 +1345,27 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
             </select>
           </label>
 
+          {!isAuto && decisionProvider && (
+            <label className="block">
+              <span className="mb-1 block text-[10px] uppercase tracking-widest text-muted-foreground">
+                {t("Capability", "Fähigkeit")}
+              </span>
+              <select
+                value="decision"
+                disabled
+                className="w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
+              >
+                <option value="decision">{t("Decision", "Entscheidung")}</option>
+              </select>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {t(
+                  "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents.",
+                  "Beantwortet Ja/Nein-, Auswahl- und Bewertungsfragen mit einer Konfidenz, zum Beispiel Trigger-Bedingungen. Nie für Chats oder Agenten.",
+                )}
+              </p>
+            </label>
+          )}
+
           {!isAuto && speechCapable && (
             <label className="block">
               <span className="mb-1 block text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -1454,6 +1493,23 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                     </span>
                   </span>
                 </label>
+                {/* Only with a decision model: without one there is nothing to compare. */}
+                {hasDecisionModel && (
+                  <label className="flex items-start gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={autoDecisionShadow}
+                      onChange={(e) => setAutoDecisionShadow(e.target.checked)}
+                    />
+                    <span className="font-medium">
+                      {t(
+                        "Compare decision-model routing before using it",
+                        "Routing per Entscheidungsmodell erst vergleichen",
+                      )}
+                    </span>
+                  </label>
+                )}
               </div>
 
               <label className="flex items-center gap-2 text-sm">
@@ -1467,7 +1523,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
             </>
           ) : (
             <>
-              {!editing && !manualMode && (
+              {!editing && !manualMode && !decisionProvider && (
                 <button
                   type="button"
                   onClick={fetchModels}
@@ -1548,6 +1604,14 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                   <option value="cloud">{t("Cloud", "Cloud")}</option>
                   <option value="local">{t("Local", "Lokal")}</option>
                 </select>
+                {decisionProvider && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {t(
+                      "Local only counts if the address is in your own network.",
+                      "Lokal gilt nur, wenn die Adresse in Ihrem eigenen Netz liegt.",
+                    )}
+                  </p>
+                )}
               </label>
 
               {!showPicker && (
@@ -1559,7 +1623,18 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                     onChange={setDisplayName}
                   />
 
-                  {!speech && (
+                  {decisionProvider && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={usedForDecisions}
+                        onChange={(e) => setUsedForDecisions(e.target.checked)}
+                      />
+                      {t("Use this model for decisions", "Dieses Modell für Entscheidungen nutzen")}
+                    </label>
+                  )}
+
+                  {!speech && !decisionProvider && (
                     <>
                       <label className="flex items-center gap-2 text-sm">
                         <input
@@ -1711,8 +1786,15 @@ type WizardStep = 1 | 2 | 3;
 export function AddProviderWizard({
   onClose,
   onCreated,
+  includeDecision = false,
+  hasDecisionModel = false,
 }: {
   onClose: () => void;
+  /** Also offer decision providers (oc8.decide); their model is created as a
+   * decision model. Off where the wizard picks a chat or agent model. */
+  includeDecision?: boolean;
+  /** The tenant already has a decision model: a new one does not replace it. */
+  hasDecisionModel?: boolean;
   /** Called with the newly created model right before onClose -- lets a
    * caller (e.g. onboarding's AgentModelStep) select it immediately instead
    * of waiting for the models list to refetch. */
@@ -1771,6 +1853,15 @@ export function AddProviderWizard({
         locality,
         displayName: displayName.trim() || undefined,
         credentialId: credentialId || undefined,
+        ...(provider.decision
+          ? {
+              capability: "decision" as const,
+              chatEnabled: false,
+              usedByCopilot: false,
+              // The tenant's first decision model is the one decisions use.
+              ...(hasDecisionModel ? {} : { usedForDecisions: true }),
+            }
+          : {}),
       });
       toast.success(t(`${modelTag} added`, `${modelTag} hinzugefügt`), {
         description: t(
@@ -1847,7 +1938,7 @@ export function AddProviderWizard({
                 </div>
               )}
               {providers
-                .filter((p) => p.canonical !== AUTO_PROVIDER)
+                .filter((p) => p.canonical !== AUTO_PROVIDER && (includeDecision || !p.decision))
                 .map((p) => {
                   const active = canonical === p.canonical;
                   const isLocal = p.locality === "local";
@@ -1953,16 +2044,18 @@ export function AddProviderWizard({
                 </label>
               )}
 
-              <button
-                type="button"
-                onClick={fetchModels}
-                disabled={discoverModels.isPending}
-                className="w-full rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground transition hover:border-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {discoverModels.isPending
-                  ? t("Fetching models…", "Modelle werden geladen …")
-                  : t("Fetch available models", "Verfügbare Modelle laden")}
-              </button>
+              {!provider.decision && (
+                <button
+                  type="button"
+                  onClick={fetchModels}
+                  disabled={discoverModels.isPending}
+                  className="w-full rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground transition hover:border-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {discoverModels.isPending
+                    ? t("Fetching models…", "Modelle werden geladen …")
+                    : t("Fetch available models", "Verfügbare Modelle laden")}
+                </button>
+              )}
 
               <label className="block">
                 <span className="mb-1 block text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -2002,6 +2095,14 @@ export function AddProviderWizard({
                   <option value="cloud">{t("Cloud", "Cloud")}</option>
                   <option value="local">{t("Local", "Lokal")}</option>
                 </select>
+                {provider.decision && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {t(
+                      "Local only counts if the address is in your own network.",
+                      "Lokal gilt nur, wenn die Adresse in Ihrem eigenen Netz liegt.",
+                    )}
+                  </p>
+                )}
               </label>
 
               <Field

@@ -42,6 +42,9 @@ async def test_list_providers_returns_every_canonical() -> None:
                 # it is authorised by a per-connection login, not an env key.
                 "openai_chatgpt": "cloud",
                 "ollama": "local",
+                # Decision providers (`oc8.decide`): decision models only.
+                "typesafe": "cloud",
+                "decision_compatible": "cloud",
                 "auto": "cloud",
             }
             assert all("available" in p for p in r.json())
@@ -565,6 +568,16 @@ async def test_create_auto_model_with_tiers(app_session: AppSessionFactory) -> N
             assert body["autoPreferenceExamples"] == [
                 {"text": "security audit", "needs_strong": True},
             ]
+            # A new Auto config compares decision-model routing first.
+            assert body["autoDecisionShadow"] is True
+            r = await client.patch(
+                f"/api/v1/models/{body['id']}",
+                json={"provider": "auto", "model": "router", "autoDecisionShadow": False},
+                headers=headers,
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["autoDecisionShadow"] is False
+            assert r.json()["autoShadowOnly"] is True
 
             # Nested auto target rejected
             nested = await client.post(

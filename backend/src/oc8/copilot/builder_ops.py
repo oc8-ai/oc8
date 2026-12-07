@@ -313,6 +313,7 @@ FLAT_FIELDS: Final = frozenset(
         "eventSource",
         "eventType",
         "eventConfig",
+        "precondition",
         "taskText",
         "systems",
         "limits",
@@ -410,10 +411,15 @@ def flat_operations(
     if _given(fields.get("eventConfig")) and not names_event:
         # Settings for no event: refused, never silently dropped.
         raise BuilderInvalid("event_config_without_event", len(ops))
+    if _given(fields.get("precondition")) and not names_event:
+        # A condition only an event's summary is checked against.
+        raise BuilderInvalid("precondition_without_event", len(ops))
     if names_event:
         settings = (
             {"eventConfig": fields["eventConfig"]} if _given(fields.get("eventConfig")) else {}
         )
+        if _given(fields.get("precondition")):
+            settings["precondition"] = fields["precondition"]
         follow(
             "trigger.create",
             kind="event",

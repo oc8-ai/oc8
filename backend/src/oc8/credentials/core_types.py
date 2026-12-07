@@ -60,6 +60,25 @@ CORE_CREDENTIAL_TYPES["openai_compatible_api_key"] = _provider_key_type(
     ],
 )
 
+# Decision providers (`oc8.decide`, `modelrouter.registry.DECISION_PROVIDERS`):
+# their keys live in the same credential shape as the chat providers'.
+CORE_CREDENTIAL_TYPES["typesafe_api_key"] = _provider_key_type("typesafe", "TypeSafe (Jev)")
+CORE_CREDENTIAL_TYPES["decision_compatible_api_key"] = CredentialTypeSpec(
+    name="decision_compatible_api_key",
+    display_name="Self-hosted decision model",
+    fields=[
+        SetupFieldSpec(
+            key="base_url",
+            label="Server URL",
+            kind="url",
+            placeholder="http://decisions.internal:8000",
+            help="The address of a server that speaks Jev's API, such as Laya.",
+        ),
+        # Optional: a self-hosted server may run without a key.
+        SetupFieldSpec(key="api_key", label="API key", kind="password", required=False),
+    ],
+)
+
 # ChatGPT subscription auth (design: docs/superpowers/specs/2026-08-26-
 # chatgpt-subscription-auth-design.md). Deliberately NOT built from
 # _provider_key_type -- this credential holds no user-typed secret field

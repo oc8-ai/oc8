@@ -103,6 +103,7 @@ oc8:
 | `oc8.sandboxUser` | User the isolated runtime runs as; `1000:1000` for the `agent-isolated` images |
 | `oc8.agentRuntime.*` | Isolated runtime image, `memLimit`, `cpuLimit`, `pidsLimit`, `features` (empty = backend defaults) |
 | `oc8.extraEnv` | Extra `OC8_*` environment variables for every backend process |
+| `oc8.decision.*` | Decision models: `localEndpoints` (self-hosted servers approved as local, empty = none), `maxConcurrency`, `pollBudgetSeconds`, `pushBudgetSeconds` (unset = backend defaults 4, 30, 5) |
 
 See `values.yaml` for the full list.
 

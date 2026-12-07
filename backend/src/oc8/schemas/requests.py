@@ -308,11 +308,15 @@ class ModelConfigWrite(CamelModel):
     used_by_copilot: bool | None = None
     #: Whether members may pick this model in a chat. None leaves it unchanged.
     chat_enabled: bool | None = None
-    #: What the model is for: a chat model, or a speech model (dictation /
-    #: reading answers aloud, `oc8.modelrouter.speech`). A speech model is
-    #: never offered to a chat. On create None means "chat"; on update None
+    #: What the model is for: a chat model, a speech model (dictation /
+    #: reading answers aloud, `oc8.modelrouter.speech`) or a decision model
+    #: (`oc8.decide`, a decision provider only). Neither of the last two is
+    #: ever offered to a chat. On create None means "chat"; on update None
     #: leaves it unchanged.
-    capability: Literal["chat", "speech_to_text", "text_to_speech"] | None = None
+    capability: Literal["chat", "speech_to_text", "text_to_speech", "decision"] | None = None
+    #: Decision models only: true makes this the organisation's decision
+    #: model, false clears that when it is this one. None leaves it unchanged.
+    used_for_decisions: bool | None = None
     #: Whether this model can think, so a reasoning level is sent to it at all.
     #: On create, None takes the provider's declaration (`ProviderEntry.
     #: supports_reasoning`); on update, None leaves it unchanged.
@@ -327,6 +331,10 @@ class ModelConfigWrite(CamelModel):
     #: Auto-router: log the complexity choice but always enforce balanced
     #: (or latched) until operators trust the policy.
     auto_shadow_only: bool | None = None
+    #: Auto-router: with a decision model, score each turn with it but route on
+    #: the keyword estimate and only record the decided tier. New Auto
+    #: configs start with it on.
+    auto_decision_shadow: bool | None = None
     #: Auto-router phase-2: after a cheap final answer, escalate once if the
     #: text looks uncertain / too short.
     auto_cascade_verify: bool | None = None
@@ -712,6 +720,11 @@ class CreateTriggerRequest(CamelModel):
     event_config: dict[str, Any] | None = Field(default=None, max_length=16)
     #: What a person calls it, to tell several triggers on one event apart.
     name: str | None = Field(default=None, max_length=200)
+    #: An event a capa polls or pushes only: "Only start if ...", checked on
+    #: each event's summary. At most 1,000 characters once stripped
+    #: (`triggers.service.clean_precondition`, a 422 past it); the raw text
+    #: at most 4,000.
+    precondition: str | None = Field(default=None, max_length=4000)
 
 
 class UpdateTriggerRequest(CamelModel):
@@ -728,6 +741,8 @@ class UpdateTriggerRequest(CamelModel):
     event_target_oauth_connection_id: uuid.UUID | None = None
     #: A new name; empty removes it, omitted keeps it.
     name: str | None = Field(default=None, max_length=200)
+    #: A new precondition; empty removes it, omitted keeps it.
+    precondition: str | None = Field(default=None, max_length=4000)
 
 
 class CreateSecretRequest(CamelModel):

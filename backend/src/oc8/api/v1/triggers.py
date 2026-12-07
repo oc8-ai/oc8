@@ -48,6 +48,7 @@ from oc8.schemas.dto import (
 from oc8.schemas.requests import CreateTriggerRequest, UpdateTriggerRequest
 from oc8.triggers.service import (
     InvalidTriggerConfig,
+    clean_precondition,
     create_trigger,
     delete_trigger,
     get_trigger,
@@ -211,6 +212,7 @@ def _dto_with(
             str(t.event_target_oauth_connection_id) if t.event_target_oauth_connection_id else None
         ),
         event_config=dict(t.event_config or {}),
+        precondition=t.precondition,
         poll_status=_poll_status(t, cursors),
         last_skip_reason=t.last_skip_reason,
     )
@@ -246,6 +248,13 @@ async def _changes_what_runs(db: DbSession, trigger: m.Trigger, body: UpdateTrig
         except (InvalidTriggerConfig, ValueError):
             return True
         if target != LoginTarget.of_trigger(trigger) or config != await saved_settings(db, trigger):
+            return True
+    if body.precondition is not None:
+        # Which events start a run under the owner's account changes too.
+        try:
+            if clean_precondition(body.precondition) != trigger.precondition:
+                return True
+        except InvalidTriggerConfig:
             return True
     return (
         (body.task_text is not None and body.task_text != trigger.task_text)
@@ -554,6 +563,7 @@ async def create_agent_trigger(
             event_target=target,
             event_config=body.event_config,
             name=body.name,
+            precondition=body.precondition,
         )
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
@@ -658,6 +668,7 @@ async def update_agent_trigger(
             event_target_credential_id=body.event_target_credential_id,
             event_target_oauth_connection_id=body.event_target_oauth_connection_id,
             name=body.name,
+            precondition=body.precondition,
         )
     except InvalidTriggerConfig as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc

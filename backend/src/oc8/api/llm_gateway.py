@@ -46,7 +46,7 @@ from oc8.modelrouter.fallback import limit_reason, stream_completion_with_fallba
 from oc8.modelrouter.http_errors import describe_upstream_error, explain_upstream_error
 from oc8.modelrouter.router import ClassificationViolation, TenantKeyRequired
 from oc8.modelrouter.sampling import resolve_params
-from oc8.modelrouter.speech import NotAChatModel, is_speech_model
+from oc8.modelrouter.speech import NotAChatModel, not_a_chat_model
 from oc8.modelrouter.types import CompletionChunk, CompletionResult, Usage
 
 logger = logging.getLogger(__name__)
@@ -312,7 +312,7 @@ async def _prepare(
     pinned_model_id = pinned_model_config_id(caller.pinned)
     model_config = await db.get(m.ModelConfig, pinned_model_id) if pinned_model_id else None
     settings = get_settings()
-    if model_config is not None and is_speech_model(model_config):
+    if model_config is not None and not_a_chat_model(model_config):
         # Before any stream starts: a 409 the harness can read, not an
         # in-band error after a 200. The router refuses it too (`NotAChatModel`).
         raise HTTPException(status.HTTP_409_CONFLICT, _SPEECH_PINNED)
@@ -1315,7 +1315,9 @@ async def _responses_sse(
         )
 
 
-_SPEECH_PINNED = "this agent's version runs on a speech model, which cannot answer a chat"
+_SPEECH_PINNED = (
+    "this agent's version runs on a speech or decision model, which cannot answer a chat"
+)
 
 
 @router.get("/v1/models")

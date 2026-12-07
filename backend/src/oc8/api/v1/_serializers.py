@@ -628,7 +628,10 @@ def _dict_or_none(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) and value else None
 
 
-def model_to_dto(mc: m.ModelConfig, assigned_to: list[str]) -> ModelDTO:
+def model_to_dto(
+    mc: m.ModelConfig, assigned_to: list[str], *, decision_model_id: str | None = None
+) -> ModelDTO:
+    """`decision_model_id` is `Organization.settings["decision_model_id"]`."""
     health: dict[str, Any] = mc.health or {}
     cost: dict[str, Any] = mc.cost_meta or {}
     params = mc.params or {}
@@ -664,6 +667,7 @@ def model_to_dto(mc: m.ModelConfig, assigned_to: list[str]) -> ModelDTO:
         # Same INSERT-time default caveat as above; the column defaults to on.
         chat_enabled=mc.chat_enabled is not False,
         capability=capability_of(mc),
+        used_for_decisions=decision_model_id is not None and decision_model_id == str(mc.id),
         # Same INSERT-time default caveat; the column defaults to off.
         supports_reasoning=bool(mc.supports_reasoning),
         credential_id=str(mc.credential_id) if mc.credential_id else None,
@@ -671,6 +675,7 @@ def model_to_dto(mc: m.ModelConfig, assigned_to: list[str]) -> ModelDTO:
         health_checked_at=health.get("checkedAt"),
         auto_tiers=auto_tiers,
         auto_shadow_only=bool(params.get("shadow_only")),
+        auto_decision_shadow=bool(params.get("decision_shadow", True)),
         auto_cascade_verify=bool(params.get("cascade_verify")),
         auto_preference_router=bool(params.get("preference_router")),
         auto_preference_examples=examples if isinstance(examples, list) else None,

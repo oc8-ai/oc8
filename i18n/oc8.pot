@@ -725,6 +725,9 @@ msgstr ""
 msgid "Answers to the questions"
 msgstr ""
 
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
 msgid "Any origin"
 msgstr ""
 
@@ -1361,6 +1364,9 @@ msgstr ""
 msgid "Checked a colleague"
 msgstr ""
 
+msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
+msgstr ""
+
 msgid "Checked oc8 and the plan"
 msgstr ""
 
@@ -1532,6 +1538,9 @@ msgstr ""
 msgid "Compare"
 msgstr ""
 
+msgid "Compare decision-model routing before using it"
+msgstr ""
+
 msgid "Complete it under Settings → Connections."
 msgstr ""
 
@@ -1548,6 +1557,12 @@ msgid "Complexity router — picks among the tier models you configure (fast / b
 msgstr ""
 
 msgid "Condense this conversation into a decision record."
+msgstr ""
+
+msgid "Condition"
+msgstr ""
+
+msgid "Condition not met"
 msgstr ""
 
 msgid "Conditions"
@@ -3905,6 +3920,9 @@ msgstr ""
 msgid "local model"
 msgstr ""
 
+msgid "Local only counts if the address is in your own network."
+msgstr ""
+
 msgid "Locality"
 msgstr ""
 
@@ -4976,6 +4994,9 @@ msgstr ""
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
 
+msgid "Only if: {text}"
+msgstr ""
+
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr ""
 
@@ -4983,6 +5004,9 @@ msgid "Only on-prem models are offered: this deployment routes every embedding t
 msgstr ""
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
+
+msgid "Only start if …"
 msgstr ""
 
 msgid "Only the beginning of the answer is shown."
@@ -8151,6 +8175,9 @@ msgid "Use the code by email instead"
 msgstr ""
 
 msgid "use the department's"
+msgstr ""
+
+msgid "Use this model for decisions"
 msgstr ""
 
 msgid "Use this model for the Copilot"

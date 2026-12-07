@@ -85,7 +85,7 @@ from oc8.departments.personal import (
     ensure_personal_capacity,
     withholds_content_from_trail,
 )
-from oc8.modelrouter.speech import is_speech_model
+from oc8.modelrouter.speech import not_a_chat_model
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_manual_only_compatible,
@@ -414,11 +414,11 @@ async def create_agent(
         _refuse_unenforceable_thresholds(checked.unenforceable)
         narrowing = checked.narrowing
 
-    if body.model_config_id is not None and is_speech_model(
+    if body.model_config_id is not None and not_a_chat_model(
         await db.get(m.ModelConfig, body.model_config_id)
     ):
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "a speech model cannot run an agent"
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "a speech or decision model cannot run an agent"
         )
 
     principal = actor.principal
@@ -927,9 +927,9 @@ async def switch_model(
     mc = await db.get(m.ModelConfig, body.model_config_id)
     if mc is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "unknown model config")
-    if is_speech_model(mc):
+    if not_a_chat_model(mc):
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "a speech model cannot run an agent"
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "a speech or decision model cannot run an agent"
         )
     # Unlike triggers.py's create/update guard calls (which must run AFTER
     # their own flush, because they check a Trigger row the request itself
@@ -1755,10 +1755,10 @@ async def rollback_agent_version(
         )
 
     restored_model = pinned_model_config_id(payload)
-    if restored_model is not None and is_speech_model(await db.get(m.ModelConfig, restored_model)):
+    if restored_model is not None and not_a_chat_model(await db.get(m.ModelConfig, restored_model)):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "this version runs on a model that is now a speech model; a speech model "
+            "this version runs on a model that is now a speech or decision model, which "
             "cannot run an agent",
         )
     if restored_model != agent.model_config_id:

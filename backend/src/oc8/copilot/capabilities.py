@@ -74,7 +74,7 @@ from oc8.copilot.guardrail_interpret import (
     attributes_for_function,
     parse_conditions,
 )
-from oc8.modelrouter.speech import is_speech_model
+from oc8.modelrouter.speech import not_a_chat_model
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_manual_only_compatible,
@@ -92,6 +92,7 @@ from oc8.runtime.registry import (
 from oc8.triggers.service import (
     InvalidTriggerConfig,
     PolledTargetMissing,
+    clean_precondition,
     create_trigger,
     polled_event_target,
 )
@@ -135,6 +136,10 @@ class TriggerCreate(_Operation):
         ]
         | None
     ) = Field(default=None, max_length=16)
+    #: kind event only: "Only start if ...", checked on each event's summary
+    #: before its run starts. The trigger API's rule (`clean_precondition`),
+    #: the raw text at most 4,000 characters.
+    precondition: str | None = Field(default=None, max_length=4000)
 
     @field_validator("timezone")
     @classmethod
@@ -142,6 +147,17 @@ class TriggerCreate(_Operation):
         # Refused when proposed, not only when applied: the person confirms
         # a card that names the zone.
         return valid_timezone(value) if value else None
+
+    @field_validator("precondition")
+    @classmethod
+    def _clean_precondition(cls, value: str | None) -> str | None:
+        return clean_precondition(value)
+
+    @model_validator(mode="after")
+    def _precondition_on_an_event(self) -> TriggerCreate:
+        if self.precondition is not None and self.kind != "event":
+            raise ValueError("only an event trigger can have a condition")
+        return self
 
 
 class PluginEnable(_Operation):
@@ -806,6 +822,7 @@ async def apply_operation(
                 created_by_member_id=actor_member_id,
                 event_target=target,
                 event_config=operation.eventConfig,
+                precondition=operation.precondition,
             )
         except SubscriptionModelNotManualOnly as exc:
             # A ChatGPT-subscription-backed agent may not be given an
@@ -1161,8 +1178,8 @@ async def apply_operation(
         if agent is None or agent.deleted_at is not None:
             raise InvalidOperation()
         mc = await db.get(m.ModelConfig, operation.modelConfigId)
-        if mc is None or is_speech_model(mc):
-            # A speech model cannot run an agent.
+        if mc is None or not_a_chat_model(mc):
+            # A speech or decision model cannot run an agent.
             raise InvalidOperation()
         try:
             await assert_manual_only_compatible(db, agent_id=agent.id, model_config_id=mc.id)
