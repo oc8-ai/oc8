@@ -138,7 +138,7 @@ def _reachable(run: m.FlowRun, stage: Stage, emitted: set[str]) -> tuple[bool, b
     return any(hit), all(dead)
 
 
-async def _end_run(db: AsyncSession, run: m.FlowRun, status: str) -> None:
+async def end_run(db: AsyncSession, run: m.FlowRun, status: str) -> None:
     run.status = status
     run.current_stages = []
     await db.flush()
@@ -200,7 +200,7 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
                 changed = True
     run.current_stages = [s.id for s in spec.stages if _status(run, s.id) in OPEN]
     if not run.current_stages:
-        await _end_run(db, run, _end_status(run, spec))
+        await end_run(db, run, _end_status(run, spec))
     else:
         await db.flush()
     return to_fire
@@ -255,7 +255,7 @@ async def _apply_outcome(
     set_stage(run, stage.id, **fields)
     if outcome == "failed" and not _handled(spec, f"{stage.id}.failed"):
         await _stop_open_stages(db, run, spec)
-        await _end_run(db, run, "failed")
+        await end_run(db, run, "failed")
         return
     await _advance(db, run, spec)
 

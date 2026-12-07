@@ -17,7 +17,7 @@ from oc8 import models as m
 from oc8.authz.permissions import RUN_START
 from oc8.batches import driver
 from oc8.collab import flow_agent_stage
-from oc8.collab.flow_context import FLOW_SOURCE, stage_state
+from oc8.collab.flow_context import FLOW_SOURCE, STARTER_TOKEN_ROLE_KEY, stage_state
 from oc8.collab.flow_engine import start_flow_run
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.config import get_settings
@@ -487,3 +487,82 @@ async def test_batch_hook_still_records_rows(
     await _transition(app_session, batch_run, RunState.RUNNING, RunState.DONE)
     assert batch_recorded == [batch_run.id]
     assert flow_recorded == []
+
+
+async def test_agent_stage_runs_for_role_less_starter_with_token_role(
+    app_session: AppSessionFactory,
+) -> None:
+    """A member without an assigned role holds what their token's role grants:
+    the role captured at start lets their stage run; without it, it fails
+    closed."""
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = m.OrgMember(tenant_id=agent.tenant_id, subject="ben", subject_uuid=uuid.uuid4())
+        db.add(member)
+        await db.flush()
+        spec = _spec(agent.department_id, _agent_stage("rate", agent.id))
+        with_role = await _flow_run(
+            db,
+            agent,
+            spec,
+            started_by=member.id,
+            **{STARTER_TOKEN_ROLE_KEY: "operator", "customer": "ACME"},
+        )
+        without = await _flow_run(db, agent, spec, started_by=member.id, customer="ACME")
+    await flow_agent_stage.wait_idle()
+
+    with_role = await _reload(app_session, with_role)
+    assert stage_state(with_role, "rate")["status"] == "running"
+    agent_run = await _stage_run(app_session, with_role, "rate")
+    assert agent_run.context["on_behalf_of"] == str(member.id)
+    assert STARTER_TOKEN_ROLE_KEY not in agent_run.context
+    without = await _reload(app_session, without)
+    assert stage_state(without, "rate")["status"] == "failed"
+    assert "may not start" in stage_state(without, "rate")["error"]
+
+
+async def test_agent_stage_fails_when_starter_left(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        spec = _spec(agent.department_id, _agent_stage("rate", agent.id))
+        run = await _flow_run(db, agent, spec, started_by=member.id)
+        # The starter leaves between the flow's start and the stage's firing.
+        member.deleted_at = dt.datetime.now(dt.UTC)
+    await flow_agent_stage.wait_idle()
+
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"] == flow_agent_stage.STARTER_GONE
+    assert run.status == "failed"
+
+
+async def test_agent_stage_fails_when_its_flow_version_vanished(
+    app_session: AppSessionFactory,
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        spec = _spec(agent.department_id, _agent_stage("rate", agent.id))
+        run = await _flow_run(db, agent, spec, started_by=member.id)
+        version = await db.get(m.FlowVersion, run.flow_version_id)
+        await db.delete(version)
+    await flow_agent_stage.wait_idle()
+
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"] == flow_agent_stage.VERSION_GONE
+    assert run.status == "failed"
+
+
+async def test_reach_check_names_a_pending_hire_agent(app_session: AppSessionFactory) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Agent, agent.id)
+        assert live is not None
+        live.status = "pending_approval"
+        member = await _starter(db, agent)
+        reasons = await flow_agent_stage.check_start_reach(
+            db, member_id=member.id, agent_ids=[agent.id]
+        )
+    assert reasons == [f"The agent '{agent.name}' is awaiting hire approval"]

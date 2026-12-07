@@ -13,6 +13,11 @@ from oc8.batches.template import PLACEHOLDER
 FLOW_SOURCE = "flow"
 #: Context key naming the flow run and stage an agent-stage run works for.
 FLOW_STAGE_KEY = "flow_stage"
+#: Reserved flow-run context key holding the starter's token role, captured
+#: by the start route from the starter's own live token. Agent stages pass it
+#: to the reach check: a member without an assigned role holds only what
+#: their token's role grants, and storage cannot answer that.
+STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
 
 #: The longest rendered instruction; callers fail the stage past it.
 MAX_INSTRUCTION_CHARS = 2000

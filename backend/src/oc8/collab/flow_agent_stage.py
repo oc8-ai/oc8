@@ -34,13 +34,14 @@ from oc8.collab.flow_context import (
     FLOW_SOURCE,
     FLOW_STAGE_KEY,
     MAX_INSTRUCTION_CHARS,
+    STARTER_TOKEN_ROLE_KEY,
     flow_stage_of,
     render,
     set_stage,
     stage_state,
 )
-from oc8.collab.flow_engine import FlowError, record_outcome
-from oc8.collab.flow_spec import FlowSpec, Stage, parse_flow_spec
+from oc8.collab.flow_engine import FlowError, end_run, record_outcome
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,8 @@ STARTER_GONE = "The member who started the flow is no longer a member"
 RUN_VANISHED = "The stage's run no longer exists"
 RUN_STOPPED = "The stage's run was stopped"
 RUN_FAILED = "The stage's run failed"
+VERSION_GONE = "The flow's version no longer exists"
+STAGE_GONE = "The stage is no longer part of the flow"
 #: A stage `running` without a run this long after firing lost its start;
 #: housekeeping starts it again.
 START_GRACE = dt.timedelta(minutes=2)
@@ -96,14 +99,21 @@ async def _agent_refusal(
 
 
 async def check_start_reach(
-    db: AsyncSession, *, member_id: uuid.UUID, agent_ids: list[uuid.UUID]
+    db: AsyncSession,
+    *,
+    member_id: uuid.UUID,
+    agent_ids: list[uuid.UUID],
+    token_role: str | None = None,
 ) -> list[str]:
     """Why the member `member_id` may not start each of `agent_ids`; empty
     when they may start them all.
 
-    The member's authority and departments are rebuilt from their stored row
-    (no token is at hand when a stage fires), then asked the question the run
-    route asks: `agents.repo.agent_runnable_in` on their `run:start` reach.
+    The member's authority and departments are rebuilt from their stored row,
+    then asked the question the run route asks: `agents.repo.agent_runnable_in`
+    on their `run:start` reach. `token_role` is the one term storage cannot
+    answer (a member with no assigned role holds what their token's role
+    grants); pass it only when it is THIS member's token, captured when they
+    started the flow. Without it the row terms alone apply -- fail closed.
     """
     from oc8.agents.repo import agent_runnable_in, start_reach
     from oc8.authz.authority import authority_for_member
@@ -112,17 +122,17 @@ async def check_start_reach(
     member = await db.get(m.OrgMember, member_id, populate_existing=True)
     if member is None or member.deleted_at is not None:
         return [STARTER_GONE]
-    authority = await authority_for_member(db, member)
-    scope = await scope_for_member(db, member)
+    authority = await authority_for_member(db, member, token_role=token_role)
+    scope = await scope_for_member(db, member, token_role=token_role)
     reach = await start_reach(db, authority=authority, scope=scope)
     reasons: list[str] = []
     for agent_id in agent_ids:
         agent = await db.get(m.Agent, agent_id, populate_existing=True)
-        if agent is None:
-            reasons.append(f"The agent {agent_id} does not exist")
-        elif agent.deleted_at is not None:
-            reasons.append(f"The agent '{agent.name}' was archived")
+        refusal = await _agent_refusal(db, agent, agent_id)
+        if refusal is not None:
+            reasons.append(refusal)
         elif not agent_runnable_in(reach, agent):
+            assert agent is not None  # _agent_refusal
             reasons.append(
                 f"The member who started the flow may not start the agent '{agent.name}'"
             )
@@ -162,6 +172,17 @@ async def _fail(
     await record_outcome(
         db, flow_run_id=flow_run_id, stage_id=stage_id, outcome="failed", error=error
     )
+    locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
+    if (
+        locked is not None
+        and locked.status == "running"
+        and stage_state(locked, stage_id).get("status") == "running"
+    ):
+        # The engine could not settle it: without its version, or with the
+        # stage gone from it, there is no spec to settle by. Nothing can
+        # advance the run any more, so it ends as failed rather than hang.
+        set_stage(locked, stage_id, status="failed", error=error)
+        await end_run(db, locked, "failed")
     await db.commit()
     await _rebind(db, tenant_id)
 
@@ -184,8 +205,12 @@ async def _run_context(
         return refusal
     if run.started_by is None:
         return NO_STARTER
+    token_role = run.context.get(STARTER_TOKEN_ROLE_KEY)
     reasons = await check_start_reach(
-        db, member_id=run.started_by, agent_ids=[stage.agent.agent_id]
+        db,
+        member_id=run.started_by,
+        agent_ids=[stage.agent.agent_id],
+        token_role=token_role if isinstance(token_role, str) else None,
     )
     if reasons:
         return reasons[0]
@@ -228,10 +253,16 @@ async def _start_stage(
         return
     version = await db.get(m.FlowVersion, run.flow_version_id)
     if version is None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, VERSION_GONE)
         return
-    spec = parse_flow_spec(version.spec)
+    try:
+        spec = parse_flow_spec(version.spec)
+    except FlowSpecError as exc:
+        await _fail(db, tenant_id, flow_run_id, stage_id, f"The flow's spec is invalid: {exc}")
+        return
     stage = next((s for s in spec.stages if s.id == stage_id), None)
     if stage is None or stage.agent is None:
+        await _fail(db, tenant_id, flow_run_id, stage_id, STAGE_GONE)
         return
     context = await _run_context(db, run, version, spec, stage)
     if isinstance(context, str):
