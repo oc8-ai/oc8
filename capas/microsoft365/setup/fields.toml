@@ -49,6 +49,15 @@ kind = "text"
 required = false
 help = "The mailbox the Mail, Calendar and Contacts tools work in when a tool call does not name one itself — e.g. info@contoso.com. Leave empty to require every tool call to pass a userId."
 
+# Appended once to every new mail, reply and forward the mail tools write.
+# HTML or plain text. The form field is one line: write a line break as \n.
+[[fields]]
+key = "signature_html"
+label = "Mail signature (optional, HTML or text; \\n for a line break)"
+kind = "text"
+required = false
+help = "Added once at the end of every mail, reply and forward the agent writes, never twice. Plain text or simple HTML (scripts and styles are removed; in HTML write <br> for a line break). The field is one line: in plain text write \\n for a line break, e.g. Best regards\\nAnna Example."
+
 [[fields]]
 key = "site_ids"
 label = "SharePoint site IDs to index (comma-separated)"

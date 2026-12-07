@@ -87,6 +87,7 @@ def test_microsoft_delegated_endpoints_and_scopes() -> None:
         "User.Read",
         "Mail.ReadWrite",
         "Mail.Send",
+        "MailboxSettings.ReadWrite",
         "Calendars.ReadWrite",
         "Files.ReadWrite.All",
         "Sites.Read.All",

@@ -142,7 +142,6 @@ from oc8.agent.run_files import (
     KeptFile,
     RunFiles,
     collect_kept_files,
-    decode_file_paths,
     pin_and_check_file_arguments,
     pin_file_arguments,
     safe_name,
@@ -1265,7 +1264,7 @@ async def _park_held_call(
     an approval of the MERGED call, and the run parked on it. The pending entry
     keeps the merged arguments, so the approved call is the one that runs."""
     file_terms = await held_file_terms(
-        db, files=RunFiles.of(run), arguments=arguments, paths=_call_file_paths(ctx, tool)
+        db, files=RunFiles.of(run), arguments=arguments, paths=_call_file_paths(ctx, tool) or []
     )
     ar = await raise_approval(
         db,
@@ -1346,6 +1345,18 @@ async def _finish_elicitation(
     decisions = await live_decisions(
         db, context=dict(ctx), tenant_id=run.tenant_id, task_id=run.task_id
     )
+    # The answered call is decided with its files pinned and checked, as
+    # /tools decides a new one: an entry parked before file references (or an
+    # answer that names a file) may name one by its name only, and an approval
+    # stands for a file id -- never for whatever carries that name now.
+    file_refusal: str | None = None
+    if conn is not None and tool:
+        await _know_file_arguments(
+            db, run=run, dept=dept, pinned=pinned, conn=conn, ctx=ctx, advertised=advertised
+        )
+        arguments, file_refusal = await _pin_call_files(
+            run, ctx, advertised, arguments, strict=True, connection=conn.name
+        )
     held_sig = _call_sig(ToolCall(id="held", name=tool, arguments=arguments))
     effect, why, on_approval = (
         _held_call_verdict(
@@ -1362,9 +1373,13 @@ async def _finish_elicitation(
             stored=pending,
             decisions=decisions,
         )
-        if conn is not None and tool
-        else ("refuse", "", False)
+        if conn is not None and tool and file_refusal is None
+        else ("refuse", file_refusal or "", False)
     )
+    if (effect == "park" or on_approval) and (
+        unknown := _unknown_files_refusal(ctx, advertised, conn)
+    ):
+        effect, why, on_approval = "refuse", unknown, False
     # A rehearsal never parks a call; should one reach here anyway, it is not
     # run (as the in-process engine's held-call resume).
     held_sim = (
@@ -2014,7 +2029,7 @@ async def _step(
         # run otherwise never sees Jira. Only the listing overlaps: the logins
         # are resolved first, on `db`, because the preamble uses `db` too and
         # a session refuses two operations at once.
-        from oc8.api.mcp_gateway import _connections
+        from oc8.api.mcp_gateway import _connections, listed_connections
 
         tools_fetch: asyncio.Task[Any] | None = None
         if not tool_schemas_raw:
@@ -2100,6 +2115,12 @@ async def _step(
                 # whole, over what the listing merged into the run.
                 ctx["tool_notices"] = listed_notices
         ctx["tool_schemas"] = tool_schemas_raw
+        if tools_fetch is not None:
+            # Beside the schemas, as the tool gateway keeps it: where each
+            # listed tool takes a file (`_call_file_paths`). A run listed
+            # before file references has none, and is listed again at /tools.
+            ctx["tool_file_arguments"] = _file_arguments_of(tool_schemas_raw)
+            ctx["tool_file_connections"] = listed_connections(ctx["tool_routes"])
 
     # A resumed leg's first step: the images the run viewed before the pause
     # (`oc8.runtime.isolated`), as one user message after the resume
@@ -2962,11 +2983,10 @@ async def _step(
 
     # Where each called tool takes a file: the shell hands a /workspace path
     # named there over as a file of the run and passes its id instead.
-    file_arguments = {
-        str(raw["name"]): raw["file_arguments"]
-        for raw in tool_schemas_raw
-        if isinstance(raw, dict) and raw.get("name") and raw.get("file_arguments")
-    }
+    remembered = ctx.get("tool_file_arguments")
+    file_arguments = (
+        remembered if isinstance(remembered, dict) else _file_arguments_of(tool_schemas_raw)
+    )
     return StepResult(
         done=not result.tool_calls and int(ctx["steps"]) <= max_steps,
         text=step_text,
@@ -3506,12 +3526,82 @@ async def put_workspace_file(
     return stored
 
 
-def _call_file_paths(ctx: Mapping[str, Any], advertised: str) -> list[FilePath]:
-    """Where the tool the model called as `advertised` takes a run file."""
-    for raw in ctx.get("tool_schemas", []) or []:
-        if isinstance(raw, dict) and raw.get("name") == advertised:
-            return decode_file_paths(raw.get("file_arguments"))
-    return []
+def _file_arguments_of(schemas: Sequence[Any]) -> dict[str, Any]:
+    """Where each listed tool takes a file, by the name the model sees it
+    under: the record `_call_file_paths` reads."""
+    return {
+        str(raw["name"]): raw["file_arguments"]
+        for raw in schemas
+        if isinstance(raw, dict) and raw.get("name") and raw.get("file_arguments")
+    }
+
+
+def _call_file_paths(
+    ctx: Mapping[str, Any], advertised: str, connection: str | None = None
+) -> list[FilePath] | None:
+    """Where the tool the model called as `advertised` takes a run file --
+    None when that is not known (no record, or one that did not cover
+    `connection`), which is not "takes no file" (the tool gateway's rule)."""
+    from oc8.api.mcp_gateway import _remembered_file_paths
+
+    return _remembered_file_paths(ctx, advertised, connection)
+
+
+def _unknown_files_refusal(
+    ctx: Mapping[str, Any], advertised: str, conn: m.McpConnection | None
+) -> str | None:
+    """The refusal of a call to `conn` whose file arguments are still unknown
+    once listed again, for a call that would be held or run on an approval:
+    an approval must name a file id, never a name. A call that runs at once
+    has its files resolved, and their reach checked, as it is sent."""
+    if conn is None or _call_file_paths(ctx, advertised, conn.name) is not None:
+        return None
+    from oc8.api.mcp_gateway import _unknown_file_arguments
+
+    return _unknown_file_arguments(advertised)
+
+
+async def _know_file_arguments(
+    db: DbSession,
+    *,
+    run: m.AgentRun,
+    dept: m.Department | None,
+    pinned: Mapping[str, Any],
+    conn: m.McpConnection,
+    ctx: dict[str, Any],
+    advertised: str,
+) -> None:
+    """For a run listed before file references, list where its tools take a
+    file again into `ctx` (kept by the caller's write-back), so a file named by
+    its name is pinned and checked like any other run's. Left unknown when
+    `conn` cannot be listed: a strict pin then refuses the call."""
+    if _call_file_paths(ctx, advertised, conn.name) is not None:
+        return
+    relisted = await _relist_file_arguments(db, run=run, dept=dept, pinned=pinned, conn=conn)
+    if relisted is not None:
+        ctx["tool_file_arguments"], ctx["tool_file_connections"] = relisted
+
+
+async def _relist_file_arguments(
+    db: DbSession,
+    *,
+    run: m.AgentRun,
+    dept: m.Department | None,
+    pinned: Mapping[str, Any],
+    conn: m.McpConnection,
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Where the run's tools take a file, and the systems that covers, listed
+    again for a run whose record does not cover `conn`; None when `conn`, the
+    called tool's own system, could not be listed this time either."""
+    from oc8.api.mcp_gateway import _connections, listed_connections
+
+    conns = await _connections(db, run, dept)
+    prepared = await _prepare_connection_tools(db, run=run, dept=dept, conns=conns, pinned=pinned)
+    schemas, routes, _unavailable, _resources, _prompts = await _list_connection_tools(prepared)
+    covered = listed_connections(routes)
+    if conn.name not in covered:
+        return None
+    return _file_arguments_of(schemas), covered
 
 
 async def _pin_call_files(
@@ -3521,6 +3611,7 @@ async def _pin_call_files(
     arguments: dict[str, Any],
     *,
     strict: bool = False,
+    connection: str | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """`arguments` with every file named by its name pinned to its id
     (`pin_file_arguments`), and the refusal when a name names no file or
@@ -3531,8 +3622,10 @@ async def _pin_call_files(
     workspace path the shell did not hand over, or another run's id, is
     refused here rather than held and failed after approval. Lenient
     before the shell has handed its paths over (`/step`)."""
-    paths = _call_file_paths(ctx, advertised)
+    paths = _call_file_paths(ctx, advertised, connection)
     if not paths:
+        # Unknown (None) even after listing again: the caller refuses a call
+        # that would be held or run on an approval (`_unknown_files_refusal`).
         return arguments, None
     files = RunFiles.of(run)
     try:
@@ -3635,8 +3728,17 @@ async def _dispatch_one_tool(
     # A file argument naming a file by its name is pinned to that file's id
     # before anything is decided: the decision, a held approval and the
     # transcript name one file, never "whatever carries this name later".
+    if not is_control_call and conn is not None:
+        await _know_file_arguments(
+            db, run=run, dept=dept, pinned=pinned, conn=conn, ctx=ctx, advertised=body.name
+        )
     pinned_arguments, file_refusal = await _pin_call_files(
-        run, ctx, body.name, tc.arguments, strict=True
+        run,
+        ctx,
+        body.name,
+        tc.arguments,
+        strict=not is_control_call,
+        connection=conn.name if conn is not None and not is_control_call else None,
     )
     tc = ToolCall(id=tc.id, name=tc.name, arguments=pinned_arguments)
 
@@ -3663,10 +3765,15 @@ async def _dispatch_one_tool(
         edition_offer=edition,
         routed=renamed,
     )
-    if file_refusal is not None:
+    if file_refusal is not None and decision.effect is not Effect.DENY:
         # Refused before it is held: an approval of a call that cannot run
         # would only ask a person for nothing.
         decision = Decision(Effect.DENY, file_refusal)
+    #: Set when where this tool takes a file is still unknown: then it is
+    #: never held, and never run on an approval (here, and at the gate below).
+    unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)
+    if file_refusal is None and unknown_files and decision.effect is Effect.REQUIRE_APPROVAL:
+        decision = Decision(Effect.DENY, unknown_files)
     stripped, justification = strip_justification(tc.arguments)
     tc.arguments = stripped
     transcript = list(ctx.get("transcript", []))
@@ -3759,7 +3866,9 @@ async def _dispatch_one_tool(
         )
         tier = gate_verdict.tier
         if gate_verdict.effect == "ask":
-            if approved_call or await _approve():
+            if unknown_files:
+                decision = Decision(Effect.DENY, unknown_files)
+            elif approved_call or await _approve():
                 approved_call = True
                 decision = Decision(Effect.ALLOW, "operator approved")
             elif decisions.get(_call_sig(tc)) == "reject":
@@ -3884,7 +3993,7 @@ async def _dispatch_one_tool(
             db,
             files=RunFiles.of(run),
             arguments=tc.arguments,
-            paths=_call_file_paths(ctx, body.name),
+            paths=_call_file_paths(ctx, body.name) or [],
         )
         ar = await raise_approval(
             db,

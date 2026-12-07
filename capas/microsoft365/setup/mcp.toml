@@ -11,3 +11,5 @@ department_field = "department"
 # secret store.
 [env_fields]
 MICROSOFT365_DEFAULT_USER = "default_user"
+# The mail signature (mcp_bridge/tools/mail.py), plain text or HTML.
+MAIL_SIGNATURE = "signature_html"

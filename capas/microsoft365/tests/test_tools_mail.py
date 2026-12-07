@@ -45,20 +45,37 @@ _evict()
 pytestmark = pytest.mark.asyncio
 
 
-def test_declares_the_eleven_mail_tools() -> None:
+def test_declares_the_mail_tools() -> None:
     names = {t.name for t in TOOLS}
     assert names == {
         "mail_search",
         "mail_get",
         "mail_send",
         "mail_reply",
+        "mail_reply_all",
+        "mail_forward",
         "mail_create_draft",
+        "mail_create_reply_draft",
+        "mail_update_draft",
+        "mail_send_draft",
         "mail_move",
         "mail_delete",
         "mail_list_folders",
+        "mail_list_messages",
+        "mail_get_thread",
         "mail_mark_read",
+        "mail_flag",
+        "mail_categorize",
         "mail_list_attachments",
         "mail_get_attachment",
+        "mail_create_folder",
+        "mail_move_many",
+        "mail_categorize_many",
+        "mail_list_categories",
+        "mail_create_category",
+        "mail_list_rules",
+        "mail_create_rule",
+        "mail_delete_rule",
     }
     assert set(CALL_HANDLERS) == names
 
@@ -144,9 +161,32 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
     seen: list[str] = []
 
     async def record(path: str, *a: object, **k: object) -> dict[str, Any]:
+        if path == "/$batch":
+            # The batch endpoint itself has no mailbox; each request in it does.
+            assert isinstance(a[0], dict)
+            requests = a[0]["requests"]
+            seen.extend(r["url"] for r in requests)
+            return {
+                "responses": [
+                    {"id": r["id"], "status": 200, "body": {"id": _well_known(r["url"])}}
+                    for r in requests
+                ]
+            }
         seen.append(path)
-        # Answers mail_get_attachment as well as the listing tools.
-        return {"value": [], "@odata.type": "#microsoft.graph.fileAttachment"}
+        # Answers mail_get_attachment, the drafts and the thread as well as
+        # the listing tools.
+        return {
+            "value": [],
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "id": "d1",
+            # A draft, except the source of a reply or forward.
+            "isDraft": (k.get("params") or {}).get("$select") != "isDraft,subject",
+            "conversationId": "c1",
+            "subject": "s",
+            "body": {"contentType": "text", "content": "b"},
+            # A destination folder sits right under the top of the mailbox.
+            "parentFolderId": "wk-msgfolderroot",
+        }
 
     for verb in ("get", "post", "patch", "delete"):
         monkeypatch.setattr(graph, verb, record)
@@ -160,6 +200,17 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
         "to": ["a@example.com"],
         "destinationFolderId": "folder1",
         "attachmentId": "a1",
+        "draftId": "d1",
+        "recipients": [],
+        "status": "flagged",
+        "categories": ["Red"],
+        "attachments": [],
+        "messageIds": ["m1", "m2"],
+        "mode": "add",
+        "displayName": "Newsletter",
+        "conditions": {"senderContains": ["news@"]},
+        "actions": {"markAsRead": True},
+        "ruleId": "r1",
     }
     for name, handler in CALL_HANDLERS.items():
         await handler(dict(args))
@@ -167,3 +218,11 @@ async def test_no_mail_handler_still_builds_a_me_path(monkeypatch: pytest.Monkey
     assert seen
     assert not any(p.startswith("/me") for p in seen), seen
     assert all(p.startswith("/users/info@contoso.com/") for p in seen), seen
+
+
+def _well_known(url: str) -> str:
+    """A well-known folder's id, as the move's folder check resolves it; any
+    other request's own URL."""
+    if "/mailFolders/" not in url:
+        return url
+    return "wk-" + url.split("/mailFolders/", 1)[1].split("?", 1)[0]
