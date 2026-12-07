@@ -18,6 +18,20 @@ from oc8.capas.manifest import Manifest, TriggerDecl, parse_manifest
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CAPAS_ROOT = PLUGIN_ROOT.parent
+CALENDAR_AND_CONTACTS_READS = [
+    "calendar_list_calendars",
+    "calendar_list_events",
+    "calendar_get_event",
+    "calendar_check_free_busy",
+    "contacts_search",
+    "contacts_get",
+]
+CALENDAR_WRITES = [
+    "calendar_create_event",
+    "calendar_update_event",
+    "calendar_cancel_event",
+    "calendar_respond_to_invite",
+]
 
 
 def _manifest() -> Manifest:
@@ -296,9 +310,11 @@ def test_presets_default_to_approval_before_sending() -> None:
             "mail_get_attachment",
             "mail_reply",
             "mail_mark_read",
+            *CALENDAR_AND_CONTACTS_READS,
         ]
     )
     assert "no daily" in answer.summary
+    assert "calendars and contacts" in answer.summary
     assert "anyone who writes" in answer.summary
     assert "Approval before sending" in answer.summary
 
@@ -319,6 +335,7 @@ def test_drafts_only_never_sends() -> None:
             "mail_get_attachment",
             "mail_draft",
             "mail_mark_read",
+            *CALENDAR_AND_CONTACTS_READS,
         ]
     )
     outward = manifest.tool_pack.connections[0].config["outward_tools"]
@@ -351,6 +368,7 @@ def test_autonomous_with_limit_sends_at_most_fifty_mails_a_day() -> None:
             "mail_reply",
             "mail_forward",
             "mail_mark_read",
+            *CALENDAR_AND_CONTACTS_READS,
         ]
     )
     assert "mail_delete" not in capped.only and "mail_move" not in capped.only
@@ -367,6 +385,53 @@ def test_autonomous_with_limit_sends_at_most_fifty_mails_a_day() -> None:
         "A mail counts once it was handed to the mail tool, even if sending then failed."
         in capped.summary
     )
+
+
+def _presets_and_library() -> dict[str, Any]:
+    """Every preset and the library entry, by key, as their files say."""
+    return {
+        path.stem: tomllib.loads(path.read_text())
+        for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml"))
+    }
+
+
+def test_every_preset_names_only_tools_that_exist(tools: ModuleType) -> None:
+    names = {t.name for t in tools.TOOLS}
+    for key, preset in _presets_and_library().items():
+        assert set(preset.get("only", [])) <= names, key
+
+
+def test_no_preset_without_approval_changes_a_calendar() -> None:
+    """A calendar write reaches the attendees: it never happens without a
+    person, so a preset that asks nobody reads the calendar and contacts at
+    most."""
+    for key, preset in _presets_and_library().items():
+        if not preset["modify"]:
+            continue
+        reached = set(preset.get("only", [])) or set(CALENDAR_WRITES)
+        if "modify" in preset["approval_actions"]:
+            continue
+        assert not reached & set(CALENDAR_WRITES), key
+        assert set(CALENDAR_AND_CONTACTS_READS) <= reached, key
+
+
+def test_the_approval_presets_offer_the_calendar_and_contacts() -> None:
+    presets = _presets_and_library()
+    # The default has no list: every tool, every change waits for a person.
+    default = presets["send_with_approval"]
+    assert "only" not in default and default["approval_actions"] == ["modify"]
+    assert "calendar" in default["summary"]
+    # Never deletes: no mail_delete, and no cancelled event either.
+    careful = presets["no_deletions"]
+    assert careful["approval_actions"] == ["modify"]
+    offered = set(CALENDAR_AND_CONTACTS_READS + CALENDAR_WRITES) - {"calendar_cancel_event"}
+    assert offered <= set(careful["only"])
+    assert not {"mail_delete", "calendar_cancel_event"} & set(careful["only"])
+    assert "cancel" in careful["summary"]
+    # Read only: no list, nothing changes; it says it reads calendars too.
+    reader = presets["read_only"]
+    assert "only" not in reader and reader["modify"] is False
+    assert "calendars and contacts" in reader["summary"]
 
 
 def test_every_shown_string_has_a_german_translation() -> None:

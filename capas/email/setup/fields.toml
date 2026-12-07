@@ -3,7 +3,7 @@
 # form only chooses it. Which agent uses which mailbox is the agent's own
 # tool setting (a fixed login).
 title = "Set up Email"
-description = "Connect a mailbox over IMAP or POP3 and SMTP. The agent reads, searches and sends with it, and can start when new mail arrives."
+description = "Connect a mailbox over IMAP or POP3 and SMTP, or JMAP. The agent reads, searches and sends with it, uses its calendar and contacts if the login has them, and can start when new mail arrives."
 submit_label = "Save & test"
 
 [[fields]]

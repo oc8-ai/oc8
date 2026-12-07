@@ -1,15 +1,24 @@
 # Email: the agent's own mailbox at any provider. Mail comes in over IMAP or
 # POP3 and goes out over SMTP, with a username and password (an app password
-# works too). Everything that knows about mail lives in this capa; core only
-# knows a polled event and a login.
+# works too), or travels both ways over JMAP (RFC 8620/8621) at any server
+# that offers it, driven only by what its session advertises. The same login
+# can carry a calendar and an address book: JMAP Calendars/Contacts when the
+# JMAP server offers them, else CalDAV/CardDAV (also next to IMAP/POP3). The
+# calendar tools list, read, find free time and create, change, cancel or
+# answer events; a cancel marks the event cancelled, never deletes it. The
+# contacts tools only read. Everything that knows about mail, calendars and
+# contacts lives in this capa; core only knows a polled event and a login.
 #
 # This file is the slim core. The tool pack is tool_pack.toml, the login type
 # credential_types/mail_account.toml, the setup form setup/*.toml and the
 # presets guardrails/<key>.toml.
 #
 # Mail servers on internal addresses. Core refuses loopback, private,
-# link-local (cloud metadata) and other non-public addresses by default. A
-# mail server on the company network needs the operator's allowlist twice:
+# link-local (cloud metadata) and other non-public addresses by default. The
+# same holds for a JMAP, CalDAV or CardDAV server, every host its session or
+# discovery names and every redirect: each is resolved once, checked and
+# connected to by that address. A server on the company network (mail, JMAP
+# or DAV) needs the operator's allowlist twice:
 # OC8_OUTBOUND_ALLOWED_PRIVATE for the poller and the connection test (they
 # run in core), and OC8_MCP_EMAIL_ALLOWED_PRIVATE (same format) for the tools,
 # which run in the bridge and see only OC8_MCP_* variables. Having the bridge
@@ -56,7 +65,7 @@ label = "Email"
 version = "1.3.0"
 type = "tool_pack"
 trust = "first_party"
-summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP: read, search, send, reply and react to new mail"
+summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP, or JMAP: read, search, send, reply and react to new mail, and use the mailbox's calendar and contacts"
 permissions = ["mcp:connect", "secrets:use"]
 capabilities = ["integration:email"]
 

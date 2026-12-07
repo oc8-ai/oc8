@@ -111,7 +111,15 @@ def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> No
 
 # What reaches other people, per mailbox kind: these wait for the owner.
 _OUTWARD = {
-    "email": {"mail_send", "mail_reply", "mail_forward"},
+    "email": {
+        "mail_send",
+        "mail_reply",
+        "mail_forward",
+        "calendar_create_event",
+        "calendar_update_event",
+        "calendar_cancel_event",
+        "calendar_respond_to_invite",
+    },
     "google_workspace": {"gmail_send", "gmail_reply", "calendar_respond_to_invite"},
     "microsoft365": {
         "mail_send",
@@ -171,3 +179,47 @@ def test_the_mail_assistant_asks_before_an_outlook_rule_changes() -> None:
     rules = {"mail_create_rule", "mail_delete_rule"}
     assert rules <= set(policy["only"])
     assert rules <= set(policy["approval_actions"])
+
+
+# Calendar tools that only read; every other calendar tool changes an event
+# and, through its invitations, reaches the attendees.
+_CALENDAR_READS = {
+    "calendar_list_calendars",
+    "calendar_list_events",
+    "calendar_get_event",
+    "calendar_check_free_busy",
+}
+
+
+def test_the_mail_assistant_asks_before_every_calendar_write() -> None:
+    template = _manifest("personal_mail_assistant").agent_template
+    assert template is not None
+    for key, policy in template.narrowing["tools"].items():
+        writes = {
+            tool
+            for tool in policy["only"]
+            if tool.startswith("calendar_") and tool not in _CALENDAR_READS
+        }
+        assert writes <= set(policy["approval_actions"]), key
+
+
+def test_the_mail_assistant_reaches_every_calendar_and_contacts_tool_of_email() -> None:
+    """As for Microsoft 365: the assistant reads the calendar and the
+    address book unasked, and changes events only with the owner."""
+    template = _manifest("personal_mail_assistant").agent_template
+    assert template is not None
+    policy = template.narrowing["tools"]["email"]
+    pack = _manifest("email").tool_pack
+    assert pack is not None
+    scopes = pack.connections[0].scopes
+    assert isinstance(scopes, dict)
+    offered = {
+        tool
+        for tool in scopes["read"] + scopes["modify"]
+        if tool.startswith(("calendar_", "contacts_"))
+    }
+    assert offered and offered <= set(policy["only"])
+    assert set(policy["only"]) <= set(scopes["read"] + scopes["modify"])
+    reads = {tool for tool in offered if tool in scopes["read"]}
+    assert not reads & set(policy["approval_actions"])
+    assert offered - reads <= set(policy["approval_actions"])

@@ -1,8 +1,9 @@
 # Personal mail assistant: an agent a member hires into their own personal
-# department. At hire the member picks one of their own mail logins (an IMAP/
-# SMTP mailbox, Gmail or Microsoft 365); the agent's mail tools are fixed to
-# it and the matching "on new email" trigger listens on it. Only the trigger
-# of the capa the member chose is created (the others are skipped at hire).
+# department. At hire the member picks one of their own mail logins (an IMAP,
+# POP3 or JMAP mailbox, Gmail or Microsoft 365); the agent's mail tools are
+# fixed to it and the matching "on new email" trigger listens on it. Only
+# the trigger of the capa the member chose is created (the others are
+# skipped at hire).
 #
 # Safe by default: the template's own rules (the narrowing below) make every
 # mail that leaves the mailbox, and every calendar change that reaches other
@@ -112,15 +113,27 @@ task_text = "Read the new email and take care of it, and write down any deadline
 # The approval rules. `approval_actions` names single tools, so only what
 # reaches other people waits for the owner, and so does an Outlook inbox rule
 # (it acts on all mail still to come); `only` keeps the surface to mail, the
-# calendar and reading files, and leaves out deleting mail or files.
+# calendar, reading contacts and reading files, and leaves out deleting mail
+# or files. For the email capa the calendar and contacts are those of the
+# owner's login (JMAP, or CalDAV/CardDAV next to IMAP/POP3); without them the
+# tools say so, and nothing else changes.
 [plugin.agent_template.narrowing.tools.email]
 enabled = true
 read = true
 modify = true
-approval_actions = ["mail_send", "mail_reply", "mail_forward"]
+approval_actions = [
+  "mail_send", "mail_reply", "mail_forward",
+  "calendar_create_event", "calendar_update_event", "calendar_cancel_event",
+  "calendar_respond_to_invite",
+]
 only = [
   "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
   "mail_send", "mail_reply", "mail_forward", "mail_draft", "mail_move", "mail_mark_read",
+  "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
+  "calendar_check_free_busy",
+  "calendar_create_event", "calendar_update_event", "calendar_cancel_event",
+  "calendar_respond_to_invite",
+  "contacts_search", "contacts_get",
 ]
 
 [plugin.agent_template.narrowing.tools.google_workspace]
