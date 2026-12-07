@@ -5,8 +5,9 @@ reads it, and the messages a call is refused with. Kept apart from
 
 **Untrusted text.** Every field comes from the contacts server and goes back
 to the model, so it is cleaned once, here: control characters (C0, DEL,
-C1), the Unicode line and paragraph separators and the bidirectional
-overrides are dropped; one-line fields have their whitespace collapsed and
+C1), the Unicode line and paragraph separators and invisible characters
+(zero-width, directional marks and overrides, BOM, soft hyphen, tags) are
+dropped; one-line fields have their whitespace collapsed and
 are cut at `MAX_FIELD_CHARS`; the note keeps its line breaks and is cut at
 `MAX_NOTE_CHARS`; a contact shows at most `MAX_VALUES` addresses, phone
 numbers and postal addresses each.
@@ -31,12 +32,16 @@ MAX_VALUES = 20
 NOT_A_CONTACT = "That is not a contact id from contacts_search."
 NOT_FOUND = "That contact was not found; it may have been deleted or moved."
 
-# Control characters and the Unicode line and paragraph separators; the
-# bidirectional embeddings, overrides and isolates.
+# Control characters and the Unicode line and paragraph separators (each
+# becomes a space in a line).
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-_BIDI = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+# Invisible characters, dropped: the soft hyphen, the Arabic letter mark,
+# zero-width spaces and joiners, the directional marks, embeddings,
+# overrides and isolates, the byte order mark and the tag characters.
+_INVISIBLE = r"\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f"
+_HIDDEN = re.compile(f"[{_INVISIBLE}]")
 _NEWLINE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
-_BLOCK_BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_BLOCK_BAD = re.compile(f"[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f{_INVISIBLE}]")
 
 
 def line(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
@@ -44,7 +49,7 @@ def line(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
     is not text."""
     if not isinstance(value, str):
         return ""
-    text = _BIDI.sub("", value)
+    text = _HIDDEN.sub("", value)
     return " ".join(_CONTROL.sub(" ", text).split())[:limit]
 
 

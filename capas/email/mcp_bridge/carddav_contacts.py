@@ -32,12 +32,13 @@ from .contacts_shared import (
     NOT_FOUND,
     Contact,
     contact,
+    line,
     more_note,
     unreadable_note,
 )
 from .dav import CARDDAV, Collection, DavHome, DavResponse
 from .mailbox import Account, Guard, MailError
-from .webclient import WebClient
+from .webclient import TooLarge, WebClient
 
 _ADDRESS_DATA = f"{{{CARDDAV}}}address-data"
 #: The properties a search matches the query in.
@@ -47,6 +48,7 @@ ASKED = ("VERSION", "UID", "FN", "N", "EMAIL", "TEL", "ORG", "TITLE", "ADR", "NO
 #: A content line of a binary property, with or without a vCard group.
 _BINARY = re.compile(rb"(?i)(?:[a-z0-9-]+\.)?(?:PHOTO|LOGO|SOUND|KEY)[;:]")
 _SCHEME = re.compile(r"(?i)^\s*(?:mailto|tel):")
+_TOO_MUCH = "answered too much; narrow the query."
 _XML_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _HEAD = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -128,9 +130,19 @@ class CardDavContacts:
         found: dict[str, Contact] = {}
         unreadable = 0
         cut = False
-        for book in self._books(home):
+        notes: list[str] = []
+        books = self._books(home)
+        too_big = 0
+        for book in books:
+            try:
+                responses = dav.report(client, book.href, body)
+            except TooLarge:
+                # One huge book must not hide the others' matches.
+                too_big += 1
+                notes.append(f"Address book {line(book.name, 80) or 'without a name'} {_TOO_MUCH}")
+                continue
             answered = 0
-            for response in dav.report(client, book.href, body):
+            for response in responses:
                 url = _member(home, book, response)
                 if url is None:
                     continue
@@ -140,8 +152,9 @@ class CardDavContacts:
                 except MailError:
                     unreadable += 1
             cut = cut or answered > limit
+        if books and too_big == len(books):
+            raise MailError(f"Every address book {_TOO_MUCH}")
         contacts = sorted(found.values(), key=lambda c: (c.name.casefold(), c.id))
-        notes: list[str] = []
         if unreadable:
             notes.append(unreadable_note(unreadable))
         if len(contacts) > limit:

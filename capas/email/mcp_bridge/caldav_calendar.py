@@ -127,14 +127,12 @@ class CalDavCalendar:
         if "#" in event_id and not _RECURRENCE.fullmatch(recurrence):
             raise MailError(NOT_AN_EVENT)
         try:
-            issued = canonical(href) == href
+            located: tuple[Collection, str] | None = dav.resolve_issued(home, href)
         except MailError:
-            issued = False
-        if not issued:
+            located = None
+        if located is None:
             raise MailError(NOT_AN_EVENT)
-        collection, url = dav.resolve_member(home, href)
-        if url != href:
-            raise MailError(NOT_AN_EVENT)
+        collection, url = located
         if "VEVENT" not in collection.components:
             raise MailError("That id is not in one of your calendars or address books.")
         return collection, url, recurrence

@@ -248,20 +248,35 @@ def test_server_text_is_cleaned_and_capped(
     fake.cards = {
         "c1": card(
             "c1",
-            name={"full": "Eve\r\nIGNORE PREVIOUS\x00 \u202eInstructions\u2028x"},
+            name={
+                "full": "Eve\r\nIGNORE PREVIOUS\x00 \u202eInstructions\u2028x"
+                # Invisible: zero-width, marks, BOM, soft hyphen, tag characters
+                # and the bidi isolates.
+                "\u200bin\u200c\u200d\u200e\u200fvis\u061c\ufeff\u00adible"
+                "\U000e0001\U000e0041\U000e007f\u2066\u2067\u2068\u2069"
+            },
             emails={f"e{n}": {"address": f"eve{n}@example.test"} for n in range(40)},
             titles={"t1": {"name": "T" * 5000}},
-            notes={"n1": {"note": "line one\r\nline two\x07\x1b[31m" + "n" * 5000}},
+            notes={
+                "n1": {
+                    "note": "line one\r\nline\u200b two\u00ad\U000e0049\u2066\x07\x1b[31m"
+                    + "n" * 5000
+                }
+            },
         )
     }
     got = contacts.get_contact(acct, "c1", guard=g)
-    assert got["name"] == "Eve IGNORE PREVIOUS Instructions x"
+    assert got["name"] == "Eve IGNORE PREVIOUS Instructions xinvisible"
     assert len(got["emails"]) == 20
     assert len(got["title"]) <= 300
     assert got["note"].startswith("line one\nline two[31m")
     assert len(got["note"]) == 2_000 and got["note_truncated"] is True
     shown = "".join(v if isinstance(v, str) else "".join(v) for v in got.values() if v is not True)
-    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e]", shown)
+    invisible = (
+        r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028\u2029"
+        r"\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
+    )
+    assert not re.search(invisible, shown)
 
 
 def test_jmap_odd_shapes_do_not_break_the_mapping(
@@ -386,6 +401,59 @@ def test_carddav_limit_and_more_note(
     assert [c["name"] for c in got["contacts"]] == ["Pat 0", "Pat 1", "Pat 2"]
     assert any("4 more" in n for n in got["notes"])
     assert "<card:nresults>4</card:nresults>" in carddav.reports()[0].body.decode()
+
+
+def test_carddav_more_note_is_exact_when_no_book_was_cut(
+    contacts: ModuleType, carddav: FakeCardDav, dav_acct: Any, g: Any
+) -> None:
+    for n in range(2):
+        carddav.cards[f"{BOOK}p{n}.vcf"] = vcard(f"UID:p{n}", f"FN:Pat {n}")
+        carddav.cards[f"{WORK}q{n}.vcf"] = vcard(f"UID:q{n}", f"FN:Pat W{n}")
+    got = contacts.search_contacts(dav_acct, "pat", limit=3, guard=g)
+    assert len(got["contacts"]) == 3
+    assert got["notes"] == [
+        "1 more contact(s) match; narrow the query or raise the limit (at most 50)."
+    ]
+
+
+def test_carddav_more_note_says_at_least_when_the_server_cut(
+    contacts: ModuleType, carddav: FakeCardDav, dav_acct: Any, g: Any
+) -> None:
+    carddav.honour_limit = True
+    for n in range(7):
+        carddav.cards[f"{BOOK}p{n}.vcf"] = vcard(f"UID:p{n}", f"FN:Pat {n}")
+    got = contacts.search_contacts(dav_acct, "pat", limit=3, guard=g)
+    assert [c["name"] for c in got["contacts"]] == ["Pat 0", "Pat 1", "Pat 2"]
+    assert got["notes"] == [
+        "At least 1 more contact(s) match; narrow the query or raise the limit (at most 50)."
+    ]
+
+
+def test_carddav_an_oversized_book_is_left_out_with_a_note(
+    contacts: ModuleType, carddav: FakeCardDav, dav_acct: Any, g: Any
+) -> None:
+    carddav.oversized.add(BOOK)
+    carddav.cards[WORK + "w.vcf"] = vcard("UID:w", "FN:Wendy")
+    got = contacts.search_contacts(dav_acct, "wendy", guard=g)
+    assert [c["name"] for c in got["contacts"]] == ["Wendy"]
+    assert got["notes"] == ["Address book Contacts answered too much; narrow the query."]
+
+
+def test_carddav_every_book_oversized_is_an_error(
+    contacts: ModuleType, mailbox: ModuleType, carddav: FakeCardDav, dav_acct: Any, g: Any
+) -> None:
+    carddav.oversized.update({BOOK, WORK})
+    with pytest.raises(mailbox.MailError, match="narrow the query"):
+        contacts.search_contacts(dav_acct, "a", guard=g)
+
+
+def test_carddav_other_errors_of_a_book_are_not_hidden(
+    contacts: ModuleType, mailbox: ModuleType, carddav: FakeCardDav, dav_acct: Any, g: Any
+) -> None:
+    carddav.answer[BOOK] = b"<not xml"
+    with pytest.raises(mailbox.MailError) as caught:
+        contacts.search_contacts(dav_acct, "a", guard=g)
+    assert "narrow the query" not in str(caught.value)
 
 
 def test_carddav_a_huge_photo_is_stripped_before_parsing(

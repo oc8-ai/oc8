@@ -81,6 +81,11 @@ _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
+class TooLarge(MailError):
+    """An answer bigger than the caller allows (bytes, or XML elements):
+    a caller reading several sources may leave this one out."""
+
+
 @dataclass(frozen=True)
 class Response:
     status: int
@@ -382,7 +387,8 @@ class WebClient:
         try:
             return self._request(method, url, body, headers, max_bytes, follow, send_auth, deadline)
         except MailError as exc:
-            failure = MailError(self.scrub(str(exc)), reason=exc.reason)
+            kind = TooLarge if isinstance(exc, TooLarge) else MailError
+            failure = kind(self.scrub(str(exc)), reason=exc.reason)
         # Raised outside the handler: no cause and no context to log.
         raise failure from None
 
@@ -502,10 +508,10 @@ class WebClient:
                     raise MailError(f"{who} sent a compressed answer, which is refused.")
                 length = got.get("content-length", "").strip()
                 if length.isdigit() and int(length) > max_bytes:
-                    raise MailError(f"The answer from {who.lower()} is too large.")
+                    raise TooLarge(f"The answer from {who.lower()} is too large.")
                 data = answer.read(max_bytes + 1)
                 if len(data) > max_bytes:
-                    raise MailError(f"The answer from {who.lower()} is too large.")
+                    raise TooLarge(f"The answer from {who.lower()} is too large.")
                 result = Response(answer.status, got, data, hop.url)
             if deadline.expired:
                 raise late

@@ -74,6 +74,12 @@ class FakeCardDav:
         self.cards: dict[str, bytes] = {}
         #: book path -> the raw multistatus its REPORTs answer with instead.
         self.answer: dict[str, bytes] = {}
+        #: Answer a query with at most `<card:nresults>` vCards, as RFC 6352
+        #: §8.6.1 allows (the default ignores the limit).
+        self.honour_limit = False
+        #: Book paths whose REPORT answers with more than the 8 MB a
+        #: multistatus may have.
+        self.oversized: set[str] = set()
 
         class Routes(dict[str, Callable[[Any, Any], None]]):
             def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
@@ -135,6 +141,9 @@ class FakeCardDav:
         if request.path in self.answer:
             self._xml(handler, self.answer[request.path])
             return
+        if request.path in self.oversized:
+            handler.reply(207, b"x" * (8 * 1024 * 1024 + 1))
+            return
         body = request.body.decode()
         out: list[str] = []
         if "addressbook-multiget" in body:
@@ -162,6 +171,9 @@ class FakeCardDav:
                 ]
                 if any(n in line.split(":", 1)[-1] for n in needles for line in lines):
                     out.append(found(path, data))
+            limit = re.search(r"<(?:\w+:)?nresults>([0-9]+)</", body)
+            if self.honour_limit and limit:
+                out = out[: int(limit.group(1))]
         self._xml(handler, card_multistatus(*out))
 
 

@@ -45,7 +45,7 @@ import defusedxml
 import defusedxml.ElementTree as SafeET
 
 from .mailbox import Account, Guard, MailError
-from .webclient import MAX_REDIRECTS, Response, WebClient, https_url
+from .webclient import MAX_REDIRECTS, Response, TooLarge, WebClient, https_url
 
 DAV = "DAV:"
 CALDAV = "urn:ietf:params:xml:ns:caldav"
@@ -294,7 +294,7 @@ class _BoundedBuilder:
 
 def _xml(body: bytes) -> ET.Element:
     if len(body) > MAX_MULTISTATUS:
-        raise MailError("The server's answer is too large.")
+        raise TooLarge("The server's answer is too large.")
     failure: MailError | None = None
     try:
         parser = SafeET.DefusedXMLParser(
@@ -308,7 +308,7 @@ def _xml(body: bytes) -> ET.Element:
     except defusedxml.DefusedXmlException:
         failure = MailError("The server's answer was refused: it declares a DTD or entities.")
     except _TooBig:
-        failure = MailError(
+        failure = TooLarge(
             "The server's answer was refused: it has too many elements or is nested too deeply."
         )
     except (ET.ParseError, ValueError, UnicodeError):
