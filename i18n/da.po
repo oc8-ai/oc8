@@ -4652,6 +4652,11 @@ msgstr "Stop denne kørsel"
 
 #, fuzzy
 #| msgid "Stop this run"
+msgid "Messages from your agents"
+msgstr "Stop denne kørsel"
+
+#, fuzzy
+#| msgid "Stop this run"
 msgid "Messages to this run"
 msgstr "Stop denne kørsel"
 

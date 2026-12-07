@@ -3996,6 +3996,11 @@ msgstr "Bericht"
 msgid "Message to the agent"
 msgstr "Bericht aan de agent"
 
+#, fuzzy
+#| msgid "Message to the agent"
+msgid "Messages from your agents"
+msgstr "Bericht aan de agent"
+
 msgid "Messages to this run"
 msgstr "Berichten aan deze run"
 
