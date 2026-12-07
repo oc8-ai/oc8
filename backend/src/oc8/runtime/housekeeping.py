@@ -21,6 +21,10 @@ from oc8.agent_tests.suites import sweep_all_suites
 from oc8.batches.driver import sweep_all_batches
 from oc8.chat.temporary import purge_all_temporary_chats
 from oc8.collab.flow_agent_stage import sweep_all_flow_agent_stages
+from oc8.collab.flow_approval_stage import (
+    expire_all_due_flow_approvals,
+    sweep_all_flow_approval_stages,
+)
 from oc8.connections.consolidate import consolidate_all_tenants
 from oc8.evidence.sweep import sweep_evidence
 from oc8.knowledge.reconcile import sweep_knowledge_deletions
@@ -93,7 +97,11 @@ async def run_worker_housekeeping() -> None:
         whose run vanished and move on idle batches -- after 1, likewise;
     14. start flow agent stages whose start was lost and record stage runs
         that ended with nobody recording them -- after 1, likewise;
-    15. queue the knowledge source syncs and access sweeps that are due
+    15. expire flow approval cards past their expiry (the stage counts as
+        rejected) and record flow approval stages whose card was decided or
+        expired with nobody recording it -- expiry first, so a card expired
+        this tick whose recording was lost is caught on the same tick;
+    16. queue the knowledge source syncs and access sweeps that are due
         (`knowledge.schedule`); the ingestion worker runs them.
 
     Only the run queue gets these -- an ingestion job has no containers, no
@@ -114,6 +122,8 @@ async def run_worker_housekeeping() -> None:
     await _run("sweep_agent_test_suites", sweep_all_suites)
     await _run("sweep_agent_batches", sweep_all_batches)
     await _run("sweep_flow_agent_stages", sweep_all_flow_agent_stages)
+    await _run("expire_flow_approvals", expire_all_due_flow_approvals)
+    await _run("sweep_flow_approval_stages", sweep_all_flow_approval_stages)
     await _run("run_source_schedules", run_source_schedules)
 
 

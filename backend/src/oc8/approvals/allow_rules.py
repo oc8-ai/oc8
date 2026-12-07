@@ -89,6 +89,9 @@ def rule_eligible(approval: m.ApprovalRequest) -> bool:
     payload = approval.payload or {}
     return (
         approval.action_type == "tool_send"
+        # A rule is keyed by the agent; a card no agent raised (a flow
+        # stage's question) has none to key it by.
+        and approval.agent_id is not None
         and is_member_owned(approval)
         and payload.get("risk_tier") == ALLOWED_TIER
         and isinstance(payload.get("tool"), str)
@@ -136,8 +139,10 @@ async def create_rule_from_approval(
     """The rule a person's approval of their own card asks for, in the
     caller's transaction. An existing live rule for the same terms is
     returned as it is."""
+    agent_id = approval.agent_id
     if (
         not rule_eligible(approval)
+        or agent_id is None
         or direct_access_owner(approval) != member_id
         or approval.status != "approved"
     ):
@@ -153,7 +158,7 @@ async def create_rule_from_approval(
             id=uuid7(),
             tenant_id=approval.tenant_id,
             member_id=member_id,
-            agent_id=approval.agent_id,
+            agent_id=agent_id,
             connection_id=connection_id,
             tool_key=tool_key,
             scope=scope,
@@ -164,7 +169,7 @@ async def create_rule_from_approval(
     rule = await _live_rule(
         db,
         member_id=member_id,
-        agent_id=approval.agent_id,
+        agent_id=agent_id,
         connection_id=connection_id,
         tool_key=tool_key,
         scope=scope,
@@ -245,7 +250,7 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
         return []
     resumed: list[uuid.UUID] = []
     for approval in await pending_member_cards_of_run(db, task_id=run.task_id, run_id=run.id):
-        if not rule_eligible(approval):
+        if not rule_eligible(approval) or approval.agent_id is None:
             continue
         owner = direct_access_owner(approval)
         if owner is None:

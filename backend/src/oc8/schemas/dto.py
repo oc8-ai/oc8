@@ -208,7 +208,8 @@ class HeldFileDTO(CamelModel):
 
 class ApprovalDTO(CamelModel):
     id: str
-    agent_id: str
+    #: None for a card no agent raised: a flow stage's question (`flow_approval`).
+    agent_id: str | None
     title: str
     detail: str
     amount: str | None = None

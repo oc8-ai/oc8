@@ -67,6 +67,45 @@ describe("ApprovalsWidget", () => {
     await waitFor(() => expect(screen.getByText("Approve")).toBeInTheDocument());
   });
 
+  it("renders a flow's question, which no agent asked, in the list and the dialog", async () => {
+    const approval = {
+      id: "a-flow",
+      title: "Flow 'Deals': Approve 500 EUR",
+      agentId: null,
+      agentName: "",
+      departmentId: "dept-1",
+      departmentName: "Finance",
+      amount: null,
+      createdAt: new Date().toISOString(),
+      toolArguments: {},
+      options: [],
+      recommendation: null,
+      actionType: "flow_approval",
+      detail: "For ACME",
+      taskTitle: "",
+      toolName: null,
+    };
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [approval],
+      isPending: false,
+    } as never);
+    vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
+    vi.spyOn(hooks, "useStanding").mockReturnValue({
+      seats: [{ departmentId: "dept-1", seatRole: "dept_approver" }],
+      decidesEverywhere: false,
+      unrestricted: false,
+      unassigned: false,
+      pending: false,
+    } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({ isPending: false } as never);
+    vi.spyOn(hooks, "useAnswerClarification").mockReturnValue({ isPending: false } as never);
+
+    render(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
+    fireEvent.click(screen.getByText("Flow 'Deals': Approve 500 EUR"));
+    await waitFor(() => expect(screen.getByText("Approve")).toBeInTheDocument());
+    expect(screen.getAllByText("Flow").length).toBeGreaterThan(0);
+  });
+
   it("shows the file a held upload sends, and its preview state", async () => {
     const approval = {
       id: "a-up",

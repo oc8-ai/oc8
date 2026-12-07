@@ -68,6 +68,10 @@ ALLOWED: dict[str, str] = {
     # model what was declined). Nothing is shown to a person from it.
     "copilot/direct_access.py": "finds the offers of the Copilot's own conversation; no human here",
     "copilot/builder.py": "closes the approval its own expired proposal names; nothing is shown",
+    # A flow's approval stage reads the cards it raised itself: to expire the
+    # due ones and to record how a decided one ended on its stage. No person
+    # reads anything through it -- nothing about a card is returned or shown.
+    "collab/flow_approval_stage.py": "expires and records the flow's own cards; nothing is shown",
 }
 
 

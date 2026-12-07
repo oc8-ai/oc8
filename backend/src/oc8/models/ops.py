@@ -72,8 +72,9 @@ class ApprovalRequest(Base, PkMixin, TenantMixin, TimestampMixin):
     #: somebody unrestricted -- there is exactly one producer of NULL, the
     #: tenant-scope budget incident, whose subject genuinely is the company.
     #:
-    #: Derived from the AGENT at raise time (`agent_id` is NOT NULL and
-    #: `Agent.department_id` is NOT NULL, so there is always an answer), and
+    #: Derived from the AGENT at raise time (`Agent.department_id` is NOT NULL,
+    #: so a card an agent raised always has an answer; a `flow_approval`, which
+    #: no agent raises, names the stage's department itself), and
     #: denormalised rather than joined through `Agent` on purpose: moving an
     #: agent between departments must not drag its already-pending approvals into
     #: the new department's queue, where a person who was never asked would find

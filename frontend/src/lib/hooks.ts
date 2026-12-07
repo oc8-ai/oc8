@@ -119,7 +119,9 @@ export interface DirectAccessInfo {
 
 export interface Approval {
   id: string;
-  agentId: string;
+  // `null` for a card no agent raised: a flow stage's question
+  // (`actionType` "flow_approval").
+  agentId: string | null;
   title: string;
   detail: string;
   amount: string | null;
