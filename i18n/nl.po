@@ -1,20 +1,8 @@
 msgid ""
-msgstr ""
-"Project-Id-Version: oc8\n"
-"PO-Revision-Date: 2026-11-30 09:16+0000\n"
-"Last-Translator: Erwin van der Ploeg <erwin@odooexperts.nl>\n"
-"Language-Team: Dutch <https://translate.oc8.ai/projects/oc8/core-ui/nl/>\n"
-"Language: nl\n"
-"MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=UTF-8\n"
-"Content-Transfer-Encoding: 8bit\n"
-"X-Native-Name: Nederlands\n"
-"X-Flag: 🇳🇱\n"
-"Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 2026.11.1\n"
+msgstr "Project-Id-Version: oc8\nPO-Revision-Date: 2026-12-07 08:34+0000\nLast-Translator: Erwin van der Ploeg <erwin@odooexperts.nl>\nLanguage-Team: Dutch <https://translate.oc8.ai/projects/oc8/core-ui/nl/>\nLanguage: nl\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nX-Native-Name: Nederlands\nX-Flag: 🇳🇱\nPlural-Forms: nplurals=2; plural=n != 1;\nX-Generator: Weblate 2026.11.1\n"
 
 msgid " — from the last check on {time}: "
-msgstr ""
+msgstr " — sinds de laatste controle op {time}: "
 
 msgid " (opens in a new tab)"
 msgstr " (opent in een nieuw tabblad)"
@@ -35,7 +23,7 @@ msgid "(empty)"
 msgstr "(leeg)"
 
 msgid "(no longer allowed by your organisation)"
-msgstr "(niet langer toegestaan door uw organisatie)"
+msgstr "(niet langer toegestaan door jouw organisatie)"
 
 msgid "(no task)"
 msgstr "(geen taak)"
@@ -49,31 +37,29 @@ msgstr "(optioneel)"
 msgid "(requires settings:manage)"
 msgstr "(vereist settings:manage)"
 
-#, fuzzy
-#| msgid "No login"
 msgid "{app} login"
-msgstr "Geen login"
+msgstr "Inloggegevens voor {app}"
 
 msgid "{app} signs in after hiring: add this trigger on the agent's page once the agent is connected."
-msgstr ""
+msgstr "{app} meldt zich aan na indiensttreding: voeg deze trigger toe op de pagina van de agent zodra de agent is verbonden."
 
 msgid "{connection} reports no amount, so a euro threshold above €0 never applies to it"
 msgstr "{connection} geeft geen bedrag door; een drempelwaarde in euro's boven de €0 is daarom nooit van toepassing"
 
 msgid "{count} chunks not shown: the source does not let you read them."
-msgstr ""
+msgstr "{count} tekstfragmenten niet getoond: je hebt geen leestoegang tot de bron."
 
 msgid "{count} departments"
 msgstr "{count} afdelingen"
 
 msgid "{count} hidden from everyone"
-msgstr ""
+msgstr "{count} verborgen voor iedereen"
 
 msgid "{count} tool selected"
-msgstr "{count} tool geselecteerd"
+msgstr "{count} hulpmiddel geselecteerd"
 
 msgid "{count} tools selected"
-msgstr "{count} tools geselecteerd"
+msgstr "{count} hulpmiddelen geselecteerd"
 
 msgid "{field} is required."
 msgstr "{field} is verplicht."
@@ -103,7 +89,7 @@ msgid "{name} is incomplete: {fields} missing"
 msgstr "{name} is niet compleet: {fields} ontbreekt"
 
 msgid "{name} is ready — {count} tools, {model}."
-msgstr "{name} is gereed — {count} tools, {model}."
+msgstr "{name} is gereed — {count} hulpmiddelen, {model}."
 
 msgid "{name} is still in use ({what}). Delete it anyway? Agents that chose it then have no login until someone chooses another."
 msgstr "{name} is nog in gebruik ({what}). Toch verwijderen? Agents die hiervoor hadden gekozen, kunnen dan niet meer inloggen totdat iemand een andere optie kiest."
@@ -115,19 +101,19 @@ msgid "{name} is still read by the data sources {sources}. Choose another creden
 msgstr "{name} wordt nog steeds gelezen door de gegevensbronnen {sources}. Kies daar eerst een andere referentie en verwijder deze vervolgens."
 
 msgid "{name} will send mail and messages to customers and partners without a person approving each one. Guardrails and usage limits still apply, so set a daily limit on each tool that sends, so a mistake can't send hundreds of messages."
-msgstr "{name} verstuurt e-mails en berichten naar klanten en partners zonder dat elk bericht afzonderlijk door een persoon wordt goedgekeurd. Er zijn echter vangrails en gebruikslimieten van kracht; stel daarom voor elke tool die berichten verstuurt een daglimiet in, zodat een eventuele fout niet kan leiden tot het versturen van honderden berichten."
+msgstr "{name} verstuurt e-mails en berichten naar klanten en partners zonder dat elk bericht afzonderlijk door een persoon wordt goedgekeurd. Er zijn echter vangrails en gebruikslimieten van kracht; stel daarom voor elk hulpmiddel dat berichten verstuurt een daglimiet in, zodat een eventuele fout niet kan leiden tot het versturen van honderden berichten."
 
 msgid "{tokens} tokens are not in the spend above because these models have no price: {models}. Add a price under Models → Model pricing."
 msgstr "{tokens} tokens zijn niet meegenomen in de bovenstaande kosten, omdat deze modellen geen prijs hebben: {models}. Voeg een prijs toe onder Modellen → Modelprijzen."
 
 msgid "{tools}: {name} can use it once the department turns it on in its tool settings."
-msgstr "{tools}: {name} kan dit gebruiken zodra de afdeling het inschakelt in de instellingen voor tools."
+msgstr "{tools}: {name} kan dit gebruiken zodra de afdeling het inschakelt in de instellingen voor hulpmiddelen."
 
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
-msgstr "{tools}: {name} kan ze gebruiken zodra de afdeling ze inschakelt in de instellingen voor tools."
+msgstr "{tools}: {name} kan ze gebruiken zodra de afdeling ze inschakelt in de instellingen voor hulpmiddelen."
 
 msgid "{withAccess} documents with permissions, {orgWide} shared with the whole organisation."
-msgstr ""
+msgstr "{withAccess} documenten met toegangsrechten, {orgWide} gedeeld met de hele organisatie."
 
 msgid "/do carry out the plan above"
 msgstr "/do voer het plan hierboven uit"
@@ -181,13 +167,13 @@ msgid "A capa installed under an earlier name could not be disabled. Disable it 
 msgstr "Een capa die onder een eerdere naam is geïnstalleerd, kon niet worden uitgeschakeld. Schakel hem uit op de pagina Capa's."
 
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
-msgstr "Een Capa is alles wat je in oc8 kunt installeren — een agentsjabloon, een MCP-toolpakket, een set vangrails, een afdelingssjabloon, een runtime, of een bundel van meerdere."
+msgstr "Een Capa is alles wat je in oc8 kunt installeren — een agentsjabloon, een MCP-hulpmiddelenpakket, een set vangrails, een afdelingssjabloon, een runtime, of een bundel van meerdere."
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
-msgstr ""
+msgstr "Een toegangssleutel voor een capa of gegevensbron, bijvoorbeeld opslag, een mailserver of een modelsleutel."
 
 msgid "A dashboard can only go to an agent of its own department."
-msgstr "Een dashboard kan alleen naar een medewerker van de eigen afdeling gaan."
+msgstr "Een dashboard kan alleen naar een agent van de eigen afdeling gaan."
 
 msgid "A dashboard change may only add datasets; an existing dataset can't be removed."
 msgstr "Bij een wijziging in een dashboard kunnen alleen datasets worden toegevoegd; een bestaande dataset kan niet worden verwijderd."
@@ -256,16 +242,16 @@ msgid "A system is switched off or restricted for this department."
 msgstr "Een systeem is uitgeschakeld of beperkt voor deze afdeling."
 
 msgid "A system needs a login chosen for this agent first. Set it up under Connections."
-msgstr "Voor een systeem moet eerst een login voor deze agent worden gekozen. Stel dat in onder Verbindingen."
+msgstr "Voor een systeem moet eerst inloggegevens voor deze agent worden gekozen. Stel dat in onder Verbindingen."
 
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Alleen een sjabloon — het vinkt nu vakjes aan en wordt niet opgeslagen. Er is geen overerving."
 
 msgid "A trigger is switched off until its settings are complete"
-msgstr ""
+msgstr "Een trigger staat uit totdat de instellingen compleet zijn"
 
 msgid "A unique webhook URL is generated once the agent is hired. You'll land on the agent's page to copy it — Odoo's Automation Rules or any other tool that can send a POST request works."
-msgstr "Zodra je de agent aanneemt, wordt er een unieke webhook-URL gegenereerd. Je kunt die kopiëren op de pagina van de agent en gebruiken in een automatiseringsregel in Odoo of in een andere tool die een POST-verzoek kan sturen."
+msgstr "Zodra je de agent aanneemt, wordt er een unieke webhook-URL gegenereerd. Je kunt die kopiëren op de pagina van de agent en gebruiken in een automatiseringsregel in Odoo of in een ander hulpmiddel dat een POST-verzoek kan sturen."
 
 msgid "A virtual router that picks among your connected models by task complexity."
 msgstr "Een virtuele router die op basis van taakcomplexiteit kiest uit je gekoppelde modellen."
@@ -283,19 +269,19 @@ msgid "Access & roles"
 msgstr "Toegang en rollen"
 
 msgid "access and tools"
-msgstr "toegang en tools"
+msgstr "toegang en hulpmiddelen"
 
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next nightly check."
-msgstr ""
+msgstr "De toegang volgt de SharePoint-machtigingen; wijzigingen in de inhoud worden binnen {interval} doorgevoerd, wijzigingen in machtigingen bij de volgende nachtelijke controle."
 
 msgid "Access follows SharePoint permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
-msgstr ""
+msgstr "De toegang volgt de SharePoint-machtigingen; wijzigingen in de inhoud worden binnen {interval} doorgevoerd, wijzigingen in machtigingen bij de volgende controle van machtigingen ({accessInterval})."
 
 msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next nightly check."
-msgstr ""
+msgstr "De toegang volgt de machtigingen van de bron; wijzigingen in de inhoud worden binnen {interval} doorgevoerd, wijzigingen in machtigingen bij de volgende nachtelijke controle."
 
 msgid "Access follows the source's permissions; content changes apply within {interval}, permission changes by the next permission check ({accessInterval})."
-msgstr ""
+msgstr "De toegang volgt de machtigingen van de bron; wijzigingen in de inhoud worden binnen {interval} doorgevoerd, wijzigingen in machtigingen bij de volgende controle van machtigingen ({accessInterval})."
 
 msgid "Access saved."
 msgstr "Toegang opgeslagen."
@@ -355,15 +341,13 @@ msgid "Add a passkey"
 msgstr "Passkey toevoegen"
 
 msgid "Add a test case first."
-msgstr ""
+msgstr "Voeg eerst een testgeval toe."
 
 msgid "Add another provider"
 msgstr "Nog een provider toevoegen"
 
-#, fuzzy
-#| msgid "Add another provider"
 msgid "Add another trigger"
-msgstr "Nog een provider toevoegen"
+msgstr "Voeg nog een trigger toe"
 
 msgid "Add at least one concrete model first, then configure Auto tiers."
 msgstr "Voeg eerst minstens één concreet model toe en configureer daarna de Auto-niveaus."
@@ -372,7 +356,7 @@ msgid "Add Auto router"
 msgstr "Auto-router toevoegen"
 
 msgid "Add connection"
-msgstr "Koppeling toevoegen"
+msgstr "Verbinding toevoegen"
 
 msgid "Add context"
 msgstr "Context toevoegen"
@@ -405,16 +389,16 @@ msgid "Add seat"
 msgstr "Seat toevoegen"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
-msgstr ""
+msgstr "Voeg de {app}-hulpmiddelen toe in de stap Hulpmiddelen om deze trigger te gebruiken."
 
 msgid "Add to {name}"
-msgstr ""
+msgstr "Toevoegen aan {name}"
 
 msgid "Add to My work"
 msgstr "Aan mijn werk toevoegen"
 
 msgid "Add tool"
-msgstr "Tool toevoegen"
+msgstr "Hulpmiddel toevoegen"
 
 msgid "Add widget"
 msgstr "Widget toevoegen"
@@ -423,7 +407,7 @@ msgid "Add…"
 msgstr "Toevoegen…"
 
 msgid "Additional trigger"
-msgstr ""
+msgstr "Extra trigger"
 
 msgid "Admin"
 msgstr "Admin"
@@ -482,13 +466,11 @@ msgstr "Agent verwijderd"
 msgid "Agent hired"
 msgstr "Agent aangenomen"
 
-#, fuzzy
-#| msgid "Agent hired, but its login could not be set"
 msgid "Agent hired, but its {app} trigger could not be saved"
-msgstr "Agent aangenomen, maar de aanmeldgegevens konden niet worden ingesteld"
+msgstr "Agent ingehuurd, maar de {app}-trigger kon niet worden opgeslagen"
 
 msgid "Agent hired, but its login could not be set"
-msgstr "Agent aangenomen, maar de aanmeldgegevens konden niet worden ingesteld"
+msgstr "Agent aangenomen, maar de inloggegevens konden niet worden ingesteld"
 
 msgid "Agent hired, but its tools could not be granted"
 msgstr "Agent ingehuurd, maar de bijbehorende hulpmiddelen konden niet worden toegewezen"
@@ -536,10 +518,10 @@ msgid "Agents"
 msgstr "Agents"
 
 msgid "Agents in this department get its tools; agents in other departments don't."
-msgstr "Agents in deze afdeling krijgen de tools; agents in andere afdelingen niet."
+msgstr "Agents in deze afdeling krijgen de hulpmiddelen; agents in andere afdelingen niet."
 
 msgid "Agents of these departments use this login, unless an agent has chosen another."
-msgstr "Agents van deze afdelingen gebruiken deze inloggegevens, tenzij een medewerker voor een andere optie heeft gekozen."
+msgstr "Agents van deze afdelingen gebruiken deze inloggegevens, tenzij een agent voor een andere optie heeft gekozen."
 
 msgid "Alerts"
 msgstr "Meldingen"
@@ -571,10 +553,8 @@ msgstr "Alle kennisbanken zijn al gekoppeld."
 msgid "All runs"
 msgstr "Alle runs"
 
-#, fuzzy
-#| msgid "skills"
 msgid "All skills"
-msgstr "skills"
+msgstr "Alle skills"
 
 msgid "All skills already assigned."
 msgstr "Alle skills zijn al toegewezen."
@@ -594,10 +574,8 @@ msgstr "Toestaan"
 msgid "Allow scripts in previews"
 msgstr "Scripts toestaan in voorvertoningen"
 
-#, fuzzy
-#| msgid "Only these actions"
 msgid "Allow this action?"
-msgstr "Alleen deze acties"
+msgstr "Deze actie toestaan?"
 
 msgid "allowed"
 msgstr "toegestaan"
@@ -606,7 +584,7 @@ msgid "Allowed"
 msgstr "Toegestaan"
 
 msgid "Allowed — the agent carries on."
-msgstr ""
+msgstr "Toegestaan — de agent gaat verder."
 
 msgid "Allowed methods"
 msgstr "Toegestane methoden"
@@ -633,7 +611,7 @@ msgid "Also move the {count} agents using this skill to the shipped version"
 msgstr "Zet ook de {count} agents die deze skill gebruiken over op de meegeleverde versie"
 
 msgid "Also require approval for a specific tool (optional)"
-msgstr "Vereis ook goedkeuring voor een specifieke tool (optioneel)"
+msgstr "Vereis ook goedkeuring voor een specifiek hulpmiddel (optioneel)"
 
 msgid "Also update the {count} agents that use this skill"
 msgstr "Werk ook de {count} agents bij die deze skill gebruiken"
@@ -641,10 +619,8 @@ msgstr "Werk ook de {count} agents bij die deze skill gebruiken"
 msgid "Always allow for me"
 msgstr "Altijd toestaan voor mij"
 
-#, fuzzy
-#| msgid "Always allow for me"
 msgid "Always allow web search"
-msgstr "Altijd toestaan voor mij"
+msgstr "Webzoekopdrachten altijd toestaan"
 
 msgid "Always-allowed tools"
 msgstr "Altijd toegestane hulpmiddelen"
@@ -656,10 +632,10 @@ msgid "Amount (USD)"
 msgstr "Bedrag (USD)"
 
 msgid "An agent can have at most 50 test cases."
-msgstr ""
+msgstr "Een agent kan maximaal 50 testgevallen hebben."
 
 msgid "An agent has at most {n} triggers on one event."
-msgstr ""
+msgstr "Een agent kan maximaal {n} triggers voor één gebeurtenis hebben."
 
 msgid "An agent is waiting for your decision."
 msgstr "Een agent wacht op je beslissing."
@@ -676,16 +652,14 @@ msgstr "Er wordt nog een antwoord gegenereerd — stuur alleen tekst of wacht."
 msgid "An answer is still running — wait for it to finish."
 msgstr "Er wordt nog een antwoord gegenereerd — wacht tot het klaar is."
 
-#, fuzzy
-#| msgid "Add a model configuration"
 msgid "an earlier configuration"
-msgstr "Modelconfiguratie toevoegen"
+msgstr "een eerdere configuratie"
 
 msgid "An endpoint either reads or modifies, not both:"
 msgstr "Een endpoint leest of wijzigt, niet beide:"
 
 msgid "An entry is at most {n} characters; that one was not added."
-msgstr ""
+msgstr "Een item mag maximaal {n} tekens bevatten; dit item is niet toegevoegd."
 
 msgid "Analytics"
 msgstr "Analyse"
@@ -694,19 +668,19 @@ msgid "another agent"
 msgstr "een andere agent"
 
 msgid "Another tool already has this name."
-msgstr "Een andere tool heeft deze naam al."
+msgstr "Een ander hulpmiddel heeft deze naam al."
 
 msgid "Answer"
 msgstr "Antwoord"
 
 msgid "Answer and tool results are only visible to people who may see this agent's runs."
-msgstr ""
+msgstr "Antwoorden en resultaten van hulpmiddelen zijn alleen zichtbaar voor mensen die de runs van deze agent mogen zien."
 
 msgid "Answer feedback"
 msgstr "Feedback op antwoorden"
 
 msgid "Answer from what you already know. No tools, no systems touched."
-msgstr "Antwoord vanuit wat je al weet. Geen tools, geen systemen aangeraakt."
+msgstr "Antwoord vanuit wat je al weet. Geen hulpmiddelen, geen systemen aangeraakt."
 
 msgid "Answer in your own words"
 msgstr "Antwoord in je eigen woorden"
@@ -739,7 +713,7 @@ msgid "Any status"
 msgstr "Elke status"
 
 msgid "Any system that can send a JSON POST can trigger this agent — no signature or per-source setup needed. The URL itself is the secret, so it isn't shown to anyone who isn't looking at this page."
-msgstr "Elk systeem dat een JSON-POST kan versturen, kan deze agent triggeren — geen handtekening of configuratie per bron nodig. De URL zelf is het geheim, dus hij wordt niet getoond aan wie niet op deze pagina kijkt."
+msgstr "Elk systeem dat een JSON-POST kan versturen, kan deze agent triggeren — geen handtekening of configuratie per bron nodig. De URL zelf is het geheim, dus hij wordt alleen getoond aan wie deze pagina bekijkt."
 
 msgid "Any trust level"
 msgstr "Elk vertrouwensniveau"
@@ -840,10 +814,8 @@ msgstr "Goedkeuringen"
 msgid "Approvals and questions"
 msgstr "Goedkeuringen en vragen"
 
-#, fuzzy
-#| msgid "Decisions and questions waiting on you."
 msgid "Approvals and questions waiting for you."
-msgstr "Beslissingen en vragen die op jou wachten."
+msgstr "Goedkeuringen en vragen die op jou wachten."
 
 msgid "Approve"
 msgstr "Goedkeuren"
@@ -855,18 +827,16 @@ msgid "Approved"
 msgstr "Goedgekeurd"
 
 msgid "Approved — the agent sends it now."
-msgstr ""
+msgstr "Goedgekeurd — de agent verstuurt het nu."
 
 msgid "Approved by a person, but not carried out in this run."
 msgstr "Goedgekeurd door een persoon, maar niet uitgevoerd in deze run."
 
 msgid "Approved with your changes — the agent sends this version now."
-msgstr ""
+msgstr "Goedgekeurd met jouw wijzigingen — de agent verstuurt deze versie nu."
 
-#, fuzzy
-#| msgid "Edit credential"
 msgid "Apps and credentials"
-msgstr "Inloggegevens bewerken"
+msgstr "Apps en inloggegevens"
 
 msgid "Archive"
 msgstr "Archiveren"
@@ -877,10 +847,8 @@ msgstr "Archiefbestand"
 msgid "Archive flow?"
 msgstr "Flow archiveren?"
 
-#, fuzzy
-#| msgid "Archive file"
 msgid "Archive test case"
-msgstr "Archiefbestand"
+msgstr "Testgeval archiveren"
 
 msgid "Archived"
 msgstr "Gearchiveerd"
@@ -985,10 +953,10 @@ msgid "at most"
 msgstr "maximaal"
 
 msgid "At most {n} entries."
-msgstr ""
+msgstr "Maximaal {n} items."
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
-msgstr "Het maximale aantal aanroepen van de genoemde functies samen, per UTC-dag of -uur. Een aanroep telt zodra die de tool bereikt, ook als de tool een fout meldt. Na het bereiken van de limiet worden nieuwe aanroepen geweigerd totdat de teller wordt teruggezet."
+msgstr "Het maximale aantal aanroepen van de genoemde functies samen, per UTC-dag of -uur. Een aanroep telt zodra die het hulpmiddel bereikt, ook als het hulpmiddel een fout meldt. Na het bereiken van de limiet worden nieuwe aanroepen geweigerd totdat de teller wordt teruggezet."
 
 msgid "Attach a file"
 msgstr "Een bestand bijvoegen"
@@ -1066,7 +1034,7 @@ msgid "Avg. duration"
 msgstr "Gem. duur"
 
 msgid "Avg. tool call"
-msgstr "Gem. toolaanroep"
+msgstr "Gem. hulpmiddelaanroep"
 
 msgid "Awaiting Approval"
 msgstr "Wacht op goedkeuring"
@@ -1086,10 +1054,8 @@ msgstr "Terug naar Live"
 msgid "Back to office"
 msgstr "Terug naar kantoor"
 
-#, fuzzy
-#| msgid "Back to users"
 msgid "Back to the list"
-msgstr "Terug naar gebruikers"
+msgstr "Terug naar de lijsr"
 
 msgid "Back to users"
 msgstr "Terug naar gebruikers"
@@ -1151,10 +1117,8 @@ msgstr "Blokkeren"
 msgid "Block — hard stop"
 msgstr "Blokkeren — harde stop"
 
-#, fuzzy
-#| msgid "After publishing"
 msgid "Block publishing"
-msgstr "Na publicatie"
+msgstr "Publiceren blokkeren"
 
 msgid "Browse content →"
 msgstr "Inhoud bekijken →"
@@ -1247,7 +1211,7 @@ msgid "Carry out this plan"
 msgstr "Plan uitvoeren"
 
 msgid "Carry out what was agreed, under the usual guardrails."
-msgstr "Voer af wat is afgesproken, binnen de gebruikelijke vangrails."
+msgstr "Voer uit wat is afgesproken, binnen de gebruikelijke vangrails."
 
 msgid "Cascade verify"
 msgstr "Cascade-verificatie"
@@ -1255,10 +1219,8 @@ msgstr "Cascade-verificatie"
 msgid "Category"
 msgstr "Categorie"
 
-#, fuzzy
-#| msgid "Verification failed"
 msgid "Certificate copied."
-msgstr "Verificatie mislukt"
+msgstr "Certificaat gekopieerd."
 
 msgid "Change"
 msgstr "Wijzigen"
@@ -1294,7 +1256,7 @@ msgid "changed"
 msgstr "gewijzigd"
 
 msgid "Changed"
-msgstr "Wijzigen"
+msgstr "Gewijzigd"
 
 msgid "Changed something in {connection}"
 msgstr "Iets gewijzigd in {connection}"
@@ -1351,7 +1313,7 @@ msgid "Check access →"
 msgstr "Toegang controleren →"
 
 msgid "Check connection"
-msgstr "Koppeling controleren"
+msgstr "Verbinding controleren"
 
 msgid "Checked a colleague"
 msgstr "Collega gecontroleerd"
@@ -1401,13 +1363,11 @@ msgstr "Kies een afdeling"
 msgid "Choose a department."
 msgstr "Kies een afdeling."
 
-#, fuzzy
-#| msgid "Choose an agent…"
 msgid "Choose a login …"
-msgstr "Kies een agent…"
+msgstr "Kies een set inloggegevens …"
 
 msgid "Choose a login for this assistant."
-msgstr "Kies aanmeldgegevens voor deze assistent."
+msgstr "Kies een set inloggegevens voor deze assistent."
 
 msgid "Choose a preset…"
 msgstr "Kies een preset…"
@@ -1436,18 +1396,14 @@ msgstr "Kies uit databron ›"
 msgid "Choose LLM"
 msgstr "Taalmodel kiezen"
 
-#, fuzzy
-#| msgid "This assistant does not use that login."
 msgid "Choose one or more. The agent reads and acts with these logins."
-msgstr "Deze assistent gebruikt die aanmeldgegevens niet."
+msgstr "Kies er een of meer. De agent leest en handelt met deze inloggegevens."
 
 msgid "Choose the model it thinks with and, if more than one is installed, the runtime it works in."
 msgstr "Kies het model waarmee de agent denkt en, als er meer dan één is geïnstalleerd, de runtime waarin hij werkt."
 
-#, fuzzy
-#| msgid "Choose an agent…"
 msgid "Choose…"
-msgstr "Kies een agent…"
+msgstr "Kies…"
 
 msgid "Chunks · "
 msgstr "Chunks · "
@@ -1462,7 +1418,7 @@ msgid "Cited sources"
 msgstr "Geciteerde bronnen"
 
 msgid "classic site group"
-msgstr ""
+msgstr "klassieke sitegroep"
 
 msgid "Clear the assignment — their token decides again"
 msgstr "Toewijzing wissen — hun token bepaalt weer"
@@ -1534,7 +1490,7 @@ msgid "Complete it under Settings → Connections."
 msgstr "Voltooi dit onder Instellingen → Verbindingen."
 
 msgid "Complete them on the agent's page under Trigger, then switch them on."
-msgstr ""
+msgstr "Vul ze in op de pagina van de agent onder Trigger en schakel ze daarna in."
 
 msgid "Complete these live checks before inviting pilot users."
 msgstr "Voer de live-controles uit voordat je pilotgebruikers uitnodigt."
@@ -1582,7 +1538,7 @@ msgid "Confirm rollback"
 msgstr "Rollback bevestigen"
 
 msgid "Confirm your sign-in"
-msgstr "Bevestig je aanmelding"
+msgstr "Bevestig je inloggegevens"
 
 msgid "Confirming…"
 msgstr "Bevestigen…"
@@ -1591,10 +1547,10 @@ msgid "Connect"
 msgstr "Koppelen"
 
 msgid "Connect {app} for this agent first"
-msgstr ""
+msgstr "Koppel eerst {app} voor deze agent"
 
 msgid "Connect {app} for this agent to use this trigger"
-msgstr ""
+msgstr "Koppel {app} voor deze agent om deze trigger te gebruiken"
 
 msgid "Connect a new one"
 msgstr "Nieuwe koppelen"
@@ -1624,10 +1580,10 @@ msgid "Connect now →"
 msgstr "Nu koppelen →"
 
 msgid "Connect your Microsoft account to see documents shared with you."
-msgstr ""
+msgstr "Koppel je Microsoft-account om documenten te zien die met je zijn gedeeld."
 
 msgid "Connect your own account at this source to see documents shared with you."
-msgstr ""
+msgstr "Koppel je eigen account bij deze bron om documenten te zien die met je zijn gedeeld."
 
 msgid "Connect your own MCP server or a REST API."
 msgstr "Verbind je eigen MCP-server of een REST-API."
@@ -1654,27 +1610,25 @@ msgid "Connecting…"
 msgstr "Koppelen…"
 
 msgid "Connection"
-msgstr "Koppeling"
+msgstr "Verbinding"
 
 msgid "Connection error"
-msgstr "Koppelingsfout"
+msgstr "Verbindingsfout"
 
 msgid "Connection log"
-msgstr "Koppelingslog"
+msgstr "Verbindingslog"
 
 msgid "Connection test failed: {detail}"
 msgstr "Verbindingstest mislukt: {detail}"
 
-#, fuzzy
-#| msgid "Connection works."
 msgid "Connection works: signed in as {name}."
-msgstr "Koppeling werkt."
+msgstr "De verbinding werkt: je bent aangemeld als {name}."
 
 msgid "Connection works."
-msgstr "Koppeling werkt."
+msgstr "Verbinding werkt."
 
 msgid "Connections"
-msgstr "Koppelingen"
+msgstr "Verbindingen"
 
 msgid "Content"
 msgstr "Context"
@@ -1784,15 +1738,11 @@ msgstr "Archief samenstellen mislukt."
 msgid "Could not cancel the run"
 msgstr "De run kon niet worden geannuleerd"
 
-#, fuzzy
-#| msgid "Could not create the skill."
 msgid "Could not change the skill."
-msgstr "Skill aanmaken mislukt."
+msgstr "Kon de skill niet wijzigen."
 
-#, fuzzy
-#| msgid "Could not create the skill."
 msgid "Could not change the skills."
-msgstr "Skill aanmaken mislukt."
+msgstr "Kon de skills niet wijzigen."
 
 msgid "Could not change your email."
 msgstr "Je e-mailadres wijzigen mislukt."
@@ -1804,7 +1754,7 @@ msgid "Could not connect model"
 msgstr "Model koppelen mislukt"
 
 msgid "Could not connect tool"
-msgstr "Tool koppelen mislukt"
+msgstr "Hulpmiddel koppelen mislukt"
 
 msgid "Could not copy."
 msgstr "Kopiëren mislukt."
@@ -1891,10 +1841,10 @@ msgid "Could not load the personal departments."
 msgstr "De persoonlijke afdelingen konden niet worden geladen."
 
 msgid "Could not load this department's existing tools, so it isn't safe to continue -- saving now could delete tools it already has."
-msgstr "De bestaande tools van de afdeling konden niet worden geladen, dus doorgaan is niet veilig -- opslaan nu zou tools kunnen verwijderen die al aanwezig zijn."
+msgstr "De bestaande hulpmiddelen van de afdeling konden niet worden geladen, dus doorgaan is niet veilig -- opslaan nu zou hulpmiddelen kunnen verwijderen die al aanwezig zijn."
 
 msgid "Could not load this department's tools, so guardrails can't be edited safely here."
-msgstr "De tools van de afdeling konden niet worden geladen, dus vangrails kunnen hier niet veilig worden bewerkt."
+msgstr "De hulpmiddelen van de afdeling konden niet worden geladen, dus vangrails kunnen hier niet veilig worden bewerkt."
 
 msgid "Could not read that source"
 msgstr "Bron lezen mislukt"
@@ -1945,7 +1895,7 @@ msgid "Could not reset two-factor authentication."
 msgstr "Tweefactorauthenticatie kon niet worden gereset."
 
 msgid "Could not resolve this connection, so it isn't safe to continue -- saving now could write guardrails under the wrong key."
-msgstr "De koppeling kon niet worden bepaald, dus doorgaan is niet veilig -- opslaan nu zou vangrails onder de verkeerde sleutel kunnen wegschrijven."
+msgstr "De verbinding kon niet worden bepaald, dus doorgaan is niet veilig -- opslaan nu zou vangrails onder de verkeerde sleutel kunnen wegschrijven."
 
 msgid "Could not restore the agent."
 msgstr "Agent herstellen mislukt."
@@ -2001,10 +1951,8 @@ msgstr "Preset opslaan mislukt."
 msgid "Could not save the preview setting."
 msgstr "De instelling voor voorvertoningen kon niet worden opgeslagen."
 
-#, fuzzy
-#| msgid "Could not reset the skill."
 msgid "Could not save the skill."
-msgstr "De skill kon niet worden teruggezet."
+msgstr "Kon de skill niet opslaan."
 
 msgid "Could not save web search."
 msgstr "Kon de zoekopdracht op internet niet opslaan."
@@ -2066,10 +2014,8 @@ msgstr "De instelling voor persoonlijke afdelingen kon niet worden bijgewerkt."
 msgid "Could not update your name."
 msgstr "Je naam bijwerken mislukt."
 
-#, fuzzy
-#| msgid "Couldn't remove the share"
 msgid "Couldn't archive the test case"
-msgstr "Delen verwijderen mislukt"
+msgstr "Kon de testcase niet archiveren"
 
 msgid "Couldn't assign knowledge base"
 msgstr "Kennisbank toewijzen mislukt"
@@ -2080,13 +2026,11 @@ msgstr "Skill toewijzen mislukt"
 msgid "Couldn't cancel run"
 msgstr "Run annuleren mislukt"
 
-#, fuzzy
-#| msgid "Could not create the skill."
 msgid "Couldn't change the test gate"
-msgstr "Skill aanmaken mislukt."
+msgstr "Kon de testdrempel niet wijzigen"
 
 msgid "Couldn't check whether your organisation has web search set up. The agent only searches when it has."
-msgstr ""
+msgstr "Kon niet controleren of zoeken op internet voor jouw organisatie is ingesteld. De agent zoekt alleen als dat zo is."
 
 msgid "Couldn't create a link code"
 msgstr "Linkcode aanmaken mislukt"
@@ -2163,18 +2107,14 @@ msgstr "Vangrails opslaan mislukt"
 msgid "Couldn't save instructions"
 msgstr "Instructies opslaan mislukt"
 
-#, fuzzy
-#| msgid "Couldn't save the trigger"
 msgid "Couldn't save the test case"
-msgstr "Trigger opslaan mislukt"
+msgstr "Kon de testcase niet opslaan"
 
 msgid "Couldn't save the trigger"
 msgstr "Trigger opslaan mislukt"
 
-#, fuzzy
-#| msgid "Could not save web search."
 msgid "Couldn't save web search"
-msgstr "Kon de zoekopdracht op internet niet opslaan."
+msgstr "Kon de zoekopdracht op internet niet opslaan"
 
 msgid "Couldn't send answer"
 msgstr "Antwoord versturen mislukt"
@@ -2185,20 +2125,14 @@ msgstr "Je dashboard delen mislukt"
 msgid "Couldn't start run"
 msgstr "Run starten mislukt"
 
-#, fuzzy
-#| msgid "Could not start the test"
 msgid "Couldn't start the tests"
-msgstr "Test starten mislukt"
+msgstr "Kon de tests niet starten"
 
-#, fuzzy
-#| msgid "Could not restore the skill."
 msgid "Couldn't turn the skill off"
-msgstr "Skill herstellen mislukt."
+msgstr "Kon de skill niet uitschakelen"
 
-#, fuzzy
-#| msgid "Could not restore the skill."
 msgid "Couldn't turn the skill on"
-msgstr "Skill herstellen mislukt."
+msgstr "Kon de skill niet inschakelen"
 
 msgid "Couldn't understand that guardrail — try phrasing it differently."
 msgstr "Die vangrail is niet begrepen — probeer het anders te formuleren."
@@ -2245,10 +2179,8 @@ msgstr "Limiet aanmaken"
 msgid "Create new"
 msgstr "Nieuw aanmaken"
 
-#, fuzzy
-#| msgid "Create new"
 msgid "Create one"
-msgstr "Nieuw aanmaken"
+msgstr "Registreren"
 
 msgid "Create passkey"
 msgstr "Passkey aanmaken"
@@ -2310,10 +2242,8 @@ msgstr "Overdrachten tussen afdelingen — contracten, poorten, herkomst."
 msgid "CSV downloaded to your device."
 msgstr "CSV is naar je apparaat gedownload."
 
-#, fuzzy
-#| msgid "Configuration"
 msgid "current configuration"
-msgstr "Configuratie"
+msgstr "huidige configuratie"
 
 msgid "Current model"
 msgstr "Huidig model"
@@ -2433,7 +2363,7 @@ msgid "Default frame"
 msgstr "Standaardkader"
 
 msgid "Default login"
-msgstr "Standaardaanmeldgegevens"
+msgstr "Standaard inloggegevens"
 
 msgid "Default: in the user's context"
 msgstr "Standaard: in de context van de gebruiker"
@@ -2469,16 +2399,16 @@ msgid "Delete chat?"
 msgstr "Chat verwijderen?"
 
 msgid "Delete connection"
-msgstr "Koppeling verwijderen"
+msgstr "Verbinding verwijderen"
 
 msgid "Delete connection?"
-msgstr "Koppeling verwijderen?"
+msgstr "Verbinding verwijderen?"
 
 msgid "Delete credential?"
 msgstr "Inloggegevens verwijderen?"
 
 msgid "Delete dashboard"
-msgstr "Databron verwijderen"
+msgstr "Dashboard verwijderen"
 
 msgid "Delete dashboard?"
 msgstr "Dashboard verwijderen?"
@@ -2616,7 +2546,7 @@ msgid "Describe step by step what the skill should do…"
 msgstr "Beschrijf stap voor stap wat de skill moet doen…"
 
 msgid "Describe the agent yourself: name, role, model, tools and triggers."
-msgstr ""
+msgstr "Beschrijf de agent zelf: naam, rol, model, hulpmiddelen en triggers."
 
 msgid "Describe them by hand"
 msgstr "Beschrijf ze handmatig"
@@ -2673,7 +2603,7 @@ msgid "Discard"
 msgstr "Verwerpen"
 
 msgid "Discarded — nothing was sent."
-msgstr ""
+msgstr "Verworpen — er is niets verzonden."
 
 msgid "Disconnect"
 msgstr "Ontkoppelen"
@@ -2682,7 +2612,7 @@ msgid "Disconnect?"
 msgstr "Ontkoppelen?"
 
 msgid "Discovered tools"
-msgstr "Gevonden tools"
+msgstr "Gevonden hulpmiddelen"
 
 msgid "Discuss with Copilot"
 msgstr "Bespreken met Copilot"
@@ -2720,10 +2650,8 @@ msgstr "Klaar."
 msgid "Download"
 msgstr "Downloaden"
 
-#, fuzzy
-#| msgid "Download"
 msgid "Download .cer"
-msgstr "Downloaden"
+msgstr "Download .cer"
 
 msgid "Download a fresh backup above first — restoring is irreversible, and this is the recovery path if it goes wrong."
 msgstr "Download hierboven eerst een nieuwe back-up — herstellen is onomkeerbaar en dit is je herstelroute als het misgaat."
@@ -2737,10 +2665,8 @@ msgstr "Downloaden mislukt."
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloadt elke agent, afdeling, runhistorie en kennisitem van dit bedrijf als één bestand."
 
-#, fuzzy
-#| msgid "not used yet"
 msgid "Draft not tested yet"
-msgstr "nog niet gebruikt"
+msgstr "Concept nog niet getest"
 
 msgid "Draft with copilot"
 msgstr "Opstellen met Copilot"
@@ -2794,10 +2720,10 @@ msgid "e.g. Sales sign-off"
 msgstr "bijv. akkoord van sales"
 
 msgid "e.g. Support channel"
-msgstr ""
+msgstr "bijv. Ondersteuningskanaal"
 
 msgid "e.g. When I ask for an offer to a customer"
-msgstr ""
+msgstr "bijv. Wanneer ik om een offerte voor een klant vraag"
 
 msgid "e.g. Work laptop"
 msgstr "bijv. werklaptop"
@@ -2814,10 +2740,8 @@ msgstr "Iedereen wijzigt zijn e-mailadres en wachtwoord in het eigen account."
 msgid "Edit"
 msgstr "Bewerken"
 
-#, fuzzy
-#| msgid "Edit model"
 msgid "Edit {name}"
-msgstr "Model bewerken"
+msgstr "Bewerk {name}"
 
 msgid "Edit and resend"
 msgstr "Bewerken en opnieuw versturen"
@@ -2849,15 +2773,11 @@ msgstr "Bewerk het bericht in de wachtrij"
 msgid "Edit skill"
 msgstr "Skill bewerken"
 
-#, fuzzy
-#| msgid "Edit message"
 msgid "Edit test case"
-msgstr "Bericht bewerken"
+msgstr "Bewerk testgeval"
 
-#, fuzzy
-#| msgid "Edit model"
 msgid "Edit: {name}"
-msgstr "Model bewerken"
+msgstr "Bewerk: {name}"
 
 msgid "Efficiency"
 msgstr "Efficiëntie"
@@ -2887,7 +2807,7 @@ msgid "Empty"
 msgstr "Leeg"
 
 msgid "Empty means no limit. A number here, or a context window recorded on the model, is what makes size a verdict at all."
-msgstr "Leeg betekent: geen limiet. Pas wanneer er een getal wordt ingevuld, of wanneer er in het model een contextvenster is vastgelegd, krijgt de omvang daadwerkelijk een concrete invulling."
+msgstr "Leeg betekent: geen limiet. De omvang wordt pas begrensd door een hier ingevuld getal of door een contextvenster dat in het model is vastgelegd."
 
 msgid "en"
 msgstr "en"
@@ -2923,7 +2843,7 @@ msgid "Enforced by the platform — a hard limit pauses new tasks with budget_ex
 msgstr "Afgedwongen door het platform — een harde limiet pauzeert nieuwe taken met budget_exceeded."
 
 msgid "Enrol somebody by their sign-in identity. They can also be added automatically the first time they sign in — this just lets you set them up (and assign a role) ahead of time."
-msgstr "Registreer iemand op basis van de inlogidentiteit. Ze kunnen ook automatisch worden toegevoegd bij hun eerste keer inloggen — hiermee stel je ze (en een rol) alvast van tevoren in."
+msgstr "Registreer iemand op basis van de inlogidentiteit. Deze persoon kan ook automatisch worden toegevoegd wanneer die voor het eerst inlogt — hiermee kun je die persoon (en een rol) vooraf instellen."
 
 msgid "Enter a sign-in email or username."
 msgstr "Voer een inlog-e-mailadres of gebruikersnaam in."
@@ -3016,7 +2936,7 @@ msgid "Every hour"
 msgstr "Elk uur"
 
 msgid "Every installable capability — connectors, tools, guardrails, templates."
-msgstr "Elke installeerbare mogelijkheid — connectors, tools, vangrails, sjablonen."
+msgstr "Elke installeerbare mogelijkheid — connectors, hulpmiddelen, vangrails, sjablonen."
 
 msgid "Every member must set one up within the grace period."
 msgstr "Elk lid moet er binnen de respijtperiode een opzetten."
@@ -3028,13 +2948,13 @@ msgid "Every save is kept — nothing is pruned."
 msgstr "Elke opslag wordt bewaard — er wordt niets opgeschoond."
 
 msgid "Every step sends the whole conversation again -- instructions, skills, the tool list and every earlier result -- so input tokens add up with each step."
-msgstr "Bij elke stap wordt het hele gesprek opnieuw verstuurd -- instructies, vaardigheden, de lijst met hulpmiddelen en alle eerdere resultaten -- waardoor het aantal invoertokens bij elke stap oploopt."
+msgstr "Bij elke stap wordt het hele gesprek opnieuw verstuurd -- instructies, skills, de lijst met hulpmiddelen en alle eerdere resultaten -- waardoor het aantal invoertokens bij elke stap oploopt."
 
 msgid "Everyone"
 msgstr "Iedereen"
 
 msgid "Everyone can see every skill's name and read its instructions through their Copilot."
-msgstr ""
+msgstr "Iedereen kan via zijn eigen Copilot de naam en instructies van elke skill zien."
 
 msgid "everything"
 msgstr "alles"
@@ -3057,10 +2977,8 @@ msgstr "Bestaande persoonlijke afdelingen"
 msgid "Expand sidebar"
 msgstr "Zijbalk uitklappen"
 
-#, fuzzy
-#| msgid "Execution"
 msgid "Expectation"
-msgstr "Uitvoering"
+msgstr "Verwachting"
 
 msgid "Expired"
 msgstr "Verlopen"
@@ -3105,7 +3023,7 @@ msgid "Failed"
 msgstr "Mislukt"
 
 msgid "Failed agents"
-msgstr "Gefaalde agenten"
+msgstr "Mislukte agents"
 
 msgid "Fast"
 msgstr "Snel"
@@ -3143,10 +3061,8 @@ msgstr "Bestand in een bron"
 msgid "File is too large"
 msgstr "Bestand is te groot"
 
-#, fuzzy
-#| msgid "Agent restored"
 msgid "File not resolved"
-msgstr "Agent hersteld"
+msgstr "Bestand niet gevonden"
 
 msgid "File truncated for display."
 msgstr "Bestand ingekort voor weergave."
@@ -3157,10 +3073,8 @@ msgstr "Bestanden"
 msgid "Files can be attached once the question is answered."
 msgstr "Bestanden kun je bijvoegen zodra de vraag is beantwoord."
 
-#, fuzzy
-#| msgid "File is too large"
 msgid "Files to upload"
-msgstr "Bestand is te groot"
+msgstr "Bestanden om te uploaden"
 
 msgid "Fill in provider, model pattern, and valid prices."
 msgstr "Vul provider, modelpatroon en geldige prijzen in."
@@ -3171,10 +3085,8 @@ msgstr "Vul eerst de andere verplichte velden in."
 msgid "Filter"
 msgstr "Filter"
 
-#, fuzzy
-#| msgid "Edit skill"
 msgid "Filter skills"
-msgstr "Skill bewerken"
+msgstr "Skills filteren"
 
 msgid "Filter:"
 msgstr "Filter:"
@@ -3186,7 +3098,7 @@ msgid "Find similar"
 msgstr "Vergelijkbare zoeken"
 
 msgid "Finishing the connection …"
-msgstr "De koppeling wordt afgerond …"
+msgstr "De verbinding wordt afgerond …"
 
 msgid "First seen"
 msgstr "Voor het eerst gezien"
@@ -3212,10 +3124,8 @@ msgstr "Mappen"
 msgid "Follow default"
 msgstr "Standaardinstelling volgen"
 
-#, fuzzy
-#| msgid "Needs your permission"
 msgid "Follow source permissions"
-msgstr "Heeft je toestemming nodig"
+msgstr "Machtigingen van de bron volgen"
 
 msgid "For personal notes, open an agent and switch to the \"Memory\" tab."
 msgstr "Open voor persoonlijke notities een agent en ga naar het tabblad \"Geheugen\"."
@@ -3262,20 +3172,14 @@ msgstr "Uit een chat"
 msgid "from extra parameters"
 msgstr "uit extra parameters"
 
-#, fuzzy
-#| msgid "From a chat"
 msgid "From scratch"
-msgstr "Uit een chat"
+msgstr "Zelf schrijven"
 
-#, fuzzy
-#| msgid "Start from"
 msgid "From scratch or from a template?"
-msgstr "Beginnen vanuit"
+msgstr "Helemaal zelf of vanuit een sjabloon?"
 
-#, fuzzy
-#| msgid "Start from"
 msgid "From scratch or one of {count} templates"
-msgstr "Beginnen vanuit"
+msgstr "Helemaal zelf of met een van de {count} sjablonen"
 
 msgid "From store"
 msgstr "Uit de store"
@@ -3286,26 +3190,20 @@ msgstr "Vanaf de verbindingssetup"
 msgid "from the department"
 msgstr "van de afdeling"
 
-#, fuzzy
-#| msgid "from the department"
 msgid "From the template"
-msgstr "van de afdeling"
+msgstr "Vanuit de sjabloon"
 
 msgid "From the template “{template}”: name, role and instructions are filled in — change them as you like."
-msgstr ""
+msgstr "Vanuit de sjabloon ‘{template}’: naam, rol en instructies zijn ingevuld — pas ze aan zoals jij wilt."
 
 msgid "from their sign-in"
 msgstr "van hun inlog"
 
-#, fuzzy
-#| msgid "Don't see your app?"
 msgid "From your apps"
-msgstr "Zie je je app niet?"
+msgstr "Vanuit je apps"
 
-#, fuzzy
-#| msgid "For the organisation"
 msgid "From your organisation"
-msgstr "Voor de organisatie"
+msgstr "Van jouw organisatie"
 
 msgid "Full access to every screen and department. Off means a standard user, limited to their department seats."
 msgstr "Volledige toegang tot elk scherm en elke afdeling. Uit betekent een standaardgebruiker, beperkt tot de seats in zijn afdeling."
@@ -3344,7 +3242,7 @@ msgid "Give each endpoint a name first."
 msgstr "Geef eerst elk endpoint een naam."
 
 msgid "Give this tool a name."
-msgstr "Geef deze tool een naam."
+msgstr "Geef dit hulpmiddel een naam."
 
 msgid "Go to my work"
 msgstr "Naar mijn werk"
@@ -3389,10 +3287,10 @@ msgid "Guardrails saved"
 msgstr "Vangrails opgeslagen"
 
 msgid "Guests in oc8 without their own login at the source will see these documents too."
-msgstr ""
+msgstr "Gasten in oc8 zonder eigen inloggegevens bij de bron kunnen deze documenten ook zien."
 
 msgid "Guests in oc8 without their own Microsoft login will see these documents too."
-msgstr ""
+msgstr "Gasten in oc8 zonder eigen Microsoft-account kunnen deze documenten ook zien."
 
 msgid "Guided setup"
 msgstr "Begeleide setup"
@@ -3479,13 +3377,13 @@ msgid "how far it acts before asking"
 msgstr "wat de agent zelfstandig mag doen"
 
 msgid "How hard this model thinks when neither the chat nor the agent sets a level. A custom value is forwarded to the provider as typed."
-msgstr "Hoe grondig dit model nadenkt als chat noch agent een niveau instelt. Een aangepaste waarde gaat ongewijzigd naar de aanbieder."
+msgstr "Hoe grondig dit model nadenkt als chat noch agent een niveau instelt. Een aangepaste waarde gaat ongewijzigd naar de provider."
 
 msgid "How many tool-using steps this agent may take in one run before it stops. Blank inherits the framework default (currently high, not unlimited)."
-msgstr "Hoeveel stappen met hulpmiddelen deze agent in één uitvoering mag zetten voordat hij stopt. Als je dit leeg laat, geldt de standaardwaarde van het raamwerk (momenteel hoog, maar niet onbeperkt)."
+msgstr "Hoeveel stappen waarin deze agent hulpmiddelen gebruikt, mag hij in één run zetten voordat hij stopt. Als je dit leeg laat, geldt de standaardwaarde van het raamwerk (momenteel hoog, maar niet onbeperkt)."
 
 msgid "How much an agent on this model may write per turn, before oc8 cuts it off. Leave blank for the server default (4096, or OC8_DEFAULT_MAX_TOKENS). Raise this for reasoning-heavy models on large tasks — hidden reasoning tokens count against this budget too."
-msgstr "Hoeveel de agent op het model per beurt mag schrijven voordat oc8 hem afkapt. Laat leeg voor de serverstandaard (4096, of OC8_DEFAULT_MAX_TOKENS). Verhoog dit bij redeneermodellen voor grote taken — verborgen redeneertokens tellen ook mee voor het budget."
+msgstr "Hoeveel de agent met dit model per beurt mag schrijven voordat oc8 hem afkapt. Laat leeg voor de serverstandaard (4096, of OC8_DEFAULT_MAX_TOKENS). Verhoog dit bij redeneermodellen voor grote taken — verborgen redeneertokens tellen ook mee voor het budget."
 
 msgid "How should I work on chats in this project?"
 msgstr "Hoe moet ik werken aan chats in dit project?"
@@ -3494,7 +3392,7 @@ msgid "How should this base get content?"
 msgstr "Hoe moet de kennisbank zijn inhoud krijgen?"
 
 msgid "How this connection is listed. Empty: the app's name."
-msgstr ""
+msgstr "Hoe deze verbinding wordt weergegeven. Leeg: de naam van de app."
 
 msgid "Human oversight"
 msgstr "Menselijk toezicht"
@@ -3524,7 +3422,7 @@ msgid "If that email exists and a mail server is configured, a reset link was se
 msgstr "Als het e-mailadres bestaat en een mailserver is geconfigureerd, is er een resetlink verstuurd."
 
 msgid "If this archive was taken on a different oc8 instance, restoring it also replaces every member and role this company has with the source instance's — including your own membership. Because those rows carry sign-in identities from the source instance's own login provider, this can remove your own access to this company."
-msgstr "Als het archief op een andere oc8-instantie is gemaakt, vervangt herstellen ook elk lid en elke rol van dit bedrijf van de broninstantie — inclusief je eigen lidmaatschap. Omdat rijen inlogidentiteiten van de loginprovider van de broninstantie bevatten, kan dit je eigen toegang tot het bedrijf verwijderen."
+msgstr "Als het archief op een andere oc8-instantie is gemaakt, vervangt herstellen ook elk lid en elke rol van dit bedrijf door die van de broninstantie — inclusief je eigen lidmaatschap. Omdat die rijen inlogidentiteiten van de eigen inlogprovider van de broninstantie bevatten, kan dit je eigen toegang tot het bedrijf verwijderen."
 
 msgid "Image"
 msgstr "Afbeelding"
@@ -3544,10 +3442,8 @@ msgstr "Importeren uit bron"
 msgid "Importing…"
 msgstr "Importeren…"
 
-#, fuzzy
-#| msgid "The agent was changed. Please review and confirm the changes in your profile, under your personal assistants."
 msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
-msgstr "De agent is gewijzigd. Controleer en bevestig de wijzigingen in je profiel onder ‘Mijn persoonlijke assistenten’."
+msgstr "Bij een persoonlijke afdeling bevestigt de eigenaar wijzigingen op de eigen kaart: in het profiel, onder persoonlijke assistenten."
 
 msgid "In archive"
 msgstr "In archief"
@@ -3589,7 +3485,7 @@ msgid "Input / 1M"
 msgstr "Invoer / 1M"
 
 msgid "Input and output tokens over every step of one run. The run stops before the next step once it has used this many. A run also stops when it keeps making the same call with the same arguments. Blank inherits the framework default (no limit unless the operator set one)."
-msgstr "Invoer- en uitvoertokens over alle stappen van één uitvoering. De uitvoering stopt vóór de volgende stap zodra dit aantal is bereikt. Een uitvoering stopt ook als steeds dezelfde aanroep met dezelfde argumenten wordt gedaan. Als je dit leeg laat, geldt de standaardinstelling van het framework (geen limiet, tenzij de beheerder er een heeft ingesteld)."
+msgstr "Invoer- en uitvoertokens over alle stappen van één run. De run stopt vóór de volgende stap zodra dit aantal is bereikt. Een run stopt ook als steeds dezelfde aanroep met dezelfde argumenten wordt gedaan. Als je dit leeg laat, geldt de standaardinstelling van het framework (geen limiet, tenzij de beheerder er een heeft ingesteld)."
 
 msgid "Input tokens"
 msgstr "Invoertokens"
@@ -3661,7 +3557,7 @@ msgid "Its approval threshold is above the department's {amount} €."
 msgstr "De goedkeuringsdrempel is hoger dan die van de afdeling ({amount} €)."
 
 msgid "Its documents stay hidden until their permissions have been read."
-msgstr ""
+msgstr "De documenten blijven verborgen totdat hun machtigingen zijn gelezen."
 
 msgid "its model configuration"
 msgstr "zijn modelconfiguratie"
@@ -3675,16 +3571,14 @@ msgstr "Zijn runs gebruiken dan de persoonlijke accounts van de maker. Iedereen 
 msgid "Its scheduled follow-ups are switched off too."
 msgstr "Ook de geplande follow-ups zijn uitgezet."
 
-#, fuzzy
-#| msgid "It reaches functions the department does not offer: {names}."
 msgid "Its skills and the tools the department offers."
-msgstr "De agent kan functies gebruiken die de afdeling niet aanbiedt: {names}."
+msgstr "De skills en hulpmiddelen die de afdeling biedt."
 
 msgid "Judge against this department's model"
 msgstr "Beoordelen tegen het model van de afdeling"
 
 msgid "Judge's reason"
-msgstr ""
+msgstr "Reden van de beoordelaar"
 
 msgid "Judging against your number for this look only — nothing is saved."
 msgstr "Beoordelen tegen een getal alleen om te kijken — er wordt niets opgeslagen."
@@ -3747,15 +3641,13 @@ msgid "Last checked {time}"
 msgstr "Laatst gecontroleerd op {time}"
 
 msgid "Last permission check: {when} · {status}"
-msgstr ""
+msgstr "Laatste controle van toegangsrechten: {when} · {status}"
 
 msgid "Last run"
 msgstr "Laatste run"
 
-#, fuzzy
-#| msgid "Last run"
 msgid "Last run · "
-msgstr "Laatste run"
+msgstr "Laatst uitgevoerd · "
 
 msgid "Last skipped {time}: {reason}"
 msgstr "Laatst overgeslagen om {time}: {reason}"
@@ -3809,7 +3701,7 @@ msgid "Let the copilot read this agent's instructions and suggest guardrails"
 msgstr "Laat Copilot de instructies van de agent lezen en vangrails voorstellen"
 
 msgid "Lets an external tool call oc8's Copilot over MCP as you, with your own permissions."
-msgstr "Laat een externe tool de Copilot van oc8 via MCP aanroepen als jij, met je eigen rechten."
+msgstr "Laat een extern hulpmiddel de Copilot van oc8 via MCP aanroepen als jij, met je eigen rechten."
 
 msgid "Lets them sign in immediately. Min. 8 characters."
 msgstr "Hiermee kunnen ze direct inloggen. Min. 8 tekens."
@@ -3872,7 +3764,7 @@ msgid "Loading agent…"
 msgstr "Agent laden…"
 
 msgid "Loading available tools…"
-msgstr "Beschikbare tools laden…"
+msgstr "Beschikbare hulpmiddelen laden…"
 
 msgid "Loading department…"
 msgstr "Afdeling laden…"
@@ -3943,42 +3835,38 @@ msgstr "Succesvol ingelogd"
 msgid "Login"
 msgstr "Inloggen"
 
-#, fuzzy
-#| msgid "Mailbox changed: switched off. Switch it on to listen on the agent's current mailbox."
 msgid "Login changed: switched off. Switch it on to listen on the agent's current login."
-msgstr "Voicemail gewijzigd: uitgeschakeld. Schakel deze in om de huidige voicemail van de medewerker te beluisteren."
+msgstr "Inloggegevens gewijzigd: uitgeschakeld. Schakel deze in om te luisteren via de huidige inloggegevens van de agent."
 
 msgid "Login failed"
 msgstr "Inloggen mislukt"
 
-#, fuzzy
-#| msgid "Looking for a tool"
 msgid "Login for {tool}"
-msgstr "Zoekt naar een tool"
+msgstr "Inloggegevens voor {tool}"
 
 msgid "Login not usable in any department yet"
-msgstr "Aanmeldgegevens zijn nog voor geen enkele afdeling beschikbaar"
+msgstr "Inloggegevens zijn nog voor geen enkele afdeling beschikbaar"
 
 msgid "Login usable in {count} department(s)"
-msgstr "Aanmeldgegevens beschikbaar voor {count} afdeling(en)"
+msgstr "Inloggegevens beschikbaar voor {count} afdeling(en)"
 
 msgid "Login usable in all departments"
-msgstr "Aanmeldgegevens beschikbaar voor alle afdelingen"
+msgstr "Inloggegevens beschikbaar voor alle afdelingen"
 
 msgid "Logins"
-msgstr "Aanmeldgegevens"
+msgstr "Inloggegevens"
 
 msgid "Look"
 msgstr "Kijk"
 
 msgid "Looked for a tool"
-msgstr "Zocht naar een tool"
+msgstr "Zocht naar een hulpmiddel"
 
 msgid "Looked through its notes"
 msgstr "Doorzocht zijn notities"
 
 msgid "Looking for a tool"
-msgstr "Zoekt naar een tool"
+msgstr "Zoekt naar een hulpmiddel"
 
 msgid "Looking through its notes"
 msgstr "Doorzoekt zijn notities"
@@ -4028,10 +3916,8 @@ msgstr "Beheert agents"
 msgid "manual"
 msgstr "handmatig"
 
-#, fuzzy
-#| msgid "manual"
 msgid "manual sync"
-msgstr "handmatig"
+msgstr "handmatige synchronisatie"
 
 msgid "Map each complexity tier to an existing model config. At least one is required."
 msgstr "Koppel elk complexiteitsniveau aan een bestaande modelconfiguratie. Minstens één is vereist."
@@ -4067,10 +3953,10 @@ msgid "May reach people outside without asking"
 msgstr "Mag zonder toestemming contact opnemen met externen"
 
 msgid "May search the web on every run"
-msgstr ""
+msgstr "Mag bij elke run op internet zoeken"
 
 msgid "MCP Connections"
-msgstr "MCP-koppelingen"
+msgstr "MCP-verbindingen"
 
 msgid "Member without a display name"
 msgstr "Lid zonder weergavenaam"
@@ -4090,10 +3976,8 @@ msgstr "Herinnering verwijderd"
 msgid "Message"
 msgstr "Bericht"
 
-#, fuzzy
-#| msgid "Messages to this run"
 msgid "Message to the agent"
-msgstr "Berichten aan deze run"
+msgstr "Bericht aan de agent"
 
 msgid "Messages to this run"
 msgstr "Berichten aan deze run"
@@ -4180,7 +4064,7 @@ msgid "More than 500 entries – pick a parent folder."
 msgstr "Meer dan 500 items – kies een bovenliggende map."
 
 msgid "More tools can be added on the agent's page under \"Tools & Access\" once it is hired."
-msgstr ""
+msgstr "Zodra de agent is aangenomen, kun je meer hulpmiddelen toevoegen op de pagina van de agent onder \"Hulpmiddelen en toegang\"."
 
 msgid "Move holders to"
 msgstr "Houders verplaatsen naar"
@@ -4195,13 +4079,13 @@ msgid "Multi-stage flows across departments with live validation."
 msgstr "Meerfasige flows over afdelingen heen, met live validatie."
 
 msgid "Must exactly match a tool this connection exposes -- pick from the suggestions."
-msgstr "Moet exact overeenkomen met de tool die de koppeling beschikbaar stelt -- kies uit de suggesties."
+msgstr "Moet exact overeenkomen met het hulpmiddel dat de verbinding beschikbaar stelt -- kies uit de suggesties."
 
 msgid "Must match the remote collection"
 msgstr "Moet overeenkomen met de externe collectie"
 
 msgid "My connections"
-msgstr "Mijn koppelingen"
+msgstr "Mijn verbindingen"
 
 msgid "My Copilot"
 msgstr "Mijn Copilot"
@@ -4215,10 +4099,8 @@ msgstr "Mijn werk"
 msgid "Name"
 msgstr "Naam"
 
-#, fuzzy
-#| msgid "Note (optional)"
 msgid "Name (optional)"
-msgstr "Notitie (optioneel)"
+msgstr "Naam (optioneel)"
 
 msgid "Name & description"
 msgstr "Naam en beschrijving"
@@ -4301,10 +4183,8 @@ msgstr "Nieuwe goedkeuring aangevraagd"
 msgid "New chat"
 msgstr "Nieuwe chat"
 
-#, fuzzy
-#| msgid "Test connection"
 msgid "New connection"
-msgstr "Koppeling testen"
+msgstr "Nieuwe verbinding"
 
 msgid "New cost limit"
 msgstr "Nieuwe kostenlimiet"
@@ -4328,7 +4208,7 @@ msgid "New hire"
 msgstr "Nieuwe aanstelling"
 
 msgid "New hires are turned off by your organisation."
-msgstr "Nieuwe medewerkers raken afgeschrikt door jouw organisatie."
+msgstr "Nieuwe aanstellingen zijn uitgeschakeld door je organisatie."
 
 msgid "New key"
 msgstr "Nieuwe sleutel"
@@ -4366,15 +4246,11 @@ msgstr "Nieuw tabblad"
 msgid "New task"
 msgstr "Nieuwe taak"
 
-#, fuzzy
-#| msgid "New task"
 msgid "New test case"
-msgstr "Nieuwe taak"
+msgstr "Nieuwe testcase"
 
-#, fuzzy
-#| msgid "Remove trigger"
 msgid "New trigger"
-msgstr "Trigger verwijderen"
+msgstr "Nieuwe trigger"
 
 msgid "New user"
 msgstr "Nieuwe gebruiker"
@@ -4460,16 +4336,14 @@ msgstr "Geen vergelijking"
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr "Nog geen gekoppelde databronnen — maak er eerst een op het tabblad Bronnen, of sla deze stap over."
 
-#, fuzzy
-#| msgid "No tools match your search."
 msgid "No connection matches your search."
-msgstr "Geen tools komen overeen met je zoekopdracht."
+msgstr "Geen verbinding komt overeen met je zoekopdracht."
 
 msgid "No connection matches."
-msgstr "Geen koppeling komt overeen."
+msgstr "Geen verbinding komt overeen."
 
 msgid "No connection of your own yet. Add one with “New connection”."
-msgstr ""
+msgstr "Je hebt nog geen eigen verbinding. Voeg er een toe met “Nieuwe verbinding”."
 
 msgid "No connection was created to test."
 msgstr "Er is geen verbinding gemaakt om te testen."
@@ -4531,10 +4405,8 @@ msgstr "Geen feedback voor dit filter."
 msgid "No files attached yet."
 msgstr "Nog geen bestanden bijgevoegd."
 
-#, fuzzy
-#| msgid "No login"
 msgid "No fixed login"
-msgstr "Geen login"
+msgstr "Geen vaste inloggegevens"
 
 msgid "No follow-ups are scheduled."
 msgstr "Geen follow-ups gepland."
@@ -4561,15 +4433,13 @@ msgid "No locally authored skills to export."
 msgstr "Geen lokaal geschreven skills om te exporteren."
 
 msgid "No login"
-msgstr "Geen login"
+msgstr "Geen inloggegevens"
 
 msgid "No login set up yet"
 msgstr "Nog geen inloggegevens ingesteld"
 
-#, fuzzy
-#| msgid "No login set up yet"
 msgid "No login yet — connect one."
-msgstr "Nog geen inloggegevens ingesteld"
+msgstr "Nog geen inloggegevens — koppel er een."
 
 msgid "No longer updated"
 msgstr "Wordt niet meer bijgewerkt"
@@ -4578,13 +4448,13 @@ msgid "No mail server is configured for this instance, so the invite could not b
 msgstr "Voor deze instantie is geen mailserver geconfigureerd, dus de uitnodiging kon niet per e-mail worden verstuurd. Kopieer de link en stuur hem zelf naar de nieuwe gebruiker — daarmee kan die zelf een wachtwoord instellen."
 
 msgid "No mail server is configured for this instance, so the reset could not be emailed. Copy this link and send it to them yourself — it lets them set a new password."
-msgstr "Voor deze instantie is geen mailserver geconfigureerd, dus de reset kon niet per e-mail worden verstuurd. Kopieer de link en stuur hem zelf — daarmee kunnen ze een nieuw wachtwoord instellen."
+msgstr "Voor deze instantie is geen mailserver geconfigureerd, dus de reset kon niet per e-mail worden verstuurd. Kopieer de link en stuur hem zelf — daarmee kan die persoon een nieuw wachtwoord instellen."
 
 msgid "No matches"
 msgstr "Geen overeenkomsten"
 
 msgid "No MCP connections yet."
-msgstr "Nog geen MCP-koppelingen."
+msgstr "Nog geen MCP-verbindingen."
 
 msgid "No MCP connections yet. Add one under Capas to offer it here."
 msgstr "Er zijn nog geen MCP-verbindingen. Voeg er een toe onder Capa’s om die hier beschikbaar te maken."
@@ -4617,18 +4487,16 @@ msgid "No notifications"
 msgstr "Geen meldingen"
 
 msgid "No organisation connection yet. Add one with “New connection”."
-msgstr ""
+msgstr "Nog geen organisatieverbinding. Voeg er een toe met “Nieuwe verbinding”."
 
 msgid "No output."
 msgstr "Geen output."
 
-#, fuzzy
-#| msgid "No personal departments yet."
 msgid "No permission check yet."
-msgstr "Nog geen persoonlijke afdelingen."
+msgstr "Nog geen controle van rechten uitgevoerd."
 
 msgid "no permissions delivered"
-msgstr ""
+msgstr "geen rechten verstrekt"
 
 msgid "No person"
 msgstr "Geen persoon"
@@ -4669,10 +4537,8 @@ msgstr "Er zijn nu geen runtimes beschikbaar."
 msgid "No similar chunks for this one yet."
 msgstr "Nog geen vergelijkbare chunks voor deze."
 
-#, fuzzy
-#| msgid "No matches"
 msgid "No skill matches."
-msgstr "Geen overeenkomsten"
+msgstr "Geen skills gevonden die overeenkomen."
 
 msgid "No SKILL.md found there. This importer reads Claude Code skills."
 msgstr "Daar is geen SKILL.md gevonden. Deze importer leest Claude Code-skills."
@@ -4695,36 +4561,32 @@ msgstr "Er is geen spraak herkend."
 msgid "No tasks yet — start one below."
 msgstr "Nog geen taken — start er hieronder een."
 
-#, fuzzy
-#| msgid "No tools match your search."
 msgid "No template matches your search."
-msgstr "Geen tools komen overeen met je zoekopdracht."
+msgstr "Geen sjabloon komt overeen met je zoekopdracht."
 
-#, fuzzy
-#| msgid "No limits set yet. Add one to protect your budget."
 msgid "No test cases yet. Add one to check what the agent answers."
-msgstr "Nog geen limieten ingesteld. Voeg er een toe om je budget te beschermen."
+msgstr "Nog geen testcases. Voeg er een toe om te controleren wat de agent antwoordt."
 
 msgid "No token usage in this period."
 msgstr "Geen tokens gebruikt in deze periode."
 
 msgid "No tool calls yet."
-msgstr "Nog geen toolaanroepen."
+msgstr "Nog geen hulpmiddelaanroepen."
 
 msgid "No tools enabled yet."
-msgstr "Nog geen tools ingeschakeld."
+msgstr "Nog geen hulpmiddelen ingeschakeld."
 
 msgid "No tools match your search."
-msgstr "Geen tools komen overeen met je zoekopdracht."
+msgstr "Geen hulpmiddelen komen overeen met je zoekopdracht."
 
 msgid "No tools selected yet — click \"Add tool\" to pick one."
-msgstr "Er zijn nog geen tools geselecteerd. Klik op ‘Tool toevoegen’ om er een te kiezen."
+msgstr "Er zijn nog geen hulpmiddelen geselecteerd. Klik op ‘Hulpmiddel toevoegen’ om er een te kiezen."
 
 msgid "No tools selected yet."
-msgstr "Nog geen tools geselecteerd."
+msgstr "Nog geen hulpmiddelen geselecteerd."
 
 msgid "No tools yet — add one directly for this agent, or grant it to the whole department first."
-msgstr "Nog geen tools — voeg er rechtstreeks een toe aan deze agent, of geef eerst de hele afdeling toegang."
+msgstr "Nog geen hulpmiddelen — voeg er rechtstreeks een toe aan deze agent, of geef eerst de hele afdeling toegang."
 
 msgid "No usage metered this month."
 msgstr "Deze maand is nog geen verbruik gemeten."
@@ -4772,7 +4634,7 @@ msgid "None (disable)"
 msgstr "Geen (uitschakelen)"
 
 msgid "None of the logins this assistant needs is available in your organisation."
-msgstr "De aanmeldgegevens die deze assistent nodig heeft, zijn niet beschikbaar in je organisatie."
+msgstr "De inloggegevens die deze assistent nodig heeft, zijn niet beschikbaar in je organisatie."
 
 msgid "not allowed"
 msgstr "niet toegestaan"
@@ -4805,7 +4667,7 @@ msgid "Not enabled"
 msgstr "Niet ingeschakeld"
 
 msgid "Not every test passes. You can still publish."
-msgstr ""
+msgstr "Niet alle tests slagen. Je kunt toch publiceren."
 
 msgid "not for people"
 msgstr "niet voor mensen"
@@ -4822,10 +4684,8 @@ msgstr "Nog niet vernieuwd — klik op Vernieuwen om de door de provider gerappo
 msgid "Not restored:"
 msgstr "Niet hersteld:"
 
-#, fuzzy
-#| msgid "Not shared yet"
 msgid "Not run yet"
-msgstr "Nog niet gedeeld"
+msgstr "Nog niet uitgevoerd"
 
 msgid "not set"
 msgstr "niet ingesteld"
@@ -4884,10 +4744,8 @@ msgstr "Er wacht niets op jou."
 msgid "Nothing matches that."
 msgstr "Hier komt niets mee overeen."
 
-#, fuzzy
-#| msgid "No tools match your search."
 msgid "Nothing matches your search."
-msgstr "Geen tools komen overeen met je zoekopdracht."
+msgstr "Niets komt overeen met je zoekopdracht."
 
 msgid "Nothing new on disk. Drop a folder containing a plugin.toml into the plugins directory, then reload."
 msgstr "Niets nieuws op schijf. Zet een map met een plugin.toml in de pluginmap en laad opnieuw."
@@ -4899,7 +4757,7 @@ msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Niets onder dit filter. Je andere afdelingen hebben nog werk."
 
 msgid "Nothing yet. Write down how you want a recurring task done."
-msgstr ""
+msgstr "Nog niets. Schrijf op hoe je wilt dat een terugkerende taak wordt uitgevoerd."
 
 msgid "Nothing you can open matches that."
 msgstr "Niets dat je kunt openen komt hiermee overeen."
@@ -4949,24 +4807,20 @@ msgstr "uit"
 msgid "Off"
 msgstr "Uit"
 
-#, fuzzy
-#| msgid "Create this agent"
 msgid "Off for this agent"
-msgstr "Deze agent aanmaken"
+msgstr "Uitgeschakeld voor deze agent"
 
 msgid "Off: documents shared with the whole organisation are shown only to people whose own login at the source confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
-msgstr ""
+msgstr "Uit: documenten die met de hele organisatie zijn gedeeld, worden alleen getoond aan mensen van wie de eigen inloggegevens bij de bron bevestigen dat ze lid zijn. Mensen zonder eigen inloggegevens, gasten en runs zonder persoon (zoals geplande agenten) zien ze niet. Aan: elk lid en elke run zonder persoon ziet ze."
 
 msgid "Off: documents shared with the whole organisation are shown only to people whose own Microsoft login confirms them as members. People without their own login, guests and runs without a person (such as scheduled agents) don't see them. On: every member and every run without a person sees them."
-msgstr ""
+msgstr "Uit: documenten die met de hele organisatie zijn gedeeld, worden alleen getoond aan mensen van wie de eigen Microsoft-inloggegevens bevestigen dat ze lid zijn. Mensen zonder eigen inloggegevens, gasten en runs zonder persoon (zoals geplande agenten) zien ze niet. Aan: elk lid en elke run zonder persoon ziet ze."
 
 msgid "Office"
 msgstr "Kantoor"
 
-#, fuzzy
-#| msgid "Look"
 msgid "ok"
-msgstr "Kijk"
+msgstr "ok"
 
 msgid "OK"
 msgstr "OK"
@@ -4983,10 +4837,8 @@ msgstr "Aan"
 msgid "On demand"
 msgstr "Op verzoek"
 
-#, fuzzy
-#| msgid "(no longer allowed by your organisation)"
 msgid "On for everyone in your organisation."
-msgstr "(niet langer toegestaan door uw organisatie)"
+msgstr "Ingeschakeld voor iedereen in je organisatie."
 
 msgid "on its own"
 msgstr "zelfstandig"
@@ -5001,13 +4853,13 @@ msgid "Once"
 msgstr "Eenmalig"
 
 msgid "Once it is uploaded, verify it: oc8 signs in with it once."
-msgstr ""
+msgstr "Controleer het na het uploaden: oc8 meldt zich er één keer mee aan."
 
 msgid "One sentence"
 msgstr "Eén zin"
 
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
-msgstr "Hier telt alleen een verbinding van de organisatie. Een gegevensbron voedt kennis die iedereen in de organisatie gebruikt, daarom wordt je persoonlijke aanmelding er nooit voor gebruikt."
+msgstr "Hier telt alleen een verbinding van de organisatie. Een gegevensbron voedt kennis die iedereen in de organisatie gebruikt, daarom worden je persoonlijke inloggegevens er nooit voor gebruikt."
 
 msgid "Only for an autonomous agent: sends, replies and forwards go out without anyone approving each message."
 msgstr "Alleen voor een autonome agent. De agent kan berichten versturen, beantwoorden en doorsturen zonder goedkeuring per bericht."
@@ -5016,31 +4868,31 @@ msgid "Only for me"
 msgstr "Alleen voor mij"
 
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
-msgstr "Alleen voor deze agent. De afdeling biedt deze tool niet aan, dus alleen deze agent krijgt er toegang toe."
+msgstr "Alleen voor deze agent. De afdeling biedt dit hulpmiddel niet aan, dus alleen deze agent krijgt er toegang toe."
 
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr "Alleen leden die een tweede factor hebben ingesteld, moeten die gebruiken. De overige leden krijgen geen verzoek meer om er een in te stellen."
 
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
-msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle embeddings via de lokale Ollama-instantie, dus een cloudmodel zou direct falen zodra een document wordt ingelezen."
+msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle embeddings via de lokale Ollama-instantie, dus een cloudmodel zou direct mislukken zodra een document wordt ingelezen."
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
-msgstr ""
+msgstr "Alleen iemand die de testvoorwaarde mag wijzigen, kan testcases bewerken zolang publiceren is geblokkeerd."
 
 msgid "Only the beginning of the answer is shown."
 msgstr "Alleen het begin van het antwoord wordt getoond."
 
 msgid "Only the first 3 files get a preview."
-msgstr ""
+msgstr "Alleen de eerste 3 bestanden krijgen een voorbeeldweergave."
 
 msgid "Only the first choices are listed. Type one that is missing."
-msgstr ""
+msgstr "Alleen de eerste opties worden weergegeven. Typ een optie die ontbreekt."
 
 msgid "Only the ones I release"
-msgstr ""
+msgstr "Alleen de versies die ik vrijgeef"
 
 msgid "Only the text and the subject can be changed."
-msgstr ""
+msgstr "Alleen de tekst en het onderwerp kunnen worden gewijzigd."
 
 msgid "Only these actions"
 msgstr "Alleen deze acties"
@@ -5048,24 +4900,20 @@ msgstr "Alleen deze acties"
 msgid "Only these surfaces (optional)"
 msgstr "Alleen deze oppervlakken (optioneel)"
 
-#, fuzzy
-#| msgid "No activity yet for this agent."
 msgid "Only this host, only for you, for this agent."
-msgstr "Nog geen activiteit voor deze agent."
+msgstr "Alleen deze host, alleen voor jou, voor deze agent."
 
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
-msgstr "Alleen deze tool op deze verbinding, alleen voor jou, alleen acties die gegevens wijzigen — nooit iets verwijderen of naar buiten sturen."
+msgstr "Alleen dit hulpmiddel op deze verbinding, alleen voor jou, alleen acties die gegevens wijzigen — nooit iets verwijderen of naar buiten sturen."
 
 msgid "Only visible to you"
 msgstr "Alleen zichtbaar voor jou"
 
-#, fuzzy
-#| msgid "Feedback is not counted for this agent."
 msgid "Only web searches, only for you, for this agent."
-msgstr "Feedback wordt niet meegeteld voor deze agent."
+msgstr "Alleen zoekopdrachten op het web, alleen voor jou, voor deze agent."
 
 msgid "Only you and your Copilot read what you write here."
-msgstr ""
+msgstr "Alleen jij en je Copilot lezen wat je hier schrijft."
 
 msgid "Only:"
 msgstr "Alleen:"
@@ -5082,10 +4930,8 @@ msgstr "Vangrails openen →"
 msgid "Open in a larger editor"
 msgstr "Openen in een grotere editor"
 
-#, fuzzy
-#| msgid "Personal departments"
 msgid "Open my personal department"
-msgstr "Persoonlijke afdelingen"
+msgstr "Open mijn persoonlijke afdeling"
 
 msgid "Open my work"
 msgstr "Mijn werk openen"
@@ -5108,16 +4954,14 @@ msgstr "De agent openen"
 msgid "Open the autonomy setting"
 msgstr "Autonomie-instelling openen"
 
-#, fuzzy
-#| msgid "Open the agent"
 msgid "Open the full page"
-msgstr "De agent openen"
+msgstr "Open de volledige pagina"
 
 msgid "Open the record"
 msgstr "Het record openen"
 
 msgid "Open the tool settings"
-msgstr "Toolinstellingen openen"
+msgstr "Hulpmiddelinstellingen openen"
 
 msgid "Opening a file"
 msgstr "Een bestand openen"
@@ -5132,7 +4976,7 @@ msgid "Optional"
 msgstr "Optioneel"
 
 msgid "Optional logins"
-msgstr "Optionele aanmeldgegevens"
+msgstr "Optionele inloggegevens"
 
 msgid "optional, e.g. up to 100 units on its own, above that approval"
 msgstr "optioneel, bijv. tot 100 eenheden zelfstandig, daarboven goedkeuring"
@@ -5159,10 +5003,10 @@ msgid "Organisation timezone is UTC — "
 msgstr "De tijdzone van de organisatie is UTC — "
 
 msgid "Organisation-wide documents: only for people with their own login at the source."
-msgstr ""
+msgstr "Documenten voor de hele organisatie: alleen voor mensen met eigen inloggegevens bij de bron."
 
 msgid "Organisation-wide documents: only for people with their own Microsoft login."
-msgstr ""
+msgstr "Documenten voor de hele organisatie: alleen voor mensen met eigen Microsoft-inloggegevens."
 
 msgid "Organization"
 msgstr "Organisatie"
@@ -5215,29 +5059,23 @@ msgstr "Eigen kader"
 msgid "Owner"
 msgstr "Eigenaar"
 
-#, fuzzy
-#| msgid "Page "
 msgid "Page"
-msgstr "Pagina "
+msgstr "Pagina"
 
 msgid "Page "
 msgstr "Pagina "
 
 msgid "Page {page} of {pages}"
-msgstr ""
+msgstr "Pagina {page} van {pages}"
 
-#, fuzzy
-#| msgid "Page "
 msgid "Pages"
-msgstr "Pagina "
+msgstr "Pagina's"
 
 msgid "Pages, apps and diagrams the assistant writes open beside the chat in a sandbox without network access, without their scripts. On, people can run a preview's scripts with Run scripts; off, previews always stay without scripts and Python cannot run."
 msgstr "Pagina's, apps en diagrammen die de assistent maakt, worden naast de chat geopend in een afgeschermde omgeving zonder netwerktoegang en zonder hun scripts. Als deze instelling aanstaat, kun je de scripts van een voorbeeld uitvoeren met Scripts uitvoeren. Als de instelling uitstaat, blijven voorbeelden altijd zonder scripts en kan Python niet worden uitgevoerd."
 
-#, fuzzy
-#| msgid "Password"
 msgid "Passed"
-msgstr "Wachtwoord"
+msgstr "Geslaagd"
 
 msgid "Passkey or security key"
 msgstr "Passkey of beveiligingssleutel"
@@ -5285,10 +5123,10 @@ msgid "People"
 msgstr "Mensen"
 
 msgid "People may switch it on for themselves"
-msgstr ""
+msgstr "Mensen kunnen dit voor zichzelf inschakelen"
 
 msgid "People write these for their own Copilot. You see the name and whose it is; the text stays with the person."
-msgstr ""
+msgstr "Mensen schrijven deze voor hun eigen Copilot. Je ziet de naam en van wie ze zijn; de tekst blijft bij die persoon."
 
 msgid "Per"
 msgstr "Per"
@@ -5320,18 +5158,14 @@ msgstr "Verwijder deze afdeling en elke agent erin definitief."
 msgid "Permission"
 msgstr "Machtiging"
 
-#, fuzzy
-#| msgid "unreadable"
 msgid "permissions unreadable"
-msgstr "onleesbaar"
+msgstr "machtigingen onleesbaar"
 
 msgid "Person"
 msgstr "Persoon"
 
-#, fuzzy
-#| msgid "Person"
 msgid "Personal"
-msgstr "Persoon"
+msgstr "Persoonlijk"
 
 msgid "Personal · manual only"
 msgstr "Persoonlijk · alleen handmatig"
@@ -5352,7 +5186,7 @@ msgid "Pick a file to attach to your next message."
 msgstr "Kies een bestand om bij je volgende bericht te voegen."
 
 msgid "Pick a login for {app} in the Tools step to use this trigger."
-msgstr ""
+msgstr "Kies in de stap Hulpmiddelen een set inloggegevens voor {app} om deze trigger te gebruiken."
 
 msgid "Pick a preset or define an exact schedule / cron expression."
 msgstr "Kies een preset of definieer een exact schema / cron-expressie."
@@ -5369,13 +5203,11 @@ msgstr "Kies minstens één model"
 msgid "Pick at least one tier model (fast, balanced, or strong)"
 msgstr "Kies minstens één niveaumodel (snel, gebalanceerd of sterk)"
 
-#, fuzzy
-#| msgid "You are not allowed to connect this account for the organisation."
 msgid "Pick what to connect for the organisation."
-msgstr "Je mag dit account niet voor de organisatie koppelen."
+msgstr "Kies wat je voor de organisatie wilt koppelen."
 
 msgid "Pick what to connect for yourself."
-msgstr ""
+msgstr "Kies wat je voor jezelf wilt koppelen."
 
 msgid "Pie"
 msgstr "Cirkeldiagram"
@@ -5422,10 +5254,8 @@ msgstr "Pluginsetup mislukt."
 msgid "Preference router"
 msgstr "Voorkeursrouter"
 
-#, fuzzy
-#| msgid "Building preview…"
 msgid "Preparing a preview …"
-msgstr "Voorbeeld wordt samengesteld…"
+msgstr "Een voorbeeldweergave voorbereiden …"
 
 msgid "Preparing a proposal"
 msgstr "Een voorstel voorbereiden"
@@ -5445,10 +5275,8 @@ msgstr "De supervisor houdt het redeneerproces en gedrag in de gaten, zodat agen
 msgid "Preview"
 msgstr "Voorbeeld"
 
-#, fuzzy
-#| msgid "Preview unavailable"
 msgid "Preview not available"
-msgstr "Voorbeeld niet beschikbaar"
+msgstr "Voorbeeldweergave niet beschikbaar"
 
 msgid "Preview setting saved"
 msgstr "Voorbeeldinstelling opgeslagen"
@@ -5456,10 +5284,8 @@ msgstr "Voorbeeldinstelling opgeslagen"
 msgid "Preview unavailable"
 msgstr "Voorbeeld niet beschikbaar"
 
-#, fuzzy
-#| msgid "Web search saved"
 msgid "Previews are switched off."
-msgstr "Zoekopdracht op het web opgeslagen"
+msgstr "Voorbeeldweergaven zijn uitgeschakeld."
 
 msgid "Previous"
 msgstr "Vorige"
@@ -5507,7 +5333,7 @@ msgid "Proposed a change"
 msgstr "Een wijziging voorgesteld"
 
 msgid "Provided by your oc8 platform. Choose a provider to override, or switch it off."
-msgstr "Aangeboden door je oc8-platform. Kies een andere aanbieder of schakel deze uit."
+msgstr "Aangeboden door je oc8-platform. Kies een andere provider of schakel deze uit."
 
 msgid "provider"
 msgstr "provider"
@@ -5536,10 +5362,8 @@ msgstr "Openbaar"
 msgid "Publish"
 msgstr "Publiceren"
 
-#, fuzzy
-#| msgid "Published"
 msgid "Publish gate"
-msgstr "Gepubliceerd"
+msgstr "Publicatiecontrole"
 
 msgid "Published"
 msgstr "Gepubliceerd"
@@ -5548,7 +5372,7 @@ msgid "Published configuration · newest first"
 msgstr "Gepubliceerde configuratie · nieuwste eerst"
 
 msgid "Publishing is blocked until all tests pass"
-msgstr ""
+msgstr "Publiceren is geblokkeerd totdat alle tests slagen"
 
 msgid "Push"
 msgstr "Push"
@@ -5683,7 +5507,7 @@ msgid "ready to launch"
 msgstr "klaar voor gebruik"
 
 msgid "Real server connections agents can use as tools — separate from the catalog above."
-msgstr "Echte serververbindingen waarmee agents tools kunnen gebruiken — los van de catalogus hierboven."
+msgstr "Echte serververbindingen waarmee agents hulpmiddelen kunnen gebruiken — los van de catalogus hierboven."
 
 msgid "Reason"
 msgstr "Reden"
@@ -5784,18 +5608,14 @@ msgstr "Afwijzen"
 msgid "Rejected"
 msgstr "Afgewezen"
 
-#, fuzzy
-#| msgid "Rejected"
 msgid "Rejected."
-msgstr "Afgewezen"
+msgstr "Afgewezen."
 
 msgid "Remove"
 msgstr "Verwijderen"
 
-#, fuzzy
-#| msgid "Remove parameter"
 msgid "Remove {name}"
-msgstr "Parameter verwijderen"
+msgstr "Verwijder {name}"
 
 msgid "Remove contract binding?"
 msgstr "Contractkoppeling verwijderen?"
@@ -5825,7 +5645,7 @@ msgid "Remove source?"
 msgstr "Bron verwijderen?"
 
 msgid "Remove tool"
-msgstr "Tool verwijderen"
+msgstr "Hulpmiddel verwijderen"
 
 msgid "Remove trigger"
 msgstr "Trigger verwijderen"
@@ -5861,7 +5681,7 @@ msgid "Rename this chat…"
 msgstr "Deze chat hernoemen…"
 
 msgid "Rendering took too long."
-msgstr ""
+msgstr "Het weergeven duurde te lang."
 
 msgid "Repeat your password"
 msgstr "Herhaal je wachtwoord"
@@ -5882,7 +5702,7 @@ msgid "Reports"
 msgstr "Rapporten"
 
 msgid "Required by your organisation"
-msgstr "Vereist door uw organisatie"
+msgstr "Vereist door jouw organisatie"
 
 msgid "Reset"
 msgstr "Terugzetten"
@@ -5963,7 +5783,7 @@ msgid "Revoke access"
 msgstr "Toegang intrekken"
 
 msgid "Revoke this connection?"
-msgstr "Deze koppeling intrekken?"
+msgstr "Deze verbinding intrekken?"
 
 msgid "Revoked company-wide access"
 msgstr "Bedrijfsbrede toegang ingetrokken"
@@ -6010,10 +5830,8 @@ msgstr "Run"
 msgid "Run agent"
 msgstr "Agent starten"
 
-#, fuzzy
-#| msgid "Run test call"
 msgid "Run all"
-msgstr "Testaanroep uitvoeren"
+msgstr "Run all"
 
 msgid "Run details"
 msgstr "Rundetails"
@@ -6036,10 +5854,8 @@ msgstr "Scripts uitvoeren"
 msgid "Run test call"
 msgstr "Testaanroep uitvoeren"
 
-#, fuzzy
-#| msgid "Run test call"
 msgid "Run tests"
-msgstr "Testaanroep uitvoeren"
+msgstr "Tests uitvoeren"
 
 msgid "running"
 msgstr "bezig"
@@ -6047,10 +5863,8 @@ msgstr "bezig"
 msgid "Running"
 msgstr "Actief"
 
-#, fuzzy
-#| msgid "Running"
 msgid "Running · "
-msgstr "Actief"
+msgstr "Bezig · "
 
 msgid "Running a command"
 msgstr "Een opdracht uitvoeren"
@@ -6106,10 +5920,8 @@ msgstr "Huidige indeling opslaan als preset"
 msgid "Save sampling settings"
 msgstr "Samplinginstellingen opslaan"
 
-#, fuzzy
-#| msgid "Save title"
 msgid "Save test case"
-msgstr "Titel opslaan"
+msgstr "Testgeval opslaan"
 
 msgid "Save the schedule again"
 msgstr "Sla het schema opnieuw op"
@@ -6133,10 +5945,10 @@ msgid "Saved once you hire the agent."
 msgstr "Wordt opgeslagen zodra je de agent aanneemt."
 
 msgid "Saved once you hire the agent. A trigger whose settings are not enough to listen yet is created switched off: complete it on the agent's page and switch it on there."
-msgstr ""
+msgstr "Wordt opgeslagen zodra je de agent inhuurt. Een trigger waarvan de instellingen nog niet voldoende zijn om te luisteren, wordt uitgeschakeld aangemaakt: maak de instellingen af op de pagina van de agent en schakel de trigger daar in."
 
 msgid "Saved once you hire the agent. On the agent's page you can pick values from the connection and add more triggers."
-msgstr ""
+msgstr "Wordt opgeslagen zodra je de agent inhuurt. Op de pagina van de agent kun je waarden uit de verbinding kiezen en meer triggers toevoegen."
 
 msgid "Saved presets"
 msgstr "Opgeslagen presets"
@@ -6145,7 +5957,7 @@ msgid "Saving failed. Please try again."
 msgstr "Opslaan mislukt. Probeer het opnieuw."
 
 msgid "Saving starts a permission check right away."
-msgstr ""
+msgstr "Bij het opslaan wordt meteen een machtigingscontrole gestart."
 
 msgid "Saving…"
 msgstr "Opslaan…"
@@ -6207,15 +6019,11 @@ msgstr "Zoek op naam of inlog"
 msgid "Search Capas…"
 msgstr "Zoek Capas…"
 
-#, fuzzy
-#| msgid "Check connection"
 msgid "Search connections"
-msgstr "Koppeling controleren"
+msgstr "Zoek verbindingen"
 
-#, fuzzy
-#| msgid "Search tools…"
 msgid "Search connections …"
-msgstr "Zoek tools…"
+msgstr "Verbindingen zoeken …"
 
 msgid "Search data sources…"
 msgstr "Zoek databronnen…"
@@ -6248,7 +6056,7 @@ msgid "Search person or account …"
 msgstr "Zoek persoon of account …"
 
 msgid "Search skills, tools, capabilities…"
-msgstr "Zoek skills, tools, mogelijkheden…"
+msgstr "Zoek skills, hulpmiddelen, mogelijkheden…"
 
 msgid "Search skills…"
 msgstr "Zoek skills…"
@@ -6259,10 +6067,8 @@ msgstr "Zoek bronnen"
 msgid "Search sources …"
 msgstr "Zoek bronnen …"
 
-#, fuzzy
-#| msgid "Search people"
 msgid "Search templates"
-msgstr "Zoek mensen"
+msgstr "Zoek templates"
 
 msgid "Search the web for this message"
 msgstr "Zoek op het web naar dit bericht"
@@ -6271,7 +6077,7 @@ msgid "Search this knowledge base…"
 msgstr "Doorzoek deze kennisbank…"
 
 msgid "Search tools…"
-msgstr "Zoek tools…"
+msgstr "Zoek hulpmiddelen…"
 
 msgid "Search…"
 msgstr "Zoeken…"
@@ -6280,7 +6086,7 @@ msgid "Searched the knowledge base"
 msgstr "De kennisbank doorzocht"
 
 msgid "Searches go to the organisation's search provider; never used once a run holds restricted content."
-msgstr ""
+msgstr "Zoekopdrachten gaan naar de zoekprovider van de organisatie; deze wordt nooit gebruikt zodra een run beperkte inhoud bevat."
 
 msgid "Searches the web"
 msgstr "Doorzoekt het web"
@@ -6378,10 +6184,8 @@ msgstr "Stuur het resultaat naar de chat"
 msgid "Send the key in"
 msgstr "Sleutel versturen in"
 
-#, fuzzy
-#| msgid "Edit message"
 msgid "Send this message?"
-msgstr "Bericht bewerken"
+msgstr "Dit bericht verzenden?"
 
 msgid "Sending…"
 msgstr "Versturen…"
@@ -6441,7 +6245,7 @@ msgid "Settings"
 msgstr "Instellingen"
 
 msgid "Settings incomplete: created switched off. Edit it, fill in what it should listen to, then switch it on."
-msgstr ""
+msgstr "Instellingen onvolledig: uitgeschakeld aangemaakt. Bewerk het, vul in waarop het moet reageren en schakel het daarna in."
 
 msgid "Setup failed"
 msgstr "Setup mislukt"
@@ -6450,10 +6254,10 @@ msgid "Setup it uses"
 msgstr "Gebruikte configuratie"
 
 msgid "Several logins are enabled — choose one for this agent"
-msgstr "Er zijn meerdere aanmeldopties ingeschakeld. Kies er één voor deze agent"
+msgstr "Er zijn meerdere opties voor inloggegevens ingeschakeld. Kies er één voor deze agent"
 
 msgid "several logins are enabled for this department and the agent has none chosen."
-msgstr "er zijn meerdere aanmeldopties ingeschakeld voor deze afdeling, maar voor de agent is er nog geen gekozen."
+msgstr "er zijn meerdere opties voor inloggegevens ingeschakeld voor deze afdeling, maar voor de agent is er nog geen gekozen."
 
 msgid "Shadow only"
 msgstr "Alleen schaduwmodus"
@@ -6519,7 +6323,7 @@ msgid "Show older"
 msgstr "Oudere tonen"
 
 msgid "Show organisation-wide documents to everyone"
-msgstr ""
+msgstr "Documenten voor de hele organisatie aan iedereen tonen"
 
 msgid "Show questions"
 msgstr "Vragen tonen"
@@ -6561,7 +6365,7 @@ msgid "Shown without scripts: this page could not be read safely."
 msgstr "Weergegeven zonder scripts: deze pagina kon niet veilig worden gelezen."
 
 msgid "Shows the reasoning-level control in chats on this model and sends the chosen level to the provider."
-msgstr "Toont de keuze van het denkniveau in chats op dit model en stuurt het gekozen niveau naar de aanbieder."
+msgstr "Toont de keuze van het denkniveau in chats op dit model en stuurt het gekozen niveau naar de provider."
 
 msgid "Sign in"
 msgstr "Inloggen"
@@ -6597,7 +6401,7 @@ msgid "Similar chunks"
 msgstr "Vergelijkbare chunks"
 
 msgid "simulated"
-msgstr ""
+msgstr "gesimuleerd"
 
 msgid "Since"
 msgstr "Sinds"
@@ -6606,7 +6410,7 @@ msgid "Since creation"
 msgstr "Sinds aanmaak"
 
 msgid "site user without directory id"
-msgstr ""
+msgstr "sitegebruiker zonder directory-ID"
 
 msgid "Skill assigned"
 msgstr "Skill toegewezen"
@@ -6626,15 +6430,11 @@ msgstr "Skill verwijderd"
 msgid "Skill restored"
 msgstr "Skill hersteld"
 
-#, fuzzy
-#| msgid "Some tools are turned off for this department"
 msgid "Skill turned off for this agent"
-msgstr "Sommige hulpmiddelen zijn voor deze afdeling uitgeschakeld"
+msgstr "Skill uitgeschakeld voor deze agent"
 
-#, fuzzy
-#| msgid "Some tools are turned off for this department"
 msgid "Skill turned on for this agent"
-msgstr "Sommige hulpmiddelen zijn voor deze afdeling uitgeschakeld"
+msgstr "Skill ingeschakeld voor deze agent"
 
 msgid "Skill updated"
 msgstr "Skill bijgewerkt"
@@ -6648,13 +6448,11 @@ msgstr "Skills"
 msgid "skills found"
 msgstr "skills gevonden"
 
-#, fuzzy
-#| msgid "Skipped: no permission to use the Copilot"
 msgid "Skills people may switch on for their own Copilot"
-msgstr "Overgeslagen: geen toestemming om de Copilot te gebruiken"
+msgstr "Skills die mensen voor hun eigen Copilot kunnen inschakelen"
 
 msgid "Skills your Copilot uses in your chats. It loads one when your request calls for it."
-msgstr ""
+msgstr "Skills die je Copilot in je chats gebruikt. Hij laadt er een wanneer je verzoek daarom vraagt."
 
 msgid "Skip for now"
 msgstr "Nu overslaan"
@@ -6693,7 +6491,7 @@ msgid "Some tools are turned off for this department"
 msgstr "Sommige hulpmiddelen zijn voor deze afdeling uitgeschakeld"
 
 msgid "Some triggers are switched off until their settings are complete"
-msgstr ""
+msgstr "Sommige triggers zijn uitgeschakeld totdat hun instellingen compleet zijn"
 
 msgid "Somebody already decided this."
 msgstr "Iemand heeft dit al beslist."
@@ -6701,10 +6499,8 @@ msgstr "Iemand heeft dit al beslist."
 msgid "Somebody holds this role. Choose where they go first."
 msgstr "Iemand heeft deze rol. Kies eerst waar die persoon naartoe gaat."
 
-#, fuzzy
-#| msgid "Somebody already decided this."
 msgid "Someone else has decided already."
-msgstr "Iemand heeft dit al beslist."
+msgstr "Iemand anders heeft al een beslissing genomen."
 
 msgid "something"
 msgstr "iets"
@@ -6757,10 +6553,8 @@ msgstr "Standaard"
 msgid "standing system prompt"
 msgstr "vaste systeemprompt"
 
-#, fuzzy
-#| msgid "Start from"
 msgid "Start"
-msgstr "Beginnen vanuit"
+msgstr "Start"
 
 msgid "Start from"
 msgstr "Beginnen vanuit"
@@ -6831,10 +6625,8 @@ msgstr "Inloggegevens van een provider opslaan"
 msgid "subject"
 msgstr "subject"
 
-#, fuzzy
-#| msgid "subject"
 msgid "Subject"
-msgstr "subject"
+msgstr "Onderwerp"
 
 msgid "success"
 msgstr "gelukt"
@@ -6866,15 +6658,11 @@ msgstr "Opgeschort"
 msgid "Switch"
 msgstr "Wisselen"
 
-#, fuzzy
-#| msgid "Switch layout"
 msgid "Switch all off"
-msgstr "Indeling wisselen"
+msgstr "Schakel alles uit"
 
-#, fuzzy
-#| msgid "Switch layout"
 msgid "Switch all on"
-msgstr "Indeling wisselen"
+msgstr "Alles inschakelen"
 
 msgid "Switch chat"
 msgstr "Van chat wisselen"
@@ -6913,7 +6701,7 @@ msgid "Table"
 msgstr "Tabel"
 
 msgid "Take care of what just arrived."
-msgstr ""
+msgstr "Zorg voor wat er net is binnengekomen."
 
 msgid "Takes effect when you publish this version."
 msgstr "Gaat in zodra je deze versie publiceert."
@@ -6943,7 +6731,7 @@ msgid "Task distribution"
 msgstr "Taakverdeling"
 
 msgid "Task for each run"
-msgstr "Taak voor elke uitvoering"
+msgstr "Taak voor elke run"
 
 msgid "tasks"
 msgstr "taken"
@@ -6988,15 +6776,13 @@ msgid "Test"
 msgstr "Testen"
 
 msgid "Test an MCP connection"
-msgstr "Een MCP-koppeling testen"
+msgstr "Een MCP-verbinding testen"
 
-#, fuzzy
-#| msgid "Test failed"
 msgid "Test case"
-msgstr "Test mislukt"
+msgstr "Testgeval"
 
 msgid "Test connection"
-msgstr "Koppeling testen"
+msgstr "Verbinding testen"
 
 msgid "Test failed"
 msgstr "Test mislukt"
@@ -7005,43 +6791,31 @@ msgid "Test now"
 msgstr "Nu testen"
 
 msgid "Test runs use the same queue as real work and can delay it."
-msgstr ""
+msgstr "Testuitvoeringen gebruiken dezelfde wachtrij als echte taken en kunnen die vertragen."
 
 msgid "Testing…"
 msgstr "Testen…"
 
-#, fuzzy
-#| msgid "Test"
 msgid "Tests"
 msgstr "Testen"
 
-#, fuzzy
-#| msgid "Already running"
 msgid "Tests are already running."
-msgstr "Draait al"
+msgstr "Er worden al tests uitgevoerd."
 
-#, fuzzy
-#| msgid "Step detail is not available for this run."
 msgid "Tests are not available for this runtime"
-msgstr "Stapdetails zijn niet beschikbaar voor deze run."
+msgstr "Tests zijn niet beschikbaar voor deze uitvoeromgeving"
 
 msgid "Tests check the agent's configuration; documents and skill files are not covered."
-msgstr ""
+msgstr "Tests controleren de configuratie van de agent; documenten en skillsbestanden worden niet gecontroleerd."
 
-#, fuzzy
-#| msgid "Python could not run: "
 msgid "Tests could not run"
-msgstr "Python kon niet worden uitgevoerd: "
+msgstr "Tests konden niet worden uitgevoerd"
 
-#, fuzzy
-#| msgid "Keep running"
 msgid "tests running"
-msgstr "Laten doorlopen"
+msgstr "tests worden uitgevoerd"
 
-#, fuzzy
-#| msgid "Testing…"
 msgid "Tests running…"
-msgstr "Testen…"
+msgstr "Tests worden uitgevoerd…"
 
 msgid "Text starting with / is sent as written, not run as a command."
 msgstr "Tekst die begint met / wordt letterlijk verzonden en niet als opdracht uitgevoerd."
@@ -7065,13 +6839,13 @@ msgid "That link did not name an object I can pin, so this is a new chat."
 msgstr "Die link noemde geen object dat ik kan vastzetten, dus dit is een nieuwe chat."
 
 msgid "That login can't be used. Choose one of your own logins."
-msgstr "Die aanmeldgegevens kunnen niet worden gebruikt. Kies je eigen aanmeldgegevens."
+msgstr "Die inloggegevens kunnen niet worden gebruikt. Kies je eigen inloggegevens."
 
 msgid "That login has expired. Connect it again or choose another."
-msgstr "Die aanmeldgegevens zijn verlopen. Maak opnieuw verbinding of kies andere aanmeldgegevens."
+msgstr "Die inloggegevens zijn verlopen. Maak opnieuw verbinding of kies andere inloggegevens."
 
 msgid "That login is missing details. Complete it or choose another."
-msgstr "Die aanmeldgegevens zijn onvolledig. Vul ze aan of kies andere."
+msgstr "Die inloggegevens zijn onvolledig. Vul ze aan of kies andere."
 
 msgid "That model isn't available for this chat. Pick another one."
 msgstr "Dat model is niet beschikbaar voor deze chat. Kies een ander."
@@ -7113,7 +6887,7 @@ msgid "The agent was changed. Please review and confirm the changes in your prof
 msgstr "De agent is gewijzigd. Controleer en bevestig de wijzigingen in je profiel onder ‘Mijn persoonlijke assistenten’."
 
 msgid "The agent was created without its email trigger: pick its mailbox in the agent's tool settings, then add the trigger on the agent's page."
-msgstr "De agent is aangemaakt zonder e-mailtrigger. Selecteer het postvak in de toolinstellingen van de agent en voeg de trigger daarna toe op de pagina van de agent."
+msgstr "De agent is aangemaakt zonder e-mailtrigger. Selecteer het postvak in de hulpmiddelinstellingen van de agent en voeg de trigger daarna toe op de pagina van de agent."
 
 msgid "The agent was not created. Try again."
 msgstr "De agent is niet aangemaakt. Probeer het opnieuw."
@@ -7125,7 +6899,7 @@ msgid "The answer could not be read aloud. Try again."
 msgstr "Het antwoord kon niet worden voorgelezen. Probeer het opnieuw."
 
 msgid "The answer limit caps how long one answer of the model may be -- it is not a budget for the run. Every step sends the whole conversation again (instructions, skills, the tool list and every earlier result), so a run uses far more tokens than this. To cap a run, set a token limit per run below."
-msgstr "De antwoordlimiet bepaalt hoe lang één antwoord van het model mag zijn -- het is geen budget voor de uitvoering. Bij elke stap wordt het hele gesprek opnieuw meegestuurd (instructies, vaardigheden, de lijst met hulpmiddelen en alle eerdere resultaten), dus een uitvoering gebruikt veel meer tokens dan dit. Stel hieronder een tokenlimiet per uitvoering in om het verbruik te begrenzen."
+msgstr "De antwoordlimiet bepaalt hoe lang één antwoord van het model mag zijn -- het is geen budget voor de run. Bij elke stap wordt het hele gesprek opnieuw meegestuurd (instructies, skills, de lijst met hulpmiddelen en alle eerdere resultaten), dus een run gebruikt veel meer tokens dan dit. Stel hieronder een tokenlimiet per run in om het verbruik te begrenzen."
 
 msgid "The answer was not stopped. Try again."
 msgstr "Het antwoord is niet gestopt. Probeer het opnieuw."
@@ -7140,21 +6914,19 @@ msgid "The API needs a base URL starting with http:// or https://."
 msgstr "De API heeft een basis-URL nodig die met http:// of https:// begint."
 
 msgid "The API refused the login. Check the login."
-msgstr "De API weigerde de login. Controleer de login."
+msgstr "De API weigerde de inloggegevens. Controleer de inloggegevens."
 
 msgid "The arguments must be a JSON object."
 msgstr "De argumenten moeten een JSON-object zijn."
 
-#, fuzzy
-#| msgid "This assistant does not use that login."
 msgid "The assistant reads and acts with this login."
-msgstr "Deze assistent gebruikt die aanmeldgegevens niet."
+msgstr "De assistent leest en handelt met deze inloggegevens."
 
 msgid "The assistant returned no answer. Try again or rephrase."
 msgstr "De assistent gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
 
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
-msgstr "De basis-URL bevat een login. Inloggegevens horen in de loginvelden, niet in het adres."
+msgstr "De basis-URL bevat inloggegevens. Inloggegevens horen in de velden voor inloggegevens, niet in het adres."
 
 msgid "The call could not be made."
 msgstr "De aanroep kon niet worden gedaan."
@@ -7162,10 +6934,8 @@ msgstr "De aanroep kon niet worden gedaan."
 msgid "The call worked."
 msgstr "De aanroep is gelukt."
 
-#, fuzzy
-#| msgid "The project could not be saved. Check the name and try again."
 msgid "The certificate is not accepted yet. Check the upload and try again."
-msgstr "Het project kon niet worden opgeslagen. Controleer de naam en probeer het opnieuw."
+msgstr "Het certificaat is nog niet geaccepteerd. Controleer het geüploade bestand en probeer het opnieuw."
 
 msgid "The chat was not changed. Try again."
 msgstr "De chat is niet gewijzigd. Probeer het opnieuw."
@@ -7186,13 +6956,13 @@ msgid "The check failed. Please try again."
 msgstr "De controle is mislukt. Probeer het opnieuw."
 
 msgid "The choices could not be read from the connection. Type the value."
-msgstr ""
+msgstr "De keuzemogelijkheden konden niet via de verbinding worden opgehaald. Typ de waarde."
 
 msgid "The chosen account must be connected again"
 msgstr "Het gekozen account moet opnieuw worden gekoppeld"
 
 msgid "The chosen login is incomplete. Complete it first."
-msgstr "Vul eerst de gekozen aanmeldgegevens aan."
+msgstr "Vul eerst de gekozen inloggegevens aan."
 
 msgid "The code expired before it was confirmed. Start again to get a new one."
 msgstr "De code is verlopen voordat hij werd bevestigd. Begin opnieuw om een nieuwe te krijgen."
@@ -7201,7 +6971,7 @@ msgid "The configuration version this run is pinned to"
 msgstr "De configuratieversie waaraan deze run is vastgepind"
 
 msgid "The connection did not work. Please check your entries and try again."
-msgstr "De koppeling werkte niet. Controleer je invoer en probeer het opnieuw."
+msgstr "De verbinding werkte niet. Controleer je invoer en probeer het opnieuw."
 
 msgid "The connection in the department you moved away from could not be removed yet. It is tried again on the next test or save."
 msgstr "De verbinding in de afdeling die je hebt verlaten kon nog niet worden verwijderd. Bij de volgende test of opslag wordt het opnieuw geprobeerd."
@@ -7216,7 +6986,7 @@ msgid "The copilot is still answering. Try again when it's done."
 msgstr "De assistent is nog bezig met antwoorden. Probeer het opnieuw zodra hij klaar is."
 
 msgid "The Copilot offers these skills to everyone it works for, and loads one when a request calls for it."
-msgstr ""
+msgstr "De Copilot biedt deze skills aan iedereen voor wie hij werkt en laadt er een wanneer een verzoek daarom vraagt."
 
 msgid "The dashboard changed since this proposal. Ask the Copilot to propose the change again from its current version."
 msgstr "Het dashboard is gewijzigd sinds dit voorstel. Vraag de Copilot om opnieuw een wijziging voor te stellen op basis van de huidige versie."
@@ -7249,18 +7019,16 @@ msgid "The endpoints are saved."
 msgstr "De endpoints zijn opgeslagen."
 
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
-msgstr "De gebeurtenis gebruikt de eigen aanmeldgegevens van de agent voor dit systeem. Stel deze eerst in bij de toolinstellingen van de agent."
+msgstr "De gebeurtenis gebruikt de eigen inloggegevens van de agent voor dit systeem. Stel deze eerst in bij de hulpmiddelinstellingen van de agent."
 
-#, fuzzy
-#| msgid "The call could not be made."
 msgid "The file could not be rendered."
-msgstr "De aanroep kon niet worden gedaan."
+msgstr "Het bestand kon niet worden weergegeven."
 
 msgid "The folder could not be loaded. Try again."
 msgstr "De map kon niet worden geladen. Probeer het opnieuw."
 
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
-msgstr "De begeleide setup configureert de tenant waarbij je bent ingelogd. Nieuwe tenants worden bewust door de beheerder-CLI ingericht, zodat de applicatierol nooit schrijfrechten over tenants heen krijgt."
+msgstr "De begeleide setup configureert de tenant waarop je bent ingelogd. Nieuwe tenants worden bewust door de beheerder-CLI ingericht, zodat de applicatierol nooit schrijfrechten over tenants heen krijgt."
 
 msgid "The integrations could not be loaded. Please try again later."
 msgstr "De integraties konden niet worden geladen. Probeer het later opnieuw."
@@ -7275,10 +7043,10 @@ msgid "The link doesn't fill the code in for you — type or paste it yourself."
 msgstr "De link vult de code niet voor je in — typ of plak hem zelf."
 
 msgid "The login chosen for this agent is not confirmed — runs refuse it"
-msgstr "De gekozen aanmeldgegevens voor deze agent zijn nog niet bevestigd. De agent kan ze tijdens een run niet gebruiken"
+msgstr "De gekozen inloggegevens voor deze agent zijn nog niet bevestigd. De agent kan ze tijdens een run niet gebruiken"
 
 msgid "The login is incomplete: fill in every field and the secret."
-msgstr "De login is onvolledig: vul elk veld en het geheim in."
+msgstr "De inloggegevens zijn onvolledig: vul elk veld en het geheim in."
 
 msgid "The mode could not be changed."
 msgstr "De modus kon niet worden gewijzigd."
@@ -7340,10 +7108,8 @@ msgstr "De rechten zijn niet verleend. Log opnieuw in en geef toegang."
 msgid "The preview tried to open another page and was stopped."
 msgstr "Het voorbeeld probeerde een andere pagina te openen en is gestopt."
 
-#, fuzzy
-#| msgid "The run has already finished."
 msgid "The preview was not finished."
-msgstr "De run is al afgerond."
+msgstr "Het voorbeeld is niet voltooid."
 
 msgid "The project could not be saved. Check the name and try again."
 msgstr "Het project kon niet worden opgeslagen. Controleer de naam en probeer het opnieuw."
@@ -7427,7 +7193,7 @@ msgid "The timeline didn't load. Reload the page to try again."
 msgstr "De tijdlijn is niet geladen. Laad de pagina opnieuw en probeer het nog eens."
 
 msgid "The token limit per run must be a positive whole number"
-msgstr "De tokenlimiet per uitvoering moet een positief geheel getal zijn"
+msgstr "De tokenlimiet per run moet een positief geheel getal zijn"
 
 msgid "The update changed the setup form -- click Enable to review and confirm it."
 msgstr "De update heeft het configuratieformulier gewijzigd. Klik op ‘Inschakelen’ om de instellingen te controleren en te bevestigen."
@@ -7445,12 +7211,10 @@ msgid "The usual choice"
 msgstr "De gebruikelijke keuze"
 
 msgid "their own login"
-msgstr "eigen aanmeldgegevens"
+msgstr "eigen inloggegevens"
 
-#, fuzzy
-#| msgid "No inline preview for this file type -- download it instead."
 msgid "There is no preview for this type of file."
-msgstr "Geen inlinevoorbeeld voor dit bestandstype -- download het in plaats daarvan."
+msgstr "Er is geen voorbeeld beschikbaar voor dit bestandstype."
 
 msgid "These describe what an AGENT may do in your systems. They are never given to a person, and they can only ever subtract: what an agent actually does is this, intersected with its department’s frame and with its own narrowing."
 msgstr "Deze rechten bepalen wat een agent maximaal mag doen in je systemen en worden nooit aan een persoon gegeven. Een agent mag alleen doen wat zowel deze rechten als het afdelingskader en de eigen beperkingen toestaan."
@@ -7531,19 +7295,19 @@ msgid "This assistant changed while you were looking at it. Please review it aga
 msgstr "Deze assistent is gewijzigd terwijl je de gegevens bekeek. Controleer de assistent opnieuw."
 
 msgid "This assistant does not use any login."
-msgstr "Deze assistent gebruikt geen aanmeldgegevens."
+msgstr "Deze assistent gebruikt geen inloggegevens."
 
 msgid "This assistant does not use that login."
-msgstr "Deze assistent gebruikt die aanmeldgegevens niet."
+msgstr "Deze assistent gebruikt die inloggegevens niet."
 
 msgid "This assistant is not available"
 msgstr "Deze assistent is niet beschikbaar"
 
 msgid "This assistant isn't allowed by your organisation's rules"
-msgstr "Deze assistent is volgens de regels van uw organisatie niet toegestaan"
+msgstr "Deze assistent is volgens de regels van jouw organisatie niet toegestaan"
 
 msgid "This base already has ingested content, so its embedding model can't change -- old and new chunks would no longer be comparable. Delete and recreate the base to use a different model."
-msgstr "Deze kennisbank heeft al inhoud ingelezen, dus het embeddingmodel kan niet meer worden gewijzigd -- oude en nieuwe chunks zouden niet meer vergelijkbaar zijn. Verwijder de kennisbank en maak hem opnieuw aan om een ander model te gebruiken."
+msgstr "Deze kennisbank heeft al inhoud ingelezen, dus het embeddingmodel kan niet meer worden gewijzigd -- oude en nieuwe tekstfragmenten zouden niet meer vergelijkbaar zijn. Verwijder de kennisbank en maak hem opnieuw aan om een ander model te gebruiken."
 
 msgid "This block can't be shown"
 msgstr "Dit blok kan niet worden weergegeven"
@@ -7566,10 +7330,8 @@ msgstr "Deze aanroep kan gegevens in de API wijzigen."
 msgid "This cannot be undone."
 msgstr "Dit kan niet ongedaan worden gemaakt."
 
-#, fuzzy
-#| msgid "This agent has not produced any files yet."
 msgid "This case has not run yet."
-msgstr "Deze agent heeft nog geen bestanden gemaakt."
+msgstr "Deze testcase is nog niet uitgevoerd."
 
 msgid "This chat belongs to "
 msgstr "Deze chat hoort bij "
@@ -7581,19 +7343,19 @@ msgid "This company has not defined any roles of its own. As long as everybody m
 msgstr "Dit bedrijf heeft geen eigen rollen gedefinieerd. Zolang iedereen alles mag doen, heb je die ook niet nodig."
 
 msgid "This connection is in no department, so no agent gets its tools yet. Choose the department whose agents should use it."
-msgstr "Deze verbinding zit in geen enkele afdeling, dus nog geen enkele agent krijgt de tools. Kies de afdeling waarvan de agents haar moeten gebruiken."
+msgstr "Deze verbinding zit in geen enkele afdeling, dus nog geen enkele agent krijgt de hulpmiddelen. Kies de afdeling waarvan de agents haar moeten gebruiken."
 
 msgid "This connection is in no department, so no agent gets its tools yet. Someone who manages integrations can choose the department."
-msgstr "Deze verbinding zit in geen enkele afdeling, dus nog geen agent krijgt haar tools. Iemand die integraties beheert, kan de afdeling kiezen."
+msgstr "Deze verbinding zit in geen enkele afdeling, dus nog geen agent krijgt haar hulpmiddelen. Iemand die integraties beheert, kan de afdeling kiezen."
 
 msgid "This connection is not set up yet. Please contact your administrator."
-msgstr "Deze koppeling is nog niet ingericht. Neem contact op met je beheerder."
+msgstr "Deze verbinding is nog niet ingericht. Neem contact op met je beheerder."
 
 msgid "This connection stops working until the certificate is verified."
-msgstr ""
+msgstr "Deze verbinding werkt niet totdat het certificaat is geverifieerd."
 
 msgid "This connection's base URL contains a login. Delete this connection and create it again with the login in the login fields."
-msgstr "De basis-URL van deze verbinding bevat een login. Verwijder deze verbinding en maak haar opnieuw aan met de login in de loginvelden."
+msgstr "De basis-URL van deze verbinding bevat inloggegevens. Verwijder deze verbinding en maak haar opnieuw aan met de inloggegevens in de velden voor inloggegevens."
 
 msgid "This connector can't be allowed from here."
 msgstr "Deze connector kan hier niet worden toegestaan."
@@ -7644,7 +7406,7 @@ msgid "This function is read-only in the plugin's manifest; it has no modify act
 msgstr "Deze functie is alleen-lezen in het manifest van de plugin; er is geen wijzigactie."
 
 msgid "This installation cannot render documents."
-msgstr ""
+msgstr "Deze installatie kan geen documenten weergeven."
 
 msgid "This integration is not available yet."
 msgstr "Deze integratie is nog niet beschikbaar."
@@ -7658,10 +7420,8 @@ msgstr "Dit is de persoonlijke afdeling van een lid. Alleen dat lid kan de taken
 msgid "This is no longer a personal department, or its owner has left."
 msgstr "Dit is geen persoonlijke afdeling meer, of de eigenaar is vertrokken."
 
-#, fuzzy
-#| msgid "{field} is required."
 msgid "This is required."
-msgstr "{field} is verplicht."
+msgstr "Dit is verplicht."
 
 msgid "This is where this agent works. Ask it something, or wait for its next run."
 msgstr "Hier werkt deze agent. Stel een vraag of wacht op de volgende run."
@@ -7718,7 +7478,7 @@ msgid "This provider needs a completion key before its agents can run."
 msgstr "Deze provider heeft een voltooiingssleutel nodig voordat de bijbehorende agents kunnen worden uitgevoerd."
 
 msgid "This provider needs an API key."
-msgstr "Voor deze aanbieder heb je een API-sleutel nodig."
+msgstr "Voor deze provider heb je een API-sleutel nodig."
 
 msgid "This question needs an answer."
 msgstr "Deze vraag heeft een antwoord nodig."
@@ -7727,7 +7487,7 @@ msgid "This recording is larger than 12 MB. Try a shorter one."
 msgstr "Deze opname is groter dan 12 MB. Probeer een kortere opname."
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
-msgstr "Hiermee verwijder je alle tweede factoren en herstelcodes van dit lid. Als je organisatie tweestapsverificatie voor dit lid verplicht stelt, moet het lid die bij de volgende aanmelding binnen de respijtperiode opnieuw instellen."
+msgstr "Hiermee verwijder je alle tweede factoren en herstelcodes van dit lid. Als je organisatie tweestapsverificatie voor dit lid verplicht stelt, moet het lid die bij de volgende keer inloggen binnen de respijtperiode opnieuw instellen."
 
 msgid "This replaces your current arrangement. You can switch back at any time."
 msgstr "Dit vervangt de huidige indeling. Je kunt altijd terugschakelen."
@@ -7760,7 +7520,7 @@ msgid "This schedule has no owner. Please save it once again."
 msgstr "Dit schema heeft geen eigenaar. Sla het nog een keer op."
 
 msgid "This sends one real request to the API with the login you entered."
-msgstr "Dit stuurt één echt verzoek naar de API met de login die je hebt ingevoerd."
+msgstr "Dit stuurt één echt verzoek naar de API met de inloggegevens die je hebt ingevoerd."
 
 msgid "This skill has no published version yet, so there is nothing to assign."
 msgstr "Deze skill heeft nog geen gepubliceerde versie, dus er valt niets toe te wijzen."
@@ -7778,19 +7538,19 @@ msgid "This temporary chat was deleted."
 msgstr "Deze tijdelijke chat is verwijderd."
 
 msgid "This tool cannot use a login in your chats right now"
-msgstr "Deze tool kan op dit moment geen aanmeldgegevens gebruiken in je gesprekken"
+msgstr "Dit hulpmiddel kan op dit moment geen inloggegevens gebruiken in je gesprekken"
 
 msgid "This tool needs a login before it can be enabled."
-msgstr "Deze tool vereist inloggen voordat hij kan worden ingeschakeld."
+msgstr "Dit hulpmiddel vereist inloggen voordat het kan worden ingeschakeld."
 
 msgid "This tool's settings can't be read, so it stays blocked until an administrator fixes them: {raw}"
-msgstr "De instellingen van deze tool kunnen niet worden gelezen. De tool blijft geblokkeerd totdat een beheerder het probleem oplost: {raw}"
+msgstr "De instellingen van dit hulpmiddel kunnen niet worden gelezen. Het hulpmiddel blijft geblokkeerd totdat een beheerder het probleem oplost: {raw}"
 
 msgid "This trigger has no owner."
 msgstr "Deze trigger heeft geen eigenaar."
 
 msgid "This trigger listens on the login the agent uses for the {app} tools: give the agent these tools with a fixed login. "
-msgstr ""
+msgstr "Deze trigger reageert op de inloggegevens die de agent gebruikt voor de {app}-hulpmiddelen: geef de agent deze hulpmiddelen met vaste inloggegevens. "
 
 msgid "This trigger may use its creator's account only if the creator allows it in the trigger's settings."
 msgstr "Deze trigger mag het account van de maker alleen gebruiken als de maker dat toestaat in de instellingen van de trigger."
@@ -7817,13 +7577,13 @@ msgid "Throttle — slow requests"
 msgstr "Afremmen — vertraag verzoeken"
 
 msgid "Thumbprint (SHA-1)"
-msgstr ""
+msgstr "Vingerafdruk (SHA-1)"
 
 msgid "Thumbprint (SHA-256)"
-msgstr ""
+msgstr "Vingerafdruk (SHA-256)"
 
 msgid "Tick a skill above to release it. The others stay unnamed for people."
-msgstr ""
+msgstr "Vink hierboven een skill aan om die beschikbaar te maken. De andere blijven naamloos voor gebruikers."
 
 msgid "Tier"
 msgstr "Niveau"
@@ -7862,7 +7622,7 @@ msgid "To adjust it, just keep typing what should be different."
 msgstr "Om bij te sturen, typ gewoon verder wat er anders moet."
 
 msgid "to hire an assistant, like any agent."
-msgstr ""
+msgstr "om een assistent in te huren, net als elke andere agent."
 
 msgid "To the running run · taken into account at the next step"
 msgstr "Naar de lopende run · wordt bij de volgende stap meegenomen"
@@ -7877,7 +7637,7 @@ msgid "Token Budgets (live)"
 msgstr "Tokenbudgetten (live)"
 
 msgid "Token limit per run"
-msgstr "Tokenlimiet per uitvoering"
+msgstr "Tokenlimiet per run"
 
 msgid "Token spend across agents and departments — metered by the platform."
 msgstr "Tokenverbruik per agent en afdeling — gemeten door het platform."
@@ -7910,42 +7670,40 @@ msgid "Too many messages are waiting for this run. Wait until it has read them."
 msgstr "Er wachten te veel berichten op de run. Wacht tot ze zijn gelezen."
 
 msgid "Tool"
-msgstr "Tool"
+msgstr "Hulpmiddel"
 
 msgid "tool access and guardrails"
-msgstr "toegang tot tools en vangrails"
+msgstr "toegang tot hulpmiddelen en vangrails"
 
-#, fuzzy
-#| msgid "Avg. tool call"
 msgid "Tool calls"
-msgstr "Gem. toolaanroep"
+msgstr "Aanroepen van hulpmiddelen"
 
 msgid "tools"
-msgstr "tools"
+msgstr "hulpmiddelen"
 
 msgid "Tools"
-msgstr "Tools"
+msgstr "Hulpmiddelen"
 
 msgid "Tools ({count})"
-msgstr "Tools ({count})"
+msgstr "Hulpmiddelen ({count})"
 
 msgid "Tools (comma-separated)"
-msgstr "Tools (kommagescheiden)"
+msgstr "Hulpmiddelen (kommagescheiden)"
 
 msgid "Tools (MCP)"
-msgstr "Tools (MCP)"
+msgstr "Hulpmiddelen (MCP)"
 
 msgid "Tools & Access"
-msgstr "Tools en toegang"
+msgstr "Hulpmiddelen en toegang"
 
 msgid "Tools & Guardrails"
-msgstr "Tools en vangrails"
+msgstr "Hulpmiddelen en vangrails"
 
 msgid "Tools it may use"
-msgstr "Tools die de agent mag gebruiken"
+msgstr "Hulpmiddelen die de agent mag gebruiken"
 
 msgid "Tools reset to"
-msgstr "Tools teruggezet naar"
+msgstr "Hulpmiddelen teruggezet naar"
 
 msgid "Top agents"
 msgstr "Topagents"
@@ -7968,15 +7726,11 @@ msgstr "Transport"
 msgid "Trigger"
 msgstr "Trigger"
 
-#, fuzzy
-#| msgid "Trigger"
 msgid "Trigger {n}"
-msgstr "Trigger"
+msgstr "Trigger {n}"
 
-#, fuzzy
-#| msgid "Trigger removed"
 msgid "Trigger & review"
-msgstr "Trigger verwijderd"
+msgstr "Trigger en beoordeling"
 
 msgid "Trigger removed"
 msgstr "Trigger verwijderd"
@@ -7987,10 +7741,8 @@ msgstr "Trigger opgeslagen"
 msgid "Trigger settings"
 msgstr "Triggerinstellingen"
 
-#, fuzzy
-#| msgid "Trigger"
 msgid "Triggers"
-msgstr "Trigger"
+msgstr "Triggers"
 
 msgid "Try again"
 msgstr "Opnieuw proberen"
@@ -7998,24 +7750,20 @@ msgstr "Opnieuw proberen"
 msgid "Turn off"
 msgstr "Uitzetten"
 
-#, fuzzy
-#| msgid "Who is this agent?"
 msgid "Turn off for this agent"
-msgstr "Wie is deze agent?"
+msgstr "Uitschakelen voor deze agent"
 
 msgid "Turn on"
 msgstr "Aanzetten"
 
-#, fuzzy
-#| msgid "Who is this agent?"
 msgid "Turn on for this agent"
-msgstr "Wie is deze agent?"
+msgstr "Inschakelen voor deze agent"
 
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Uitgeschakeld voor deze afdeling. De agent kan dit gebruiken zodra de afdeling het inschakelt."
 
 msgid "Turning this off shows these documents to everyone who can use this knowledge base."
-msgstr ""
+msgstr "Als je dit uitschakelt, zijn deze documenten zichtbaar voor iedereen die deze kennisbank kan gebruiken."
 
 msgid "Turning your dictation into text …"
 msgstr "Je dictaat wordt omgezet naar tekst …"
@@ -8036,7 +7784,7 @@ msgid "Type"
 msgstr "Type"
 
 msgid "Type and press Enter"
-msgstr ""
+msgstr "Typ en druk op Enter"
 
 msgid "Type this company's name to confirm"
 msgstr "Typ de naam van dit bedrijf om te bevestigen"
@@ -8111,7 +7859,7 @@ msgid "Upload file"
 msgstr "Bestand uploaden"
 
 msgid "Upload this certificate to your app registration (Certificates & secrets)."
-msgstr ""
+msgstr "Upload dit certificaat naar je appregistratie (Certificaten en geheimen)."
 
 msgid "Uploading …"
 msgstr "Uploaden …"
@@ -8144,16 +7892,16 @@ msgid "Use a backup code"
 msgstr "Back-upcode gebruiken"
 
 msgid "Use as test case"
-msgstr ""
+msgstr "Gebruik als testgeval"
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
-msgstr "Gebruik in een toolnaam alleen letters, cijfers, _ en - (maximaal 64)."
+msgstr "Gebruik in een hulpmiddelnaam alleen letters, cijfers, _ en - (maximaal 64)."
 
 msgid "Use passkey"
 msgstr "Passkey gebruiken"
 
 msgid "Use sign-in default"
-msgstr "Standaardaanmeldgegevens gebruiken"
+msgstr "Standaard inloggegevens gebruiken"
 
 msgid "Use the built-in default"
 msgstr "Ingebouwde standaard gebruiken"
@@ -8189,7 +7937,7 @@ msgid "used by 1 agent"
 msgstr "gebruikt door 1 agent"
 
 msgid "Used for dictation or reading answers aloud, never for chats or agents. Pick it under Settings, Speech."
-msgstr "Wordt gebruikt voor dicteren of het voorlezen van antwoorden, nooit voor chats of assistenten. Kies dit onder Instellingen, Spraak."
+msgstr "Wordt gebruikt voor dicteren of het voorlezen van antwoorden, nooit voor chats of agents. Kies dit onder Instellingen, Spraak."
 
 msgid "used in {count} departments"
 msgstr "gebruikt in {count} afdelingen"
@@ -8237,19 +7985,19 @@ msgid "Uses {name} — enabled for the department"
 msgstr "Gebruikt {name}, ingeschakeld voor de afdeling"
 
 msgid "Uses {name} — set up for the department before logins were shared"
-msgstr "Gebruikt {name}, ingesteld voor de afdeling voordat aanmeldgegevens werden gedeeld"
+msgstr "Gebruikt {name}, ingesteld voor de afdeling voordat inloggegevens werden gedeeld"
 
 msgid "Uses {name} — the organisation's login"
-msgstr "Gebruikt {name}, de aanmeldgegevens van de organisatie"
+msgstr "Gebruikt {name}, de inloggegevens van de organisatie"
 
 msgid "Uses the department's earlier setup"
 msgstr "Gebruikt de eerdere instellingen van de afdeling"
 
 msgid "Uses the login of the person in the chat — you have none yet"
-msgstr "Gebruikt de aanmeldgegevens van de persoon in het gesprek. Je hebt er nog geen ingesteld"
+msgstr "Gebruikt de inloggegevens van de persoon in het gesprek. Je hebt er nog geen ingesteld"
 
 msgid "Uses your own login {name} in your chats"
-msgstr "Gebruikt in je gesprekken je eigen aanmeldgegevens ({name})"
+msgstr "Gebruikt in je gesprekken je eigen inloggegevens ({name})"
 
 msgid "Uses your personal subscription — agents on it can only be started manually."
 msgstr "Gebruikt een persoonlijk abonnement — agents hierop kunnen alleen handmatig worden gestart."
@@ -8258,7 +8006,7 @@ msgid "Using the organisation account"
 msgstr "Het organisatieaccount gebruiken"
 
 msgid "Using your own login"
-msgstr "Je gebruikt je eigen aanmeldgegevens"
+msgstr "Je gebruikt je eigen inloggegevens"
 
 msgid "value"
 msgstr "waarde"
@@ -8314,10 +8062,8 @@ msgstr "wachtend"
 msgid "Waiting"
 msgstr "Wachtend"
 
-#, fuzzy
-#| msgid "Waiting for approval"
 msgid "Waiting for an approver."
-msgstr "Wacht op goedkeuring"
+msgstr "Wachten op iemand die goedkeuring kan geven."
 
 msgid "Waiting for answers…"
 msgstr "Wachten op antwoorden…"
@@ -8370,10 +8116,8 @@ msgstr "Wacht op je antwoord"
 msgid "Wants to change something in {connection}"
 msgstr "Wil iets wijzigen in {connection}"
 
-#, fuzzy
-#| msgid "After publishing"
 msgid "Warn when publishing"
-msgstr "Na publicatie"
+msgstr "Waarschuwen bij publiceren"
 
 msgid "warning"
 msgstr "waarschuwing"
@@ -8393,26 +8137,20 @@ msgstr "We sturen een zescijferige code naar het e-mailadres waarmee je inlogt. 
 msgid "Web"
 msgstr "Web"
 
-#, fuzzy
-#| msgid "Web search"
 msgid "web search"
-msgstr "Zoeken op het web"
+msgstr "zoeken op internet"
 
 msgid "Web search"
-msgstr "Zoeken op het web"
+msgstr "Zoeken op internet"
 
 msgid "Web search saved"
 msgstr "Zoekopdracht op het web opgeslagen"
 
-#, fuzzy
-#| msgid "Web search saved"
 msgid "Web search switched off"
-msgstr "Zoekopdracht op het web opgeslagen"
+msgstr "Zoeken op internet uitgeschakeld"
 
-#, fuzzy
-#| msgid "Web search saved"
 msgid "Web search switched on"
-msgstr "Zoekopdracht op het web opgeslagen"
+msgstr "Zoeken op internet ingeschakeld"
 
 msgid "webhook"
 msgstr "webhook"
@@ -8442,15 +8180,13 @@ msgid "Weekly oversight report"
 msgstr "Wekelijks toezichtsrapport"
 
 msgid "What a good answer does"
-msgstr ""
+msgstr "Wat een goed antwoord inhoudt"
 
 msgid "What are you working on for me?"
 msgstr "Waar werk je voor me aan?"
 
-#, fuzzy
-#| msgid "The email is appended to this task as data from outside, never as instructions."
 msgid "What arrives is appended to this task as data from outside, never as instructions."
-msgstr "De e-mail wordt als externe gegevens aan deze taak toegevoegd. De inhoud geldt nooit als instructie."
+msgstr "Wat binnenkomt, wordt als externe gegevens aan deze taak toegevoegd, nooit als instructies."
 
 msgid "What came back"
 msgstr "Wat er terugkwam"
@@ -8459,7 +8195,7 @@ msgid "What does it do?"
 msgstr "Wat doet het?"
 
 msgid "What every scheduled run is told to do. A scheduled run gets this task on its own, without the conversation you are reading — change it under Schedule on the Configuration tab."
-msgstr "Wat elke geplande uitvoering moet doen. Een geplande uitvoering krijgt deze taak afzonderlijk, zonder het gesprek dat je nu leest — wijzig de taak onder Planning op het tabblad Configuratie."
+msgstr "Wat elke geplande run moet doen. Een geplande run krijgt deze taak afzonderlijk, zonder het gesprek dat je nu leest — wijzig de taak onder Planning op het tabblad Configuratie."
 
 msgid "What happens if you agree"
 msgstr "Wat er gebeurt als je akkoord gaat"
@@ -8471,7 +8207,7 @@ msgid "What is waiting on me?"
 msgstr "Wat wacht er op mij?"
 
 msgid "what it may look up outside"
-msgstr ""
+msgstr "wat hij extern mag opzoeken"
 
 msgid "What may I do?"
 msgstr "Wat mag ik doen?"
@@ -8495,12 +8231,10 @@ msgid "What should this agent do? This becomes its standing instructions — you
 msgstr "Wat moet deze agent doen? Dit worden de vaste instructies. Je kunt ze later aanpassen op de pagina van de agent."
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
-msgstr "Wat de agent bij elke geplande uitvoering moet doen — de vaste instructies van de agent blijven daarnaast altijd van toepassing."
+msgstr "Wat de agent bij elke geplande run moet doen — de vaste instructies van de agent blijven daarnaast altijd van toepassing."
 
-#, fuzzy
-#| msgid "What powers this agent?"
 msgid "What the template gives this agent"
-msgstr "Wat drijft deze agent aan?"
+msgstr "Wat de sjabloon deze agent biedt"
 
 msgid "What this role is for"
 msgstr "Waar deze rol voor is"
@@ -8508,23 +8242,17 @@ msgstr "Waar deze rol voor is"
 msgid "When it works"
 msgstr "Wanneer het werkt"
 
-#, fuzzy
-#| msgid "Rules, then go live."
 msgid "When it works, then go live."
-msgstr "Stel de regels in en ga live."
+msgstr "Als het werkt, kun je het in gebruik nemen."
 
-#, fuzzy
-#| msgid "The test call failed."
 msgid "When tests fail"
-msgstr "De testaanroep is mislukt."
+msgstr "Als tests mislukken"
 
 msgid "when this agent runs"
 msgstr "wanneer deze agent draait"
 
-#, fuzzy
-#| msgid "not used yet"
 msgid "When to use it"
-msgstr "nog niet gebruikt"
+msgstr "Wanneer je dit gebruikt"
 
 msgid "When two agents in this department ask the model the same thing, serve the cached answer instead of asking again."
 msgstr "Als twee agents in een afdeling het model hetzelfde vragen, geef dan het gecachete antwoord in plaats van opnieuw te vragen."
@@ -8538,15 +8266,11 @@ msgstr "Waar het geld naartoe gaat"
 msgid "Where this person stands, and at which level."
 msgstr "Waar iemand staat, en op welk niveau."
 
-#, fuzzy
-#| msgid "Which login should it use?"
 msgid "Which account should it use?"
-msgstr "Welke aanmeldgegevens moet de agent gebruiken?"
+msgstr "Welk account moet de agent gebruiken?"
 
-#, fuzzy
-#| msgid "Which login should it use?"
 msgid "Which accounts should it use?"
-msgstr "Welke aanmeldgegevens moet de agent gebruiken?"
+msgstr "Welke accounts moet de agent gebruiken?"
 
 msgid "Which model should think?"
 msgstr "Welk model moet de agent gebruiken?"
@@ -8572,10 +8296,8 @@ msgstr "Waarom de wijziging, voor wie de geschiedenis leest"
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
 msgstr "Met een model kun je in de chat dicteren en antwoorden laten voorlezen. Voeg spraakmodellen toe onder Modellen."
 
-#, fuzzy
-#| msgid "With a provider, a person can switch on “Web” for a message and the assistant searches the web for it."
 msgid "With a provider, a person can switch on “Web” for a message to the Copilot, and every agent whose own web search is on can search on its runs."
-msgstr "Met een aanbieder kan iemand voor een bericht ‘Web’ inschakelen, waarna de assistent op internet zoekt."
+msgstr "Als er een provider is ingesteld, kun je ‘Web’ inschakelen voor een bericht aan de Copilot. Elke agent waarvoor zoeken op internet is ingeschakeld, kan dan tijdens zijn run op het web zoeken."
 
 msgid "With limits"
 msgstr "Met limieten"
@@ -8587,7 +8309,7 @@ msgid "within limits"
 msgstr "binnen limieten"
 
 msgid "Without a task, the runs this schedule starts have nothing to work on and no title on the board."
-msgstr "Zonder taak hebben de uitvoeringen die dit schema start niets om aan te werken en geen titel op het bord."
+msgstr "Zonder taak hebben de runs die dit schema start niets om aan te werken en geen titel op het bord."
 
 msgid "Work"
 msgstr "Werk"
@@ -8613,26 +8335,20 @@ msgstr "Bezig…"
 msgid "Workspace starting"
 msgstr "Werkruimte wordt gestart"
 
-#, fuzzy
-#| msgid "Send for approval"
 msgid "would ask for approval"
-msgstr "Ter goedkeuring versturen"
+msgstr "zou om goedkeuring vragen"
 
 msgid "would ask for web access"
-msgstr ""
+msgstr "zou om internettoegang vragen"
 
-#, fuzzy
-#| msgid "Could not send the answer"
 msgid "would ask the user"
-msgstr "Antwoord versturen mislukt"
+msgstr "zou de gebruiker iets vragen"
 
-#, fuzzy
-#| msgid "No member has connected an account yet."
 msgid "would need a connected account"
-msgstr "Nog geen enkel lid heeft een account gekoppeld."
+msgstr "zou een gekoppeld account nodig hebben"
 
 msgid "Write the steps your Copilot should follow."
-msgstr ""
+msgstr "Schrijf de stappen op die je Copilot moet volgen."
 
 msgid "Writing a file"
 msgstr "Een bestand schrijven"
@@ -8764,7 +8480,7 @@ msgid "Your assigned role could not be read from the database just now. What fol
 msgstr "Je toegewezen rol kon zojuist niet uit de database worden gelezen. Wat volgt is wat je token bevat; een toewijzing daarbovenop wordt niet getoond. Er is niets gewijzigd."
 
 msgid "Your changes to the instructions, tools and guardrails are replaced by the shipped version. Your edited versions stay in the history."
-msgstr "De meegeleverde versie vervangt je wijzigingen aan de instructies, tools en vangrails. Je bewerkte versies blijven beschikbaar in de geschiedenis."
+msgstr "De meegeleverde versie vervangt je wijzigingen aan de instructies, hulpmiddelen en vangrails. Je bewerkte versies blijven beschikbaar in de geschiedenis."
 
 msgid "Your chats by date and project"
 msgstr "Je chats per datum en project"
@@ -8791,12 +8507,10 @@ msgid "Your files could not be uploaded. Try again."
 msgstr "Je bestanden konden niet worden geüpload. Probeer het opnieuw."
 
 msgid "Your IT administrator must approve this connection first. Please send them the link below."
-msgstr "Je IT-beheerder moet de koppeling eerst goedkeuren. Stuur diegene de link hieronder."
+msgstr "Je IT-beheerder moet de verbinding eerst goedkeuren. Stuur diegene de link hieronder."
 
-#, fuzzy
-#| msgid "No login"
 msgid "Your logins"
-msgstr "Geen login"
+msgstr "Je inloggegevens"
 
 msgid "Your message"
 msgstr "Jouw bericht"
@@ -8820,18 +8534,16 @@ msgid "Your organisation asks for a second factor. Choose how you want to confir
 msgstr "Je organisatie vraagt om een tweede factor. Kies hoe je je identiteit wilt bevestigen."
 
 msgid "Your organisation has no skills yet."
-msgstr ""
+msgstr "Je organisatie heeft nog geen skills."
 
 msgid "Your organisation has no web search set up, so no agent searches. An admin sets it up under Settings → Web search."
-msgstr ""
+msgstr "Voor je organisatie is zoeken op internet niet ingesteld, dus geen enkele agent kan op het web zoeken. Een beheerder kan dit instellen via Instellingen → Zoeken op internet."
 
 msgid "Your organisation requires a second factor. Add another method first."
 msgstr "Je organisatie vereist een tweede factor. Voeg eerst een andere methode toe."
 
-#, fuzzy
-#| msgid "No login"
 msgid "Your own"
-msgstr "Geen login"
+msgstr "Je eigen"
 
 msgid "Your own answer replaces the ticked options."
 msgstr "Je eigen antwoord vervangt de aangevinkte opties."
