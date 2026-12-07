@@ -1,0 +1,29 @@
+import { useIsMobile } from "@/hooks/use-mobile";
+
+/** The tabs of the phone tab bar that lead to a page (the menu tab does not). */
+export type MobileTab = "copilot" | "approvals" | "runs";
+
+/** The tab a path belongs to; `null` on every other page, where none is lit. */
+export function activeMobileTab(pathname: string): MobileTab | null {
+  if (pathname.startsWith("/copilot")) return "copilot";
+  if (pathname.startsWith("/approvals")) return "approvals";
+  if (pathname.startsWith("/activity")) return "runs";
+  return null;
+}
+
+/** Inside another page's frame (the Odoo embed), which brings its own chrome. */
+export function isFramed(): boolean {
+  return typeof window !== "undefined" && window.self !== window.top;
+}
+
+/** Whether the tab bar shows: on phones, unless oc8 runs inside a frame. The
+ *  shell asks the same question to make room for it and drop the floating
+ *  Copilot, which the Copilot tab replaces. */
+export function useShowsMobileTabBar(): boolean {
+  const isMobile = useIsMobile();
+  return isMobile && !isFramed();
+}
+
+/** The bar's height (3.5rem) above the bottom safe area; the shell pads the
+ *  page column by this much so no page ends under the bar. */
+export const MOBILE_TAB_BAR_PADDING = "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]";

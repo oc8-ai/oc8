@@ -31,8 +31,9 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 });
 
 import { MobileNavContext } from "@/components/mobile-nav-context";
-import { MobileTabBar, activeMobileTab } from "@/components/mobile-tab-bar";
+import { MobileTabBar } from "@/components/mobile-tab-bar";
 import { LanguageProvider } from "@/lib/i18n";
+import { activeMobileTab } from "@/lib/mobile-shell";
 
 const originalWidth = window.innerWidth;
 
@@ -40,10 +41,14 @@ function setWidth(px: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: px });
 }
 
-function renderBar(workCount: number, openNav = vi.fn()) {
+function renderBar(
+  workCount: number,
+  openNav = vi.fn(),
+  { showsCopilot = true, showsRuns = true, navOpen = false } = {},
+) {
   render(
-    <MobileNavContext.Provider value={{ openNav }}>
-      <MobileTabBar workCount={workCount} />
+    <MobileNavContext.Provider value={{ openNav, navOpen }}>
+      <MobileTabBar workCount={workCount} showsCopilot={showsCopilot} showsRuns={showsRuns} />
     </MobileNavContext.Provider>,
   );
   return openNav;
@@ -86,6 +91,38 @@ describe("MobileTabBar", () => {
     );
     expect(within(bar).getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/activity");
     expect(within(bar).getByRole("button", { name: "Menu" })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-4");
+  });
+
+  it("leaves out the Copilot tab when the caller may not use it", () => {
+    renderBar(0, vi.fn(), { showsCopilot: false });
+    const bar = screen.getByRole("navigation");
+    expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-3");
+  });
+
+  it("leaves out the Runs tab when the caller may not see runs", () => {
+    renderBar(0, vi.fn(), { showsRuns: false });
+    const bar = screen.getByRole("navigation");
+    expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-3");
+  });
+
+  it("always keeps Approvals and Menu", () => {
+    renderBar(0, vi.fn(), { showsCopilot: false, showsRuns: false });
+    const bar = screen.getByRole("navigation");
+    expect(within(bar).getByRole("link", { name: "Approvals" })).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Menu" })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-2");
+  });
+
+  it("says the menu tab opens a dialog and whether it is open", () => {
+    renderBar(0, vi.fn(), { navOpen: true });
+    const menu = screen.getByRole("button", { name: "Menu" });
+    expect(menu).toHaveAttribute("aria-haspopup", "dialog");
+    expect(menu).toHaveAttribute("aria-expanded", "true");
   });
 
   it("marks the current tab and no other", () => {
@@ -144,7 +181,7 @@ describe("MobileTabBar in German", () => {
   it("labels the tabs in German", async () => {
     render(
       <LanguageProvider>
-        <MobileTabBar workCount={0} />
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
       </LanguageProvider>,
     );
     expect(await screen.findByRole("link", { name: "Freigaben" })).toBeInTheDocument();

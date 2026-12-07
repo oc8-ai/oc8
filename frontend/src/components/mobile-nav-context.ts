@@ -5,9 +5,11 @@ import { createContext, useContext } from "react";
  *  opens the same drawer through it. Outside the shell it does nothing. */
 export interface MobileNav {
   openNav: () => void;
+  /** Whether the drawer is open, for the controls that open it. */
+  navOpen: boolean;
 }
 
-export const MobileNavContext = createContext<MobileNav>({ openNav: () => {} });
+export const MobileNavContext = createContext<MobileNav>({ openNav: () => {}, navOpen: false });
 
 export function useMobileNav(): MobileNav {
   return useContext(MobileNavContext);

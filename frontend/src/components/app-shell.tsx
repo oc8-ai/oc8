@@ -43,11 +43,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
 import { MobileNavContext } from "@/components/mobile-nav-context";
-import {
-  MOBILE_TAB_BAR_PADDING,
-  MobileTabBar,
-  useShowsMobileTabBar,
-} from "@/components/mobile-tab-bar";
+import { MobileTabBar } from "@/components/mobile-tab-bar";
+import { MOBILE_TAB_BAR_PADDING, useShowsMobileTabBar } from "@/lib/mobile-shell";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
@@ -823,6 +820,14 @@ export function AppShell() {
     (item.strict ? may(item.needs) : can(item.needs)) ||
     (SEAT_VISIBLE_NAV.has(item.to) && seated);
 
+  // The tab bar shows a tab only where the sidebar shows its entry.
+  const showsNavTo = (to: string) => {
+    const link = nav
+      .flatMap((entry) => (isSection(entry) ? entry.children : [entry]))
+      .find((item) => item.to === to);
+    return link !== undefined && visible(link);
+  };
+
   const navigationProps = {
     entries: nav,
     isVisible: visible,
@@ -838,7 +843,7 @@ export function AppShell() {
   // through `MobileNavContext`. Arriving somewhere closes it.
   const isMobile = useIsMobile();
   const [navOpen, setNavOpen] = useState(false);
-  const mobileNav = useMemo(() => ({ openNav: () => setNavOpen(true) }), []);
+  const mobileNav = useMemo(() => ({ openNav: () => setNavOpen(true), navOpen }), [navOpen]);
   useEffect(() => {
     setNavOpen(false);
   }, [pathname]);
@@ -1259,7 +1264,13 @@ export function AppShell() {
         still follows this theme -- root reads the same persisted "bf-theme".
       */}
         {showsDock && <CopilotDock />}
-        {showsTabBar && <MobileTabBar workCount={workCount} />}
+        {showsTabBar && (
+          <MobileTabBar
+            workCount={workCount}
+            showsCopilot={showsNavTo("/copilot")}
+            showsRuns={showsNavTo("/activity")}
+          />
+        )}
         {isMobile && (
           <Sheet open={navOpen} onOpenChange={setNavOpen}>
             <SheetContent

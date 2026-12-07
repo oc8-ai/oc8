@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   navigated: [] as string[],
   approvals: [] as unknown[],
   clarifications: [] as unknown[],
+  denied: new Set<string>(),
 }));
 
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => m.mobile }));
@@ -70,8 +71,8 @@ vi.mock("@/lib/hooks", () => ({
 }));
 
 vi.mock("@/lib/governance-hooks", () => ({
-  useCan: () => () => true,
-  useMay: () => () => true,
+  useCan: () => (p: string) => !m.denied.has(p),
+  useMay: () => (p: string) => !m.denied.has(p),
   useAssignedRoleName: () => null,
   useCallerCapabilities: () => null,
 }));
@@ -245,6 +246,7 @@ describe("AppShell tab bar on phones", () => {
     m.navigated = [];
     m.approvals = [];
     m.clarifications = [];
+    m.denied = new Set();
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -281,6 +283,39 @@ describe("AppShell tab bar on phones", () => {
     renderShell();
     fireEvent.click(within(tabBar()!).getByRole("button", { name: "Menu" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("has no Copilot tab for a member without copilot:use", () => {
+    m.denied = new Set(["copilot:use"]);
+    renderShell();
+    const bar = tabBar()!;
+    expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-3");
+  });
+
+  it("has no Runs tab for a member without run:view", () => {
+    m.denied = new Set(["run:view"]);
+    renderShell();
+    const bar = tabBar()!;
+    expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: /Approvals/ })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-3");
+  });
+
+  it("marks the Menu tab expanded while the drawer is open", async () => {
+    renderShell();
+    const menuTab = within(tabBar()!).getByRole("button", { name: "Menu" });
+    expect(menuTab).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(menuTab);
+    await screen.findByRole("dialog");
+    expect(
+      within(screen.getByRole("navigation", { name: "Tabs", hidden: true })).getByRole("button", {
+        name: "Menu",
+        hidden: true,
+      }),
+    ).toHaveAttribute("aria-expanded", "true");
   });
 
   it("has no tab bar inside a frame, where the floating Copilot stays", () => {
