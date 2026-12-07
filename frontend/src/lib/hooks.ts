@@ -2429,12 +2429,16 @@ export interface RunSummaryDTO {
 // Under the "runs" prefix on purpose: the "run.status" patcher invalidates
 // ["runs"] on every transition, so an open history page follows a run that
 // starts or finishes without a poll of its own.
-export function useAgentRuns(agentId: string, opts: { limit: number; offset: number }) {
+export function useAgentRuns(
+  agentId: string,
+  opts: { limit: number; offset: number; source?: "batch" },
+) {
   return useQuery({
-    queryKey: ["runs", "agent", agentId, opts.limit, opts.offset],
+    queryKey: ["runs", "agent", agentId, opts.limit, opts.offset, opts.source ?? null],
     queryFn: () =>
       api.get<Page<RunSummaryDTO>>(
-        `/agents/${agentId}/runs?limit=${opts.limit}&offset=${opts.offset}`,
+        `/agents/${agentId}/runs?limit=${opts.limit}&offset=${opts.offset}` +
+          (opts.source ? `&source=${opts.source}` : ""),
       ),
     enabled: !!agentId,
     // A personal agent's runs are its owner's: anybody else gets a final 404

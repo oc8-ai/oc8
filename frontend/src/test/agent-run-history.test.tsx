@@ -130,4 +130,24 @@ describe("AgentRunHistory", () => {
     expect(screen.queryByTestId("run-history-row")).toBeNull();
     expect(screen.queryByRole("button", { name: "Older" })).toBeNull();
   });
+
+  it("filters to batch runs and back", async () => {
+    getMock.mockImplementation((url: string) => {
+      if (url === "/agents/a1/runs?limit=20&offset=0")
+        return Promise.resolve({ items: FIRST_PAGE, totalCount: 25 });
+      if (url === "/agents/a1/runs?limit=20&offset=0&source=batch")
+        return Promise.resolve({ items: [summary(99, { source: "batch" })], totalCount: 1 });
+      return Promise.reject(new Error(`unexpected ${url}`));
+    });
+    renderHistory();
+    expect(await screen.findAllByTestId("run-history-row")).toHaveLength(20);
+    fireEvent.click(screen.getByRole("button", { name: "Batch" }));
+    await waitFor(() => expect(screen.getAllByTestId("run-history-row")).toHaveLength(1));
+    expect(getMock).toHaveBeenCalledWith("/agents/a1/runs?limit=20&offset=0&source=batch");
+    expect(screen.getByRole("button", { name: "Batch" })).toHaveAttribute("aria-pressed", "true");
+    const row = within(screen.getByTestId("run-history-row"));
+    expect(row.getByText("batch")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "All runs" }));
+    await waitFor(() => expect(screen.getAllByTestId("run-history-row")).toHaveLength(20));
+  });
 });

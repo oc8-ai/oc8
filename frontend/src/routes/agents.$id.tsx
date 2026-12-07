@@ -3429,6 +3429,7 @@ function useRunSourceLabel(): (source: string) => string {
       decision: t("decision", "Entscheidung"),
       handoff: t("handoff", "Übergabe"),
       chat: t("chat", "Chat"),
+      batch: t("batch", "Batch"),
     })[source] ?? source;
 }
 
@@ -3442,7 +3443,8 @@ export function AgentRunHistory({
   const t = useT();
   const [offset, setOffset] = useState(0);
   const [openRunId, setOpenRunId] = useState<string | null>(null);
-  const runs = useAgentRuns(agentId, { limit: HISTORY_PAGE_SIZE, offset });
+  const [source, setSource] = useState<"batch" | undefined>(undefined);
+  const runs = useAgentRuns(agentId, { limit: HISTORY_PAGE_SIZE, offset, source });
   const items = runs.data?.items ?? [];
   const total = runs.data?.totalCount ?? 0;
   const from = total === 0 ? 0 : offset + 1;
@@ -3453,6 +3455,33 @@ export function AgentRunHistory({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs uppercase tracking-wider text-muted-foreground">
           {t("Run history", "Ausführungsverlauf")}
+        </div>
+        <div className="flex gap-1" role="group" aria-label={t("Show", "Anzeigen")}>
+          {(
+            [
+              [undefined, t("All runs", "Alle Läufe")],
+              ["batch", t("Batch", "Batch")],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={source === value}
+              onClick={() => {
+                setSource(value);
+                setOffset(0);
+                setOpenRunId(null);
+              }}
+              className={cn(
+                "rounded-md border px-2 py-0.5 text-xs transition",
+                source === value
+                  ? "border-primary text-foreground"
+                  : "border-border text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         {total > 0 && (
           <span className="font-mono text-[10px] text-muted-foreground" data-testid="history-range">
@@ -3475,10 +3504,12 @@ export function AgentRunHistory({
         <div className="py-10 text-center">
           <Clock className="mx-auto mb-3 h-6 w-6 text-muted-foreground/60" />
           <p className="text-sm text-muted-foreground">
-            {t(
-              "This agent has not run yet. Its runs will appear here.",
-              "Dieser Agent ist noch nicht gelaufen. Seine Läufe erscheinen hier.",
-            )}
+            {source === "batch"
+              ? t("No batch runs yet.", "Noch keine Batch-Läufe.")
+              : t(
+                  "This agent has not run yet. Its runs will appear here.",
+                  "Dieser Agent ist noch nicht gelaufen. Seine Läufe erscheinen hier.",
+                )}
           </p>
         </div>
       ) : (
