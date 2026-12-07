@@ -695,6 +695,16 @@ def test_encoded_forms_of_a_secret_are_scrubbed(webclient: ModuleType) -> None:
     assert message.count("***") == 4
 
 
+def test_the_server_text_in_an_error_is_cleaned(webclient: ModuleType) -> None:
+    web = webclient.WebClient(auth=("agent", "s3cret"), bearer=None, scope="dav.example.test")
+    body = "Bad\u202e request\U000e0041 for s3cret\x07 now\u200b".encode()
+    answer = webclient.Response(500, {}, body, "https://dav.example.test/")
+    message = str(web.server_error(answer, "The request"))
+    for char in ("\u202e", "\U000e0041", "\x07", "\u200b"):
+        assert char not in message, repr(char)
+    assert message == "The request failed (HTTP 500): Bad request for *** now"
+
+
 def test_the_ca_certificate_is_normalised_and_checked(
     webclient: ModuleType, https_server: FakeHttps
 ) -> None:

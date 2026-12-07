@@ -1058,6 +1058,22 @@ async def test_jmap_a_server_hiccup_fails_the_poll_and_the_mail_comes_next_time(
     assert again.next_cursor["queue"] == []
 
 
+async def test_jmap_a_server_error_that_says_too_large_is_still_a_hiccup(
+    source: ModuleType, jfake: FakeJmap, make_mail: Any
+) -> None:
+    """Only the client's own size limit (`TooLarge`) makes a mail be read by
+    its headers; a 5xx whose text says "too large" fails the poll."""
+    cursor = await jbaseline(source, jfake)
+    jfake.add_raw("E1", make_mail(message_id="<1@x>"), received="2026-11-20T10:01:00Z")
+    jfake.fail_downloads["raw-E1"] = 503
+    jfake.fail_download_body = b"Payload too large, try again later"
+    with pytest.raises(source.mailbox.MailError, match="HTTP 503"):
+        await source.poll(jfake.login(), INBOX, cursor)
+    del jfake.fail_downloads["raw-E1"]
+    [event] = (await source.poll(jfake.login(), INBOX, cursor)).events
+    assert event.payload["message_id"] == "<1@x>"
+
+
 async def test_jmap_a_queued_poll_that_fails_mid_batch_keeps_its_queue(
     source: ModuleType, jfake: FakeJmap, make_mail: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

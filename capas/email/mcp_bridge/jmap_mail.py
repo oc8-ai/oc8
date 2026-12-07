@@ -93,7 +93,7 @@ from .mailbox import (
     sent_folder_of,
     truncate,
 )
-from .webclient import WebClient
+from .webclient import TooLarge, WebClient
 
 logger = logging.getLogger(__name__)
 
@@ -619,9 +619,7 @@ def get_attachment(
     data = b""
     try:
         data = jmap.download(client, session, account_id, blob_id, max_bytes=MAX_ATTACHMENT_BYTES)
-    except MailError as exc:
-        if "too large" not in str(exc):
-            raise
+    except TooLarge:
         failure = MailError(_too_large(None))
     if failure is not None:
         # Raised outside the handler: no cause and no context.
@@ -732,9 +730,7 @@ def _download_original(
     raw = b""
     try:
         raw = jmap.download(client, session, account_id, blob_id, max_bytes=MAX_MESSAGE_BYTES)
-    except MailError as exc:
-        if "too large" not in str(exc):
-            raise
+    except TooLarge:
         failure = MailError(
             f"This mail is too large to read here (more than {_size(MAX_MESSAGE_BYTES)})."
         )
@@ -1474,9 +1470,7 @@ def _event_mail(
         except jmap.BlobNotFound as exc:
             _passed_over(email_id, type(exc).__name__)
             return None
-        except MailError as exc:
-            if "too large" not in str(exc):
-                raise
+        except TooLarge:
             larger = True  # than the server said: read by its headers
         if not larger:
             return _mailbox.Fetched(

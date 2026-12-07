@@ -929,6 +929,8 @@ class FakeJmap:
         self.max_changes: int | None = None
         #: blobId -> the HTTP status its download answers with instead.
         self.fail_downloads: dict[str, int] = {}
+        #: What a failed download answers with.
+        self.fail_download_body = b"try again later"
         #: method -> the method error it answers with instead.
         self.method_errors: dict[str, str] = {}
         session = {
@@ -995,7 +997,7 @@ class FakeJmap:
         blob_id = unquote(request.path.split("/")[4])
         self.downloads.append(blob_id)
         if blob_id in self.fail_downloads:
-            handler.reply(self.fail_downloads[blob_id], b"try again later")
+            handler.reply(self.fail_downloads[blob_id], self.fail_download_body)
             return
         if blob_id not in self.blobs:
             handler.reply(404, b"")

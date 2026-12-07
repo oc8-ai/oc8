@@ -11,6 +11,7 @@ over JMAP and once over its CalDAV."""
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from collections.abc import Callable
@@ -219,6 +220,43 @@ def test_own_addresses_are_the_participant_identities_and_the_login(
         {"id": "PI2", "sendTo": {"imip": "mailto:Team@Example.test"}}
     )
     assert calendar.backend_for(acct, g).own_addresses() == {ME, "team@example.test"}
+
+
+#: Right-to-left override, the tag character "A" and BEL.
+SNEAKY = "\u202e\U000e0041\x07"
+
+
+def test_the_servers_text_is_cleaned_of_hidden_and_control_characters(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.calendars[0]["name"] = f"Per{SNEAKY}sonal"
+    event = meeting(title=f"Kick{SNEAKY}off", description=f"Line{SNEAKY} one\nLine two")
+    event["participants"]["bob"]["name"] = f"Bo{SNEAKY}b"
+    event["participants"]["room"]["name"] = f"Room{SNEAKY} 1"
+    fake.put("E1", event)
+    got = calendar.get_event(acct, "E1", guard=g)
+    listed = calendar.list_calendars(acct, guard=g)
+    shown = json.dumps([got, listed], ensure_ascii=False)
+    for char in SNEAKY:
+        assert char not in shown, repr(char)
+    assert got["subject"] == "Kick off"
+    assert got["body"] == "Line one\nLine two"
+    assert {a["email"]: a["name"] for a in got["attendees"]}["bob@example.test"] == "Bo b"
+    assert got["resources"] == ["Room 1"]
+    assert listed[0]["name"] == "Per sonal"
+
+
+def test_without_the_principals_capability_others_are_unknown_and_nothing_is_asked(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    del fake.session["capabilities"]["urn:ietf:params:jmap:principals"]
+    fake.principals["P2"] = ("mailto:carol@example.test", [])
+    result = calendar.check_free_busy(
+        acct, start="2026-12-10T08:00", end="2026-12-10T18:00",
+        attendees=["carol@example.test"], guard=g,
+    )  # fmt: skip
+    assert result["attendees"] == [{"email": "carol@example.test", "availability": "unknown"}]
+    assert not [m for m in fake.methods() if m.startswith("Principal/")]
 
 
 # --- free/busy -----------------------------------------------------------------------

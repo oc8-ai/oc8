@@ -80,6 +80,10 @@ server works.
 | Stalwart | empty (discovery), or `https://mail.example.com` | `basic`, with the password |
 | Apache James, Cyrus | the server's session URL | `basic`, with the password |
 
+So far only Stalwart has been tested live, over JMAP and over CalDAV and
+CardDAV. The other servers in this table and the next are not yet tested
+live; their settings follow their documentation.
+
 **Save & test** checks that the session offers mail and sending, and that the
 login may send as the sender address. It also names the calendars and
 contacts the server offers.
@@ -147,7 +151,8 @@ mailbox you pick.
 The two presets that send without approval see only free/busy. Whoever
 writes to the mailbox gets an answer without a person in between, so they
 could otherwise ask the agent about the owner's appointments or other
-people's details.
+people's details. On servers that share availability, free/busy in these
+presets may include colleagues' busy times (the times only, no details).
 
 The **Personal mail assistant** asks its owner before every calendar change
 and every mail that leaves the mailbox.
@@ -165,6 +170,10 @@ event is then written only if nothing changed since that check.
 - **Recurring events are read-only.** The agent lists and reads every
   occurrence, but cannot change or cancel a recurring event. It can answer an
   invitation to a series, as a whole.
+- **Over CalDAV, occurrences need the server's help.** oc8 asks the CalDAV
+  server to expand a recurring event into its occurrences. A server that
+  does not expand returns the series itself: it is listed once, marked
+  recurring, with a note.
 - **Moving an event asks everyone again.** A new time resets the attendees'
   answers, so they accept or decline again.
 - **Rooms keep the new time.** When an event with a room or another resource

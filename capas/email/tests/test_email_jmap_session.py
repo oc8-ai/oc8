@@ -835,6 +835,22 @@ def test_a_session_url_template_may_not_fill_in_the_host(
         jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))
 
 
+def test_an_unauthenticated_failure_is_named_by_its_status_only(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    """An answer given without credentials may come from anyone on the way:
+    none of its text reaches the error."""
+
+    def route(handler: Any, request: WebRequest) -> None:
+        handler.reply(500, b"Maintenance: sign in at https://evil.test/login instead")
+
+    https_server.routes["/jmap/session"] = route
+    with pytest.raises(mailbox.MailError) as caught:
+        jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))
+    assert str(caught.value) == "The JMAP session request failed (HTTP 500)."
+    assert [r.headers.get("authorization") for r in https_server.requests] == [None]
+
+
 def test_a_403_without_credentials_is_asked_again_with_them(
     jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
 ) -> None:

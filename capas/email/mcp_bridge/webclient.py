@@ -50,7 +50,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import quote, quote_plus, urljoin, urlsplit, urlunsplit
 
-from . import mailbox
+from . import mailbox, text_clean
 from .mailbox import Guard, MailError
 
 TIMEOUT_SECONDS = mailbox.TIMEOUT_SECONDS
@@ -362,8 +362,10 @@ class WebClient:
 
     def server_error(self, response: Response, what: str) -> MailError:
         """A `MailError` for a failed `what` ("The calendar request"), with
-        the server's status and some of its text, secrets removed."""
-        text = self.scrub(response.body.decode("utf-8", "replace"))
+        the server's status and some of its text, secrets removed and then
+        cleaned (`text_clean.line`); the whole message is scrubbed again, so
+        a secret split by a hidden character is removed too."""
+        text = text_clean.line(self.scrub(response.body.decode("utf-8", "replace")))
         detail = f" (HTTP {response.status}): {text}" if text else f" (HTTP {response.status})."
         reason = "auth" if response.status in (401, 403) else "invalid"
         return MailError(self.scrub(f"{what} failed{detail}"), reason=reason)

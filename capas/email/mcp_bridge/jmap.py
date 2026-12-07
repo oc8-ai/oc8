@@ -193,7 +193,10 @@ def discover_session(account: Account, client: WebClient) -> Session:
         raise MailError("The JMAP server rejected the username or password.", reason="auth")
     if response.status == 404:
         raise MailError("No JMAP session was found there; enter the JMAP session URL.")
-    if response.status != 200 or not auth:
+    if not auth:
+        # Not authenticated: anyone on the way may have written the text.
+        raise MailError(f"The JMAP session request failed (HTTP {response.status}).")
+    if response.status != 200:
         raise client.server_error(response, "The JMAP session request")
     return _session(client, url, response)
 

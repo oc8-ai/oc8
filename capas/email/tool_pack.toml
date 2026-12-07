@@ -59,7 +59,8 @@ modify = [
 
 # `-m mcp_bridge` needs this capa's folder on PYTHONPATH; /app/capas is the
 # container mount (docker-compose.yml), as for microsoft365. Standard library
-# only, so the backend's own python runs it.
+# and defusedxml (for CalDAV and CardDAV), which the backend already has, so
+# the backend's own python runs it.
 [connections.config]
 command = "python"
 args = ["-m", "mcp_bridge"]

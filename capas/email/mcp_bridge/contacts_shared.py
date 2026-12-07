@@ -1,7 +1,7 @@
 """What both contacts backends share (`carddav_contacts`, `jmap_contacts`):
 the neutral `Contact`, how the server's text is cleaned before the model
-reads it, and the messages a call is refused with. Kept apart from
-`contacts`, which imports both backends.
+reads it (with `text_clean`), and the messages a call is refused with. Kept
+apart from `contacts`, which imports both backends.
 
 **Untrusted text.** Every field comes from the contacts server and goes back
 to the model, so it is cleaned once, here: control characters (C0, DEL,
@@ -15,10 +15,11 @@ numbers and postal addresses each.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
+
+from . import text_clean
 
 #: The most contacts one search returns.
 MAX_CONTACTS = 50
@@ -32,35 +33,17 @@ MAX_VALUES = 20
 NOT_A_CONTACT = "That is not a contact id from contacts_search."
 NOT_FOUND = "That contact was not found; it may have been deleted or moved."
 
-# Control characters and the Unicode line and paragraph separators (each
-# becomes a space in a line).
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-# Invisible characters, dropped: the soft hyphen, the Arabic letter mark,
-# zero-width spaces and joiners, the directional marks, embeddings,
-# overrides and isolates, the byte order mark and the tag characters.
-_INVISIBLE = r"\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f"
-_HIDDEN = re.compile(f"[{_INVISIBLE}]")
-_NEWLINE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
-_BLOCK_BAD = re.compile(f"[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f{_INVISIBLE}]")
-
 
 def line(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
     """`value` as one clean line of at most `limit` characters; "" when it
     is not text."""
-    if not isinstance(value, str):
-        return ""
-    text = _HIDDEN.sub("", value)
-    return " ".join(_CONTROL.sub(" ", text).split())[:limit]
+    return text_clean.line(value, limit)
 
 
 def block(value: Any, limit: int = MAX_NOTE_CHARS) -> tuple[str, bool]:
     """`value` as clean text that keeps its line breaks, at most `limit`
     characters; and whether it was cut."""
-    if not isinstance(value, str):
-        return "", False
-    text = _BLOCK_BAD.sub("", _NEWLINE.sub("\n", value))
-    text = "\n".join(part.rstrip() for part in text.split("\n")).strip()
-    return text[:limit], len(text) > limit
+    return text_clean.block(value, limit)
 
 
 def values(items: Iterable[Any], limit: int = MAX_FIELD_CHARS) -> tuple[str, ...]:

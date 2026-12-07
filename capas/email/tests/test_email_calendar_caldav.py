@@ -226,6 +226,42 @@ def test_get_event_reads_one_event(
     assert "calendar-multiget" in multiget and "/personal/g.ics" in multiget
 
 
+#: Right-to-left override, the tag character "A" and a control character:
+#: CSI (C1), as XML 1.0, which carries calendar data, takes no BEL.
+SNEAKY = "\u202e\U000e0041\x9b"
+
+
+def test_the_servers_text_is_cleaned_of_hidden_and_control_characters(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.personal_name = f"Per{SNEAKY}sonal"
+    caldav.add(
+        PERSONAL + "s.ics",
+        calendar_object(
+            vevent(
+                "s",
+                ":20261210T100000Z",
+                ":20261210T110000Z",
+                f"Kick{SNEAKY}off",
+                f"DESCRIPTION:Line{SNEAKY} one\\nLine two",
+                f"LOCATION:Room{SNEAKY} 1",
+                f'ATTENDEE;CN="Ca{SNEAKY}rol";PARTSTAT=TENTATIVE:mailto:carol@example.test',
+                f"ATTENDEE;CN=Hall:urn:uuid:hall{SNEAKY}-1",
+            )
+        ),
+    )
+    got = calendar.get_event(cal_account, ev_url(caldav, "s.ics"), guard=loopback)
+    listed = calendar.list_calendars(cal_account, guard=loopback)
+    shown = json.dumps([got, listed], ensure_ascii=False)
+    for char in SNEAKY:
+        assert char not in shown, repr(char)
+    assert got["subject"] == "Kick off"
+    assert got["body"] == "Line one\nLine two"
+    assert got["attendees"][0]["name"] == "Ca rol"
+    assert got["resources"] == ["urn:uuid:hall -1"]
+    assert listed[0]["name"] == "Per sonal"
+
+
 def test_get_event_reads_an_occurrence_of_a_series(
     calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:

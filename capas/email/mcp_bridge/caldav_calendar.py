@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from . import calendar as model
-from . import dav, ical
+from . import dav, ical, text_clean
 from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
 from .dav import CALDAV, Collection, DavHome, DavResponse, canonical
 from .mailbox import Account, Guard, MailError
@@ -48,12 +48,14 @@ _NAME_BAD = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029"]')
 
 
 def _text(prop: ical.Prop | None, limit: int | None = _ONE_LINE) -> str:
+    """A TEXT property cleaned (`text_clean`): one line cut at `limit`, or
+    with its line breaks when `limit` is None."""
     if prop is None:
         return ""
     value = ical.text_value(prop)
     if limit is None:
-        return value.strip()
-    return " ".join(value.split())[:limit]
+        return text_clean.block(value)[0]
+    return text_clean.line(value, limit)
 
 
 def _mailto(value: str) -> str:
@@ -297,7 +299,7 @@ class CalDavCalendar:
             email = _mailto(prop.value)
             if not email:
                 if len(resources) < model.MAX_ATTENDEES_SHOWN:
-                    resources.append(" ".join(prop.value.split())[:_ONE_LINE])
+                    resources.append(text_clean.line(prop.value, _ONE_LINE))
                 else:
                     hidden += 1
                 continue
@@ -306,7 +308,7 @@ class CalDavCalendar:
             if email in own and my_status is None:
                 my_status = status
             if len(attendees) < model.MAX_ATTENDEES_SHOWN:
-                name = " ".join((prop.params.get("CN") or [""])[0].split())[:200]
+                name = text_clean.line((prop.params.get("CN") or [""])[0], 200)
                 attendees.append(model.Attendee(email, name, status))
             else:
                 hidden += 1

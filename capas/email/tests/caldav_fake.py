@@ -105,6 +105,8 @@ class FakeCalDav:
     def __init__(self, server: Any, *, auto_schedule: bool = True) -> None:
         self.server = server
         self.auto_schedule = auto_schedule
+        #: The display name of `personal/`.
+        self.personal_name = "Personal"
         self.objects: dict[str, tuple[str, bytes]] = {}
         self.query_answer: dict[str, bytes] = {}
         self.send_etag = True
@@ -195,7 +197,7 @@ class FakeCalDav:
                 response(
                     PERSONAL,
                     CALENDAR
-                    + "<d:displayname>Personal</d:displayname>"
+                    + f"<d:displayname>{self.personal_name}</d:displayname>"
                     + components("VEVENT")
                     + WRITE,
                 ),

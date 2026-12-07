@@ -44,6 +44,7 @@ from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 import defusedxml
 import defusedxml.ElementTree as SafeET
 
+from . import text_clean
 from .mailbox import Account, Guard, MailError
 from .webclient import MAX_REDIRECTS, Response, TooLarge, WebClient, https_url, scope_host
 
@@ -590,9 +591,11 @@ def _is_kind(response: DavResponse, protocol: _Protocol) -> bool:
 
 def _collection(response: DavResponse, kind: Kind) -> Collection:
     href = _collection_url(response.href)
-    name = _CONTROL.sub(" ", response.text(_DISPLAYNAME)).strip()[:MAX_NAME]
+    name = text_clean.line(response.text(_DISPLAYNAME), MAX_NAME)
     if not name:
-        name = unquote(urlsplit(href).path.rstrip("/").rsplit("/", 1)[-1])[:MAX_NAME]
+        name = text_clean.line(
+            unquote(urlsplit(href).path.rstrip("/").rsplit("/", 1)[-1]), MAX_NAME
+        )
     privileges = response.props.get(_PRIVILEGES)
     writable = privileges is not None and any(
         privileges.find(f"{{{DAV}}}privilege/{{{DAV}}}{p}") is not None

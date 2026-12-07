@@ -40,7 +40,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import calendar as model
-from . import jmap
+from . import jmap, text_clean
 from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
 from .jmap import AVAILABILITY, CALENDARS, CORE, PRINCIPALS, MethodError, Session
 from .mailbox import Account, Guard, MailError
@@ -401,7 +401,7 @@ class JmapCalendar:
             end=end,
             all_day=all_day,
             location=location[:_ONE_LINE],
-            body=description.strip() if isinstance(description, str) else "",
+            body=text_clean.block(description)[0],
             organizer=organizer,
             attendees=tuple(attendees),
             my_status=my_status,
@@ -416,10 +416,17 @@ class JmapCalendar:
         self, addresses: Sequence[str], start: datetime, end: datetime
     ) -> dict[str, list[tuple[datetime, datetime]]]:
         """The busy times of other people on this server, by address, when it
-        shares them (`principals:availability`); an address it cannot answer
-        for is left out. Times only."""
+        shares them (`principals:availability`, with the `principals`
+        directory to look them up); an address it cannot answer for is left
+        out. Times only."""
         account = self.session.account_for(AVAILABILITY)
-        if not addresses or AVAILABILITY not in self.session.capabilities or account is None:
+        capabilities = self.session.capabilities
+        if (
+            not addresses
+            or AVAILABILITY not in capabilities
+            or PRINCIPALS not in capabilities
+            or account is None
+        ):
             return {}
         using = [CORE, PRINCIPALS, AVAILABILITY]
         directory = self.session.account_for(PRINCIPALS) or account
@@ -903,7 +910,8 @@ def _pointer(key: str) -> str:
 
 
 def _one_line(value: Any) -> str:
-    return " ".join(value.split())[:_ONE_LINE] if isinstance(value, str) else ""
+    """The server's text as one clean line (`text_clean.line`), cut at `_ONE_LINE`."""
+    return text_clean.line(value, _ONE_LINE)
 
 
 def _line(text: str) -> str:
