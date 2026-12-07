@@ -13,6 +13,9 @@ import { useT } from "@/lib/i18n";
 import { batchStatusText, useAgentBatches, type AgentBatch } from "@/lib/agent-batches";
 
 const unsettled = (b: AgentBatch) => b.counts.queued + b.counts.running + b.counts.waiting;
+/** Running with nothing left to start: every open row waits for a person. */
+const onlyWaiting = (b: AgentBatch) =>
+  b.status === "running" && b.counts.queued + b.counts.running === 0 && b.counts.waiting > 0;
 
 export function AgentBatchTab({
   agentId,
@@ -126,6 +129,9 @@ export function AgentBatchTab({
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+                  {onlyWaiting(b) && (
+                    <span>{t("Waiting for a person", "Wartet auf eine Person")}</span>
+                  )}
                   <span>
                     {b.rowCount - unsettled(b)} / {b.rowCount}
                   </span>

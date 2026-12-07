@@ -89,4 +89,19 @@ describe("AgentBatchTab", () => {
     await screen.findByText("Leads Q1");
     expect(screen.queryByRole("button", { name: "New batch" })).toBeNull();
   });
+
+  it("says when a running batch only waits for people", async () => {
+    setup(
+      list({
+        batches: [
+          aBatch({
+            counts: { queued: 0, running: 0, waiting: 2, done: 3, failed: 0, skipped: 0 },
+          }),
+          aBatch({ id: "b2", name: "Busy" }),
+        ],
+      }),
+    );
+    expect(await screen.findByText("Leads Q1")).toBeTruthy();
+    expect(screen.getAllByText("Waiting for a person")).toHaveLength(1);
+  });
 });
