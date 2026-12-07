@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,6 +15,9 @@ RESULT_TYPES = ("string", "number", "boolean", "date", "choice")
 MAX_RESULT_COLUMNS = 10
 MAX_CHOICE_OPTIONS = 20
 _RESERVED = ("status", "error", "run")
+#: Characters a text result may hold: a row's result is a table cell, not a
+#: document, and a thousand rows must still export.
+MAX_TEXT_RESULT = 32_000
 
 
 def unknown_placeholders(template: str, columns: list[str]) -> list[str]:
@@ -96,10 +100,16 @@ def result_schema(columns: list[ResultColumn]) -> dict[str, Any]:
 
 def _check(col: ResultColumn, value: Any) -> str | None:
     if col.type == "string":
-        return None if isinstance(value, str) else "must be a string"
+        if not isinstance(value, str):
+            return "must be a string"
+        if len(value) > MAX_TEXT_RESULT:
+            return f"must be at most {MAX_TEXT_RESULT:,} characters"
+        return None
     if col.type == "number":
-        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
-        return None if ok else "must be a number"
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return "must be a number"
+        # NaN and infinity are not JSON: the result must store and export.
+        return None if math.isfinite(value) else "must be a finite number"
     if col.type == "boolean":
         return None if isinstance(value, bool) else "must be true or false"
     if col.type == "date":
