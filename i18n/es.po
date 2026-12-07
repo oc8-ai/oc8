@@ -910,6 +910,9 @@ msgstr "Responde al instante, apenas piensa"
 msgid "Answers to the questions"
 msgstr "Respuestas a las preguntas"
 
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
 #, fuzzy
 msgid "Any origin"
 msgstr "Cualquier origen"
@@ -1739,6 +1742,9 @@ msgstr "Comprobar conexión"
 msgid "Checked a colleague"
 msgstr "Consultó a un colega"
 
+msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
+msgstr ""
+
 #, fuzzy
 msgid "Checked oc8 and the plan"
 msgstr "Revisó el departamento"
@@ -1962,6 +1968,9 @@ msgstr "Toda la empresa"
 msgid "Compare"
 msgstr "Comparar"
 
+msgid "Compare decision-model routing before using it"
+msgstr ""
+
 msgid "Complete it under Settings → Connections."
 msgstr ""
 
@@ -1983,6 +1992,14 @@ msgstr "Enrutador por complejidad: elige entre los modelos de los niveles que co
 #, fuzzy
 msgid "Condense this conversation into a decision record."
 msgstr "Condensa esta conversación en un registro de decisión."
+
+#, fuzzy
+msgid "Condition"
+msgstr "Conexiones"
+
+#, fuzzy
+msgid "Condition not met"
+msgstr "Elige un departamento"
 
 #, fuzzy
 msgid "Conditions"
@@ -5052,6 +5069,9 @@ msgstr "Biblioteca local"
 msgid "local model"
 msgstr "Selecciona un modelo"
 
+msgid "Local only counts if the address is in your own network."
+msgstr ""
+
 #, fuzzy
 msgid "Locality"
 msgstr "Localidad"
@@ -6441,6 +6461,10 @@ msgstr "Solo para mí"
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
 
+#, fuzzy
+msgid "Only if: {text}"
+msgstr "Solo para mí"
+
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr ""
 
@@ -6449,6 +6473,9 @@ msgid "Only on-prem models are offered: this deployment routes every embedding t
 msgstr "Solo se ofrecen modelos locales: este despliegue enruta todos los embeddings por la instancia local de Ollama, así que un modelo en la nube fallaría en cuanto se ingiriera un documento."
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
+
+msgid "Only start if …"
 msgstr ""
 
 #, fuzzy
@@ -10509,6 +10536,10 @@ msgstr ""
 #, fuzzy
 msgid "use the department's"
 msgstr "usar el del departamento"
+
+#, fuzzy
+msgid "Use this model for decisions"
+msgstr "Usar este modelo para Copilot"
 
 #, fuzzy
 msgid "Use this model for the Copilot"

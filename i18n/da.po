@@ -837,6 +837,9 @@ msgstr ""
 msgid "Answers to the questions"
 msgstr ""
 
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
 msgid "Any origin"
 msgstr "Enhver origin"
 
@@ -1583,6 +1586,9 @@ msgstr "Test forbindelse"
 msgid "Checked a colleague"
 msgstr ""
 
+msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
+msgstr ""
+
 #, fuzzy
 #| msgid "Delete department"
 msgid "Checked oc8 and the plan"
@@ -1796,6 +1802,9 @@ msgstr "Hele virksomheden"
 msgid "Compare"
 msgstr "Virksomhed"
 
+msgid "Compare decision-model routing before using it"
+msgstr ""
+
 msgid "Complete it under Settings → Connections."
 msgstr ""
 
@@ -1815,6 +1824,16 @@ msgstr ""
 
 msgid "Condense this conversation into a decision record."
 msgstr ""
+
+#, fuzzy
+#| msgid "Connection"
+msgid "Condition"
+msgstr "Forbindelse"
+
+#, fuzzy
+#| msgid "Choose a department."
+msgid "Condition not met"
+msgstr "Vælg en afdeling."
 
 #, fuzzy
 #| msgid "Connection"
@@ -4577,6 +4596,9 @@ msgstr "Lokalt bibliotek"
 msgid "local model"
 msgstr "Vælg en model"
 
+msgid "Local only counts if the address is in your own network."
+msgstr ""
+
 msgid "Locality"
 msgstr "Lokalitet"
 
@@ -5858,6 +5880,11 @@ msgstr "Kun for mig"
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
 
+#, fuzzy
+#| msgid "Only for me"
+msgid "Only if: {text}"
+msgstr "Kun for mig"
+
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr ""
 
@@ -5865,6 +5892,9 @@ msgid "Only on-prem models are offered: this deployment routes every embedding t
 msgstr "Kun on-prem-modeller tilbydes: denne installation leder hvert embedding gennem den lokale Ollama-instans, så en cloud-model ville fejle i det øjeblik, et dokument indlæses."
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
+
+msgid "Only start if …"
 msgstr ""
 
 msgid "Only the beginning of the answer is shown."
@@ -9622,6 +9652,11 @@ msgstr ""
 
 msgid "use the department's"
 msgstr "brug afdelingens"
+
+#, fuzzy
+#| msgid "Use this model for the Copilot"
+msgid "Use this model for decisions"
+msgstr "Brug denne model til copiloten"
 
 msgid "Use this model for the Copilot"
 msgstr "Brug denne model til copiloten"

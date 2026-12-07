@@ -807,6 +807,9 @@ msgstr "Antwortet sofort, denkt kaum nach"
 msgid "Answers to the questions"
 msgstr "Antworten auf die Fragen"
 
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
 msgid "Any origin"
 msgstr "Jede Origin"
 
@@ -1515,6 +1518,9 @@ msgstr "Verbindung prüfen"
 msgid "Checked a colleague"
 msgstr "Kollegen geprüft"
 
+msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
+msgstr ""
+
 msgid "Checked oc8 and the plan"
 msgstr "oc8 und Tarif geprüft"
 
@@ -1696,6 +1702,9 @@ msgstr "Unternehmensweit"
 msgid "Compare"
 msgstr "Vergleich"
 
+msgid "Compare decision-model routing before using it"
+msgstr ""
+
 msgid "Complete it under Settings → Connections."
 msgstr ""
 
@@ -1713,6 +1722,16 @@ msgstr "Komplexitäts-Router — wählt unter den konfigurierten Tier-Modellen (
 
 msgid "Condense this conversation into a decision record."
 msgstr "Fasst dieses Gespräch zu einem Entscheidungsprotokoll zusammen."
+
+#, fuzzy
+#| msgid "Connections"
+msgid "Condition"
+msgstr "Verbindungen"
+
+#, fuzzy
+#| msgid "Choose a department"
+msgid "Condition not met"
+msgstr "Abteilung wählen"
 
 #, fuzzy
 #| msgid "Connections"
@@ -4311,6 +4330,9 @@ msgstr "Lokale Bibliothek"
 msgid "local model"
 msgstr "Modell auswählen"
 
+msgid "Local only counts if the address is in your own network."
+msgstr ""
+
 msgid "Locality"
 msgstr "Standort"
 
@@ -5538,6 +5560,11 @@ msgstr "Nur für mich"
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr ""
 
+#, fuzzy
+#| msgid "Only for me"
+msgid "Only if: {text}"
+msgstr "Nur für mich"
+
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr ""
 
@@ -5545,6 +5572,9 @@ msgid "Only on-prem models are offered: this deployment routes every embedding t
 msgstr "Es werden nur On-Prem-Modelle angeboten: dieses Deployment leitet jedes Embedding über die lokale Ollama-Instanz, ein Cloud-Modell würde beim ersten Dokument fehlschlagen."
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
+
+msgid "Only start if …"
 msgstr ""
 
 msgid "Only the beginning of the answer is shown."
@@ -9116,6 +9146,11 @@ msgstr ""
 
 msgid "use the department's"
 msgstr "Abteilung verwenden"
+
+#, fuzzy
+#| msgid "Use this model for the Copilot"
+msgid "Use this model for decisions"
+msgstr "Dieses Modell für den Copilot nutzen"
 
 msgid "Use this model for the Copilot"
 msgstr "Dieses Modell für den Copilot nutzen"
