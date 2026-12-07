@@ -1,4 +1,5 @@
 import { renderHook } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useIsMobile } from "@/hooks/use-mobile";
 
@@ -31,5 +32,14 @@ describe("useIsMobile", () => {
     stubMatchMedia(false);
     const { result } = renderHook(() => useIsMobile());
     expect(result.current).toBe(false);
+  });
+
+  it("renders the desktop layout on the server without touching matchMedia", () => {
+    stubMatchMedia(true);
+    function Probe() {
+      return <span>{useIsMobile() ? "phone" : "desktop"}</span>;
+    }
+    expect(renderToString(<Probe />)).toContain("desktop");
+    expect(window.matchMedia).not.toHaveBeenCalled();
   });
 });
