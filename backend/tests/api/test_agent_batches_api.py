@@ -14,6 +14,7 @@ from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
+from oc8 import config
 from oc8 import models as m
 from oc8.agents.versioning import publish_version
 from oc8.auth import get_identity_provider
@@ -377,7 +378,12 @@ async def test_start_reports_incomplete(app_session: AppSessionFactory) -> None:
         assert res.json()["detail"]["errors"]
 
 
-async def test_download_is_audited_and_aligned(app_session: AppSessionFactory) -> None:
+async def test_download_is_audited_and_aligned(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Run links point at the configured public URL, never at whatever Origin
+    # the request claims.
+    monkeypatch.setattr(config.get_settings(), "frontend_base_url", "https://app.example/")
     world = await _world(app_session)
     bid = await _batch(app_session, world, status="completed", rows=3)
     async with app_session(world.tenant) as db:
@@ -405,7 +411,7 @@ async def test_download_is_audited_and_aligned(app_session: AppSessionFactory) -
     async with _http() as client:
         res = await client.get(
             f"/api/v1/agents/{world.agent}/batches/{bid}/download?format=csv",
-            headers={**_h(world, "vera"), "Origin": "https://app.example"},
+            headers={**_h(world, "vera"), "Origin": "https://evil.example"},
         )
         assert res.status_code == 200, res.text
         assert res.headers["content-disposition"].startswith(
@@ -477,6 +483,56 @@ async def test_history_filter_by_source(app_session: AppSessionFactory) -> None:
         assert [r["id"] for r in res.json()["items"]] == [batch_id]
         both = await client.get(f"/api/v1/agents/{world.agent}/runs", headers=_h(world, "vera"))
         assert both.json()["totalCount"] == 2
+
+
+async def test_run_links_fall_back_to_the_request_without_a_public_url(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config.get_settings(), "frontend_base_url", "")
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="completed", rows=1)
+    async with app_session(world.tenant) as db:
+        run = m.AgentRun(tenant_id=world.tenant, agent_id=world.agent, state="done", source="batch")
+        db.add(run)
+        await db.flush()
+        row = (
+            await db.execute(select(m.AgentBatchRow).where(m.AgentBatchRow.batch_id == bid))
+        ).scalar_one()
+        row.agent_run_id = run.id
+        run_id = run.id
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/download?format=csv",
+            headers={**_h(world, "vera"), "Origin": "https://evil.example"},
+        )
+        assert res.status_code == 200, res.text
+    table = list(csv.reader(io.StringIO(res.content.decode("utf-8-sig"))))
+    assert table[1][-1] == f"http://t/agents/{world.agent}?tab=livelog&runId={run_id}"
+
+
+async def test_the_ascii_file_name_transliterates(app_session: AppSessionFactory) -> None:
+    """The plain `filename` a browser without RFC 6266 falls back to reads
+    like the real name: umlauts spelled out, accents dropped, the rest `_`."""
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="completed")
+    async with app_session(world.tenant) as db:
+        batch = await db.get(m.AgentBatch, bid)
+        assert batch is not None
+        batch.name = "Prüfung Größe \u2013 Köln"
+        batch.source_filename = "Ärger café.csv"
+        batch.source_key = f"{world.tenant}/agent_batch/{bid}/src.csv"
+        await db.flush()
+    await s3.put_object(f"{world.tenant}/agent_batch/{bid}/src.csv", b"a\n1\n", "text/csv")
+    base = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        results = await client.get(f"{base}/download?format=csv", headers=_h(world, "vera"))
+        source = await client.get(f"{base}/source", headers=_h(world, "vera"))
+    assert results.headers["content-disposition"].startswith(
+        'attachment; filename="Pruefung Groesse _ Koeln-results.csv"; '
+    )
+    assert source.headers["content-disposition"].startswith(
+        'attachment; filename="Aerger cafe.csv"; '
+    )
 
 
 async def test_downloads_survive_a_non_ascii_name(app_session: AppSessionFactory) -> None:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 import uuid
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
@@ -54,6 +55,7 @@ from oc8.batches.template import (
     parse_result_columns,
     unknown_placeholders,
 )
+from oc8.config import get_settings
 from oc8.runtime.states import RunState
 from oc8.schemas.dto import (
     AgentBatchCountsDTO,
@@ -350,10 +352,25 @@ def _safe_filename(name: str, fallback: str) -> str:
     return cleaned or fallback
 
 
+#: Letters an ASCII spelling writes out rather than strips: German readers
+#: expect "ae" for "ä", not "a".
+_SPELLED_OUT = str.maketrans(
+    {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ẞ": "SS"}
+)
+
+
+def _ascii_filename(filename: str) -> str:
+    """`filename` in ASCII, still readable: umlauts spelled out, accents
+    dropped (NFKD), anything left "_"."""
+    decomposed = unicodedata.normalize("NFKD", filename.translate(_SPELLED_OUT))
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return "".join(c if c.isascii() else "_" for c in stripped)
+
+
 def _attachment(filename: str) -> dict[str, str]:
     """A Content-Disposition that survives any name: an ASCII fallback in
     `filename` and the real one percent-encoded in `filename*` (RFC 6266)."""
-    ascii_name = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    ascii_name = _ascii_filename(filename)
     return {
         "Content-Disposition": (
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
@@ -680,7 +697,9 @@ async def download_agent_batch(
 ) -> Response:
     agent = await _agent_in_view_reach(request, db, actor, agent_id)
     batch = await _batch_of(db, agent, batch_id)
-    base = (request.headers.get("origin") or str(request.base_url)).rstrip("/")
+    # The configured public URL, as every other link oc8 hands out: never the
+    # request's Origin, which the client chooses.
+    base = (get_settings().frontend_base_url.strip() or str(request.base_url)).rstrip("/")
     rows = (
         (
             await db.execute(
