@@ -175,11 +175,19 @@ msgstr "De run van een achtergrondagent is onderbroken."
 msgid "A Basic username cannot contain a colon."
 msgstr "Een Basic-gebruikersnaam mag geen dubbele punt bevatten."
 
+msgid "A batch run has ended. Open the bell for the result."
+msgstr ""
+
 msgid "A capa installed under an earlier name could not be disabled. Disable it on the Capas page."
 msgstr "Een capa die onder een eerdere naam is geïnstalleerd, kon niet worden uitgeschakeld. Schakel hem uit op de pagina Capa's."
 
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr "Een Capa is alles wat je in oc8 kunt installeren — een agentsjabloon, een MCP-hulpmiddelenpakket, een set vangrails, een afdelingssjabloon, een runtime, of een bundel van meerdere."
+
+#, fuzzy
+#| msgid "At least 8 characters"
+msgid "A cell has more than 2,000 characters."
+msgstr "Minstens 8 tekens"
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr "Een toegangssleutel voor een capa of gegevensbron, bijvoorbeeld opslag, een mailserver of een modelsleutel."
@@ -222,6 +230,9 @@ msgstr "Er is een nieuwere meegeleverde versie beschikbaar"
 
 msgid "A newer shipped version is available. Your changes stay until you reset the skill to it."
 msgstr "Er is een nieuwere meegeleverde versie beschikbaar. Je wijzigingen blijven behouden totdat je de skill terugzet naar die versie."
+
+msgid "A newer version was published after the test."
+msgstr ""
 
 msgid "A reset email was sent to them"
 msgstr "Er is een resetmail naar hen gestuurd"
@@ -366,6 +377,11 @@ msgstr "Voeg eerst minstens één concreet model toe en configureer daarna de Au
 
 msgid "Add Auto router"
 msgstr "Auto-router toevoegen"
+
+#, fuzzy
+#| msgid "Add context"
+msgid "Add column"
+msgstr "Context toevoegen"
 
 msgid "Add connection"
 msgstr "Verbinding toevoegen"
@@ -552,6 +568,11 @@ msgstr "Alle agents, rollen en verantwoordelijkheden."
 
 msgid "All apps"
 msgstr "Alle apps"
+
+#, fuzzy
+#| msgid "No matches"
+msgid "All batches"
+msgstr "Geen overeenkomsten"
 
 msgid "all departments"
 msgstr "alle afdelingen"
@@ -1102,6 +1123,29 @@ msgstr "Basisgegevens van je werkruimte."
 msgid "Basics"
 msgstr "Basis"
 
+msgid "Batch"
+msgstr ""
+
+#, fuzzy
+#| msgid "Agent run finished"
+msgid "Batch finished"
+msgstr "Agent-run afgerond"
+
+#, fuzzy
+#| msgid "Tests are not available for this runtime"
+msgid "Batch runs are not available for this runtime"
+msgstr "Tests zijn niet beschikbaar voor deze uitvoeromgeving"
+
+#, fuzzy
+#| msgid "Sync started"
+msgid "Batch started"
+msgstr "Synchronisatie gestart"
+
+#, fuzzy
+#| msgid "Usage could not be loaded."
+msgid "Batches could not be loaded."
+msgstr "Het gebruik kon niet worden geladen."
+
 msgid "Becomes the next message when the answer is done"
 msgstr "Wordt het volgende bericht zodra het antwoord klaar is"
 
@@ -1180,6 +1224,11 @@ msgstr "Kan nadenken"
 msgid "Cancel"
 msgstr "Annuleren"
 
+#, fuzzy
+#| msgid "Cancel"
+msgid "Cancel batch"
+msgstr "Annuleren"
+
 msgid "Cancel flow run?"
 msgstr "Flow-run annuleren?"
 
@@ -1191,6 +1240,11 @@ msgstr "Verantwoordelijkheid annuleren"
 
 msgid "Cancel run"
 msgstr "Run annuleren"
+
+#, fuzzy
+#| msgid "Cancel this responsibility?"
+msgid "Cancel this batch?"
+msgstr "Verantwoordelijkheid annuleren?"
 
 msgid "Cancel this responsibility?"
 msgstr "Verantwoordelijkheid annuleren?"
@@ -1365,6 +1419,9 @@ msgstr "Controleren wat een beslissing nodig heeft"
 
 msgid "Checking your approvals …"
 msgstr "Controleert je goedkeuringen …"
+
+msgid "Choice"
+msgstr ""
 
 msgid "Choose a company, or create a safely isolated one for local testing."
 msgstr "Kies een bedrijf, of maak een veilig geïsoleerd bedrijf voor lokaal testen."
@@ -1653,6 +1710,11 @@ msgstr "Doorgaan"
 
 msgid "Continue in Copilot"
 msgstr "Ga verder in Copilot"
+
+#, fuzzy
+#| msgid "Continue"
+msgid "Continue setup"
+msgstr "Doorgaan"
 
 msgid "Continue to configure the selected index."
 msgstr "Ga verder met het configureren van de geselecteerde index."
@@ -2326,6 +2388,9 @@ msgstr "Databronnen"
 msgid "Data sources (optional)"
 msgstr "Databronnen (optioneel)"
 
+msgid "Date"
+msgstr ""
+
 msgid "day"
 msgstr "dag"
 
@@ -2382,6 +2447,9 @@ msgstr "Standaard: in de context van de gebruiker"
 
 msgid "Default: the organisation's access"
 msgstr "Standaard: de toegang van de organisatie"
+
+msgid "Define what the agent hands back for each row. 1 to 10 result columns."
+msgstr ""
 
 msgid "Defined in code — not editable"
 msgstr "In code gedefinieerd — niet bewerkbaar"
@@ -2671,11 +2739,24 @@ msgstr "Download hierboven eerst een nieuwe back-up — herstellen is onomkeerba
 msgid "Download backup"
 msgstr "Back-up downloaden"
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download CSV"
+msgstr "Downloaden"
+
 msgid "Download failed."
 msgstr "Downloaden mislukt."
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download XLSX"
+msgstr "Downloaden"
+
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloadt elke agent, afdeling, runhistorie en kennisitem van dit bedrijf als één bestand."
+
+msgid "Draft"
+msgstr ""
 
 msgid "Draft not tested yet"
 msgstr "Concept nog niet getest"
@@ -2685,6 +2766,9 @@ msgstr "Opstellen met Copilot"
 
 msgid "Drift guard — pause on off-role actions"
 msgstr "Driftbewaking — pauzeer bij acties buiten de rol"
+
+msgid "Drop a .csv or .xlsx file here, or click to choose one"
+msgstr ""
 
 msgid "Duplicate"
 msgstr "Duplicaat"
@@ -3055,6 +3139,9 @@ msgstr "Beschikbare modellen ophalen"
 msgid "Fetching models…"
 msgstr "Modellen ophalen…"
 
+msgid "Fewer columns"
+msgstr ""
+
 msgid "Field"
 msgstr "Veld"
 
@@ -3097,6 +3184,11 @@ msgstr "Vul eerst de andere verplichte velden in."
 msgid "Filter"
 msgstr "Filter"
 
+#, fuzzy
+#| msgid "Filter skills"
+msgid "Filter by status"
+msgstr "Skills filteren"
+
 msgid "Filter skills"
 msgstr "Skills filteren"
 
@@ -3108,6 +3200,11 @@ msgstr "Vind meer integraties onder Capas →"
 
 msgid "Find similar"
 msgstr "Vergelijkbare zoeken"
+
+#, fuzzy
+#| msgid "Unpublished changes"
+msgid "Finished batches"
+msgstr "Niet-gepubliceerde wijzigingen"
 
 msgid "Finishing the connection …"
 msgstr "De verbinding wordt afgerond …"
@@ -3522,6 +3619,11 @@ msgstr "De instantie is al geïnitialiseerd. Log in."
 
 msgid "Instance not yet initialized. Please complete setup."
 msgstr "De instantie is nog niet geïnitialiseerd. Rond de setup af."
+
+#, fuzzy
+#| msgid "Instructions"
+msgid "Instruction"
+msgstr "Instructies"
 
 msgid "Instructions"
 msgstr "Instructies"
@@ -4202,6 +4304,11 @@ msgstr "Nieuwe agentschema's worden uitgevoerd in deze tijdzone, tenzij een ande
 msgid "New approval requested"
 msgstr "Nieuwe goedkeuring aangevraagd"
 
+#, fuzzy
+#| msgid "New chat"
+msgid "New batch"
+msgstr "Nieuwe chat"
+
 msgid "New chat"
 msgstr "Nieuwe chat"
 
@@ -4280,6 +4387,11 @@ msgstr "Nieuwe gebruiker"
 msgid "Newer"
 msgstr "Nieuwer"
 
+#, fuzzy
+#| msgid "Never published"
+msgid "Newer version published"
+msgstr "Nooit gepubliceerd"
+
 msgid "Next"
 msgstr "Volgende"
 
@@ -4330,6 +4442,11 @@ msgstr "Nog geen goedkeuringskanaal-Capa geïnstalleerd en ingeschakeld."
 
 msgid "No audit events for this filter."
 msgstr "Geen auditgebeurtenissen voor dit filter."
+
+#, fuzzy
+#| msgid "No matches"
+msgid "No batches yet."
+msgstr "Geen overeenkomsten"
 
 msgid "No budget — nothing is refused for its size"
 msgstr "Geen budget — niets geweigerd vanwege grootte"
@@ -4813,6 +4930,9 @@ msgstr "Volgt nu de standaardinstelling"
 msgid "Now: {decision}"
 msgstr "Nu: {decision}"
 
+msgid "Number"
+msgstr ""
+
 msgid "OAuth2 client credentials"
 msgstr "OAuth2 client credentials"
 
@@ -4885,6 +5005,9 @@ msgstr "Controleer het na het uploaden: oc8 meldt zich er één keer mee aan."
 msgid "One sentence"
 msgstr "Eén zin"
 
+msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr "Hier telt alleen een verbinding van de organisatie. Een gegevensbron voedt kennis die iedereen in de organisatie gebruikt, daarom worden je persoonlijke inloggegevens er nooit voor gebruikt."
 
@@ -4917,6 +5040,9 @@ msgstr "Alleen de eerste opties worden weergegeven. Typ een optie die ontbreekt.
 
 msgid "Only the ones I release"
 msgstr "Alleen de versies die ik vrijgeef"
+
+msgid "Only the person who created this batch can do that."
+msgstr ""
 
 msgid "Only the text and the subject can be changed."
 msgstr "Alleen de tekst en het onderwerp kunnen worden gewijzigd."
@@ -4972,6 +5098,11 @@ msgstr "Record openen"
 msgid "Open responsibilities and follow-ups"
 msgstr "Openstaande verantwoordelijkheden en follow-ups"
 
+#, fuzzy
+#| msgid "Agent run"
+msgid "Open run"
+msgstr "Agent-run"
+
 msgid "Open Schedule"
 msgstr "Open planning"
 
@@ -5008,6 +5139,9 @@ msgstr "Optionele inloggegevens"
 msgid "optional, e.g. up to 100 units on its own, above that approval"
 msgstr "optioneel, bijv. tot 100 eenheden zelfstandig, daarboven goedkeuring"
 
+msgid "Options, separated by commas"
+msgstr ""
+
 msgid "Or answer freely …"
 msgstr "Of antwoord vrij …"
 
@@ -5040,6 +5174,11 @@ msgstr "Organisatie"
 
 msgid "Organization updated"
 msgstr "Organisatie bijgewerkt"
+
+#, fuzzy
+#| msgid "Writing a file"
+msgid "Original file"
+msgstr "Een bestand schrijven"
 
 msgid "other"
 msgstr "overig"
@@ -5145,6 +5284,20 @@ msgstr "gepauzeerd"
 
 msgid "Paused"
 msgstr "Gepauzeerd"
+
+#, fuzzy
+#| msgid "used by 1 agent"
+msgid "Paused by a person."
+msgstr "gebruikt door 1 agent"
+
+msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
+msgstr ""
+
+msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached. Raise the cap to continue."
+msgstr ""
 
 msgid "People"
 msgstr "Mensen"
@@ -5392,6 +5545,9 @@ msgstr "Publiceren"
 msgid "Publish gate"
 msgstr "Publicatiecontrole"
 
+msgid "Publish the agent before running a batch"
+msgstr ""
+
 msgid "Published"
 msgstr "Gepubliceerd"
 
@@ -5440,6 +5596,11 @@ msgstr "Vragen"
 msgid "queued"
 msgstr "in de wachtrij"
 
+#, fuzzy
+#| msgid "queued"
+msgid "Queued"
+msgstr "in de wachtrij"
+
 msgid "Queued messages"
 msgstr "Berichten in de wachtrij"
 
@@ -5448,6 +5609,11 @@ msgstr "Snelle toegang — ingebouwde rollen"
 
 msgid "Quick check only covers entries since the last checkpoint; full check re-verifies the entire chain from the beginning."
 msgstr "Een snelle controle dekt alleen items sinds het laatste controlepunt; een volledige controle verifieert de hele keten vanaf het begin opnieuw."
+
+#, fuzzy
+#| msgid "Backup and restore"
+msgid "Raise cap and resume"
+msgstr "Back-up en herstel"
 
 msgid "Ran a command"
 msgstr "Opdracht uitgevoerd"
@@ -5644,6 +5810,11 @@ msgstr "Verwijderen"
 msgid "Remove {name}"
 msgstr "Verwijder {name}"
 
+#, fuzzy
+#| msgid "Remove tool"
+msgid "Remove column"
+msgstr "Hulpmiddel verwijderen"
+
 msgid "Remove contract binding?"
 msgstr "Contractkoppeling verwijderen?"
 
@@ -5731,6 +5902,9 @@ msgstr "Rapporten"
 msgid "Required by your organisation"
 msgstr "Vereist door jouw organisatie"
 
+msgid "Research {{Company}} and summarise what it does."
+msgstr ""
+
 msgid "Reset"
 msgstr "Terugzetten"
 
@@ -5794,6 +5968,11 @@ msgstr "Hervatten"
 msgid "Retry"
 msgstr "Opnieuw proberen"
 
+#, fuzzy
+#| msgid "Restore failed."
+msgid "Retry failed rows"
+msgstr "Herstellen mislukt."
+
 msgid "Reusable capabilities agents can be composed from."
 msgstr "Herbruikbare mogelijkheden waaruit agents kunnen worden samengesteld."
 
@@ -5848,11 +6027,20 @@ msgstr "ruimtes"
 msgid "Routes each turn to a configured tier model"
 msgstr "Stuurt elke beurt naar een geconfigureerd niveaumodel"
 
+msgid "rows"
+msgstr ""
+
+msgid "Rows"
+msgstr ""
+
 msgid "run"
 msgstr "run"
 
 msgid "Run"
 msgstr "Run"
+
+msgid "Run a spreadsheet through this agent, one row at a time."
+msgstr ""
 
 msgid "Run agent"
 msgstr "Agent starten"
@@ -6367,6 +6555,11 @@ msgstr "Toon het voorbeeld opnieuw"
 msgid "Show the rights a role may not hold, and why"
 msgstr "Toon de rechten die een rol niet mag hebben, en waarom"
 
+#, fuzzy
+#| msgid "waiting for task"
+msgid "Show waiting rows"
+msgstr "wacht op taak"
+
 msgid "Show work panel"
 msgstr "Werkpaneel tonen"
 
@@ -6484,6 +6677,11 @@ msgstr "Skills die je Copilot in je chats gebruikt. Hij laadt er een wanneer je 
 msgid "Skip for now"
 msgstr "Nu overslaan"
 
+#, fuzzy
+#| msgid "Stopped."
+msgid "Skipped"
+msgstr "Gestopt."
+
 msgid "Skipped: Copilot was paused"
 msgstr "Overgeslagen: Copilot was gepauzeerd"
 
@@ -6585,6 +6783,16 @@ msgstr "Start"
 
 msgid "Start from"
 msgstr "Beginnen vanuit"
+
+#, fuzzy
+#| msgid "Reset to the shipped version"
+msgid "Start with the tested version"
+msgstr "Terugzetten naar de meegeleverde versie"
+
+#, fuzzy
+#| msgid "site user without directory id"
+msgid "Start without trying"
+msgstr "sitegebruiker zonder directory-ID"
 
 msgid "Started by hand"
 msgstr "Handmatig gestart"
@@ -6802,6 +7010,11 @@ msgstr "Tenantbreed"
 msgid "Test"
 msgstr "Testen"
 
+#, fuzzy
+#| msgid "Fetch again"
+msgid "Test again"
+msgstr "Opnieuw ophalen"
+
 msgid "Test an MCP connection"
 msgstr "Een MCP-verbinding testen"
 
@@ -6819,6 +7032,11 @@ msgstr "Nu testen"
 
 msgid "Test runs use the same queue as real work and can delay it."
 msgstr "Testuitvoeringen gebruiken dezelfde wachtrij als echte taken en kunnen die vertragen."
+
+#, fuzzy
+#| msgid "Testing…"
+msgid "Testing"
+msgstr "Testen…"
 
 msgid "Testing…"
 msgstr "Testen…"
@@ -6843,6 +7061,9 @@ msgstr "tests worden uitgevoerd"
 
 msgid "Tests running…"
 msgstr "Tests worden uitgevoerd…"
+
+msgid "Text"
+msgstr ""
 
 msgid "Text starting with / is sent as written, not run as a command."
 msgstr "Tekst die begint met / wordt letterlijk verzonden en niet als opdracht uitgevoerd."
@@ -6955,6 +7176,9 @@ msgstr "De assistent gaf geen antwoord. Probeer het opnieuw of formuleer het and
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr "De basis-URL bevat inloggegevens. Inloggegevens horen in de velden voor inloggegevens, niet in het adres."
 
+msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgstr ""
+
 msgid "The call could not be made."
 msgstr "De aanroep kon niet worden gedaan."
 
@@ -7048,14 +7272,41 @@ msgstr "De endpoints zijn opgeslagen."
 msgid "The event listens on the agent's own login for its system, and the agent has none yet. Choose one in the agent's tool settings."
 msgstr "De gebeurtenis gebruikt de eigen inloggegevens van de agent voor dit systeem. Stel deze eerst in bij de hulpmiddelinstellingen van de agent."
 
+#, fuzzy
+#| msgid "The file could not be rendered."
+msgid "The file could not be read."
+msgstr "Het bestand kon niet worden weergegeven."
+
 msgid "The file could not be rendered."
 msgstr "Het bestand kon niet worden weergegeven."
+
+msgid "The file has more than 1,000 rows."
+msgstr ""
+
+msgid "The file has more than 50 columns."
+msgstr ""
+
+#, fuzzy
+#| msgid "This trigger has no owner."
+msgid "The file has no data rows."
+msgstr "Deze trigger heeft geen eigenaar."
+
+#, fuzzy
+#| msgid "The file could not be rendered."
+msgid "The file has no header row."
+msgstr "Het bestand kon niet worden weergegeven."
+
+msgid "The file is larger than 5 MB."
+msgstr ""
 
 msgid "The folder could not be loaded. Try again."
 msgstr "De map kon niet worden geladen. Probeer het opnieuw."
 
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr "De begeleide setup configureert de tenant waarop je bent ingelogd. Nieuwe tenants worden bewust door de beheerder-CLI ingericht, zodat de applicatierol nooit schrijfrechten over tenants heen krijgt."
+
+msgid "The instruction uses columns the file does not have."
+msgstr ""
 
 msgid "The integrations could not be loaded. Please try again later."
 msgstr "De integraties konden niet worden geladen. Probeer het later opnieuw."
@@ -7156,6 +7407,11 @@ msgstr "Het denkniveau kon niet worden gewijzigd. Probeer het opnieuw."
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr "Het gekozen denkniveau kon niet worden ingesteld. Je bericht is niet verzonden – verstuur het opnieuw of kies een ander niveau."
 
+#, fuzzy
+#| msgid "The schedule or event is not valid."
+msgid "The result columns are not valid."
+msgstr "Het schema of de gebeurtenis is niet geldig."
+
 msgid "The role list could not be loaded."
 msgstr "De rollijst kon niet worden geladen."
 
@@ -7219,11 +7475,19 @@ msgstr "De tekst bevat inloggegevens. Verwijder ze en stel ze in onder Inloggege
 msgid "The timeline didn't load. Reload the page to try again."
 msgstr "De tijdlijn is niet geladen. Laad de pagina opnieuw en probeer het nog eens."
 
+msgid "The token cap is used up. Raise it first."
+msgstr ""
+
 msgid "The token limit per run must be a positive whole number"
 msgstr "De tokenlimiet per run moet een positief geheel getal zijn"
 
 msgid "The update changed the setup form -- click Enable to review and confirm it."
 msgstr "De update heeft het configuratieformulier gewijzigd. Klik op ‘Inschakelen’ om de instellingen te controleren en te bevestigen."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "The uploaded file is no longer available."
+msgstr "Deze runtime is niet meer beschikbaar."
 
 msgid "The user list could not be loaded."
 msgstr "De gebruikerslijst kon niet worden geladen."
@@ -7303,6 +7567,11 @@ msgstr "Deze agent heeft nog niet gedraaid. Runs verschijnen hier."
 msgid "This agent hasn't written any memories yet."
 msgstr "Deze agent heeft nog geen herinneringen opgeschreven."
 
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "This agent is archived."
+msgstr "Deze agent is al aangemaakt."
+
 msgid "This agent only"
 msgstr "Alleen deze agent"
 
@@ -7335,6 +7604,16 @@ msgstr "Deze assistent is volgens de regels van jouw organisatie niet toegestaan
 
 msgid "This base already has ingested content, so its embedding model can't change -- old and new chunks would no longer be comparable. Delete and recreate the base to use a different model."
 msgstr "Deze kennisbank heeft al inhoud ingelezen, dus het embeddingmodel kan niet meer worden gewijzigd -- oude en nieuwe tekstfragmenten zouden niet meer vergelijkbaar zijn. Verwijder de kennisbank en maak hem opnieuw aan om een ander model te gebruiken."
+
+#, fuzzy
+#| msgid "This chat no longer exists. Start a new one."
+msgid "This batch can no longer be changed."
+msgstr "Deze chat bestaat niet meer. Start een nieuwe."
+
+#, fuzzy
+#| msgid "This case has not run yet."
+msgid "This batch was not found."
+msgstr "Deze testcase is nog niet uitgevoerd."
 
 msgid "This block can't be shown"
 msgstr "Dit blok kan niet worden weergegeven"
@@ -7663,6 +7942,11 @@ msgstr "Taken"
 msgid "Token Budgets (live)"
 msgstr "Tokenbudgetten (live)"
 
+#, fuzzy
+#| msgid "Token URL"
+msgid "Token cap"
+msgstr "Token-URL"
+
 msgid "Token limit per run"
 msgstr "Tokenlimiet per run"
 
@@ -7750,6 +8034,9 @@ msgstr "Totaal aantal tokens"
 msgid "Transport"
 msgstr "Transport"
 
+msgid "Trial on 3 rows"
+msgstr ""
+
 msgid "Trigger"
 msgstr "Trigger"
 
@@ -7774,6 +8061,9 @@ msgstr "Triggers"
 msgid "Try again"
 msgstr "Opnieuw proberen"
 
+msgid "Try on 3 rows"
+msgstr ""
+
 msgid "Turn off"
 msgstr "Uitzetten"
 
@@ -7794,6 +8084,9 @@ msgstr "Als je dit uitschakelt, zijn deze documenten zichtbaar voor iedereen die
 
 msgid "Turning your dictation into text …"
 msgstr "Je dictaat wordt omgezet naar tekst …"
+
+msgid "Two columns have the same name. Rename one and upload again."
+msgstr ""
 
 msgid "Two-factor authentication"
 msgstr "Tweestapsverificatie"
@@ -7834,6 +8127,11 @@ msgstr "niet-toegewezen agent"
 msgid "Unchanged settings"
 msgstr "Ongewijzigde instellingen"
 
+#, fuzzy
+#| msgid "Unknown person"
+msgid "Unknown columns"
+msgstr "Onbekende persoon"
+
 msgid "unknown error"
 msgstr "onbekende fout"
 
@@ -7863,6 +8161,9 @@ msgstr "bestandstype niet ondersteund"
 
 msgid "Untested"
 msgstr "Niet getest"
+
+msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
+msgstr ""
 
 msgid "Update"
 msgstr "Bijwerken"
@@ -8257,6 +8558,11 @@ msgstr "Wat moet deze agent doen? Wordt bij elke run meegestuurd."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Wat moet deze agent doen? Dit worden de vaste instructies. Je kunt ze later aanpassen op de pagina van de agent."
 
+#, fuzzy
+#| msgid "What should the team lead do?"
+msgid "What should this column hold?"
+msgstr "Wat moet de teamlead doen?"
+
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr "Wat de agent bij elke geplande run moet doen — de vaste instructies van de agent blijven daarnaast altijd van toepassing."
 
@@ -8377,6 +8683,9 @@ msgstr "zou een gekoppeld account nodig hebben"
 msgid "Write the steps your Copilot should follow."
 msgstr "Schrijf de stappen op die je Copilot moet volgen."
 
+msgid "Write what the agent should do for each row. Click a column name to insert it at the cursor."
+msgstr ""
+
 msgid "Writing a file"
 msgstr "Een bestand schrijven"
 
@@ -8395,8 +8704,14 @@ msgstr "Dit jaar tot nu toe"
 msgid "yes"
 msgstr "ja"
 
+msgid "Yes / no"
+msgstr ""
+
 msgid "Yes, approve"
 msgstr "Ja, goedkeuren"
+
+msgid "Yes, cancel batch"
+msgstr ""
 
 msgid "you"
 msgstr "jij"

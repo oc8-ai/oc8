@@ -193,11 +193,19 @@ msgstr ""
 msgid "A Basic username cannot contain a colon."
 msgstr ""
 
+msgid "A batch run has ended. Open the bell for the result."
+msgstr ""
+
 msgid "A capa installed under an earlier name could not be disabled. Disable it on the Capas page."
 msgstr ""
 
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr "En Capa er alt, der kan installeres i oc8 — en agentskabelon, en MCP-tool-pakke, et guardrail-sæt, en afdelingsskabelon, en runtime eller en samling af flere."
+
+#, fuzzy
+#| msgid "At least 8 characters"
+msgid "A cell has more than 2,000 characters."
+msgstr "Mindst 8 tegn"
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
@@ -239,6 +247,9 @@ msgid "A newer shipped version is available"
 msgstr ""
 
 msgid "A newer shipped version is available. Your changes stay until you reset the skill to it."
+msgstr ""
+
+msgid "A newer version was published after the test."
 msgstr ""
 
 msgid "A reset email was sent to them"
@@ -400,6 +411,11 @@ msgstr ""
 #| msgid "Add custom MCP server"
 msgid "Add Auto router"
 msgstr "Tilføj egen MCP-server"
+
+#, fuzzy
+#| msgid "Add connection"
+msgid "Add column"
+msgstr "Tilføj forbindelse"
 
 msgid "Add connection"
 msgstr "Tilføj forbindelse"
@@ -613,6 +629,11 @@ msgstr "Alle agenter, roller og ansvarsområder."
 #, fuzzy
 #| msgid "All agents"
 msgid "All apps"
+msgstr "Alle agenter"
+
+#, fuzzy
+#| msgid "All agents"
+msgid "All batches"
 msgstr "Alle agenter"
 
 msgid "all departments"
@@ -1256,6 +1277,29 @@ msgstr "Grundlæggende oplysninger om Deres arbejdsområde."
 msgid "Basics"
 msgstr "Basis"
 
+msgid "Batch"
+msgstr ""
+
+#, fuzzy
+#| msgid "Agent restored"
+msgid "Batch finished"
+msgstr "Agent gendannet"
+
+#, fuzzy
+#| msgid "Models are now available for agents."
+msgid "Batch runs are not available for this runtime"
+msgstr "Modeller er nu tilgængelige for agenter."
+
+#, fuzzy
+#| msgid "Sync started"
+msgid "Batch started"
+msgstr "Synkronisering startet"
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "Batches could not be loaded."
+msgstr "Rollelisten kunne ikke indlæses."
+
 msgid "Becomes the next message when the answer is done"
 msgstr ""
 
@@ -1340,6 +1384,11 @@ msgstr "giver intet"
 msgid "Cancel"
 msgstr "Annullér"
 
+#, fuzzy
+#| msgid "Cancel"
+msgid "Cancel batch"
+msgstr "Annullér"
+
 msgid "Cancel flow run?"
 msgstr ""
 
@@ -1353,6 +1402,11 @@ msgstr ""
 #| msgid "Cancel"
 msgid "Cancel run"
 msgstr "Annullér"
+
+#, fuzzy
+#| msgid "Create agent"
+msgid "Cancel this batch?"
+msgstr "Opret agent"
 
 msgid "Cancel this responsibility?"
 msgstr ""
@@ -1568,6 +1622,9 @@ msgid "Checking what needs a decision"
 msgstr ""
 
 msgid "Checking your approvals …"
+msgstr ""
+
+msgid "Choice"
 msgstr ""
 
 msgid "Choose a company, or create a safely isolated one for local testing."
@@ -1925,6 +1982,11 @@ msgstr "Fortsæt"
 #| msgid "Continue to export"
 msgid "Continue in Copilot"
 msgstr "Fortsæt til eksport"
+
+#, fuzzy
+#| msgid "Continue"
+msgid "Continue setup"
+msgstr "Fortsæt"
 
 msgid "Continue to configure the selected index."
 msgstr ""
@@ -2742,6 +2804,9 @@ msgstr "Datakilder"
 msgid "Data sources (optional)"
 msgstr "Datakilder (valgfrit)"
 
+msgid "Date"
+msgstr ""
+
 #, fuzzy
 #| msgid "Today"
 msgid "day"
@@ -2819,6 +2884,9 @@ msgid "Default: in the user's context"
 msgstr ""
 
 msgid "Default: the organisation's access"
+msgstr ""
+
+msgid "Define what the agent hands back for each row. 1 to 10 result columns."
 msgstr ""
 
 msgid "Defined in code — not editable"
@@ -3159,11 +3227,24 @@ msgstr "Download først en frisk backup ovenfor — gendannelse kan ikke fortryd
 msgid "Download backup"
 msgstr "Download backup"
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download CSV"
+msgstr "Download"
+
 msgid "Download failed."
 msgstr "Download mislykkedes."
 
+#, fuzzy
+#| msgid "Download"
+msgid "Download XLSX"
+msgstr "Download"
+
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Downloader alle agenter, afdelinger, kørselshistorik og videnselementer i denne virksomhed som én fil."
+
+msgid "Draft"
+msgstr ""
 
 #, fuzzy
 #| msgid "No usage recorded yet."
@@ -3175,6 +3256,9 @@ msgstr "Udarbejd med copilot"
 
 msgid "Drift guard — pause on off-role actions"
 msgstr "Driftvagt — pause ved handlinger uden for rollen"
+
+msgid "Drop a .csv or .xlsx file here, or click to choose one"
+msgstr ""
 
 msgid "Duplicate"
 msgstr ""
@@ -3589,6 +3673,9 @@ msgstr "Hent tilgængelige modeller"
 msgid "Fetching models…"
 msgstr "Henter modeller…"
 
+msgid "Fewer columns"
+msgstr ""
+
 msgid "Field"
 msgstr ""
 
@@ -3643,6 +3730,11 @@ msgstr "Filter"
 
 #, fuzzy
 #| msgid "Edit skill"
+msgid "Filter by status"
+msgstr "Redigér skill"
+
+#, fuzzy
+#| msgid "Edit skill"
 msgid "Filter skills"
 msgstr "Redigér skill"
 
@@ -3654,6 +3746,9 @@ msgstr ""
 
 msgid "Find similar"
 msgstr "Find lignende"
+
+msgid "Finished batches"
+msgstr ""
 
 #, fuzzy
 #| msgid "Test connection"
@@ -4124,6 +4219,11 @@ msgstr "Instansen er allerede initialiseret. Log venligst ind."
 
 msgid "Instance not yet initialized. Please complete setup."
 msgstr "Instansen er endnu ikke initialiseret. Gennemfør venligst opsætningen."
+
+#, fuzzy
+#| msgid "Instructions"
+msgid "Instruction"
+msgstr "Instruktioner"
 
 msgid "Instructions"
 msgstr "Instruktioner"
@@ -4882,6 +4982,11 @@ msgstr ""
 msgid "New approval requested"
 msgstr "godkendelse påkrævet"
 
+#, fuzzy
+#| msgid "New chat"
+msgid "New batch"
+msgstr "Ny chat"
+
 msgid "New chat"
 msgstr "Ny chat"
 
@@ -4974,6 +5079,11 @@ msgstr "Ny bruger"
 msgid "Newer"
 msgstr ""
 
+#, fuzzy
+#| msgid "Never used"
+msgid "Newer version published"
+msgstr "Aldrig brugt"
+
 msgid "Next"
 msgstr "Næste"
 
@@ -5040,6 +5150,11 @@ msgstr "Endnu ingen godkendelseskanal-capa installeret og aktiveret."
 
 msgid "No audit events for this filter."
 msgstr "Ingen revisionshændelser for dette filter."
+
+#, fuzzy
+#| msgid "No departments yet."
+msgid "No batches yet."
+msgstr "Endnu ingen afdelinger."
 
 msgid "No budget — nothing is refused for its size"
 msgstr "Intet budget — intet afvises på grund af størrelsen"
@@ -5627,6 +5742,9 @@ msgstr ""
 msgid "Now: {decision}"
 msgstr "Beslutning"
 
+msgid "Number"
+msgstr ""
+
 #, fuzzy
 #| msgid "Active credential"
 msgid "OAuth2 client credentials"
@@ -5715,6 +5833,9 @@ msgstr ""
 msgid "One sentence"
 msgstr "Én sætning"
 
+msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr ""
 
@@ -5746,6 +5867,9 @@ msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
 msgid "Only the ones I release"
+msgstr ""
+
+msgid "Only the person who created this batch can do that."
 msgstr ""
 
 msgid "Only the text and the subject can be changed."
@@ -5815,6 +5939,11 @@ msgid "Open responsibilities and follow-ups"
 msgstr ""
 
 #, fuzzy
+#| msgid "Agent"
+msgid "Open run"
+msgstr "Agent"
+
+#, fuzzy
 #| msgid "Schedule"
 msgid "Open Schedule"
 msgstr "Tidsplan"
@@ -5866,6 +5995,9 @@ msgstr "(valgfri)"
 msgid "optional, e.g. up to 100 units on its own, above that approval"
 msgstr "valgfrit, f.eks. op til 100 enheder selvstændigt, derover godkendelse"
 
+msgid "Options, separated by commas"
+msgstr ""
+
 #, fuzzy
 #| msgid "Your answer…"
 msgid "Or answer freely …"
@@ -5906,6 +6038,9 @@ msgstr "Organisation"
 
 msgid "Organization updated"
 msgstr "Organisation opdateret"
+
+msgid "Original file"
+msgstr ""
 
 msgid "other"
 msgstr ""
@@ -6027,6 +6162,20 @@ msgstr "pauset"
 #| msgid "paused"
 msgid "Paused"
 msgstr "pauset"
+
+#, fuzzy
+#| msgid "unassigned agent"
+msgid "Paused by a person."
+msgstr "utildelt agent"
+
+msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
+msgstr ""
+
+msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached. Raise the cap to continue."
+msgstr ""
 
 msgid "People"
 msgstr "Personer"
@@ -6316,6 +6465,9 @@ msgstr ""
 msgid "Publish gate"
 msgstr ""
 
+msgid "Publish the agent before running a batch"
+msgstr ""
+
 msgid "Published"
 msgstr ""
 
@@ -6367,6 +6519,11 @@ msgid "queued"
 msgstr "i kø"
 
 #, fuzzy
+#| msgid "queued"
+msgid "Queued"
+msgstr "i kø"
+
+#, fuzzy
 #| msgid "Your access"
 msgid "Queued messages"
 msgstr "Deres adgang"
@@ -6376,6 +6533,11 @@ msgstr "Hurtigadgang — indbyggede roller"
 
 msgid "Quick check only covers entries since the last checkpoint; full check re-verifies the entire chain from the beginning."
 msgstr "Hurtig kontrol dækker kun poster siden sidste kontrolpunkt; fuld kontrol genverificerer hele kæden fra begyndelsen."
+
+#, fuzzy
+#| msgid "Backup and restore"
+msgid "Raise cap and resume"
+msgstr "Backup og gendannelse"
 
 msgid "Ran a command"
 msgstr ""
@@ -6617,6 +6779,11 @@ msgid "Remove {name}"
 msgstr "Fjern parameter"
 
 #, fuzzy
+#| msgid "Remove seat"
+msgid "Remove column"
+msgstr "Fjern plads"
+
+#, fuzzy
 #| msgid "Remove pricing?"
 msgid "Remove contract binding?"
 msgstr "Fjern pris?"
@@ -6719,6 +6886,9 @@ msgstr "Rapporter"
 msgid "Required by your organisation"
 msgstr "Administrér brugerroller for Deres organisation."
 
+msgid "Research {{Company}} and summarise what it does."
+msgstr ""
+
 msgid "Reset"
 msgstr ""
 
@@ -6792,6 +6962,11 @@ msgstr ""
 msgid "Retry"
 msgstr "Prøv igen"
 
+#, fuzzy
+#| msgid "Restore failed."
+msgid "Retry failed rows"
+msgstr "Gendannelse mislykkedes."
+
 msgid "Reusable capabilities agents can be composed from."
 msgstr "Genbrugelige funktioner, som agenter kan sammensættes af."
 
@@ -6852,11 +7027,20 @@ msgstr "rum"
 msgid "Routes each turn to a configured tier model"
 msgstr ""
 
+msgid "rows"
+msgstr ""
+
+msgid "Rows"
+msgstr ""
+
 msgid "run"
 msgstr "kørsel"
 
 msgid "Run"
 msgstr "Kør"
+
+msgid "Run a spreadsheet through this agent, one row at a time."
+msgstr ""
 
 #, fuzzy
 #| msgid "Rename agent"
@@ -7481,6 +7665,11 @@ msgstr ""
 msgid "Show the rights a role may not hold, and why"
 msgstr "Vis rettighederne, en rolle ikke må have, og hvorfor"
 
+#, fuzzy
+#| msgid "waiting for task"
+msgid "Show waiting rows"
+msgstr "venter på opgave"
+
 msgid "Show work panel"
 msgstr ""
 
@@ -7610,6 +7799,11 @@ msgstr ""
 msgid "Skip for now"
 msgstr "Spring over for nu"
 
+#, fuzzy
+#| msgid "Stop"
+msgid "Skipped"
+msgstr "Stop"
+
 msgid "Skipped: Copilot was paused"
 msgstr ""
 
@@ -7725,6 +7919,14 @@ msgstr "Skabelon"
 
 msgid "Start from"
 msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Shared with the team"
+msgid "Start with the tested version"
+msgstr "Delt med teamet"
+
+msgid "Start without trying"
+msgstr ""
 
 #, fuzzy
 #| msgid "Start chat"
@@ -7970,6 +8172,11 @@ msgstr "Hele tenanten"
 msgid "Test"
 msgstr "Test"
 
+#, fuzzy
+#| msgid "Fetch again"
+msgid "Test again"
+msgstr "Hent igen"
+
 msgid "Test an MCP connection"
 msgstr "Test en MCP-forbindelse"
 
@@ -7991,6 +8198,11 @@ msgstr "Test"
 
 msgid "Test runs use the same queue as real work and can delay it."
 msgstr ""
+
+#, fuzzy
+#| msgid "Testing…"
+msgid "Testing"
+msgstr "Tester…"
 
 msgid "Testing…"
 msgstr "Tester…"
@@ -8027,6 +8239,9 @@ msgstr "kører"
 #| msgid "Testing…"
 msgid "Tests running…"
 msgstr "Tester…"
+
+msgid "Text"
+msgstr ""
 
 msgid "Text starting with / is sent as written, not run as a command."
 msgstr ""
@@ -8155,6 +8370,9 @@ msgstr ""
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr ""
 
+msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgstr ""
+
 #, fuzzy
 #| msgid "The role list could not be loaded."
 msgid "The call could not be made."
@@ -8264,8 +8482,32 @@ msgstr ""
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
+msgid "The file could not be read."
+msgstr "Rollelisten kunne ikke indlæses."
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
 msgid "The file could not be rendered."
 msgstr "Rollelisten kunne ikke indlæses."
+
+msgid "The file has more than 1,000 rows."
+msgstr ""
+
+msgid "The file has more than 50 columns."
+msgstr ""
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "The file has no data rows."
+msgstr "Denne runtime er ikke længere tilgængelig."
+
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "The file has no header row."
+msgstr "Rollelisten kunne ikke indlæses."
+
+msgid "The file is larger than 5 MB."
+msgstr ""
 
 #, fuzzy
 #| msgid "The role list could not be loaded."
@@ -8274,6 +8516,9 @@ msgstr "Rollelisten kunne ikke indlæses."
 
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr "Den guidede opsætning konfigurerer den tenant, du er logget ind på. Nye tenants klargøres bevidst via administrator-CLIen, så applikationsrollen aldrig får skriverettigheder på tværs af tenants."
+
+msgid "The instruction uses columns the file does not have."
+msgstr ""
 
 #, fuzzy
 #| msgid "The user list could not be loaded."
@@ -8392,6 +8637,11 @@ msgstr ""
 msgid "The reasoning level you picked couldn't be set. Your message wasn't sent – send it again or pick another level."
 msgstr ""
 
+#, fuzzy
+#| msgid "The task board could not be loaded"
+msgid "The result columns are not valid."
+msgstr "Opgavetavlen kunne ikke indlæses"
+
 msgid "The role list could not be loaded."
 msgstr "Rollelisten kunne ikke indlæses."
 
@@ -8465,6 +8715,9 @@ msgstr ""
 msgid "The timeline didn't load. Reload the page to try again."
 msgstr ""
 
+msgid "The token cap is used up. Raise it first."
+msgstr ""
+
 #, fuzzy
 #| msgid "Max tokens must be a positive whole number"
 msgid "The token limit per run must be a positive whole number"
@@ -8472,6 +8725,11 @@ msgstr "Maks. tokens skal være et positivt heltal"
 
 msgid "The update changed the setup form -- click Enable to review and confirm it."
 msgstr "Opdateringen ændrede opsætningsformularen -- klik på Aktivér for at gennemse og bekræfte den."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "The uploaded file is no longer available."
+msgstr "Denne runtime er ikke længere tilgængelig."
 
 msgid "The user list could not be loaded."
 msgstr "Brugerlisten kunne ikke indlæses."
@@ -8559,6 +8817,11 @@ msgstr "Denne agent har endnu ikke produceret nogen filer."
 msgid "This agent hasn't written any memories yet."
 msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This agent is archived."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
+
 msgid "This agent only"
 msgstr "Kun denne agent"
 
@@ -8601,6 +8864,16 @@ msgstr "Administrér brugerroller for Deres organisation."
 
 msgid "This base already has ingested content, so its embedding model can't change -- old and new chunks would no longer be comparable. Delete and recreate the base to use a different model."
 msgstr "Denne base har allerede indlæst indhold, så dens embedding-model kan ikke ændres -- gamle og nye chunks ville ikke længere være sammenlignelige. Slet og genskab basen for at bruge en anden model."
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This batch can no longer be changed."
+msgstr "Denne runtime er ikke længere tilgængelig."
+
+#, fuzzy
+#| msgid "This agent has not produced any files yet."
+msgid "This batch was not found."
+msgstr "Denne agent har endnu ikke produceret nogen filer."
 
 #, fuzzy
 #| msgid "This cannot be undone."
@@ -8981,6 +9254,11 @@ msgstr "Todos"
 msgid "Token Budgets (live)"
 msgstr "Token-budgetter (live)"
 
+#, fuzzy
+#| msgid "Tokens"
+msgid "Token cap"
+msgstr "Tokens"
+
 msgid "Token limit per run"
 msgstr ""
 
@@ -9080,6 +9358,9 @@ msgstr "Tokens i alt"
 msgid "Transport"
 msgstr ""
 
+msgid "Trial on 3 rows"
+msgstr ""
+
 #, fuzzy
 #| msgid "Preset saved"
 msgid "Trigger"
@@ -9116,6 +9397,9 @@ msgstr "Preset gemt"
 msgid "Try again"
 msgstr "Prøv igen"
 
+msgid "Try on 3 rows"
+msgstr ""
+
 msgid "Turn off"
 msgstr "Slå fra"
 
@@ -9139,6 +9423,9 @@ msgid "Turning this off shows these documents to everyone who can use this knowl
 msgstr ""
 
 msgid "Turning your dictation into text …"
+msgstr ""
+
+msgid "Two columns have the same name. Rename one and upload again."
 msgstr ""
 
 msgid "Two-factor authentication"
@@ -9188,6 +9475,11 @@ msgstr "Gem sampling-indstillinger"
 
 #, fuzzy
 #| msgid "Connection error"
+msgid "Unknown columns"
+msgstr "Forbindelsesfejl"
+
+#, fuzzy
+#| msgid "Connection error"
 msgid "unknown error"
 msgstr "Forbindelsesfejl"
 
@@ -9221,6 +9513,9 @@ msgstr ""
 
 msgid "Untested"
 msgstr "Utestet"
+
+msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
+msgstr ""
 
 msgid "Update"
 msgstr "Opdatér"
@@ -9699,6 +9994,11 @@ msgstr "Hvad skal denne agent gøre? Sendes med hver kørsel."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Hvad skal denne agent gøre? Dette bliver dens faste instruktioner — du kan forfine dem senere på agentens egen side."
 
+#, fuzzy
+#| msgid "What should the team lead do?"
+msgid "What should this column hold?"
+msgstr "Hvad skal teamlederen gøre?"
+
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
 
@@ -9841,6 +10141,9 @@ msgstr "Kunne ikke forbinde tool"
 msgid "Write the steps your Copilot should follow."
 msgstr ""
 
+msgid "Write what the agent should do for each row. Click a column name to insert it at the cursor."
+msgstr ""
+
 msgid "Writing a file"
 msgstr ""
 
@@ -9865,8 +10168,14 @@ msgstr "registreret til dato"
 msgid "yes"
 msgstr ""
 
+msgid "Yes / no"
+msgstr ""
+
 msgid "Yes, approve"
 msgstr "Ja, godkend"
+
+msgid "Yes, cancel batch"
+msgstr ""
 
 msgid "you"
 msgstr "De"
