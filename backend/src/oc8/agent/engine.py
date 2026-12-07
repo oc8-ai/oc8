@@ -151,6 +151,7 @@ from oc8.agent.rehearsal import (
     is_rehearsal,
 )
 from oc8.agent.rehearsal import mark as mark_simulated
+from oc8.agent.result_request import result_request_of
 from oc8.agent.run_files import (
     FileReferenceError,
     RunFiles,
@@ -176,7 +177,6 @@ from oc8.authz.pdp import (
     offers_tool,
     required_right,
 )
-from oc8.batches.context import RESULT_KEY, batch_of
 from oc8.capas.claude_hooks import dispatch_claude_event
 from oc8.capas.claude_hooks.context import (
     base_payload,
@@ -838,10 +838,10 @@ async def run_agent(
         # A rehearsal (test run) fires no plugin hook: a hook's action (a shell
         # command, an HTTP call) is an outside effect nobody can prove read-only.
         hooks_off = is_rehearsal(run_row)
-        # The batch row this run is, if any: it is offered submit_result and
-        # looks for its result before finishing.
-        batch_ref = batch_of(run_row.context if run_row is not None else None)
-        in_batch = batch_ref is not None
+        # The structured result this run owes, if any (a batch row, a flow
+        # stage): it is offered submit_result and looks for its result before
+        # finishing.
+        result_request = result_request_of(run_row.context if run_row is not None else None)
 
         async def _claude_event(*args: Any, **kwargs: Any) -> DispatchResult:
             if hooks_off:
@@ -1536,7 +1536,7 @@ async def run_agent(
                     ),
                     edition_tools=edition.neutral_tools(),
                     offer_direct_access=direct_run is not None,
-                    submit_result=submit_result_tool(batch_ref),
+                    submit_result=submit_result_tool(result_request),
                     offer_web_search=has_web_search,
                     temporary_chat=temporary_chat,
                     offer_fetch_url=fetch_url_offered(
@@ -3096,14 +3096,14 @@ async def run_agent(
                         )
 
                     open_todos = [t for t in todos if t.get("status") != "completed"]
-                    # Only a batch row looks for its result, with a fresh read:
-                    # submit_result merged it into the row after run_row was
-                    # loaded. Every other run skips the read.
+                    # Only a run that owes a result looks for it, with a fresh
+                    # read: submit_result merged it into the run after run_row
+                    # was loaded. Every other run skips the read.
                     result_missing = False
-                    if run_id is not None and in_batch:
+                    if run_id is not None and result_request is not None:
                         fresh_run = await db.get(m.AgentRun, run_id, populate_existing=True)
                         fresh_ctx = fresh_run.context if fresh_run is not None else None
-                        result_missing = RESULT_KEY not in (fresh_ctx or {})
+                        result_missing = result_request.result_key not in (fresh_ctx or {})
                     finish_verdict = harness.may_finish(
                         open_todos,
                         procedures=_active_procedures(active_skills),

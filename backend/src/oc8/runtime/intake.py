@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8.batches.context import BATCH_KEY, BATCH_SOURCE, RESULT_KEY
+from oc8.collab.flow_context import FLOW_SOURCE, FLOW_STAGE_KEY
 from oc8.models.run import AgentRun
 from oc8.runtime.queue import get_run_queue
 from oc8.runtime.repository import RunRepository
@@ -85,6 +86,18 @@ async def enqueue_run(
         # trial row's is a rehearsal), and a forged `batch` key would label a
         # trigger's run as a spreadsheet row and let it submit a row result.
         context = {k: v for k, v in context.items() if k not in (BATCH_KEY, RESULT_KEY)}
+    if source not in (FLOW_SOURCE, BATCH_SOURCE, "rehearsal"):
+        # Imported here: oc8.agent's package import loads the engine, which
+        # reaches back into this module.
+        from oc8.agent.result_request import RESULT_REQUEST_KEY
+
+        # And the result request: only a flow stage or a batch row asks its run
+        # for a structured result, and a forged one would withhold delegation
+        # and hold the run back to submit values nobody reads. `flow_stage`
+        # would tie the run's end to a flow it was never part of.
+        context = {
+            k: v for k, v in context.items() if k not in (RESULT_REQUEST_KEY, FLOW_STAGE_KEY)
+        }
     # 1. Coalesce (best-effort): fold a repeat fire onto a still-queued run so
     #    it doesn't stack a second identical job. RLS scopes this to the tenant.
     #    Gate on ``idempotency_key is None``: coalescing only matches
