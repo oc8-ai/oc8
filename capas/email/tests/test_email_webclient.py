@@ -36,11 +36,13 @@ def loopback_guard(lookups: list[str] | None = None) -> Callable[[str], list[str
 
 
 def client(
-    webclient: ModuleType, server: FakeHttps, *, scope: str = "localhost", **kwargs: Any
+    webclient: ModuleType, server: FakeHttps, *, host: str = "localhost", **kwargs: Any
 ) -> Any:
+    """A client whose scope is the fake server's origin under `host`."""
     kwargs.setdefault("guard", loopback_guard())
     kwargs.setdefault("ca_certificate", server.ca_pem)
-    return webclient.WebClient(auth=("agent", PASSWORD), bearer=None, scope=scope, **kwargs)
+    kwargs.setdefault("scope", server.url("/", host=host))
+    return webclient.WebClient(auth=("agent", PASSWORD), bearer=None, **kwargs)
 
 
 def ok(body: bytes = b"{}", **headers: str) -> Callable[[Any, WebRequest], None]:
@@ -69,6 +71,10 @@ def redirect(location: str, status: int = 302) -> Callable[[Any, WebRequest], No
         "https://dav.example.test/\r\nX-Injected: 1",
         "javascript:alert(1)",
         "",
+        "https://2130706433/",
+        "https://0x7f000001/",
+        "https://0177.0.0.1/",
+        "https://127.1/",
     ],
 )
 def test_only_plain_https_urls_pass(webclient: ModuleType, url: str) -> None:
@@ -112,7 +118,19 @@ def test_a_redirect_to_http_is_refused(webclient: ModuleType, https_server: Fake
     assert [r.path for r in https_server.requests] == ["/start"]
 
 
-@pytest.mark.parametrize("target", ["127.0.0.1", "169.254.169.254", "[::1]", "10.0.0.5"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "127.0.0.1",
+        "169.254.169.254",
+        "[::1]",
+        "10.0.0.5",
+        "2130706433",
+        "0x7f000001",
+        "[::ffff:127.0.0.1]",
+        "[::ffff:169.254.169.254]",
+    ],
+)
 def test_a_redirect_to_an_internal_address_is_refused(
     webclient: ModuleType,
     https_server: FakeHttps,
@@ -125,7 +143,7 @@ def test_a_redirect_to_an_internal_address_is_refused(
     https_server.routes["/start"] = redirect(f"https://{target}:{https_server.port}/meta")
     https_server.routes["/meta"] = ok(b"secret metadata")
     web = client(webclient, https_server, guard=None)
-    with pytest.raises(webclient.MailError, match="not reachable"):
+    with pytest.raises(webclient.MailError, match=r"not reachable|not https"):
         web.request("GET", https_server.url("/start"), max_bytes=MB, follow=5)
     assert [r.path for r in https_server.requests] == ["/start"]
 
@@ -186,7 +204,7 @@ def test_a_second_dns_answer_is_never_used(
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     https_server.routes["/a"] = redirect("/b")
     https_server.routes["/b"] = ok(b"b")
-    web = client(webclient, https_server, scope="dav.example.test", guard=None)
+    web = client(webclient, https_server, host="dav.example.test", guard=None)
     url = https_server.url("/a", host="dav.example.test")
     assert web.request("GET", url, max_bytes=MB, follow=1).body == b"b"
     assert web.request("GET", url, max_bytes=MB, follow=1).body == b"b"
@@ -209,7 +227,7 @@ def test_a_certificate_for_another_name_is_refused(
     webclient: ModuleType, https_server: FakeHttps
 ) -> None:
     https_server.routes["/"] = ok()
-    web = client(webclient, https_server, scope="other.test")
+    web = client(webclient, https_server, host="other.test")
     with pytest.raises(webclient.MailError, match="certificate could not be verified"):
         web.request("GET", https_server.url("/", host="other.test"), max_bytes=MB)
     # The right name passes, on the same address.
@@ -241,7 +259,7 @@ def test_basic_and_bearer_credentials_and_send_auth(
         bearer="tok-123",
         ca_certificate=https_server.ca_pem,
         guard=loopback_guard(),
-        scope="localhost",
+        scope=https_server.url("/"),
     )
     bearer.request(
         "GET", https_server.url("/"), max_bytes=MB, headers={"Authorization": "Basic forged"}
@@ -256,21 +274,54 @@ def test_a_redirect_to_a_foreign_host_loses_the_credentials(
     https_server.routes["/a"] = redirect(https_server.url("/b", host="evil.test"))
     https_server.routes["/b"] = redirect(https_server.url("/c", host="dav.example.test"))
     https_server.routes["/c"] = ok()
-    web = client(webclient, https_server, scope="dav.example.test")
-    web.request("GET", https_server.url("/a", host="dav.example.test"), max_bytes=MB, follow=5)
-    sent = [(r.path, r.headers.get("authorization")) for r in https_server.requests]
-    # Once dropped, the credentials stay dropped for the rest of the request.
-    assert sent == [("/a", BASIC), ("/b", None), ("/c", None)]
+    web = client(webclient, https_server, host="dav.example.test")
+    web.request(
+        "GET",
+        https_server.url("/a", host="dav.example.test"),
+        max_bytes=MB,
+        follow=5,
+        headers={"X-Caller": "1"},
+    )
+    sent = [
+        (r.path, r.headers.get("authorization"), r.headers.get("x-caller"))
+        for r in https_server.requests
+    ]
+    # Once dropped, the credentials and the caller's headers stay dropped for
+    # the rest of the request.
+    assert sent == [("/a", BASIC, "1"), ("/b", None, None), ("/c", None, None)]
 
 
-def test_a_redirect_to_a_sibling_host_keeps_the_credentials(
+def test_a_request_with_a_body_is_not_redirected_out_of_scope(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    https_server.routes["/a"] = redirect(https_server.url("/b", host="evil.test"), 307)
+    https_server.routes["/b"] = ok()
+    web = client(webclient, https_server)
+    for method, body in (("POST", b"{}"), ("PUT", b"x"), ("PROPFIND", b"<x/>"), ("REPORT", None)):
+        with pytest.raises(webclient.MailError, match="another server"):
+            web.request(method, https_server.url("/a"), body=body, max_bytes=MB, follow=5)
+    assert {r.path for r in https_server.requests} == {"/a"}
+    # Without a body, GET, HEAD and PROPFIND may follow (without credentials).
+    for method in ("GET", "HEAD", "PROPFIND"):
+        web.request(method, https_server.url("/a"), max_bytes=MB, follow=5)
+    assert [r.headers.get("authorization") for r in https_server.requests if r.path == "/b"] == [
+        None
+    ] * 3
+
+
+def test_a_redirect_to_a_sibling_host_loses_the_credentials_unless_in_scope(
     webclient: ModuleType, https_server: FakeHttps
 ) -> None:
     https_server.routes["/a"] = redirect(https_server.url("/b", host="p52-dav.example.test"))
     https_server.routes["/b"] = ok()
-    web = client(webclient, https_server, scope="https://dav.example.test/")
-    web.request("GET", https_server.url("/a", host="dav.example.test"), max_bytes=MB, follow=1)
-    assert [r.headers.get("authorization") for r in https_server.requests] == [BASIC, BASIC]
+    url = https_server.url("/a", host="dav.example.test")
+    web = client(webclient, https_server, host="dav.example.test")
+    web.request("GET", url, max_bytes=MB, follow=1)
+    # An authenticated answer named the sibling (a DAV home set, say).
+    web.extend_scope([https_server.url("/home/", host="p52-dav.example.test")])
+    web.request("GET", url, max_bytes=MB, follow=1)
+    sent = [r.headers.get("authorization") for r in https_server.requests]
+    assert sent == [BASIC, None, BASIC, BASIC]
 
 
 def test_the_credential_scope(webclient: ModuleType) -> None:
@@ -278,18 +329,23 @@ def test_the_credential_scope(webclient: ModuleType) -> None:
         web = webclient.WebClient(auth=("a", "b"), bearer=None, scope=scope)
         return bool(web.allows_credentials_for(url))
 
+    # Exactly the configured origin: host and port (443 by default).
     assert allows("caldav.icloud.com", "https://caldav.icloud.com/x")
-    assert allows("caldav.icloud.com", "https://p52-caldav.icloud.com:443/x")
-    assert allows("caldav.icloud.com", "https://CALDAV.icloud.com/x")
+    assert allows("caldav.icloud.com", "https://CALDAV.icloud.com:443/x")
+    assert allows("https://caldav.icloud.com/dav/", "https://caldav.icloud.com/other")
+    assert allows("https://dav.example.test:8443/", "https://dav.example.test:8443/x")
+    assert not allows("https://dav.example.test:8443/", "https://dav.example.test/x")
+    assert not allows("caldav.icloud.com", "https://caldav.icloud.com:8443/x")
+    assert not allows("caldav.icloud.com", "http://caldav.icloud.com/")
+    # No sibling, child or parent domain.
+    assert not allows("caldav.icloud.com", "https://p52-caldav.icloud.com/x")
     assert not allows("caldav.icloud.com", "https://icloud.com/")
     assert not allows("caldav.icloud.com", "https://evilicloud.com/")
     assert not allows("caldav.icloud.com", "https://icloud.com.evil.test/")
-    assert not allows("caldav.icloud.com", "http://caldav.icloud.com/")
-    # A parent of one label (a top-level domain) widens nothing.
-    assert allows("example.com", "https://example.com/")
     assert not allows("example.com", "https://mail.example.com/")
-    assert not allows("dav.com", "https://other.com/")
-    # An address is its own scope only.
+    # Public suffixes, which a "same parent domain" rule would have opened.
+    assert not allows("example.co.uk", "https://evil.co.uk/")
+    assert not allows("alice.duckdns.org", "https://mallory.duckdns.org/")
     assert allows("10.0.0.1", "https://10.0.0.1/")
     assert not allows("10.0.0.1", "https://1.0.0.1/")
     assert not allows("", "https://anything.test/")
@@ -297,6 +353,8 @@ def test_the_credential_scope(webclient: ModuleType) -> None:
     assert not web.allows_credentials_for("https://api.other.test/jmap/")
     web.extend_scope(["https://api.other.test/jmap/"])
     assert web.allows_credentials_for("https://api.other.test/upload/")
+    assert not web.allows_credentials_for("https://api.other.test:444/upload/")
+    assert not web.allows_credentials_for("https://x.api.other.test/")
 
 
 # --- bounded bodies, encodings, timeouts -------------------------------------
@@ -372,6 +430,67 @@ def test_a_server_that_does_not_answer_times_out(
     assert time.monotonic() - started < 1.5
 
 
+def test_a_trickling_server_is_cut_off_at_the_deadline(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    """Each byte arrives well within the socket timeout, but the whole
+    request may not take longer than its deadline."""
+
+    def trickle(handler: Any, request: WebRequest) -> None:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+        handler.wfile.flush()
+        for _ in range(100):
+            time.sleep(0.05)
+            handler.wfile.write(b"x")
+            handler.wfile.flush()
+        handler.close_connection = True
+
+    https_server.routes["/trickle"] = trickle
+    web = client(webclient, https_server)
+    started = time.monotonic()
+    with pytest.raises(webclient.MailError, match="did not answer in time") as caught:
+        web.request("GET", https_server.url("/trickle"), max_bytes=MB, deadline=0.5)
+    assert time.monotonic() - started < 1.5
+    assert caught.value.reason == "unreachable"
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_a_server_that_never_completes_the_handshake_is_cut_off_at_the_deadline(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    """Before TLS is up there is no socket for the deadline to shut, so the
+    socket timeout itself is cut to what is left of the deadline."""
+    mute = socket.socket()
+    mute.bind(("127.0.0.1", 0))
+    mute.listen(4)
+    try:
+        port = mute.getsockname()[1]
+        web = client(webclient, https_server)
+        started = time.monotonic()
+        with pytest.raises(webclient.MailError, match="did not answer in time"):
+            web.request("GET", f"https://localhost:{port}/", max_bytes=MB, deadline=0.4)
+        assert time.monotonic() - started < 1.5
+    finally:
+        mute.close()
+
+
+def test_the_deadline_covers_all_redirect_hops(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    def slow_redirect(handler: Any, request: WebRequest) -> None:
+        time.sleep(0.3)
+        handler.reply(307, b"", {"Location": "/hop"})
+
+    https_server.routes["/hop"] = slow_redirect
+    started = time.monotonic()
+    with pytest.raises(webclient.MailError, match="did not answer in time"):
+        client(webclient, https_server).request(
+            "GET", https_server.url("/hop"), max_bytes=MB, follow=5, deadline=0.7
+        )
+    assert time.monotonic() - started < 1.2
+    assert len(https_server.requests) <= 3
+
+
 def test_headers_are_lower_cased_and_joined(webclient: ModuleType, https_server: FakeHttps) -> None:
     def route(handler: Any, request: WebRequest) -> None:
         handler.wfile.write(
@@ -391,7 +510,15 @@ def test_headers_are_lower_cased_and_joined(webclient: ModuleType, https_server:
 
 
 @pytest.mark.parametrize(
-    "headers", [{"X-A": "1\r\nX-Injected: 2"}, {"Bad Name": "1"}, {"X-A\r\n": "1"}]
+    "headers",
+    [
+        {"X-A": "1\r\nX-Injected: 2"},
+        {"Bad Name": "1"},
+        {"X-A\r\n": "1"},
+        {"X-A": 1},
+        {"X-A": b"1"},
+        {"X-A": None},
+    ],
 )
 def test_a_header_that_could_inject_is_refused(
     webclient: ModuleType, https_server: FakeHttps, headers: dict[str, str]
@@ -432,7 +559,7 @@ def test_a_password_echoed_by_the_server_never_appears_in_an_error(
     for path in ("/status", "/header", "/redir"):
         with pytest.raises(webclient.MailError) as caught:
             web.request("GET", https_server.url(path), max_bytes=MB, follow=1)
-        assert caught.value.__cause__ is None and caught.value.__suppress_context__
+        assert caught.value.__cause__ is None and caught.value.__context__ is None
         messages.append(str(caught.value))
     answer = web.request("GET", https_server.url("/echo"), max_bytes=MB)
     error = web.server_error(answer, "The JMAP request")
@@ -443,6 +570,56 @@ def test_a_password_echoed_by_the_server_never_appears_in_an_error(
         assert PASSWORD not in message and token not in message, message
 
 
+def test_secrets_in_a_host_name_are_scrubbed_from_errors(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    """A redirect can put anything into a host name our error repeats."""
+    secret = "tok3n-abc"
+
+    def guard(host: str) -> list[str]:
+        if host == "localhost":
+            return ["127.0.0.1"]
+        raise webclient.MailError(f"The mail server {host} is not reachable from here.")
+
+    https_server.routes["/a"] = redirect(f"https://{secret}.evil.test/")
+    web = client(webclient, https_server, guard=guard, secrets=[secret])
+    with pytest.raises(webclient.MailError) as caught:
+        web.request("GET", https_server.url("/a"), max_bytes=MB, follow=1)
+    message = str(caught.value)
+    assert secret not in message and "***.evil.test" in message
+    # The guards' mail wording is made generic for other servers.
+    assert message.startswith("The server ")
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_encoded_forms_of_a_secret_are_scrubbed(webclient: ModuleType) -> None:
+    import json
+    from urllib.parse import quote, quote_plus
+
+    password = 'p"a/ss w+rd\\x'
+    web = webclient.WebClient(auth=("agent", password), bearer=None, scope="dav.example.test")
+    forms = [password, json.dumps(password)[1:-1], quote(password, safe=""), quote_plus(password)]
+    assert len(set(forms)) == 4
+    body = " | ".join(forms).encode()
+    answer = webclient.Response(400, {}, body, "https://dav.example.test/")
+    message = str(web.server_error(answer, "The request"))
+    for form in forms:
+        assert form not in message, form
+    assert message.count("***") == 4
+
+
+def test_the_ca_certificate_is_normalised_and_checked(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    https_server.routes["/"] = ok()
+    one_line = " ".join(https_server.ca_pem.splitlines())
+    web = client(webclient, https_server, ca_certificate=one_line)
+    assert web.request("GET", https_server.url("/"), max_bytes=MB).status == 200
+    with pytest.raises(webclient.MailError, match="PEM"):
+        client(webclient, https_server, ca_certificate="not a certificate")
+
+
 def test_the_client_never_shows_its_secrets_in_repr(webclient: ModuleType) -> None:
     web = webclient.WebClient(auth=("agent", PASSWORD), bearer=None, scope="dav.example.test")
+    assert repr(web) == "WebClient(scope='dav.example.test')"
     assert PASSWORD not in repr(web) and PASSWORD not in str(vars(web).get("_scope"))

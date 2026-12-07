@@ -10,16 +10,24 @@ The same rules as `mailbox.py` hold, applied to HTTP:
   that was checked, while TLS still checks the certificate against the name,
   so a second DNS answer is never used. Every redirect hop is checked the
   same way.
-* **Credentials stay in scope.** `Authorization` goes only to the hosts
-  `WebClient.allows_credentials_for` names. A redirect elsewhere loses it,
-  for the rest of that request.
+* **Credentials stay in scope.** `Authorization` goes only to the exact
+  origins (host and port) in the client's scope: the configured one, and
+  those an authenticated answer named (`WebClient.extend_scope`). A redirect
+  elsewhere loses it, and the caller's headers, for the rest of the request;
+  a request with a body, or with a method other than GET, HEAD or PROPFIND,
+  is not redirected out of scope at all.
 * **Bounded.** A body is read up to `max_bytes`; more is an error. We never
   ask for a compressed answer (`Accept-Encoding: identity`), and a
   `Content-Encoding` other than identity is refused. Each socket operation
-  times out after `TIMEOUT_SECONDS`.
+  times out after `TIMEOUT_SECONDS`, and a whole request, redirects
+  included, after its `deadline`.
 * **No secret in any error.** Errors are `MailError`s in our own wording,
-  raised without a chained cause. Server text goes through `mailbox.scrub`
-  and is cut to 300 characters.
+  raised with neither cause nor context. Every message goes through
+  `WebClient.scrub` (the secrets, also JSON-escaped and URL-encoded, are
+  removed) and server text is cut to 300 characters.
+
+A `WebClient` lives for one tool call, one poll or one connection test, never
+longer: its resolved addresses and its scope are only that fresh.
 """
 
 from __future__ import annotations
@@ -27,12 +35,15 @@ from __future__ import annotations
 import base64
 import http.client
 import ipaddress
+import json
 import re
 import socket
 import ssl
+import threading
+import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from dataclasses import dataclass
+from urllib.parse import quote, quote_plus, urljoin, urlsplit, urlunsplit
 
 from . import mailbox
 from .mailbox import Guard, MailError
@@ -42,6 +53,11 @@ TIMEOUT_SECONDS = mailbox.TIMEOUT_SECONDS
 MAX_REDIRECTS = 5
 #: The most server text an error carries.
 MAX_ERROR_TEXT = 300
+#: The longest one request may take, redirects included, unless the caller
+#: says otherwise.
+DEFAULT_DEADLINE_SECONDS = 60.0
+#: Methods that may follow a redirect out of scope (without a body).
+_SAFE_METHODS = {"GET", "HEAD", "PROPFIND"}
 
 _REDIRECTS = {301, 302, 303, 307, 308}
 #: Headers we set ourselves; a caller's value for them is ignored.
@@ -109,6 +125,10 @@ def _ascii_host(hostname: str) -> str:
         raise MailError("The address is not a valid https URL.") from None
     if not host or not re.fullmatch(r"[a-z0-9.-]+", host):
         raise MailError("The address is not a valid https URL.")
+    # A last label of digits (or 0x...) is a number the resolver may read as
+    # an address (`2130706433`, `0x7f000001`, `0177.0.0.1`): not a host name.
+    if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+        raise MailError("The address is not a valid https URL.")
     return host
 
 
@@ -117,16 +137,10 @@ def scope_host(url: str) -> str:
     return _ascii_host(urlsplit(https_url(url)).hostname or "")
 
 
-def _port(url: str) -> int:
-    return urlsplit(url).port or 443
-
-
-def _is_ip(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return True
+def _origin(url: str) -> tuple[str, int]:
+    """The (host, port) of `url`, as the credential scope compares them."""
+    url = https_url(url)
+    return scope_host(url), urlsplit(url).port or 443
 
 
 class _PinnedHttps(http.client.HTTPSConnection):
@@ -134,9 +148,14 @@ class _PinnedHttps(http.client.HTTPSConnection):
     `addresses` and verifies the certificate against `host`."""
 
     def __init__(
-        self, host: str, port: int, addresses: Sequence[str], context: ssl.SSLContext
+        self,
+        host: str,
+        port: int,
+        addresses: Sequence[str],
+        context: ssl.SSLContext,
+        timeout: float,
     ) -> None:
-        super().__init__(host, port, timeout=TIMEOUT_SECONDS, context=context)
+        super().__init__(host, port, timeout=timeout, context=context)
         self._addresses, self._pinned_context = addresses, context
 
     def connect(self) -> None:
@@ -148,19 +167,61 @@ class _PinnedHttps(http.client.HTTPSConnection):
             raise
 
 
+class _Deadline:
+    """The end of one request. When it passes, the connection in use is shut
+    down (so a blocked read returns at once) and `expired` is set; whatever
+    the request got by then is thrown away."""
+
+    def __init__(self, seconds: float) -> None:
+        self.end = time.monotonic() + seconds
+        self.expired = False
+        self.conn: _PinnedHttps | None = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(max(seconds, 0.0), self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def remaining(self) -> float:
+        return self.end - time.monotonic()
+
+    def use(self, conn: _PinnedHttps | None) -> None:
+        with self._lock:
+            self.conn = conn
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            sock = self.conn.sock if self.conn is not None else None
+            if sock is not None:
+                try:
+                    # The plain socket's shutdown: the TLS layer is left as
+                    # it is for the thread blocked in it, which sees the end.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+
 @dataclass
 class _Hop:
     method: str
     url: str
     body: bytes | None
     auth: bool
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str]
 
 
 class WebClient:
-    """HTTPS with the rules above. `scope` is the configured server's URL
-    (or host): credentials go to it, to its sibling hosts (see
-    `allows_credentials_for`) and to hosts added with `extend_scope`."""
+    """HTTPS with the rules above.
+
+    `scope` is the configured server's URL (or host): credentials go to that
+    exact origin (host and port, 443 by default) and to the origins added
+    with `extend_scope`, nowhere else. With no scope, credentials go nowhere.
+
+    One client serves one tool call, one poll or one connection test and is
+    dropped after it: never keep one longer."""
 
     def __init__(
         self,
@@ -172,23 +233,28 @@ class WebClient:
         secrets: Sequence[str] = (),
         scope: str = "",
     ) -> None:
-        self._ca_certificate = ca_certificate
+        self._ca_certificate = mailbox.ca_certificate_pem(ca_certificate)
         self._guard = guard
         self._vetted: dict[str, list[str]] = {}
-        self._hosts: set[str] = set()
-        self._scope = scope_host(scope if "//" in scope else f"https://{scope}") if scope else ""
-        if self._scope:
-            self._hosts.add(self._scope)
-        secret_list = [s for s in secrets if s]
+        self._origins: set[tuple[str, int]] = set()
+        self._scope = ""
+        if scope:
+            url = https_url(scope if "//" in scope else f"https://{scope}")
+            self._origins.add(_origin(url))
+            self._scope = urlsplit(url).netloc
+        raw = [s for s in secrets if s]
         self._authorization: str | None = None
         if bearer:
             self._authorization = f"Bearer {bearer}"
-            secret_list.append(bearer)
+            raw.append(bearer)
         elif auth is not None:
             token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode("ascii")
             self._authorization = f"Basic {token}"
-            secret_list += [auth[1], token]
-        self._secrets = tuple(secret_list)
+            raw += [auth[1], token]
+        forms: list[str] = []
+        for secret in raw:
+            forms += [secret, json.dumps(secret)[1:-1], quote(secret, safe=""), quote_plus(secret)]
+        self._secrets = tuple(dict.fromkeys(f for f in forms if f))
 
     def __repr__(self) -> str:
         return f"WebClient(scope={self._scope!r})"
@@ -196,28 +262,21 @@ class WebClient:
     # --- credential scope -------------------------------------------------------
 
     def extend_scope(self, urls: Iterable[str]) -> None:
-        """Let credentials go to the hosts of `urls` too (for JMAP: the URLs
-        the authenticated session resource names)."""
+        """Let credentials go to the origins of `urls` too. Only for origins
+        an authenticated answer from an in-scope origin named: the JMAP
+        session's `apiUrl`, `downloadUrl` and `uploadUrl`, or the DAV
+        principal and home-set hrefs from an authenticated PROPFIND."""
         for url in urls:
-            self._hosts.add(scope_host(url))
+            self._origins.add(_origin(url))
 
     def allows_credentials_for(self, url: str) -> bool:
-        """Whether `Authorization` may go to `url`'s host: the configured
-        host, a host added with `extend_scope`, or a host under the
-        configured host's parent domain when that parent has at least two
-        labels (`p52-caldav.icloud.com` for `caldav.icloud.com`)."""
+        """Whether `Authorization` may go to `url`: only when its exact
+        origin (host and port) is the configured one or was added with
+        `extend_scope`. No subdomain, sibling or parent domain counts."""
         try:
-            host = scope_host(url)
+            return _origin(url) in self._origins
         except MailError:
             return False
-        if host in self._hosts:
-            return True
-        if not self._scope or _is_ip(self._scope):
-            return False
-        parent = self._scope.split(".", 1)[1] if "." in self._scope else ""
-        if parent.count(".") < 1:
-            return False
-        return host.endswith("." + parent)
 
     # --- requests -------------------------------------------------------------
 
@@ -231,7 +290,7 @@ class WebClient:
         text = self.scrub(response.body.decode("utf-8", "replace"))
         detail = f" (HTTP {response.status}): {text}" if text else f" (HTTP {response.status})."
         reason = "auth" if response.status in (401, 403) else "invalid"
-        return MailError(f"{what} failed{detail}", reason=reason)
+        return MailError(self.scrub(f"{what} failed{detail}"), reason=reason)
 
     def request(
         self,
@@ -243,64 +302,117 @@ class WebClient:
         max_bytes: int,
         follow: int = 0,
         send_auth: bool = True,
+        deadline: float = DEFAULT_DEADLINE_SECONDS,
     ) -> Response:
         """Send one request, following up to `follow` redirects (at most
-        `MAX_REDIRECTS`). Returns the final answer, whatever its status; a
-        redirect is only returned when `follow` is 0."""
-        if not re.fullmatch(r"[A-Z]{1,20}", method):
+        `MAX_REDIRECTS`), all within `deadline` seconds. Returns the final
+        answer, whatever its status; a redirect is only returned when
+        `follow` is 0. Raises `MailError`, its message scrubbed."""
+        try:
+            return self._request(method, url, body, headers, max_bytes, follow, send_auth, deadline)
+        except MailError as exc:
+            failure = MailError(self.scrub(str(exc)), reason=exc.reason)
+        # Raised outside the handler: no cause and no context to log.
+        raise failure from None
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        body: bytes | None,
+        headers: Mapping[str, str] | None,
+        max_bytes: int,
+        follow: int,
+        send_auth: bool,
+        seconds: float,
+    ) -> Response:
+        if not isinstance(method, str) or not re.fullmatch(r"[A-Z]{1,20}", method):
             raise MailError("The request method is not valid.")
         follow = max(0, min(follow, MAX_REDIRECTS))
         extra: dict[str, str] = {}
         for name, value in (headers or {}).items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise MailError("A request header is not valid.")
             if not _TOKEN.fullmatch(name) or _CONTROL.search(value):
                 raise MailError("A request header is not valid.")
             if name.lower() not in _OWN_HEADERS:
                 extra[name] = value
-        hop = _Hop(method, https_url(url), body, send_auth and self._authorization is not None)
-        for hops in range(follow + 1):
-            if hop.auth and not self.allows_credentials_for(hop.url):
-                hop.auth = False
-            response = self._send(hop, extra, max_bytes)
-            if response.status not in _REDIRECTS or follow == 0:
-                return response
-            if hops == follow:
-                break
-            location = response.headers.get("location", "")
-            if not location:
-                raise MailError("The server sent a redirect without a target.")
-            try:
-                target = https_url(location, base=hop.url)
-            except MailError:
-                raise MailError(
-                    f"The server {scope_host(hop.url)} redirected to an address that is not https."
-                ) from None
-            if response.status == 303 or (response.status in (301, 302) and hop.method == "POST"):
-                hop.method, hop.body = "GET", None
-            hop.url = target
-        raise MailError("The server redirected too many times.")
+        auth = send_auth and self._authorization is not None
+        hop = _Hop(method, https_url(url), body, auth, extra)
+        deadline = _Deadline(seconds)
+        try:
+            for hops in range(follow + 1):
+                if not self.allows_credentials_for(hop.url):
+                    hop.auth, hop.headers = False, {}
+                response = self._send(hop, max_bytes, deadline)
+                if response.status not in _REDIRECTS or follow == 0:
+                    return response
+                if hops == follow:
+                    break
+                self._redirect(hop, response)
+            raise MailError("The server redirected too many times.")
+        finally:
+            deadline.cancel()
+
+    def _redirect(self, hop: _Hop, response: Response) -> None:
+        """Point `hop` at the target of the redirect `response`, or refuse."""
+        host = scope_host(hop.url)
+        location = response.headers.get("location", "")
+        if not location:
+            raise MailError(f"The server {host} sent a redirect without a target.")
+        try:
+            target = https_url(location, base=hop.url)
+        except MailError:
+            raise MailError(
+                f"The server {host} redirected to an address that is not https."
+            ) from None
+        if response.status == 303 or (response.status in (301, 302) and hop.method == "POST"):
+            hop.method, hop.body = "GET", None
+        if not self.allows_credentials_for(target) and (
+            hop.body is not None or hop.method not in _SAFE_METHODS
+        ):
+            raise MailError(f"The server {host} redirected the request to another server.")
+        hop.url = target
 
     def _addresses(self, host: str) -> list[str]:
         if host not in self._vetted:
-            self._vetted[host] = mailbox._vet(host, self._guard)
+            try:
+                self._vetted[host] = mailbox._vet(host, self._guard)
+            except MailError as exc:
+                # The guards word it for mail servers; this may be any server.
+                generic = MailError(
+                    str(exc).replace("The mail server ", "The server ", 1), reason=exc.reason
+                )
+            else:
+                return self._vetted[host]
+            raise generic from None
         return self._vetted[host]
 
-    def _send(self, hop: _Hop, extra: Mapping[str, str], max_bytes: int) -> Response:
+    def _send(self, hop: _Hop, max_bytes: int, deadline: _Deadline) -> Response:
         parts = urlsplit(hop.url)
         host = _ascii_host(parts.hostname or "")
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
-        send_headers = dict(extra)
+        send_headers = dict(hop.headers)
         send_headers["Accept-Encoding"] = "identity"
         if hop.auth and self._authorization is not None:
             send_headers["Authorization"] = self._authorization
         if hop.body is not None:
             send_headers["Content-Length"] = str(len(hop.body))
+        late = MailError(f"The server {host} did not answer in time.", reason="unreachable")
+        if deadline.remaining() <= 0 or deadline.expired:
+            raise late
         conn: _PinnedHttps | None = None
         try:
             addresses = self._addresses(host)
             context = mailbox.tls_context(host, self._ca_certificate)
-            conn = _PinnedHttps(host, _port(hop.url), addresses, context)
+            timeout = max(min(TIMEOUT_SECONDS, deadline.remaining()), 0.001)
+            conn = _PinnedHttps(host, urlsplit(hop.url).port or 443, addresses, context, timeout)
+            deadline.use(conn)
+            conn.connect()
+            if deadline.expired:
+                raise late
             conn.request(hop.method, path, body=hop.body, headers=send_headers)
             answer = conn.getresponse()
             got: dict[str, str] = {}
@@ -308,24 +420,32 @@ class WebClient:
                 key = name.lower()
                 got[key] = f"{got[key]}, {value}" if key in got else value
             if answer.status in _REDIRECTS:
-                return Response(answer.status, got, b"", hop.url)
-            encoding = got.get("content-encoding", "").strip().lower()
-            if encoding not in ("", "identity"):
-                raise MailError(f"The server {host} sent a compressed answer, which is refused.")
-            length = got.get("content-length", "").strip()
-            if length.isdigit() and int(length) > max_bytes:
-                raise MailError(f"The answer from {host} is too large.")
-            data = answer.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise MailError(f"The answer from {host} is too large.")
-            return Response(answer.status, got, data, hop.url)
+                result = Response(answer.status, got, b"", hop.url)
+            else:
+                encoding = got.get("content-encoding", "").strip().lower()
+                if encoding not in ("", "identity"):
+                    raise MailError(
+                        f"The server {host} sent a compressed answer, which is refused."
+                    )
+                length = got.get("content-length", "").strip()
+                if length.isdigit() and int(length) > max_bytes:
+                    raise MailError(f"The answer from {host} is too large.")
+                data = answer.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise MailError(f"The answer from {host} is too large.")
+                result = Response(answer.status, got, data, hop.url)
+            if deadline.expired:
+                raise late
+            return result
         except MailError:
             raise
         except Exception as exc:
-            raise _fail(host, exc) from None
+            failure = late if deadline.expired else _fail(host, exc)
         finally:
+            deadline.use(None)
             if conn is not None:
                 conn.close()
+        raise failure from None
 
 
 def _fail(host: str, exc: Exception) -> MailError:
