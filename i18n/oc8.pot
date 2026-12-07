@@ -368,9 +368,6 @@ msgstr ""
 msgid "Add Auto router"
 msgstr ""
 
-msgid "Add column"
-msgstr ""
-
 msgid "Add connection"
 msgstr ""
 
@@ -384,6 +381,9 @@ msgid "Add each endpoint yourself: method, path and parameters."
 msgstr ""
 
 msgid "Add existing source…"
+msgstr ""
+
+msgid "Add field"
 msgstr ""
 
 msgid "Add files or context"
@@ -402,6 +402,9 @@ msgid "Add parameter"
 msgstr ""
 
 msgid "Add seat"
+msgstr ""
+
+msgid "Add stage"
 msgstr ""
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -569,6 +572,9 @@ msgstr ""
 msgid "All knowledge bases are already linked."
 msgstr ""
 
+msgid "All of them"
+msgstr ""
+
 msgid "All runs"
 msgstr ""
 
@@ -671,6 +677,9 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
+msgid "An approval stage asks a department that cannot decide"
+msgstr ""
+
 msgid "an earlier configuration"
 msgstr ""
 
@@ -723,6 +732,9 @@ msgid "Answers right away, barely thinks"
 msgstr ""
 
 msgid "Answers to the questions"
+msgstr ""
+
+msgid "Any of them"
 msgstr ""
 
 msgid "Any origin"
@@ -1020,6 +1032,9 @@ msgid "Auto router added"
 msgstr ""
 
 msgid "Auto router updated"
+msgstr ""
+
+msgid "Automatic"
 msgstr ""
 
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
@@ -1548,6 +1563,9 @@ msgid "Complexity router — picks among the tier models you configure (fast / b
 msgstr ""
 
 msgid "Condense this conversation into a decision record."
+msgstr ""
+
+msgid "Condition (optional)"
 msgstr ""
 
 msgid "Conditions"
@@ -2222,6 +2240,9 @@ msgstr ""
 msgid "Create company"
 msgstr ""
 
+msgid "Create flow"
+msgstr ""
+
 msgid "Create limit"
 msgstr ""
 
@@ -2322,6 +2343,9 @@ msgid "Custom setting"
 msgstr ""
 
 msgid "Custom value"
+msgstr ""
+
+msgid "Customer onboarding"
 msgstr ""
 
 msgid "Customised"
@@ -2579,6 +2603,9 @@ msgstr ""
 msgid "Department seats"
 msgstr ""
 
+msgid "Department that decides"
+msgstr ""
+
 msgid "departments"
 msgstr ""
 
@@ -2607,6 +2634,9 @@ msgid "Describe them by hand"
 msgstr ""
 
 msgid "Description"
+msgstr ""
+
+msgid "Detail"
 msgstr ""
 
 msgid "Details"
@@ -3056,6 +3086,9 @@ msgstr ""
 msgid "Expires (optional)"
 msgstr ""
 
+msgid "Expires after (hours)"
+msgstr ""
+
 msgid "explicit"
 msgstr ""
 
@@ -3173,6 +3206,9 @@ msgstr ""
 msgid "Finished batches"
 msgstr ""
 
+msgid "Finished flows"
+msgstr ""
+
 msgid "Finishing the connection …"
 msgstr ""
 
@@ -3185,10 +3221,22 @@ msgstr ""
 msgid "Floor 1 · Live operations"
 msgstr ""
 
+msgid "Flow"
+msgstr ""
+
 msgid "Flow archived"
 msgstr ""
 
+msgid "Flow name"
+msgstr ""
+
+msgid "Flow published"
+msgstr ""
+
 msgid "Flow run cancelled"
+msgstr ""
+
+msgid "Flow run started"
 msgstr ""
 
 msgid "Flows"
@@ -3245,6 +3293,9 @@ msgstr ""
 msgid "From a chat"
 msgstr ""
 
+msgid "From department"
+msgstr ""
+
 msgid "from extra parameters"
 msgstr ""
 
@@ -3293,6 +3344,9 @@ msgstr ""
 msgid "Further credentials"
 msgstr ""
 
+msgid "Gate"
+msgstr ""
+
 msgid "General"
 msgstr ""
 
@@ -3315,6 +3369,9 @@ msgid "Give a reason first — a rejection with none is a dead end for the agent
 msgstr ""
 
 msgid "Give each endpoint a name first."
+msgstr ""
+
+msgid "Give the flow a name with letters or digits."
 msgstr ""
 
 msgid "Give this tool a name."
@@ -3381,6 +3438,12 @@ msgid "Handing work to a colleague"
 msgstr ""
 
 msgid "handoff"
+msgstr ""
+
+msgid "Handoff"
+msgstr ""
+
+msgid "Handoff type"
 msgstr ""
 
 msgid "Handoff type deleted"
@@ -3494,6 +3557,9 @@ msgstr ""
 msgid "Icon"
 msgstr ""
 
+msgid "If nobody decides in time, the approval counts as rejected."
+msgstr ""
+
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr ""
 
@@ -3564,6 +3630,12 @@ msgid "Input and output tokens over every step of one run. The run stops before 
 msgstr ""
 
 msgid "Input tokens"
+msgstr ""
+
+msgid "Insert"
+msgstr ""
+
+msgid "Insert into condition"
 msgstr ""
 
 msgid "Insert into editor"
@@ -3678,6 +3750,9 @@ msgid "key"
 msgstr ""
 
 msgid "Key name"
+msgstr ""
+
+msgid "Kind"
 msgstr ""
 
 msgid "Knowledge"
@@ -4194,6 +4269,9 @@ msgid "Name & Role"
 msgstr ""
 
 msgid "name + rights"
+msgstr ""
+
+msgid "Name the flow and pick its department and trigger event."
 msgstr ""
 
 msgid "Name this passkey"
@@ -4853,6 +4931,9 @@ msgstr ""
 msgid "Nothing on either side."
 msgstr ""
 
+msgid "Nothing ticked: the stage starts with the run."
+msgstr ""
+
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr ""
 
@@ -4982,6 +5063,9 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr ""
 
+msgid "Only published agents on a built-in runtime that you may start."
+msgstr ""
+
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
@@ -5037,6 +5121,9 @@ msgid "Open guardrails →"
 msgstr ""
 
 msgid "Open in a larger editor"
+msgstr ""
+
+msgid "Open in My work"
 msgstr ""
 
 msgid "Open my personal department"
@@ -5247,6 +5334,9 @@ msgid "Paused: this organisation can't run agents right now."
 msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
+msgstr ""
+
+msgid "Pending"
 msgstr ""
 
 msgid "People"
@@ -5492,6 +5582,9 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
+msgid "Publish flow"
+msgstr ""
+
 msgid "Publish gate"
 msgstr ""
 
@@ -5505,6 +5598,9 @@ msgid "Published configuration · newest first"
 msgstr ""
 
 msgid "Publishing is blocked until all tests pass"
+msgstr ""
+
+msgid "Publishing…"
 msgstr ""
 
 msgid "Push"
@@ -5565,6 +5661,9 @@ msgid "Ran a command"
 msgstr ""
 
 msgid "Ran a program"
+msgstr ""
+
+msgid "Rate the lead {{company}} for a budget of {{budget_eur}} EUR."
 msgstr ""
 
 msgid "Re-checking alone will not clear this. If tamper-proofing was only just switched on for this deployment, an administrator has to run the one-off `oc8 audit-adopt-checkpoints` command to seal the existing logs, and then a full check here. If it was already switched on, the seal was removed or the entries were rewritten — treat this as a security event and escalate."
@@ -5756,9 +5855,6 @@ msgstr ""
 msgid "Remove {name}"
 msgstr ""
 
-msgid "Remove column"
-msgstr ""
-
 msgid "Remove contract binding?"
 msgstr ""
 
@@ -5844,6 +5940,9 @@ msgid "Reports"
 msgstr ""
 
 msgid "Required by your organisation"
+msgstr ""
+
+msgid "Requires approval"
 msgstr ""
 
 msgid "Research {{Company}} and summarise what it does."
@@ -6710,6 +6809,15 @@ msgstr ""
 msgid "staff"
 msgstr ""
 
+msgid "Stage id"
+msgstr ""
+
+msgid "Stages"
+msgstr ""
+
+msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgstr ""
+
 msgid "Standalone agents"
 msgstr ""
 
@@ -6722,7 +6830,13 @@ msgstr ""
 msgid "Start"
 msgstr ""
 
+msgid "start data field, e.g. budget_eur"
+msgstr ""
+
 msgid "Start from"
+msgstr ""
+
+msgid "Start run"
 msgstr ""
 
 msgid "Start with the tested version"
@@ -6732,6 +6846,12 @@ msgid "Start without trying"
 msgstr ""
 
 msgid "Started by hand"
+msgstr ""
+
+msgid "Starting…"
+msgstr ""
+
+msgid "Starts after"
 msgstr ""
 
 msgid "Statistics"
@@ -7376,6 +7496,9 @@ msgstr ""
 msgid "The source did not answer. Try again."
 msgstr ""
 
+msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
 msgid "The status of an agent handoff changed."
 msgstr ""
 
@@ -7844,6 +7967,9 @@ msgstr ""
 msgid "To adjust it, just keep typing what should be different."
 msgstr ""
 
+msgid "To department"
+msgstr ""
+
 msgid "to hire an assistant, like any agent."
 msgstr ""
 
@@ -7959,6 +8085,9 @@ msgid "Trigger {n}"
 msgstr ""
 
 msgid "Trigger & review"
+msgstr ""
+
+msgid "Trigger event"
 msgstr ""
 
 msgid "Trigger removed"
@@ -8252,6 +8381,9 @@ msgstr ""
 msgid "value"
 msgstr ""
 
+msgid "Value"
+msgstr ""
+
 msgid "Values couldn't be loaded"
 msgstr ""
 
@@ -8316,6 +8448,9 @@ msgid "waiting for approval"
 msgstr ""
 
 msgid "Waiting for approval"
+msgstr ""
+
+msgid "Waiting for approval →"
 msgstr ""
 
 msgid "Waiting for confirmation…"
@@ -8474,7 +8609,7 @@ msgstr ""
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr ""
 
-msgid "What should this column hold?"
+msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
 msgstr ""
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
@@ -8484,6 +8619,9 @@ msgid "What the template gives this agent"
 msgstr ""
 
 msgid "What this role is for"
+msgstr ""
+
+msgid "When it is false the stage is skipped, and so is what waits only for it."
 msgstr ""
 
 msgid "When it works"
@@ -8700,6 +8838,9 @@ msgid "You may not have permission to view this page, or the server could not be
 msgstr ""
 
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
+msgstr ""
+
+msgid "You may not start every agent this flow runs"
 msgstr ""
 
 msgid "You may not start runs for another agent."

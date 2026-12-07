@@ -149,6 +149,20 @@ rehearsal parent: its rows run as `rehearsal` runs, so `agent/rehearsal.py`
 still decides what may happen. Rows needing a person are set aside and the
 driver moves on.
 
+**Flow stages** live in `collab/`: `flow_engine.py` fires stages and records
+outcomes, `flow_agent_stage.py` runs an agent stage, `flow_context.py` holds
+the run context (`stages.<id>`, placeholder rendering). Structured results are
+not batch-specific: any run whose context has a `result_request`
+(`agent/result_request.py`: fields and a label) gets `submit_result`, the one
+reminder nudge, and no `delegate_task` or `notify_owner`. Batch rows and
+agent stages both set it, and `enqueue_run` strips it, and the `flow_stage`
+marker, for every source except `batch`, `rehearsal` and `flow`. The
+after-commit hook in `RunRepository.transition` is a small run-end dispatcher keyed on
+context markers: `batch` goes to the batch driver, `flow_stage` to the flow
+engine, which records the outcome under a lock on the flow run and fires what
+is now due. A housekeeping sweep catches runs and approvals that ended without
+being recorded.
+
 ## Knowledge that follows source access
 
 Core never learns what a source's permissions mean. A connector hands over
