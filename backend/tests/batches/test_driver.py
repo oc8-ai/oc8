@@ -959,6 +959,57 @@ async def test_a_budget_stop_in_a_rehearsal_fails_the_trial_rows_left(
     assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "ready"
 
 
+async def test_a_run_a_budget_hard_stop_cancelled_puts_its_row_back(
+    app_session: AppSessionFactory,
+) -> None:
+    """Another agent's budget breach freezes the scope and cancels its queued
+    runs, the row's run among them before it was claimed. That is the
+    budget, not the row: the row goes back without using an attempt and the
+    batch pauses for the agent, instead of failing the row."""
+    from oc8.metering import trigger_budget_hard_stop
+
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        other = m.Agent(
+            tenant_id=agent.tenant_id, department_id=agent.department_id, name="Spender"
+        )
+        db.add(other)
+        await db.flush()
+        await trigger_budget_hard_stop(db, tenant_id=agent.tenant_id, breaching_agent=other)
+        kind = await db.scalar(
+            select(m.RunCancellation.cancellation_kind).where(m.RunCancellation.run_id == run.id)
+        )
+    assert kind == "budget_hard_stop"
+    # The worker's before-start check ends it with the kind.
+    await _end(
+        app_session,
+        run,
+        state=RunState.INTERRUPTED,
+        tokens=0,
+        extra={"cancellation_kind": "budget_hard_stop"},
+    )
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [(r.status, r.attempts, r.error) for r in rows] == [
+        ("queued", 0, None),
+        ("queued", 0, None),
+    ]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.AGENT_PAUSED)
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+    assert await _notifications(app_session, agent.tenant_id, "batch.finished") == []
+
+    await _set_agent(app_session, agent, **_UNPAUSED)
+    await _resume(app_session, agent.tenant_id, batch_id)
+    runs = await _runs(app_session, agent.tenant_id)
+    assert len(runs) == 2
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert (rows[0].status, rows[0].attempts, rows[0].agent_run_id) == ("running", 1, runs[1].id)
+    assert runs[1].idempotency_key == f"batch:{batch_id}:{rows[0].id}:2"
+
+
 async def test_a_real_approval_wait_survives_a_budget_paused_agent(
     app_session: AppSessionFactory,
 ) -> None:

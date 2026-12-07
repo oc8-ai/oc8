@@ -65,6 +65,9 @@ NO_CREATOR = "the batch's creator is no longer a member"
 AGENT_PAUSED = "agent_paused"
 AGENT_ARCHIVED = "The agent was archived"
 BUDGET_STOPPED = "The agent's budget is used up"
+#: The cancellation kind of a queued run a hard budget stop cancelled
+#: (`oc8.metering.budget.trigger_budget_hard_stop`).
+BUDGET_HARD_STOP = "budget_hard_stop"
 
 _TERMINAL_STATES = tuple(state.value for state in TERMINAL)
 _WAITING_STATES = (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
@@ -229,6 +232,17 @@ async def _stopped_by_budget(db: AsyncSession, run: m.AgentRun) -> bool:
         return False
     task = await db.get(m.Task, run.task_id, populate_existing=True)
     return task is not None and task.state == "budget_exceeded"
+
+
+async def _cancelled_by_budget(db: AsyncSession, run: m.AgentRun) -> bool:
+    """The run ended because a hard budget stop (`trigger_budget_hard_stop`)
+    cancelled it while it was queued: its cancellation says so."""
+    if run.state not in _TERMINAL_STATES:
+        return False
+    kind = await db.scalar(
+        select(m.RunCancellation.cancellation_kind).where(m.RunCancellation.run_id == run.id)
+    )
+    return kind == BUDGET_HARD_STOP
 
 
 async def _end_batch(
@@ -596,16 +610,21 @@ async def record_run(db: AsyncSession, run_id: uuid.UUID) -> None:
     assert run is not None
     row.agent_run_id = run.id
     ctx = run.context or {}
-    if await _stopped_by_budget(db, run):
-        # Not a person's wait: set aside, the row would wait for ever. Its run
-        # is stopped and the row starts over on a fresh run once the budget
-        # allows, without using up an attempt (`runs_started` still gives the
-        # next run a key of its own); a trial row just fails.
-        from oc8.runtime.cancellation import record_operator_cancel
+    parked_on_budget = await _stopped_by_budget(db, run)
+    if parked_on_budget or await _cancelled_by_budget(db, run):
+        # The budget's doing, not the row's: a run parked on a hard budget
+        # stop (nothing ever wakes it, so the row would wait for ever) is
+        # stopped; a run a hard stop elsewhere in its scope cancelled before
+        # it started has ended already. Either way the row starts over on a
+        # fresh run once the budget allows, without using up an attempt
+        # (`runs_started` still gives the next run a key of its own); a trial
+        # row just fails.
+        if parked_on_budget:
+            from oc8.runtime.cancellation import record_operator_cancel
 
-        await record_operator_cancel(
-            db, run=run, principal=None, actor_id=None, actor_type="system"
-        )
+            await record_operator_cancel(
+                db, run=run, principal=None, actor_id=None, actor_type="system"
+            )
         row.agent_run_id = None
         row.tokens += run_tokens(ctx.get("stepTimings") or [])
         if row.rehearsal:
