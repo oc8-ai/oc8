@@ -77,6 +77,36 @@ why something was last skipped (a message from another bot, say).
 The **hire wizard** offers the same triggers in its last step, once you have
 chosen the app's tools and a login for them in the Tools step.
 
+### Trigger conditions
+
+A trigger **From your apps** can have a condition: write it in plain words
+under **Only start if …**, for example "the mail is an order or a
+complaint" or "someone asks for a quote". When an event arrives, oc8 asks
+whether the event's description meets the condition before the agent
+starts:
+
+- **Yes, or not sure** — the run starts as usual.
+- **Clearly no** — no run starts. The trigger shows *Last skipped <time>:
+  Condition not met*, and that event is not asked about again. If another
+  trigger of the agent listens to the same event, that one gets its turn.
+
+A condition only ever filters, and it **fails open**: when the check is
+unsure, fails, finds no model, or takes too long, the run starts anyway. So
+never use a condition to keep something away from an agent — use its
+permissions and approvals for that. Only the short description of the event
+is judged (the same one the run gets), never attachments; an event without
+a description simply starts the run.
+
+The check is quick with a [decision model](../decision-models.md) and
+otherwise uses the agent's own model, which costs an LLM call per event.
+Events are checked against a time budget your administrator sets (by
+default 30 seconds per check of a mailbox, 5 seconds per message an app
+pushes); what is not checked by then starts its run unchecked.
+
+Copilot can set or change a condition too, and its card for the agent shows
+it as **Condition — Only if: …**. Schedules and webhook triggers have no
+condition.
+
 ## Web search
 
 Under **Configuration**, **Web search** decides whether the agent may search

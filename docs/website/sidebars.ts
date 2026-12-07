@@ -16,6 +16,7 @@ const sidebars: SidebarsConfig = {
         'user/governance-and-approvals',
         'user/agent-tests',
         'user/ui/agent-batches',
+        'user/decision-models',
       ],
     },
     {
