@@ -310,6 +310,11 @@ class FakeJmap:
             if "EmailSubmission/set" in self.refuse:
                 not_created[creation_id] = {"type": self.refuse["EmailSubmission/set"]}
                 continue
+            if spec.get("emailId") not in self.emails or spec.get("identityId") not in {
+                i.get("id") for i in self.identities
+            }:
+                not_created[creation_id] = {"type": "invalidProperties"}
+                continue
             self.submissions.append(spec)
             created[creation_id] = {"id": f"S{len(self.submissions)}", "undoStatus": "final"}
             ref = "#" + creation_id
@@ -1152,22 +1157,119 @@ def test_without_the_submission_capability_nothing_is_sent(
     assert wfake.uploads == []
 
 
-def test_a_refused_submission_is_a_clean_error_and_leaves_the_draft(
+def test_a_refused_submission_is_a_clean_error_and_removes_the_draft(
     jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
 ) -> None:
     wfake.refuse["EmailSubmission/set"] = "forbiddenFrom"
     with pytest.raises(mailbox.MailError) as raised:
         jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
     message = str(raised.value)
-    assert "not sent" in message and "forbiddenFrom" in message
+    assert "Nothing was sent" in message and "forbiddenFrom" in message
     assert "agent@example.test" in message
-    assert "Drafts" in message
+    assert "Drafts" not in message
     assert PASSWORD not in message
     assert raised.value.__cause__ is None and raised.value.__context__ is None
-    # The imported mail is still in Drafts, as the error says.
+    # The refusal is certain, so the imported mail is gone again.
+    assert not [e for e in wfake.emails.values() if "raw" in e]
+    assert wfake.calls[-1][0] == "Email/set" and "destroy" in wfake.calls[-1][1]
+    assert wfake.submissions == []
+
+
+def test_a_refused_submission_whose_draft_cannot_be_removed_says_where_it_is(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.refuse["EmailSubmission/set"] = "forbiddenToSend"
+    wfake.refuse["Email/set"] = "forbidden"
+    with pytest.raises(mailbox.MailError) as raised:
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    message = str(raised.value)
+    assert "Nothing was sent" in message and "'Drafts'" in message
     (stored,) = [e for e in wfake.emails.values() if "raw" in e]
     assert stored["mailboxIds"] == {"M6": True}
-    assert wfake.submissions == []
+
+
+def test_a_transport_error_on_submission_keeps_the_draft_and_says_the_outcome_is_unknown(
+    jmap_mail: ModuleType, mailbox: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    api = wfake.server.routes["/jmap/api"]
+
+    def broken_submission(handler: Any, request: Any) -> None:
+        if b"EmailSubmission/set" in request.body:
+            handler.reply(502, b"bad gateway")
+        else:
+            api(handler, request)
+
+    wfake.server.routes["/jmap/api"] = broken_submission
+    with pytest.raises(mailbox.MailError) as raised:
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    message = str(raised.value)
+    assert "may not have been sent" in message and "'Drafts'" in message
+    assert "look in the folder 'Sent'" in message
+    assert PASSWORD not in message
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    (stored,) = [e for e in wfake.emails.values() if "raw" in e]
+    assert stored["mailboxIds"] == {"M6": True}
+
+
+def test_an_unknown_outcome_without_a_sent_copy_does_not_point_at_sent(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap
+) -> None:
+    wfake._EmailSubmission_set = None  # type: ignore[assignment,method-assign]
+    acct = mailbox.Account.from_fields(wfake.login(sent_folder="-"))
+    with pytest.raises(mailbox.MailError) as raised:
+        jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    message = str(raised.value)
+    assert "may not have been sent" in message
+    assert "Sent" not in message and "keeps no copy" in message
+
+
+def test_a_failed_destroy_after_sending_without_a_copy_is_a_note(
+    jmap_mail: ModuleType, mailbox: ModuleType, g: Any, wfake: FakeJmap
+) -> None:
+    wfake.refuse["Email/set"] = "forbidden"
+    acct = mailbox.Account.from_fields(wfake.login(sent_folder="-"))
+    result = jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="b", guard=g)
+    assert result["status"] == "sent" and "sent_folder" not in result
+    assert result["note"] == (
+        "The mail was sent; this login keeps no copy, but the one in 'Drafts' could not be removed."
+    )
+
+
+def test_the_envelope_names_each_address_once(
+    jmap_mail: ModuleType, acct: Any, g: Any, wfake: FakeJmap
+) -> None:
+    jmap_mail.send(
+        acct,
+        to=["Bob <bob@example.com>", "carol@example.com"],
+        cc=["BOB@example.com"],
+        bcc=["Carol@Example.com", "dave@example.com"],
+        subject="s",
+        body="b",
+        guard=g,
+    )
+    assert rcpt_to(wfake) == ["bob@example.com", "carol@example.com", "dave@example.com"]
+
+
+def crlf_only(raw: bytes) -> bool:
+    return all(raw[i - 1 : i] == b"\r" for i in range(len(raw)) if raw[i : i + 1] == b"\n")
+
+
+def test_uploads_have_crlf_line_endings(
+    jmap_mail: ModuleType,
+    acct: Any,
+    g: Any,
+    wfake: FakeJmap,
+    make_mail: Callable[..., bytes],
+) -> None:
+    jmap_mail.send(acct, to=["bob@example.com"], subject="s", body="a\nb\n", guard=g)
+    jmap_mail.draft(acct, body="x\ny", to=["bob@example.com"], subject="d", guard=g)
+    wfake.add_raw("E1", make_mail(body="line one\nline two\n"))
+    jmap_mail.forward(acct, "E1", to=["bob@example.com"], body="see\nbelow", guard=g)
+    assert len(wfake.uploads) == 3
+    for raw in wfake.uploads:
+        assert b"\n" in raw and crlf_only(raw), raw[:200]
+    forwarded = parsed(wfake.uploads[2])
+    assert [p.get_content_type() for p in forwarded.iter_attachments()] == ["message/rfc822"]
 
 
 def test_a_submission_method_error_says_the_mail_may_not_have_been_sent(

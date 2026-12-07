@@ -766,9 +766,9 @@ def _import(writer: _Writer, msg: EmailMessage, mailbox_id: str, *, refused: str
     """Upload `msg` and keep it in `mailbox_id` as a read draft; its new
     mail id. `refused` is the error when the server will not keep it, its
     `{kind}` replaced by the reason."""
-    blob_id = jmap.upload(
-        writer.client, writer.session, writer.account_id, msg.as_bytes(), "message/rfc822"
-    )
+    # RFC 5322 lines end in CRLF; the server stores and sends what it gets.
+    data = msg.as_bytes(policy=msg.policy.clone(linesep="\r\n"))
+    blob_id = jmap.upload(writer.client, writer.session, writer.account_id, data, "message/rfc822")
     spec = {
         "blobId": blob_id,
         "mailboxIds": {mailbox_id: True},
@@ -821,7 +821,7 @@ def _submit(
     )
     envelope = {
         "mailFrom": {"email": account.from_address, "parameters": None},
-        "rcptTo": [{"email": address, "parameters": None} for address in recipients.everyone],
+        "rcptTo": [{"email": address, "parameters": None} for address in _once(recipients)],
     }
     submission: dict[str, Any] = {
         "accountId": writer.account_id,
@@ -838,6 +838,10 @@ def _submit(
     else:
         submission["onSuccessDestroyEmail"] = ["#s"]
     left = f"It is left in the folder {drafts_name!r}"
+    if isinstance(sent, tuple):
+        check = f"look in the folder {sent[1]!r} before sending it again."
+    else:
+        check = "this login keeps no copy of sent mail, so check before sending it again."
     failure: MailError | None = None
     answers: list[tuple[str, dict[str, Any]]] = []
     try:
@@ -845,22 +849,20 @@ def _submit(
             writer.client, writer.session, _SEND_USING, [("EmailSubmission/set", submission)]
         )
     except MailError as exc:
-        failure = MailError(
-            f"The mail may not have been sent: {exc} {left}; look in the Sent folder "
-            "before sending it again."
-        )
+        failure = MailError(f"The mail may not have been sent: {exc} {left}; {check}")
     if failure is not None:
         # Raised outside the handler: no cause and no context.
         raise failure
     result = _answer(answers, "EmailSubmission/set")
     kind = _set_error(result, "notCreated", "s")
     if kind is not None:
-        raise MailError(f"{_refusal(kind, account)} The mail was not sent. {left}.")
+        # A certain refusal: nothing went out, so the staged copy goes too.
+        raise MailError(f"{_refusal(kind, account)} Nothing was sent.{_unstage(writer, email_id)}")
     created = result.get("created")
     if not isinstance(created, dict) or "s" not in created:
         raise MailError(
             f"The JMAP server did not confirm sending, so the mail may not have been sent. "
-            f"{left}; look in the Sent folder before sending it again."
+            f"{left}; {check}"
         )
     out: dict[str, Any] = {
         "status": "sent",
@@ -881,16 +883,52 @@ def _submit(
                 f"it is still in {drafts_name!r}."
             )
     else:
-        if sent:
-            notes.append(sent)
         destroyed = moved.get("destroyed")
-        if not (isinstance(destroyed, list) and email_id in destroyed):
-            notes.append(
-                f"The mail was sent, but its copy could not be removed from {drafts_name!r}."
-            )
+        removed = isinstance(destroyed, list) and email_id in destroyed
+        if not sent:  # sent_folder "-": no copy wanted
+            if not removed:
+                notes.append(
+                    f"The mail was sent; this login keeps no copy, but the one in "
+                    f"{drafts_name!r} could not be removed."
+                )
+        else:
+            notes.append(sent)
+            if not removed:
+                notes.append(f"Its copy in {drafts_name!r} could not be removed, though.")
     if notes:
         out["note"] = " ".join(notes)
     return out
+
+
+def _once(recipients: Outgoing) -> list[str]:
+    """Each recipient address once (compared without case), in order: the
+    envelope names a mailbox once, however often the headers do."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for address in recipients.everyone:
+        if address.lower() not in seen:
+            seen.add(address.lower())
+            out.append(address)
+    return out
+
+
+def _unstage(writer: _Writer, email_id: str) -> str:
+    """Remove the mail imported for a send the server refused, best effort;
+    "" when it is gone, else where it was left, for the error."""
+    try:
+        _change(
+            writer.client,
+            writer.session,
+            writer.account_id,
+            email_id,
+            {"destroy": [email_id]},
+            "The server refused to delete the mail.",
+        )
+    except Exception:
+        drafts = _drafts(writer)
+        where = drafts[1] if drafts else "Drafts"
+        return f" Its unsent copy is left in the folder {where!r}."
+    return ""
 
 
 def _change(
@@ -1050,6 +1088,9 @@ def move(
     account: Account, mail_id: str, folder: str, *, guard: Guard | None = None
 ) -> dict[str, Any]:
     """Put the mail in `folder` and no other (JMAP keeps its id)."""
+    # Unlike IMAP, a JMAP mail may be in several mailboxes at once (labels,
+    # as on Fastmail): replacing `mailboxIds` takes it out of all of them,
+    # which is what "move" means on IMAP, where a mail is in one folder.
     mail_id = _mail_id(mail_id)
     client, session, account_id = _open(account, guard)
     target = _resolve(_fetch_folders(client, session, account_id), folder)
@@ -1082,6 +1123,10 @@ def mark_read(
 
 def delete(account: Account, mail_id: str, *, guard: Guard | None = None) -> dict[str, Any]:
     """Delete the mail for good (`Email/set destroy`), as IMAP's UID EXPUNGE."""
+    # A JMAP mail in several mailboxes is gone from all of them, where the
+    # IMAP tool expunges the one copy in the id's folder. The id names the
+    # mail, not a folder copy, so "for good" means everywhere (to be
+    # documented with the user docs).
     mail_id = _mail_id(mail_id)
     client, session, account_id = _open(account, guard)
     _change(
