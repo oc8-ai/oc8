@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -820,6 +821,17 @@ class ToolPackSpec(BaseModel):
     connections: list[ToolPackConnection] = []
 
 
+class ShownWhen(BaseModel):
+    """A field's visibility condition: shown only while a select field of the
+    same form has one of the listed values."""
+
+    model_config = ConfigDict(extra="forbid")
+    # Key of a select field declared earlier in the same form.
+    field: str
+    # The field is shown when that field's value is one of these.
+    any_of: list[str] = Field(min_length=1)
+
+
 class SetupFieldSpec(BaseModel):
     """One input rendered by the generic plugin setup surface."""
 
@@ -852,6 +864,10 @@ class SetupFieldSpec(BaseModel):
     # there is no separate value/label pair, so a plugin that wants a
     # human-friendly label puts it in `help` rather than here.
     options: list[str] = []
+    # Hide this field unless a select field declared before it has one of the
+    # listed values. A hidden field counts as not required, is not handed to a
+    # validator and is not guarded; a value stored for it is kept.
+    shown_when: ShownWhen | None = None
 
     @model_validator(mode="after")
     def _credential_kind_needs_a_type(self) -> SetupFieldSpec:
@@ -885,6 +901,39 @@ class SetupFieldSpec(BaseModel):
                 f"its own options {self.options!r}"
             )
         return self
+
+
+def field_shown(
+    field: SetupFieldSpec, values: Mapping[str, str], fields: Sequence[SetupFieldSpec]
+) -> bool:
+    """Whether `field` is shown for `values`. The controlling field's value is
+    the one given, else its default."""
+    cond = field.shown_when
+    if cond is None:
+        return True
+    controller = next((f for f in fields if f.key == cond.field), None)
+    value = (values.get(cond.field) or "").strip() or (controller.default if controller else "")
+    return value in cond.any_of
+
+
+def _check_shown_when(fields: Sequence[SetupFieldSpec]) -> None:
+    """Each `shown_when` must name a select field declared earlier."""
+    earlier: dict[str, SetupFieldSpec] = {}
+    for field in fields:
+        cond = field.shown_when
+        if cond is not None:
+            controller = earlier.get(cond.field)
+            if controller is None:
+                raise ValueError(
+                    f"field {field.key!r} has shown_when on {cond.field!r}, which is not "
+                    "a field declared earlier in the same form -- or is missing"
+                )
+            if controller.kind != "select":
+                raise ValueError(
+                    f"field {field.key!r} has shown_when on {cond.field!r}, which is not "
+                    "a select field"
+                )
+        earlier[field.key] = field
 
 
 class SetupMcpSpec(BaseModel):
@@ -1035,6 +1084,12 @@ class CredentialTypeSpec(BaseModel):
 
     @field_validator("fields")
     @classmethod
+    def _shown_when_names_a_select(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
+        _check_shown_when(v)
+        return v
+
+    @field_validator("fields")
+    @classmethod
     def _no_field_is_itself_a_credential(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
         # A credential type's OWN fields describe what IT stores (region,
         # access_key, ...) -- none of them can in turn point at ANOTHER
@@ -1091,6 +1146,13 @@ class PluginSetupSpec(BaseModel):
     description: str = ""
     submit_label: str = "Save & test"
     fields: list[SetupFieldSpec] = []
+
+    @field_validator("fields")
+    @classmethod
+    def _shown_when_names_a_select(cls, v: list[SetupFieldSpec]) -> list[SetupFieldSpec]:
+        _check_shown_when(v)
+        return v
+
     validation: SetupValidationSpec = SetupValidationSpec()
     mcp: SetupMcpSpec | None = None
     # Optional, like `mcp` above: only a plugin whose credentials ARE an OAuth

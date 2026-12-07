@@ -3439,6 +3439,8 @@ export interface PluginSetupField {
   // Only present (and only meaningful) when kind === "select": the fixed
   // choices, in order. Same snake_case-passthrough reasoning as above.
   options?: string[];
+  // Shown only while the select field `field` holds one of `any_of`.
+  shown_when?: { field: string; any_of: string[] } | null;
 }
 
 /** What the setup form provisioned besides the tool connection: the app login
@@ -3819,6 +3821,8 @@ export interface CredentialTypeFieldDTO {
   help: string;
   /** The fixed choices of a `select` field, in order. */
   options?: string[];
+  /** Shown only while the select field `field` holds one of `any_of`. */
+  shown_when?: { field: string; any_of: string[] } | null;
   // Each field is passed through from the owning capa's manifest as a raw
   // dict (see CredentialTypeDTO.fields on the backend), not through a
   // CamelModel -- so, like PluginSetupField's snake_case passthrough above,

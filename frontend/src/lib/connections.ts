@@ -19,6 +19,8 @@ export interface CredentialField {
   help?: string;
   /** The fixed choices of a `select` field, in order. */
   options?: string[];
+  /** Shown only while the select field `field` holds one of `any_of`. */
+  shown_when?: { field: string; any_of: string[] } | null;
   label_translations?: Record<string, string>;
   help_translations?: Record<string, string>;
   placeholder_translations?: Record<string, string>;

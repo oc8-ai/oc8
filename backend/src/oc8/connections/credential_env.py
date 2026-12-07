@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from oc8 import models as m
-from oc8.capas.manifest import CredentialTypeSpec
+from oc8.capas.manifest import CredentialTypeSpec, field_shown
 from oc8.credentials.service import keep_origins
 
 
@@ -82,9 +82,14 @@ def copied_missing(
         by_field.setdefault(field_key, []).append(env_name)
     env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
     secret_env = cfg.get("secret_env") if isinstance(cfg.get("secret_env"), dict) else {}
+    plain = {
+        key: str((env or {}).get(names[0]) or "")
+        for key, names in by_field.items()
+        if names[0] in (env or {})
+    }
     missing: list[str] = []
     for field in cred_type.fields:
-        if not field.required:
+        if not field.required or not field_shown(field, plain, cred_type.fields):
             continue
         targets = by_field.get(field.key, [field.key])
         if not any(

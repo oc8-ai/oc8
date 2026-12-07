@@ -2,7 +2,7 @@ import { KeyRound } from "lucide-react";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import { useDepartments, type PluginSetupSpec } from "@/lib/hooks";
 import { CredentialPicker } from "@/components/credential-picker";
-import { URL_PLACEHOLDER } from "@/components/connections/login-fields";
+import { URL_PLACEHOLDER, shownFields } from "@/components/connections/login-fields";
 import { RequiredMark } from "@/components/connections/required-mark";
 
 /** Generic field renderer for the declarative setup contract in a plugin
@@ -32,7 +32,7 @@ export function PluginSetupFields({
 
   return (
     <div className="space-y-3">
-      {setup.fields.map((field) => {
+      {shownFields(setup.fields, values).map((field) => {
         const fieldTranslations = setup.translations?.fields?.[field.key];
         const label = resolveTranslation(field.label, fieldTranslations?.label, lang);
         const help = field.help

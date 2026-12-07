@@ -30,6 +30,7 @@ from oc8.capas.manifest import (
     PluginSetupSpec,
     SetupFieldSpec,
     check_manifest_limits,
+    field_shown,
     http_api_login_in_base_url,
     parse_manifest,
 )
@@ -127,6 +128,8 @@ def validate_setup_values(
     if unknown:
         raise SetupValidationError(f"unknown setup fields: {', '.join(unknown)}")
     for field in setup.fields:
+        if not field_shown(field, values, setup.fields):
+            continue
         if field.required and not values.get(field.key, field.default).strip():
             raise SetupValidationError(f"setup field {field.key!r} is required")
     for alternative in setup.validation.any_of:

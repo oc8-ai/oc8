@@ -10,6 +10,13 @@ import { resolveTranslation } from "@/lib/i18n";
  *  URL got saved). */
 export const URL_PLACEHOLDER = "https://your-company.example.com";
 
+/** Show a field only while the select field `field` of the same form holds
+ *  one of `any_of`. Passed through from the manifest, so snake_case. */
+export interface ShownWhen {
+  field: string;
+  any_of: string[];
+}
+
 export interface LoginField {
   key: string;
   label: string;
@@ -17,8 +24,31 @@ export interface LoginField {
   required?: boolean;
   default?: string;
   placeholder?: string;
+  shown_when?: ShownWhen | null;
   label_translations?: Record<string, string>;
   placeholder_translations?: Record<string, string>;
+}
+
+/** Whether a field is shown for the form's values: the select it depends on
+ *  holds one of the listed values (its default while still unset). */
+export function fieldShown(
+  field: LoginField,
+  values: Readonly<Record<string, string>>,
+  fields: readonly LoginField[],
+): boolean {
+  const cond = field.shown_when;
+  if (!cond) return true;
+  const controller = fields.find((f) => f.key === cond.field);
+  const value = (values[cond.field] ?? "").trim() || controller?.default || "";
+  return cond.any_of.includes(value);
+}
+
+/** The fields to render for the form's values, in order. */
+export function shownFields<T extends LoginField>(
+  fields: readonly T[],
+  values: Readonly<Record<string, string>>,
+): T[] {
+  return fields.filter((f) => fieldShown(f, values, fields));
 }
 
 /** The placeholder a login field shows. */
@@ -49,7 +79,11 @@ export function emptyRequiredFields(
   { keepSecrets = false }: { keepSecrets?: boolean } = {},
 ): LoginField[] {
   return fields.filter(
-    (f) => f.required && !(keepSecrets && f.kind === "password") && !(values[f.key] ?? "").trim(),
+    (f) =>
+      f.required &&
+      fieldShown(f, values, fields) &&
+      !(keepSecrets && f.kind === "password") &&
+      !(values[f.key] ?? "").trim(),
   );
 }
 
@@ -62,6 +96,11 @@ export function urlFieldsWithoutScheme(
 ): LoginField[] {
   return fields.filter((f) => {
     const value = (values[f.key] ?? "").trim();
-    return f.kind === "url" && value !== "" && !/^https?:\/\/[^/\s]+/i.test(value);
+    return (
+      f.kind === "url" &&
+      value !== "" &&
+      fieldShown(f, values, fields) &&
+      !/^https?:\/\/[^/\s]+/i.test(value)
+    );
   });
 }
