@@ -41,7 +41,7 @@ def _has_column(conn: sa.Connection) -> bool:
     )
 
 
-def test_upgrade_counts_the_runs_given_so_far(pg_url: str) -> None:
+def test_upgrade_counts_the_runs_and_downgrade_keeps_keys_fresh(pg_url: str) -> None:
     engine = sa.create_engine(pg_url)
     module = _module()
     row_id = uuid.uuid4()
@@ -61,7 +61,21 @@ def test_upgrade_counts_the_runs_given_so_far(pg_url: str) -> None:
             runs = conn.execute(
                 sa.text("SELECT runs_started FROM agent_batch_row WHERE id = :i"), {"i": row_id}
             ).scalar()
+            # A row the budget gave an attempt back: fewer attempts than runs.
+            conn.execute(
+                sa.text("UPDATE agent_batch_row SET attempts = 1, runs_started = 3 WHERE id = :i"),
+                {"i": row_id},
+            )
+            module.downgrade()
+            attempts_after = conn.execute(
+                sa.text("SELECT attempts FROM agent_batch_row WHERE id = :i"), {"i": row_id}
+            ).scalar()
+            dropped = not _has_column(conn)
         conn.rollback()
     engine.dispose()
     assert gone
     assert runs == 2
+    # Downgraded, the key counts attempts again: it must not fall back onto
+    # a run already started.
+    assert attempts_after == 3
+    assert dropped

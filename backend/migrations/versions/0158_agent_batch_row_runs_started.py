@@ -7,7 +7,8 @@ back while its next run still needs a key of its own -- else the stopped run
 would be taken for the new one. Existing rows start with the runs they were
 given so far, which is `attempts`.
 
-Downgrading drops the column.
+Downgrading raises `attempts` to `runs_started` first (the key counts
+attempts again), then drops the column.
 
 Revision ID: 0158
 Revises: 0157
@@ -36,4 +37,14 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    # The run key counts `attempts` again once the column is gone: a row that
+    # was given attempts back must not fall back onto a key already used.
+    op.execute(
+        "DO $$ BEGIN "
+        "IF EXISTS (SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'agent_batch_row' "
+        "AND column_name = 'runs_started') THEN "
+        "UPDATE agent_batch_row SET attempts = GREATEST(attempts, runs_started); "
+        "END IF; END $$"
+    )
     op.execute("ALTER TABLE agent_batch_row DROP COLUMN IF EXISTS runs_started")
