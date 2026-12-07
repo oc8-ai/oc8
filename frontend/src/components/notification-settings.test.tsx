@@ -17,6 +17,7 @@ const settings = [
   { kind: "board.available", pushEnabled: true, messengerEnabled: true },
   { kind: "run.failed", pushEnabled: true, messengerEnabled: true },
   { kind: "approval.decided", pushEnabled: true, messengerEnabled: true },
+  { kind: "agent.message", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -37,6 +38,7 @@ describe("NotificationSettings", () => {
       settings[0],
       { kind: "run.failed", pushEnabled: false, messengerEnabled: true },
       settings[2],
+      settings[3],
     ]);
   });
 

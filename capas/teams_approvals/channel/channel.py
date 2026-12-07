@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid as _uuid
 from collections.abc import Mapping
@@ -434,6 +435,7 @@ class TeamsChannel:
         said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         activity = _activity_base(conv_ref)
         activity["text"] = f"{notice.title}\n\nDecided: {said}."
+        activity["textFormat"] = "plain"
         try:
             await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
         except Exception:
@@ -442,11 +444,33 @@ class TeamsChannel:
     async def say(self, external_id: str, text: str) -> None:
         conv_ref = json.loads(external_id)
         activity = _activity_base(conv_ref)
-        activity["text"] = text
+        # Plain text: Teams would otherwise render markdown, so a link an
+        # agent wrote could show a label that is not where it leads. The
+        # markdown a Copilot answer carries is turned into readable text.
+        activity["text"] = markdown_to_plain(text)
+        activity["textFormat"] = "plain"
         try:
             await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
         except Exception:
             logger.warning("could not send a Teams reply", exc_info=True)
+
+
+_MD_LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")
+_MD_EMPHASIS = re.compile(r"(\*\*|__)(.+?)\1", re.DOTALL)
+_MD_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)[ \t#]*$", re.MULTILINE)
+_MD_BULLET = re.compile(r"^([ \t]*)[*+][ \t]+", re.MULTILINE)
+
+
+def markdown_to_plain(text: str) -> str:
+    """A Copilot answer's markdown as readable plain text: a link shows its
+    real URL (`label (url)`), emphasis markers go, a heading is a plain line,
+    bullets become `- ` and line breaks stay."""
+    text = _MD_LINK.sub(
+        lambda m: f"{m.group(1)} ({m.group(2)})" if m.group(1) else m.group(2), text
+    )
+    text = _MD_EMPHASIS.sub(r"\2", text)
+    text = _MD_HEADING.sub(r"\1", text)
+    return _MD_BULLET.sub(r"\1- ", text)
 
 
 _TOKEN_URL_TEMPLATE = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"

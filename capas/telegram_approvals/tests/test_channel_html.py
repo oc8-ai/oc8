@@ -110,6 +110,33 @@ async def test_say_sends_html_parse_mode_with_converted_text() -> None:
     assert payload["chat_id"] == "123"
     assert payload["parse_mode"] == "HTML"
     assert payload["text"] == "<b>Danke</b> für das Ergebnis!"
+    # A link in a reply is never unfurled (an agent's notification can carry one).
+    assert payload["link_preview_options"] == {"is_disabled": True}
+
+
+@pytest.mark.asyncio
+async def test_say_never_links_an_at_handle() -> None:
+    """Telegram links `@handle` on its own; a zero-width joiner after its
+    `@` keeps a handle an agent wrote plain text. An email address stays
+    intact."""
+    from channel.channel import TelegramChannel
+
+    ch = TelegramChannel(token="t")
+    calls: list[dict[str, object]] = []
+
+    async def _fake_post(method: str, payload: dict[str, object]) -> dict[str, object]:
+        calls.append(payload)
+        return {}
+
+    ch._post = _fake_post  # type: ignore[method-assign]
+    await ch.say(
+        "123", "Ask @evil_bot, x@evil_bot, .@evil_bot, (@evil_bot) or anna.b+1@weber-bau.de"
+    )
+    [payload] = calls
+    assert payload["text"] == (
+        "Ask @\u200devil_bot, x@\u200devil_bot, .@\u200devil_bot, (@\u200devil_bot) "
+        "or anna.b+1@weber-bau.de"
+    )
 
 
 @pytest.mark.asyncio

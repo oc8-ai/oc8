@@ -30,6 +30,7 @@ SKILLS = {
     "outlook-meeting-reply": "Answer a meeting request in Outlook",
     "outlook-attachments": "Work with Outlook attachments",
     "outlook-clean-up": "Tidy up an Outlook mailbox",
+    "outlook-deadlines": "Watch deadlines in Outlook mail",
 }
 #: Tools each skill is built around; it must name them.
 CORE_TOOLS = {
@@ -39,6 +40,14 @@ CORE_TOOLS = {
     "outlook-follow-up": ["mail_list_messages", "mail_get_thread", "mail_flag"],
     "outlook-meeting-reply": ["calendar_check_free_busy", "calendar_respond_to_invite"],
     "outlook-attachments": ["mail_get_attachment", "mail_list_attachments"],
+    "outlook-deadlines": [
+        "mail_flag",
+        "mail_list_messages",
+        "mail_get_thread",
+        "mail_create_category",
+        "mail_categorize_many",
+        "mail_create_reply_draft",
+    ],
     "outlook-clean-up": [
         "mail_list_messages",
         "mail_list_folders",
@@ -299,3 +308,40 @@ def test_every_forward_a_skill_writes_out_passes_every_required_argument() -> No
     assert forwards
     for names in forwards:
         assert schema.required <= set(names), sorted(schema.required - set(names))
+
+
+def test_the_deadline_skill_flags_with_a_due_date_and_tells_itself_from_follow_up() -> None:
+    """A deadline in RECEIVED mail: flagged with its due date, open flags
+    listed, the thread checked for the person's reply. Their own sent mail
+    waiting for others stays with the follow-up skill."""
+    skill = _skills()["outlook-deadlines"]
+    text = skill.instruction
+    calls = _calls(text)
+    flags = [names for tool, names in calls if tool == "mail_flag"]
+    assert any({"messageId", "status", "dueDateTime"} <= set(names) for names in flags)
+    listings = [names for tool, names in calls if tool == "mail_list_messages"]
+    assert any("filter" in names for names in listings)
+    assert '"flagged": true' in text
+    for word in (
+        "Follow up on sent Outlook mail",
+        "Track deadlines",
+        "possible deadline",
+        # The core tool that reaches the person now (`agent.notify_owner`).
+        "notify_owner(",
+        # The mailbox holds the state: found again by conversation, stages
+        # as categories, and a draft is no answer.
+        "conversationId",
+        "mail_categorize_many(",
+        'mode="add"',
+        "oc8: erinnert-2d",
+        "oc8: erinnert-heute",
+        "oc8: erinnert-überfällig",
+        "isDraft",
+    ):
+        assert word in text, word
+    assert "Follow up on sent Outlook mail" in skill.description
+    assert any("never sent" in rule for rule in skill.guardrails)
+    # Never the replacing call on a person's mail: categories are only added.
+    assert "mail_categorize(" not in text
+    many = [names for tool, names in calls if tool == "mail_categorize_many"]
+    assert many and all("mode" in names for names in many)

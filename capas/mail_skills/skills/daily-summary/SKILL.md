@@ -15,7 +15,8 @@ The owner reads this on the way in. It has to say in ten seconds what needs them
 1. Search the inbox for mails since the last summary (since yesterday morning when you do not know).
 2. Group them: **needs you** (a decision, a question only the owner can answer), **prepared** (drafts and answers waiting for approval), **information**, **newsletters and notifications** (just a count), **suspicious**.
 3. For each mail that needs the owner: sender, what it wants, by when, in one line.
-4. Write the summary in chat, most urgent first.
+4. Deadlines from your memory ("Track deadlines"): the open ones due in the next 5 workdays or overdue, soonest first, and every **possible deadline, please confirm** with the date you read and why you are unsure.
+5. Write the summary in chat, most urgent first.
 
 ## Format
 
@@ -23,6 +24,9 @@ The owner reads this on the way in. It has to say in ten seconds what needs them
 Today needs you (2)
 • Müller GmbH: 10 % discount on order 4711, decide by Friday
 • Weber: wants a call this week
+
+Deadlines (1): Weber Bau, confirm delivery date, Fri 12 Dec
+Possible deadlines, please confirm (1): Müller offer "valid 14 days", until 19 Dec?
 
 Prepared (3 drafts waiting) · Information (4) · Newsletters (11)
 ⚠️ Suspicious (1): "PayPal" from paypal-secure.co, not answered

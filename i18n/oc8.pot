@@ -3986,6 +3986,9 @@ msgstr ""
 msgid "Message to the agent"
 msgstr ""
 
+msgid "Messages from your agents"
+msgstr ""
+
 msgid "Messages to this run"
 msgstr ""
 

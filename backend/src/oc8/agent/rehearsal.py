@@ -70,6 +70,7 @@ SIMULATED_CONTROL_TOOLS: frozenset[str] = frozenset(
         "enter_agent_mode",
         "fetch_url",
         "memory_write",
+        "notify_owner",
         "offer_direct_access",
         "propose_agent",
         "propose_board",

@@ -324,7 +324,7 @@ async def get_settings_list(
     dependencies=[Depends(unguarded(_UNGUARDED_REASON))],
 )
 async def put_settings(
-    # One entry per kind at most: there are three kinds.
+    # One entry per kind at most.
     body: Annotated[list[NotificationSettingDTO], Body(max_length=len(_KINDS))],
     principal: CurrentPrincipal,
     db: DbSession,

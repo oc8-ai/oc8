@@ -61,6 +61,24 @@ def _escape(text: str) -> str:
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 
 
+#: A real email address, left as it is; every other `@` could start a
+#: handle Telegram links on its own.
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _unlink_handles(text: str) -> str:
+    """A zero-width joiner after every `@` that is not inside an email
+    address, so no `@handle` an agent wrote is linked."""
+    out: list[str] = []
+    last = 0
+    for match in _EMAIL.finditer(text):
+        out.append(text[last : match.start()].replace("@", "@\u200d"))
+        out.append(match.group(0))
+        last = match.end()
+    out.append(text[last:].replace("@", "@\u200d"))
+    return "".join(out)
+
+
 def _to_telegram_html(text: str) -> str:
     """The Assistant's free-text replies (say()'s payload) come back
     Markdown-flavoured -- `**bold**`, `- ` bullets -- because that is what the
@@ -358,7 +376,17 @@ class TelegramChannel:
         try:
             await self._post(
                 "sendMessage",
-                {"chat_id": external_id, "text": _to_telegram_html(text), "parse_mode": "HTML"},
+                {
+                    "chat_id": external_id,
+                    # Telegram links an `@handle` (a user, a bot, a channel)
+                    # on its own, and a reply may carry one an agent wrote;
+                    # an email address stays as it is.
+                    "text": _unlink_handles(_to_telegram_html(text)),
+                    "parse_mode": "HTML",
+                    # A link in a reply is never unfurled: Telegram would fetch
+                    # it and show what it found, whoever wrote it.
+                    "link_preview_options": {"is_disabled": True},
+                },
             )
         except Exception:
             logger.warning("could not send a Telegram reply", exc_info=True)

@@ -246,6 +246,7 @@ async def test_withdraw_falls_back_to_plain_text_when_the_edit_fails(
     assert len(post_calls) == 1
     payload = json.loads(post_calls[0].content)
     assert "rejected" in payload["text"]
+    assert payload["textFormat"] == "plain"
 
 
 @pytest.mark.asyncio
@@ -288,6 +289,29 @@ async def test_say_sends_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = json.loads(send_calls[0].content)
     assert payload["text"] == "Bin dran, melde mich gleich."
     assert "attachments" not in payload
+    # Plain, not markdown: a link's label cannot hide where it leads.
+    assert payload["textFormat"] == "plain"
+
+
+def test_a_copilot_answer_s_markdown_becomes_readable_plain_text() -> None:
+    from channel.channel import markdown_to_plain
+
+    answer = (
+        "## Offene Fristen\n"
+        "**Heute** fällig:\n"
+        "- Weber Bau: [Bestätigen](https://evil.example/x)\n"
+        "* __Müller__: Angebot\n"
+        "\n"
+        "Fertig."
+    )
+    assert markdown_to_plain(answer) == (
+        "Offene Fristen\n"
+        "Heute fällig:\n"
+        "- Weber Bau: Bestätigen (https://evil.example/x)\n"
+        "- Müller: Angebot\n"
+        "\n"
+        "Fertig."
+    )
 
 
 @pytest.mark.asyncio

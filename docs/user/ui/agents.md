@@ -157,8 +157,8 @@ An agent with a Microsoft 365 connection can work with your Outlook mail
 beyond reading and sending. It can triage the inbox, flag and categorize
 mail, summarise a whole thread, reply, reply to all, forward, keep drafts and
 edit them, follow up on mail that got no answer, propose meeting times and
-work with attachments and tidy up the mailbox. Seven Outlook skills come with
-the connection; you do not assign them.
+work with attachments, tidy up the mailbox and watch deadlines. Eight
+Outlook skills come with the connection; you do not assign them.
 
 With the recommended guardrail preset ("Assist with approval") and in the
 personal mail assistant, anything that leaves the mailbox waits for approval;
@@ -169,6 +169,65 @@ its subject and attachments (for a draft also its text and links). If the mail w
 show, for example through the original's Reply-To address, the agent is
 stopped and nothing is sent. Drafts are the default; the agent sends only
 when you ask.
+
+## Deadlines in your mail
+
+The personal mail assistant watches for deadlines in the mail you receive:
+explicit ones ("bis 12.12.", "reply by Friday") and implied ones ("before
+the meeting on Tuesday", "offer valid for 14 days"). It turns each into a
+date in your time zone and keeps it. In Outlook the mail itself keeps it:
+the flag with that due date (so Outlook shows it), the category `oc8: Frist`,
+and one category per reminder sent (`oc8: erinnert-2d`, `oc8:
+erinnert-heute`, `oc8: erinnert-überfällig`); elsewhere the agent keeps one
+list in its memory. A deadline it is unsure of is not flagged (in Outlook it
+gets the category `oc8: Frist prüfen`): it appears in your daily summary as
+"possible deadline, please confirm".
+
+At 8:00 and 14:00 on workdays (your organisation's time zone; change it on
+the agent's triggers) it checks the open deadlines. One you have answered in
+the conversation (a sent mail; a draft does not count), or whose Outlook flag
+you completed, is closed. For the
+others it reminds you 2 workdays before, on the day, and once when overdue:
+what is due, from whom, when, a link to the mail and what is asked. The
+reminder reaches you as a notification (see below). When you ask for it, it
+also prepares a reply draft in the thread; it never sends one on its own.
+
+### A mail assistant hired before 0.50.0
+
+It keeps the triggers, mission and skills it was hired with; a newer template
+does not change an agent already hired, and there is no button that does.
+In Outlook the skill "Watch deadlines in Outlook mail" reaches it on its own.
+For the deadline check, open the agent and add a schedule trigger
+`0 8,14 * * 1-5` with the task "Deadline check: go through the open deadlines
+… (skill: Track deadlines)", assign the skill "Track deadlines", and add the
+deadline lines to the mission. Or hire the assistant again.
+
+## Notifications from your agents
+
+An agent can tell you something that cannot wait for you to open it: a
+deadline today, a draft that is ready. It appears under the bell and as a
+push notification, and on every messenger you have connected (your profile,
+"Messages from your agents" switches push and messenger off).
+
+- **Who gets it.** oc8 decides, never the agent: the owner of a personal
+  agent; otherwise the person the run works for; otherwise the department's
+  agent managers, with the agent's name before the title, links into oc8
+  only, and at most 5 a day for all of them together. With nobody to tell,
+  the agent puts it in its answer.
+- **Links.** A link opens oc8, or exactly a record the agent opened in that
+  run (for example the mail it read); nothing else. A title with a web
+  address or any dot in it is refused; in messenger and push text every dot
+  is shown as a dot leader (U+2024), so nothing becomes a link.
+- **Limits.** At most 20 a day per agent and person; the same message
+  twice within an hour arrives once.
+- **Messengers and push.** A messenger gets the title, the link and the text
+  with any web address in it removed. A messenger not cleared for the
+  content (its classification setting), and every channel when the agent
+  read restricted material, gets only "<agent>: Eine Nachricht wartet in
+  oc8." and a link to the bell. Telegram and WhatsApp show no link preview,
+  and Teams shows replies as plain text, every link with its address.
+- **The record.** The audit log notes that a notification went out and its
+  title, never its text; for a personal agent not even the title.
 
 ## Office documents
 

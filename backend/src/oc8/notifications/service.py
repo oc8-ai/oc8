@@ -30,7 +30,9 @@ from oc8.notifications import delivery
 
 logger = logging.getLogger(__name__)
 
-NotificationKind = Literal["board.available", "run.failed", "approval.decided"]
+NotificationKind = Literal["board.available", "run.failed", "approval.decided", "agent.message"]
+#: What an agent tells its person itself (`oc8.agent.notify_owner`).
+AGENT_MESSAGE: NotificationKind = "agent.message"
 #: `(en, de)`.
 Localized = tuple[str, str]
 
@@ -51,6 +53,9 @@ class _Staged:
     body: Localized
     link: str
     classification: str
+    messenger_text: str | None
+    neutral_text: str | None
+    push_body: str | None
     # The innermost SAVEPOINT open when staged (None: the root transaction).
     scope: SessionTransaction | None
 
@@ -66,8 +71,18 @@ async def notify(
     body: Localized,
     link: str,
     classification: str = "internal",
+    messenger_text: str | None = None,
+    neutral_text: str | None = None,
+    push_body: str | None = None,
 ) -> None:
     """Write one unread notification per member and stage its delivery.
+
+    `messenger_text` is what a messenger cleared for `classification` is
+    sent, in place of the German title and body. `neutral_text` is what a
+    messenger cleared below it is sent, and push's title when the
+    classification is above what push may carry (`delivery.PUSH_CEILING`):
+    words that say nothing of the content. Without it, a generic notice.
+    `push_body` is push's body in place of the German body, when cleared.
 
     A member who still has an unread notification of this `kind` about this
     `subject_id` gets that row refreshed (newer `created_at`, new text) rather
@@ -115,6 +130,9 @@ async def notify(
             body=body,
             link=link,
             classification=classification,
+            messenger_text=messenger_text,
+            neutral_text=neutral_text,
+            push_body=push_body,
             scope=sync.get_nested_transaction(),
         )
     )
@@ -135,6 +153,9 @@ def _start(item: _Staged) -> None:
             body=item.body,
             link=item.link,
             classification=item.classification,
+            messenger_text=item.messenger_text,
+            neutral_text=item.neutral_text,
+            push_body=item.push_body,
         )
     )
     _background_tasks.add(task)

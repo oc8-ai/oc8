@@ -616,6 +616,7 @@ _FILES = {
 _OUTLOOK = {
     "outlook-attachments": "Work with Outlook attachments",
     "outlook-clean-up": "Tidy up an Outlook mailbox",
+    "outlook-deadlines": "Watch deadlines in Outlook mail",
     "outlook-follow-up": "Follow up on sent Outlook mail",
     "outlook-meeting-reply": "Answer a meeting request in Outlook",
     "outlook-reply": "Reply in Outlook",

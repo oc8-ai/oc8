@@ -412,7 +412,12 @@ _CONTENT_WITHHELD = "I have a reply, but this channel isn't cleared for it -- ch
 
 
 async def tell_sender_gated(
-    impl: Any, external_id: str, text: str, classification: str = "internal"
+    impl: Any,
+    external_id: str,
+    text: str,
+    classification: str = "internal",
+    *,
+    withheld_text: str | None = None,
 ) -> None:
     """Like `tell_sender`, but for content that carries the same weight as an
     approval's `detail` -- gated by the channel's own `max_classification`,
@@ -427,10 +432,14 @@ async def tell_sender_gated(
     already applies, now applied consistently to this door too.
 
     `classification` is for a caller that does know better -- a member
-    notification about an approval carries that approval's own value."""
+    notification about an approval carries that approval's own value.
+
+    `withheld_text` is a caller's own neutral line for any channel (an agent
+    notification: the agent's name and the bell path, nothing the model
+    wrote); sent above the ceiling in place of the bare notice."""
     caps = impl.capabilities()
     if outranks(classification, caps.max_classification):
-        text = _CONTENT_WITHHELD
+        text = withheld_text or _CONTENT_WITHHELD
     await tell_sender(impl, external_id, text)
 
 

@@ -211,10 +211,10 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
         triggers: list[Any] = list(
             (await db.execute(select(m.Trigger).where(m.Trigger.agent_id == agent_id))).scalars()
         )
-        # The two scheduled runs (summary, follow-up) and the mail trigger of
-        # the capa the member chose.
+        # The three scheduled runs (summary, follow-up, deadline check) and
+        # the mail trigger of the capa the member chose.
         crons = sorted(t.cron_expression for t in triggers if t.kind == "cron")
-        assert crons == ["0 6 * * 1-5", "30 6 * * 1-5"]
+        assert crons == ["0 6 * * 1-5", "0 8,14 * * 1-5", "30 6 * * 1-5"]
         assert all(t.created_by_member_id == member_id for t in triggers)
         events = [t for t in triggers if t.kind == "event"]
         assert [(t.event_source, t.event_type) for t in events] == [("email", "mail.received")]
@@ -251,6 +251,7 @@ async def test_a_member_hires_the_mail_assistant_on_their_own_mailbox(
             "Daily summary",
             "Write in my style",
             "File a mail",
+            "Track deadlines",
         }
 
         # Safe by default: what leaves the mailbox waits for the owner,
