@@ -489,7 +489,10 @@ asked for before.
   whether the run acts for the member who owns the sign-in. A binding its
   owner confirmed may serve other members' runs, or runs that act for
   nobody; there the read tools still work, but `teams_send_chat_as_me` and
-  `teams_post_channel_as_me` refuse before calling Graph.
+  `teams_post_channel_as_me` refuse before calling Graph. A schedule or
+  trigger the owner set to act for them counts as the owner's own task, so
+  its writes work after approval; keep a Teams-bot trigger from acting for
+  its creator.
 - **Existing connections reconnect.** Someone who connected before this
   release keeps their mail, calendar and files as they are; for the Teams
   tools they connect again with the box ticked. Once a sign-in holds the

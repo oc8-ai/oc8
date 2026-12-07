@@ -327,9 +327,13 @@ Microsoft sign-in.
   to as the person.
 - **Only the person's own tasks write as them.** An agent bound to a
   person's account (a binding they confirmed) can also run for other
-  members, or for nobody (a schedule, a trigger). Those runs may still use
-  the read tools, but the two write tools refuse: only a task that acts for
-  the account's owner posts in their name.
+  members, or for nobody (a schedule or trigger that does not act for its
+  creator). Those runs may still use the read tools, but the two write tools
+  refuse: only a task that acts for the account's owner posts in their name.
+  A schedule or trigger the owner set to act for them counts as their own
+  task, so its writes work after approval. Do not let a Teams-bot trigger act
+  for its creator, or anyone who messages the bot can cause an approval
+  request to post as that person.
 - **One channel post as the person per task.** `teams_post_channel_as_me`
   names the team and channel by name as well as by id, and the bridge checks
   both. In a **shared channel**, people from other organisations are not
