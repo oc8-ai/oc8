@@ -13,11 +13,12 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 
 from mcp.types import Tool
 
-from . import mailbox
+from . import jmap_mail, mailbox
 from .mailbox import Account, MailError
 
 
@@ -37,10 +38,20 @@ def _account() -> Account:
     return Account.from_env(os.environ)
 
 
-async def _run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+def _mail(account: Account) -> ModuleType:
+    """The module that reads this login's mail: `jmap_mail` for JMAP,
+    `mailbox` for IMAP and POP3. Both have the same functions, arguments
+    and answers."""
+    return jmap_mail if account.incoming_protocol == "jmap" else mailbox
+
+
+async def _run(fn: str | Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run `fn` with the login in a thread. A name is looked up in the
+    login's module (`_mail`); a function is run as it is."""
     account = _account()
+    work = getattr(_mail(account), fn) if isinstance(fn, str) else fn
     try:
-        return await asyncio.to_thread(fn, account, *args, **kwargs)
+        return await asyncio.to_thread(work, account, *args, **kwargs)
     except MailError:
         raise
     except Exception as exc:
@@ -89,7 +100,7 @@ def _attachments(args: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def mail_list_folders(args: dict[str, Any]) -> Any:
-    return await _run(mailbox.list_folders)
+    return await _run("list_folders")
 
 
 async def mail_search(args: dict[str, Any]) -> Any:
@@ -97,7 +108,7 @@ async def mail_search(args: dict[str, Any]) -> Any:
     if not isinstance(limit, int):
         raise MailError("`limit` must be a number.")
     return await _run(
-        mailbox.search,
+        "search",
         folder=_text(args, "folder") or "INBOX",
         sender=_text(args, "from"),
         to=_text(args, "to"),
@@ -111,12 +122,12 @@ async def mail_search(args: dict[str, Any]) -> Any:
 
 
 async def mail_get(args: dict[str, Any]) -> Any:
-    return await _run(mailbox.get, _text(args, "id", required=True))
+    return await _run("get", _text(args, "id", required=True))
 
 
 async def mail_get_attachment(args: dict[str, Any]) -> Any:
     found = await _run(
-        mailbox.get_attachment,
+        "get_attachment",
         _text(args, "id", required=True),
         _text(args, "attachment_id", required=True),
     )
