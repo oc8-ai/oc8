@@ -218,17 +218,15 @@ def _budget_paused(agent: m.Agent) -> bool:
 
 
 async def _stopped_by_budget(db: AsyncSession, run: m.AgentRun) -> bool:
-    """The run waits on a hard budget stop, not for a person: its task says
-    so, or its agent is paused for its budget. Nothing ever wakes such a run
-    (raising the budget only un-pauses the agent)."""
-    if run.state != RunState.WAITING_FOR_APPROVAL.value:
+    """The run waits on a hard budget stop, not for a person: its own task
+    says so (`budget_exceeded`). Nothing ever wakes such a run (raising the
+    budget only un-pauses the agent). An agent paused for its budget says
+    nothing about this run: a row waiting for a real approval keeps waiting,
+    its card open."""
+    if run.state != RunState.WAITING_FOR_APPROVAL.value or run.task_id is None:
         return False
-    if run.task_id is not None:
-        task = await db.get(m.Task, run.task_id, populate_existing=True)
-        if task is not None and task.state == "budget_exceeded":
-            return True
-    agent = await db.get(m.Agent, run.agent_id, populate_existing=True)
-    return agent is not None and _budget_paused(agent)
+    task = await db.get(m.Task, run.task_id, populate_existing=True)
+    return task is not None and task.state == "budget_exceeded"
 
 
 async def _end_batch(

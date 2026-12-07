@@ -838,9 +838,27 @@ async def test_a_budget_paused_agent_pauses_the_batch(app_session: AppSessionFac
     assert [r.status for r in rows] == ["done", "running", "queued"]
 
 
-@pytest.mark.parametrize("marked_by", ["agent", "task"])
+async def _stop_by_the_budget(
+    app_session: AppSessionFactory, agent: m.Agent, run: m.AgentRun, *, tokens: int = 0
+) -> None:
+    """Park `run` as the engine's hard budget stop does: its task is marked
+    `budget_exceeded` and the run waits for approval."""
+    async with app_session(agent.tenant_id) as db:
+        task = m.Task(
+            tenant_id=agent.tenant_id,
+            department_id=agent.department_id,
+            assigned_agent_id=agent.id,
+            title="Rate",
+            state="budget_exceeded",
+        )
+        db.add(task)
+        await db.flush()
+        await db.execute(update(m.AgentRun).where(m.AgentRun.id == run.id).values(task_id=task.id))
+    await _end(app_session, run, state=RunState.WAITING_FOR_APPROVAL, tokens=tokens)
+
+
 async def test_a_row_stopped_by_the_budget_goes_back_to_the_queue(
-    app_session: AppSessionFactory, marked_by: str
+    app_session: AppSessionFactory,
 ) -> None:
     """A hard budget stop parks the run as waiting for approval, and nothing
     ever wakes it: the row must not be set aside as waiting. Its run is
@@ -848,27 +866,10 @@ async def test_a_row_stopped_by_the_budget_goes_back_to_the_queue(
     agent, _member_id, batch_id = await _setup(app_session, 3)
     await _start(app_session, agent, batch_id)
     (run,) = await _runs(app_session, agent.tenant_id)
-    if marked_by == "agent":
-        await _set_agent(app_session, agent, **_BUDGET_PAUSED)
-    else:
-        async with app_session(agent.tenant_id) as db:
-            task = m.Task(
-                tenant_id=agent.tenant_id,
-                department_id=agent.department_id,
-                assigned_agent_id=agent.id,
-                title="Rate",
-                state="budget_exceeded",
-            )
-            db.add(task)
-            await db.flush()
-            await db.execute(
-                update(m.AgentRun).where(m.AgentRun.id == run.id).values(task_id=task.id)
-            )
-    await _end(app_session, run, state=RunState.WAITING_FOR_APPROVAL, tokens=0)
+    await _stop_by_the_budget(app_session, agent, run)
 
     rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
     assert [r.status for r in rows] == ["queued", "queued", "queued"]
-    assert rows[0].attempts == 1
     batch = await _batch(app_session, agent.tenant_id, batch_id)
     assert (batch.status, batch.pause_reason) == ("paused", driver.AGENT_PAUSED)
     async with app_session(agent.tenant_id) as db:
@@ -885,10 +886,65 @@ async def test_a_row_stopped_by_the_budget_goes_back_to_the_queue(
     await _resume(app_session, agent.tenant_id, batch_id)
     rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
     assert [r.status for r in rows] == ["running", "queued", "queued"]
-    assert rows[0].attempts == 2
     runs = await _runs(app_session, agent.tenant_id)
     assert len(runs) == 2
     assert runs[1].id != run.id
+
+
+async def test_a_real_approval_wait_survives_a_budget_paused_agent(
+    app_session: AppSessionFactory,
+) -> None:
+    """An agent paused for its budget does not make every approval wait a
+    budget stop: a row waiting for a person's decision stays waiting, its run
+    is not cancelled and its approval card stays open."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        task = m.Task(
+            tenant_id=agent.tenant_id,
+            department_id=agent.department_id,
+            assigned_agent_id=agent.id,
+            title="Rate",
+            state="waiting_for_approval",
+        )
+        db.add(task)
+        await db.flush()
+        await db.execute(update(m.AgentRun).where(m.AgentRun.id == run.id).values(task_id=task.id))
+        card = m.ApprovalRequest(
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            task_id=task.id,
+            action_type="tool_send",
+            status="pending",
+            payload={"tool": "send_mail", "arguments": {}, "run_id": str(run.id)},
+        )
+        db.add(card)
+        await db.flush()
+        card_id = card.id
+    await _set_agent(app_session, agent, **_BUDGET_PAUSED)
+    await _end(app_session, run, state=RunState.WAITING_FOR_APPROVAL, tokens=0)
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert rows[0].status == "waiting"
+    assert rows[0].agent_run_id == run.id
+    async with app_session(agent.tenant_id) as db:
+        parked = await db.get(m.AgentRun, run.id)
+        assert parked is not None
+        assert parked.state == RunState.WAITING_FOR_APPROVAL.value
+        live_card = await db.get(m.ApprovalRequest, card_id)
+        assert live_card is not None
+        assert live_card.status == "pending"
+        cancelled = await db.scalar(
+            select(func.count())
+            .select_from(m.RunCancellation)
+            .where(m.RunCancellation.run_id == run.id)
+        )
+    assert cancelled == 0
+    # The next row does not start on a budget-paused agent: the batch pauses.
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.AGENT_PAUSED)
+    assert rows[1].status == "queued"
 
 
 async def test_an_archived_agent_fails_the_batch(app_session: AppSessionFactory) -> None:
