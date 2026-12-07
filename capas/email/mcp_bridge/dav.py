@@ -45,7 +45,7 @@ import defusedxml
 import defusedxml.ElementTree as SafeET
 
 from . import text_clean
-from .mailbox import Account, Guard, MailError
+from .mailbox import Account, Guard, MailError, is_plain_address
 from .webclient import MAX_REDIRECTS, Response, TooLarge, WebClient, https_url, scope_host
 
 DAV = "DAV:"
@@ -72,8 +72,7 @@ Kind = Literal["calendar", "addressbook"]
 _REDIRECTS = {301, 302, 303, 307, 308}
 _XML = {"Content-Type": "application/xml; charset=utf-8"}
 _STATUS = re.compile(r"HTTP/\d(?:\.\d)?\s+(\d{3})")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_COLOR = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
+COLOR = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
 _ETAG = re.compile(r"[\x21-\x7e]{1,256}")
 _COMPONENT = re.compile(r"[A-Z][A-Z0-9-]{0,40}")
 #: What a calendar without `supported-calendar-component-set` takes (RFC
@@ -574,12 +573,7 @@ def _addresses(prop: ET.Element | None) -> frozenset[str]:
         if text[:7].lower() != "mailto:":
             continue
         address = unquote(text[7:]).strip().lower()
-        if (
-            0 < len(address) <= 254
-            and address.count("@") == 1
-            and not _CONTROL.search(address)
-            and " " not in address
-        ):
+        if is_plain_address(address):
             found.add(address)
     return frozenset(found)
 
@@ -619,7 +613,7 @@ def _collection(response: DavResponse, kind: Kind) -> Collection:
         kind=kind,
         writable=writable,
         components=components,
-        color=color if _COLOR.fullmatch(color) else "",
+        color=color if COLOR.fullmatch(color) else "",
     )
 
 
@@ -646,8 +640,8 @@ def _segments(path: str) -> list[str] | None:
     """The decoded segments of `path`, or None when it is not plain: a
     segment starting with "." (dot segments and `..;` tricks), an empty one
     (but a trailing slash), an encoded slash or backslash, a ";" (path
-    parameters some servers strip), a "%" left after decoding, or a control
-    character.
+    parameters some servers strip), a "%" left after decoding, or a character
+    that is not printable (controls, hidden and directional characters).
 
     A name with a literal "%" (sent as `%25`) is therefore not supported: it
     is refused like a double-encoded slash, which it cannot be told from."""
@@ -666,7 +660,7 @@ def _segments(path: str) -> list[str] | None:
             not decoded
             or decoded.startswith(".")
             or any(c in decoded for c in "/\\%;")
-            or _CONTROL.search(decoded)
+            or not decoded.isprintable()
         ):
             return None
         out.append(decoded)

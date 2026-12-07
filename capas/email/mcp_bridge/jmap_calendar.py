@@ -42,8 +42,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import calendar as model
 from . import jmap, text_clean
 from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
+from .dav import COLOR
 from .jmap import AVAILABILITY, CALENDARS, CORE, PRINCIPALS, MethodError, Session
-from .mailbox import Account, Guard, MailError
+from .mailbox import Account, Guard, MailError, is_plain_address
 from .webclient import WebClient
 
 USING = [CORE, CALENDARS]
@@ -196,7 +197,9 @@ class JmapCalendar:
                 "id": c["id"],
                 "name": _one_line(c.get("name"))[:200],
                 "writable": _may_write(c),
-                "color": c["color"] if isinstance(c.get("color"), str) else None,
+                "color": c["color"]
+                if isinstance(c.get("color"), str) and COLOR.fullmatch(c["color"])
+                else None,
             }
             for c in self._subscribed()
         ]
@@ -228,19 +231,24 @@ class JmapCalendar:
                 }
                 queries.append(("CalendarEvent/query", query))
         ids: list[str] = []
+        # Ids that are not ours to give out (`_ID`): counted, never read.
+        skipped: set[str] = set()
         beyond = 0
         for name, answer in self._call(queries) if queries else []:
             if name != "CalendarEvent/query":
                 continue
-            got = [i for i in answer.get("ids") or [] if isinstance(i, str) and _ID.fullmatch(i)]
+            given = answer.get("ids")
+            given = given if isinstance(given, list) else []
+            got = [i for i in given if isinstance(i, str) and _ID.fullmatch(i)]
+            skipped.update(repr(i) for i in given if i not in got)
             ids += got
             total = answer.get("total")
-            if isinstance(total, int) and not isinstance(total, bool) and total > len(got):
-                beyond += total - len(got)
+            if isinstance(total, int) and not isinstance(total, bool) and total > len(given):
+                beyond += total - len(given)
         ids = list(dict.fromkeys(ids))
         notes: list[str] = []
         found_events: list[model.Event] = []
-        unreadable = 0
+        unreadable = len(skipped)
         if ids:
             own = self.own_addresses()
             listed = self._one("CalendarEvent/get", {"ids": ids, "properties": PROPERTIES})
@@ -350,7 +358,8 @@ class JmapCalendar:
             if finish is None:
                 finish = begin.astimezone(UTC) + max(length or timedelta(0), timedelta(0))
             start, end = begin, max(begin, finish)
-        organizer = _organizer_of(obj)
+        organizer_unclear = _organizer_unclear(obj)
+        organizer = "" if organizer_unclear else _organizer_of(obj)
         attendees: list[model.Attendee] = []
         resources: list[str] = []
         my_status: str | None = None
@@ -360,7 +369,7 @@ class JmapCalendar:
         for person in (people if isinstance(people, dict) else {}).values():
             if not isinstance(person, dict):
                 continue
-            if _conflicting(person) or (address := _address(person)) in seen:
+            if _conflicting(person) or _unclear(person) or (address := _address(person)) in seen:
                 # Which address would be written to is unclear, or one
                 # address is two participants: not shown, so not approved.
                 hidden += 1
@@ -410,6 +419,7 @@ class JmapCalendar:
             transparent=obj.get("freeBusyStatus") == "free",
             resources=tuple(resources),
             hidden_attendees=hidden,
+            organizer_unclear=organizer_unclear,
         )
 
     def availability(
@@ -780,11 +790,26 @@ def _sequence(obj: Mapping[str, Any]) -> int:
 
 
 def _mailto(value: Any) -> str:
-    """The address of a `mailto:` URI, lower-cased; "" otherwise."""
+    """The address of a `mailto:` URI, lower-cased, when it is a plain mail
+    address (`mailbox.is_plain_address`); "" otherwise."""
     if not isinstance(value, str) or value[:7].lower() != "mailto:":
         return ""
     address = value[7:].strip().lower()
-    return address if 0 < len(address) <= 254 and address.count("@") == 1 else ""
+    return address if is_plain_address(address) else ""
+
+
+def _bad_mailto(value: Any) -> bool:
+    """Whether `value` is a `mailto:` URI whose address is not a plain one."""
+    return isinstance(value, str) and value[:7].lower() == "mailto:" and not _mailto(value)
+
+
+def _unclear(person: Mapping[str, Any]) -> bool:
+    """Whether one of a participant's addresses is a `mailto:` that is not a
+    plain mail address: shown nowhere, it counts as hidden."""
+    send_to = person.get("sendTo")
+    return _bad_mailto(person.get("calendarAddress")) or (
+        isinstance(send_to, dict) and _bad_mailto(send_to.get("imip"))
+    )
 
 
 def _forms(person: Mapping[str, Any]) -> set[str]:
@@ -830,6 +855,21 @@ def _attending(person: Mapping[str, Any]) -> bool:
 def _is_owner(person: Any) -> bool:
     roles = person.get("roles") if isinstance(person, dict) else None
     return isinstance(roles, dict) and roles.get("owner") is True
+
+
+def _organizer_unclear(obj: Mapping[str, Any]) -> bool:
+    """Whether the organizer is given as a `mailto:` that is not a plain mail
+    address (in `organizerCalendarAddress`, `replyTo`, or an owner participant)."""
+    reply_to = obj.get("replyTo")
+    people = obj.get("participants")
+    return (
+        _bad_mailto(obj.get("organizerCalendarAddress"))
+        or (isinstance(reply_to, dict) and _bad_mailto(reply_to.get("imip")))
+        or (
+            isinstance(people, dict)
+            and any(isinstance(p, dict) and _is_owner(p) and _unclear(p) for p in people.values())
+        )
+    )
 
 
 def _organizer_of(obj: Mapping[str, Any]) -> str:

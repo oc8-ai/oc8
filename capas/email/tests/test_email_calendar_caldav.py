@@ -262,6 +262,21 @@ def test_the_servers_text_is_cleaned_of_hidden_and_control_characters(
     assert listed[0]["name"] == "Per sonal"
 
 
+def test_an_event_href_with_a_hidden_character_is_skipped_and_refused(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(PERSONAL + "a.ics", calendar_object(vevent("a", ":20261210T100000Z",
+               ":20261210T110000Z", "Plain")))  # fmt: skip
+    caldav.add(PERSONAL + "b\u202e.ics", calendar_object(vevent("b", ":20261210T120000Z",
+               ":20261210T130000Z", "Odd")))  # fmt: skip
+    result = calendar.list_events(cal_account, start="2026-12-10", end="2026-12-11", guard=loopback)
+    assert [e["subject"] for e in result["events"]] == ["Plain"]
+    assert "1 event(s) could not be read and are left out." in result["notes"]
+    for odd in ("b\u202e.ics", "b%E2%80%AE.ics"):
+        with pytest.raises(mailbox.MailError, match="not an event id"):
+            calendar.get_event(cal_account, ev_url(caldav, odd), guard=loopback)
+
+
 def test_get_event_reads_an_occurrence_of_a_series(
     calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:

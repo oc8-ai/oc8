@@ -612,6 +612,18 @@ def _is_address(value: str) -> bool:
     return bool(_ADDRESS.match(value))
 
 
+def is_plain_address(value: str) -> bool:
+    """Whether `value`, an address a server gave, is a plain mail address:
+    printable ASCII without spaces, exactly one `@`, and all of it `_ADDRESS`."""
+    return (
+        0 < len(value) <= 254
+        and value.isascii()
+        and value.isprintable()
+        and value.count("@") == 1
+        and _ADDRESS.fullmatch(value) is not None
+    )
+
+
 def _one_line(value: str, limit: int = 500) -> str:
     """A header value as one line: control characters (line breaks above all)
     become spaces, so a header cannot add lines to what the model reads."""

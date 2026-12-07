@@ -836,6 +836,93 @@ def test_respond_refuses_an_invitation_with_two_organizers(
     assert fake.sets() == []
 
 
+#: A right-to-left override, a tag character and a zero-width space.
+HIDDEN_CHARS = ["\u202e", "\U000e0041", "\u200b"]
+
+
+@pytest.mark.parametrize("char", HIDDEN_CHARS)
+def test_an_attendee_address_with_a_hidden_character_is_not_shown_and_blocks_writes(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    char: str,
+) -> None:
+    event = plain_meeting()
+    event["participants"]["bob"] = participant(f"bob@exa{char}mple.test", status="accepted")
+    fake.put("E1", event)
+    shown = calendar.get_event(acct, "E1", guard=g)
+    assert "bob@" not in json.dumps(shown, ensure_ascii=False)
+    assert shown["more_attendees"] == 1 and shown["resources"] == []
+    _refused_writes(calendar, mailbox, acct, g, "cannot be shown")
+    assert fake.sets() == []
+
+
+@pytest.mark.parametrize("char", HIDDEN_CHARS)
+def test_an_organizer_address_with_a_hidden_character_blocks_every_write(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    char: str,
+) -> None:
+    # The owner participant is this mailbox, but the organizer field is unclear.
+    fake.put("E1", plain_meeting(organizerCalendarAddress=f"mailto:agent@exa{char}mple.test"))
+    shown = calendar.get_event(acct, "E1", guard=g)
+    assert char not in json.dumps(shown, ensure_ascii=False)
+    assert shown["organizer"] == ""
+    _refused_writes(calendar, mailbox, acct, g, "organizer")
+    fake.put(
+        "I1",
+        invitation(
+            organizerCalendarAddress=f"mailto:bob@exa{char}mple.test",
+            replyTo={"imip": "mailto:bob@example.test"},
+        ),
+    )
+    with pytest.raises(mailbox.MailError, match="organizer"):
+        calendar.respond_to_invite(
+            acct, event_id="I1", response="accept", subject="Budget review",
+            start="2026-12-11T13:00Z", organizer="bob@example.test", guard=g,
+        )  # fmt: skip
+    assert fake.sets() == []
+
+
+def test_an_identity_address_with_a_hidden_character_is_not_ours(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.participant_identities.append(
+        {"id": "PI2", "name": "Agent", "calendarAddress": "mailto:boss@exa\u202emple.test"}
+    )
+    assert calendar.backend_for(acct, g).own_addresses() == {ME}
+
+
+def test_a_calendar_colour_must_be_a_hex_colour(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.calendars[1]["color"] = "red;\u202e background: url(x)"
+    colours = [c["color"] for c in calendar.list_calendars(acct, guard=g)]
+    assert colours == ["#3a87ad", None]
+
+
+def test_server_ids_with_other_characters_are_skipped(
+    calendar: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
+) -> None:
+    fake.calendars.append(
+        {"id": "C\u202e4", "name": "Odd", "color": None, "isSubscribed": True,
+         "myRights": dict(fake.calendars[0]["myRights"])}
+    )  # fmt: skip
+    assert [c["id"] for c in calendar.list_calendars(acct, guard=g)] == ["C1", "C2"]
+    fake.put("E1", meeting())
+    fake.put("E\u200b2", meeting(uid="m-2@x"))
+    result = calendar.list_events(
+        acct, start="2026-12-10", end="2026-12-11", calendar_id="C1", guard=g
+    )
+    assert [e["id"] for e in result["events"]] == ["E1"]
+    assert "1 event(s) could not be read and are left out." in result["notes"]
+
+
 def test_mail_participants_in_other_roles_are_shown_as_attendees(
     calendar: ModuleType, mailbox: ModuleType, fake: FakeJmapCalendar, acct: Any, g: Any
 ) -> None:

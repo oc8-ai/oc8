@@ -104,6 +104,10 @@ class Event:
     #: Attendees not shown: beyond `MAX_ATTENDEES_SHOWN`, or (JMAP) whose
     #: address is unclear or repeated.
     hidden_attendees: int = 0
+    #: The organizer is given as a `mailto:` address that is not a plain mail
+    #: address (hidden or control characters, say): `organizer` is then "",
+    #: and every write is refused.
+    organizer_unclear: bool = False
 
     def as_result(self, zone: ZoneInfo) -> dict[str, Any]:
         body, cut = self.body, False
@@ -130,6 +134,8 @@ class Event:
             result["body_truncated"] = True
         if self.hidden_attendees:
             result["more_attendees"] = self.hidden_attendees
+        if self.organizer_unclear:
+            result["organizer_unclear"] = True
         return result
 
 
@@ -487,6 +493,10 @@ RECURRING = (
     "cancelling recurring events is not supported here, so a wrong edit cannot "
     "move or cancel a whole series: change it in your calendar app."
 )
+UNCLEAR_ORGANIZER = (
+    "The organizer address of this event cannot be read, so it cannot be shown "
+    "for approval; handle this event in your calendar app."
+)
 NOT_ORGANIZER = (
     "You are not the organizer of this event, so you cannot change or cancel it; "
     "answer it with calendar_respond_to_invite instead."
@@ -604,7 +614,13 @@ def _invitees(backend: CalendarBackend, account: Account, values: Sequence[str])
     return tuple(a for a in checked if a not in own)
 
 
+def _refuse_unclear_organizer(event: Event) -> None:
+    if event.organizer_unclear:
+        raise MailError(UNCLEAR_ORGANIZER)
+
+
 def _require_organizer(event: Event, own: set[str]) -> None:
+    _refuse_unclear_organizer(event)
     if event.organizer and event.organizer not in own:
         raise MailError(NOT_ORGANIZER)
 
@@ -770,6 +786,7 @@ def respond_to_invite(
     zone = login_zone(account)
     comment = _written(comment, "comment", MAX_COMMENT_CHARS)
     event, version = backend.event(event_id)
+    _refuse_unclear_organizer(event)
     check_binding(
         event, backend.own_addresses(), zone, subject=subject, start=start, organizer=organizer
     )

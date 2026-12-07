@@ -26,14 +26,14 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from . import calendar as model
 from . import dav, ical, text_clean
 from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
 from .dav import CALDAV, Collection, DavHome, DavResponse, canonical
-from .mailbox import Account, Guard, MailError
+from .mailbox import Account, Guard, MailError, is_plain_address
 from .webclient import WebClient
 
 _CALENDAR_DATA = f"{{{CALDAV}}}calendar-data"
@@ -59,11 +59,22 @@ def _text(prop: ical.Prop | None, limit: int | None = _ONE_LINE) -> str:
 
 
 def _mailto(value: str) -> str:
-    """The address of a `mailto:` calendar user, lower-cased; "" otherwise."""
+    """The address of a `mailto:` calendar user, lower-cased, when it is a
+    plain mail address (`mailbox.is_plain_address`); "" otherwise."""
     if value[:7].lower() != "mailto:":
         return ""
     address = value[7:].strip().lower()
-    return address if 0 < len(address) <= 254 and address.count("@") == 1 else ""
+    return address if is_plain_address(address) else ""
+
+
+def _bad_mailto(value: str) -> bool:
+    """Whether `value` is a `mailto:` URI whose address is not a plain one."""
+    return value[:7].lower() == "mailto:" and not _mailto(value)
+
+
+def _plain_href(href: str) -> bool:
+    """Whether `href`, decoded, has only printable characters."""
+    return unquote(href).isprintable()
 
 
 def recurrence_key(prop: ical.Prop, zone: ZoneInfo, notes: list[str]) -> str:
@@ -160,7 +171,12 @@ class CalDavCalendar:
         needle = text.casefold()
         for collection in self._pick(home, calendar_id):
             for response in dav.report(client, collection.href, query):
-                if response.status != 200 or not _member_of(home, collection, response.href):
+                if response.status != 200:
+                    continue
+                if not _plain_href(response.href):
+                    unreadable += 1  # an id with hidden or control characters
+                    continue
+                if not _member_of(home, collection, response.href):
                     continue
                 try:
                     root = self._parse(response)
@@ -297,6 +313,9 @@ class CalDavCalendar:
         hidden = 0
         for prop in component.find("ATTENDEE"):
             email = _mailto(prop.value)
+            if not email and _bad_mailto(prop.value):
+                hidden += 1  # an address that cannot be shown as it is
+                continue
             if not email:
                 if len(resources) < model.MAX_ATTENDEES_SHOWN:
                     resources.append(text_clean.line(prop.value, _ONE_LINE))
@@ -324,6 +343,7 @@ class CalDavCalendar:
             location=_text(component.first("LOCATION")),
             body=_text(component.first("DESCRIPTION"), None),
             organizer=_mailto(organizer.value) if organizer is not None else "",
+            organizer_unclear=organizer is not None and _bad_mailto(organizer.value),
             attendees=tuple(attendees),
             my_status=my_status,
             status=status if status in _STATUS else "confirmed",

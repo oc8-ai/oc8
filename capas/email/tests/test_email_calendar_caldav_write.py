@@ -9,6 +9,7 @@ real Stalwart (`stalwart_server`, skipped without Docker)."""
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -654,6 +655,73 @@ def test_cancel_refuses_unseen_resources_and_hidden_attendees(
             attendees=[f"p{i}@example.test" for i in range(201)],
         )
     assert puts(caldav) == []
+
+
+#: A right-to-left override, a tag character and a zero-width space.
+HIDDEN_CHARS = ["\u202e", "\U000e0041", "\u200b"]
+
+
+@pytest.mark.parametrize("char", HIDDEN_CHARS)
+def test_an_attendee_address_with_a_hidden_character_is_not_shown_and_blocks_writes(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, char: str
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting(f"ATTENDEE;CN=Dave;PARTSTAT=ACCEPTED:mailto:dave@exa{char}mple.test"),
+    )
+    got = calendar.get_event(cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback)
+    assert "dave@" not in json.dumps(got, ensure_ascii=False)
+    assert got["more_attendees"] == 1 and got["resources"] == []
+    with pytest.raises(mailbox.MailError, match="cannot be shown"):
+        cancel(calendar, cal_account, caldav)
+    with pytest.raises(mailbox.MailError, match="cannot be shown"):
+        update(calendar, cal_account, caldav)
+    assert puts(caldav) == []
+
+
+@pytest.mark.parametrize("char", HIDDEN_CHARS)
+def test_an_organizer_address_with_a_hidden_character_blocks_every_write(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, char: str
+) -> None:
+    caldav.add(
+        PERSONAL + "i.ics",
+        calendar_object(
+            vevent(
+                "i-1",
+                ":20261211T130000Z",
+                ":20261211T140000Z",
+                "Budget review",
+                f"ORGANIZER:mailto:bob@exa{char}mple.test",
+                f"ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{ADDRESS}",
+            )
+        ),
+    )
+    got = calendar.get_event(cal_account, caldav.url(PERSONAL + "i.ics"), guard=loopback)
+    assert char not in json.dumps(got, ensure_ascii=False)
+    assert got["organizer"] == ""
+    with pytest.raises(mailbox.MailError, match="organizer"):
+        respond(calendar, cal_account, caldav, organizer="")
+    with pytest.raises(mailbox.MailError, match="organizer"):
+        respond(calendar, cal_account, caldav, organizer="bob@example.test")
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting().replace(
+            f'ORGANIZER;CN="Alice":mailto:{ADDRESS}'.encode(),
+            f"ORGANIZER:mailto:ali{char}ce@example.test".encode(),
+        ),
+    )
+    with pytest.raises(mailbox.MailError, match="organizer"):
+        cancel(calendar, cal_account, caldav)
+    with pytest.raises(mailbox.MailError, match="organizer"):
+        update(calendar, cal_account, caldav)
+    assert puts(caldav) == []
+
+
+def test_an_own_address_with_a_hidden_character_is_not_ours(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.addresses = [f"mailto:{ADDRESS}", "mailto:boss@exa\u202emple.test"]
+    assert calendar.backend_for(cal_account, loopback).own_addresses() == {ADDRESS}
 
 
 ALIAS = "alice.smith@example.test"
