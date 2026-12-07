@@ -166,6 +166,64 @@ async def test_delegate_task_is_only_offered_to_a_team_lead(
         assert "delegate_task" in captured[1]
 
 
+async def test_delegate_task_is_withheld_from_a_batch_row(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch row's work is the row's result: a sub-task would end outside it
+    (the lead's wake-up is another run), and a retried row would delegate
+    again. Even a team lead is not offered delegate_task there."""
+    from oc8.batches.context import batch_context
+
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    captured: list[list[str]] = []
+
+    async def capture(req: Any) -> CompletionResult:
+        captured.append([t.name for t in req.tools])
+        return CompletionResult(
+            text="done",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="fake",
+            model="fake",
+        )
+
+    class _Router:
+        complete = staticmethod(capture)
+
+        async def stream(self, req: Any) -> Any:
+            yield chunk_from_result(await capture(req))
+
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: _Router())
+
+    async with app_session(tenant) as db:
+        lead = await _make_agent(db, tenant, is_team_lead=True)
+        batch = m.AgentBatch(
+            id=uuid.uuid4(),
+            tenant_id=tenant,
+            agent_id=lead.id,
+            name="Leads",
+            instruction="Rate {{Company}}",
+            result_columns=[{"name": "Score", "description": "1 to 5", "type": "number"}],
+        )
+        row = m.AgentBatchRow(
+            id=uuid.uuid4(), tenant_id=tenant, batch_id=batch.id, row_index=0,
+            input={"Company": "Acme"}, rehearsal=False,
+        )  # fmt: skip
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=lead.id,
+            source="batch",
+            state="running",
+            context=batch_context(batch=batch, row=row),
+        )
+        db.add(run)
+        await db.flush()
+        await run_agent(db, agent=lead, task_text="Rate Acme", tenant_id=tenant, run_id=run.id)
+        assert "submit_result" in captured[0]
+        assert "delegate_task" not in captured[0]
+
+
 async def test_delegate_task_creates_a_queued_sub_run_without_publishing(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -265,11 +323,7 @@ async def test_delegate_task_is_denied_at_the_depth_limit(
         assert any("depth limit" in str(tc.get("result", "")) for tc in result.tool_calls)
 
         events = (
-            (
-                await db.execute(
-                    select(m.ActivityEvent).where(m.ActivityEvent.agent_id == lead.id)
-                )
-            )
+            (await db.execute(select(m.ActivityEvent).where(m.ActivityEvent.agent_id == lead.id)))
             .scalars()
             .all()
         )
@@ -306,11 +360,7 @@ async def test_non_depth_deny_at_the_cap_does_not_emit_a_depth_activity_event(
         assert any("itself" in str(tc.get("result", "")) for tc in result.tool_calls)
 
         events = (
-            (
-                await db.execute(
-                    select(m.ActivityEvent).where(m.ActivityEvent.agent_id == lead.id)
-                )
-            )
+            (await db.execute(select(m.ActivityEvent).where(m.ActivityEvent.agent_id == lead.id)))
             .scalars()
             .all()
         )

@@ -109,6 +109,20 @@ def test_offered_only_with_a_batch_context() -> None:
     assert submit_result_tool(None) is None
 
 
+def test_a_batch_row_is_never_offered_delegate_task() -> None:
+    """A row's work must end in its own run: a sub-task's outcome reaches the
+    lead in another run, and a retried row would hand it out again."""
+    lead = m.Agent(
+        id=uuid.uuid4(), tenant_id=uuid.uuid4(), department_id=uuid.uuid4(), is_team_lead=True
+    )
+    common: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
+    assert "delegate_task" in {t.name for t in offered_tools(lead, **common)}
+    tool = submit_result_tool(batch_of(_ctx()))
+    offered = {t.name for t in offered_tools(lead, **common, submit_result=tool)}
+    assert "submit_result" in offered
+    assert "delegate_task" not in offered
+
+
 async def _call(db: Any, tenant: Any, agent: Any, task: Any, run: Any, args: dict[str, Any]) -> str:
     out = await execute_control_tool(
         db, tenant_id=tenant, agent=agent, task=task,

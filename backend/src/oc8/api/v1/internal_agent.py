@@ -2787,14 +2787,19 @@ async def _step(
             # D1 through the shared Harness: the model tried to finish while
             # its own todo_write checklist still has open items.
             open_todos = [t for t in ctx.get("todos", []) if t.get("status") != "completed"]
-            # Fresh read: submit_result merged into the row mid-request.
-            await db.refresh(run, ["context"])
-            fresh_ctx = run.context if isinstance(run.context, dict) else {}
+            # Only a batch row looks for its result, with a fresh read:
+            # submit_result merged it into the row mid-request. Every other
+            # step skips the read.
+            result_missing = False
+            if batch_of(ctx) is not None:
+                await db.refresh(run, ["context"])
+                fresh_ctx = run.context if isinstance(run.context, dict) else {}
+                result_missing = RESULT_KEY not in fresh_ctx
             verdict = harness.may_finish(
                 open_todos,
                 can_continue=int(ctx["steps"]) < max_steps,
                 procedures=_active_procedures(active_skills),
-                result_missing=batch_of(fresh_ctx) is not None and RESULT_KEY not in fresh_ctx,
+                result_missing=result_missing,
             )
             if not verdict.ok:
                 note_tools(step_rec, 0)

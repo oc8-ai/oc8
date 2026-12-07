@@ -1873,7 +1873,8 @@ def offered_tools(
     read-only mode like a writing core tool.
 
     `submit_result` is `submit_result_tool(batch_of(run.context))`: only a run
-    whose context names a batch row is offered it.
+    whose context names a batch row is offered it, and such a run is never
+    offered delegate_task.
 
     `chat_mode` withholds what the mode would deny anyway (`oc8.chat.modes`):
     nothing at all for /ask and /summarise, and the writing core tools for
@@ -1949,7 +1950,10 @@ def offered_tools(
     # that door cannot answer.
     if not agent.is_tenant_assistant:
         offered.append(ASK_USER)
-    if is_team_lead:
+    # Never in a batch row (`submit_result` offered): a sub-task's outcome
+    # reaches the lead in another run, not the row's, and a retried row would
+    # hand the same work out again.
+    if is_team_lead and submit_result is None:
         offered.append(DELEGATE_TASK)
     if agent.is_tenant_assistant:
         # Only the Assistant is the one that talks to a human about how oc8

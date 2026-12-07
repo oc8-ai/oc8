@@ -398,6 +398,130 @@ async def test_step_offers_the_same_tools_as_the_in_process_engine(
 
 
 @pytest.mark.asyncio
+async def test_step_withholds_delegate_task_from_a_batch_row(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The isolated runtime offers a batch row what the in-process engine
+    does: submit_result, and no delegate_task even for a team lead -- a
+    sub-task's outcome would end in another run, not the row's. A row that
+    tries to finish without its result is reminded once."""
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+
+    from oc8 import models as m
+    from oc8.batches.context import batch_context
+    from oc8.main import create_app
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        lead, _mate, run = await _seed_lead_with_mate_and_skill(db, tenant)
+        batch = m.AgentBatch(
+            id=uuid.uuid4(),
+            tenant_id=tenant,
+            agent_id=lead.id,
+            name="Leads",
+            instruction="Rate {{Company}}",
+            result_columns=[{"name": "Score", "description": "1 to 5", "type": "number"}],
+        )
+        row = m.AgentBatchRow(
+            id=uuid.uuid4(), tenant_id=tenant, batch_id=batch.id, row_index=0,
+            input={"Company": "Acme"}, rehearsal=False,
+        )  # fmt: skip
+        run.source = "batch"
+        run.context = batch_context(batch=batch, row=row)
+        await db.flush()
+        lead_id, run_id = lead.id, run.id
+
+    seen: dict[str, Any] = {"calls": 0}
+
+    async def fake_complete(*args: object, **kw: object) -> CompletionResult:
+        seen["tools"] = kw["tools"]
+        seen["calls"] += 1
+        return CompletionResult(
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
+        )
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(fake_complete)
+    )
+    token = _agent_token(tenant, lead_id, run_id)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/internal/agent/{run_id}/step",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, r.text
+
+    offered = {t.name for t in seen["tools"]}
+    assert "submit_result" in offered
+    assert "delegate_task" not in offered
+    # Finishing without a result: reminded once, then it may end.
+    assert seen["calls"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_step_outside_a_batch_never_rereads_the_run_to_finish(
+    app_session: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fresh read before finishing looks for a submitted result: only a
+    batch row has one to look for, so no other step pays for it."""
+    from asgi_lifespan import LifespanManager
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from oc8.main import create_app
+    from oc8.modelrouter.types import CompletionResult, Usage
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:  # type: ignore[operator]
+        lead, _mate, run = await _seed_lead_with_mate_and_skill(db, tenant)
+        lead_id, run_id = lead.id, run.id
+
+    async def fake_complete(*args: object, **kw: object) -> CompletionResult:
+        return CompletionResult(
+            text="fertig",
+            tool_calls=[],
+            usage=Usage(tokens_in=1, tokens_out=1),
+            stop_reason="stop",
+            provider="ollama",
+            model="m",
+        )
+
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback", _as_stream(fake_complete)
+    )
+    rereads: list[Any] = []
+    real_refresh = AsyncSession.refresh
+
+    async def spying_refresh(self: AsyncSession, instance: Any, *args: Any, **kw: Any) -> None:
+        names = args[0] if args else kw.get("attribute_names")
+        if names == ["context"]:
+            rereads.append(instance)
+        await real_refresh(self, instance, *args, **kw)
+
+    monkeypatch.setattr(AsyncSession, "refresh", spying_refresh)
+    token = _agent_token(tenant, lead_id, run_id)
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                f"/api/v1/internal/agent/{run_id}/step",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["done"] is True, r.text
+    assert rereads == []
+
+
+@pytest.mark.asyncio
 async def test_step_withholds_write_output_file_from_a_real_runtime_plugin(
     app_session: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
