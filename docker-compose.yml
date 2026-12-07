@@ -50,6 +50,12 @@ x-backend-env: &backend-env
   OC8_OUTBOUND_ALLOWED_PRIVATE: ${OC8_OUTBOUND_ALLOWED_PRIVATE:-}
   # The same for the Email capa's tools (they see only OC8_MCP_* variables).
   OC8_MCP_EMAIL_ALLOWED_PRIVATE: ${OC8_MCP_EMAIL_ALLOWED_PRIVATE:-}
+  # Self-hosted decision model servers approved as local, and the limits on
+  # checking trigger conditions (see .env.example, "Decision models").
+  OC8_DECISION_LOCAL_ENDPOINTS: ${OC8_DECISION_LOCAL_ENDPOINTS:-}
+  OC8_DECISION_MAX_CONCURRENCY: ${OC8_DECISION_MAX_CONCURRENCY:-4}
+  OC8_DECISION_POLL_BUDGET_S: ${OC8_DECISION_POLL_BUDGET_S:-30}
+  OC8_DECISION_PUSH_BUDGET_S: ${OC8_DECISION_PUSH_BUDGET_S:-5}
   # Platform default web search for every organisation (see .env.example):
   # the bundled `searxng` service below, unless .env names another provider
   # or switches it off (OC8_WEB_SEARCH_PROVIDER=off).
