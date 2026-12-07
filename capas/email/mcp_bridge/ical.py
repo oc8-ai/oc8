@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
-from .mailbox import MailError, _is_address, time_zone
+from .mailbox import _ADDRESS, MailError, time_zone
 
 MAX_BYTES = 1024 * 1024
 MAX_DEPTH = 8
@@ -57,6 +57,11 @@ _LINE_BAD = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 # Never in a parameter value we build: controls (C0, DEL, C1), the Unicode
 # line and paragraph separators, and the quote that would end the value.
 _WRITE_BAD = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029"]')
+# Never in a value or parameter value we write anew: the above, C1 controls
+# and the Unicode line and paragraph separators. A line read from a server
+# and left unchanged is written back as it was.
+_RENDER_BAD = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
+_UNFOLD = re.compile(rb"\r?\n[ \t]")
 _NEWLINE = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 _TEXT_STRIP = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 _VALUE_STRIP = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -115,21 +120,23 @@ def _size(limit: int) -> str:
     return f"{limit // mb} MB" if limit % mb == 0 else f"{limit} bytes"
 
 
-def _lines(text: str) -> list[tuple[int, str]]:
-    """Unfolded logical lines with the number of the physical line each
-    starts on. CRLF or bare LF ends a line; a leading space or tab
-    continues the line before."""
+def _lines(data: bytes) -> list[tuple[int, str]]:
+    """Unfolded logical lines, numbered from 1. CRLF or bare LF ends a
+    line; a leading space or tab continues the line before. Folds are
+    removed from the bytes in one pass before decoding, which takes linear
+    time however often a line is folded and also joins a fold that splits
+    a UTF-8 sequence."""
+    try:
+        text = _UNFOLD.sub(b"", data).decode("utf-8")
+    except UnicodeDecodeError:
+        raise MailError("The calendar or contact data is not valid UTF-8.") from None
     lines: list[tuple[int, str]] = []
-    for number, physical in enumerate(text.split("\n"), start=1):
-        if physical.endswith("\r"):
-            physical = physical[:-1]
-        if physical[:1] in (" ", "\t"):
-            if not lines:
-                raise _invalid(number)
-            start, line = lines[-1]
-            lines[-1] = (start, line + physical[1:])
-        elif physical:
-            lines.append((number, physical))
+    for line in text.removeprefix("\ufeff").split("\n"):
+        line = line.removesuffix("\r")
+        if line[:1] in (" ", "\t"):
+            raise _invalid(len(lines) + 1)  # a continuation with nothing before it
+        if line:
+            lines.append((len(lines) + 1, line))
     return lines
 
 
@@ -184,14 +191,9 @@ def parse(data: bytes, *, max_bytes: int) -> Component:
         raise MailError(f"The calendar or contact data is larger than {_size(max_bytes)}.")
     if b"\x00" in data:
         raise MailError("The calendar or contact data is not valid (it contains a NUL byte).")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise MailError("The calendar or contact data is not valid UTF-8.") from None
-    text = text.removeprefix("\ufeff")
     root: Component | None = None
     stack: list[Component] = []
-    for number, line in _lines(text):
+    for number, line in _lines(data):
         prop = _parse_line(line, number)
         if prop.name in ("BEGIN", "END"):
             if prop.params or not _COMPONENT.fullmatch(prop.value):
@@ -243,12 +245,12 @@ def _render(prop: Prop) -> str:
             continue
         written = []
         for value in values:
-            if '"' in value or _LINE_BAD.search(value):
+            if '"' in value or _RENDER_BAD.search(value):
                 raise _unwritable("a parameter value has a quote or a control character")
             bare = name != "CN" and _BARE.fullmatch(value)
             written.append(value if bare else f'"{value}"')
         parts.append(f";{name}={','.join(written)}")
-    if _LINE_BAD.search(prop.value):
+    if _RENDER_BAD.search(prop.value):
         raise _unwritable("a value has a control character")
     return "".join(parts) + ":" + prop.value
 
@@ -354,7 +356,7 @@ def address_prop(name: str, email: str, cn: str = "", **params: str) -> Prop:
     """An ORGANIZER or ATTENDEE: `mailto:<email>`, with the display name as
     a quoted CN. The address must be a plain mail address; a name with a
     quote or a control character is refused."""
-    if not _is_address(email):
+    if _WRITE_BAD.search(email) or not _ADDRESS.fullmatch(email):
         raise MailError("A calendar address is not a valid email address.")
     result: dict[str, list[str]] = {}
     if cn:
@@ -416,7 +418,7 @@ def to_datetime(
         elif notes is not None:
             note = (
                 "Some times use a time zone that is not an IANA name; "
-                f"they were read in {default_zone.key}."
+                f"they were read in {default_zone.key or str(default_zone)}."
             )
             if note not in notes:
                 notes.append(note)

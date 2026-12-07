@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import random
 import re
+import time
+import zoneinfo
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -395,6 +398,10 @@ def test_address_prop_refuses_a_bad_cn(ical: ModuleType, mailbox: ModuleType, cn
         "a@b.c;RSVP=TRUE",
         'a"@b.c',
         "a@b.c:x",
+        "bob@example.org\n",
+        "bob@example.org\r",
+        "bob@exam\x01ple.org",
+        "bob@example.org\u2028",
     ],
 )
 def test_address_prop_refuses_a_bad_address(
@@ -420,6 +427,37 @@ def test_serialize_refuses_what_cannot_be_written(
 ) -> None:
     with pytest.raises(mailbox.MailError):
         ical.serialize(_event(ical, ical.Prop(*prop)))
+
+
+@pytest.mark.parametrize(
+    "prop",
+    [
+        ("SUMMARY", {}, "a\x85b"),
+        ("SUMMARY", {}, "a\u2028b"),
+        ("SUMMARY", {}, "a\u2029b"),
+        ("SUMMARY", {"CN": ["a\x9fb"]}, "a"),
+        ("SUMMARY", {"CN": ["a\u2028b"]}, "a"),
+    ],
+)
+def test_serialize_refuses_c1_and_separators_in_new_lines(
+    ical: ModuleType, mailbox: ModuleType, prop: tuple[str, dict[str, list[str]], str]
+) -> None:
+    with pytest.raises(mailbox.MailError):
+        ical.serialize(_event(ical, ical.Prop(*prop)))
+
+
+def test_unchanged_server_lines_with_c1_and_separators_pass(ical: ModuleType) -> None:
+    data = _ics(
+        "BEGIN:VEVENT",
+        'X-ODD;X-P="p\x85\u2029":v\u2028w\x9f',
+        "SUMMARY:a\u2028b",
+        "END:VEVENT",
+    )
+    root = ical.parse(data, max_bytes=ical.MAX_BYTES)
+    assert ical.serialize(root) == data
+    root.props[0].value = "changed"
+    with pytest.raises(Exception, match="cannot be written"):
+        ical.serialize(root)
 
 
 def test_serialize_refuses_a_bad_component_name(ical: ModuleType, mailbox: ModuleType) -> None:
@@ -524,6 +562,32 @@ def test_size_cap(ical: ModuleType, mailbox: ModuleType) -> None:
         ical.parse(fits + b"\r\n", max_bytes=ical.MAX_BYTES)
     with pytest.raises(mailbox.MailError):
         ical.parse(VCARD4, max_bytes=50)
+
+
+def test_unfolding_takes_linear_time(ical: ModuleType) -> None:
+    rng = random.Random(1)
+    head, tail = b"BEGIN:VCARD\r\nNOTE:", b"\r\nEND:VCARD\r\n"
+    pieces, size, chars = [], len(head) + len(tail), 0
+    while True:
+        piece = b"a\r\n " if rng.random() < 0.5 else b"ab\r\n "
+        if size + len(piece) > MB:
+            break
+        pieces.append(piece)
+        size += len(piece)
+        chars += len(piece) - 3
+    data = head + b"".join(pieces) + tail
+    assert len(data) <= MB
+    began = time.perf_counter()
+    card = ical.parse(data, max_bytes=ical.MAX_BYTES)
+    assert time.perf_counter() - began < 2.0  # was ~8 s when unfolding was quadratic
+    assert len(card.first("NOTE").value) == chars
+
+
+def test_a_fold_inside_a_utf8_sequence_parses(ical: ModuleType) -> None:
+    data = b"BEGIN:VCARD\r\nFN:Ren\xc3\r\n \xa9 Dupont\r\nEND:VCARD\r\n"
+    card = ical.parse(data, max_bytes=ical.MAX_BYTES)
+    assert ical.text_value(card.first("FN")) == "Ren\u00e9 Dupont"
+    assert _unfold(ical.serialize(card)) == _unfold(data)
 
 
 def test_a_utf8_bom_is_ignored(ical: ModuleType) -> None:
@@ -641,3 +705,23 @@ def test_utc_stamp(ical: ModuleType, mailbox: ModuleType) -> None:
     assert ical.utc_stamp(datetime(2026, 12, 1, 0, 0, tzinfo=UTC)) == "20261201T000000Z"
     with pytest.raises(mailbox.MailError):
         ical.utc_stamp(datetime(2026, 12, 1))
+
+
+def test_fallback_note_names_a_zone_without_a_key(ical: ModuleType) -> None:
+    path = next(
+        (
+            Path(d) / "Europe" / "Berlin"
+            for d in zoneinfo.TZPATH
+            if (Path(d) / "Europe" / "Berlin").is_file()
+        ),
+        None,
+    )
+    if path is None:
+        pytest.skip("no system tz database")
+    with path.open("rb") as f:
+        zone = ZoneInfo.from_file(f)
+    assert zone.key is None
+    notes: list[str] = []
+    _dt(ical, 'DTSTART;TZID="W. Europe Standard Time":20261214T090000', zone=zone, notes=notes)
+    assert "None" not in notes[0]
+    assert str(zone) in notes[0]
