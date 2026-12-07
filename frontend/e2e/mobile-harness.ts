@@ -26,10 +26,28 @@ function freePort(): Promise<number> {
   });
 }
 
-async function waitUntilServed(url: string, vite: ChildProcess, ms: number): Promise<void> {
+/** The last `max` characters vite wrote, kept so a failed start can say why. */
+function keepTail(vite: ChildProcess, max = 4000): () => string {
+  let tail = "";
+  const keep = (chunk: Buffer) => {
+    tail = (tail + chunk.toString()).slice(-max);
+  };
+  vite.stdout?.on("data", keep);
+  vite.stderr?.on("data", keep);
+  return () => tail.trim();
+}
+
+async function waitUntilServed(
+  url: string,
+  vite: ChildProcess,
+  ms: number,
+  output: () => string,
+): Promise<void> {
   const until = Date.now() + ms;
   while (Date.now() < until) {
-    if (vite.exitCode !== null) throw new Error(`vite dev exited with ${vite.exitCode}`);
+    if (vite.exitCode !== null) {
+      throw new Error(`vite dev exited with ${vite.exitCode}:\n${output()}`);
+    }
     try {
       if ((await fetch(url)).ok) return;
     } catch {
@@ -37,7 +55,7 @@ async function waitUntilServed(url: string, vite: ChildProcess, ms: number): Pro
     }
     await new Promise((r) => setTimeout(r, 250));
   }
-  throw new Error(`vite dev did not serve ${url} within ${ms} ms`);
+  throw new Error(`vite dev did not serve ${url} within ${ms} ms:\n${output()}`);
 }
 
 /** `vite dev` compiles each module on its first request, which takes the
@@ -61,12 +79,14 @@ export const test = base.extend<object, { appURL: string }>({
       const port = await freePort();
       const vite = spawn("npx", ["vite", "dev", "--port", String(port), "--strictPort"], {
         cwd: FRONTEND,
-        stdio: "ignore",
+        // Read, not ignored: a server that fails to start says why in the error.
+        stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });
+      const output = keepTail(vite);
       const url = `http://localhost:${port}`;
       try {
-        await waitUntilServed(url, vite, 90_000);
+        await waitUntilServed(url, vite, 90_000, output);
         await warmUp(browser, url);
         await use(url);
       } finally {
