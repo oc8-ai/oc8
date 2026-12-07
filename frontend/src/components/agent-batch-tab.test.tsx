@@ -34,6 +34,7 @@ const aBatch = (over: Partial<AgentBatch> = {}): AgentBatch => ({
   currentVersionNo: 2,
   createdBy: { id: "m1", name: "Ada" },
   mayControl: true,
+  mayResume: true,
   mayEdit: false,
   createdAt: "2026-12-01T10:00:00Z",
   startedAt: "2026-12-01T10:01:00Z",

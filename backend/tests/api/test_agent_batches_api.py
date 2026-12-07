@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.agents.versioning import publish_version
@@ -551,3 +551,94 @@ async def test_a_creator_who_lost_start_reach_cannot_edit(app_session: AppSessio
         seen = await client.get(url, headers=demoted)
         assert seen.status_code == 200
         assert seen.json()["mayEdit"] is False
+
+
+async def _current_version(app_session: AppSessionFactory, world: _World) -> uuid.UUID:
+    async with app_session(world.tenant) as db:
+        agent = await db.get(m.Agent, world.agent)
+        assert agent is not None and agent.current_version_id is not None
+        return agent.current_version_id
+
+
+async def _actions(app_session: AppSessionFactory, world: _World) -> list[str]:
+    async with app_session(world.tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AuditEvent.action).where(m.AuditEvent.action.like("agent_batch.%"))
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+async def test_resume_and_retry_are_the_creators_with_start_reach(
+    app_session: AppSessionFactory,
+) -> None:
+    """Resuming or retrying starts rows, and every row acts as the creator:
+    only they may, and only inside their run:start reach. Pausing and
+    cancelling stay open to anyone with run:control."""
+    world = await _world(app_session)
+    version = await _current_version(app_session, world)
+    bid = await _batch(app_session, world, status="running", version_id=version)
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    token = get_identity_provider().mint(tenant_id=world.tenant, subject="anna", role="auditor")
+    demoted = {"Authorization": f"Bearer {token}"}
+    async with _http() as client:
+        seen = await client.get(url, headers=_h(world, "ben"))
+        assert (seen.json()["mayControl"], seen.json()["mayResume"]) == (True, False)
+        mine = await client.get(url, headers=_h(world, "anna"))
+        assert (mine.json()["mayControl"], mine.json()["mayResume"]) == (True, True)
+        assert (await client.get(url, headers=demoted)).json()["mayResume"] is False
+
+        paused = await client.post(f"{url}/pause", headers=_h(world, "ben"))
+        assert paused.status_code == 200, paused.text
+        for path in ("resume", "retry"):
+            res = await client.post(f"{url}/{path}", headers=_h(world, "ben"))
+            assert res.status_code == 403, (path, res.text)
+            assert res.json()["detail"]["error"] == "not_your_batch"
+            res = await client.post(f"{url}/{path}", headers=demoted)
+            assert res.status_code in (403, 404), (path, res.text)
+        resumed = await client.post(f"{url}/resume", headers=_h(world, "anna"))
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["status"] == "running"
+        retried = await client.post(f"{url}/retry", headers=_h(world, "anna"))
+        assert retried.status_code == 200, retried.text
+        renamed = await client.patch(url, json={"name": "Leads 2"}, headers=_h(world, "anna"))
+        assert renamed.status_code == 200, renamed.text
+    actions = await _actions(app_session, world)
+    for action in ("pause", "resume", "retry", "update"):
+        assert actions.count(f"agent_batch.{action}") == 1, (action, actions)
+
+
+async def test_rehearse_is_audited(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="draft")
+    async with _http() as client:
+        res = await client.post(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/rehearse", headers=_h(world, "anna")
+        )
+        assert res.status_code == 200, res.text
+    assert (await _actions(app_session, world)).count("agent_batch.rehearse") == 1
+
+
+async def test_resume_and_retry_refuse_an_archived_agent(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    version = await _current_version(app_session, world)
+    bid = await _batch(app_session, world, status="paused", version_id=version)
+    async with app_session(world.tenant) as db:
+        agent = await db.get(m.Agent, world.agent)
+        assert agent is not None
+        agent.deleted_at = func.now()
+    url = f"/api/v1/agents/{world.agent}/batches/{bid}"
+    async with _http() as client:
+        for path in ("resume", "retry"):
+            res = await client.post(f"{url}/{path}", headers=_h(world, "anna"))
+            assert res.status_code == 409, (path, res.text)
+            assert res.json()["detail"] == {"error": "batch_unavailable", "reason": "archived"}
+        seen = await client.get(url, headers=_h(world, "anna"))
+        assert seen.json()["mayResume"] is False
+        # Stopping it stays possible.
+        cancelled = await client.post(f"{url}/cancel", headers=_h(world, "anna"))
+        assert cancelled.status_code == 200, cancelled.text

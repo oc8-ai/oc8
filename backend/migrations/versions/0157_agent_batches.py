@@ -60,7 +60,8 @@ def upgrade() -> None:
                 'cancelled','failed')),
             CONSTRAINT ck_agent_batch_pause_reason
                 CHECK (pause_reason IS NULL
-                       OR pause_reason IN ('manual','token_cap','tenant_inactive'))
+                       OR pause_reason IN ('manual','token_cap','tenant_inactive',
+                                           'agent_paused'))
         )
     """)
     op.execute("""

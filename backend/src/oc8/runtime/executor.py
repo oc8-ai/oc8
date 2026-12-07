@@ -693,7 +693,7 @@ async def _act_as_batch_creator(db: AsyncSession, run: m.AgentRun, agent: m.Agen
     if not await runtime_supports_rehearsal(db, agent, runtime_ref=frozen_ref):
         return "runtime cannot rehearse"
     member = await db.get(m.OrgMember, batch.created_by) if batch.created_by else None
-    if member is None or member.tenant_id != run.tenant_id:
+    if member is None or member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return "rehearsal batch has no member to run as"
     await merge_context(
         db, run, {"originating_operator": member.subject, "on_behalf_of": str(member.id)}

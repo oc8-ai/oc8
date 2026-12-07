@@ -17,7 +17,7 @@ export type BatchStatus =
   | "failed";
 export type BatchRowStatus = "queued" | "running" | "waiting" | "done" | "failed" | "skipped";
 export type ResultColumnType = "string" | "number" | "boolean" | "date" | "choice";
-export type BatchPauseReason = "manual" | "token_cap" | "tenant_inactive";
+export type BatchPauseReason = "manual" | "token_cap" | "tenant_inactive" | "agent_paused";
 
 /** Mirrors the backend limits (batches/template.py, schemas/requests.py). The
  *  server stays the authority; these keep the form from offering the impossible. */
@@ -62,7 +62,11 @@ export interface AgentBatch {
   versionNo: number | null;
   currentVersionNo: number | null;
   createdBy: { id: string; name: string };
+  /** Pause and cancel: the creator, or anyone with run:control over the agent. */
   mayControl: boolean;
+  /** Resume and retry start rows acting as the creator: theirs alone, inside
+   *  their run:start reach, the agent not archived. */
+  mayResume: boolean;
   mayEdit: boolean;
   createdAt: string;
   startedAt: string | null;
@@ -297,15 +301,20 @@ export function describeBatchError(err: unknown, t: Tr): string {
     case "cell_too_long":
       return t("A cell has more than 2,000 characters.", "Eine Zelle hat mehr als 2.000 Zeichen.");
     case "batch_unavailable":
-      return batchErrorBody(err).reason === "unpublished"
-        ? t(
+      switch (batchErrorBody(err).reason) {
+        case "unpublished":
+          return t(
             "Publish the agent before running a batch",
             "Veröffentliche den Agenten, bevor du einen Batch startest",
-          )
-        : t(
+          );
+        case "archived":
+          return t("This agent is archived.", "Dieser Agent ist archiviert.");
+        default:
+          return t(
             "Batch runs are not available for this runtime",
             "Batch-Läufe sind für diese Laufzeit nicht verfügbar",
           );
+      }
     case "batch_incomplete": {
       const errors = batchErrorBody(err).errors;
       const list = Array.isArray(errors) ? errors.map(String).join("; ") : "";

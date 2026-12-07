@@ -34,6 +34,7 @@ const aBatch = (over: Partial<AgentBatch> = {}): AgentBatch => ({
   currentVersionNo: 2,
   createdBy: { id: "m1", name: "Ada" },
   mayControl: true,
+  mayResume: true,
   mayEdit: false,
   createdAt: "2026-12-01T10:00:00Z",
   startedAt: "2026-12-01T10:01:00Z",
@@ -162,6 +163,30 @@ describe("AgentBatchDetail", () => {
       }),
     );
     expect(await screen.findByRole("button", { name: "Retry failed rows" })).toBeTruthy();
+  });
+
+  it("explains a pause for the agent's budget and offers Resume", async () => {
+    setup(aBatch({ status: "paused", pauseReason: "agent_paused" }));
+    expect(
+      await screen.findByText(
+        "Paused: this agent's budget is used up. Raise the budget, then resume.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it("lets someone with control pause and cancel but not resume or retry", async () => {
+    setup(
+      aBatch({
+        status: "paused",
+        pauseReason: "manual",
+        mayResume: false,
+        counts: { queued: 1, running: 0, waiting: 0, done: 3, failed: 1, skipped: 0 },
+      }),
+    );
+    expect(await screen.findByRole("button", { name: "Cancel batch" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry failed rows" })).toBeNull();
   });
 
   it("hides the controls from someone without control", async () => {

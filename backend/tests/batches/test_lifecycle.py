@@ -202,6 +202,26 @@ async def test_a_batch_rehearsal_is_a_rehearsal_and_lends_the_creators_accounts(
         assert "on_behalf_of" not in failed.context
 
 
+async def test_a_batch_rehearsal_never_acts_as_a_removed_creator(
+    app_session: AppSessionFactory,
+) -> None:
+    """A soft-deleted member is no longer a member: no trial row acts as them."""
+    agent = await _make_agent(app_session)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.Agent, agent.id)
+        assert live is not None
+        member = await _member(db, agent.tenant_id)
+        batch = await _batch(db, live, created_by=member.id, version_id=live.current_version_id)
+        row = await _row(db, batch, rehearsal=True, row_index=0)
+        run = await _batch_run(db, live, batch, row)
+        member.deleted_at = func.now()
+        await db.flush()
+        await db.refresh(member)
+        refused = await _act_as_rehearsing_member(db, run, live)
+        assert refused == "rehearsal batch has no member to run as"
+        assert "on_behalf_of" not in run.context
+
+
 async def test_a_batch_rehearsal_is_never_graded(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

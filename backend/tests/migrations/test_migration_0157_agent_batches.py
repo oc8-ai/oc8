@@ -93,7 +93,7 @@ def test_upgrade_creates_the_tables_and_downgrade_removes_them(pg_url: str) -> N
             accepted = _accepts_batch(conn)
             reasons = {
                 r: _accepts_pause_reason(conn, r)
-                for r in ("manual", "token_cap", "tenant_inactive", "tired")
+                for r in ("manual", "token_cap", "tenant_inactive", "agent_paused", "tired")
             }
             module.upgrade()  # idempotent
         conn.rollback()
@@ -106,5 +106,6 @@ def test_upgrade_creates_the_tables_and_downgrade_removes_them(pg_url: str) -> N
         "manual": True,
         "token_cap": True,
         "tenant_inactive": True,
+        "agent_paused": True,
         "tired": False,
     }

@@ -1,6 +1,6 @@
 // A batch's detail: header with progress, counters and controls, then the row
-// table. The server decides who may do what (`mayControl`, `mayEdit`); this
-// only shows it.
+// table. The server decides who may do what (`mayControl`, `mayResume`,
+// `mayEdit`); this only shows it.
 
 import { useState } from "react";
 import { ArrowLeft, Download, Loader2, Pause, Play, RotateCcw, Square } from "lucide-react";
@@ -43,6 +43,11 @@ function pauseText(batch: AgentBatch, t: Tr): string | null {
       return t(
         "Paused: this organisation can't run agents right now.",
         "Pausiert: Diese Organisation kann gerade keine Agenten ausführen.",
+      );
+    case "agent_paused":
+      return t(
+        "Paused: this agent's budget is used up. Raise the budget, then resume.",
+        "Pausiert: Das Budget dieses Agenten ist aufgebraucht. Erhöhe das Budget und setze dann fort.",
       );
     default:
       return t("Paused by a person.", "Von einer Person pausiert.");
@@ -267,7 +272,7 @@ export function AgentBatchDetail({
               {t("Pause", "Pausieren")}
             </Button>
           )}
-          {batch.mayControl && batch.status === "paused" && batch.pauseReason !== "token_cap" && (
+          {batch.mayResume && batch.status === "paused" && batch.pauseReason !== "token_cap" && (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("resume")}>
               <Play className="mr-1 h-4 w-4" />
               {t("Resume", "Fortsetzen")}
@@ -304,7 +309,7 @@ export function AgentBatchDetail({
                 {t("Cancel batch", "Batch abbrechen")}
               </Button>
             ))}
-          {batch.mayControl &&
+          {batch.mayResume &&
             c.failed > 0 &&
             (batch.status === "paused" || batch.status === "completed") && (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("retry")}>

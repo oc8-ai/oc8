@@ -70,11 +70,12 @@ async def test_unknown_batch_status_is_refused(app_session: AppSessionFactory) -
 
 
 async def test_pause_reasons(app_session: AppSessionFactory) -> None:
-    """A batch pauses by hand, at its token cap, or because its organisation
-    may not run work; nothing else."""
+    """A batch pauses by hand, at its token cap, because its organisation
+    may not run work, or because its agent is paused for its budget; nothing
+    else."""
     agent = await _make_agent(app_session)
     async with app_session(agent.tenant_id) as db:
-        for reason in ("manual", "token_cap", "tenant_inactive"):
+        for reason in ("manual", "token_cap", "tenant_inactive", "agent_paused"):
             db.add(_batch(agent.tenant_id, agent.id, status="paused", pause_reason=reason))
         await db.flush()
     with pytest.raises(IntegrityError):

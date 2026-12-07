@@ -12,6 +12,9 @@ describe("describeBatchError", () => {
     expect(describeBatchError(err({ error: "batch_unavailable", reason: "runtime" }), t)).toBe(
       "Batch runs are not available for this runtime",
     );
+    expect(describeBatchError(err({ error: "batch_unavailable", reason: "archived" }), t)).toBe(
+      "This agent is archived.",
+    );
   });
 
   it("joins the errors of batch_incomplete", () => {

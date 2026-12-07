@@ -4,9 +4,11 @@ Who may do what. Reading (list, detail, rows, download, source) is whoever may
 see the agent's runs (`run:view` reach, the personal-department 404 included):
 a batch's results are run content. Uploading, editing, rehearsing and starting
 are the creator's -- every row acts as them -- and need the agent inside their
-`run:start` reach. Pause, resume, cancel and retry are the creator's or
-anyone whose `run:control` reach (`cancel_reach`) admits the agent. An agent
-outside the caller's reach, or a batch of another agent, is a 404.
+`run:start` reach; so are resume and retry, which start rows too, and they
+refuse an archived agent. Pause and cancel are the creator's or anyone whose
+`run:control` reach (`cancel_reach`) admits the agent. An agent outside the
+caller's reach, or a batch of another agent, is a 404. Every change is
+audited.
 """
 
 from __future__ import annotations
@@ -280,6 +282,7 @@ async def _batch_dtos(
                     name=(creator.display_name or creator.subject) if creator else "",
                 ),
                 may_control=mine or cancel_all,
+                may_resume=mine and startable,
                 may_edit=mine and startable and batch.status in _CAP_EDITABLE,
                 created_at=batch.created_at.isoformat(),
                 started_at=batch.started_at.isoformat() if batch.started_at else None,
@@ -325,10 +328,11 @@ async def _versions_changed(db: DbSession, exc: driver.VersionChanged) -> HTTPEx
     )
 
 
-async def _run_action(db: DbSession, call: Any) -> None:
-    """Run a driver action, answering its refusals the way every route does."""
+async def _run_action(db: DbSession, call: Any) -> Any:
+    """Run a driver action, answering its refusals the way every route does.
+    Returns what the action returns."""
     try:
-        await call
+        return await call
     except driver.BatchUnavailable as exc:
         raise _fail(status.HTTP_409_CONFLICT, "batch_unavailable", reason=exc.reason) from exc
     except driver.BatchIncomplete as exc:
@@ -503,6 +507,7 @@ async def update_agent_batch(
     if content and batch.status == "ready":
         batch.status = "draft"
     await db.flush()
+    await _audit(db, actor, "agent_batch.update", agent, batch, fields=sorted(sent))
     return await _one_dto(request, db, actor, agent, batch)
 
 
@@ -514,6 +519,7 @@ async def rehearse_agent_batch(
     batch = await _batch_of(db, agent, batch_id)
     _require_creator(actor, batch)
     await _run_action(db, driver.rehearse(db, batch=batch, agent=agent))
+    await _audit(db, actor, "agent_batch.rehearse", agent, batch)
     return await _one_dto(request, db, actor, agent, batch)
 
 
@@ -545,21 +551,38 @@ async def _controlled(
     return agent, batch
 
 
+async def _restartable(
+    request: Request, db: DbSession, actor: HumanActor, agent_id: uuid.UUID, batch_id: uuid.UUID
+) -> tuple[m.Agent, m.AgentBatch]:
+    """Resume and retry start rows, each acting as the creator: theirs alone,
+    inside their `run:start` reach, and never on an archived agent."""
+    agent = await _agent_in_view_reach(request, db, actor, agent_id)
+    batch = await _batch_of(db, agent, batch_id)
+    _require_creator(actor, batch)
+    if agent.deleted_at is not None:
+        raise _fail(status.HTTP_409_CONFLICT, "batch_unavailable", reason="archived")
+    if not agent_runnable_in(await resolve_start_reach(request, db, actor), agent):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found")
+    return agent, batch
+
+
 @router.post("/agents/{agent_id}/batches/{batch_id}/pause", response_model=AgentBatchDTO)
 async def pause_agent_batch(
     agent_id: uuid.UUID, batch_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer
 ) -> AgentBatchDTO:
     agent, batch = await _controlled(request, db, actor, agent_id, batch_id)
     await _run_action(db, driver.pause(db, batch))
+    await _audit(db, actor, "agent_batch.pause", agent, batch)
     return await _one_dto(request, db, actor, agent, batch)
 
 
 @router.post("/agents/{agent_id}/batches/{batch_id}/resume", response_model=AgentBatchDTO)
 async def resume_agent_batch(
-    agent_id: uuid.UUID, batch_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer
+    agent_id: uuid.UUID, batch_id: uuid.UUID, request: Request, db: DbSession, actor: _RunStarter
 ) -> AgentBatchDTO:
-    agent, batch = await _controlled(request, db, actor, agent_id, batch_id)
+    agent, batch = await _restartable(request, db, actor, agent_id, batch_id)
     await _run_action(db, driver.resume(db, batch))
+    await _audit(db, actor, "agent_batch.resume", agent, batch)
     return await _one_dto(request, db, actor, agent, batch)
 
 
@@ -577,10 +600,11 @@ async def cancel_agent_batch(
 
 @router.post("/agents/{agent_id}/batches/{batch_id}/retry", response_model=AgentBatchDTO)
 async def retry_agent_batch(
-    agent_id: uuid.UUID, batch_id: uuid.UUID, request: Request, db: DbSession, actor: _RunViewer
+    agent_id: uuid.UUID, batch_id: uuid.UUID, request: Request, db: DbSession, actor: _RunStarter
 ) -> AgentBatchDTO:
-    agent, batch = await _controlled(request, db, actor, agent_id, batch_id)
-    await _run_action(db, driver.retry_failed(db, batch))
+    agent, batch = await _restartable(request, db, actor, agent_id, batch_id)
+    queued = await _run_action(db, driver.retry_failed(db, batch))
+    await _audit(db, actor, "agent_batch.retry", agent, batch, rows=queued)
     return await _one_dto(request, db, actor, agent, batch)
 
 

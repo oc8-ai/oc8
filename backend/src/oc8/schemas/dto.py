@@ -2948,7 +2948,7 @@ class AgentBatchDTO(CamelModel):
     status: Literal[
         "draft", "rehearsing", "ready", "running", "paused", "completed", "cancelled", "failed"
     ]
-    pause_reason: Literal["manual", "token_cap", "tenant_inactive"] | None = None
+    pause_reason: Literal["manual", "token_cap", "tenant_inactive", "agent_paused"] | None = None
     error: str | None = None
     instruction: str
     columns: list[str]
@@ -2963,7 +2963,12 @@ class AgentBatchDTO(CamelModel):
     version_no: int | None = None
     current_version_no: int | None = None
     created_by: AgentBatchCreatorDTO
+    #: Pause and cancel: the creator, or anyone whose run:control reach
+    #: admits the agent.
     may_control: bool
+    #: Resume, retry: the creator inside their run:start reach, the agent
+    #: not archived (rows start, acting as the creator).
+    may_resume: bool
     may_edit: bool
     created_at: str
     started_at: str | None = None

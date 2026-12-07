@@ -718,3 +718,184 @@ async def test_a_row_that_cannot_start_fails_alone(
     assert rows[0].result == {"Score": 4}
     assert len(await _runs(app_session, agent.tenant_id)) == 2
     assert (await _batch(app_session, agent.tenant_id, batch_id)).status == "running"
+
+
+async def _set_agent(app_session: AppSessionFactory, agent: m.Agent, **values: Any) -> None:
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(update(m.Agent).where(m.Agent.id == agent.id).values(**values))
+
+
+async def _resume(app_session: AppSessionFactory, tenant: uuid.UUID, batch_id: uuid.UUID) -> None:
+    async with app_session(tenant) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await resume(db, live)
+
+
+_BUDGET_PAUSED: dict[str, Any] = {"status": "paused", "pause_reason": "budget"}
+_UNPAUSED: dict[str, Any] = {"status": "idle", "pause_reason": None}
+
+
+async def test_a_budget_paused_agent_pauses_the_batch(app_session: AppSessionFactory) -> None:
+    """Every row started on an agent paused for its budget would only park on
+    the budget stop: the batch pauses instead, and resuming while the agent is
+    still paused pauses it again."""
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _set_agent(app_session, agent, **_BUDGET_PAUSED)
+    await _end(app_session, run, result={"Score": 4})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "queued", "queued"]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.AGENT_PAUSED)
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+    await _resume(app_session, agent.tenant_id, batch_id)
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.AGENT_PAUSED)
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+    await _set_agent(app_session, agent, **_UNPAUSED)
+    await _resume(app_session, agent.tenant_id, batch_id)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "running", "queued"]
+
+
+@pytest.mark.parametrize("marked_by", ["agent", "task"])
+async def test_a_row_stopped_by_the_budget_goes_back_to_the_queue(
+    app_session: AppSessionFactory, marked_by: str
+) -> None:
+    """A hard budget stop parks the run as waiting for approval, and nothing
+    ever wakes it: the row must not be set aside as waiting. Its run is
+    cancelled, the row queued again, and the batch pauses."""
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    if marked_by == "agent":
+        await _set_agent(app_session, agent, **_BUDGET_PAUSED)
+    else:
+        async with app_session(agent.tenant_id) as db:
+            task = m.Task(
+                tenant_id=agent.tenant_id,
+                department_id=agent.department_id,
+                assigned_agent_id=agent.id,
+                title="Rate",
+                state="budget_exceeded",
+            )
+            db.add(task)
+            await db.flush()
+            await db.execute(
+                update(m.AgentRun).where(m.AgentRun.id == run.id).values(task_id=task.id)
+            )
+    await _end(app_session, run, state=RunState.WAITING_FOR_APPROVAL, tokens=0)
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["queued", "queued", "queued"]
+    assert rows[0].attempts == 1
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.pause_reason) == ("paused", driver.AGENT_PAUSED)
+    async with app_session(agent.tenant_id) as db:
+        cancelled = await db.scalar(
+            select(func.count())
+            .select_from(m.RunCancellation)
+            .where(m.RunCancellation.run_id == run.id)
+        )
+    assert cancelled == 1
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+    # Once the agent may run again, the row starts over on a fresh run.
+    await _set_agent(app_session, agent, **_UNPAUSED)
+    await _resume(app_session, agent.tenant_id, batch_id)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["running", "queued", "queued"]
+    assert rows[0].attempts == 2
+    runs = await _runs(app_session, agent.tenant_id)
+    assert len(runs) == 2
+    assert runs[1].id != run.id
+
+
+async def test_an_archived_agent_fails_the_batch(app_session: AppSessionFactory) -> None:
+    agent, _member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.Agent).where(m.Agent.id == agent.id).values(deleted_at=func.now())
+        )
+    await _end(app_session, run, result={"Score": 4})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["done", "skipped", "skipped"]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert batch.status == "failed"
+    assert batch.error == driver.AGENT_ARCHIVED
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+    assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
+
+
+async def test_a_removed_creator_ends_the_batch(app_session: AppSessionFactory) -> None:
+    """A soft-deleted member is no longer a member: no row runs as them."""
+    agent, member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.OrgMember).where(m.OrgMember.id == member_id).values(deleted_at=func.now())
+        )
+    await _end(app_session, run, result={"Score": 4})
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows][:2] == ["done", "failed"]
+    assert rows[1].error == driver.NO_CREATOR
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.error) == ("failed", driver.NO_CREATOR)
+    assert len(await _runs(app_session, agent.tenant_id)) == 1
+
+
+async def test_offboarding_the_creator_cancels_their_open_batches(
+    app_session: AppSessionFactory,
+) -> None:
+    """Every row acts as its batch's creator: once they leave, nothing more
+    of their batches runs. In the offboarding's own transaction."""
+    from oc8.copilot.profile import offboard_member
+
+    agent, member_id, batch_id = await _setup(app_session, 3)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        ended = m.AgentBatch(
+            tenant_id=agent.tenant_id,
+            agent_id=agent.id,
+            created_by=member_id,
+            name="Old",
+            status="completed",
+            columns=["Company"],
+            result_columns=[],
+            token_cap=1,
+            source_key="k",
+            source_filename="old.csv",
+            source_content_type="text/csv",
+        )
+        db.add(ended)
+        await db.flush()
+        ended_id = ended.id
+    async with app_session(agent.tenant_id) as db:
+        await offboard_member(db, tenant_id=agent.tenant_id, member_id=member_id)
+        # Nothing committed yet: the caller's soft delete goes with it.
+        assert db.in_transaction()
+
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.cancelled_by) == ("cancelled", member_id)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped", "skipped", "skipped"]
+    assert (await _batch(app_session, agent.tenant_id, ended_id)).status == "completed"
+    async with app_session(agent.tenant_id) as db:
+        cancelled = await db.scalar(
+            select(func.count())
+            .select_from(m.RunCancellation)
+            .where(m.RunCancellation.run_id == run.id)
+        )
+    assert cancelled == 1
+    assert await _notifications(app_session, agent.tenant_id, "batch.finished") == []

@@ -65,17 +65,28 @@ rows apart. When it is answered, the row continues and completes.
 Rows run one at a time, taking their turn in the agent's queue next to its
 other work.
 
+A row is the agent's own work: a team lead cannot hand a row to a team member
+(delegating is not offered inside a batch row), because the row's result must
+come from its own run.
+
 ## Pausing, the token cap and cancelling
 
 - **Pause** stops starting new rows; **Resume** continues.
 - The **token cap** limits what the batch may spend. The default is 20,000
   tokens times the number of rows, at least 1,000 and at most 100,000,000. When
   the batch has used the cap, it **pauses** and says so. Raise the cap to
-  resume.
+  resume. The tokens of a row that waits for a person count once that row
+  ends, so a batch with waiting rows can end slightly above its cap.
+- A batch also pauses when its **agent's budget is used up**. The row that hit
+  the budget goes back to the queue and runs again later. Raise the budget,
+  then resume the batch; resuming while the budget is still used up pauses it
+  again.
 - A batch also pauses when the **organisation can't run agents** right now (for
   example because it is suspended or over its limits). It continues on its own
   once the organisation can run agents again.
 - **Cancel** ends the batch; rows not yet started stay unstarted.
+- A batch ends as **failed** when its agent is archived, and is **cancelled**
+  when the person who created it leaves the organisation.
 
 ## Failed rows and retry
 
@@ -99,9 +110,12 @@ original file. Every download is written to the audit log.
 ## Who may do what
 
 A batch runs as the person who started it: their accounts and their reach.
-Creating, starting and changing a batch needs the right to edit the agent.
-People who may see the agent's runs can see and download its batches; the
-original file is held in the object store, not in backups (the rows are).
+Creating, changing, trying, starting, resuming and retrying a batch are for
+the person who created it, and need the right to start the agent's runs.
+**Pause** and **Cancel** are also open to anyone who may stop the agent's
+runs. People who may see the agent's runs can see and download its batches;
+the original file is held in the object store, not in backups (the rows are).
+Every change to a batch and every download is written to the audit log.
 
 ## What a batch needs
 
