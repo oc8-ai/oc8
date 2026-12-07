@@ -5,9 +5,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Puzzle } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ mobile: true, pathname: "/agents", navigated: [] as string[] }));
+const m = vi.hoisted(() => ({
+  mobile: true,
+  pathname: "/agents",
+  navigated: [] as string[],
+  approvals: [] as unknown[],
+  clarifications: [] as unknown[],
+}));
 
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => m.mobile }));
 
@@ -50,8 +56,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 
 vi.mock("@/lib/hooks", () => ({
   useAgents: () => ({ data: { items: [] } }),
-  useApprovals: () => ({ data: [] }),
-  useClarifications: () => ({ data: [] }),
+  useApprovals: () => ({ data: m.approvals }),
+  useClarifications: () => ({ data: m.clarifications }),
   useStanding: () => ({
     pending: false,
     seats: [],
@@ -71,7 +77,9 @@ vi.mock("@/lib/governance-hooks", () => ({
 }));
 
 vi.mock("@/components/global-search", () => ({ GlobalSearch: () => null }));
-vi.mock("@/components/copilot-dock", () => ({ CopilotDock: () => null }));
+vi.mock("@/components/copilot-dock", () => ({
+  CopilotDock: () => <div data-testid="copilot-dock" />,
+}));
 vi.mock("@/components/inbox-sheets", () => ({
   NotificationsSheet: () => null,
   OPEN_NOTIFICATIONS_EVENT: "oc8:open-notifications",
@@ -190,5 +198,70 @@ describe("AppShell navigation drawer in German", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByRole("button", { name: "Menü öffnen" })).toBeInTheDocument();
+  });
+});
+
+describe("AppShell tab bar on phones", () => {
+  beforeEach(() => {
+    m.mobile = true;
+    m.pathname = "/agents";
+    m.navigated = [];
+    m.approvals = [];
+    m.clarifications = [];
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const tabBar = () => screen.queryByRole("navigation", { name: "Tabs" });
+  const dock = () => screen.queryByTestId("copilot-dock");
+
+  it("shows the tab bar instead of the floating Copilot, and pages end above it", () => {
+    renderShell();
+    expect(tabBar()).toBeInTheDocument();
+    expect(dock()).not.toBeInTheDocument();
+    const main = screen.getByRole("main");
+    expect(main.className).not.toContain("7rem");
+    expect(main.parentElement).toHaveClass("pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]");
+  });
+
+  it("keeps a full-height page above the tab bar", () => {
+    m.pathname = "/approvals";
+    renderShell();
+    const column = screen.getByRole("main").parentElement!;
+    expect(column).toHaveClass("h-dvh", "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]");
+  });
+
+  it("counts the same waiting work on Approvals as the header's My work badge", () => {
+    m.approvals = [{ id: "a1" }, { id: "a2" }];
+    m.clarifications = [{ id: "c1" }];
+    renderShell();
+    const tab = within(tabBar()!).getByRole("link", { name: /Approvals/ });
+    expect(within(tab).getByText("3")).toBeInTheDocument();
+  });
+
+  it("opens the navigation drawer from the Menu tab", async () => {
+    renderShell();
+    fireEvent.click(within(tabBar()!).getByRole("button", { name: "Menu" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("has no tab bar inside a frame, where the floating Copilot stays", () => {
+    // `window.top` cannot be redefined in jsdom; a different `self` reads the same.
+    vi.stubGlobal("self", {});
+    renderShell();
+    expect(tabBar()).not.toBeInTheDocument();
+    expect(dock()).toBeInTheDocument();
+    expect(screen.getByRole("main").parentElement).not.toHaveClass(
+      "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]",
+    );
+  });
+
+  it("keeps the floating Copilot and no tab bar on desktop", () => {
+    m.mobile = false;
+    renderShell();
+    expect(tabBar()).not.toBeInTheDocument();
+    expect(dock()).toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveClass("pb-[calc(7rem+env(safe-area-inset-bottom,0px))]");
   });
 });

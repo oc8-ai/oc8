@@ -43,6 +43,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
 import { MobileNavContext } from "@/components/mobile-nav-context";
+import {
+  MOBILE_TAB_BAR_PADDING,
+  MobileTabBar,
+  useShowsMobileTabBar,
+} from "@/components/mobile-tab-bar";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
@@ -935,9 +940,13 @@ export function AppShell() {
     syncThemeColor(theme);
   }, [theme]);
 
+  // Phones get a bottom tab bar (not inside a frame); its Copilot tab replaces
+  // the floating Copilot there.
+  const showsTabBar = useShowsMobileTabBar();
   // The floating Copilot: not where the page is a chat already, and only for
   // members who may use it (the dock itself checks the same permission).
-  const showsDock = pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
+  const showsDock =
+    !showsTabBar && pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
   // Pages that fill the height under the header and scroll inside themselves:
   // the chat, and the approvals page, whose decision bar stays in view.
   const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
@@ -1030,7 +1039,15 @@ export function AppShell() {
           </div>
         </aside>
 
-        <div className={cn("flex min-w-0 flex-1 flex-col", fillsHeight && "h-dvh")}>
+        <div
+          className={cn(
+            "flex min-w-0 flex-1 flex-col",
+            fillsHeight && "h-dvh",
+            // Room for the fixed tab bar, so no page ends under it; a page that
+            // fills the height ends above it.
+            showsTabBar && MOBILE_TAB_BAR_PADDING,
+          )}
+        >
           <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border bg-background/85 px-4 py-4 backdrop-blur md:px-8">
             {/* `min-w-[12rem]` (not `min-w-0`) on purpose: `flex-1` alone lets this
               shrink to nothing before the fixed-width controls to its right ever
@@ -1229,6 +1246,7 @@ export function AppShell() {
         still follows this theme -- root reads the same persisted "bf-theme".
       */}
         {showsDock && <CopilotDock />}
+        {showsTabBar && <MobileTabBar workCount={workCount} />}
         {isMobile && (
           <Sheet open={navOpen} onOpenChange={setNavOpen}>
             <SheetContent
