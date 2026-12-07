@@ -200,6 +200,9 @@ msgstr "L'exécution d'un agent en arrière-plan a été interrompue."
 msgid "A Basic username cannot contain a colon."
 msgstr "Un nom d'utilisateur Basic ne peut pas contenir de deux-points."
 
+msgid "A batch run has ended. Open the bell for the result."
+msgstr ""
+
 #, fuzzy
 msgid "A capa installed under an earlier name could not be disabled. Disable it on the Capas page."
 msgstr "Une capa installée sous un ancien nom n’a pas pu être désactivée. Désactive-la sur la page Capas."
@@ -207,6 +210,10 @@ msgstr "Une capa installée sous un ancien nom n’a pas pu être désactivée. 
 #, fuzzy
 msgid "A Capa is anything installable in oc8 — an agent template, an MCP tool pack, a guardrail set, a department template, a runtime, or a bundle of several."
 msgstr "Une Capa est tout ce qui s'installe dans oc8 : un modèle d'agent, un pack d'outils MCP, un ensemble de garde-fous, un modèle de département, un runtime ou un bundle regroupant plusieurs de ces éléments."
+
+#, fuzzy
+msgid "A cell has more than 2,000 characters."
+msgstr "Au moins 8 caractères"
 
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
@@ -253,6 +260,9 @@ msgid "A newer shipped version is available"
 msgstr ""
 
 msgid "A newer shipped version is available. Your changes stay until you reset the skill to it."
+msgstr ""
+
+msgid "A newer version was published after the test."
 msgstr ""
 
 #, fuzzy
@@ -439,6 +449,10 @@ msgstr "Ajoutez d'abord au moins un modèle concret, puis configurez les niveaux
 #, fuzzy
 msgid "Add Auto router"
 msgstr "Ajouter un routeur Auto"
+
+#, fuzzy
+msgid "Add column"
+msgstr "Ajouter du contexte"
 
 #, fuzzy
 msgid "Add connection"
@@ -680,6 +694,10 @@ msgstr "Tous les agents, rôles et responsabilités."
 #, fuzzy
 msgid "All apps"
 msgstr "Toutes les applications"
+
+#, fuzzy
+msgid "All batches"
+msgstr "Rien ne correspond."
 
 #, fuzzy
 msgid "all departments"
@@ -1391,6 +1409,25 @@ msgstr "Informations de base de votre espace de travail."
 msgid "Basics"
 msgstr "Bases"
 
+msgid "Batch"
+msgstr ""
+
+#, fuzzy
+msgid "Batch finished"
+msgstr "Exécution de l'agent terminée"
+
+#, fuzzy
+msgid "Batch runs are not available for this runtime"
+msgstr "Le détail des étapes n'est pas disponible pour cette exécution."
+
+#, fuzzy
+msgid "Batch started"
+msgstr "Synchronisation lancée"
+
+#, fuzzy
+msgid "Batches could not be loaded."
+msgstr "Cette exécution n'a pas pu être chargée."
+
 msgid "Becomes the next message when the answer is done"
 msgstr ""
 
@@ -1494,6 +1531,10 @@ msgid "Cancel"
 msgstr "Annuler"
 
 #, fuzzy
+msgid "Cancel batch"
+msgstr "Annuler"
+
+#, fuzzy
 msgid "Cancel flow run?"
 msgstr "Annuler l'exécution du flux ?"
 
@@ -1508,6 +1549,10 @@ msgstr "Annuler la responsabilité"
 #, fuzzy
 msgid "Cancel run"
 msgstr "Annuler l'exécution"
+
+#, fuzzy
+msgid "Cancel this batch?"
+msgstr "Annuler cette responsabilité ?"
 
 #, fuzzy
 msgid "Cancel this responsibility?"
@@ -1737,6 +1782,9 @@ msgstr "Vérifie ce qui nécessite une décision"
 #, fuzzy
 msgid "Checking your approvals …"
 msgstr "Vérifie tes validations …"
+
+msgid "Choice"
+msgstr ""
 
 #, fuzzy
 msgid "Choose a company, or create a safely isolated one for local testing."
@@ -2109,6 +2157,10 @@ msgstr "Continuer"
 #, fuzzy
 msgid "Continue in Copilot"
 msgstr "Continuer dans Copilot"
+
+#, fuzzy
+msgid "Continue setup"
+msgstr "Continuer"
 
 #, fuzzy
 msgid "Continue to configure the selected index."
@@ -3001,6 +3053,9 @@ msgstr "Sources de données"
 msgid "Data sources (optional)"
 msgstr "Sources de données (facultatif)"
 
+msgid "Date"
+msgstr ""
+
 #, fuzzy
 msgid "day"
 msgstr "Aujourd'hui"
@@ -3076,6 +3131,9 @@ msgstr "Par défaut : dans le contexte de l'utilisateur"
 #, fuzzy
 msgid "Default: the organisation's access"
 msgstr "Par défaut : l'accès de l'organisation"
+
+msgid "Define what the agent hands back for each row. 1 to 10 result columns."
+msgstr ""
 
 #, fuzzy
 msgid "Defined in code — not editable"
@@ -3453,12 +3511,23 @@ msgid "Download backup"
 msgstr "Télécharger la sauvegarde"
 
 #, fuzzy
+msgid "Download CSV"
+msgstr "Télécharger"
+
+#, fuzzy
 msgid "Download failed."
 msgstr "Échec du téléchargement."
 
 #, fuzzy
+msgid "Download XLSX"
+msgstr "Télécharger"
+
+#, fuzzy
 msgid "Downloads every agent, department, run history and knowledge item this company holds as one file."
 msgstr "Télécharge en un seul fichier tous les agents, départements, historiques d'exécution et éléments de connaissance de cette entreprise."
+
+msgid "Draft"
+msgstr ""
 
 #, fuzzy
 msgid "Draft not tested yet"
@@ -3471,6 +3540,9 @@ msgstr "Rédiger avec Copilot"
 #, fuzzy
 msgid "Drift guard — pause on off-role actions"
 msgstr "Garde-fou de dérive : mettre en pause en cas d'actions hors rôle"
+
+msgid "Drop a .csv or .xlsx file here, or click to choose one"
+msgstr ""
 
 msgid "Duplicate"
 msgstr ""
@@ -3951,6 +4023,9 @@ msgstr "Récupérer les modèles disponibles"
 msgid "Fetching models…"
 msgstr "Récupération des modèles…"
 
+msgid "Fewer columns"
+msgstr ""
+
 #, fuzzy
 msgid "Field"
 msgstr "Champ"
@@ -4008,6 +4083,10 @@ msgid "Filter"
 msgstr "Filtrer"
 
 #, fuzzy
+msgid "Filter by status"
+msgstr "Modifier la compétence"
+
+#, fuzzy
 msgid "Filter skills"
 msgstr "Modifier la compétence"
 
@@ -4022,6 +4101,10 @@ msgstr "Trouvez d'autres intégrations dans Capas →"
 #, fuzzy
 msgid "Find similar"
 msgstr "Trouver des éléments similaires"
+
+#, fuzzy
+msgid "Finished batches"
+msgstr "Modifications non publiées"
 
 #, fuzzy
 msgid "Finishing the connection …"
@@ -4558,6 +4641,10 @@ msgstr "L'instance est déjà initialisée. Veuillez vous connecter."
 #, fuzzy
 msgid "Instance not yet initialized. Please complete setup."
 msgstr "L'instance n'est pas encore initialisée. Veuillez terminer la configuration."
+
+#, fuzzy
+msgid "Instruction"
+msgstr "Instructions"
 
 #, fuzzy
 msgid "Instructions"
@@ -5425,6 +5512,10 @@ msgid "New approval requested"
 msgstr "Nouvelle approbation demandée"
 
 #, fuzzy
+msgid "New batch"
+msgstr "Nouveau chat"
+
+#, fuzzy
 msgid "New chat"
 msgstr "Nouveau chat"
 
@@ -5529,6 +5620,10 @@ msgid "Newer"
 msgstr "Plus récent"
 
 #, fuzzy
+msgid "Newer version published"
+msgstr "Jamais publié"
+
+#, fuzzy
 msgid "Next"
 msgstr "Suivant"
 
@@ -5595,6 +5690,10 @@ msgstr "Aucune Capa de canal d'approbation n'est encore installée et activée."
 #, fuzzy
 msgid "No audit events for this filter."
 msgstr "Aucun événement d'audit pour ce filtre."
+
+#, fuzzy
+msgid "No batches yet."
+msgstr "Rien ne correspond."
 
 #, fuzzy
 msgid "No budget — nothing is refused for its size"
@@ -6222,6 +6321,9 @@ msgstr "Aucune relance n'est planifiée."
 msgid "Now: {decision}"
 msgstr "décision"
 
+msgid "Number"
+msgstr ""
+
 #, fuzzy
 msgid "OAuth2 client credentials"
 msgstr "Identifiants client OAuth2"
@@ -6314,6 +6416,9 @@ msgstr ""
 msgid "One sentence"
 msgstr "Une phrase"
 
+msgid "Only .csv and .xlsx files are supported."
+msgstr ""
+
 #, fuzzy
 msgid "Only an organisation connection counts here. A data source feeds knowledge everyone in the organisation uses, so a personal sign-in is never used for it."
 msgstr "Seule une connexion de l'organisation compte ici. Une source de données alimente des connaissances utilisées par toute l'organisation, ta connexion personnelle n'est donc jamais utilisée."
@@ -6349,6 +6454,9 @@ msgid "Only the first choices are listed. Type one that is missing."
 msgstr ""
 
 msgid "Only the ones I release"
+msgstr ""
+
+msgid "Only the person who created this batch can do that."
 msgstr ""
 
 msgid "Only the text and the subject can be changed."
@@ -6419,6 +6527,10 @@ msgid "Open responsibilities and follow-ups"
 msgstr "Ouvrir les responsabilités et relances"
 
 #, fuzzy
+msgid "Open run"
+msgstr "Exécution de l'agent"
+
+#, fuzzy
 msgid "Open Schedule"
 msgstr "Planification"
 
@@ -6466,6 +6578,9 @@ msgstr "(facultatif)"
 msgid "optional, e.g. up to 100 units on its own, above that approval"
 msgstr "facultatif, p. ex. jusqu'à 100 unités de lui-même, au-delà : approbation"
 
+msgid "Options, separated by commas"
+msgstr ""
+
 #, fuzzy
 msgid "Or answer freely …"
 msgstr "Ou répondez librement …"
@@ -6506,6 +6621,10 @@ msgstr "Organisation"
 #, fuzzy
 msgid "Organization updated"
 msgstr "Organisation mise à jour"
+
+#, fuzzy
+msgid "Original file"
+msgstr "Écrit un fichier"
 
 #, fuzzy
 msgid "other"
@@ -6639,6 +6758,19 @@ msgstr "en pause"
 #, fuzzy
 msgid "Paused"
 msgstr "En pause"
+
+#, fuzzy
+msgid "Paused by a person."
+msgstr "agent non attribué"
+
+msgid "Paused: this agent's budget is used up. Raise the budget, then resume."
+msgstr ""
+
+msgid "Paused: this organisation can't run agents right now."
+msgstr ""
+
+msgid "Paused: token cap reached. Raise the cap to continue."
+msgstr ""
 
 #, fuzzy
 msgid "People"
@@ -6958,6 +7090,9 @@ msgstr "Publier"
 msgid "Publish gate"
 msgstr "Publié"
 
+msgid "Publish the agent before running a batch"
+msgstr ""
+
 #, fuzzy
 msgid "Published"
 msgstr "Publié"
@@ -7017,6 +7152,10 @@ msgid "queued"
 msgstr "en file d'attente"
 
 #, fuzzy
+msgid "Queued"
+msgstr "en file d'attente"
+
+#, fuzzy
 msgid "Queued messages"
 msgstr "Votre message"
 
@@ -7027,6 +7166,10 @@ msgstr "Accès rapide : rôles intégrés"
 #, fuzzy
 msgid "Quick check only covers entries since the last checkpoint; full check re-verifies the entire chain from the beginning."
 msgstr "La vérification rapide ne couvre que les entrées depuis le dernier point de contrôle ; la vérification complète revérifie toute la chaîne depuis le début."
+
+#, fuzzy
+msgid "Raise cap and resume"
+msgstr "Sauvegarde et restauration"
 
 #, fuzzy
 msgid "Ran a command"
@@ -7282,6 +7425,10 @@ msgid "Remove {name}"
 msgstr "Retirer le paramètre"
 
 #, fuzzy
+msgid "Remove column"
+msgstr "Retirer le poste"
+
+#, fuzzy
 msgid "Remove contract binding?"
 msgstr "Supprimer la liaison de contrat ?"
 
@@ -7395,6 +7542,9 @@ msgstr "Rapports"
 msgid "Required by your organisation"
 msgstr "Gérez les rôles des utilisateurs de votre organisation."
 
+msgid "Research {{Company}} and summarise what it does."
+msgstr ""
+
 msgid "Reset"
 msgstr ""
 
@@ -7475,6 +7625,10 @@ msgid "Retry"
 msgstr "Réessayer"
 
 #, fuzzy
+msgid "Retry failed rows"
+msgstr "Échec de la restauration."
+
+#, fuzzy
 msgid "Reusable capabilities agents can be composed from."
 msgstr "Fonctionnalités réutilisables à partir desquelles composer des agents."
 
@@ -7545,6 +7699,12 @@ msgstr "salles"
 msgid "Routes each turn to a configured tier model"
 msgstr "Oriente chaque tour vers le modèle de niveau configuré"
 
+msgid "rows"
+msgstr ""
+
+msgid "Rows"
+msgstr ""
+
 #, fuzzy
 msgid "run"
 msgstr "exécution"
@@ -7552,6 +7712,9 @@ msgstr "exécution"
 #, fuzzy
 msgid "Run"
 msgstr "Exécuter"
+
+msgid "Run a spreadsheet through this agent, one row at a time."
+msgstr ""
 
 #, fuzzy
 msgid "Run agent"
@@ -8223,6 +8386,10 @@ msgid "Show the rights a role may not hold, and why"
 msgstr "Afficher les droits qu'un rôle ne peut pas détenir, et pourquoi"
 
 #, fuzzy
+msgid "Show waiting rows"
+msgstr "en attente de tâche"
+
+#, fuzzy
 msgid "Show work panel"
 msgstr "Afficher le panneau de travail"
 
@@ -8372,6 +8539,10 @@ msgid "Skip for now"
 msgstr "Ignorer pour l'instant"
 
 #, fuzzy
+msgid "Skipped"
+msgstr "Arrêter"
+
+#, fuzzy
 msgid "Skipped: Copilot was paused"
 msgstr "Ignoré : Copilot était en pause"
 
@@ -8501,6 +8672,13 @@ msgstr "Partir de"
 #, fuzzy
 msgid "Start from"
 msgstr "Partir de"
+
+#, fuzzy
+msgid "Start with the tested version"
+msgstr "Partagé avec l'équipe"
+
+msgid "Start without trying"
+msgstr ""
 
 #, fuzzy
 msgid "Started by hand"
@@ -8782,6 +8960,10 @@ msgid "Test"
 msgstr "Tester"
 
 #, fuzzy
+msgid "Test again"
+msgstr "Récupérer à nouveau"
+
+#, fuzzy
 msgid "Test an MCP connection"
 msgstr "Tester une connexion MCP"
 
@@ -8803,6 +8985,10 @@ msgstr "Tester maintenant"
 
 msgid "Test runs use the same queue as real work and can delay it."
 msgstr ""
+
+#, fuzzy
+msgid "Testing"
+msgstr "Test en cours…"
 
 #, fuzzy
 msgid "Testing…"
@@ -8834,6 +9020,9 @@ msgstr "Continuer"
 #, fuzzy
 msgid "Tests running…"
 msgstr "Test en cours…"
+
+msgid "Text"
+msgstr ""
 
 msgid "Text starting with / is sent as written, not run as a command."
 msgstr ""
@@ -8974,6 +9163,9 @@ msgstr "L'assistant n'a renvoyé aucune réponse. Réessayez ou reformulez."
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr "L'URL de base contient un identifiant. Les identifiants vont dans les champs de connexion, pas dans l'adresse."
 
+msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgstr ""
+
 #, fuzzy
 msgid "The call could not be made."
 msgstr "L'appel n'a pas pu être effectué."
@@ -9094,8 +9286,29 @@ msgid "The event listens on the agent's own login for its system, and the agent 
 msgstr ""
 
 #, fuzzy
+msgid "The file could not be read."
+msgstr "L'appel n'a pas pu être effectué."
+
+#, fuzzy
 msgid "The file could not be rendered."
 msgstr "L'appel n'a pas pu être effectué."
+
+msgid "The file has more than 1,000 rows."
+msgstr ""
+
+msgid "The file has more than 50 columns."
+msgstr ""
+
+#, fuzzy
+msgid "The file has no data rows."
+msgstr "Ce déclencheur n'a pas de propriétaire."
+
+#, fuzzy
+msgid "The file has no header row."
+msgstr "L'appel n'a pas pu être effectué."
+
+msgid "The file is larger than 5 MB."
+msgstr ""
 
 #, fuzzy
 msgid "The folder could not be loaded. Try again."
@@ -9104,6 +9317,9 @@ msgstr "Le dossier n'a pas pu être chargé. Réessayez."
 #, fuzzy
 msgid "The guided setup configures the tenant you are signed into. New tenants are deliberately provisioned by the administrator CLI so the application role never receives cross-tenant write authority."
 msgstr "La configuration guidée configure l'organisation à laquelle vous êtes connecté. Les nouvelles organisations sont volontairement provisionnées par la CLI d'administration, afin que le rôle applicatif ne reçoive jamais de droit d'écriture inter-organisations."
+
+msgid "The instruction uses columns the file does not have."
+msgstr ""
 
 #, fuzzy
 msgid "The integrations could not be loaded. Please try again later."
@@ -9235,6 +9451,10 @@ msgid "The reasoning level you picked couldn't be set. Your message wasn't sent 
 msgstr "Le niveau de réflexion choisi n'a pas pu être appliqué. Votre message n'a pas été envoyé – renvoyez-le ou choisissez un autre niveau."
 
 #, fuzzy
+msgid "The result columns are not valid."
+msgstr "La planification ou l'événement n'est pas valide."
+
+#, fuzzy
 msgid "The role list could not be loaded."
 msgstr "La liste des rôles n'a pas pu être chargée."
 
@@ -9317,6 +9537,9 @@ msgstr "Le texte contient des identifiants. Supprimez-les et configurez-les sous
 msgid "The timeline didn't load. Reload the page to try again."
 msgstr "La chronologie ne s'est pas chargée. Rechargez la page et réessayez."
 
+msgid "The token cap is used up. Raise it first."
+msgstr ""
+
 #, fuzzy
 msgid "The token limit per run must be a positive whole number"
 msgstr "Le nombre maximal de jetons doit être un entier positif"
@@ -9324,6 +9547,10 @@ msgstr "Le nombre maximal de jetons doit être un entier positif"
 #, fuzzy
 msgid "The update changed the setup form -- click Enable to review and confirm it."
 msgstr "La mise à jour a modifié le formulaire de configuration : cliquez sur Activer la vérification et confirmez-la."
+
+#, fuzzy
+msgid "The uploaded file is no longer available."
+msgstr "Ce runtime n'est plus disponible."
 
 #, fuzzy
 msgid "The user list could not be loaded."
@@ -9426,6 +9653,10 @@ msgid "This agent hasn't written any memories yet."
 msgstr "Cet agent n'a encore écrit aucune mémoire."
 
 #, fuzzy
+msgid "This agent is archived."
+msgstr "Cet agent est déjà créé."
+
+#, fuzzy
 msgid "This agent only"
 msgstr "Cet agent uniquement"
 
@@ -9467,6 +9698,14 @@ msgstr "Cette fonctionnalité n'est pas disponible pour votre organisation."
 #, fuzzy
 msgid "This base already has ingested content, so its embedding model can't change -- old and new chunks would no longer be comparable. Delete and recreate the base to use a different model."
 msgstr "Cette base contient déjà du contenu ingéré : son modèle d'embedding ne peut donc pas changer, car les anciens et les nouveaux chunks ne seraient plus comparables. Supprimez et recréez la base pour utiliser un autre modèle."
+
+#, fuzzy
+msgid "This batch can no longer be changed."
+msgstr "Ce chat n'existe plus. Démarrez-en un nouveau."
+
+#, fuzzy
+msgid "This batch was not found."
+msgstr "Cet agent n'a pas encore produit de fichiers."
 
 #, fuzzy
 msgid "This block can't be shown"
@@ -9885,6 +10124,10 @@ msgstr "À faire"
 msgid "Token Budgets (live)"
 msgstr "Budgets de jetons (en direct)"
 
+#, fuzzy
+msgid "Token cap"
+msgstr "URL du jeton"
+
 msgid "Token limit per run"
 msgstr ""
 
@@ -9996,6 +10239,9 @@ msgstr "Total des jetons"
 msgid "Transport"
 msgstr ""
 
+msgid "Trial on 3 rows"
+msgstr ""
+
 #, fuzzy
 msgid "Trigger"
 msgstr "Préréglage enregistré"
@@ -10027,6 +10273,9 @@ msgstr "Préréglage enregistré"
 msgid "Try again"
 msgstr "Réessayer"
 
+msgid "Try on 3 rows"
+msgstr ""
+
 #, fuzzy
 msgid "Turn off"
 msgstr "Désactiver"
@@ -10051,6 +10300,9 @@ msgid "Turning this off shows these documents to everyone who can use this knowl
 msgstr ""
 
 msgid "Turning your dictation into text …"
+msgstr ""
+
+msgid "Two columns have the same name. Rename one and upload again."
 msgstr ""
 
 #, fuzzy
@@ -10105,6 +10357,10 @@ msgid "Unchanged settings"
 msgstr "Enregistrer les paramètres d'échantillonnage"
 
 #, fuzzy
+msgid "Unknown columns"
+msgstr "Erreur de connexion"
+
+#, fuzzy
 msgid "unknown error"
 msgstr "Erreur de connexion"
 
@@ -10143,6 +10399,9 @@ msgstr "type de fichier non pris en charge"
 #, fuzzy
 msgid "Untested"
 msgstr "Non testé"
+
+msgid "Up to 5 MB, 1,000 rows and 50 columns. The first row holds the column names."
+msgstr ""
 
 #, fuzzy
 msgid "Update"
@@ -10641,6 +10900,10 @@ msgstr "Que doit faire cet agent ? Envoyé à chaque exécution."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Que doit faire cet agent ? Cela devient ses instructions permanentes : vous pourrez les affiner plus tard sur la page de l'agent."
 
+#, fuzzy
+msgid "What should this column hold?"
+msgstr "Que doit faire le responsable d'équipe ?"
+
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
 
@@ -10791,6 +11054,9 @@ msgstr "Aucun membre n'a encore connecté de compte."
 msgid "Write the steps your Copilot should follow."
 msgstr ""
 
+msgid "Write what the agent should do for each row. Click a column name to insert it at the cursor."
+msgstr ""
+
 #, fuzzy
 msgid "Writing a file"
 msgstr "Écrit un fichier"
@@ -10813,9 +11079,15 @@ msgstr "enregistré à ce jour"
 msgid "yes"
 msgstr ""
 
+msgid "Yes / no"
+msgstr ""
+
 #, fuzzy
 msgid "Yes, approve"
 msgstr "Oui, approuver"
+
+msgid "Yes, cancel batch"
+msgstr ""
 
 #, fuzzy
 msgid "you"
