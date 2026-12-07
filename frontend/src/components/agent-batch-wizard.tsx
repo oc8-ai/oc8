@@ -5,15 +5,20 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Loader2, Plus, Trash2, Upload } from "lucide-react";
+import { Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
+import {
+  ResultFieldsEditor,
+  resultFieldsValid,
+  toResultFieldDrafts,
+  toResultFields,
+  type ResultFieldDraft,
+} from "@/components/result-fields-editor";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/lib/i18n";
 import {
-  MAX_CHOICE_OPTIONS,
-  MAX_RESULT_COLUMNS,
   MAX_TOKEN_CAP,
   MIN_TOKEN_CAP,
   batchErrorCode,
@@ -29,48 +34,7 @@ import {
   type AgentBatch,
   type BatchUpdate,
   type ResultColumn,
-  type ResultColumnType,
 } from "@/lib/agent-batches";
-
-type Tr = (en: string, de: string) => string;
-
-const TYPES: ResultColumnType[] = ["string", "number", "boolean", "date", "choice"];
-
-interface ColumnDraft {
-  name: string;
-  description: string;
-  type: ResultColumnType;
-  optionsText: string;
-}
-
-const emptyColumn = (): ColumnDraft => ({
-  name: "",
-  description: "",
-  type: "string",
-  optionsText: "",
-});
-
-function toDrafts(cols: ResultColumn[]): ColumnDraft[] {
-  if (cols.length === 0) return [emptyColumn()];
-  return cols.map((c) => ({
-    name: c.name,
-    description: c.description,
-    type: c.type,
-    optionsText: (c.options ?? []).join(", "),
-  }));
-}
-
-function toColumns(drafts: ColumnDraft[]): ResultColumn[] {
-  return drafts.map((d) => {
-    const base = { name: d.name.trim(), description: d.description.trim(), type: d.type };
-    if (d.type !== "choice") return base;
-    const options = d.optionsText
-      .split(",")
-      .map((o) => o.trim())
-      .filter(Boolean);
-    return { ...base, options };
-  });
-}
 
 type Step = "upload" | "instruction" | "columns" | "run";
 
@@ -90,7 +54,9 @@ export function AgentBatchWizard({
   const [batch, setBatch] = useState<AgentBatch | null>(initial ?? null);
   const [step, setStep] = useState<Step>(initial ? "instruction" : "upload");
   const [instruction, setInstruction] = useState(initial?.instruction ?? "");
-  const [columns, setColumns] = useState<ColumnDraft[]>(toDrafts(initial?.resultColumns ?? []));
+  const [columns, setColumns] = useState<ResultFieldDraft[]>(
+    toResultFieldDrafts(initial?.resultColumns ?? []),
+  );
   const [tokenCap, setTokenCap] = useState(initial?.tokenCap ?? 0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [versionDialog, setVersionDialog] = useState(false);
@@ -119,15 +85,8 @@ export function AgentBatchWizard({
     () => unknownPlaceholders(instruction, batch?.columns ?? []),
     [instruction, batch],
   );
-  const resultColumns = toColumns(columns);
-  const columnsOk =
-    resultColumns.length >= 1 &&
-    resultColumns.every(
-      (c) =>
-        c.name !== "" &&
-        (c.type !== "choice" ||
-          (!!c.options && c.options.length >= 1 && c.options.length <= MAX_CHOICE_OPTIONS)),
-    );
+  const resultColumns = toResultFields(columns);
+  const columnsOk = resultFieldsValid(resultColumns);
   const capOk = tokenCap >= MIN_TOKEN_CAP && tokenCap <= MAX_TOKEN_CAP;
 
   /** PATCH only the fields that really differ from what the server holds: a
@@ -154,7 +113,7 @@ export function AgentBatchWizard({
       setBatch(created);
       setTokenCap(created.tokenCap);
       setInstruction(created.instruction);
-      setColumns(toDrafts(created.resultColumns));
+      setColumns(toResultFieldDrafts(created.resultColumns));
       server.current = {
         instruction: created.instruction,
         resultColumns: created.resultColumns,
@@ -208,10 +167,6 @@ export function AgentBatchWizard({
       el?.focus();
       el?.setSelectionRange(at + token.length, at + token.length);
     });
-  }
-
-  function patchColumn(i: number, over: Partial<ColumnDraft>) {
-    setColumns((cols) => cols.map((c, j) => (j === i ? { ...c, ...over } : c)));
   }
 
   return (
@@ -343,79 +298,20 @@ export function AgentBatchWizard({
               "Lege fest, was der Agent für jede Zeile zurückgibt. 1 bis 10 Ergebnisspalten.",
             )}
           </p>
-          {columns.map((c, i) => (
-            <div key={i} className="space-y-2 rounded-md border border-border p-3">
+          <ResultFieldsEditor
+            value={columns}
+            onChange={setColumns}
+            actions={
               <div className="flex gap-2">
-                <Input
-                  aria-label={t(`Result column ${i + 1} name`, `Ergebnisspalte ${i + 1} Name`)}
-                  placeholder={t("Name", "Name")}
-                  value={c.name}
-                  maxLength={100}
-                  onChange={(e) => patchColumn(i, { name: e.target.value })}
-                />
-                <select
-                  aria-label={t(`Result column ${i + 1} type`, `Ergebnisspalte ${i + 1} Typ`)}
-                  className="h-9 rounded-md border border-border bg-background px-2 text-sm"
-                  value={c.type}
-                  onChange={(e) => patchColumn(i, { type: e.target.value as ResultColumnType })}
-                >
-                  {TYPES.map((ty) => (
-                    <option key={ty} value={ty}>
-                      {typeLabel(ty, t)}
-                    </option>
-                  ))}
-                </select>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t("Remove column", "Spalte entfernen")}
-                  disabled={columns.length <= 1}
-                  onClick={() => setColumns((cols) => cols.filter((_, j) => j !== i))}
-                >
-                  <Trash2 className="h-4 w-4" />
+                <Button variant="outline" onClick={() => setStep("instruction")}>
+                  {t("Back", "Zurück")}
+                </Button>
+                <Button disabled={!columnsOk} onClick={() => setStep("run")}>
+                  {t("Next", "Weiter")}
                 </Button>
               </div>
-              <Input
-                aria-label={t(
-                  `Result column ${i + 1} description`,
-                  `Ergebnisspalte ${i + 1} Beschreibung`,
-                )}
-                placeholder={t("What should this column hold?", "Was soll diese Spalte enthalten?")}
-                value={c.description}
-                onChange={(e) => patchColumn(i, { description: e.target.value })}
-              />
-              {c.type === "choice" && (
-                <Input
-                  aria-label={t(
-                    `Result column ${i + 1} options`,
-                    `Ergebnisspalte ${i + 1} Optionen`,
-                  )}
-                  placeholder={t("Options, separated by commas", "Optionen, durch Kommas getrennt")}
-                  value={c.optionsText}
-                  onChange={(e) => patchColumn(i, { optionsText: e.target.value })}
-                />
-              )}
-            </div>
-          ))}
-          <div className="flex items-center justify-between">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={columns.length >= MAX_RESULT_COLUMNS}
-              onClick={() => setColumns((cols) => [...cols, emptyColumn()])}
-            >
-              <Plus className="mr-1 h-4 w-4" />
-              {t("Add column", "Spalte hinzufügen")}
-            </Button>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setStep("instruction")}>
-                {t("Back", "Zurück")}
-              </Button>
-              <Button disabled={!columnsOk} onClick={() => setStep("run")}>
-                {t("Next", "Weiter")}
-              </Button>
-            </div>
-          </div>
+            }
+          />
         </div>
       )}
 
@@ -529,19 +425,4 @@ export function AgentBatchWizard({
         )}
     </div>
   );
-}
-
-function typeLabel(type: ResultColumnType, t: Tr): string {
-  switch (type) {
-    case "string":
-      return t("Text", "Text");
-    case "number":
-      return t("Number", "Zahl");
-    case "boolean":
-      return t("Yes / no", "Ja / Nein");
-    case "date":
-      return t("Date", "Datum");
-    case "choice":
-      return t("Choice", "Auswahl");
-  }
 }
