@@ -563,3 +563,112 @@ async def test_a_turn_longer_than_the_decision_cap_is_not_asked(
             db, tenant_id=tenant, turn_text=text, needs_vision=False, attached_chars=0
         )
     assert got == (estimate_complexity(turn_text=text), "regex")
+
+
+async def test_with_every_decision_slot_taken_the_regex_answers(
+    app_session: AppSessionFactory, no_decide: _MustNotDecide
+) -> None:
+    """Auto shares the process's decision slots with trigger preconditions
+    and never waits for one: all taken, the regex answers at once."""
+    from oc8.decide.slots import decision_slots
+
+    tenant = await _tenant(app_session, decision=True)
+    slots = decision_slots()
+    held = 0
+    while not slots.locked():
+        await slots.acquire()
+        held += 1
+    try:
+        async with app_session(tenant) as db:
+            got = await estimate_complexity_decided(
+                db, tenant_id=tenant, turn_text=_HARD, needs_vision=False, attached_chars=0
+            )
+    finally:
+        for _ in range(held):
+            slots.release()
+    assert got == (estimate_complexity(turn_text=_HARD), "regex")
+
+
+async def test_a_decision_holds_a_slot_until_it_ends(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.decide.slots import decision_slots
+
+    seen: list[bool] = []
+
+    class _Watching(_FakeDecide):
+        async def __call__(self, db: Any, **kwargs: Any) -> dict[str, Answer | None]:
+            seen.append(decision_slots()._value < config.get_settings().decision_max_concurrency)  # type: ignore[attr-defined]
+            return await super().__call__(db, **kwargs)
+
+    monkeypatch.setattr(decide_service, "decide", _Watching(_score(4)))
+    tenant = await _tenant(app_session, decision=True)
+    async with app_session(tenant) as db:
+        got = await estimate_complexity_decided(
+            db, tenant_id=tenant, turn_text="hi", needs_vision=False, attached_chars=0
+        )
+    assert got == (ComplexityTier.STRONG, "decision")
+    assert seen == [True]
+    await asyncio.sleep(0)
+    assert not decision_slots().locked()
+    assert decision_slots()._value == config.get_settings().decision_max_concurrency  # type: ignore[attr-defined]
+
+
+async def test_the_run_is_the_audits_subject(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeDecide(_score(3))
+    monkeypatch.setattr(decide_service, "decide", fake)
+    tenant = await _tenant(app_session, decision=True)
+    run_id = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await estimate_complexity_decided(
+            db,
+            tenant_id=tenant,
+            turn_text="hi",
+            needs_vision=False,
+            attached_chars=0,
+            run_id=run_id,
+        )
+    [call] = fake.calls
+    assert call["subject"] == {"run_id": str(run_id)}
+
+
+async def test_restricted_text_never_reaches_a_cloud_decision_model_through_real_decide(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real `decide()`, a cloud decision model and restricted text: the
+    router's guard refuses it before any adapter is built, and the regex
+    answers."""
+    built: list[str] = []
+
+    def build(name: str, *_a: Any, **_k: Any) -> Any:
+        built.append(name)
+        raise AssertionError("restricted text reached the cloud decision model")
+
+    monkeypatch.setattr(decide_service, "build_decision_adapter", build)
+    # No strict BYOK: the locality rule, not a missing key, is what refuses.
+    monkeypatch.setattr(config.get_settings(), "require_tenant_model_key", False)
+    tenant = await _tenant(app_session, decision=True)
+    async with app_session(tenant) as db:
+        got = await estimate_complexity_decided(
+            db,
+            tenant_id=tenant,
+            turn_text=_HARD,
+            needs_vision=False,
+            attached_chars=0,
+            contains_restricted=True,
+        )
+    assert got == (estimate_complexity(turn_text=_HARD), "regex")
+    assert built == []
+    async with app_session(tenant) as db:
+        [audit] = (
+            await db.scalars(
+                select(m.AuditEvent).where(
+                    m.AuditEvent.tenant_id == tenant, m.AuditEvent.category == "decision"
+                )
+            )
+        ).all()
+    assert audit.action == COMPLEXITY_PURPOSE
+    assert audit.resource["contains_restricted"] is True
+    assert audit.resource["decision_refused"] == "restricted"

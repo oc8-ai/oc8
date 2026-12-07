@@ -822,3 +822,119 @@ async def test_within_retrieves_an_orphaned_tasks_exception() -> None:
         service._CLEANUP_S = original  # type: ignore[misc]
         loop.set_exception_handler(previous)
     assert not [c for c in unretrieved if "never retrieved" in str(c.get("message"))]
+
+
+# --- final review fixes --------------------------------------------------------------
+
+
+class _BrokenLlm(_FakeLlm):
+    async def __call__(self, db: Any, **kwargs: Any) -> LlmOutcome:
+        self.calls.append(kwargs)
+        raise RuntimeError("llm down")
+
+
+async def test_a_cut_context_never_comes_back_confident_when_the_llm_fails(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """The decision model read the context cut to its cap and is sure; the
+    LLM, which would read it whole, fails: no confident answer comes back."""
+    tenant, _ = await _tenant(
+        app_session, decision={"provider": "decision_compatible", "model": "laya-auto"}
+    )
+    monkeypatch.setattr(service, "decision_base_url", _const("https://laya.example.com"))
+    monkeypatch.setattr(ModelRouter, "guard_decision", lambda self, req, resolver=None: req)
+    adapter = _FakeAdapter({"q1": _yes(0.99), "q2": _choice("OPT-sales", 0.99)})
+    llm = _BrokenLlm({})
+    _install(monkeypatch, adapter, llm)
+
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context="x" * 5000,
+            questions=QUESTIONS,
+        )
+    assert len(adapter.calls) == 1 and len(llm.calls) == 1
+    for answer in answers.values():
+        assert answer is None or answer.confidence < service.DEFAULT_THRESHOLD
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["context_truncated"] is True
+
+
+async def test_the_audit_carries_the_callers_subject(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(
+        monkeypatch, _FakeAdapter({"q1": _yes(0.97), "q2": _choice("OPT-sales", 0.9)}), _FakeLlm({})
+    )
+    trigger_id = str(uuid.uuid4())
+
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            subject={"trigger_id": trigger_id, "event_key": "evt:src:1"},
+        )
+        await decide(
+            db, tenant_id=tenant, purpose="router.complexity", context=CONTEXT, questions=QUESTIONS
+        )
+    by_purpose = {a.action: a for a in await _audits(app_session, tenant)}
+    assert by_purpose["trigger.precondition"].resource["subject"] == {
+        "trigger_id": trigger_id,
+        "event_key": "evt:src:1",
+    }
+    assert "subject" not in by_purpose["router.complexity"].resource
+
+
+async def test_nothing_counts_as_cascaded_when_the_llm_never_runs(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """The decision model timed out, so the LLM is never asked: nothing was
+    re-asked, and the audit says so."""
+    monkeypatch.setattr(service, "TOTAL_TIMEOUT_S", 0.2)
+    tenant, _ = await _tenant(app_session, decision={})
+    llm = _FakeLlm({"q1": _yes(0.9, "llm")})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=5), llm)
+
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+    assert llm.calls == []
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["timed_out"] is True
+    assert audit.resource["cascaded"] == []
+
+
+async def test_an_unapproved_local_decision_model_audits_not_local(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """A model marked local whose endpoint the operator has not approved is
+    refused as not local -- not as restricted content, which it never saw."""
+    monkeypatch.setattr(get_settings(), "decision_local_endpoints", "")
+    tenant, _ = await _tenant(
+        app_session,
+        decision={"provider": "decision_compatible", "model": "laya-auto", "locality": "local"},
+    )
+    monkeypatch.setattr(service, "decision_base_url", _const("http://10.0.0.5:8080"))
+    _install(monkeypatch, None, _FakeLlm({"q1": _yes(0.9, "llm")}))
+
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["decision_refused"] == "not_local"

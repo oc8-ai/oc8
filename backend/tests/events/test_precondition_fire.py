@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.decide import service as decide_service
+from oc8.decide.slots import decision_slots
 from oc8.decide.types import Answer, Question
 from oc8.events import sources, webhooks
 from oc8.events.sources import CONDITION_NOT_MET, PolledEvent, poll_tick
@@ -277,7 +278,7 @@ async def test_a_full_semaphore_starts_the_run_without_asking(
 ) -> None:
     fake = _use(monkeypatch, FakeDecide(_no()))
     monkeypatch.setattr(sources, "_DECIDE_SLOT_WAIT_S", 0.05)
-    slots = sources._decision_slots()
+    slots = decision_slots()
     held = 0
     while not slots.locked():
         await slots.acquire()
@@ -734,29 +735,6 @@ async def test_a_cancelled_deliver_releases_its_claim(monkeypatch: pytest.Monkey
     with pytest.raises(asyncio.CancelledError):
         await webhooks.deliver(delivery)
     assert len(released) == 2
-
-
-@pytest.mark.parametrize(("path", "skips"), [("decision", False), ("llm", True)])
-async def test_a_decision_models_answer_on_a_cut_summary_does_not_skip(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, path: str, skips: bool
-) -> None:
-    """The decision model saw the summary cut to its cap: its "no" is not
-    trusted. The LLM read the whole summary: its "no" is."""
-    answer = Answer(value=False, confidence=0.99, probabilities=None, path=path)  # type: ignore[arg-type]
-    _use(monkeypatch, FakeDecide(answer))
-
-    async def cap(*_args: Any, **_kwargs: Any) -> int:
-        return 4  # shorter than "item 1"
-
-    monkeypatch.setattr(decide_service, "decision_context_cap", cap)
-
-    polled, _trigger_id = await _polled_once(app_session)
-
-    assert len(await _runs(app_session, polled.tenant)) == (0 if skips else 1)
-
-
-async def test_the_outer_backstop_leaves_decide_its_own_deadline() -> None:
-    assert sources.PRECONDITION_TIMEOUT_S == 28.0
 
 
 async def test_a_polls_events_wait_for_a_decision_slot_within_the_budget(
