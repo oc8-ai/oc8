@@ -32,6 +32,9 @@ MIN_LEVELS = 2
 MAX_LEVELS = 10
 MAX_INSTRUCTIONS_CHARS = 2000
 MAX_OPTION_CHARS = 200
+#: The longest context a decision call takes. `decide()` trims longer text in
+#: the middle, with a marker, before any call.
+MAX_CONTEXT_CHARS = 32_000
 #: Question ids: lower-case letters, digits and underscores, 1-64 characters.
 QUESTION_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
