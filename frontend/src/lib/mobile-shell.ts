@@ -35,3 +35,10 @@ export const MOBILE_TAB_BAR_PADDING = "pb-[calc(3.5rem+env(safe-area-inset-botto
  *  for the column, so neither the bar nor the safe area is counted twice. */
 export const MOBILE_TAB_BAR_BOTTOM_INSET =
   "[--bottom-inset:max(0px,calc(var(--keyboard-inset,0px)-3.5rem-env(safe-area-inset-bottom,0px)))]";
+
+/** Whether a member who cannot use the Copilot is sent to the home page: the
+ *  installed app starts here, so they must not land on a blank page. Only once
+ *  the rights have loaded, never on the first paint. */
+export function leavesCopilotForHome(rightsLoaded: boolean, mayUseCopilot: boolean): boolean {
+  return rightsLoaded && !mayUseCopilot;
+}

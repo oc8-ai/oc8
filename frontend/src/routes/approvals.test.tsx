@@ -105,6 +105,7 @@ describe("/approvals", () => {
     ).validateSearch;
     expect(validate({ approval: PENDING_ID })).toEqual({ approval: PENDING_ID });
     expect(validate({ approval: 42 })).toEqual({});
+    expect(validate({ approval: "../../members/x" })).toEqual({});
     expect(validate({ approval: ["a"] })).toEqual({});
     expect(validate({})).toEqual({});
   });

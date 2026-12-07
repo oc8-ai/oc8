@@ -27,6 +27,7 @@ import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { useCopilotWorkCount } from "@/lib/copilot-work-count";
 import { useLang, useT } from "@/lib/i18n";
 import { urlId } from "@/lib/ids";
+import { leavesCopilotForHome } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 
 export interface CopilotSearch {
@@ -74,6 +75,9 @@ function CopilotRoute() {
   if (redirectTo) {
     // Edition routes are code-based and absent from the generated route types.
     return <Navigate to={redirectTo as never} />;
+  }
+  if (leavesCopilotForHome(Boolean(governance), may("copilot:use"))) {
+    return <Navigate to="/" />;
   }
   return (
     <CopilotPage

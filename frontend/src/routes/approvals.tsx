@@ -2,6 +2,7 @@
 // notification for one approval opens this page on it (`?approval=<id>`).
 
 import { createFileRoute } from "@tanstack/react-router";
+import { urlId } from "@/lib/ids";
 import { ApprovalsWidgetBody } from "@/components/dashboard/widgets/approvals-widget";
 
 export interface ApprovalsSearch {
@@ -10,8 +11,10 @@ export interface ApprovalsSearch {
 }
 
 export const Route = createFileRoute("/approvals")({
-  validateSearch: (search: Record<string, unknown>): ApprovalsSearch =>
-    typeof search.approval === "string" && search.approval ? { approval: search.approval } : {},
+  validateSearch: (search: Record<string, unknown>): ApprovalsSearch => {
+    const approval = urlId(search.approval);
+    return approval ? { approval } : {};
+  },
   component: ApprovalsRoute,
 });
 

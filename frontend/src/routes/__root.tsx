@@ -371,7 +371,16 @@ function RootComponent() {
                 own subtree, which no longer contains this Toaster.
               */}
               <div className={toasterTheme === "dark" ? "dark" : undefined}>
-                <Toaster theme={toasterTheme} position="bottom-right" richColors closeButton />
+                <Toaster
+                  theme={toasterTheme}
+                  position="bottom-right"
+                  // On phones (Sonner's own breakpoint) keep toasts above the tab bar.
+                  mobileOffset={{
+                    bottom: "calc(3.5rem + env(safe-area-inset-bottom, 0px) + 1rem)",
+                  }}
+                  richColors
+                  closeButton
+                />
               </div>
             </LiveUpdatesProvider>
           </EditionAppGate>

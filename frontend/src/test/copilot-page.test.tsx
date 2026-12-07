@@ -101,6 +101,7 @@ vi.mock("@/components/copilot-work-panel", () => ({
   CopilotWorkPanel: () => <div data-testid="work-panel" />,
 }));
 
+import { leavesCopilotForHome } from "@/lib/mobile-shell";
 import { CopilotPage } from "@/routes/copilot";
 
 function wrap() {
@@ -322,5 +323,15 @@ describe("CopilotPage", () => {
         set.mockRestore();
       }
     });
+  });
+});
+
+describe("start page without copilot:use", () => {
+  it("sends a member without the right home once the rights have loaded", () => {
+    expect(leavesCopilotForHome(true, false)).toBe(true);
+  });
+  it("keeps the page while the rights load, and for a member with the right", () => {
+    expect(leavesCopilotForHome(false, false)).toBe(false);
+    expect(leavesCopilotForHome(true, true)).toBe(false);
   });
 });
