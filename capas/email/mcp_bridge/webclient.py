@@ -13,18 +13,23 @@ The same rules as `mailbox.py` hold, applied to HTTP:
 * **Credentials stay in scope.** `Authorization` goes only to the exact
   origins (host and port) in the client's scope: the configured one, and
   those an authenticated answer named (`WebClient.extend_scope`). A redirect
-  elsewhere loses it, and the caller's headers, for the rest of the request;
-  a request with a body, or with a method other than GET, HEAD or PROPFIND,
-  is not redirected out of scope at all.
+  elsewhere loses it, and a redirect that leaves for another origin out of
+  scope also loses the caller's headers, for the rest of the request. A
+  request with a body, or with a method other than GET, HEAD or PROPFIND, is
+  not redirected out of scope at all.
 * **Bounded.** A body is read up to `max_bytes`; more is an error. We never
   ask for a compressed answer (`Accept-Encoding: identity`), and a
   `Content-Encoding` other than identity is refused. Each socket operation
   times out after `TIMEOUT_SECONDS`, and a whole request, redirects
-  included, after its `deadline`.
+  included, after its `deadline`: connecting, the TLS handshake, sending
+  and reading all count. Resolving a host (the guard's DNS lookup) does
+  not: `getaddrinfo` cannot be interrupted, so it is bounded only by the
+  resolver's own timeouts.
 * **No secret in any error.** Errors are `MailError`s in our own wording,
-  raised with neither cause nor context. Every message goes through
-  `WebClient.scrub` (the secrets, also JSON-escaped and URL-encoded, are
-  removed) and server text is cut to 300 characters.
+  raised with neither cause nor context. A host is named only when it is in
+  the client's scope ("another server" otherwise). Every message goes
+  through `WebClient.scrub` (the secrets, also JSON-escaped and URL-encoded,
+  are removed, ignoring case) and server text is cut to 300 characters.
 
 A `WebClient` lives for one tool call, one poll or one connection test, never
 longer: its resolved addresses and its scope are only that fresh.
@@ -153,18 +158,42 @@ class _PinnedHttps(http.client.HTTPSConnection):
         port: int,
         addresses: Sequence[str],
         context: ssl.SSLContext,
-        timeout: float,
+        deadline: _Deadline,
     ) -> None:
+        timeout = max(min(TIMEOUT_SECONDS, deadline.remaining()), 0.001)
         super().__init__(host, port, timeout=timeout, context=context)
         self._addresses, self._pinned_context = addresses, context
+        self._deadline = deadline
 
     def connect(self) -> None:
-        sock = mailbox._connect(self._addresses, self.port, self.timeout)
+        # As `mailbox._connect`, but each address only gets what is left of
+        # the deadline, and the raw socket is handed to the deadline before
+        # the TLS handshake, so the timer can shut it down mid-handshake.
+        sock: socket.socket | None = None
+        error: OSError | None = None
+        for address in self._addresses:
+            left = min(TIMEOUT_SECONDS, self._deadline.remaining())
+            if left <= 0:
+                raise TimeoutError
+            try:
+                sock = socket.create_connection((address, self.port), left)
+                break
+            except OSError as exc:
+                error = exc
+        if sock is None:
+            raise error or OSError("no address")
+        # `wrap_socket` detaches `sock`, so the deadline holds a duplicate:
+        # shutting that down ends the one connection both share.
+        handle = sock.dup()
         try:
+            self._deadline.hold(handle)
             self.sock = self._pinned_context.wrap_socket(sock, server_hostname=self.host)
         except BaseException:
             sock.close()
             raise
+        finally:
+            self._deadline.hold(None)
+            handle.close()
 
 
 class _Deadline:
@@ -176,6 +205,9 @@ class _Deadline:
         self.end = time.monotonic() + seconds
         self.expired = False
         self.conn: _PinnedHttps | None = None
+        #: A duplicate of the plain socket while its TLS handshake runs
+        #: (`conn.sock` is only set once the handshake is done).
+        self.raw: socket.socket | None = None
         self._lock = threading.Lock()
         self._timer = threading.Timer(max(seconds, 0.0), self._expire)
         self._timer.daemon = True
@@ -188,17 +220,27 @@ class _Deadline:
         with self._lock:
             self.conn = conn
 
+    def hold(self, raw: socket.socket | None) -> None:
+        with self._lock:
+            self.raw = raw
+            if raw is not None and self.expired:
+                self._shut(raw)
+
     def _expire(self) -> None:
         with self._lock:
             self.expired = True
-            sock = self.conn.sock if self.conn is not None else None
-            if sock is not None:
-                try:
-                    # The plain socket's shutdown: the TLS layer is left as
-                    # it is for the thread blocked in it, which sees the end.
-                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
-                except OSError:
-                    pass
+            for sock in (self.raw, self.conn.sock if self.conn is not None else None):
+                if sock is not None:
+                    self._shut(sock)
+
+    @staticmethod
+    def _shut(sock: socket.socket) -> None:
+        try:
+            # The plain socket's shutdown: the TLS layer is left as it is for
+            # the thread blocked in it, which sees the end.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def cancel(self) -> None:
         self._timer.cancel()
@@ -281,8 +323,18 @@ class WebClient:
     # --- requests -------------------------------------------------------------
 
     def scrub(self, text: str) -> str:
-        """`text` with this client's secrets removed, cut for an error."""
-        return mailbox.scrub(text, self._secrets).strip()[:MAX_ERROR_TEXT]
+        """`text` with this client's secrets removed (ignoring case: a host
+        name comes back lower-cased), cut for an error."""
+        for secret in sorted(self._secrets, key=len, reverse=True):
+            text = re.sub(re.escape(secret), "***", text, flags=re.IGNORECASE)
+        return text.strip()[:MAX_ERROR_TEXT]
+
+    def _who(self, url: str) -> str:
+        """How an error names the server of `url`: by its host only when it
+        is in scope, since any other host came from a server's answer."""
+        if self.allows_credentials_for(url):
+            return f"The server {scope_host(url)}"
+        return "Another server"
 
     def server_error(self, response: Response, what: str) -> MailError:
         """A `MailError` for a failed `what` ("The calendar request"), with
@@ -343,7 +395,7 @@ class WebClient:
         try:
             for hops in range(follow + 1):
                 if not self.allows_credentials_for(hop.url):
-                    hop.auth, hop.headers = False, {}
+                    hop.auth = False
                 response = self._send(hop, max_bytes, deadline)
                 if response.status not in _REDIRECTS or follow == 0:
                     return response
@@ -356,36 +408,38 @@ class WebClient:
 
     def _redirect(self, hop: _Hop, response: Response) -> None:
         """Point `hop` at the target of the redirect `response`, or refuse."""
-        host = scope_host(hop.url)
+        who = self._who(hop.url)
         location = response.headers.get("location", "")
         if not location:
-            raise MailError(f"The server {host} sent a redirect without a target.")
+            raise MailError(f"{who} sent a redirect without a target.")
         try:
             target = https_url(location, base=hop.url)
         except MailError:
-            raise MailError(
-                f"The server {host} redirected to an address that is not https."
-            ) from None
+            raise MailError(f"{who} redirected to an address that is not https.") from None
         if response.status == 303 or (response.status in (301, 302) and hop.method == "POST"):
             hop.method, hop.body = "GET", None
-        if not self.allows_credentials_for(target) and (
-            hop.body is not None or hop.method not in _SAFE_METHODS
-        ):
-            raise MailError(f"The server {host} redirected the request to another server.")
+        leaves = not self.allows_credentials_for(target) and _origin(target) != _origin(hop.url)
+        if leaves and (hop.body is not None or hop.method not in _SAFE_METHODS):
+            raise MailError(f"{who} redirected the request to another server.")
+        if leaves:
+            hop.headers = {}
         hop.url = target
 
-    def _addresses(self, host: str) -> list[str]:
+    def _addresses(self, host: str, who: str) -> list[str]:
         if host not in self._vetted:
             try:
                 self._vetted[host] = mailbox._vet(host, self._guard)
             except MailError as exc:
-                # The guards word it for mail servers; this may be any server.
-                generic = MailError(
-                    str(exc).replace("The mail server ", "The server ", 1), reason=exc.reason
+                # The guards word it for mail servers, naming the host; this
+                # may be any server, named only when in scope.
+                found = "could not be found" in str(exc)
+                failure = MailError(
+                    f"{who} could not be found." if found else f"{who} is not reachable from here.",
+                    reason=exc.reason,
                 )
             else:
                 return self._vetted[host]
-            raise generic from None
+            raise failure from None
         return self._vetted[host]
 
     def _send(self, hop: _Hop, max_bytes: int, deadline: _Deadline) -> Response:
@@ -400,15 +454,15 @@ class WebClient:
             send_headers["Authorization"] = self._authorization
         if hop.body is not None:
             send_headers["Content-Length"] = str(len(hop.body))
-        late = MailError(f"The server {host} did not answer in time.", reason="unreachable")
+        who = self._who(hop.url)
+        late = MailError(f"{who} did not answer in time.", reason="unreachable")
         if deadline.remaining() <= 0 or deadline.expired:
             raise late
         conn: _PinnedHttps | None = None
         try:
-            addresses = self._addresses(host)
+            addresses = self._addresses(host, who)
             context = mailbox.tls_context(host, self._ca_certificate)
-            timeout = max(min(TIMEOUT_SECONDS, deadline.remaining()), 0.001)
-            conn = _PinnedHttps(host, urlsplit(hop.url).port or 443, addresses, context, timeout)
+            conn = _PinnedHttps(host, urlsplit(hop.url).port or 443, addresses, context, deadline)
             deadline.use(conn)
             conn.connect()
             if deadline.expired:
@@ -424,15 +478,13 @@ class WebClient:
             else:
                 encoding = got.get("content-encoding", "").strip().lower()
                 if encoding not in ("", "identity"):
-                    raise MailError(
-                        f"The server {host} sent a compressed answer, which is refused."
-                    )
+                    raise MailError(f"{who} sent a compressed answer, which is refused.")
                 length = got.get("content-length", "").strip()
                 if length.isdigit() and int(length) > max_bytes:
-                    raise MailError(f"The answer from {host} is too large.")
+                    raise MailError(f"The answer from {who.lower()} is too large.")
                 data = answer.read(max_bytes + 1)
                 if len(data) > max_bytes:
-                    raise MailError(f"The answer from {host} is too large.")
+                    raise MailError(f"The answer from {who.lower()} is too large.")
                 result = Response(answer.status, got, data, hop.url)
             if deadline.expired:
                 raise late
@@ -440,7 +492,7 @@ class WebClient:
         except MailError:
             raise
         except Exception as exc:
-            failure = late if deadline.expired else _fail(host, exc)
+            failure = late if deadline.expired else _fail(who, exc)
         finally:
             deadline.use(None)
             if conn is not None:
@@ -448,20 +500,19 @@ class WebClient:
         raise failure from None
 
 
-def _fail(host: str, exc: Exception) -> MailError:
-    """Our wording for a failed request; none of the server's text."""
+def _fail(who: str, exc: Exception) -> MailError:
+    """Our wording for a failed request to `who` ("The server x" or "Another
+    server"); none of the server's text."""
     if isinstance(exc, ssl.SSLCertVerificationError):
-        return MailError(
-            f"The server's certificate could not be verified ({host}).", reason="unreachable"
-        )
+        return MailError(f"{who}: its certificate could not be verified.", reason="unreachable")
     if isinstance(exc, ssl.SSLError):
-        return MailError(f"The TLS connection to {host} failed.", reason="unreachable")
+        return MailError(f"{who}: the TLS connection failed.", reason="unreachable")
     if isinstance(exc, TimeoutError | socket.timeout):
-        return MailError(f"The server {host} did not answer in time.", reason="unreachable")
+        return MailError(f"{who} did not answer in time.", reason="unreachable")
     if isinstance(exc, socket.gaierror):
-        return MailError(f"The server {host} could not be found.", reason="unreachable")
+        return MailError(f"{who} could not be found.", reason="unreachable")
     if isinstance(exc, OSError):
-        return MailError(f"The server {host} could not be reached.", reason="unreachable")
+        return MailError(f"{who} could not be reached.", reason="unreachable")
     if isinstance(exc, http.client.HTTPException | ValueError | UnicodeError):
-        return MailError(f"The server {host} sent an answer that could not be read.")
-    return MailError(f"The request to {host} failed.")
+        return MailError(f"{who} sent an answer that could not be read.")
+    return MailError(f"{who}: the request failed.")

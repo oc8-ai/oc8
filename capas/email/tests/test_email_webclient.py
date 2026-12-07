@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import socket
+import threading
 import time
 from collections.abc import Callable
 from types import ModuleType
@@ -291,6 +292,29 @@ def test_a_redirect_to_a_foreign_host_loses_the_credentials(
     assert sent == [("/a", BASIC, "1"), ("/b", None, None), ("/c", None, None)]
 
 
+def test_caller_headers_are_kept_until_a_redirect_leaves_scope(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    """A client with no scope sends no credentials, but its own headers go
+    with the request, and with a redirect on the same origin."""
+    https_server.routes["/a"] = redirect("/b", 307)
+    https_server.routes["/b"] = redirect(https_server.url("/c", host="evil.test"), 307)
+    https_server.routes["/c"] = ok()
+    web = client(webclient, https_server, scope="")
+    web.request(
+        "GET",
+        https_server.url("/a"),
+        max_bytes=MB,
+        follow=5,
+        headers={"Depth": "1", "If-Match": '"e1"'},
+    )
+    sent = [
+        (r.path, r.headers.get("authorization"), r.headers.get("depth"), r.headers.get("if-match"))
+        for r in https_server.requests
+    ]
+    assert sent == [("/a", None, "1", '"e1"'), ("/b", None, "1", '"e1"'), ("/c", None, None, None)]
+
+
 def test_a_request_with_a_body_is_not_redirected_out_of_scope(
     webclient: ModuleType, https_server: FakeHttps
 ) -> None:
@@ -428,6 +452,45 @@ def test_a_server_that_does_not_answer_times_out(
     with pytest.raises(webclient.MailError, match="did not answer in time"):
         client(webclient, https_server).request("GET", https_server.url("/slow"), max_bytes=MB)
     assert time.monotonic() - started < 1.5
+
+
+def test_a_trickling_tls_handshake_is_cut_off_at_the_deadline(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    """A server that answers the TLS hello one byte every 100 ms keeps every
+    socket operation alive; the deadline still ends the handshake."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    stop = threading.Event()
+
+    def serve() -> None:
+        try:
+            peer, _ = listener.accept()
+        except OSError:
+            return
+        with peer:
+            # A handshake record header announcing 16 KB, then a trickle.
+            for byte in b"\x16\x03\x03\x40\x00" + b"\x00" * 100:
+                if stop.is_set():
+                    return
+                try:
+                    peer.sendall(bytes([byte]))
+                except OSError:
+                    return
+                time.sleep(0.1)
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        port = listener.getsockname()[1]
+        web = client(webclient, https_server)
+        started = time.monotonic()
+        with pytest.raises(webclient.MailError, match="did not answer in time"):
+            web.request("GET", f"https://localhost:{port}/", max_bytes=MB, deadline=0.5)
+        assert time.monotonic() - started < 1.2
+    finally:
+        stop.set()
+        listener.close()
 
 
 def test_a_trickling_server_is_cut_off_at_the_deadline(
@@ -570,26 +633,50 @@ def test_a_password_echoed_by_the_server_never_appears_in_an_error(
         assert PASSWORD not in message and token not in message, message
 
 
-def test_secrets_in_a_host_name_are_scrubbed_from_errors(
+def test_a_host_out_of_scope_is_never_named_in_an_error(
     webclient: ModuleType, https_server: FakeHttps
 ) -> None:
-    """A redirect can put anything into a host name our error repeats."""
-    secret = "tok3n-abc"
+    """A redirect can put anything into a host name; only hosts in scope are
+    named, any other is "another server"."""
 
     def guard(host: str) -> list[str]:
         if host == "localhost":
             return ["127.0.0.1"]
-        raise webclient.MailError(f"The mail server {host} is not reachable from here.")
+        raise webclient.MailError(
+            f"The mail server {host} is not reachable from here.", reason="unreachable"
+        )
 
-    https_server.routes["/a"] = redirect(f"https://{secret}.evil.test/")
-    web = client(webclient, https_server, guard=guard, secrets=[secret])
+    https_server.routes["/a"] = redirect("https://leaked-data.evil.test/")
+    web = client(webclient, https_server, guard=guard)
     with pytest.raises(webclient.MailError) as caught:
         web.request("GET", https_server.url("/a"), max_bytes=MB, follow=1)
     message = str(caught.value)
-    assert secret not in message and "***.evil.test" in message
-    # The guards' mail wording is made generic for other servers.
-    assert message.startswith("The server ")
+    assert message == "Another server is not reachable from here."
+    assert caught.value.reason == "unreachable"
     assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_a_mixed_case_secret_in_a_host_name_is_scrubbed(
+    webclient: ModuleType, https_server: FakeHttps
+) -> None:
+    """Host names come back lower-cased, so secrets are scrubbed ignoring
+    case, even from a host in scope."""
+    secret = "Tok3N-AbC"
+    host = f"{secret}.evil.test"
+
+    def guard(name: str) -> list[str]:
+        if name == "localhost":
+            return ["127.0.0.1"]
+        raise webclient.MailError(f"The mail server {name} could not be found.")
+
+    https_server.routes["/a"] = redirect(f"https://{host}/")
+    web = client(webclient, https_server, guard=guard, secrets=[secret])
+    web.extend_scope([f"https://{host}/"])
+    with pytest.raises(webclient.MailError) as caught:
+        web.request("GET", https_server.url("/a"), max_bytes=MB, follow=1)
+    message = str(caught.value)
+    assert secret.lower() not in message.lower()
+    assert message == "The server ***.evil.test could not be found."
 
 
 def test_encoded_forms_of_a_secret_are_scrubbed(webclient: ModuleType) -> None:
