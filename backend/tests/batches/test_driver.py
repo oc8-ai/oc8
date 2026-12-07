@@ -403,6 +403,81 @@ async def test_cancel_skips_the_rest_and_cancels_live_runs(
     assert len(await _runs(app_session, agent.tenant_id)) == 2
 
 
+async def test_cancel_ends_a_row_waiting_on_a_question(app_session: AppSessionFactory) -> None:
+    """A skipped row's question will never be answered: cancelling closes it
+    (gone from My work) and re-queues the run so the before-start check ends
+    it; the row stays skipped."""
+    agent, member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.Clarification(
+                tenant_id=agent.tenant_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                question="Which Acme?",
+                status="open",
+            )
+        )
+    await _end(app_session, run, state=RunState.WAITING_FOR_INPUT)
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.AgentBatch, batch_id)
+        assert live is not None
+        await driver.cancel(db, live, member_id=member_id, principal=None)
+
+    async with app_session(agent.tenant_id) as db:
+        clars = (await db.execute(select(m.Clarification))).scalars().all()
+        assert [c.status for c in clars] == ["answered"]
+        assert (
+            await db.scalar(
+                select(func.count(m.RunCancellation.id)).where(m.RunCancellation.run_id == run.id)
+            )
+            == 1
+        )
+        woken = await db.get(m.AgentRun, run.id)
+        assert woken is not None
+        assert woken.state == RunState.QUEUED.value
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped", "skipped"]
+
+    # The worker's before-start check ends it; recording that changes nothing.
+    await _end(app_session, run, state=RunState.INTERRUPTED)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped", "skipped"]
+
+
+async def test_a_plain_cancel_leaves_a_question_wait_parked(
+    app_session: AppSessionFactory,
+) -> None:
+    """Outside a batch, cancelling a run waiting for input keeps its documented
+    behaviour: recorded, honoured when the run is next resumed via /answer."""
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        run = m.AgentRun(
+            tenant_id=agent.tenant_id, agent_id=agent.id, state="waiting_for_input", context={}
+        )
+        db.add(run)
+        await db.flush()
+        db.add(
+            m.Clarification(
+                tenant_id=agent.tenant_id,
+                run_id=run.id,
+                agent_id=agent.id,
+                question="Which Acme?",
+                status="open",
+            )
+        )
+        await record_operator_cancel(db, run=run, principal=None, actor_id=None)
+        run_id = run.id
+    async with app_session(agent.tenant_id) as db:
+        parked = await db.get(m.AgentRun, run_id)
+        assert parked is not None
+        assert parked.state == "waiting_for_input"
+        clar = (await db.execute(select(m.Clarification))).scalar_one()
+        assert clar.status == "open"
+
+
 async def test_retry_failed_respects_three_attempts(app_session: AppSessionFactory) -> None:
     agent, _member_id, batch_id = await _setup(app_session, 2)
     await _start(app_session, agent, batch_id)

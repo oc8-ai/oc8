@@ -644,12 +644,16 @@ async def _cancel_runs(
     principal: Principal | None = None,
     member_id: uuid.UUID | None = None,
 ) -> None:
-    from oc8.runtime.cancellation import record_operator_cancel
+    """Stop each run. A run waiting on a question is ended too: its row is
+    skipped, so nobody will answer, and left parked it would keep its question
+    in My work and its agent "waiting for input" for ever."""
+    from oc8.runtime.cancellation import record_operator_cancel, wake_input_wait
 
     for run in runs:
         await record_operator_cancel(
             db, run=run, principal=principal, actor_id=member_id or batch.cancelled_by
         )
+        await wake_input_wait(db, run)
 
 
 async def cancel(

@@ -212,6 +212,86 @@ async def _wake_parked_run(db: AsyncSession, run: m.AgentRun) -> None:
     publish_after_commit(db, _publish)
 
 
+#: What the question a cancelled run was waiting on is closed with.
+INPUT_WAIT_CANCELLED_ANSWER: Final = "Cancelled: nobody will answer this question any more"
+
+
+async def wake_input_wait(db: AsyncSession, run: m.AgentRun) -> bool:
+    """For a run nobody will answer (a skipped batch row): close the questions
+    it waits on and re-queue it, so the worker's before-start check honours the
+    cancel already recorded and ends it. A single run someone may still answer
+    keeps its documented behaviour (`record_operator_cancel` leaves it parked
+    until /answer); only callers that know no answer is coming use this.
+
+    The same pattern as `_wake_parked_run`: in a savepoint, with a lock
+    timeout, the questions locked first (/answer's order), then the run moved
+    WAITING_FOR_INPUT -> QUEUED only if it still is waiting. True when woken;
+    False when the run was not waiting, or a writer held it too long (the
+    cancel row still commits). The caller commits; the run is published after
+    that."""
+    from sqlalchemy import text as sql_text
+    from sqlalchemy.exc import DBAPIError
+
+    from oc8.realtime.emit import publish_after_commit
+    from oc8.runtime.intake import publish_run
+    from oc8.runtime.repository import RunRepository
+    from oc8.runtime.states import RunState
+
+    fresh = await db.get(m.AgentRun, run.id, populate_existing=True)
+    if fresh is None or fresh.state != RunState.WAITING_FOR_INPUT.value:
+        return False
+    previous = (await db.execute(sql_text("SELECT current_setting('lock_timeout')"))).scalar_one()
+    woke = False
+    try:
+        async with db.begin_nested():
+            await db.execute(
+                sql_text("SELECT set_config('lock_timeout', :t, true)"),
+                {"t": _WAKE_LOCK_TIMEOUT},
+            )
+            open_rows = (
+                (
+                    await db.execute(
+                        select(m.Clarification)
+                        .where(m.Clarification.run_id == fresh.id, m.Clarification.status == "open")
+                        .execution_options(populate_existing=True)
+                        .with_for_update()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            woke = await RunRepository(db).transition_if(
+                fresh, RunState.WAITING_FOR_INPUT, RunState.QUEUED
+            )
+            if woke:
+                for clar in open_rows:
+                    clar.answer = INPUT_WAIT_CANCELLED_ANSWER
+                    clar.status = "answered"
+                ctx = dict(fresh.context or {})
+                ctx.pop("pending_question", None)
+                ctx.pop("pending_questions", None)
+                fresh.context = ctx
+            await db.flush()
+    except DBAPIError:
+        logger.warning(
+            "run %s: could not close its questions for the cancel now", run.id, exc_info=True
+        )
+        woke = False
+    finally:
+        await db.execute(
+            sql_text("SELECT set_config('lock_timeout', :t, true)"), {"t": str(previous)}
+        )
+    if not woke:
+        return False
+    run_id, tenant_id = fresh.id, fresh.tenant_id
+
+    async def _publish() -> None:
+        await publish_run(run_id=run_id, tenant_id=tenant_id)
+
+    publish_after_commit(db, _publish)
+    return True
+
+
 #: What an operator's cancel tells the run (and the model, through the gateway).
 OPERATOR_CANCEL_OUTPUT: Final = "Run cancelled by operator."
 
