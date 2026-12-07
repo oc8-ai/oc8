@@ -222,12 +222,16 @@ class TypeSafeAdapter:
         # Callers validate already; a broken question must not reach the wire.
         validate_questions(req.questions)
         timeout = TIMEOUT_S
+        # The guard's pinned transport, when it set one, wins: it is the
+        # address the locality check approved.
         try:
             # httpx enforces its timeout per phase; asyncio.timeout bounds the
             # whole call, whatever the transport does.
             async with (
                 asyncio.timeout(timeout),
-                httpx.AsyncClient(timeout=timeout, transport=self._transport) as client,
+                httpx.AsyncClient(
+                    timeout=timeout, transport=req.transport or self._transport
+                ) as client,
             ):
                 resp = await client.post(
                     f"{self._base_url}{_PATH}", json=build_payload(req), headers=self._headers()

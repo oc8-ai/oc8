@@ -20,7 +20,10 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Literal, Protocol, get_args
+
+if TYPE_CHECKING:
+    import httpx
 
 QuestionKind = Literal["yes_no", "choice", "score"]
 AnswerPath = Literal["decision", "llm"]
@@ -68,8 +71,8 @@ class Answer:
 
 @dataclass(frozen=True)
 class DecisionRequest:
-    """One call to a decision provider. Kept a plain dataclass so later
-    fields (the pinned transport, say) can be added with defaults."""
+    """One call to a decision provider. Pass it through
+    `ModelRouter.guard_decision` before every dispatch."""
 
     provider: str
     model: str
@@ -82,6 +85,11 @@ class DecisionRequest:
     base_url: str | None = None
     api_key: str | None = field(default=None, repr=False)
     locality: str = "cloud"
+    #: Set by `ModelRouter.guard_decision` for a local model: a
+    #: `PinnedTransport` to the address it checked, so the call cannot reach
+    #: another one DNS hands out later. Adapters send through it. One
+    #: dispatch only: the adapter's client closes it.
+    transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

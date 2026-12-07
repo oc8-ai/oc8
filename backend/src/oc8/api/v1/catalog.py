@@ -29,6 +29,7 @@ from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import (
     MIN_CONTEXT_WINDOW,
     available_provider_entries,
+    decision_provider_entry,
     default_supports_reasoning,
     provider_infos,
     resolve_provider,
@@ -266,6 +267,14 @@ async def _validated(
             )
         # Fixed sentinel model name for auto rows (tiers hold the real models).
         return AUTO_PROVIDER, (body.model.strip() or AUTO_MODEL)
+    decision = decision_provider_entry(body.provider.strip())
+    if decision is not None:
+        # TODO(decision-models Task 4): allow it when the write sets the
+        # "decision" capability; such a model is never a chat or agent model.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"{decision.canonical!r} is a decision provider; a chat or agent model cannot use it",
+        )
     entry = await resolve_provider(db, tenant_id=tenant_id, name=body.provider)
     if entry is None:
         raise HTTPException(

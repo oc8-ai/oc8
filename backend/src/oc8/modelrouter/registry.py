@@ -190,6 +190,9 @@ class DecisionProviderEntry:
     max_context_chars: int | None = None
     #: A UI hint ("runs on your own server"). Never feeds the stored locality.
     self_hosted: bool = False
+    #: The URL the adapter always calls, whatever base URL is stored. The
+    #: locality guard judges this one, not the stored one.
+    fixed_base_url: str | None = None
 
 
 def _compatible_decision(_s: Settings, base_url: str | None, key: str | None) -> DecisionAdapter:
@@ -208,6 +211,7 @@ DECISION_PROVIDERS: tuple[DecisionProviderEntry, ...] = (
         lambda _s, _b, key: TypeSafeAdapter(key or "", TYPESAFE_BASE_URL),
         # No platform-wide key: a tenant brings its own TypeSafe key.
         lambda _s, key: bool(key),
+        fixed_base_url=TYPESAFE_BASE_URL,
     ),
     DecisionProviderEntry(
         # A self-hosted server speaking Jev's API, e.g. Laya (laya-serve).

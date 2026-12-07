@@ -3,7 +3,12 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from oc8.net.outbound import OutboundBlocked, PinnedTransport, guard_outbound_url
+from oc8.net.outbound import (
+    OutboundBlocked,
+    PinnedTransport,
+    guard_outbound_url,
+    private_endpoint_ip,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -151,3 +156,93 @@ async def test_pinned_transport_leaves_the_callers_request_alone() -> None:
     assert resp.request.url.host == "www.example.test"
     assert resp.next_request is not None
     assert str(resp.next_request.url) == "https://www.example.test/de"
+
+
+# --- private_endpoint_ip: the inverse rule, for a self-hosted "local" endpoint ---
+
+
+@pytest.mark.parametrize(
+    ("url", "ip"),
+    [
+        ("http://127.0.0.1:8080", "127.0.0.1"),
+        ("http://laya.lan:8000/v1", "10.1.2.3"),
+        ("https://laya.lan", "172.16.5.6"),
+        ("http://laya.lan", "192.168.1.20"),
+        ("http://[::1]:8000", "::1"),
+        ("http://laya.lan", "fd12:3456::1"),
+    ],
+)
+def test_private_endpoint_ip_accepts_loopback_and_rfc1918(url: str, ip: str) -> None:
+    assert private_endpoint_ip(url, resolver=lambda h: [ip]) == ip
+
+
+@pytest.mark.parametrize(
+    "ip",
+    [
+        "8.8.8.8",
+        "169.254.169.254",
+        "100.100.100.200",
+        "fe80::1",
+        "fd00:ec2::254",
+        "::ffff:8.8.8.8",
+        "0.0.0.0",
+        "224.0.0.1",
+    ],
+)
+def test_private_endpoint_ip_refuses_public_and_metadata(ip: str) -> None:
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=lambda h: [ip])
+
+
+def test_private_endpoint_ip_refuses_metadata_even_when_its_range_is_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow(monkeypatch, "169.254.0.0/16, laya.lan")
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=lambda h: ["169.254.169.254"])
+
+
+def test_private_endpoint_ip_refuses_mixed_resolution() -> None:
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=lambda h: ["10.0.0.5", "8.8.8.8"])
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=lambda h: ["8.8.8.8", "10.0.0.5"])
+
+
+def test_private_endpoint_ip_allowlisted_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 100.64.0.0/10 (CGNAT, e.g. a tailnet) is neither private nor public.
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.tail", resolver=lambda h: ["100.64.1.2"])
+    _allow(monkeypatch, "laya.tail")
+    assert private_endpoint_ip("http://laya.tail", resolver=lambda h: ["100.64.1.2"]) == (
+        "100.64.1.2"
+    )
+    # Only that exact host.
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://other.tail", resolver=lambda h: ["100.64.1.2"])
+    # An allowlisted name never makes a public address local: DNS can change.
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.tail", resolver=lambda h: ["8.8.8.8"])
+
+
+def test_private_endpoint_ip_allowlisted_cidr(monkeypatch: pytest.MonkeyPatch) -> None:
+    _allow(monkeypatch, "100.64.0.0/10")
+    assert private_endpoint_ip("http://laya.tail", resolver=lambda h: ["100.64.1.2"]) == (
+        "100.64.1.2"
+    )
+
+
+@pytest.mark.parametrize("url", ["", "gopher://laya.lan", "http://", "http://[::1"])
+def test_private_endpoint_ip_refuses_malformed(url: str) -> None:
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip(url, resolver=lambda h: ["10.0.0.1"])
+
+
+def test_private_endpoint_ip_refuses_unresolvable() -> None:
+    def fail(host: str) -> list[str]:
+        raise OSError("no such host")
+
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=fail)
+    with pytest.raises(OutboundBlocked):
+        private_endpoint_ip("http://laya.lan", resolver=lambda h: [])

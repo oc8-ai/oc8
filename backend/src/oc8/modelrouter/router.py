@@ -11,15 +11,16 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from oc8.config import Settings, get_settings
+from oc8.decide.types import DecisionRequest, DecisionUnavailable
 from oc8.modelrouter.adapters.ollama import OllamaAdapter
-from oc8.modelrouter.registry import build_adapter, canonical_provider
+from oc8.modelrouter.registry import build_adapter, canonical_provider, decision_provider_entry
 from oc8.modelrouter.streaming import stream_with_fallback
 from oc8.modelrouter.trim import overflow_tokens, trim_for_overflow
 from oc8.modelrouter.types import (
@@ -28,6 +29,7 @@ from oc8.modelrouter.types import (
     CompletionResult,
     ModelAdapter,
 )
+from oc8.net.outbound import OutboundBlocked, PinnedTransport, private_endpoint_ip
 from oc8.observability import record_model_latency
 
 if TYPE_CHECKING:
@@ -189,6 +191,65 @@ class ModelRouter:
             request_id=req.request_id,
         )
         return adapter, resolved, canonical, model
+
+    def _require_tenant_key(self, requested: str, api_key: str | None) -> None:
+        if self._settings.require_tenant_model_key and not api_key:
+            raise TenantKeyRequired(
+                f"provider '{requested}' requires a per-tenant API key "
+                f"(credential type '{requested}_api_key'); none is configured for this tenant"
+            )
+
+    def guard_decision(
+        self,
+        req: DecisionRequest,
+        *,
+        resolver: Callable[[str], list[str]] | None = None,
+    ) -> DecisionRequest:
+        """The pre-dispatch guard for a decision call. Call it before EVERY
+        dispatch, never once at save time: the address is checked again each
+        time because DNS can change.
+
+        - Strict BYOK, as for chat: refused without a tenant key. Every
+          decision provider counts, as none has a platform key.
+        - A model is local only when it is marked ``locality="local"`` AND
+          every address of the URL its adapter really calls is private,
+          loopback or allowlisted (`private_endpoint_ip`). Restricted content
+          goes to such a model only.
+        - A model marked local that fails that check is refused even for
+          unrestricted content, so a cloud endpoint cannot pass as local.
+
+        Returns the request with the canonical provider and, for a local
+        model, a `PinnedTransport` to the checked address. `resolver` is for
+        tests.
+        """
+        entry = decision_provider_entry(req.provider.strip())
+        if entry is None:
+            raise DecisionUnavailable(f"'{req.provider}' is not a decision provider")
+        canonical = entry.canonical
+        self._require_tenant_key(canonical, req.api_key)
+
+        local = req.locality == "local"
+        if req.contains_restricted and not local:
+            raise ClassificationViolation(
+                "request contains restricted-classified content; cannot dispatch to "
+                f"cloud decision provider '{canonical}'"
+            )
+        transport: PinnedTransport | None = None
+        url = entry.fixed_base_url or req.base_url
+        if local:
+            if not url:
+                raise ClassificationViolation(
+                    f"decision model on '{canonical}' is marked local but has no base URL"
+                )
+            try:
+                ip = private_endpoint_ip(url, resolver)
+            except OutboundBlocked as exc:
+                raise ClassificationViolation(
+                    f"decision model on '{canonical}' is marked local but its address is "
+                    f"not private: {exc}"
+                ) from exc
+            transport = PinnedTransport(ip)
+        return replace(req, provider=canonical, base_url=url, transport=transport)
 
     @staticmethod
     def _retry_trimmed(req: CompletionRequest, exc: Exception) -> CompletionRequest | None:

@@ -206,6 +206,65 @@ def guard_outbound_host(host: str, resolver: Callable[[str], list[str]] | None =
     return _check_host(value, resolver)
 
 
+def _private_ip(ip: str, host: str, nets: list[Any], hosts: set[str]) -> bool:
+    """Whether `ip` stays inside the deployment: loopback or private, an
+    address in an allowlisted network, or a non-public address of an
+    allowlisted host. Never an always-blocked one (cloud metadata)."""
+    if _always_blocked(ip):
+        return False
+    addr = _parse(ip)
+    if addr is None or addr.is_multicast or addr.is_unspecified:
+        return False
+    if any(addr in net for net in nets if net.version == addr.version):
+        return True
+    if addr.is_global:
+        # An allowlisted NAME never makes a public address local: DNS for it
+        # can change, and then the data would leave the deployment.
+        return False
+    if addr.is_loopback or (addr.is_private and not addr.is_reserved):
+        return True
+    # Neither private nor public (CGNAT, a tailnet): only the operator's word.
+    return host.lower() in hosts
+
+
+def private_endpoint_ip(url: str, resolver: Callable[[str], list[str]] | None = None) -> str:
+    """The inverse of `guard_outbound_url`: return the IP to connect to when
+    EVERY address `url`'s host resolves to stays inside the deployment
+    (loopback, private, or allowlisted by OC8_OUTBOUND_ALLOWED_PRIVATE, never
+    `_ALWAYS_BLOCKED_NETS`), else raise `OutboundBlocked`.
+
+    For an endpoint that claims to be local, such as a self-hosted decision
+    model: call it at dispatch time and connect through `PinnedTransport`,
+    since DNS can move the name between a check and the call."""
+    value = url.strip()
+    if not value:
+        raise OutboundBlocked("missing host")
+    if "://" not in value:
+        value = f"https://{value}"
+    try:
+        parsed = urlparse(value)
+        host = parsed.hostname
+    except ValueError as exc:
+        raise OutboundBlocked("malformed address") from exc
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        raise OutboundBlocked(f"scheme not allowed: {parsed.scheme!r}")
+    if not host:
+        raise OutboundBlocked("missing host")
+    resolve = resolver or resolve_ips
+    try:
+        ips = resolve(host)
+    except OSError as exc:
+        raise OutboundBlocked(f"cannot resolve {host!r}: {exc}") from exc
+    if not ips:
+        raise OutboundBlocked(f"cannot resolve {host!r}")
+    nets, hosts = _allowed_private()
+    for ip in ips:
+        if not _private_ip(ip, host, nets, hosts):
+            logger.info("local endpoint refused: host %r resolves to a non-private address", host)
+            raise OutboundBlocked(f"host {host!r} -> {ip} is not a private address")
+    return ips[0]
+
+
 class PinnedTransport(httpx.AsyncBaseTransport):
     """Connect to a fixed, already-checked IP while keeping the original Host
     header and TLS server name, so certificate checks still use the hostname."""
