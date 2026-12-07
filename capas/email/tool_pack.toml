@@ -40,13 +40,15 @@ MAIL_TIME_ZONE = "time_zone"
 MAIL_CA_CERTIFICATE = "ca_certificate"
 
 # Reading changes nothing (not even the read flag: mail is fetched with PEEK;
-# calendars are only queried).
+# calendars are only queried; contacts are read-only, with no tool to write
+# them).
 # Everything else changes the mailbox or reaches a person.
 [connections.scopes]
 read = [
     "mail_list_folders", "mail_search", "mail_get", "mail_get_attachment",
     "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
     "calendar_check_free_busy",
+    "contacts_search", "contacts_get",
 ]
 modify = [
     "mail_send", "mail_reply", "mail_draft", "mail_forward", "mail_move", "mail_mark_read",
@@ -87,11 +89,12 @@ entity_lookup_tools = ["mail_search"]
 [connections.config.env]
 PYTHONPATH = "/app/capas/email"
 
-# Which mail or event a call is about: the tool names the entity, `id` (a
-# mail) or `eventId` (an event) the record; a new event has neither and is
-# told apart by its `start`, so booking three slots is three records.
+# Which mail, event or contact a call is about: the tool names the entity,
+# `id` (a mail), `eventId` (an event) or `contactId` (a contact) the record;
+# a new event has none and is told apart by its `start`, so booking three
+# slots is three records.
 [connections.config.focus_spec]
-id_fields = ["id", "eventId", "start"]
+id_fields = ["id", "eventId", "start", "contactId"]
 search_tools = ["mail_search"]
 
 # Who a send or forward reaches: core keys the one-per-task guard on these
@@ -124,3 +127,4 @@ calendar_create_event = "calendar_event"
 calendar_update_event = "calendar_event"
 calendar_cancel_event = "calendar_event"
 calendar_respond_to_invite = "calendar_event"
+contacts_get = "contact"

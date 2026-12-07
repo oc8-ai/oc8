@@ -26,15 +26,15 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from . import calendar as model
 from . import dav, ical
 from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
-from .dav import CALDAV, Collection, DavHome, DavResponse
+from .dav import CALDAV, Collection, DavHome, DavResponse, canonical
 from .mailbox import Account, Guard, MailError
-from .webclient import WebClient, https_url
+from .webclient import WebClient
 
 _CALENDAR_DATA = f"{{{CALDAV}}}calendar-data"
 _ETAG = "{DAV:}getetag"
@@ -71,24 +71,6 @@ def recurrence_key(prop: ical.Prop, zone: ZoneInfo, notes: list[str]) -> str:
     if all_day or not isinstance(value, datetime):
         return f"{value.year:04d}{value.month:02d}{value.day:02d}"
     return ical.utc_stamp(value)
-
-
-_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
-_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-
-
-def canonical(url: str) -> str:
-    """`url` in the one form event ids are issued in: `https_url`'s, with
-    percent-escapes of unreserved characters decoded and the others in
-    upper case (RFC 3986 §6.2.2). Ids are compared, and core keys its
-    once-per-record guard on them, in this form only."""
-
-    def one(match: re.Match[str]) -> str:
-        char = chr(int(match.group(1), 16))
-        return char if char in _UNRESERVED else "%" + match.group(1).upper()
-
-    parts = urlsplit(https_url(url))
-    return urlunsplit((parts.scheme, parts.netloc, _ESCAPE.sub(one, parts.path), parts.query, ""))
 
 
 def _repeats(component: ical.Component) -> bool:

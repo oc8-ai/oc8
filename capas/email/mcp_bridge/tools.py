@@ -18,7 +18,7 @@ from typing import Any
 
 from mcp.types import Tool
 
-from . import calendar, jmap_mail, mailbox
+from . import calendar, contacts, jmap_mail, mailbox
 from .mailbox import Account, MailError
 
 
@@ -312,6 +312,22 @@ async def calendar_respond_to_invite(args: dict[str, Any]) -> Any:
         organizer=_text(args, "organizer", required=True),
         comment=_text(args, "comment"),
     )
+
+
+# --- contacts ---------------------------------------------------------------------
+
+
+async def contacts_search(args: dict[str, Any]) -> Any:
+    return await _run(
+        "search_contacts",
+        _text(args, "query", required=True),
+        module=contacts,
+        limit=_int(args, "limit"),
+    )
+
+
+async def contacts_get(args: dict[str, Any]) -> Any:
+    return await _run("get_contact", _text(args, "contactId", required=True), module=contacts)
 
 
 _ID = {
@@ -704,6 +720,37 @@ TOOLS: list[Tool] = [
             "required": ["eventId", "response", "subject", "start", "organizer"],
         },
     ),
+    Tool(
+        name="contacts_search",
+        description=(
+            "Search the mailbox's contacts (read-only) by name, e-mail address, "
+            "organization or phone number: at most `limit` of them (1 to 50, default 20), "
+            "each with its id (for contacts_get), name, e-mail addresses, phone numbers, "
+            "organization, title and postal addresses."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "At most 200 characters."},
+                "limit": {"type": "integer", "description": "1 to 50, default 20."},
+            },
+            "required": ["query"],
+        },
+    ),
+    Tool(
+        name="contacts_get",
+        description=(
+            "Read one contact by its id from contacts_search: its fields and its note "
+            "(cut at 2,000 characters)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "contactId": {"type": "string", "description": "The id from contacts_search."}
+            },
+            "required": ["contactId"],
+        },
+    ),
 ]
 
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
@@ -726,4 +773,6 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "calendar_update_event": calendar_update_event,
     "calendar_cancel_event": calendar_cancel_event,
     "calendar_respond_to_invite": calendar_respond_to_invite,
+    "contacts_search": contacts_search,
+    "contacts_get": contacts_get,
 }

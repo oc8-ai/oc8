@@ -101,10 +101,13 @@ def _import_capa() -> dict[str, ModuleType]:
         from mcp_bridge import (
             caldav_calendar,
             calendar,
+            carddav_contacts,
+            contacts,
             dav,
             ical,
             jmap,
             jmap_calendar,
+            jmap_contacts,
             jmap_mail,
             mailbox,
             tools,
@@ -124,6 +127,9 @@ def _import_capa() -> dict[str, ModuleType]:
         "calendar": calendar,
         "caldav_calendar": caldav_calendar,
         "jmap_calendar": jmap_calendar,
+        "contacts": contacts,
+        "carddav_contacts": carddav_contacts,
+        "jmap_contacts": jmap_contacts,
         "bridge": bridge,
         "source": source,
         "credential": credential,
@@ -179,6 +185,21 @@ def caldav_calendar() -> ModuleType:
 @pytest.fixture
 def jmap_calendar() -> ModuleType:
     return _CAPA["jmap_calendar"]
+
+
+@pytest.fixture
+def contacts() -> ModuleType:
+    return _CAPA["contacts"]
+
+
+@pytest.fixture
+def carddav_contacts() -> ModuleType:
+    return _CAPA["carddav_contacts"]
+
+
+@pytest.fixture
+def jmap_contacts() -> ModuleType:
+    return _CAPA["jmap_contacts"]
 
 
 @pytest.fixture
@@ -1001,7 +1022,11 @@ class FakeJmap:
         responses: list[Any] = []
         for method, args, call_id in body["methodCalls"]:
             self.calls.append((method, args))
-            args = self._resolve(args, results)
+            try:
+                args = self._resolve(args, results)
+            except KeyError:  # the call it refers back to failed
+                responses.append(["error", {"type": "invalidResultReference"}, call_id])
+                continue
             answer = getattr(self, "_" + method.replace("/", "_"), None)
             if answer is None:
                 responses.append(["error", {"type": "unknownMethod"}, call_id])

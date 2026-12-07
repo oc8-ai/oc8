@@ -39,7 +39,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import defusedxml
 import defusedxml.ElementTree as SafeET
@@ -692,6 +692,24 @@ def _child_of(parent: str, href: str) -> bool:
     )
 
 
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+
+def canonical(url: str) -> str:
+    """`url` in the one form member ids (events, contacts) are issued in:
+    `https_url`'s, with percent-escapes of unreserved characters decoded and
+    the others in upper case (RFC 3986 §6.2.2). Ids are compared, and core keys its
+    once-per-record guard on them, in this form only."""
+
+    def one(match: re.Match[str]) -> str:
+        char = chr(int(match.group(1), 16))
+        return char if char in _UNRESERVED else "%" + match.group(1).upper()
+
+    parts = urlsplit(https_url(url))
+    return urlunsplit((parts.scheme, parts.netloc, _ESCAPE.sub(one, parts.path), parts.query, ""))
+
+
 def resolve_member(home: DavHome, href: str) -> tuple[Collection, str]:
     """The collection `href` (an absolute https URL, as the tools give out)
     is directly inside, and `href` normalised. Refuses the collection itself,
@@ -708,3 +726,20 @@ def resolve_member(home: DavHome, href: str) -> tuple[Collection, str]:
         if _child_of(collection.href, url):
             return collection, url
     raise failure
+
+
+def resolve_issued(home: DavHome, href: str) -> tuple[Collection, str]:
+    """`resolve_member` for an id the tools issued: refused unless `href` is
+    already in `canonical` form and `resolve_member` leaves it unchanged, so
+    one resource has exactly one id."""
+    failure = MailError("That id is not in one of your calendars or address books.")
+    try:
+        issued = isinstance(href, str) and canonical(href) == href
+    except MailError:
+        issued = False
+    if not issued:
+        raise failure
+    collection, url = resolve_member(home, href)
+    if url != href:
+        raise failure
+    return collection, url

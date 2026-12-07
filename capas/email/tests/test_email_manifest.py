@@ -108,6 +108,8 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
         "calendar_list_events",
         "calendar_get_event",
         "calendar_check_free_busy",
+        "contacts_search",
+        "contacts_get",
     ]
     assert scopes["modify"] == [
         "mail_send",
@@ -144,7 +146,7 @@ def test_sending_tools_are_outward_and_irreversible() -> None:
     assert config["destructive_tools"] == ["mail_delete", "calendar_cancel_event"]
     assert config["create_tools"] == ["calendar_create_event"]
     focus = config["focus_spec"]
-    assert focus["id_fields"] == ["id", "eventId", "start"]
+    assert focus["id_fields"] == ["id", "eventId", "start", "contactId"]
     # No calendar tool is keyed on its people: each event is its own record.
     assert not any(name.startswith("calendar_") for name in focus["outward_fields"])
     assert {
@@ -158,6 +160,10 @@ def test_sending_tools_are_outward_and_irreversible() -> None:
         "calendar_cancel_event": "calendar_event",
         "calendar_respond_to_invite": "calendar_event",
     }
+    # Contacts are read-only: never outward, destructive or a create.
+    lists = ("outward_tools", "irreversible_tools", "destructive_tools", "create_tools")
+    assert not any(name.startswith("contacts_") for key in lists for name in config[key])
+    assert focus["tool_entities"]["contacts_get"] == "contact"
 
 
 def test_the_login_type_has_the_mail_account_fields_and_no_plain_text_option(
