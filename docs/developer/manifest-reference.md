@@ -290,6 +290,35 @@ the `data_source` row. Take one of two routes instead:
 
 Either way, a leaked `data_source` row leaks a reference, not a key.
 
+### Showing a field only when a choice is made: `shown_when`
+
+A login field (in `credential_types/<name>.toml`) or a setup field (in
+`setup/fields.toml`) can depend on a `select` field of the same form:
+
+```toml
+[[fields]]
+key = "mode"
+label = "Mode"
+kind = "select"
+options = ["basic", "token"]
+default = "basic"
+
+[[fields]]
+key = "token"
+label = "Token"
+kind = "password"
+shown_when = { field = "mode", any_of = ["token"] }
+```
+
+- `field` names a `select` field **declared earlier** in the same list. A
+  missing, later or non-select field makes the manifest invalid.
+- The controlling value is the one entered, else that field's `default`.
+- A hidden field counts as not required, is left out of the values handed to
+  a validator, and (for a `url` field) is not checked against internal
+  addresses, since it is not used.
+- A value stored for a hidden field is kept, so switching back restores it.
+- The forms render only the shown fields; hidden ones are not sent as empty.
+
 ## Next
 
 - [Guardrails & Permissions](guardrails-and-permissions.md) for `guardrails/*.toml`.

@@ -62,6 +62,7 @@ from oc8.capas.manifest import TRIGGER_CONFIG_VALUE_MAX, GuardrailAttribute, par
 from oc8.capas.service import (
     PluginError,
     SetupValidationError,
+    blank_hidden_setup_values,
     install_with_dependencies,
     validate_setup_values,
 )
@@ -883,10 +884,15 @@ async def apply_operation(
             validate_setup_values(setup, fields, operation.values)
         except SetupValidationError as exc:
             raise InvalidOperation() from exc
+        submitted = blank_hidden_setup_values(
+            setup, {key: operation.values.get(key, field.default) for key, field in fields.items()}
+        )
         plain = {
             key: operation.values[key]
             for key, field in fields.items()
-            if field.kind not in ("password", "credential") and operation.values.get(key)
+            if field.kind not in ("password", "credential")
+            and operation.values.get(key)
+            and submitted.get(key)
         }
         if plain:
             installation.config = {**(installation.config or {}), **plain}

@@ -842,6 +842,27 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.53.0:** the `email` capa reaches mailboxes over JMAP and
+  gains a calendar and contacts. No migration; rebuild the images, since the
+  backend has a new dependency.
+  - **`email` 1.4.0** adds JMAP (RFC 8620/8621) as a third protocol next to
+    IMAP and POP3, calendar tools (JMAP Calendars, or CalDAV) and read-only
+    contacts tools (JMAP Contacts, or CardDAV). Existing logins are
+    unchanged: a stored login stays IMAP or POP3, in UTC, without calendar
+    or contacts. See [Email](user/integrations/email.md).
+  - **New dependency `defusedxml`** (and `types-defusedxml` for development),
+    for the CalDAV/CardDAV XML.
+  - **Private addresses:** `OC8_OUTBOUND_ALLOWED_PRIVATE` (the poller and
+    the connection test) and `OC8_MCP_EMAIL_ALLOWED_PRIVATE` (the tools) now
+    also govern JMAP, CalDAV and CardDAV hosts, and every host their answers
+    name. A JMAP or DAV server on the company network needs both.
+  - **Login forms hide the fields that do not apply** to the chosen value of
+    another field (`shown_when` on a login field), for example the SMTP
+    fields of a JMAP mailbox. A capa without it shows every field, as before.
+  - **`mail_skills` 1.5.0** arranges meetings and answers invitations with
+    the calendar of any mailbox. **`personal_mail_assistant` 1.9.0** uses
+    the mailbox's calendar and contacts and asks its owner before every
+    calendar change. Assistants hired before keep what they were hired with.
 - **Upgrading to 0.52.1:** batch-run fixes. Migration 0158 adds
   `agent_batch_row.runs_started` (filled from `attempts`), so a row the budget
   stopped gets its attempt back without its next run reusing the stopped

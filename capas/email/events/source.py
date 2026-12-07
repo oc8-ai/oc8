@@ -1,13 +1,18 @@
 """The `mail.received` event: core polls the agent's mailbox through this
 poller and starts the agent for each new mail (`oc8.events.sources`).
 
-Runs in the core process. The protocol work lives in `mcp_bridge/mailbox.py`,
-which is loaded here by its path under a name of its own (`_load_mailbox`):
-importing it as `mcp_bridge.mailbox` would leave the generic name
-`mcp_bridge` cached in the core process, where another capa's bridge package
-of the same name could be handed ours (see `oc8.capas.loader`).
+Runs in the core process. The protocol work lives in `mcp_bridge/mailbox.py`
+(IMAP and POP3) and `mcp_bridge/jmap_mail.py` (JMAP), picked by the login's
+protocol. They are loaded here by path, inside the bridge package
+(`load_bridge_module`): importing them as `mcp_bridge.mailbox` would leave
+the generic name `mcp_bridge` cached in the core process, where another
+capa's bridge package of the same name could be handed ours (see
+`oc8.capas.loader`).
 
-What a poll does is described on `mailbox.poll`; what the agent receives is
+What a poll does is described on `mailbox.poll` and `jmap_mail.poll` (each
+keeps a cursor of its own shape, and a cursor of the other kind only takes a
+new baseline); the events are built by the same code, so a trigger, a skill
+or core cannot tell which protocol found the mail. What the agent receives is
 `mailbox.render_summary`, which carries the mail id and the attachment ids
 the tools take, since the run's stored payload is not shown to the model.
 Mail the loop protection skips (`mailbox.skip_reason`) moves the cursor on
@@ -19,6 +24,7 @@ The delivery id is the mailbox's own id for the mail, never its Message-ID.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import sys
 from email.utils import parseaddr
@@ -31,27 +37,39 @@ from oc8.net.outbound import OutboundBlocked, guard_outbound_host, resolve_ips
 
 EVENT_TYPE = "mail.received"
 CREDENTIAL_TYPE = "mail_account"
-_MODULE = "oc8_capa_email_mailbox"
+_PACKAGE = "oc8_capa_email_bridge"
 
 
-def _load_mailbox() -> ModuleType:
-    loaded = sys.modules.get(_MODULE)
-    if loaded is not None:
-        return loaded
-    path = Path(__file__).resolve().parents[1] / "mcp_bridge" / "mailbox.py"
-    spec = importlib.util.spec_from_file_location(_MODULE, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_MODULE] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        del sys.modules[_MODULE]
-        raise
-    return module
+# Keep in sync with the copy in credential.py.
+def load_bridge_module(name: str) -> ModuleType:
+    """A module of the `mcp_bridge` package, which is loaded once by path
+    under a name of its own, so its modules can import each other relatively
+    and the generic name `mcp_bridge` is never cached in the core process."""
+    if _PACKAGE not in sys.modules:
+        package_dir = Path(__file__).resolve().parents[1] / "mcp_bridge"
+        spec = importlib.util.spec_from_file_location(
+            _PACKAGE,
+            package_dir / "__init__.py",
+            submodule_search_locations=[str(package_dir)],
+        )
+        assert spec is not None and spec.loader is not None
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[_PACKAGE] = package
+        try:
+            spec.loader.exec_module(package)
+        except BaseException:
+            sys.modules.pop(_PACKAGE, None)
+            raise
+    return importlib.import_module(f"{_PACKAGE}.{name}")
 
 
-mailbox = _load_mailbox()
+mailbox = load_bridge_module("mailbox")
+jmap_mail = load_bridge_module("jmap_mail")
+
+
+def _protocol(account: Any) -> ModuleType:
+    """The module that speaks the login's protocol."""
+    return jmap_mail if account.incoming_protocol == "jmap" else mailbox
 
 
 def guard(host: str) -> list[str]:
@@ -79,7 +97,9 @@ def _poll(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     account = mailbox.Account.from_fields(login_fields)
     skipped: list[str] = []
-    next_cursor, events = mailbox.poll(account, folder, cursor, MAX_EVENTS_PER_TICK, guard, skipped)
+    next_cursor, events = _protocol(account).poll(
+        account, folder, cursor, MAX_EVENTS_PER_TICK, guard, skipped
+    )
     return next_cursor, events, skipped
 
 
@@ -142,7 +162,7 @@ async def folder_options(login_fields: dict[str, str]) -> list[dict[str, str]]:
     """The mailbox's folders, for the trigger's `folder` setting. A POP3
     mailbox has none: that raises, and the editor takes a typed name."""
     account = mailbox.Account.from_fields(login_fields)
-    folders = await asyncio.to_thread(mailbox.list_folders, account, guard=guard)
+    folders = await asyncio.to_thread(_protocol(account).list_folders, account, guard=guard)
     return [
         {"value": str(folder["name"]), "label": str(folder["name"])}
         for folder in folders

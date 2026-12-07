@@ -1,10 +1,11 @@
 # The default: reading is free, and every change -- above all every mail that
-# leaves the mailbox -- waits for a person to approve it.
+# leaves the mailbox, and every calendar change, which reaches the attendees
+# -- waits for a person to approve it.
 kind = "preset"
 connection = "primary"
 key = "send_with_approval"
 label = "Approval before sending"
-summary = "Reads freely. Sending, replying, forwarding, moving, marking and deleting each need a person's approval first."
+summary = "Reads mail, calendars and contacts freely. Sending, replying, forwarding, moving, marking and deleting mail, and every calendar change, each need a person's approval first."
 recommended = true
 read = true
 modify = true

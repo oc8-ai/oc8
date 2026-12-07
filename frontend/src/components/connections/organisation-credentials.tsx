@@ -1,4 +1,5 @@
 import { LoginFieldInput } from "@/components/connections/login-field-input";
+import { shownFields } from "@/components/connections/login-fields";
 import { KeyRound, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -490,7 +491,7 @@ export function CreateCredentialDialog({
               autoFocus
             />
           </label>
-          {(selectedType?.fields ?? []).map((field) => (
+          {shownFields(selectedType?.fields ?? [], fieldValues).map((field) => (
             <label key={field.key} className="grid gap-1.5">
               <span>{resolveTranslation(field.label, field.label_translations, lang)}</span>
               <LoginFieldInput
@@ -610,7 +611,7 @@ function EditCredentialDialog({
               autoFocus
             />
           </label>
-          {(selectedType?.fields ?? []).map((field) => (
+          {shownFields(selectedType?.fields ?? [], fieldValues).map((field) => (
             <label key={field.key} className="grid gap-1.5">
               <span>{resolveTranslation(field.label, field.label_translations, lang)}</span>
               <LoginFieldInput

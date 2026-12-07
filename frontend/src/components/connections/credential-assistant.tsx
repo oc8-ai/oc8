@@ -17,6 +17,7 @@ import {
   emptyRequiredFields,
   loginFieldLabel,
   loginFieldPlaceholder,
+  shownFields,
   urlFieldsWithoutScheme,
 } from "./login-fields";
 import { RequiredMark } from "./required-mark";
@@ -170,7 +171,7 @@ function CredentialForm({
           </p>
         </div>
       )}
-      {fields.map((field) => {
+      {shownFields(fields, values).map((field) => {
         const id = `connect-${integration.name}-${field.key}`;
         const hint = whereToFind(integration.credentialType, field.key);
         const empty = !(values[field.key] ?? "").trim();

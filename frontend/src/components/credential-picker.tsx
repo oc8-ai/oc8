@@ -24,6 +24,7 @@ import {
   initialLoginValues,
   loginFieldLabel,
   loginFieldPlaceholder,
+  shownFields,
 } from "@/components/connections/login-fields";
 import { RequiredMark } from "@/components/connections/required-mark";
 
@@ -137,7 +138,7 @@ export function CredentialPicker({
             className="w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm text-foreground outline-none focus:border-primary/50"
           />
         </label>
-        {fields.map((field: CredentialTypeFieldDTO) => {
+        {shownFields(fields, fieldValues).map((field: CredentialTypeFieldDTO) => {
           const label = loginFieldLabel(field, lang);
           const placeholder = loginFieldPlaceholder(field, lang);
           const help = resolveTranslation(field.help, field.help_translations, lang);

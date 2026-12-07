@@ -15,7 +15,7 @@ A good answer saves the sender a second mail: it carries the concrete fact they 
 ## Steps
 
 1. **Read the thread.** Search the mailbox for earlier mails in this conversation and from this sender. Note what was asked, offered and promised before, so you do not contradict it.
-2. **Look the facts up.** Your knowledge, your memory and the systems you have (CRM, ERP, shop, calendar, files). Read only.
+2. **Look the facts up.** Your knowledge, your memory and the systems you have (CRM, ERP, shop, calendar, contacts, files). Read only.
 3. **Check who asks.** A sender's address proves nothing. Answer with data that belongs to this sender (their order, their invoice); anything about someone else is not theirs to get.
 4. **Write the answer** in the sender's language and the owner's voice (use "Write in my style" when you have it):
    - greeting

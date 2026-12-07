@@ -13,11 +13,12 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 
 from mcp.types import Tool
 
-from . import mailbox
+from . import calendar, contacts, jmap_mail, mailbox
 from .mailbox import Account, MailError
 
 
@@ -37,10 +38,20 @@ def _account() -> Account:
     return Account.from_env(os.environ)
 
 
-async def _run(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+def _mail(account: Account) -> ModuleType:
+    """The module that works this login's mail: `jmap_mail` for JMAP,
+    `mailbox` for IMAP, POP3 and SMTP. Both have the same functions,
+    arguments and answers."""
+    return jmap_mail if account.incoming_protocol == "jmap" else mailbox
+
+
+async def _run(fn: str, *args: Any, module: ModuleType | None = None, **kwargs: Any) -> Any:
+    """Run the function `fn` of `module` (else the login's mail module,
+    `_mail`) with the login, in a thread."""
     account = _account()
+    work = getattr(module or _mail(account), fn)
     try:
-        return await asyncio.to_thread(fn, account, *args, **kwargs)
+        return await asyncio.to_thread(work, account, *args, **kwargs)
     except MailError:
         raise
     except Exception as exc:
@@ -89,7 +100,7 @@ def _attachments(args: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def mail_list_folders(args: dict[str, Any]) -> Any:
-    return await _run(mailbox.list_folders)
+    return await _run("list_folders")
 
 
 async def mail_search(args: dict[str, Any]) -> Any:
@@ -97,7 +108,7 @@ async def mail_search(args: dict[str, Any]) -> Any:
     if not isinstance(limit, int):
         raise MailError("`limit` must be a number.")
     return await _run(
-        mailbox.search,
+        "search",
         folder=_text(args, "folder") or "INBOX",
         sender=_text(args, "from"),
         to=_text(args, "to"),
@@ -111,12 +122,12 @@ async def mail_search(args: dict[str, Any]) -> Any:
 
 
 async def mail_get(args: dict[str, Any]) -> Any:
-    return await _run(mailbox.get, _text(args, "id", required=True))
+    return await _run("get", _text(args, "id", required=True))
 
 
 async def mail_get_attachment(args: dict[str, Any]) -> Any:
     found = await _run(
-        mailbox.get_attachment,
+        "get_attachment",
         _text(args, "id", required=True),
         _text(args, "attachment_id", required=True),
     )
@@ -132,7 +143,7 @@ async def mail_get_attachment(args: dict[str, Any]) -> Any:
 
 async def mail_send(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.send,
+        "send",
         to=_list(args, "to", required=True),
         cc=_list(args, "cc"),
         bcc=_list(args, "bcc"),
@@ -144,7 +155,7 @@ async def mail_send(args: dict[str, Any]) -> Any:
 
 async def mail_reply(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.reply,
+        "reply",
         _text(args, "id", required=True),
         body=_text(args, "body", required=True),
         reply_all=_bool(args, "reply_all", False),
@@ -155,7 +166,7 @@ async def mail_reply(args: dict[str, Any]) -> Any:
 async def mail_draft(args: dict[str, Any]) -> Any:
     reply_to = _text(args, "reply_to")
     return await _run(
-        mailbox.draft,
+        "draft",
         body=_text(args, "body", required=True),
         reply_to=reply_to,
         reply_all=_bool(args, "reply_all", False),
@@ -169,7 +180,7 @@ async def mail_draft(args: dict[str, Any]) -> Any:
 
 async def mail_forward(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.forward,
+        "forward",
         _text(args, "id", required=True),
         to=_list(args, "to", required=True),
         cc=_list(args, "cc"),
@@ -180,18 +191,143 @@ async def mail_forward(args: dict[str, Any]) -> Any:
 
 async def mail_move(args: dict[str, Any]) -> Any:
     return await _run(
-        mailbox.move, _text(args, "id", required=True), _text(args, "folder", required=True)
+        "move", _text(args, "id", required=True), _text(args, "folder", required=True)
     )
 
 
 async def mail_mark_read(args: dict[str, Any]) -> Any:
-    return await _run(
-        mailbox.mark_read, _text(args, "id", required=True), _bool(args, "read", True)
-    )
+    return await _run("mark_read", _text(args, "id", required=True), _bool(args, "read", True))
 
 
 async def mail_delete(args: dict[str, Any]) -> Any:
-    return await _run(mailbox.delete, _text(args, "id", required=True))
+    return await _run("delete", _text(args, "id", required=True))
+
+
+# --- calendar ---------------------------------------------------------------------
+
+
+def _int(args: dict[str, Any], key: str) -> Any:
+    value = args.get(key)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return value
+
+
+async def calendar_list_calendars(args: dict[str, Any]) -> Any:
+    return await _run("list_calendars", module=calendar)
+
+
+async def calendar_list_events(args: dict[str, Any]) -> Any:
+    return await _run(
+        "list_events",
+        module=calendar,
+        start=_text(args, "start"),
+        end=_text(args, "end"),
+        calendar_id=_text(args, "calendarId"),
+        text=_text(args, "text"),
+        limit=_int(args, "limit"),
+    )
+
+
+async def calendar_get_event(args: dict[str, Any]) -> Any:
+    return await _run("get_event", _text(args, "eventId", required=True), module=calendar)
+
+
+async def calendar_check_free_busy(args: dict[str, Any]) -> Any:
+    return await _run(
+        "check_free_busy",
+        module=calendar,
+        start=_text(args, "start", required=True),
+        end=_text(args, "end", required=True),
+        attendees=_list(args, "attendees"),
+        duration_minutes=_int(args, "duration_minutes"),
+    )
+
+
+def _optional(args: dict[str, Any], key: str) -> str | None:
+    """`args[key]` as text, or None when the call leaves it out."""
+    return None if args.get(key) is None else _text(args, key)
+
+
+async def calendar_create_event(args: dict[str, Any]) -> Any:
+    return await _run(
+        "create_event",
+        module=calendar,
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        end=_text(args, "end", required=True),
+        attendees=_list(args, "attendees"),
+        location=_text(args, "location"),
+        body=_text(args, "body"),
+        calendar_id=_text(args, "calendarId"),
+        time_zone=_text(args, "timeZone"),
+    )
+
+
+def _attendees(args: dict[str, Any]) -> list[str]:
+    """`attendees` as given; required, but may be an empty list."""
+    if "attendees" not in args or args["attendees"] is None:
+        raise MailError("`attendees` is required (an empty list when there are none).")
+    return _list(args, "attendees")
+
+
+async def calendar_update_event(args: dict[str, Any]) -> Any:
+    return await _run(
+        "update_event",
+        module=calendar,
+        event_id=_text(args, "eventId", required=True),
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        end=_text(args, "end", required=True),
+        attendees=_attendees(args),
+        current_subject=_text(args, "current_subject", required=True),
+        current_start=_text(args, "current_start", required=True),
+        remove_attendees=_list(args, "remove_attendees"),
+        location=_optional(args, "location"),
+        body=_optional(args, "body"),
+        comment=_text(args, "comment"),
+    )
+
+
+async def calendar_cancel_event(args: dict[str, Any]) -> Any:
+    return await _run(
+        "cancel_event",
+        module=calendar,
+        event_id=_text(args, "eventId", required=True),
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        attendees=_attendees(args),
+        comment=_text(args, "comment"),
+    )
+
+
+async def calendar_respond_to_invite(args: dict[str, Any]) -> Any:
+    return await _run(
+        "respond_to_invite",
+        module=calendar,
+        event_id=_text(args, "eventId", required=True),
+        response=_text(args, "response", required=True),
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        organizer=_text(args, "organizer", required=True),
+        comment=_text(args, "comment"),
+    )
+
+
+# --- contacts ---------------------------------------------------------------------
+
+
+async def contacts_search(args: dict[str, Any]) -> Any:
+    return await _run(
+        "search_contacts",
+        _text(args, "query", required=True),
+        module=contacts,
+        limit=_int(args, "limit"),
+    )
+
+
+async def contacts_get(args: dict[str, Any]) -> Any:
+    return await _run("get_contact", _text(args, "contactId", required=True), module=contacts)
 
 
 _ID = {
@@ -224,9 +360,21 @@ _ATTACHMENTS = {
 _POP3 = " On a POP3 mailbox this tool is not available."
 _LIMITS = (
     " At most 50 recipients. The mail is marked Auto-Submitted (auto-replied for a "
-    "reply, auto-generated otherwise). On IMAP a copy is kept in the Sent folder, unless "
-    "the login turns that off or the provider keeps its own; a note says when none was kept."
+    "reply, auto-generated otherwise). On IMAP and JMAP a copy is kept in the Sent folder, "
+    "unless the login turns that off or the provider keeps its own; a note says when none "
+    "was kept."
 )
+
+_EVENT_ID = {
+    "type": "string",
+    "description": "The event id from calendar_list_events or calendar_get_event.",
+}
+_TIME = (
+    "ISO 8601. With an offset (2026-12-10T14:00+01:00) it is that instant; without "
+    "one (2026-12-10T14:00) it is read in the mailbox's time zone; a date alone "
+    "(2026-12-10) is a whole day."
+)
+_SHOWN = " Times are shown in the mailbox's time zone (ISO 8601 with offset, and `time_zone`)."
 
 TOOLS: list[Tool] = [
     Tool(
@@ -385,6 +533,224 @@ TOOLS: list[Tool] = [
         description="Delete a mail for good.",
         inputSchema={"type": "object", "properties": {"id": _ID}, "required": ["id"]},
     ),
+    Tool(
+        name="calendar_list_calendars",
+        description=(
+            "List the mailbox's calendars that hold events: each one's id (for "
+            "`calendarId`), name and whether events may be written to it."
+        ),
+        inputSchema={"type": "object", "properties": {}},
+    ),
+    Tool(
+        name="calendar_list_events",
+        description=(
+            "List the events between `start` and `end`, earliest first; a recurring "
+            "event shows each occurrence in the range. Only `start` reads the 7 days "
+            "after it; only `end` reads from now until then (or the 7 days before it, "
+            "if it has passed); neither reads the coming 7 days. A range spans at most "
+            "366 days. Each event's description is cut at 4,000 characters." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME + " Exclusive."},
+                "calendarId": {
+                    "type": "string",
+                    "description": "Only this calendar (from calendar_list_calendars).",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Only events whose title, place or description contains it.",
+                },
+                "limit": {"type": "integer", "description": "1 to 250, default 50."},
+            },
+        },
+    ),
+    Tool(
+        name="calendar_get_event",
+        description=(
+            "Read one event: title, times, place, description (cut at 4,000 "
+            "characters), organizer, attendees and their answers, and your own answer." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {"eventId": _EVENT_ID},
+            "required": ["eventId"],
+        },
+    ),
+    Tool(
+        name="calendar_check_free_busy",
+        description=(
+            "When the mailbox's own calendars are busy between `start` and `end`: "
+            "merged busy times, without what the events are (free, cancelled and "
+            "declined events do not count). With `duration_minutes`, also the free "
+            "gaps at least that long. For other `attendees`, their busy times "
+            "(times only) when the calendar server shares them, else "
+            '"unknown".' + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME},
+                "attendees": _ADDRESSES,
+                "duration_minutes": {
+                    "type": "integer",
+                    "description": "The length of the meeting to find time for.",
+                },
+            },
+            "required": ["start", "end"],
+        },
+    ),
+    Tool(
+        name="calendar_create_event",
+        description=(
+            "Create an event in `calendarId` (from calendar_list_calendars) or the first "
+            "writable calendar. With `attendees` (at most 50) this mailbox is the "
+            "organizer and the attendees are invited: the server sends the invitations "
+            "when it schedules (the result says whether it did). Two dates make an "
+            "all-day event, `end` exclusive." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME},
+                "attendees": _ADDRESSES,
+                "location": {"type": "string"},
+                "body": {"type": "string", "description": "The description, plain text."},
+                "calendarId": {"type": "string"},
+                "timeZone": {
+                    "type": "string",
+                    "description": (
+                        "An IANA zone (Europe/Berlin) for `start` and `end` without "
+                        "an offset; default the mailbox's."
+                    ),
+                },
+            },
+            "required": ["subject", "start", "end"],
+        },
+    ),
+    Tool(
+        name="calendar_update_event",
+        description=(
+            "Change an event you organize to the state given: `subject`, `start`, `end` "
+            "and `attendees` are the full state after the change; new attendees are "
+            "invited, and a new time asks everyone again. `current_subject` and "
+            "`current_start` must be the event's present ones, and `remove_attendees` "
+            "must name exactly the attendees the change leaves out, as calendar_get_event "
+            "shows them; otherwise the call is refused with the current values. "
+            "`location` and `body` change only when given. Recurring events cannot be "
+            "changed here." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "eventId": _EVENT_ID,
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME},
+                "attendees": {
+                    **_ADDRESSES,
+                    "description": "Everyone invited after the change; [] for nobody.",
+                },
+                "remove_attendees": {
+                    **_ADDRESSES,
+                    "description": "The present attendees the change removes; [] for none.",
+                },
+                "current_subject": {"type": "string", "description": "The title it has now."},
+                "current_start": {"type": "string", "description": "The start it has now."},
+                "location": {"type": "string"},
+                "body": {"type": "string"},
+                "comment": {"type": "string", "description": "A note to the attendees."},
+            },
+            "required": [
+                "eventId",
+                "subject",
+                "start",
+                "end",
+                "attendees",
+                "current_subject",
+                "current_start",
+            ],
+        },
+    ),
+    Tool(
+        name="calendar_cancel_event",
+        description=(
+            "Cancel an event you organize: it is marked cancelled (never deleted) and "
+            "the server tells the attendees. `subject`, `start` and `attendees` must be "
+            "the event's current ones, as calendar_get_event shows them; otherwise the "
+            "call is refused with the current values. Recurring events cannot be "
+            "cancelled here."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "eventId": _EVENT_ID,
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "attendees": _ADDRESSES,
+                "comment": {"type": "string"},
+            },
+            "required": ["eventId", "subject", "start", "attendees"],
+        },
+    ),
+    Tool(
+        name="calendar_respond_to_invite",
+        description=(
+            "Accept, decline or tentatively accept an invitation. `subject`, `start` and "
+            "`organizer` must be the event's current ones, as calendar_get_event shows "
+            "them; otherwise the call is refused with the current values. A recurring "
+            "invitation is answered as a whole, by its series id (the id without the "
+            "part after #)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "eventId": _EVENT_ID,
+                "response": {"type": "string", "enum": ["accept", "decline", "tentative"]},
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "organizer": {"type": "string"},
+                "comment": {"type": "string"},
+            },
+            "required": ["eventId", "response", "subject", "start", "organizer"],
+        },
+    ),
+    Tool(
+        name="contacts_search",
+        description=(
+            "Search the mailbox's contacts (read-only) by name, e-mail address, "
+            "organization or phone number: at most `limit` of them (1 to 50, default 20), "
+            "each with its id (for contacts_get), name, e-mail addresses, phone numbers, "
+            "organization, title and postal addresses."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "At most 200 characters."},
+                "limit": {"type": "integer", "description": "1 to 50, default 20."},
+            },
+            "required": ["query"],
+        },
+    ),
+    Tool(
+        name="contacts_get",
+        description=(
+            "Read one contact by its id from contacts_search: its fields and its note "
+            "(cut at 2,000 characters)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "contactId": {"type": "string", "description": "The id from contacts_search."}
+            },
+            "required": ["contactId"],
+        },
+    ),
 ]
 
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
@@ -399,4 +765,14 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "mail_move": mail_move,
     "mail_mark_read": mail_mark_read,
     "mail_delete": mail_delete,
+    "calendar_list_calendars": calendar_list_calendars,
+    "calendar_list_events": calendar_list_events,
+    "calendar_get_event": calendar_get_event,
+    "calendar_check_free_busy": calendar_check_free_busy,
+    "calendar_create_event": calendar_create_event,
+    "calendar_update_event": calendar_update_event,
+    "calendar_cancel_event": calendar_cancel_event,
+    "calendar_respond_to_invite": calendar_respond_to_invite,
+    "contacts_search": contacts_search,
+    "contacts_get": contacts_get,
 }

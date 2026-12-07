@@ -18,6 +18,20 @@ from oc8.capas.manifest import Manifest, TriggerDecl, parse_manifest
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 CAPAS_ROOT = PLUGIN_ROOT.parent
+CALENDAR_AND_CONTACTS_READS = [
+    "calendar_list_calendars",
+    "calendar_list_events",
+    "calendar_get_event",
+    "calendar_check_free_busy",
+    "contacts_search",
+    "contacts_get",
+]
+CALENDAR_WRITES = [
+    "calendar_create_event",
+    "calendar_update_event",
+    "calendar_cancel_event",
+    "calendar_respond_to_invite",
+]
 
 
 def _manifest() -> Manifest:
@@ -35,7 +49,7 @@ def _toml(relative: str) -> dict[str, Any]:
 def test_the_capa_is_a_tool_pack_at_version_one() -> None:
     manifest = _manifest()
     assert manifest.name == "email"
-    assert manifest.version == "1.3.0"
+    assert manifest.version == "1.4.0"
     assert manifest.type == "tool_pack"
     assert manifest.entry_points == {"event_sources": "events.source:register"}
 
@@ -99,7 +113,18 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
     assert manifest.tool_pack is not None
     scopes = manifest.tool_pack.connections[0].scopes
     assert isinstance(scopes, dict)
-    assert scopes["read"] == ["mail_list_folders", "mail_search", "mail_get", "mail_get_attachment"]
+    assert scopes["read"] == [
+        "mail_list_folders",
+        "mail_search",
+        "mail_get",
+        "mail_get_attachment",
+        "calendar_list_calendars",
+        "calendar_list_events",
+        "calendar_get_event",
+        "calendar_check_free_busy",
+        "contacts_search",
+        "contacts_get",
+    ]
     assert scopes["modify"] == [
         "mail_send",
         "mail_reply",
@@ -108,6 +133,10 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
         "mail_move",
         "mail_mark_read",
         "mail_delete",
+        "calendar_create_event",
+        "calendar_update_event",
+        "calendar_cancel_event",
+        "calendar_respond_to_invite",
     ]
     declared = set(scopes["read"]) | set(scopes["modify"])
     assert declared == {t.name for t in tools.TOOLS}
@@ -118,9 +147,37 @@ def test_sending_tools_are_outward_and_irreversible() -> None:
     manifest = _manifest()
     assert manifest.tool_pack is not None
     config = manifest.tool_pack.connections[0].config
-    assert config["outward_tools"] == ["mail_send", "mail_reply", "mail_forward"]
+    assert config["outward_tools"] == [
+        "mail_send",
+        "mail_reply",
+        "mail_forward",
+        "calendar_create_event",
+        "calendar_update_event",
+        "calendar_cancel_event",
+        "calendar_respond_to_invite",
+    ]
     assert config["irreversible_tools"] == ["mail_send", "mail_reply", "mail_forward"]
-    assert config["destructive_tools"] == ["mail_delete"]
+    assert config["destructive_tools"] == ["mail_delete", "calendar_cancel_event"]
+    assert config["create_tools"] == ["calendar_create_event"]
+    focus = config["focus_spec"]
+    assert focus["id_fields"] == ["id", "eventId", "start", "contactId"]
+    # No calendar tool is keyed on its people: each event is its own record.
+    assert not any(name.startswith("calendar_") for name in focus["outward_fields"])
+    assert {
+        name: entity
+        for name, entity in focus["tool_entities"].items()
+        if name.startswith("calendar_")
+    } == {
+        "calendar_get_event": "calendar_event",
+        "calendar_create_event": "calendar_event",
+        "calendar_update_event": "calendar_event",
+        "calendar_cancel_event": "calendar_event",
+        "calendar_respond_to_invite": "calendar_event",
+    }
+    # Contacts are read-only: never outward, destructive or a create.
+    lists = ("outward_tools", "irreversible_tools", "destructive_tools", "create_tools")
+    assert not any(name.startswith("contacts_") for key in lists for name in config[key])
+    assert focus["tool_entities"]["contacts_get"] == "contact"
 
 
 def test_the_login_type_has_the_mail_account_fields_and_no_plain_text_option(
@@ -146,21 +203,64 @@ def test_the_login_type_has_the_mail_account_fields_and_no_plain_text_option(
         "from_address",
         "from_name",
         "sent_folder",
+        "jmap_url",
+        "jmap_auth",
+        "caldav_url",
+        "carddav_url",
+        "dav_username",
+        "dav_password",
+        "time_zone",
         "ca_certificate",
     ]
-    assert fields["incoming_protocol"]["options"] == ["imap", "pop3"]
+    assert fields["incoming_protocol"]["options"] == ["imap", "pop3", "jmap"]
     assert fields["incoming_security"]["options"] == ["ssl", "starttls"]
     assert fields["smtp_security"]["options"] == ["ssl", "starttls"]
+    assert fields["jmap_auth"]["options"] == ["basic", "bearer"]
+    assert fields["time_zone"]["default"] == "UTC"
     secret = {k for k, f in fields.items() if f.get("kind") == "password"}
-    assert secret == {"password", "smtp_password"}
-    optional = {k for k, f in fields.items() if f.get("required") is False}
-    assert optional == {
-        "smtp_username",
-        "smtp_password",
-        "from_name",
-        "sent_folder",
-        "ca_certificate",
+    assert secret == {"password", "smtp_password", "dav_password"}
+    assert {k for k, f in fields.items() if f.get("kind") == "url"} == {
+        "jmap_url",
+        "caldav_url",
+        "carddav_url",
     }
+    required = {k for k, f in fields.items() if f.get("required") is not False}
+    # The mail servers stay required, but only while they are shown (a
+    # hidden field is never required).
+    assert required == {
+        "incoming_protocol",
+        "incoming_host",
+        "incoming_port",
+        "incoming_security",
+        "smtp_host",
+        "smtp_port",
+        "smtp_security",
+        "username",
+        "password",
+        "from_address",
+    }
+    # IMAP/POP3 and SMTP fields only for those; JMAP fields only for JMAP;
+    # the rest for every protocol.
+    shown = {k: f["shown_when"] for k, f in fields.items() if f.get("shown_when")}
+    mail_servers = {"field": "incoming_protocol", "any_of": ["imap", "pop3"]}
+    assert shown == {
+        **{
+            key: mail_servers
+            for key in (
+                "incoming_host",
+                "incoming_port",
+                "incoming_security",
+                "smtp_host",
+                "smtp_port",
+                "smtp_security",
+                "smtp_username",
+                "smtp_password",
+            )
+        },
+        "jmap_url": {"field": "incoming_protocol", "any_of": ["jmap"]},
+        "jmap_auth": {"field": "incoming_protocol", "any_of": ["jmap"]},
+    }
+    assert "api.fastmail.com/jmap/session" in fields["jmap_url"]["help"]
     assert spec["validate_entry_point"] == "credential:validate_mail_account"
     # Every field reaches the bridge under the name the bridge reads.
     manifest = _manifest()
@@ -210,9 +310,11 @@ def test_presets_default_to_approval_before_sending() -> None:
             "mail_get_attachment",
             "mail_reply",
             "mail_mark_read",
+            "calendar_check_free_busy",
         ]
     )
     assert "no daily" in answer.summary
+    assert "when you are free" in answer.summary
     assert "anyone who writes" in answer.summary
     assert "Approval before sending" in answer.summary
 
@@ -233,6 +335,7 @@ def test_drafts_only_never_sends() -> None:
             "mail_get_attachment",
             "mail_draft",
             "mail_mark_read",
+            *CALENDAR_AND_CONTACTS_READS,
         ]
     )
     outward = manifest.tool_pack.connections[0].config["outward_tools"]
@@ -265,9 +368,11 @@ def test_autonomous_with_limit_sends_at_most_fifty_mails_a_day() -> None:
             "mail_reply",
             "mail_forward",
             "mail_mark_read",
+            "calendar_check_free_busy",
         ]
     )
     assert "mail_delete" not in capped.only and "mail_move" not in capped.only
+    assert "when you are free" in capped.summary
     assert [lim.to_json() for lim in capped.limits] == [
         {"tools": ["mail_send", "mail_reply", "mail_forward"], "max": 50, "per": "day"}
     ]
@@ -281,6 +386,81 @@ def test_autonomous_with_limit_sends_at_most_fifty_mails_a_day() -> None:
         "A mail counts once it was handed to the mail tool, even if sending then failed."
         in capped.summary
     )
+
+
+def _presets_and_library() -> dict[str, Any]:
+    """Every preset and the library entry, by key, as their files say."""
+    return {
+        path.stem: tomllib.loads(path.read_text())
+        for path in sorted((PLUGIN_ROOT / "guardrails").glob("*.toml"))
+    }
+
+
+def test_every_preset_names_only_tools_that_exist(tools: ModuleType) -> None:
+    names = {t.name for t in tools.TOOLS}
+    for key, preset in _presets_and_library().items():
+        assert set(preset.get("only", [])) <= names, key
+
+
+def _reached(preset: dict[str, Any], tools: ModuleType) -> set[str]:
+    """What a preset lets the agent call: its list, else every tool its
+    rights cover."""
+    if preset.get("only"):
+        return set(preset["only"])
+    return {t.name for t in tools.TOOLS} if preset["modify"] else _read_scope()
+
+
+def _read_scope() -> set[str]:
+    return set(_toml("tool_pack.toml")["connections"][0]["scopes"]["read"])
+
+
+def _waits_for_a_person(preset: dict[str, Any], tool: str) -> bool:
+    return "modify" in preset["approval_actions"] or tool in preset["approval_actions"]
+
+
+def test_no_preset_changes_a_calendar_without_a_person(tools: ModuleType) -> None:
+    """A calendar write reaches the attendees: every one a preset reaches
+    waits for a person, whatever else the preset allows."""
+    for key, preset in _presets_and_library().items():
+        for tool in _reached(preset, tools) & set(CALENDAR_WRITES):
+            assert _waits_for_a_person(preset, tool), (key, tool)
+
+
+def test_a_preset_that_sends_on_its_own_sees_free_busy_only(tools: ModuleType) -> None:
+    """Whoever writes to an agent that answers unasked could ask it about
+    appointments or other people: such a preset tells when the owner is free
+    and nothing else of the calendar or the address book."""
+    outward = _toml("tool_pack.toml")["connections"][0]["config"]["outward_tools"]
+    sends = [t for t in outward if t.startswith("mail_")]
+    unasked_senders = 0
+    for key, preset in _presets_and_library().items():
+        reached = _reached(preset, tools)
+        if not any(t in reached and not _waits_for_a_person(preset, t) for t in sends):
+            continue
+        unasked_senders += 1
+        seen = {t for t in reached if t.startswith(("calendar_", "contacts_"))}
+        assert seen == {"calendar_check_free_busy"}, key
+        assert "free" in preset["summary"] and "contacts" in preset["summary"], key
+    assert unasked_senders == 2  # answer_on_its_own, autonomous_with_limit
+
+
+def test_the_approval_presets_offer_the_calendar_and_contacts() -> None:
+    presets = _presets_and_library()
+    # The default has no list: every tool, every change waits for a person.
+    default = presets["send_with_approval"]
+    assert "only" not in default and default["approval_actions"] == ["modify"]
+    assert "calendar" in default["summary"]
+    # Never deletes: no mail_delete, and no cancelled event either.
+    careful = presets["no_deletions"]
+    assert careful["approval_actions"] == ["modify"]
+    offered = set(CALENDAR_AND_CONTACTS_READS + CALENDAR_WRITES) - {"calendar_cancel_event"}
+    assert offered <= set(careful["only"])
+    assert not {"mail_delete", "calendar_cancel_event"} & set(careful["only"])
+    assert "cancel" in careful["summary"]
+    # Read only: no list, nothing changes; it says it reads calendars too.
+    reader = presets["read_only"]
+    assert "only" not in reader and reader["modify"] is False
+    assert "calendars and contacts" in reader["summary"]
 
 
 def test_every_shown_string_has_a_german_translation() -> None:

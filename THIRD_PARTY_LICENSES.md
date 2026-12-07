@@ -34,7 +34,9 @@ This audit does not cover `capas/*`: each capa carries its own license per its m
 
 - Updated 2026-11-27 for 0.24.0 (chat experience): the packages that `katex`, `mermaid`, `remark-math` and `rehype-katex` bring into `frontend/` were added from the `license` fields of `frontend/package-lock.json` (only the dependency closure of those four that was not already listed; `khroma`, whose lock entry has no `license` field, from its own `license` file: MIT). The vendored Pyodide wheels were added from each wheel's own `METADATA` (`License-Expression`, or `License` and the `License ::` classifiers); the Pyodide lock file carries no licence data. Pyodide and its CPython build are listed under their upstream projects' licences, which the vendored files do not carry.
 
-## Backend production dependencies (87 packages)
+- Updated 2026-12-07 for the email capa's CalDAV/CardDAV client: `defusedxml` 0.7.1 was added to `backend/` (its only new runtime dependency; it has no dependencies of its own), licence from its PyPI metadata (`License :: OSI Approved :: Python Software Foundation License`): PSF-2.0. Its type stubs, `types-defusedxml`, are a dev-only dependency and not listed.
+
+## Backend production dependencies (88 packages)
 
 **3-Clause BSD License**
 
@@ -175,6 +177,7 @@ This audit does not cover `capas/*`: each capa carries its own license per its m
 
 **PSF-2.0**
 
+- defusedxml 0.7.1
 - typing_extensions 4.16.0
 
 ## Frontend production dependencies (267 packages)
