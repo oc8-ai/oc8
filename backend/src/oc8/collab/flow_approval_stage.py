@@ -273,6 +273,32 @@ async def expire_due_flow_approvals(db: AsyncSession) -> None:
         await _rebind(db, tenant_id)
 
 
+async def withdraw_run_cards(db: AsyncSession, flow_run_id: uuid.UUID) -> None:
+    """Expire every pending card of a flow run that is stopping, through
+    `expire_approval`. Its recording runs after commit and finds the run no
+    longer running, so it records nothing. Flushes only."""
+    from oc8.approvals.service import expire_approval
+
+    cards = (
+        (
+            await db.execute(
+                select(m.ApprovalRequest)
+                .where(
+                    m.ApprovalRequest.action_type == FLOW_APPROVAL,
+                    m.ApprovalRequest.status == "pending",
+                    m.ApprovalRequest.payload["flow_run_id"].astext == str(flow_run_id),
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for card in cards:
+        await expire_approval(db, card)
+
+
 async def sweep_flow_approval_stages(db: AsyncSession) -> None:
     """Record approval stages of this tenant's running flows whose card was
     decided or expired with nobody recording it, and fail a stage whose card
@@ -348,4 +374,5 @@ __all__ = [
     "sweep_all_flow_approval_stages",
     "sweep_flow_approval_stages",
     "wait_idle",
+    "withdraw_run_cards",
 ]

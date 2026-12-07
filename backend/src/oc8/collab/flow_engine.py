@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
 # Flow-created handoffs are attributed to a stable non-agent actor.
 FLOW_ACTOR = uuid.UUID("00000000-0000-7000-8000-0000000f0000")
+#: The cancellation kind of an agent-stage run stopped because its flow run
+#: stopped (cancelled, archived, or failed with nothing handling it).
+FLOW_CANCELLED_KIND = "flow_cancelled"
 
 _OPS = {
     ">": lambda a, b: a > b,
@@ -151,7 +154,16 @@ def _reachable(run: m.FlowRun, stage: Stage, emitted: set[str]) -> tuple[bool, b
     return any(hit), all(dead)
 
 
-async def end_run(db: AsyncSession, run: m.FlowRun, status: str) -> None:
+#: The run statuses that end a run on its own: each tells the starter.
+FINISHED: frozenset[str] = frozenset({"completed", "failed", "rejected"})
+
+
+async def end_run(
+    db: AsyncSession, run: m.FlowRun, status: str, spec: FlowSpec | None = None
+) -> None:
+    """End the run with `status`. A run ending on its own (`FINISHED`) tells
+    its starter once; `spec`, when known, helps name the stage that ended it."""
+    ending = run.status != status
     run.status = status
     run.current_stages = []
     await db.flush()
@@ -163,17 +175,92 @@ async def end_run(db: AsyncSession, run: m.FlowRun, status: str) -> None:
         {"flow_run_id": str(run.id), "status": run.status},
         source=f"oc8/flow_run/{run.id}",
     )
+    if ending and status in FINISHED:
+        await _notify_finished(db, run, spec)
+
+
+def _ending_stage(run: m.FlowRun, spec: FlowSpec | None) -> str | None:
+    """The stage whose outcome ended the run as failed or rejected: the
+    first one that settled so and that nothing listens to."""
+    stages = (run.context or {}).get("stages") or {}
+    order = [s.id for s in spec.stages] if spec is not None else list(stages)
+    for stage_id in order:
+        state = stages.get(stage_id)
+        if not isinstance(state, dict) or state.get("status") != run.status:
+            continue
+        if spec is None or not _handled(spec, f"{stage_id}.{run.status}"):
+            return str(stage_id)
+    return None
+
+
+def _finished_reason(run: m.FlowRun, spec: FlowSpec | None) -> tuple[str, str] | None:
+    """`(en, de)`: why the run ended failed or rejected, naming the stage;
+    None for any other status."""
+    if run.status not in ("failed", "rejected"):
+        return None
+    stage_id = _ending_stage(run, spec)
+    if stage_id is None:
+        if run.status == "failed":
+            return ("The flow failed.", "Der Flow ist fehlgeschlagen.")
+        return ("The flow was rejected.", "Der Flow wurde abgelehnt.")
+    if run.status == "rejected":
+        return (
+            f"Stage '{stage_id}' was rejected.",
+            f"Die Stufe '{stage_id}' wurde abgelehnt.",
+        )
+    error = stage_state(run, stage_id).get("error")
+    detail = f": {error}" if error else "."
+    return (
+        f"Stage '{stage_id}' failed{detail}",
+        f"Die Stufe '{stage_id}' ist fehlgeschlagen{detail}",
+    )
+
+
+async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | None) -> None:
+    """The one `flow.finished` notification a run sends its starter as it
+    ends on its own (never on a cancel: whoever cancelled knows already).
+    Its subject is the flow run; the title names the flow and the status,
+    the body the reason."""
+    from oc8.notifications.service import notify
+
+    if run.started_by is None:
+        return
+    flow_name = await db.scalar(
+        select(m.Flow.name)
+        .join(m.FlowVersion, m.FlowVersion.flow_id == m.Flow.id)
+        .where(m.FlowVersion.id == run.flow_version_id)
+    )
+    name = flow_name or (spec.id if spec is not None else "")
+    verb = {
+        "completed": ("completed", "abgeschlossen"),
+        "failed": ("failed", "fehlgeschlagen"),
+        "rejected": ("rejected", "abgelehnt"),
+    }[run.status]
+    reason = _finished_reason(run, spec) or (
+        "Every stage has finished.",
+        "Alle Stufen sind fertig.",
+    )
+    await notify(
+        db,
+        tenant_id=run.tenant_id,
+        member_ids=[run.started_by],
+        kind="flow.finished",
+        subject_id=run.id,
+        title=(f"Flow '{name}' {verb[0]}", f"Flow '{name}' {verb[1]}"),
+        body=reason,
+        link="/flows",
+    )
 
 
 async def _stop_open_stages(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> None:
-    """Stop every stage still running or waiting because the run failed.
-
-    For now this only marks them `skipped`; cancelling their agent runs,
-    handoffs and approval cards hooks in here.
-    """
+    """Stop every stage still running or waiting because the run failed:
+    each is marked `skipped` and the work it has open (an agent run, an
+    approval card, a handoff) is withdrawn. The caller ends the run in the
+    same transaction, so nothing withdrawn here records back into it."""
     for stage in spec.stages:
         if _status(run, stage.id) in OPEN:
             set_stage(run, stage.id, status="skipped", error="flow failed")
+    await _withdraw_open_work(db, run, principal=None, actor_type="system")
 
 
 def _end_status(run: m.FlowRun, spec: FlowSpec) -> str:
@@ -213,7 +300,7 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
                 changed = True
     run.current_stages = [s.id for s in spec.stages if _status(run, s.id) in OPEN]
     if not run.current_stages:
-        await end_run(db, run, _end_status(run, spec))
+        await end_run(db, run, _end_status(run, spec), spec)
     else:
         await db.flush()
     return to_fire
@@ -268,7 +355,7 @@ async def _apply_outcome(
     set_stage(run, stage.id, **fields)
     if outcome == "failed" and not _handled(spec, f"{stage.id}.failed"):
         await _stop_open_stages(db, run, spec)
-        await end_run(db, run, "failed")
+        await end_run(db, run, "failed", spec)
         return
     await _advance(db, run, spec)
 
@@ -393,30 +480,31 @@ async def on_handoff_rejected(db: AsyncSession, handoff: m.Handoff) -> None:
     await _on_handoff_outcome(db, handoff, "rejected")
 
 
-#: The flow run statuses a cancel may still stop.
-CANCELLABLE: frozenset[str] = frozenset({"running", "suspended"})
-
-
-async def cancel_flow_run(
-    db: AsyncSession, run: m.FlowRun, *, principal: Principal | None = None
-) -> m.FlowRun:
-    """Stop a flow run and the steps it still has open.
+async def _withdraw_open_work(
+    db: AsyncSession, run: m.FlowRun, *, principal: Principal | None, actor_type: str
+) -> None:
+    """Withdraw what a stopping run still has open. Flushes only; the run's
+    own status is the caller's.
 
     Every handoff of the run that has not finished is rejected (the same
     transition a person's reject makes, so its status events fire), and an
     agent run working an accepted handoff's task is cancelled through the
-    operator cancel the run screen uses. Completed steps keep their history.
-    A run that already ended raises `FlowError`; the caller commits.
-    """
-    from oc8.runtime.cancellation import record_operator_cancel
+    operator cancel the run screen uses. Every agent-stage run not ended yet
+    is cancelled, and one waiting for an answer is woken so the cancel ends
+    it, its questions closed: nobody will answer them now. Every pending
+    approval card of the run is expired.
+
+    Whatever is withdrawn here reports its end after commit, and
+    `record_outcome` ignores it: by then the run is no longer running."""
+    from oc8.collab.flow_approval_stage import withdraw_run_cards
+    from oc8.collab.flow_context import FLOW_SOURCE
+    from oc8.runtime.cancellation import record_operator_cancel, wake_input_wait
     from oc8.runtime.states import TERMINAL
 
-    if run.status not in CANCELLABLE:
-        raise FlowError(f"flow run is already {run.status}")
+    terminal_runs = [s.value for s in TERMINAL]
     handoffs = (
         (await db.execute(select(m.Handoff).where(m.Handoff.flow_run_id == run.id))).scalars().all()
     )
-    terminal_runs = [s.value for s in TERMINAL]
     for handoff in handoffs:
         if handoff.status not in ("pending", "accepted", "in_progress"):
             continue
@@ -440,11 +528,67 @@ async def cancel_flow_run(
                     principal=principal,
                     actor_id=None,
                     resource_extra={"flow_run_id": str(run.id)},
+                    actor_type=actor_type,
                 )
         await reject_handoff(db, handoff)
+
+    # By the idempotency key, not the stage's `run_id`: a run enqueued a
+    # moment ago may not carry its stage's stamp yet.
+    stage_runs = (
+        (
+            await db.execute(
+                select(m.AgentRun).where(
+                    m.AgentRun.source == FLOW_SOURCE,
+                    m.AgentRun.idempotency_key.startswith(f"flow:{run.id}:", autoescape=True),
+                    m.AgentRun.state.not_in(terminal_runs),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for agent_run in stage_runs:
+        await record_operator_cancel(
+            db,
+            run=agent_run,
+            principal=principal,
+            actor_id=None,
+            resource_extra={"flow_run_id": str(run.id)},
+            cancellation_kind=FLOW_CANCELLED_KIND,
+            actor_type=actor_type,
+        )
+        await wake_input_wait(db, agent_run)
+
+    await withdraw_run_cards(db, run.id)
+
+
+#: The flow run statuses a cancel may still stop.
+CANCELLABLE: frozenset[str] = frozenset({"running", "suspended"})
+#: The error a stage still open when its run was cancelled shows.
+CANCELLED_STAGE = "The flow run was cancelled"
+
+
+async def cancel_flow_run(
+    db: AsyncSession, run: m.FlowRun, *, principal: Principal | None = None
+) -> m.FlowRun:
+    """Stop a flow run and the steps it still has open.
+
+    The run is marked `cancelled` first and every stage still open
+    `skipped`; then its open work is withdrawn (`_withdraw_open_work`), so
+    nothing withdrawn can record back into it. Completed steps keep their
+    history. A cancel sends no `flow.finished`: whoever cancelled knows
+    already. A run that already ended raises `FlowError`; the caller commits.
+    """
+    if run.status not in CANCELLABLE:
+        raise FlowError(f"flow run is already {run.status}")
     run.status = "cancelled"
     run.current_stages = []
+    stages = (run.context or {}).get("stages") or {}
+    for stage_id, state in stages.items():
+        if isinstance(state, dict) and state.get("status") in OPEN:
+            set_stage(run, stage_id, status="skipped", error=CANCELLED_STAGE)
     await db.flush()
+    await _withdraw_open_work(db, run, principal=principal, actor_type="operator")
     from oc8.realtime.bus import get_event_bus
 
     await get_event_bus().publish_event(

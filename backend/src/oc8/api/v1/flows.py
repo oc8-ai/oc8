@@ -14,9 +14,14 @@ from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.auth.principal import Principal
 from oc8.authz.permissions import FLOW, MANAGE, RUN_START, VIEW, perm
+from oc8.authz.scope import scope_for_principal
+from oc8.collab.flow_agent_stage import check_start_reach
+from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
-from oc8.collab.flow_spec import FlowSpecError, parse_flow_spec
+from oc8.collab.flow_spec import FlowSpec, FlowSpecError, parse_flow_spec
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -37,14 +42,35 @@ class FlowVersionDTO(CamelModel):
     semver: str
 
 
+class FlowStageDTO(CamelModel):
+    """One stage of a run: what the spec says of it and how far it got.
+    `pending` until it fires or is skipped."""
+
+    id: str
+    kind: str
+    status: str
+    result: dict[str, Any] | None = None
+    run_id: str | None = None
+    approval_id: str | None = None
+    handoff_id: str | None = None
+    error: str | None = None
+    fired_at: str | None = None
+    after: str | list[str] | None = None
+    after_all: list[str] | None = None
+    condition: str | None = None
+
+
 class FlowRunDTO(CamelModel):
     id: str
     flow_version_id: str
     flow_id: str = ""
     status: str
     current_stages: list[Any]
+    #: The start data and what the stages wrote; reserved `__` keys hidden.
     context: dict[str, Any] = {}
     trigger_event: str | None = None
+    started_by: str | None = None
+    stages: list[FlowStageDTO] = []
 
 
 class FlowListDTO(CamelModel):
@@ -59,6 +85,94 @@ class FlowDTO(CamelModel):
     id: str
     name: str
     archived: bool
+
+
+#: Start-data keys the engine owns; a caller's values for them are dropped.
+_ENGINE_KEYS = frozenset({"stages"})
+
+
+def _start_data(context: dict[str, Any]) -> dict[str, Any]:
+    """The caller's start data without the keys the engine owns: `stages`
+    and every reserved `__` key (the starter's token role among them)."""
+    return {
+        key: value
+        for key, value in context.items()
+        if key not in _ENGINE_KEYS and not key.startswith("__")
+    }
+
+
+async def _caller_member(db: DbSession, principal: Principal) -> m.OrgMember | None:
+    """The member behind an operator token; None for any other caller."""
+    try:
+        member, _scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        return None
+    return member
+
+
+async def _refuse_unreachable_agents(
+    db: DbSession, spec: FlowSpec, member: m.OrgMember | None, principal: Principal
+) -> None:
+    """403 listing every agent of the spec's agent stages that `member` may
+    not start, each with the reason. Checked as an agent stage is when it
+    fires, with the caller's own live token role: fails closed."""
+    agent_ids = list(dict.fromkeys(s.agent.agent_id for s in spec.stages if s.agent is not None))
+    if not agent_ids:
+        return
+    refused: list[dict[str, str]] = []
+    for agent_id in agent_ids:
+        if member is None:
+            reasons = ["Only a member may run agents in a flow"]
+        else:
+            reasons = await check_start_reach(
+                db, member_id=member.id, agent_ids=[agent_id], token_role=principal.role
+            )
+        if reasons:
+            refused.append({"agentId": str(agent_id), "reason": reasons[0]})
+    if refused:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {
+                "error": "agents_not_startable",
+                "message": "You may not start every agent this flow runs",
+                "agents": refused,
+            },
+        )
+
+
+async def _refuse_unusable_departments(db: DbSession, spec: FlowSpec, tenant_id: uuid.UUID) -> None:
+    """400 when an approval stage asks a department that does not exist, was
+    archived, or is somebody's personal department."""
+    refused: list[dict[str, str]] = []
+    for stage in spec.stages:
+        if stage.approval is None:
+            continue
+        dept_id = stage.approval.department_id
+        department = (
+            await db.execute(
+                select(m.Department).where(
+                    m.Department.id == dept_id, m.Department.tenant_id == tenant_id
+                )
+            )
+        ).scalar_one_or_none()
+        if department is None:
+            reason = f"The department {dept_id} does not exist"
+        elif department.deleted_at is not None:
+            reason = f"The department '{department.name}' was archived"
+        elif department.kind == DEPARTMENT_KIND_PERSONAL:
+            reason = f"The department '{department.name}' is a personal department"
+        else:
+            continue
+        refused.append({"stageId": stage.id, "reason": reason})
+    if refused:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {
+                "error": "approval_department_unusable",
+                "message": "; ".join(f"stage '{r['stageId']}': {r['reason']}" for r in refused),
+                "stages": refused,
+            },
+        )
 
 
 def _hash(spec: dict[str, Any]) -> bytes:
@@ -79,6 +193,8 @@ async def publish(
         spec = parse_flow_spec(body.spec)
     except FlowSpecError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    await _refuse_unusable_departments(db, spec, principal.tenant_id)
+    await _refuse_unreachable_agents(db, spec, await _caller_member(db, principal), principal)
 
     flow = (
         await db.execute(
@@ -139,9 +255,22 @@ async def start(
             status.HTTP_409_CONFLICT, "this flow is archived; publish it again to start it"
         )
     spec = parse_flow_spec(version.spec)
+    await _refuse_unusable_departments(db, spec, principal.tenant_id)
+    member = await _caller_member(db, principal)
+    await _refuse_unreachable_agents(db, spec, member, principal)
+    context = _start_data(body.context)
+    if member is not None:
+        # The starter's own live token role, never the caller's say-so:
+        # `_start_data` dropped any value the caller sent for it.
+        context[STARTER_TOKEN_ROLE_KEY] = principal.role
     try:
         run = await start_flow_run(
-            db, tenant_id=principal.tenant_id, flow_version=version, spec=spec, context=body.context
+            db,
+            tenant_id=principal.tenant_id,
+            flow_version=version,
+            spec=spec,
+            context=context,
+            started_by=member.id if member is not None else None,
         )
     except FlowError as exc:
         # A stage naming a handoff type that no longer exists, or a condition
@@ -266,6 +395,50 @@ async def archive_flow(flow_id: uuid.UUID, db: DbSession, principal: CurrentPrin
     return FlowDTO(id=str(flow.id), name=flow.name, archived=True)
 
 
+def _text(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+def _stage_dto(run: m.FlowRun, stage_id: str, kind: str, **spec_fields: Any) -> FlowStageDTO:
+    state = stage_state(run, stage_id)
+    result = state.get("result")
+    return FlowStageDTO(
+        id=stage_id,
+        kind=str(state.get("kind") or kind),
+        status=str(state.get("status") or "pending"),
+        result=result if isinstance(result, dict) else None,
+        run_id=_text(state.get("run_id")),
+        approval_id=_text(state.get("approval_id")),
+        handoff_id=_text(state.get("handoff_id")),
+        error=_text(state.get("error")),
+        fired_at=_text(state.get("fired_at")),
+        **spec_fields,
+    )
+
+
+def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStageDTO]:
+    """Every stage of the run's spec in spec order, or, when the stored spec
+    no longer parses, the stages the run recorded."""
+    try:
+        spec = parse_flow_spec(version.spec) if version is not None else None
+    except FlowSpecError:
+        spec = None
+    if spec is not None:
+        return [
+            _stage_dto(
+                run,
+                s.id,
+                s.kind,
+                after=s.after,
+                after_all=s.after_all,
+                condition=s.condition,
+            )
+            for s in spec.stages
+        ]
+    recorded = (run.context or {}).get("stages") or {}
+    return [_stage_dto(run, str(stage_id), "handoff") for stage_id in recorded]
+
+
 async def _run_dto(db: DbSession, run: m.FlowRun) -> FlowRunDTO:
     version = await db.get(m.FlowVersion, run.flow_version_id)
     return FlowRunDTO(
@@ -274,6 +447,8 @@ async def _run_dto(db: DbSession, run: m.FlowRun) -> FlowRunDTO:
         flow_id=str(version.flow_id) if version is not None else "",
         status=run.status,
         current_stages=list(run.current_stages),
-        context=dict(run.context),
+        context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
+        started_by=str(run.started_by) if run.started_by is not None else None,
+        stages=_stage_dtos(run, version),
     )

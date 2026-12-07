@@ -1,0 +1,524 @@
+"""The flow API with agent and approval stages: who may publish and start a
+flow that runs agents, what a run shows of its stages, how cancel and archive
+withdraw the work a run still has open, and the one notification a starter
+gets when the run ends."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+
+from oc8 import models as m
+from oc8.auth import get_identity_provider
+from oc8.authz.scope import subject_uuid_for
+from oc8.collab import flow_agent_stage, flow_approval_stage
+from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
+from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
+from oc8.config import get_settings
+from oc8.main import create_app
+from oc8.runtime.states import RunState
+from tests.batches.test_end_to_end import _says, _Scripted
+from tests.collab.test_flow_agent_stage import _execute, _set_context, _stage_run, _transition
+from tests.conftest import AppSessionFactory
+from tests.factories import _make_agent
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+_ROLES = {"anna": "operator", "root": "org_admin"}
+
+
+@dataclass(frozen=True)
+class _World:
+    tenant: uuid.UUID
+    agent: uuid.UUID
+    department: uuid.UUID
+    anna: uuid.UUID
+    root: uuid.UUID
+    personal: uuid.UUID  # anna's personal department
+    private_agent: uuid.UUID  # an agent of anna's personal department
+
+
+def _h(world: _World, subject: str) -> dict[str, str]:
+    token = get_identity_provider().mint(
+        tenant_id=world.tenant, subject=subject, role=_ROLES[subject]
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@asynccontextmanager
+async def _http() -> AsyncIterator[AsyncClient]:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            yield c
+
+
+async def _world(app_session: AppSessionFactory) -> _World:
+    """A published agent everyone reaches; `anna` (operator) and `root` (org
+    admin). Anna owns a personal department with an agent nobody else
+    reaches."""
+    built = await _make_agent(app_session, status="idle", name="Rater")
+    tenant = built.tenant_id
+    async with app_session(tenant) as db:
+        ids: dict[str, uuid.UUID] = {}
+        for subject in ("anna", "root"):
+            member = m.OrgMember(
+                tenant_id=tenant,
+                subject=subject,
+                subject_uuid=subject_uuid_for(subject),
+                display_name=subject.title(),
+            )
+            db.add(member)
+            await db.flush()
+            ids[subject] = member.id
+        personal = m.Department(
+            tenant_id=tenant,
+            name="Anna",
+            frame={"closed": True},
+            kind="personal",
+            owner_member_id=ids["anna"],
+        )
+        db.add(personal)
+        await db.flush()
+        private = m.Agent(tenant_id=tenant, department_id=personal.id, name="Pia", status="idle")
+        db.add(private)
+        await db.flush()
+        from oc8.agents.versioning import publish_version
+
+        await publish_version(db, private, origin="system")
+    return _World(
+        tenant=tenant,
+        agent=built.id,
+        department=built.department_id,
+        anna=ids["anna"],
+        root=ids["root"],
+        personal=personal.id,
+        private_agent=private.id,
+    )
+
+
+def _agent_stage(stage_id: str, agent_id: uuid.UUID, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": stage_id,
+        "kind": "agent",
+        "agent": {
+            "agent_id": str(agent_id),
+            "instruction": "Rate {{customer}}",
+            "result_fields": [{"name": "amount", "type": "number"}],
+        },
+        **extra,
+    }
+
+
+def _approval_stage(stage_id: str, dept_id: uuid.UUID, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": stage_id,
+        "kind": "approval",
+        "approval": {"department_id": str(dept_id), "title": "Approve {{customer}}"},
+        **extra,
+    }
+
+
+def _spec(world: _World, *stages: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": f"deals-{uuid.uuid4().hex[:8]}",
+        "version": "1.0.0",
+        "trigger": {"event": "deal.opened", "from_department_id": str(world.department)},
+        "stages": list(stages),
+    }
+
+
+async def _publish(client: AsyncClient, world: _World, spec: dict[str, Any]) -> dict[str, Any]:
+    pub = await client.post("/api/v1/flows", json={"spec": spec}, headers=_h(world, "root"))
+    assert pub.status_code == 201, pub.text
+    return dict(pub.json())
+
+
+async def _stored_version(
+    app_session: AppSessionFactory, world: _World, spec: dict[str, Any]
+) -> str:
+    """A version written straight to storage: what publishing it today would
+    refuse can still exist (published before an agent became unreachable)."""
+    async with app_session(world.tenant) as db:
+        flow = m.Flow(tenant_id=world.tenant, name=spec["id"])
+        db.add(flow)
+        await db.flush()
+        version = m.FlowVersion(
+            tenant_id=world.tenant,
+            flow_id=flow.id,
+            semver="1.0.0",
+            spec=spec,
+            artifact_hash=b"\x00" * 32,
+        )
+        db.add(version)
+        await db.flush()
+        flow.current_version_id = version.id
+        return str(version.id)
+
+
+async def _start(
+    client: AsyncClient, world: _World, version_id: str, subject: str = "root", **context: Any
+) -> Any:
+    resp = await client.post(
+        f"/api/v1/flow-versions/{version_id}/start",
+        json={"context": {"customer": "ACME", **context}},
+        headers=_h(world, subject),
+    )
+    await flow_approval_stage.wait_idle()
+    return resp
+
+
+async def _flow_run(app_session: AppSessionFactory, world: _World, run_id: str) -> m.FlowRun:
+    async with app_session(world.tenant) as db:
+        run = await db.get(m.FlowRun, uuid.UUID(run_id))
+        assert run is not None
+        return run
+
+
+async def _run_count(app_session: AppSessionFactory, world: _World) -> int:
+    async with app_session(world.tenant) as db:
+        return int(await db.scalar(select(func.count()).select_from(m.FlowRun)) or 0)
+
+
+async def _notes(app_session: AppSessionFactory, world: _World) -> list[m.MemberNotification]:
+    async with app_session(world.tenant) as db:
+        rows = await db.execute(
+            select(m.MemberNotification).where(m.MemberNotification.kind == "flow.finished")
+        )
+        return list(rows.scalars().all())
+
+
+# ------------------------------------------------------------------ rights
+
+
+async def test_publish_refused_without_start_reach_on_agent_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        refused = await client.post(
+            "/api/v1/flows",
+            json={"spec": _spec(world, _agent_stage("rate", world.private_agent))},
+            headers=_h(world, "root"),
+        )
+        assert refused.status_code == 403, refused.text
+        (entry,) = refused.json()["detail"]["agents"]
+        assert entry["agentId"] == str(world.private_agent)
+        assert "Pia" in entry["reason"]
+        await _publish(client, world, _spec(world, _agent_stage("rate", world.agent)))
+
+
+async def test_start_refused_listing_unreachable_agents(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    version_id = await _stored_version(
+        app_session,
+        world,
+        _spec(
+            world,
+            _agent_stage("rate", world.agent),
+            _agent_stage("check", world.private_agent, after="rate.completed"),
+        ),
+    )
+    async with _http() as client:
+        refused = await _start(client, world, version_id)
+    assert refused.status_code == 403, refused.text
+    agents = refused.json()["detail"]["agents"]
+    assert [a["agentId"] for a in agents] == [str(world.private_agent)]
+    assert await _run_count(app_session, world) == 0
+
+
+async def test_publish_and_start_refuse_personal_or_deleted_approval_department(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        gone = m.Department(tenant_id=world.tenant, name="Gone", frame={})
+        db.add(gone)
+        await db.flush()
+        gone_id = gone.id
+    for dept in (world.personal, gone_id, uuid.uuid4()):
+        if dept == gone_id:
+            async with app_session(world.tenant) as db:
+                row = await db.get(m.Department, gone_id)
+                assert row is not None
+                row.deleted_at = func.now()
+        spec = _spec(world, _approval_stage("ok", dept))
+        async with _http() as client:
+            refused = await client.post(
+                "/api/v1/flows", json={"spec": spec}, headers=_h(world, "root")
+            )
+            assert refused.status_code == 400, refused.text
+            assert refused.json()["detail"]["stages"][0]["stageId"] == "ok"
+            started = await _start(client, world, await _stored_version(app_session, world, spec))
+            assert started.status_code == 400, started.text
+    assert await _run_count(app_session, world) == 0
+
+
+async def test_start_records_started_by(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _agent_stage("rate", world.agent)))
+        started = await _start(client, world, pub["id"])
+    assert started.status_code == 201, started.text
+    body = started.json()
+    assert body["startedBy"] == str(world.root)
+    assert not any(key.startswith("__") for key in body["context"])
+    run = await _flow_run(app_session, world, body["id"])
+    assert run.started_by == world.root
+    assert run.context[STARTER_TOKEN_ROLE_KEY] == "org_admin"
+
+
+async def test_start_overwrites_client_supplied_starter_token_role(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _agent_stage("rate", world.agent)))
+        started = await _start(
+            client, world, pub["id"], subject="anna", **{STARTER_TOKEN_ROLE_KEY: "org_admin"}
+        )
+    assert started.status_code == 201, started.text
+    run = await _flow_run(app_session, world, started.json()["id"])
+    assert run.started_by == world.anna
+    assert run.context[STARTER_TOKEN_ROLE_KEY] == "operator"
+
+
+async def test_start_strips_reserved_keys(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _agent_stage("rate", world.agent)))
+        started = await _start(
+            client,
+            world,
+            pub["id"],
+            __handoff_stage={"x": "rate"},
+            __anything=1,
+            stages={"rate": {"status": "completed", "result": {"amount": 1}}},
+        )
+    assert started.status_code == 201, started.text
+    run = await _flow_run(app_session, world, started.json()["id"])
+    assert "__handoff_stage" not in run.context
+    assert "__anything" not in run.context
+    assert stage_state(run, "rate")["status"] == "running"
+    assert "result" not in stage_state(run, "rate")
+    assert run.context["customer"] == "ACME"
+
+
+# ------------------------------------------------------------------ view
+
+
+async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    spec = _spec(
+        world,
+        _agent_stage("rate", world.agent),
+        _approval_stage("ok", world.department, after="rate.completed"),
+        _agent_stage("later", world.agent, after="ok.approved"),
+    )
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+        run = await _flow_run(app_session, world, started.json()["id"])
+        agent_run = await _stage_run(app_session, run, "rate")
+        await _set_context(app_session, agent_run, result={"amount": 7})
+        await _transition(app_session, agent_run, RunState.RUNNING, RunState.DONE)
+        await flow_approval_stage.wait_idle()
+        got = await client.get(f"/api/v1/flow-runs/{run.id}", headers=_h(world, "root"))
+    assert got.status_code == 200, got.text
+    stages = {s["id"]: s for s in got.json()["stages"]}
+    assert [s["id"] for s in got.json()["stages"]] == ["rate", "ok", "later"]
+    assert stages["rate"]["kind"] == "agent"
+    assert stages["rate"]["status"] == "completed"
+    assert stages["rate"]["result"] == {"amount": 7}
+    assert stages["rate"]["runId"] == str(agent_run.id)
+    assert stages["rate"]["firedAt"]
+    assert stages["ok"]["status"] == "waiting"
+    assert stages["ok"]["approvalId"]
+    assert stages["ok"]["after"] == "rate.completed"
+    assert stages["later"]["status"] == "pending"
+    assert stages["later"]["result"] is None
+    assert got.json()["status"] == "running"
+    assert got.json()["startedBy"] == str(world.root)
+
+
+# --------------------------------------------------------- cancel / archive
+
+
+async def test_cancel_ends_waiting_agent_stage_and_fires_nothing(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: _Scripted([_says("x")]))
+    monkeypatch.setattr(get_settings(), "agent_isolation", False, raising=False)
+    world = await _world(app_session)
+    spec = _spec(
+        world,
+        _agent_stage("rate", world.agent),
+        _agent_stage("later", world.agent, after=["rate.completed", "rate.failed"]),
+    )
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+        run = await _flow_run(app_session, world, started.json()["id"])
+        agent_run = await _stage_run(app_session, run, "rate")
+        await _transition(app_session, agent_run, RunState.RUNNING, RunState.WAITING_FOR_INPUT)
+        async with app_session(world.tenant) as db:
+            question = m.Clarification(
+                tenant_id=world.tenant,
+                run_id=agent_run.id,
+                agent_id=agent_run.agent_id,
+                question="Which customer?",
+            )
+            db.add(question)
+            await db.flush()
+            question_id = question.id
+
+        cancelled = await client.post(
+            f"/api/v1/flow-runs/{run.id}/cancel", headers=_h(world, "root")
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+        await flow_approval_stage.wait_idle()
+
+    async with app_session(world.tenant) as db:
+        stop = (
+            await db.execute(
+                select(m.RunCancellation).where(m.RunCancellation.run_id == agent_run.id)
+            )
+        ).scalar_one()
+        assert stop.cancellation_kind == FLOW_CANCELLED_KIND
+        closed = await db.get(m.Clarification, question_id)
+        assert closed is not None and closed.status == "answered"
+        woken = await db.get(m.AgentRun, agent_run.id)
+        assert woken is not None and woken.state == RunState.QUEUED.value
+
+    await _execute(woken)
+    async with app_session(world.tenant) as db:
+        ended = await db.get(m.AgentRun, agent_run.id)
+        assert ended is not None and ended.state == RunState.INTERRUPTED.value
+    run = await _flow_run(app_session, world, str(run.id))
+    assert run.status == "cancelled"
+    assert stage_state(run, "rate")["status"] == "skipped"
+    assert stage_state(run, "later") == {}
+    async with app_session(world.tenant) as db:
+        runs = await db.scalar(
+            select(func.count()).select_from(m.AgentRun).where(m.AgentRun.agent_id == world.agent)
+        )
+    assert runs == 1
+    assert await _notes(app_session, world) == []
+
+
+async def test_archive_expires_open_flow_approvals(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    spec = _spec(
+        world,
+        _approval_stage("ok", world.department),
+        _agent_stage("rate", world.agent, after="ok.rejected"),
+    )
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+        run = await _flow_run(app_session, world, started.json()["id"])
+        card_id = uuid.UUID(stage_state(run, "ok")["approval_id"])
+        archived = await client.post(
+            f"/api/v1/flows/{pub['flowId']}/archive", headers=_h(world, "root")
+        )
+        assert archived.status_code == 200, archived.text
+        await flow_approval_stage.wait_idle()
+    async with app_session(world.tenant) as db:
+        card = await db.get(m.ApprovalRequest, card_id)
+        assert card is not None and card.status == "expired"
+    run = await _flow_run(app_session, world, str(run.id))
+    assert run.status == "cancelled"
+    # The expiry recorded nothing back: `rate` would fire on `ok.rejected`.
+    assert stage_state(run, "ok")["status"] == "skipped"
+    assert stage_state(run, "rate") == {}
+
+
+async def test_unhandled_failure_withdraws_open_stages(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    spec = _spec(world, _agent_stage("rate", world.agent), _approval_stage("ok", world.department))
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+    run = await _flow_run(app_session, world, started.json()["id"])
+    card_id = uuid.UUID(stage_state(run, "ok")["approval_id"])
+    agent_run = await _stage_run(app_session, run, "rate")
+    await _transition(app_session, agent_run, RunState.RUNNING, RunState.FAILED)
+    await flow_approval_stage.wait_idle()
+    run = await _flow_run(app_session, world, str(run.id))
+    assert run.status == "failed"
+    assert stage_state(run, "ok")["status"] == "skipped"
+    async with app_session(world.tenant) as db:
+        card = await db.get(m.ApprovalRequest, card_id)
+        assert card is not None and card.status == "expired"
+
+
+async def test_unhandled_failure_cancels_running_agent_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    spec = _spec(world, _approval_stage("ok", world.department), _agent_stage("rate", world.agent))
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+    run = await _flow_run(app_session, world, started.json()["id"])
+    agent_run = await _stage_run(app_session, run, "rate")
+    # The card vanishes: the sweep fails its stage, which nothing handles.
+    async with app_session(world.tenant) as db:
+        card = await db.get(m.ApprovalRequest, uuid.UUID(stage_state(run, "ok")["approval_id"]))
+        assert card is not None
+        await db.delete(card)
+    async with app_session(world.tenant) as db:
+        await flow_approval_stage.sweep_flow_approval_stages(db)
+    run = await _flow_run(app_session, world, str(run.id))
+    assert run.status == "failed"
+    assert stage_state(run, "rate")["status"] == "skipped"
+    async with app_session(world.tenant) as db:
+        stop = (
+            await db.execute(
+                select(m.RunCancellation).where(m.RunCancellation.run_id == agent_run.id)
+            )
+        ).scalar_one()
+        assert stop.cancellation_kind == FLOW_CANCELLED_KIND
+
+
+# ------------------------------------------------------------ notification
+
+
+async def test_one_flow_finished_notification(app_session: AppSessionFactory) -> None:
+    world = await _world(app_session)
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _agent_stage("rate", world.agent)))
+        flow_name = pub["name"]
+        done = await _start(client, world, pub["id"])
+        failed = await _start(client, world, pub["id"])
+    done_run = await _flow_run(app_session, world, done.json()["id"])
+    agent_run = await _stage_run(app_session, done_run, "rate")
+    await _set_context(app_session, agent_run, result={"amount": 7})
+    await _transition(app_session, agent_run, RunState.RUNNING, RunState.DONE)
+    # A sweep after the end finds nothing to record and sends nothing more.
+    async with app_session(world.tenant) as db:
+        await flow_agent_stage.sweep_flow_agent_stages(db)
+
+    (note,) = await _notes(app_session, world)
+    assert note.member_id == world.root
+    assert note.subject_id == done_run.id
+    assert flow_name in note.title["en"] and "completed" in note.title["en"]
+    assert flow_name in note.title["de"]
+
+    failed_run = await _flow_run(app_session, world, failed.json()["id"])
+    failing = await _stage_run(app_session, failed_run, "rate")
+    await _transition(app_session, failing, RunState.RUNNING, RunState.FAILED)
+    notes = {n.subject_id: n for n in await _notes(app_session, world)}
+    assert len(notes) == 2
+    failed_note = notes[failed_run.id]
+    assert "failed" in failed_note.title["en"]
+    assert "rate" in failed_note.body["en"] and "rate" in failed_note.body["de"]

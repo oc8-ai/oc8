@@ -21,6 +21,7 @@ export function NotificationSettings() {
     "approval.decided": t("Decided approvals", "Entschiedene Freigaben"),
     "agent.message": t("Messages from your agents", "Nachrichten deiner Agents"),
     "batch.finished": t("Finished batches", "Beendete Batches"),
+    "flow.finished": t("Finished flows", "Beendete Flows"),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>
