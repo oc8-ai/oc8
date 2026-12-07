@@ -1409,6 +1409,10 @@ msgstr "Informations de base de votre espace de travail."
 msgid "Basics"
 msgstr "Bases"
 
+#, fuzzy
+msgid "batch"
+msgstr "Nouveau chat"
+
 msgid "Batch"
 msgstr ""
 
@@ -5692,6 +5696,10 @@ msgid "No audit events for this filter."
 msgstr "Aucun événement d'audit pour ce filtre."
 
 #, fuzzy
+msgid "No batch runs yet."
+msgstr "Rien ne correspond."
+
+#, fuzzy
 msgid "No batches yet."
 msgstr "Rien ne correspond."
 
@@ -8338,6 +8346,9 @@ msgstr "Raccourci : seul le début d'un résultat est conservé."
 msgid "show"
 msgstr "afficher"
 
+msgid "Show"
+msgstr ""
+
 #, fuzzy
 msgid "Show archived"
 msgstr "Afficher les archivés"
@@ -9163,7 +9174,7 @@ msgstr "L'assistant n'a renvoyé aucune réponse. Réessayez ou reformulez."
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr "L'URL de base contient un identifiant. Les identifiants vont dans les champs de connexion, pas dans l'adresse."
 
-msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
 
 #, fuzzy
@@ -10684,6 +10695,10 @@ msgstr "en attente"
 #, fuzzy
 msgid "Waiting"
 msgstr "En attente"
+
+#, fuzzy
+msgid "Waiting for a person"
+msgstr "En attente d'approbation"
 
 #, fuzzy
 msgid "Waiting for an approver."

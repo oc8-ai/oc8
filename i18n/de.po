@@ -1227,6 +1227,11 @@ msgstr "Grunddaten deines Arbeitsbereichs."
 msgid "Basics"
 msgstr "Basis"
 
+#, fuzzy
+#| msgid "New chat"
+msgid "batch"
+msgstr "Neuer Chat"
+
 msgid "Batch"
 msgstr ""
 
@@ -4859,6 +4864,11 @@ msgstr "Keine Prüfprotokoll-Einträge für diesen Filter."
 
 #, fuzzy
 #| msgid "Nothing matches that."
+msgid "No batch runs yet."
+msgstr "Dazu passt nichts."
+
+#, fuzzy
+#| msgid "Nothing matches that."
 msgid "No batches yet."
 msgstr "Dazu passt nichts."
 
@@ -7189,6 +7199,9 @@ msgstr "Gekürzt — es wird nur der Anfang eines Ergebnisses gespeichert."
 msgid "show"
 msgstr "anzeigen"
 
+msgid "Show"
+msgstr ""
+
 msgid "Show archived"
 msgstr "Archivierte anzeigen"
 
@@ -7918,7 +7931,7 @@ msgstr "Der Assistent hat keine Antwort geliefert. Versuch es nochmal oder formu
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr "Die Basis-URL enthält eine Anmeldung. Anmeldedaten gehören in die Anmeldefelder, nicht in die Adresse."
 
-msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
 
 msgid "The call could not be made."
@@ -9275,6 +9288,11 @@ msgstr "wartet"
 
 msgid "Waiting"
 msgstr "Wartet"
+
+#, fuzzy
+#| msgid "Waiting for approval"
+msgid "Waiting for a person"
+msgstr "Wartet auf Freigabe"
 
 #, fuzzy
 #| msgid "Waiting for approval"

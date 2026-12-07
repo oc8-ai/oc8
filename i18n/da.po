@@ -1277,6 +1277,11 @@ msgstr "Grundlæggende oplysninger om Deres arbejdsområde."
 msgid "Basics"
 msgstr "Basis"
 
+#, fuzzy
+#| msgid "New chat"
+msgid "batch"
+msgstr "Ny chat"
+
 msgid "Batch"
 msgstr ""
 
@@ -5153,6 +5158,11 @@ msgstr "Ingen revisionshændelser for dette filter."
 
 #, fuzzy
 #| msgid "No departments yet."
+msgid "No batch runs yet."
+msgstr "Endnu ingen afdelinger."
+
+#, fuzzy
+#| msgid "No departments yet."
 msgid "No batches yet."
 msgstr "Endnu ingen afdelinger."
 
@@ -7619,6 +7629,9 @@ msgstr ""
 msgid "show"
 msgstr ""
 
+msgid "Show"
+msgstr ""
+
 msgid "Show archived"
 msgstr "Vis arkiverede"
 
@@ -8370,7 +8383,7 @@ msgstr ""
 msgid "The base URL contains a login. Logins belong in the login fields, not in the address."
 msgstr ""
 
-msgid "The batch pauses itself when the rows have used this many tokens. Between 1,000 and 100,000,000."
+msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
 
 #, fuzzy
@@ -9785,6 +9798,11 @@ msgstr "venter"
 
 msgid "Waiting"
 msgstr "Venter"
+
+#, fuzzy
+#| msgid "Awaiting Approval"
+msgid "Waiting for a person"
+msgstr "Afventer godkendelse"
 
 #, fuzzy
 #| msgid "Awaiting Approval"
