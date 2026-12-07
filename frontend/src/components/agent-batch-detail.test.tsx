@@ -81,7 +81,7 @@ describe("AgentBatchDetail", () => {
   });
 
   it("explains a token-cap pause and raises the cap before resuming", async () => {
-    setup(aBatch({ status: "paused", pauseReason: "token_cap", tokensUsed: 40000 }));
+    setup(aBatch({ status: "paused", pauseReason: "token_cap", tokensUsed: 40000, mayEdit: true }));
     expect(
       await screen.findByText("Paused: token cap reached. Raise the cap to continue."),
     ).toBeTruthy();
@@ -110,6 +110,42 @@ describe("AgentBatchDetail", () => {
     expect((await screen.findByRole("link", { name: "Answer" })).getAttribute("href")).toBe(
       "/agents/a1?tab=livelog&runId=r1",
     );
+  });
+
+  it("shows a token-cap pause without the cap field or Resume to someone who may not edit", async () => {
+    setup(aBatch({ status: "paused", pauseReason: "token_cap", mayEdit: false }));
+    expect(
+      await screen.findByText("Paused: token cap reached. Raise the cap to continue."),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Token cap")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("keeps Resume for a manual pause", async () => {
+    setup(aBatch({ status: "paused", pauseReason: "manual" }));
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it.each(["cancelled", "failed"] as const)("offers no Retry on a %s batch", async (status) => {
+    setup(
+      aBatch({
+        status,
+        counts: { queued: 0, running: 0, waiting: 0, done: 4, failed: 1, skipped: 0 },
+      }),
+    );
+    await screen.findByText("Leads Q1");
+    expect(screen.queryByRole("button", { name: "Retry failed rows" })).toBeNull();
+  });
+
+  it("offers Retry on a paused batch with failed rows", async () => {
+    setup(
+      aBatch({
+        status: "paused",
+        pauseReason: "manual",
+        counts: { queued: 1, running: 0, waiting: 0, done: 3, failed: 1, skipped: 0 },
+      }),
+    );
+    expect(await screen.findByRole("button", { name: "Retry failed rows" })).toBeTruthy();
   });
 
   it("hides Retry failed without failed rows and shows it with them", async () => {

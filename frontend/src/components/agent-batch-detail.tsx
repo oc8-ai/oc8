@@ -215,7 +215,7 @@ export function AgentBatchDetail({
           {`${batch.tokensUsed.toLocaleString("en-US")} / ${batch.tokenCap.toLocaleString("en-US")} ${t("tokens", "Token")}`}
         </div>
         {pause && <p className="text-sm text-amber-600">{pause}</p>}
-        {batch.status === "paused" && batch.pauseReason === "token_cap" && batch.mayControl && (
+        {batch.status === "paused" && batch.pauseReason === "token_cap" && batch.mayEdit && (
           <div className="flex flex-wrap items-center gap-2">
             <input
               aria-label={t("Token cap", "Token-Limit")}
@@ -267,7 +267,7 @@ export function AgentBatchDetail({
               {t("Pause", "Pausieren")}
             </Button>
           )}
-          {batch.mayControl && batch.status === "paused" && (
+          {batch.mayControl && batch.status === "paused" && batch.pauseReason !== "token_cap" && (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("resume")}>
               <Play className="mr-1 h-4 w-4" />
               {t("Resume", "Fortsetzen")}
@@ -304,12 +304,14 @@ export function AgentBatchDetail({
                 {t("Cancel batch", "Batch abbrechen")}
               </Button>
             ))}
-          {batch.mayControl && c.failed > 0 && batch.status !== "running" && (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("retry")}>
-              <RotateCcw className="mr-1 h-4 w-4" />
-              {t("Retry failed rows", "Fehlgeschlagene Zeilen wiederholen")}
-            </Button>
-          )}
+          {batch.mayControl &&
+            c.failed > 0 &&
+            (batch.status === "paused" || batch.status === "completed") && (
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("retry")}>
+                <RotateCcw className="mr-1 h-4 w-4" />
+                {t("Retry failed rows", "Fehlgeschlagene Zeilen wiederholen")}
+              </Button>
+            )}
           {hasOutput && (
             <>
               <Button
