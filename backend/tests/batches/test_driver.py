@@ -1034,6 +1034,95 @@ async def test_an_archived_agent_fails_the_batch(app_session: AppSessionFactory)
     assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
 
 
+async def test_an_archived_agent_ends_a_batch_with_only_waiting_rows(
+    app_session: AppSessionFactory,
+) -> None:
+    """No queued row is left to notice the archive: housekeeping ends the
+    batch all the same. The waiting runs are cancelled (a question closed,
+    an approval wait woken), their rows skipped, and the creator hears once."""
+    agent, _member_id, batch_id = await _setup(app_session, 2)
+    await _start(app_session, agent, batch_id)
+    (asking,) = await _runs(app_session, agent.tenant_id)
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.Clarification(
+                tenant_id=agent.tenant_id,
+                run_id=asking.id,
+                agent_id=agent.id,
+                question="Which Acme?",
+                status="open",
+            )
+        )
+    await _end(app_session, asking, state=RunState.WAITING_FOR_INPUT)
+    approving = (await _runs(app_session, agent.tenant_id))[-1]
+    await _end(app_session, approving, state=RunState.WAITING_FOR_APPROVAL)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["waiting", "waiting"]
+
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.Agent).where(m.Agent.id == agent.id).values(deleted_at=func.now())
+        )
+    async with app_session(agent.tenant_id) as db:
+        await sweep_batches(db)
+
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped", "skipped"]
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.error) == ("failed", driver.AGENT_ARCHIVED)
+    async with app_session(agent.tenant_id) as db:
+        kinds = dict(
+            (
+                await db.execute(
+                    select(m.RunCancellation.run_id, m.RunCancellation.cancellation_kind)
+                )
+            ).all()
+        )
+        assert kinds == {asking.id: "agent_archived", approving.id: "agent_archived"}
+        states = {r.id: r.state for r in (await db.execute(select(m.AgentRun))).scalars().all()}
+        assert states == {asking.id: "queued", approving.id: "queued"}
+        clar = (await db.execute(select(m.Clarification))).scalar_one()
+        assert clar.status == "answered"
+    assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
+
+    # The woken runs end at pickup; recording them changes nothing.
+    for run in (asking, approving):
+        await _end(app_session, run, state=RunState.INTERRUPTED, tokens=0)
+    rows = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert [r.status for r in rows] == ["skipped", "skipped"]
+    assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
+
+
+async def test_archiving_the_agent_ends_its_batches_at_once(
+    app_session: AppSessionFactory,
+) -> None:
+    """`retire_agent` ends the agent's started batches in its own
+    transaction, even when every row left waits for a person: failed, with
+    the archived reason, and one notification."""
+    from oc8.agents.retire import retire_agent
+
+    agent, _member_id, batch_id = await _setup(app_session, 1)
+    await _start(app_session, agent, batch_id)
+    (run,) = await _runs(app_session, agent.tenant_id)
+    await _end(app_session, run, state=RunState.WAITING_FOR_APPROVAL)
+    async with app_session(agent.tenant_id) as db:
+        await db.execute(
+            update(m.Agent).where(m.Agent.id == agent.id).values(deleted_at=func.now())
+        )
+        await retire_agent(db, agent_id=agent.id, hard_delete=False, principal=None)
+
+    (row,) = await _rows(app_session, agent.tenant_id, batch_id, rehearsal=False)
+    assert row.status == "skipped"
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.error) == ("failed", driver.AGENT_ARCHIVED)
+    assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
+
+    await _end(app_session, run, state=RunState.INTERRUPTED, tokens=0)
+    batch = await _batch(app_session, agent.tenant_id, batch_id)
+    assert (batch.status, batch.error) == ("failed", driver.AGENT_ARCHIVED)
+    assert len(await _notifications(app_session, agent.tenant_id, "batch.finished")) == 1
+
+
 async def test_a_removed_creator_ends_the_batch(app_session: AppSessionFactory) -> None:
     """A soft-deleted member is no longer a member: no row runs as them."""
     agent, member_id, batch_id = await _setup(app_session, 3)

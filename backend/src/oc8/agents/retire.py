@@ -87,6 +87,7 @@ async def retire_agent(
       `agent_archived`): a queued run is skipped at pickup, a running one
       stops at its next step boundary. A suspended run is re-queued, so the
       executor -- still the one place that ends a run -- drains it too.
+      Its started batches end, failed (`end_archived_agent_batches`).
     """
     own_triggers = (m.Trigger.agent_id == agent_id, m.Trigger.chat_session_id.is_(None))
     if hard_delete:
@@ -102,6 +103,13 @@ async def retire_agent(
         .where(*own_triggers, m.Trigger.enabled.is_(True))
         .values(enabled=False, last_skip_reason=AGENT_ARCHIVED)
     )
+    # Its batches end first, failed: their waiting runs are woken under the
+    # archive's cancel, and their rows waiting for a person are skipped
+    # rather than left waiting for ever. Deferred: the driver reaches the
+    # run queue.
+    from oc8.batches.driver import end_archived_agent_batches
+
+    await end_archived_agent_batches(db, agent_id=agent_id)
     await _expire_pending_approvals(db, agent_id=agent_id)
     open_runs = (
         (

@@ -384,18 +384,33 @@ async def _next_queued(
     return row
 
 
+async def _agent_archived(db: AsyncSession, batch: m.AgentBatch) -> bool:
+    agent = await db.get(m.Agent, batch.agent_id, populate_existing=True)
+    return agent is None or agent.deleted_at is not None
+
+
+async def _end_archived(db: AsyncSession, batch: m.AgentBatch) -> None:
+    """The batch's agent was archived: cancel every run of the batch still
+    going -- a run waiting for an approval or an answer is woken, so it ends
+    and nobody is left asked -- skip every row not ended and fail the batch.
+    Flushes only."""
+    from oc8.runtime.cancellation import AGENT_ARCHIVED as ARCHIVED_KIND
+
+    await _cancel_runs(
+        db, batch, await _live_runs(db, batch), kind=ARCHIVED_KIND, actor_type="system"
+    )
+    await _skip_open_rows(db, batch)
+    batch.pause_reason = None
+    await _end_batch(db, batch, "failed", error=AGENT_ARCHIVED)
+
+
 async def _agent_stops(db: AsyncSession, batch: m.AgentBatch) -> bool:
     """Before a row starts: an archived agent ends the batch `failed` (its
     rows not yet started are skipped), and an agent paused for its budget
     pauses a running batch. True when the batch stopped here."""
     agent = await db.get(m.Agent, batch.agent_id, populate_existing=True)
     if agent is None or agent.deleted_at is not None:
-        await db.execute(
-            update(m.AgentBatchRow)
-            .where(m.AgentBatchRow.batch_id == batch.id, m.AgentBatchRow.status == "queued")
-            .values(status="skipped")
-        )
-        await _end_batch(db, batch, "failed", error=AGENT_ARCHIVED)
+        await _end_archived(db, batch)
         return True
     if batch.status == "running" and _budget_paused(agent):
         batch.status = "paused"
@@ -419,6 +434,15 @@ async def _fail_queued_trial_rows(db: AsyncSession, batch: m.AgentBatch) -> None
     )
 
 
+async def _stop_if_archived(db: AsyncSession, batch: m.AgentBatch) -> bool:
+    """Only rows waiting for a person are left: no row start will notice an
+    archived agent, so check here. True when the batch ended."""
+    if not await _agent_archived(db, batch):
+        return False
+    await _end_archived(db, batch)
+    return True
+
+
 async def _advance(db: AsyncSession, batch: m.AgentBatch) -> bool:
     """Start the next row, or end the stage with none left. The caller holds
     the batch's row lock. Rows `waiting` for a person never hold up the next
@@ -438,7 +462,7 @@ async def _advance(db: AsyncSession, batch: m.AgentBatch) -> bool:
                 changed = True
                 continue
             if counts.get("waiting"):
-                return changed
+                return await _stop_if_archived(db, batch) or changed
             batch.status = "ready"
             await db.flush()
             return True
@@ -461,7 +485,7 @@ async def _advance(db: AsyncSession, batch: m.AgentBatch) -> bool:
             changed = True
             continue
         if counts.get("waiting"):
-            return changed
+            return await _stop_if_archived(db, batch) or changed
         await _end_batch(db, batch, "completed")
         return True
 
@@ -662,6 +686,8 @@ async def _cancel_runs(
     *,
     principal: Principal | None = None,
     member_id: uuid.UUID | None = None,
+    kind: str = "operator_interrupted",
+    actor_type: str = "operator",
 ) -> None:
     """Stop each run. A run waiting on a question is ended too: its row is
     skipped, so nobody will answer, and left parked it would keep its question
@@ -670,9 +696,39 @@ async def _cancel_runs(
 
     for run in runs:
         await record_operator_cancel(
-            db, run=run, principal=principal, actor_id=member_id or batch.cancelled_by
+            db,
+            run=run,
+            principal=principal,
+            actor_id=member_id or batch.cancelled_by,
+            cancellation_kind=kind,
+            actor_type=actor_type,
         )
         await wake_input_wait(db, run)
+
+
+async def _live_runs(db: AsyncSession, batch: m.AgentBatch) -> list[m.AgentRun]:
+    """Every run of the batch not ended yet. By the batch named in the run's
+    context, not the row's `agent_run_id`: a run enqueued a moment ago may
+    not carry its row's stamp yet."""
+    runs = await db.execute(
+        select(m.AgentRun).where(
+            m.AgentRun.agent_id == batch.agent_id,
+            m.AgentRun.source.in_((BATCH_SOURCE, REHEARSAL_SOURCE)),
+            m.AgentRun.context[BATCH_KEY]["batch_id"].astext == str(batch.id),
+            m.AgentRun.state.notin_(_TERMINAL_STATES),
+        )
+    )
+    return list(runs.scalars().all())
+
+
+async def _skip_open_rows(db: AsyncSession, batch: m.AgentBatch) -> None:
+    open_rows = await db.execute(
+        select(m.AgentBatchRow)
+        .where(m.AgentBatchRow.batch_id == batch.id, m.AgentBatchRow.status.in_(_OPEN_ROWS))
+        .with_for_update()
+    )
+    for row in open_rows.scalars().all():
+        row.status = "skipped"
 
 
 async def cancel(
@@ -701,42 +757,54 @@ async def _stop(
     principal: Principal | None,
 ) -> None:
     """`cancel` on a batch locked and not ended yet. Flushes only."""
-    # By the batch named in the run's context, not the row's `agent_run_id`:
-    # a run enqueued a moment ago may not carry its row's stamp yet.
-    live_runs = (
-        (
-            await db.execute(
-                select(m.AgentRun).where(
-                    m.AgentRun.agent_id == batch.agent_id,
-                    m.AgentRun.source.in_((BATCH_SOURCE, REHEARSAL_SOURCE)),
-                    m.AgentRun.context[BATCH_KEY]["batch_id"].astext == str(batch.id),
-                    m.AgentRun.state.notin_(_TERMINAL_STATES),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    await _cancel_runs(
+        db, batch, await _live_runs(db, batch), principal=principal, member_id=member_id
     )
-    await _cancel_runs(db, batch, list(live_runs), principal=principal, member_id=member_id)
-    open_rows = (
-        (
-            await db.execute(
-                select(m.AgentBatchRow)
-                .where(
-                    m.AgentBatchRow.batch_id == batch.id,
-                    m.AgentBatchRow.status.in_(_OPEN_ROWS),
-                )
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for row in open_rows:
-        row.status = "skipped"
+    await _skip_open_rows(db, batch)
     batch.cancelled_by = member_id
     batch.pause_reason = None
     await _end_batch(db, batch, "cancelled")
+
+
+def _publish_after_commit(db: AsyncSession, batch: m.AgentBatch) -> None:
+    """Tell the Batch tab once the caller's transaction commits."""
+    from oc8.realtime.emit import publish_after_commit
+
+    tenant_id = batch.tenant_id
+    event = {"agent_id": str(batch.agent_id), "batch_id": str(batch.id), "status": batch.status}
+
+    async def _publish(data: dict[str, str] = event) -> None:
+        await get_event_bus().publish_event(
+            tenant_id, BATCH_EVENT, data, source=f"oc8/agent-batch/{data['batch_id']}"
+        )
+
+    publish_after_commit(db, _publish)
+
+
+async def end_archived_agent_batches(db: AsyncSession, *, agent_id: uuid.UUID) -> None:
+    """The agent is being archived: end each of its batches that started
+    (rehearsing, running or paused) -- failed, its runs cancelled and its
+    open rows skipped -- even one whose rows left all wait for a person, which
+    no row start would ever stop. In the caller's transaction (the
+    archive's): flushes only; the Batch tab hears of it once that commits."""
+    ids = (
+        (
+            await db.execute(
+                select(m.AgentBatch.id).where(
+                    m.AgentBatch.agent_id == agent_id,
+                    m.AgentBatch.status.in_(("rehearsing", "running", "paused")),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for batch_id in ids:
+        batch = await _lock_batch(db, batch_id)
+        if batch is None or batch.status not in ("rehearsing", "running", "paused"):
+            continue
+        await _end_archived(db, batch)
+        _publish_after_commit(db, batch)
 
 
 async def cancel_member_batches(
@@ -746,8 +814,6 @@ async def cancel_member_batches(
     and they are leaving. In the caller's transaction (offboarding's, with
     the member's soft delete): flushes only; the Batch tab hears of it once
     that commits."""
-    from oc8.realtime.emit import publish_after_commit
-
     ids = (
         (
             await db.execute(
@@ -766,14 +832,7 @@ async def cancel_member_batches(
         if batch is None or batch.status in _ENDED_BATCHES:
             continue
         await _stop(db, batch, member_id=member_id, principal=None)
-        event = {"agent_id": str(batch.agent_id), "batch_id": str(batch.id), "status": "cancelled"}
-
-        async def _publish(data: dict[str, str] = event) -> None:
-            await get_event_bus().publish_event(
-                tenant_id, BATCH_EVENT, data, source=f"oc8/agent-batch/{data['batch_id']}"
-            )
-
-        publish_after_commit(db, _publish)
+        _publish_after_commit(db, batch)
 
 
 async def retry_failed(db: AsyncSession, batch: m.AgentBatch) -> int:
@@ -1024,6 +1083,7 @@ __all__ = [
     "VersionChanged",
     "cancel",
     "cancel_member_batches",
+    "end_archived_agent_batches",
     "pause",
     "record_run",
     "rehearse",
