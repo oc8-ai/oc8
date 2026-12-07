@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.authz.permissions import HANDOFF, MANAGE, VIEW, perm
-from oc8.collab.flow_engine import FLOW_ACTOR, on_handoff_completed
+from oc8.collab.flow_engine import FLOW_ACTOR, on_handoff_completed, on_handoff_rejected
 from oc8.collab.handoff import (
     HandoffError,
     HandoffStateError,
@@ -302,6 +302,9 @@ async def reject(handoff_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
         await reject_handoff(db, h)
     except HandoffStateError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    # A flow stage whose handoff is rejected settles as `rejected`, so the
+    # run follows `<stage>.rejected` or ends instead of hanging.
+    await on_handoff_rejected(db, h)
     return await _to_dto(db, h)
 
 
