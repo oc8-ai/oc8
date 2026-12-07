@@ -4,6 +4,7 @@ connection test logs in to both servers without sending anything."""
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from types import ModuleType
@@ -683,3 +684,12 @@ async def test_the_tools_trust_the_ca_core_hands_them(
     for env_name, field_key in mailbox.ENV_FIELDS.items():
         monkeypatch.setenv(env_name, fields.get(field_key, ""))
     assert await call(tools, "mail_search") is not None
+
+
+def test_core_loads_the_bridge_package_under_its_own_name(
+    source: ModuleType, credential: ModuleType, core_mailbox: ModuleType
+) -> None:
+    assert "oc8_capa_email_bridge.mailbox" in sys.modules
+    assert core_mailbox.__name__ == "oc8_capa_email_bridge.mailbox"
+    assert not [n for n in sys.modules if n == "mcp_bridge" or n.startswith("mcp_bridge.")]
+    assert source.mailbox is credential.load_bridge_module("mailbox")

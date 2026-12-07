@@ -2,7 +2,7 @@
 poller and starts the agent for each new mail (`oc8.events.sources`).
 
 Runs in the core process. The protocol work lives in `mcp_bridge/mailbox.py`,
-which is loaded here by its path under a name of its own (`_load_mailbox`):
+which is loaded here by path, inside the bridge package (`load_bridge_module`):
 importing it as `mcp_bridge.mailbox` would leave the generic name
 `mcp_bridge` cached in the core process, where another capa's bridge package
 of the same name could be handed ours (see `oc8.capas.loader`).
@@ -19,6 +19,7 @@ The delivery id is the mailbox's own id for the mail, never its Message-ID.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import sys
 from email.utils import parseaddr
@@ -31,27 +32,32 @@ from oc8.net.outbound import OutboundBlocked, guard_outbound_host, resolve_ips
 
 EVENT_TYPE = "mail.received"
 CREDENTIAL_TYPE = "mail_account"
-_MODULE = "oc8_capa_email_mailbox"
+_PACKAGE = "oc8_capa_email_bridge"
 
 
-def _load_mailbox() -> ModuleType:
-    loaded = sys.modules.get(_MODULE)
-    if loaded is not None:
-        return loaded
-    path = Path(__file__).resolve().parents[1] / "mcp_bridge" / "mailbox.py"
-    spec = importlib.util.spec_from_file_location(_MODULE, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_MODULE] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        del sys.modules[_MODULE]
-        raise
-    return module
+def load_bridge_module(name: str) -> ModuleType:
+    """A module of the `mcp_bridge` package, which is loaded once by path
+    under a name of its own, so its modules can import each other relatively
+    and the generic name `mcp_bridge` is never cached in the core process."""
+    if _PACKAGE not in sys.modules:
+        package_dir = Path(__file__).resolve().parents[1] / "mcp_bridge"
+        spec = importlib.util.spec_from_file_location(
+            _PACKAGE,
+            package_dir / "__init__.py",
+            submodule_search_locations=[str(package_dir)],
+        )
+        assert spec is not None and spec.loader is not None
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[_PACKAGE] = package
+        try:
+            spec.loader.exec_module(package)
+        except BaseException:
+            del sys.modules[_PACKAGE]
+            raise
+    return importlib.import_module(f"{_PACKAGE}.{name}")
 
 
-mailbox = _load_mailbox()
+mailbox = load_bridge_module("mailbox")
 
 
 def guard(host: str) -> list[str]:

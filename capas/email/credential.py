@@ -3,13 +3,14 @@ server (IMAP or POP3) and to SMTP, and send nothing.
 
 Runs in the core process, under core's outbound rule for addresses a person
 typed (`events.source.guard` does the same for the poller). The protocol work
-is `mcp_bridge/mailbox.py`, loaded by path under a name of its own for the
+is `mcp_bridge/mailbox.py`, loaded by path with its package, for the
 reason `events/source.py` gives.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -18,28 +19,33 @@ from types import ModuleType
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.net.outbound import OutboundBlocked, guard_outbound_host, resolve_ips
 
-_MODULE = "oc8_capa_email_mailbox"
+_PACKAGE = "oc8_capa_email_bridge"
 
 
-def _load_mailbox() -> ModuleType:
-    loaded = sys.modules.get(_MODULE)
-    if loaded is not None:
-        return loaded
-    path = Path(__file__).resolve().parent / "mcp_bridge" / "mailbox.py"
-    spec = importlib.util.spec_from_file_location(_MODULE, path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_MODULE] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        del sys.modules[_MODULE]
-        raise
-    return module
+def load_bridge_module(name: str) -> ModuleType:
+    """A module of the `mcp_bridge` package, which is loaded once by path
+    under a name of its own, so its modules can import each other relatively
+    and the generic name `mcp_bridge` is never cached in the core process."""
+    if _PACKAGE not in sys.modules:
+        package_dir = Path(__file__).resolve().parent / "mcp_bridge"
+        spec = importlib.util.spec_from_file_location(
+            _PACKAGE,
+            package_dir / "__init__.py",
+            submodule_search_locations=[str(package_dir)],
+        )
+        assert spec is not None and spec.loader is not None
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[_PACKAGE] = package
+        try:
+            spec.loader.exec_module(package)
+        except BaseException:
+            del sys.modules[_PACKAGE]
+            raise
+    return importlib.import_module(f"{_PACKAGE}.{name}")
 
 
 async def validate_mail_account(values: dict[str, str]) -> None:
-    mailbox = _load_mailbox()
+    mailbox = load_bridge_module("mailbox")
 
     def guard(host: str) -> list[str]:
         # As `events.source.guard`: resolved once, and only what core
