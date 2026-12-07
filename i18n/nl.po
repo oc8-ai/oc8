@@ -739,6 +739,9 @@ msgstr "Antwoordt meteen, denkt nauwelijks na"
 msgid "Answers to the questions"
 msgstr "Beantwoordt vragen"
 
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
 msgid "Any origin"
 msgstr "Elke origin"
 
@@ -1389,6 +1392,9 @@ msgstr "Verbinding controleren"
 msgid "Checked a colleague"
 msgstr "Collega gecontroleerd"
 
+msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
+msgstr ""
+
 msgid "Checked oc8 and the plan"
 msgstr "oc8 en het plan gecontroleerd"
 
@@ -1560,6 +1566,9 @@ msgstr "Bedrijfsbreed"
 msgid "Compare"
 msgstr "Vergelijken"
 
+msgid "Compare decision-model routing before using it"
+msgstr ""
+
 msgid "Complete it under Settings → Connections."
 msgstr "Voltooi dit onder Instellingen → Verbindingen."
 
@@ -1577,6 +1586,16 @@ msgstr "Complexiteitsrouter — kiest uit de niveaumodellen die je configureert 
 
 msgid "Condense this conversation into a decision record."
 msgstr "Vat het gesprek samen in een beslissingsverslag."
+
+#, fuzzy
+#| msgid "Conditions"
+msgid "Condition"
+msgstr "Voorwaarden"
+
+#, fuzzy
+#| msgid "Conditions (department)"
+msgid "Condition not met"
+msgstr "Voorwaarden (afdeling)"
 
 msgid "Conditions"
 msgstr "Voorwaarden"
@@ -3947,6 +3966,9 @@ msgstr "Lokale bibliotheek"
 msgid "local model"
 msgstr "lokaal model"
 
+msgid "Local only counts if the address is in your own network."
+msgstr ""
+
 msgid "Locality"
 msgstr "Lokaliteit"
 
@@ -5030,6 +5052,11 @@ msgstr "Alleen voor mij"
 msgid "Only for this agent: the department doesn't offer this tool, so it is granted to this agent alone."
 msgstr "Alleen voor deze agent. De afdeling biedt dit hulpmiddel niet aan, dus alleen deze agent krijgt er toegang toe."
 
+#, fuzzy
+#| msgid "Only for me"
+msgid "Only if: {text}"
+msgstr "Alleen voor mij"
+
 msgid "Only members who set up a second factor will be asked for it; the others will no longer be asked to set one up."
 msgstr "Alleen leden die een tweede factor hebben ingesteld, moeten die gebruiken. De overige leden krijgen geen verzoek meer om er een in te stellen."
 
@@ -5038,6 +5065,9 @@ msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle 
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr "Alleen iemand die de testvoorwaarde mag wijzigen, kan testcases bewerken zolang publiceren is geblokkeerd."
+
+msgid "Only start if …"
+msgstr ""
 
 msgid "Only the beginning of the answer is shown."
 msgstr "Alleen het begin van het antwoord wordt getoond."
@@ -8252,6 +8282,11 @@ msgstr "Code per e-mail gebruiken"
 
 msgid "use the department's"
 msgstr "die van de afdeling gebruiken"
+
+#, fuzzy
+#| msgid "Use this model for the Copilot"
+msgid "Use this model for decisions"
+msgstr "Model voor Copilot gebruiken"
 
 msgid "Use this model for the Copilot"
 msgstr "Model voor Copilot gebruiken"
