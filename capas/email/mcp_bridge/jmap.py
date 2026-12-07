@@ -71,13 +71,23 @@ _DEFAULT_LIMITS = {
 }
 
 
+#: Method errors that say the server is in trouble, not that the call was
+#: wrong (RFC 8620 §3.6.2): worth trying again, like a server not reached.
+_SERVER_TROUBLE = {"serverUnavailable", "serverFail", "serverPartialFail"}
+
+
+class BlobNotFound(MailError):
+    """The server answered a download with 404: the blob is gone."""
+
+
 class MethodError(MailError):
     """A method call the server answered with an error (RFC 8620 §3.6.2):
     `method` and the error's `kind` (its `type`, sanitised), nothing else of
     the server's answer."""
 
     def __init__(self, method: str, kind: str) -> None:
-        super().__init__(f"The JMAP method {method} failed: {kind}.")
+        reason = "unreachable" if kind in _SERVER_TROUBLE else "invalid"
+        super().__init__(f"The JMAP method {method} failed: {kind}.", reason=reason)
         self.method = method
         self.kind = kind
 
@@ -138,9 +148,12 @@ def session_url(account: Account) -> str:
         ) from None
 
 
-def client_for(account: Account, guard: Guard | None) -> WebClient:
+def client_for(
+    account: Account, guard: Guard | None, *, end_time: float | None = None
+) -> WebClient:
     """A fresh client for one tool call, poll or check, scoped to the
-    session's origin, signing in the way the login says."""
+    session's origin, signing in the way the login says; with `end_time`
+    (monotonic), no request of it runs past that moment."""
     bearer = account.password if account.jmap_auth == "bearer" else None
     return WebClient(
         auth=None if bearer else (account.username, account.password),
@@ -149,6 +162,7 @@ def client_for(account: Account, guard: Guard | None) -> WebClient:
         guard=guard,
         secrets=account.secrets,
         scope=session_url(account),
+        end_time=end_time,
     )
 
 
@@ -511,6 +525,8 @@ def download(
         },
     )
     response = client.request("GET", url, max_bytes=max_bytes, follow=MAX_REDIRECTS)
+    if response.status == 404:
+        raise BlobNotFound("The JMAP server no longer has this content.")
     if response.status != 200:
         raise client.server_error(response, "The JMAP download")
     return response.body

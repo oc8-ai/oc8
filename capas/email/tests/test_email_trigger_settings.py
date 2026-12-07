@@ -101,7 +101,10 @@ async def test_the_folder_choices_are_the_mailboxs_folders(
         seen.append((account, guard))
         return [{"name": "INBOX"}, {"name": "Archive/2026"}, {"name": ""}]
 
-    monkeypatch.setattr(source.mailbox.Account, "from_fields", staticmethod(lambda f: f))
+    class Login(dict[str, str]):
+        incoming_protocol = "imap"
+
+    monkeypatch.setattr(source.mailbox.Account, "from_fields", staticmethod(Login))
     monkeypatch.setattr(source.mailbox, "list_folders", folders)
 
     assert await source.folder_options(FIELDS) == [

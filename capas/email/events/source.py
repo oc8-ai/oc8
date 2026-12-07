@@ -69,7 +69,7 @@ jmap_mail = load_bridge_module("jmap_mail")
 
 def _protocol(account: Any) -> ModuleType:
     """The module that speaks the login's protocol."""
-    return jmap_mail if getattr(account, "incoming_protocol", "") == "jmap" else mailbox
+    return jmap_mail if account.incoming_protocol == "jmap" else mailbox
 
 
 def guard(host: str) -> list[str]:

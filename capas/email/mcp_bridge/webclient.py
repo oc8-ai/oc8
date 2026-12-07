@@ -274,12 +274,17 @@ class WebClient:
         guard: Guard | None = None,
         secrets: Sequence[str] = (),
         scope: str = "",
+        end_time: float | None = None,
     ) -> None:
         self._ca_certificate = mailbox.ca_certificate_pem(ca_certificate)
         self._guard = guard
         self._vetted: dict[str, list[str]] = {}
         self._origins: set[tuple[str, int]] = set()
         self._scope = ""
+        #: When set (a `time.monotonic()` value), no request runs past it:
+        #: each one's deadline is cut to what is left, so a caller with a
+        #: budget of its own (a poll) is never held beyond it.
+        self._end_time = end_time
         if scope:
             url = https_url(scope if "//" in scope else f"https://{scope}")
             self._origins.add(_origin(url))
@@ -405,6 +410,8 @@ class WebClient:
                 extra[name] = value
         auth = send_auth and self._authorization is not None
         hop = _Hop(method, https_url(url), body, auth, extra)
+        if self._end_time is not None:
+            seconds = min(seconds, self._end_time - time.monotonic())
         deadline = _Deadline(seconds)
         try:
             for hops in range(follow + 1):

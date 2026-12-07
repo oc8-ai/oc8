@@ -116,6 +116,11 @@ _MAX_FOLDER_DEPTH = 50
 _MARK = re.compile(r"</?mark>", re.I)
 _NOT_FOUND = "Mail not found; it may have been moved or deleted."
 
+
+class _Gone(MailError):
+    """The server has no mail by this id (any more)."""
+
+
 _PART_PROPERTIES = ["partId", "blobId", "size", "name", "type", "charset", "disposition"]
 _SEARCH_PROPERTIES = [
     "id",
@@ -152,9 +157,11 @@ _GET_PROPERTIES = [
 # --- the session ------------------------------------------------------------
 
 
-def _open(account: Account, guard: Guard | None) -> tuple[WebClient, jmap.Session, str]:
+def _open(
+    account: Account, guard: Guard | None, *, end_time: float | None = None
+) -> tuple[WebClient, jmap.Session, str]:
     """A client for this one call, the session and the mail account's id."""
-    client = jmap.client_for(account, guard)
+    client = jmap.client_for(account, guard, end_time=end_time)
     session = jmap.discover_session(account, client)
     account_id = session.account_for(jmap.MAIL)
     if jmap.MAIL not in session.capabilities or account_id is None:
@@ -450,7 +457,7 @@ def _email(
     answers = jmap.call(client, session, _USING, calls)
     found = [e for e in _list(_answer(answers, "Email/get")) if e.get("id") == mail_id]
     if not found:
-        raise MailError(_NOT_FOUND)
+        raise _Gone(_NOT_FOUND)
     folders = _folders(_list(_answer(answers, "Mailbox/get"))) if with_folders else []
     return found[0], folders
 
@@ -1186,8 +1193,12 @@ _CANNOT_CALCULATE = "the server could not list changes; mail in between was not 
 _HEADER_NAME = re.compile(r"[!-9;-~]{1,200}")
 #: A line break inside a raw header value that does not fold it.
 _BARE_BREAK = re.compile(r"\r?\n(?![ \t])|\r(?!\n)")
-#: Failures that end the poll (it is retried) rather than pass a mail over.
-_FATAL = ("auth", "unreachable")
+#: How long past its budget a poll's last request may still run. The budget
+#: and this margin stay under the 60 seconds core gives a poll
+#: (`oc8.events.sources.POLL_TIMEOUT_SECONDS`).
+POLL_REQUEST_MARGIN_SECONDS = 15.0
+# One page of changes must fit in the queue.
+assert POLL_MAX_CHANGES <= POLL_QUEUE_CAP
 
 
 def poll(
@@ -1203,14 +1214,21 @@ def poll(
     (`mailbox.poll`). A cursor of None, one of IMAP or POP3, or one for
     another account or mailbox only records the current Email state.
 
-    The delivery id is the JMAP `Email` id. A mail gone before it is read is
-    passed over. When the server cannot list the changes since the stored
-    state (`cannotCalculateChanges`), the poll starts again from the current
-    state without handing on the mail in between, and says so in `skipped`
-    and the log."""
+    The delivery id is the JMAP `Email` id. A mail confirmed gone before it
+    is read (not found, no longer in the folder, its content 404) is passed
+    over; any other failure fails the poll, so the cursor stays where it was
+    and the next poll tries the same mail again. No request of the poll runs
+    past its budget plus `POLL_REQUEST_MARGIN_SECONDS`.
+
+    When the server cannot list the changes since the stored state
+    (`cannotCalculateChanges`), the poll starts again from the current state
+    without handing on the mail in between, and says so in `skipped` and
+    the log."""
     deadline = time.monotonic() + _mailbox.POLL_BUDGET_SECONDS
     starved = isinstance(cursor, Mapping) and cursor.get("starved") is True
-    client, session, account_id = _open(account, guard)
+    client, session, account_id = _open(
+        account, guard, end_time=deadline + POLL_REQUEST_MARGIN_SECONDS
+    )
     folders = _fetch_folders(client, session, account_id)
     mailbox_id = _resolve(folders, folder or "INBOX")
     folder_name = next(str(f["name"]) for f in folders if f["id"] == mailbox_id)
@@ -1224,20 +1242,23 @@ def poll(
     events: list[dict[str, Any]] = []
     count = 0
     batch = queue[:limit]
-    if batch:
-        found = _poll_details(client, session, account_id, batch)
-        for email_id in batch:
-            if _mailbox._out_of_time(deadline, count, starved):
-                break
-            details = found.get(email_id)
-            fetched = (
-                _event_mail(client, session, account_id, details, folder_name)
-                if details is not None
-                else None
-            )
-            if fetched is not None and (event := _mailbox._safe_event(fetched, account, skipped)):
-                events.append(event)
-            count += 1
+    found: dict[str, dict[str, Any]] | None = None
+    for email_id in batch:
+        if _mailbox._out_of_time(deadline, count, starved):
+            break
+        if found is None:
+            found = _poll_details(client, session, account_id, batch)
+        details = found.get(email_id)
+        fetched: _mailbox.Fetched | None = None
+        if details is None:
+            _passed_over(email_id, "notFound")
+        elif not _in_mailbox(details, mailbox_id):
+            _passed_over(email_id, "no longer in the folder")
+        else:
+            fetched = _event_mail(client, session, account_id, details, folder_name)
+        if fetched is not None and (event := _mailbox._safe_event(fetched, account, skipped)):
+            events.append(event)
+        count += 1
     next_cursor = _poll_cursor(account_id, mailbox_id, state, queue[count:])
     if queue and count == 0:
         next_cursor["starved"] = True
@@ -1372,19 +1393,34 @@ def _arrived(
     found: list[tuple[float, int, str]] = []
     for index, email_id in enumerate(dict.fromkeys(created)):
         email = by_id.get(email_id)
-        boxes = email.get("mailboxIds") if email is not None else None
-        if email is not None and isinstance(boxes, dict) and boxes.get(mailbox_id) is True:
+        if email is not None and _in_mailbox(email, mailbox_id):
             found.append((_received(email), index, email_id))
     return [email_id for _, _, email_id in sorted(found)]
+
+
+def _in_mailbox(email: Mapping[str, Any], mailbox_id: str) -> bool:
+    boxes = email.get("mailboxIds")
+    return isinstance(boxes, dict) and boxes.get(mailbox_id) is True
+
+
+def _passed_over(email_id: str, why: str) -> None:
+    # The id and our own word for why only; nothing the mail says.
+    logger.warning("mail %s was passed over by the JMAP poll (%s)", email_id, why)
 
 
 def _poll_details(
     client: WebClient, session: jmap.Session, account_id: str, ids: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """`id -> {id, blobId, size}` for the queued mails that still exist."""
+    """`id -> {id, blobId, size, mailboxIds, attachments}` for the queued
+    mails the server still has."""
     call = (
         "Email/get",
-        {"accountId": account_id, "ids": ids, "properties": ["id", "blobId", "size"]},
+        {
+            "accountId": account_id,
+            "ids": ids,
+            "properties": ["id", "blobId", "size", "mailboxIds", "attachments"],
+            "bodyProperties": _PART_PROPERTIES,
+        },
     )
     answers = jmap.call(client, session, _USING, [call])
     return {
@@ -1423,22 +1459,34 @@ def _event_mail(
 ) -> _mailbox.Fetched | None:
     """One new mail, read for its event as on IMAP (`_imap_event_mail`):
     the whole message when it fits in MAX_EVENT_FETCH_BYTES, else its
-    headers, the start of its text and its attachments. None when it
-    cannot be read; a failure to reach or sign in to the server ends the
-    poll instead, so the mail is tried again."""
+    headers, the start of its text and its attachments. The attachments are
+    always the server's own list (`details`), so their ids are the ones
+    `get_attachment` takes. None only when the mail is confirmed gone; any
+    other failure is raised, so the poll fails and the mail is tried again."""
     email_id = str(details["id"])
     size = _int(details.get("size"))
     cap = _mailbox.MAX_EVENT_FETCH_BYTES
     blob_id = details.get("blobId")
     if size <= cap and isinstance(blob_id, str) and blob_id:
+        larger = False
         try:
             raw = jmap.download(client, session, account_id, blob_id, max_bytes=cap)
+        except jmap.BlobNotFound as exc:
+            _passed_over(email_id, type(exc).__name__)
+            return None
         except MailError as exc:
-            if exc.reason in _FATAL:
+            if "too large" not in str(exc):
                 raise
-            # Larger than the server said, or its blob is gone: its headers.
-        else:
-            return _mailbox.Fetched(email_id, folder_name, raw, size or len(raw), complete=True)
+            larger = True  # than the server said: read by its headers
+        if not larger:
+            return _mailbox.Fetched(
+                email_id,
+                folder_name,
+                raw,
+                size or len(raw),
+                complete=True,
+                listed=_attachment_list(details),
+            )
     try:
         email, _ = _email(
             client,
@@ -1452,12 +1500,12 @@ def _event_mail(
                 "maxBodyValueBytes": MAX_DECODE_BYTES,
             },
         )
-    except MailError as exc:
-        if exc.reason in _FATAL:
-            raise
+    except _Gone as exc:
+        _passed_over(email_id, type(exc).__name__)
         return None
     head = _header_block(email.get("headers"))
     if not head:
+        _passed_over(email_id, "no headers")
         return None
     return _mailbox.Fetched(
         email_id,

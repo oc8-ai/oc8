@@ -789,8 +789,9 @@ class FakeJmap:
     `refuse` maps a method to the SetError type its one object gets.
 
     Every mail the server takes in (`add`, `add_raw`, `Email/import`) is
-    logged in `log`; the Email state is `e<how many>`, and `Email/changes`
-    lists the mails created since a state (at most `max_changes` at once,
+    logged in `log`, and so is every update and destroy; the Email state is
+    `e<how many>`, and `Email/changes` lists the mails created, updated and
+    destroyed since a state (at most `max_changes` at once,
     when set), or answers `cannotCalculateChanges` for a state it does not
     know or while `cannot_calculate` is set."""
 
@@ -816,9 +817,13 @@ class FakeJmap:
         ]
         self.submissions: list[dict[str, Any]] = []
         self.refuse: dict[str, str] = {}
-        self.log: list[str] = []
+        self.log: list[tuple[str, str]] = []
         self.cannot_calculate = False
         self.max_changes: int | None = None
+        #: blobId -> the HTTP status its download answers with instead.
+        self.fail_downloads: dict[str, int] = {}
+        #: method -> the method error it answers with instead.
+        self.method_errors: dict[str, str] = {}
         session = {
             "capabilities": {
                 CORE: {"maxCallsInRequest": 16, "maxObjectsInGet": 500},
@@ -879,6 +884,12 @@ class FakeJmap:
             return
         blob_id = unquote(request.path.split("/")[4])
         self.downloads.append(blob_id)
+        if blob_id in self.fail_downloads:
+            handler.reply(self.fail_downloads[blob_id], b"try again later")
+            return
+        if blob_id not in self.blobs:
+            handler.reply(404, b"")
+            return
         handler.reply(200, self.blobs[blob_id], {"Content-Type": "application/octet-stream"})
 
     def _upload(self, handler: Any, request: WebRequest) -> None:
@@ -909,6 +920,9 @@ class FakeJmap:
             answer = getattr(self, "_" + method.replace("/", "_"), None)
             if answer is None:
                 responses.append(["error", {"type": "unknownMethod"}, call_id])
+                continue
+            if method in self.method_errors:
+                responses.append(["error", {"type": self.method_errors[method]}, call_id])
                 continue
             try:
                 out = answer(args)
@@ -996,16 +1010,23 @@ class FakeJmap:
             raise JmapMethodError("cannotCalculateChanges")
         start = int(since[1:])
         size = self.max_changes or int(args.get("maxChanges") or 1_000)
-        created = self.log[start : start + size]
-        end = start + len(created)
+        page = self.log[start : start + size]
+        end = start + len(page)
+        created = list(dict.fromkeys(i for kind, i in page if kind == "created"))
+        destroyed = list(dict.fromkeys(i for kind, i in page if kind == "destroyed"))
+        updated = [
+            i
+            for i in dict.fromkeys(i for kind, i in page if kind == "updated")
+            if i not in created and i not in destroyed
+        ]
         return {
             "accountId": "A1",
             "oldState": since,
             "newState": f"e{end}",
             "hasMoreChanges": end < len(self.log),
             "created": created,
-            "updated": [],
-            "destroyed": [],
+            "updated": updated,
+            "destroyed": destroyed,
         }
 
     def _SearchSnippet_get(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1026,7 +1047,7 @@ class FakeJmap:
                 not_created[creation_id] = {"type": self.refuse["Email/import"]}
                 continue
             email_id = f"N{len(self.emails) + 1}"
-            self.log.append(email_id)
+            self.log.append(("created", email_id))
             raw = self.blobs[spec["blobId"]]
             self.emails[email_id] = {
                 "id": email_id,
@@ -1045,6 +1066,7 @@ class FakeJmap:
 
     def _patch(self, email_id: str, patch: dict[str, Any]) -> None:
         email = self.emails[email_id]
+        self.log.append(("updated", email_id))
         for path, value in patch.items():
             if path == "mailboxIds":
                 email["mailboxIds"] = dict(value)
@@ -1075,6 +1097,7 @@ class FakeJmap:
                 not_destroyed[email_id] = {"type": self.refuse["Email/set"]}
             else:
                 del self.emails[email_id]
+                self.log.append(("destroyed", email_id))
                 destroyed.append(email_id)
         return {
             "accountId": "A1",
@@ -1143,8 +1166,12 @@ class FakeJmap:
             "keywords": {},
             "receivedAt": received,
         }
-        self.log.append(email_id)
+        self.log.append(("created", email_id))
         return self.emails[email_id]
+
+    def move(self, email_id: str, mailbox: str) -> None:
+        """Move a mail into `mailbox` only, as a client would."""
+        self._patch(email_id, {"mailboxIds": {mailbox: True}})
 
     def stored(self, email_id: str) -> email.message.EmailMessage:
         msg = email.message_from_bytes(self.emails[email_id]["raw"], policy=email.policy.default)
@@ -1198,5 +1225,5 @@ class FakeJmap:
             "attachments": attachments or [],
         }
         self.emails[email_id] = email
-        self.log.append(email_id)
+        self.log.append(("created", email_id))
         return email

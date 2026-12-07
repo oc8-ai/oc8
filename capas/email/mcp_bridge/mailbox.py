@@ -2548,7 +2548,8 @@ class Fetched:
     """A new mail as the poller read it. `raw` is the whole mail when it fits
     in MAX_EVENT_FETCH_BYTES (`complete`). Otherwise `raw` is its headers, and
     on IMAP `text` is the start of its text and `listed` its attachments, both
-    from its structure (None when the server gave none)."""
+    from its structure (None when the server gave none). On JMAP `listed` is
+    the server's own list of attachments, also for a complete mail."""
 
     id: str
     folder: str | None
@@ -2800,7 +2801,9 @@ def mail_event(
     if fetched.complete:
         msg = parse(fetched.raw)
         text = body_text(msg)
-        listed = attachments(msg)
+        # A server's own listing wins (JMAP): the attachment ids must be the
+        # ones its mail_get_attachment takes.
+        listed = fetched.listed if fetched.listed is not None else attachments(msg)
         notes: list[str] = []
     else:
         msg = parse_headers(fetched.raw)
