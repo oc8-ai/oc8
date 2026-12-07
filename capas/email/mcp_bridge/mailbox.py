@@ -472,6 +472,15 @@ class Account:
         from_address = get("from_address")
         if not _is_address(from_address):
             raise MailError("The sender address is not a valid email address.")
+        dav_password = str(values.get("dav_password") or "")
+        bearer = jmap and jmap_auth == "bearer"
+        if bearer and not dav_password and (get("caldav_url") or get("carddav_url")):
+            # An API token does not open a CalDAV/CardDAV server, and must
+            # not be sent to one as a password.
+            raise MailError(
+                "Calendar and contacts password is required for a CalDAV or CardDAV URL "
+                "when JMAP signs in with bearer."
+            )
         return cls(
             incoming_protocol=protocol,
             incoming_host="" if jmap else get("incoming_host"),
@@ -493,7 +502,7 @@ class Account:
             caldav_url=_https_field(get("caldav_url"), "CalDAV URL"),
             carddav_url=_https_field(get("carddav_url"), "CardDAV URL"),
             dav_username=get("dav_username") or get("username"),
-            dav_password=str(values.get("dav_password") or "") or password,
+            dav_password=dav_password or ("" if bearer else password),
             time_zone=time_zone(get("time_zone")),
         )
 

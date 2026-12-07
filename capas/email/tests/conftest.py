@@ -98,7 +98,7 @@ def _import_capa() -> dict[str, ModuleType]:
         import credential
         import events.source as source
         from mcp_bridge import __main__ as bridge
-        from mcp_bridge import ical, jmap, jmap_mail, mailbox, tools, webclient
+        from mcp_bridge import dav, ical, jmap, jmap_mail, mailbox, tools, webclient
     finally:
         sys.path.remove(str(PLUGIN_ROOT))
         _evict()
@@ -109,6 +109,7 @@ def _import_capa() -> dict[str, ModuleType]:
         "jmap": jmap,
         "jmap_mail": jmap_mail,
         "ical": ical,
+        "dav": dav,
         "bridge": bridge,
         "source": source,
         "credential": credential,
@@ -144,6 +145,11 @@ def jmap_mail() -> ModuleType:
 @pytest.fixture
 def ical() -> ModuleType:
     return _CAPA["ical"]
+
+
+@pytest.fixture
+def dav() -> ModuleType:
+    return _CAPA["dav"]
 
 
 @pytest.fixture
@@ -740,7 +746,7 @@ class FakeHttps:
                 else:
                     route(self, request)
 
-            do_GET = do_POST = do_PUT = do_PROPFIND = do_REPORT = do_HEAD = _any
+            do_GET = do_POST = do_PUT = do_PROPFIND = do_REPORT = do_HEAD = do_OPTIONS = _any
 
         class Server(http.server.ThreadingHTTPServer):
             daemon_threads = True

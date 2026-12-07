@@ -1,0 +1,604 @@
+"""WebDAV for CalDAV (RFC 4791) and CardDAV (RFC 6352): discovery, PROPFIND,
+REPORT and conditional PUT.
+
+Everything goes through one `WebClient` per tool call or check, so the rules
+of `webclient.py` hold: https only, every host resolved once and guarded,
+credentials only to origins in scope, bounded answers, no secret in any
+error. On top of them:
+
+* **XML from the server** is parsed with `defusedxml` only: a DTD is
+  refused (`forbid_dtd`), and so are entities and external references. A
+  multistatus is at most `MAX_MULTISTATUS` bytes.
+* **Every href** in an answer is resolved against the URL that answered,
+  must be https, and must be in the client's credential scope; otherwise the
+  whole answer is refused.
+* **Where credentials may go** (RFC 6764 discovery): the CalDAV/CardDAV URL
+  the person entered is the scope. A bare server address gets
+  `/.well-known/caldav` (or `carddav`), asked without credentials; its
+  redirects are followed only within the scope. A redirect to another
+  origin is not followed: an unauthenticated answer may not widen where the
+  credentials go, so discovery stops and names the target for the person to
+  enter if they trust it. Only an authenticated answer may add origins: the
+  `current-user-principal` href, then the `calendar-home-set` or
+  `addressbook-home-set` href (iCloud puts the home on a partition host),
+  each checked by the guard first. Never a `Location`.
+* **Scoping.** Collections come only from the account's own home (no
+  delegated or proxy homes), and only those directly inside it.
+  `resolve_member` accepts an id only when it is one path segment inside a
+  discovered collection, on its origin, with no dot segments, no encoded
+  slashes and no query.
+"""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal
+from urllib.parse import unquote, urljoin, urlsplit
+
+import defusedxml
+import defusedxml.ElementTree as SafeET
+
+from .mailbox import Account, Guard, MailError
+from .webclient import MAX_REDIRECTS, Response, WebClient, https_url
+
+DAV = "DAV:"
+CALDAV = "urn:ietf:params:xml:ns:caldav"
+CARDDAV = "urn:ietf:params:xml:ns:carddav"
+APPLE_ICAL = "http://apple.com/ns/ical/"
+
+#: The largest multistatus read.
+MAX_MULTISTATUS = 8 * 1024 * 1024
+#: The largest single `.ics` or vCard written (or read, by the tools).
+MAX_OBJECT_BYTES = 1024 * 1024
+#: The largest answer to OPTIONS or PUT (headers matter, the body does not).
+MAX_SMALL_ANSWER = 64 * 1024
+#: The most collections one home lists.
+MAX_COLLECTIONS = 200
+#: The longest collection name kept.
+MAX_NAME = 200
+
+Kind = Literal["calendar", "addressbook"]
+
+_REDIRECTS = {301, 302, 303, 307, 308}
+_XML = {"Content-Type": "application/xml; charset=utf-8"}
+_STATUS = re.compile(r"HTTP/\d(?:\.\d)?\s+(\d{3})")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_COLOR = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
+_ETAG = re.compile(r"[\x21-\x7e]{1,256}")
+_COMPONENT = re.compile(r"[A-Z][A-Z0-9-]{0,40}")
+#: What a calendar without `supported-calendar-component-set` takes (RFC
+#: 4791 §5.2.3: any component type).
+_ALL_COMPONENTS = frozenset({"VEVENT", "VTODO", "VJOURNAL"})
+
+
+@dataclass(frozen=True)
+class _Protocol:
+    name: str
+    well_known: str
+    home_set: str
+    collection: str
+
+
+_PROTOCOLS: Mapping[str, _Protocol] = {
+    "calendar": _Protocol(
+        "CalDAV", "/.well-known/caldav", f"{{{CALDAV}}}calendar-home-set", f"{{{CALDAV}}}calendar"
+    ),
+    "addressbook": _Protocol(
+        "CardDAV",
+        "/.well-known/carddav",
+        f"{{{CARDDAV}}}addressbook-home-set",
+        f"{{{CARDDAV}}}addressbook",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Collection:
+    #: Absolute https URL, ending in "/".
+    href: str
+    name: str
+    kind: Kind
+    #: From `current-user-privilege-set`: write, write-content or all.
+    writable: bool
+    #: VEVENT, VTODO, ... (empty for an address book).
+    components: frozenset[str]
+    color: str = ""
+
+
+@dataclass(frozen=True)
+class DavHome:
+    principal: str
+    home: str
+    #: `calendar-user-address-set`, `mailto:` stripped, lower-cased.
+    addresses: frozenset[str]
+    #: "calendar-auto-schedule" in the home's `DAV:` header (RFC 6638).
+    auto_schedule: bool
+    collections: tuple[Collection, ...]
+
+
+@dataclass(frozen=True)
+class DavResponse:
+    """One `DAV:response` of a multistatus."""
+
+    #: Absolute https URL, in the client's scope.
+    href: str
+    #: The response's own status, else 200.
+    status: int
+    #: `{namespace}name` -> the property element, from 2xx propstats only.
+    props: Mapping[str, ET.Element] = field(default_factory=dict)
+
+    def text(self, name: str) -> str:
+        """The text of property `name` (`{DAV:}getetag`), "" when missing."""
+        element = self.props.get(name)
+        return (element.text or "").strip() if element is not None else ""
+
+
+# --- the client ----------------------------------------------------------------
+
+
+def client_for(
+    account: Account, kind: Kind, guard: Guard | None, *, end_time: float | None = None
+) -> WebClient:
+    """A fresh client for one tool call or check against the login's CalDAV
+    (`kind` "calendar") or CardDAV server, scoped to the URL entered, signing
+    in with the calendar and contacts login (Basic; never a JMAP token)."""
+    protocol = _PROTOCOLS[kind]
+    url = account.caldav_url if kind == "calendar" else account.carddav_url
+    if not url:
+        raise MailError(f"No {protocol.name} URL is set in the login.")
+    return WebClient(
+        auth=(account.dav_username, account.dav_password),
+        bearer=None,
+        ca_certificate=account.ca_certificate,
+        guard=guard,
+        secrets=account.secrets,
+        scope=url,
+        end_time=end_time,
+    )
+
+
+# --- requests ------------------------------------------------------------------
+
+
+def propfind(
+    client: WebClient, url: str, body: bytes, depth: Literal["0", "1"]
+) -> list[DavResponse]:
+    """PROPFIND `body` at `url`; the multistatus, checked. Raises `MailError`."""
+    return _multistatus(client, "PROPFIND", url, body, depth)[1]
+
+
+def report(
+    client: WebClient, url: str, body: bytes, depth: Literal["1"] = "1"
+) -> list[DavResponse]:
+    """REPORT `body` (a calendar-query, addressbook-query, ...) at `url`."""
+    return _multistatus(client, "REPORT", url, body, depth)[1]
+
+
+def put(client: WebClient, url: str, data: bytes, *, etag: str | None, create: bool) -> str:
+    """Write one `.ics` or vCard at `url`, only if it is unchanged: a create
+    sends `If-None-Match: *`, an update `If-Match: <etag>`. Returns the new
+    ETag ("" when the server gives none: read it again). A 412 means it
+    changed meanwhile."""
+    if len(data) > MAX_OBJECT_BYTES:
+        raise MailError("The calendar or contact data is too large.")
+    head = data.lstrip()[:20].upper()
+    if head.startswith(b"BEGIN:VCALENDAR"):
+        content_type = "text/calendar; charset=utf-8"
+    elif head.startswith(b"BEGIN:VCARD"):
+        content_type = "text/vcard; charset=utf-8"
+    else:
+        raise MailError("Only calendar or contact data can be written.")
+    headers = {"Content-Type": content_type}
+    if create:
+        headers["If-None-Match"] = "*"
+    elif isinstance(etag, str) and _ETAG.fullmatch(etag):
+        headers["If-Match"] = etag
+    else:
+        raise MailError("The current version (ETag) is needed to change it; read it again.")
+    target = https_url(url)
+    if not client.allows_credentials_for(target):
+        raise MailError("That address is not on the calendar or contacts server.")
+    response = client.request("PUT", target, body=data, headers=headers, max_bytes=MAX_SMALL_ANSWER)
+    if response.status == 412:
+        raise MailError("It changed meanwhile; read it again and retry.")
+    if response.status not in (200, 201, 204):
+        raise client.server_error(response, "Saving it")
+    new = response.headers.get("etag", "").strip()
+    return new if _ETAG.fullmatch(new) else ""
+
+
+def _multistatus(
+    client: WebClient, method: str, url: str, body: bytes, depth: str, what: str = "WebDAV"
+) -> tuple[str, list[DavResponse]]:
+    """Send one PROPFIND/REPORT (same-scope redirects followed); the final
+    URL and its checked responses."""
+    response = client.request(
+        method,
+        url,
+        body=body,
+        headers={**_XML, "Depth": depth},
+        max_bytes=MAX_MULTISTATUS,
+        follow=MAX_REDIRECTS,
+    )
+    if response.status in (401, 403):
+        raise MailError(f"The {what} server rejected the username or password.", reason="auth")
+    if response.status != 207:
+        raise client.server_error(response, f"The {what} request")
+    return response.url, parse_multistatus(client, response.body, response.url)
+
+
+def parse_multistatus(client: WebClient, body: bytes, base: str) -> list[DavResponse]:
+    """The responses of a multistatus `body` that `base` answered. Refuses a
+    DTD, entities, external references, more than `MAX_MULTISTATUS` bytes,
+    and any href that is not https or not in the client's scope."""
+    root = _xml(body)
+    if root.tag != f"{{{DAV}}}multistatus":
+        raise MailError("The server's answer is not a WebDAV multistatus.")
+    out: list[DavResponse] = []
+    for element in root.findall(f"{{{DAV}}}response"):
+        href = element.find(f"{{{DAV}}}href")
+        if href is None or not (href.text or "").strip():
+            continue
+        status = _status(element.find(f"{{{DAV}}}status"), default=200)
+        props: dict[str, ET.Element] = {}
+        for propstat in element.findall(f"{{{DAV}}}propstat"):
+            if not 200 <= _status(propstat.find(f"{{{DAV}}}status"), default=0) < 300:
+                continue
+            prop = propstat.find(f"{{{DAV}}}prop")
+            for child in prop if prop is not None else ():
+                props.setdefault(child.tag, child)
+        out.append(DavResponse(_href(client, href.text or "", base), status, props))
+    return out
+
+
+def _xml(body: bytes) -> ET.Element:
+    if len(body) > MAX_MULTISTATUS:
+        raise MailError("The server's answer is too large.")
+    failure: MailError | None = None
+    try:
+        root = SafeET.fromstring(body, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    except defusedxml.DefusedXmlException:
+        failure = MailError("The server's answer was refused: it declares a DTD or entities.")
+    except (ET.ParseError, ValueError, UnicodeError):
+        failure = MailError("The server's answer is not valid XML.")
+    if failure is not None:
+        # Raised outside the handler: no cause and no context to log.
+        raise failure
+    return root
+
+
+def _status(element: ET.Element | None, *, default: int) -> int:
+    match = _STATUS.match((element.text or "").strip()) if element is not None else None
+    return int(match.group(1)) if match else default
+
+
+def _href(client: WebClient, text: str, base: str) -> str:
+    """An href of an answer, resolved against `base`: https and in scope."""
+    failure: MailError
+    try:
+        url = https_url(text.strip(), base=base)
+    except MailError:
+        failure = MailError("The server's answer names an address that is not https.")
+    else:
+        if client.allows_credentials_for(url):
+            return url
+        failure = MailError("The server's answer names an address on another server.")
+    raise failure
+
+
+# --- discovery ----------------------------------------------------------------
+
+
+def _propfind_body(*names: str) -> bytes:
+    prefixes = {DAV: "d", CALDAV: "c", CARDDAV: "r", APPLE_ICAL: "a"}
+    props = "".join(
+        f"<{prefixes[ns]}:{local}/>" for ns, local in (n[1:].split("}", 1) for n in names)
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" '
+        f'xmlns:c="{CALDAV}" xmlns:r="{CARDDAV}" xmlns:a="{APPLE_ICAL}">'
+        f"<d:prop>{props}</d:prop></d:propfind>"
+    ).encode()
+
+
+_PRINCIPAL = f"{{{DAV}}}current-user-principal"
+_RESOURCETYPE = f"{{{DAV}}}resourcetype"
+_DISPLAYNAME = f"{{{DAV}}}displayname"
+_PRIVILEGES = f"{{{DAV}}}current-user-privilege-set"
+_COMPONENTS = f"{{{CALDAV}}}supported-calendar-component-set"
+_ADDRESSES = f"{{{CALDAV}}}calendar-user-address-set"
+_COLOR_PROP = f"{{{APPLE_ICAL}}}calendar-color"
+_COLLECTION_PROPS = (_RESOURCETYPE, _DISPLAYNAME, _PRIVILEGES, _COMPONENTS, _COLOR_PROP)
+
+
+def discover(client: WebClient, url: str, kind: Kind) -> DavHome:
+    """The account's calendars (`kind` "calendar") or address books at the
+    CalDAV/CardDAV `url` (RFC 6764, 4791 §6, 6352 §7). Raises `MailError`."""
+    protocol = _PROTOCOLS[kind]
+    name = protocol.name
+    context = _context_url(client, url, protocol)
+    body = _propfind_body(_PRINCIPAL, *_COLLECTION_PROPS)
+    answered, responses = _first(client, context, body, name)
+    principal = _named(client, answered, responses.props.get(_PRINCIPAL), name, "account")
+    if _is_kind(responses, protocol):
+        # The URL is a calendar (or address book) itself: the only one.
+        only = _collection(responses, kind)
+        addresses = (
+            _principal(client, principal, protocol, home=False)[1] if principal else frozenset()
+        )
+        return DavHome(
+            principal=principal,
+            home=only.href,
+            addresses=addresses,
+            auto_schedule=_auto_schedule(client, only.href, kind),
+            collections=(only,),
+        )
+    if not principal:
+        raise MailError(
+            f"The {name} server did not name your account (current-user-principal); "
+            f"enter the address of your {'calendar' if kind == 'calendar' else 'address book'} "
+            f"home as the {name} URL."
+        )
+    home, addresses = _principal(client, principal, protocol)
+    listed_at, members = _multistatus(
+        client, "PROPFIND", home, _propfind_body(*_COLLECTION_PROPS), "1", name
+    )
+    collections: list[Collection] = []
+    for member in members:
+        if len(collections) >= MAX_COLLECTIONS:
+            break
+        if _is_kind(member, protocol) and _child_of(listed_at, member.href):
+            collections.append(_collection(member, kind))
+    return DavHome(
+        principal=principal,
+        home=home,
+        addresses=addresses,
+        auto_schedule=_auto_schedule(client, home, kind),
+        collections=tuple(collections),
+    )
+
+
+def _context_url(client: WebClient, url: str, protocol: _Protocol) -> str:
+    """Where to ask for the principal: `url` itself, or for a bare server
+    address its well-known URL, after redirects within the scope."""
+    url = https_url(url)
+    parts = urlsplit(url)
+    if parts.path not in ("", "/") or parts.query:
+        return url
+    url = urljoin(url, protocol.well_known)
+    body = _propfind_body(_PRINCIPAL)
+    for _ in range(MAX_REDIRECTS + 1):
+        response = client.request(
+            "PROPFIND",
+            url,
+            body=body,
+            headers={**_XML, "Depth": "0"},
+            max_bytes=MAX_MULTISTATUS,
+            send_auth=False,
+        )
+        if response.status not in _REDIRECTS:
+            if response.status == 404 and urlsplit(url).path == protocol.well_known:
+                # No well-known URL there: the server's root is the context.
+                return urljoin(url, "/")
+            return url
+        url = _in_scope_target(client, url, response, protocol.name)
+    raise MailError(f"The {protocol.name} server redirected too many times.")
+
+
+def _in_scope_target(client: WebClient, url: str, response: Response, name: str) -> str:
+    """The target of an unauthenticated redirect from `url`, when it stays in
+    the scope. Another origin is refused and named: the answer was not
+    authenticated, so it may not choose where credentials go."""
+    location = response.headers.get("location", "")
+    if not location:
+        raise MailError(f"The {name} server sent a redirect without a target.")
+    failure: MailError
+    try:
+        target = https_url(location, base=url)
+    except MailError:
+        failure = MailError(f"The {name} server redirected to an address that is not https.")
+    else:
+        if client.allows_credentials_for(target):
+            return target
+        shown = client.scrub(target)[:200]
+        failure = MailError(
+            f"The {name} server sends you to {shown}. If you trust that address, "
+            f"enter it as the {name} URL."
+        )
+    raise failure
+
+
+def _first(client: WebClient, url: str, body: bytes, name: str) -> tuple[str, DavResponse]:
+    """A Depth-0 PROPFIND with credentials; the URL that answered and its
+    one response."""
+    answered, responses = _multistatus(client, "PROPFIND", url, body, "0", name)
+    if not responses:
+        raise MailError(f"The {name} server's answer is empty.")
+    return answered, responses[0]
+
+
+def _named(client: WebClient, base: str, prop: ET.Element | None, name: str, what: str) -> str:
+    """The href inside `prop` of an authenticated answer from `base`
+    (`current-user-principal`, `calendar-home-set`, ...): https, passed by
+    the guard, then added to the scope. "" when there is none."""
+    href = prop.find(f"{{{DAV}}}href") if prop is not None else None
+    text = (href.text or "").strip() if href is not None else ""
+    if not text:
+        return ""
+    failure: MailError
+    try:
+        url = https_url(text, base=base)
+    except MailError:
+        failure = MailError(f"The {name} server names an {what} address that is not https.")
+    else:
+        # Only an answer that carried credentials may widen the scope.
+        if not client.allows_credentials_for(base):
+            raise MailError(f"The {name} server's answer was not signed in.")
+        client.vet(url, who=f"The {name} {what} server")
+        client.extend_scope([url])
+        return url
+    raise failure
+
+
+def _principal(
+    client: WebClient, principal: str, protocol: _Protocol, *, home: bool = True
+) -> tuple[str, frozenset[str]]:
+    """The home (from the principal's home set; "" when `home` is False) and
+    the calendar user addresses."""
+    name = protocol.name
+    calendar = protocol is _PROTOCOLS["calendar"]
+    if not home and not calendar:
+        return "", frozenset()
+    props = [protocol.home_set] if home else []
+    if calendar:
+        props.append(_ADDRESSES)
+    answered, response = _first(client, principal, _propfind_body(*props), name)
+    addresses = _addresses(response.props.get(_ADDRESSES))
+    if not home:
+        return "", addresses
+    found = _named(client, answered, response.props.get(protocol.home_set), name, "home")
+    if not found:
+        what = "calendar home" if calendar else "address book home"
+        raise MailError(f"The {name} server names no {what} for this account.")
+    return _collection_url(found), addresses
+
+
+def _addresses(prop: ET.Element | None) -> frozenset[str]:
+    found: set[str] = set()
+    for href in prop.findall(f"{{{DAV}}}href") if prop is not None else ():
+        text = (href.text or "").strip()
+        if text[:7].lower() != "mailto:":
+            continue
+        address = unquote(text[7:]).strip().lower()
+        if (
+            0 < len(address) <= 254
+            and address.count("@") == 1
+            and not _CONTROL.search(address)
+            and " " not in address
+        ):
+            found.add(address)
+    return frozenset(found)
+
+
+def _is_kind(response: DavResponse, protocol: _Protocol) -> bool:
+    kinds = response.props.get(_RESOURCETYPE)
+    return kinds is not None and kinds.find(protocol.collection) is not None
+
+
+def _collection(response: DavResponse, kind: Kind) -> Collection:
+    href = _collection_url(response.href)
+    name = _CONTROL.sub(" ", response.text(_DISPLAYNAME)).strip()[:MAX_NAME]
+    if not name:
+        name = unquote(urlsplit(href).path.rstrip("/").rsplit("/", 1)[-1])[:MAX_NAME]
+    privileges = response.props.get(_PRIVILEGES)
+    writable = privileges is not None and any(
+        privileges.find(f"{{{DAV}}}privilege/{{{DAV}}}{p}") is not None
+        for p in ("write", "write-content", "all")
+    )
+    components: frozenset[str] = frozenset()
+    if kind == "calendar":
+        supported = response.props.get(_COMPONENTS)
+        if supported is None:
+            components = _ALL_COMPONENTS
+        else:
+            components = frozenset(
+                c.get("name", "").upper()
+                for c in supported.findall(f"{{{CALDAV}}}comp")
+                if _COMPONENT.fullmatch(c.get("name", "").upper())
+            )
+    color = response.text(_COLOR_PROP)
+    return Collection(
+        href=href,
+        name=name,
+        kind=kind,
+        writable=writable,
+        components=components,
+        color=color if _COLOR.fullmatch(color) else "",
+    )
+
+
+def _auto_schedule(client: WebClient, url: str, kind: Kind) -> bool:
+    """Whether the `DAV:` header of `url` names calendar-auto-schedule."""
+    if kind != "calendar":
+        return False
+    response = client.request("OPTIONS", url, max_bytes=MAX_SMALL_ANSWER)
+    if not 200 <= response.status < 300:
+        return False
+    tokens = {t.strip().lower() for t in response.headers.get("dav", "").split(",")}
+    return "calendar-auto-schedule" in tokens
+
+
+# --- scoping -------------------------------------------------------------------
+
+
+def _collection_url(url: str) -> str:
+    url = https_url(url)
+    return url if url.endswith("/") else url + "/"
+
+
+def _segments(path: str) -> list[str] | None:
+    """The decoded segments of `path`, or None when it is not plain: a dot
+    segment, an empty one (but a trailing slash), an encoded slash or
+    backslash, a "%" left after decoding, or a control character."""
+    if not path.startswith("/"):
+        return None
+    raw = path[1:].split("/")
+    if raw and raw[-1] == "":
+        raw.pop()
+    out: list[str] = []
+    for segment in raw:
+        try:
+            decoded = unquote(segment, errors="strict")
+        except UnicodeDecodeError:
+            return None
+        if (
+            not decoded
+            or decoded in (".", "..")
+            or any(c in decoded for c in "/\\%")
+            or _CONTROL.search(decoded)
+        ):
+            return None
+        out.append(decoded)
+    return out
+
+
+def _place(url: str) -> tuple[str, list[str]] | None:
+    """The origin and path segments of the https `url`; None when it has a
+    query or a path that is not plain."""
+    parts = urlsplit(url)
+    if parts.query:
+        return None
+    segments = _segments(parts.path or "/")
+    return None if segments is None else (parts.netloc, segments)
+
+
+def _child_of(parent: str, href: str) -> bool:
+    """Whether `href` is one segment directly inside the collection `parent`."""
+    outer, inner = _place(https_url(parent)), _place(https_url(href))
+    return (
+        outer is not None
+        and inner is not None
+        and inner[0] == outer[0]
+        and inner[1][:-1] == outer[1]
+        and len(inner[1]) == len(outer[1]) + 1
+    )
+
+
+def resolve_member(home: DavHome, href: str) -> tuple[Collection, str]:
+    """The collection `href` (an absolute https URL, as the tools give out)
+    is directly inside, and `href` normalised. Refuses the collection itself,
+    anything nested deeper, another origin and any path trick."""
+    failure = MailError("That id is not in one of your calendars or address books.")
+    try:
+        url = https_url(href) if isinstance(href, str) and href else ""
+    except MailError:
+        url = ""
+    if not url or url.endswith("/") or _place(url) is None:
+        raise failure
+    for collection in home.collections:
+        if _child_of(collection.href, url):
+            return collection, url
+    raise failure

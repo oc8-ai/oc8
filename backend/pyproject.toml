@@ -74,6 +74,10 @@ dependencies = [
     # import time, which is the right way for it to fail.
     "email-validator>=2.2",
     "tomli-w>=1.2.0",
+    # The email capa's WebDAV client (CalDAV/CardDAV) parses XML from servers
+    # it does not control: defusedxml refuses DTDs, entities and external
+    # references, which the standard library parser would expand.
+    "defusedxml>=0.7.1",
 ]
 
 [project.scripts]
@@ -87,6 +91,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "testcontainers[postgres,redis]>=4.9",
     "asgi-lifespan>=2.1",
+    "types-defusedxml>=0.7",
 ]
 
 [build-system]
