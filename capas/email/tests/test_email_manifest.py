@@ -310,11 +310,11 @@ def test_presets_default_to_approval_before_sending() -> None:
             "mail_get_attachment",
             "mail_reply",
             "mail_mark_read",
-            *CALENDAR_AND_CONTACTS_READS,
+            "calendar_check_free_busy",
         ]
     )
     assert "no daily" in answer.summary
-    assert "calendars and contacts" in answer.summary
+    assert "when you are free" in answer.summary
     assert "anyone who writes" in answer.summary
     assert "Approval before sending" in answer.summary
 
@@ -368,10 +368,11 @@ def test_autonomous_with_limit_sends_at_most_fifty_mails_a_day() -> None:
             "mail_reply",
             "mail_forward",
             "mail_mark_read",
-            *CALENDAR_AND_CONTACTS_READS,
+            "calendar_check_free_busy",
         ]
     )
     assert "mail_delete" not in capped.only and "mail_move" not in capped.only
+    assert "when you are free" in capped.summary
     assert [lim.to_json() for lim in capped.limits] == [
         {"tools": ["mail_send", "mail_reply", "mail_forward"], "max": 50, "per": "day"}
     ]
@@ -401,18 +402,46 @@ def test_every_preset_names_only_tools_that_exist(tools: ModuleType) -> None:
         assert set(preset.get("only", [])) <= names, key
 
 
-def test_no_preset_without_approval_changes_a_calendar() -> None:
-    """A calendar write reaches the attendees: it never happens without a
-    person, so a preset that asks nobody reads the calendar and contacts at
-    most."""
+def _reached(preset: dict[str, Any], tools: ModuleType) -> set[str]:
+    """What a preset lets the agent call: its list, else every tool its
+    rights cover."""
+    if preset.get("only"):
+        return set(preset["only"])
+    return {t.name for t in tools.TOOLS} if preset["modify"] else _read_scope()
+
+
+def _read_scope() -> set[str]:
+    return set(_toml("tool_pack.toml")["connections"][0]["scopes"]["read"])
+
+
+def _waits_for_a_person(preset: dict[str, Any], tool: str) -> bool:
+    return "modify" in preset["approval_actions"] or tool in preset["approval_actions"]
+
+
+def test_no_preset_changes_a_calendar_without_a_person(tools: ModuleType) -> None:
+    """A calendar write reaches the attendees: every one a preset reaches
+    waits for a person, whatever else the preset allows."""
     for key, preset in _presets_and_library().items():
-        if not preset["modify"]:
+        for tool in _reached(preset, tools) & set(CALENDAR_WRITES):
+            assert _waits_for_a_person(preset, tool), (key, tool)
+
+
+def test_a_preset_that_sends_on_its_own_sees_free_busy_only(tools: ModuleType) -> None:
+    """Whoever writes to an agent that answers unasked could ask it about
+    appointments or other people: such a preset tells when the owner is free
+    and nothing else of the calendar or the address book."""
+    outward = _toml("tool_pack.toml")["connections"][0]["config"]["outward_tools"]
+    sends = [t for t in outward if t.startswith("mail_")]
+    unasked_senders = 0
+    for key, preset in _presets_and_library().items():
+        reached = _reached(preset, tools)
+        if not any(t in reached and not _waits_for_a_person(preset, t) for t in sends):
             continue
-        reached = set(preset.get("only", [])) or set(CALENDAR_WRITES)
-        if "modify" in preset["approval_actions"]:
-            continue
-        assert not reached & set(CALENDAR_WRITES), key
-        assert set(CALENDAR_AND_CONTACTS_READS) <= reached, key
+        unasked_senders += 1
+        seen = {t for t in reached if t.startswith(("calendar_", "contacts_"))}
+        assert seen == {"calendar_check_free_busy"}, key
+        assert "free" in preset["summary"] and "contacts" in preset["summary"], key
+    assert unasked_senders == 2  # answer_on_its_own, autonomous_with_limit
 
 
 def test_the_approval_presets_offer_the_calendar_and_contacts() -> None:

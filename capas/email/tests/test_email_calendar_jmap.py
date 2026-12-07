@@ -683,11 +683,20 @@ def test_stalwart_over_jmap_expands_and_refuses_series_and_stale_writes(
         calendar_object(vevent(uuid.uuid4().hex, f":{stamp}", f":{until}", title,
                                "RRULE:FREQ=DAILY;COUNT=3")),
     )  # fmt: skip
-    listed = calendar.list_events(
-        agent, start=day.isoformat(), end=(day + timedelta(days=3)).isoformat(), text=title
-    )
+    window = {"start": day.isoformat(), "end": (day + timedelta(days=3)).isoformat()}
+    # Filtered here, as the CalDAV test does: the server's text index may
+    # not have the new series yet.
+    listed = calendar.list_events(agent, **window)
     series = [e for e in listed["events"] if e["subject"] == title]
     assert len(series) == 3 and all(e["recurring"] for e in series)
+    # The server's own text filter finds it once its index caught up.
+    _wait(
+        lambda: len(
+            [e for e in calendar.list_events(agent, **window, text=title)["events"]
+             if e["subject"] == title]
+        ) == 3,
+        "the text query finding the series",
+    )  # fmt: skip
     second = series[1]
     assert calendar.get_event(agent, second["id"])["start"] == second["start"]
     with pytest.raises(mailbox.MailError, match="recurring"):
