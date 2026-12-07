@@ -279,7 +279,10 @@ class RunRepository:
             from oc8.runtime.run_context import drop_context_keys
 
             await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY])
-        if dst is RunState.FAILED and run.source not in ("rehearsal", "batch"):
+        from oc8.agent.rehearsal import REHEARSAL_SOURCE
+        from oc8.batches.context import BATCH_SOURCE
+
+        if dst is RunState.FAILED and run.source not in (REHEARSAL_SOURCE, BATCH_SOURCE):
             # Past the already-terminal return above, so once per run that
             # FAILS, whichever of the executor's sites or closers got here,
             # and in the same transaction as the ending itself. A rehearsal
