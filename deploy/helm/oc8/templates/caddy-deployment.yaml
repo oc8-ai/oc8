@@ -34,6 +34,12 @@ metadata:
     app.kubernetes.io/component: caddy
 spec:
   type: {{ .Values.caddy.service.type }}
+  {{- if .Values.caddy.service.externalTrafficPolicy }}
+  externalTrafficPolicy: {{ .Values.caddy.service.externalTrafficPolicy }}
+  {{- else if eq .Values.caddy.service.type "LoadBalancer" }}
+  {{- /* Keeps the client's address for per-client limits (docs/DEPLOY.md). */}}
+  externalTrafficPolicy: Local
+  {{- end }}
   ports:
     - name: http
       port: {{ .Values.caddy.service.port }}

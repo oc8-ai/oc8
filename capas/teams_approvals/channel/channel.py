@@ -4,24 +4,23 @@ Adaptive Card and post one back through the Connector API.
 Everything Teams-shaped lives here, same as telegram_approvals'/
 whatsapp_approvals' own channel.py. Bot Framework's inbound auth is a bearer
 JWT signed by a key published at a well-known JWKS endpoint -- there is no
-SDK dependency here, only pyjwt + cryptography, both already used elsewhere
-in this codebase.
+SDK dependency here: the signature, key cache and refresh throttle are core's
+`oc8.net.signed_bearer`, and the Bot Framework specifics (endpoint, issuer,
+the `serviceurl` claim) stay in this file.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
+import re
 import time
 import uuid as _uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Final
 from urllib.parse import urlsplit
 
 import httpx
-import jwt
-from jwt.algorithms import RSAAlgorithm
 
 from oc8.channels.notice import (
     ApprovalNotice,
@@ -30,6 +29,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
+from oc8.net.signed_bearer import SignedBearerRejected, SignedBearerVerifier
 
 # Module logger, never __name__: `channel/` is a shared folder name across
 # plugins.
@@ -39,55 +39,30 @@ CHANNEL_ID = "teams"
 
 _JWKS_URL = "https://login.botframework.com/v1/.well-known/keys"
 _JWKS_ISSUER = "https://api.botframework.com"
-#: How long a fetched JWKS is trusted before a routine refresh. Independent
-#: of the unknown-kid forced refresh below, which fires immediately
-#: regardless of this TTL.
-_JWKS_CACHE_TTL_SECONDS = 3600
-#: A floor between two FORCED refreshes. `jwt.get_unverified_header` verifies
-#: nothing, so any unauthenticated caller can hand us a syntactically valid
-#: header naming a `kid` that does not exist and drive one outbound HTTPS GET
-#: to login.botframework.com per request, straight past the TTL above. Real
-#: key rotation is a once-in-weeks event, so waiting half a minute costs a
-#: legitimate caller nothing and costs an abusive one everything.
-_JWKS_FORCED_REFRESH_MIN_INTERVAL_SECONDS = 30
 
-_jwks_cache: dict[str, Any] = {}
-_jwks_cache_at: float = 0.0
-_jwks_forced_refresh_at: float = 0.0
-#: Held across the fetch so a burst of concurrent misses collapses into one
-#: outbound request instead of stampeding the endpoint.
-_jwks_lock = asyncio.Lock()
+#: Bot Framework's inbound auth: an RS256 bearer JWT from this issuer, signed
+#: by a key published at this JWKS endpoint, for our app id as audience. The
+#: key cache, the throttled refresh on an unknown `kid` (any caller can name
+#: one in the unverified header) and the fail-closed handling live in core;
+#: the `serviceurl` claim check below stays here, because only Bot Framework
+#: binds a token to a body field.
+#: Past the cache lifetime, keep verifying with the cached keys for this long
+#: if login.botframework.com is unreachable or answers 5xx (never after a 4xx
+#: or a malformed answer): keys rotate over weeks, and an outage there should
+#: not stop approvals.
+_STALE_KEYS_GRACE_SECONDS = 6 * 3600
 
-
-async def _fetch_jwks() -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=10) as client:
-        response = await client.get(_JWKS_URL)
-    response.raise_for_status()
-    result: dict[str, Any] = response.json()
-    return result
+_VERIFIER = SignedBearerVerifier(
+    jwks_url=_JWKS_URL,
+    issuers=(_JWKS_ISSUER,),
+    algorithms=("RS256",),
+    stale_grace_s=_STALE_KEYS_GRACE_SECONDS,
+)
 
 
-async def _get_jwks(*, force_refresh: bool = False) -> dict[str, Any]:
-    global _jwks_cache, _jwks_cache_at, _jwks_forced_refresh_at
-    async with _jwks_lock:
-        now = time.monotonic()
-        if not force_refresh and _jwks_cache and (now - _jwks_cache_at) < _JWKS_CACHE_TTL_SECONDS:
-            return _jwks_cache
-        if (
-            force_refresh
-            and _jwks_forced_refresh_at
-            and (now - _jwks_forced_refresh_at) < _JWKS_FORCED_REFRESH_MIN_INTERVAL_SECONDS
-        ):
-            # Whatever we already have. It may still not hold the requested
-            # kid -- which is fine: the caller's answer to a miss is to fail
-            # closed, and that is the right answer for a made-up kid too.
-            return _jwks_cache
-        _jwks_cache = await _fetch_jwks()
-        _jwks_cache_at = now
-        if force_refresh:
-            _jwks_forced_refresh_at = now
-        return _jwks_cache
-
+#: The claim the Bot Framework signs the activity's service URL in
+#: (botframework-connector: `SERVICE_URL_CLAIM = "serviceurl"`), all lowercase.
+SERVICE_URL_CLAIM: Final = "serviceurl"
 
 #: The only hosts the bot's own access token may ever be sent to. `serviceUrl`
 #: arrives in an UNSIGNED request body (the inbound JWT covers no part of it),
@@ -122,42 +97,10 @@ async def _verify_activity_jwt(token: str, *, app_id: str) -> dict[str, Any] | N
     only the caller holds the request body to compare it against.
     """
     try:
-        header = jwt.get_unverified_header(token)
-    except jwt.PyJWTError:
+        return await _VERIFIER.verify(token, audience=app_id)
+    except SignedBearerRejected as exc:
+        logger.info("rejected a Bot Framework token: %s", exc)
         return None
-    kid = header.get("kid")
-    if not kid:
-        return None
-    try:
-        jwks = await _get_jwks()
-        key_data = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
-        if key_data is None:
-            # The key may have rotated since our cache was built -- refresh
-            # once and retry before giving up.
-            jwks = await _get_jwks(force_refresh=True)
-            key_data = next((k for k in jwks.get("keys", []) if k.get("kid") == kid), None)
-    except (httpx.HTTPError, ValueError):
-        # login.botframework.com timed out, answered 5xx, or answered with
-        # something that is not JSON. `ApprovalChannel.verify_inbound`
-        # promises a bool, and the webhook route does not catch anything, so
-        # letting this out turned a transient Microsoft outage into a 500 with
-        # a traceback instead of the documented "not verified".
-        logger.warning("could not read Bot Framework's JWKS; failing closed", exc_info=True)
-        return None
-    if key_data is None:
-        return None
-    try:
-        public_key = RSAAlgorithm.from_jwk(json.dumps(key_data))
-        claims: dict[str, Any] = jwt.decode(
-            token,
-            key=public_key,  # type: ignore[arg-type]
-            algorithms=["RS256"],
-            audience=app_id,
-            issuer=_JWKS_ISSUER,
-        )
-    except jwt.PyJWTError:
-        return None
-    return claims
 
 
 def render_body(notice: ApprovalNotice) -> list[dict[str, Any]]:
@@ -393,7 +336,7 @@ class TeamsChannel:
         claims = await _verify_activity_jwt(token, app_id=self._app_id)
         if claims is None:
             return False
-        if claims.get("serviceUrl") != body_service_url:
+        if claims.get(SERVICE_URL_CLAIM) != body_service_url:
             logger.warning(
                 "rejected a Teams webhook call whose serviceUrl claim does not match its body"
             )
@@ -492,6 +435,7 @@ class TeamsChannel:
         said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         activity = _activity_base(conv_ref)
         activity["text"] = f"{notice.title}\n\nDecided: {said}."
+        activity["textFormat"] = "plain"
         try:
             await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
         except Exception:
@@ -500,11 +444,33 @@ class TeamsChannel:
     async def say(self, external_id: str, text: str) -> None:
         conv_ref = json.loads(external_id)
         activity = _activity_base(conv_ref)
-        activity["text"] = text
+        # Plain text: Teams would otherwise render markdown, so a link an
+        # agent wrote could show a label that is not where it leads. The
+        # markdown a Copilot answer carries is turned into readable text.
+        activity["text"] = markdown_to_plain(text)
+        activity["textFormat"] = "plain"
         try:
             await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
         except Exception:
             logger.warning("could not send a Teams reply", exc_info=True)
+
+
+_MD_LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)\)")
+_MD_EMPHASIS = re.compile(r"(\*\*|__)(.+?)\1", re.DOTALL)
+_MD_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)[ \t#]*$", re.MULTILINE)
+_MD_BULLET = re.compile(r"^([ \t]*)[*+][ \t]+", re.MULTILINE)
+
+
+def markdown_to_plain(text: str) -> str:
+    """A Copilot answer's markdown as readable plain text: a link shows its
+    real URL (`label (url)`), emphasis markers go, a heading is a plain line,
+    bullets become `- ` and line breaks stay."""
+    text = _MD_LINK.sub(
+        lambda m: f"{m.group(1)} ({m.group(2)})" if m.group(1) else m.group(2), text
+    )
+    text = _MD_EMPHASIS.sub(r"\2", text)
+    text = _MD_HEADING.sub(r"\1", text)
+    return _MD_BULLET.sub(r"\1- ", text)
 
 
 _TOKEN_URL_TEMPLATE = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"

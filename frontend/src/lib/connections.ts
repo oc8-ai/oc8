@@ -37,6 +37,19 @@ export interface Integration {
   capaId: string;
   /** The plugin's requested permissions, for "make available" (Task 22). */
   permissions?: string[];
+  /** Opt-in permissions a person may switch on when signing in. */
+  scopeOptions?: ScopeOption[];
+}
+
+/** Extra permissions a capa offers for its provider's sign-in, off unless
+ *  switched on (e.g. Microsoft 365's "Teams as me"). */
+export interface ScopeOption {
+  key: string;
+  label: string;
+  help: string;
+  scopes: string[];
+  label_translations?: Record<string, string>;
+  help_translations?: Record<string, string>;
 }
 
 export interface Connection {
@@ -62,6 +75,8 @@ export interface Connection {
   /** A credential only: required field keys without a value. */
   incomplete?: string[];
   usedBy?: CredentialUsedBy;
+  /** A sign-in only: the permissions it was granted. */
+  scopes?: string[];
 }
 
 /** What uses a login: departments it is enabled for (or wired to) and
@@ -261,10 +276,19 @@ function useInvalidateConnections() {
 
 export function useStartOAuth() {
   return useMutation({
-    mutationFn: ({ provider, owner }: { provider: OAuthProviderId; owner: Owner }) =>
+    mutationFn: ({
+      provider,
+      owner,
+      scopeOptions = [],
+    }: {
+      provider: OAuthProviderId;
+      owner: Owner;
+      scopeOptions?: string[];
+    }) =>
       api.post<{ authorizationUrl: string }>(`/oauth/${provider}/start`, {
         scopeSet: "tools",
         owner,
+        ...(scopeOptions.length ? { scopeOptions } : {}),
       }),
   });
 }

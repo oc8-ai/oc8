@@ -3178,6 +3178,9 @@ export interface TriggerEventDTO {
   descriptionTranslations: Record<string, string>;
   //: Core polls an outside system for it: the trigger editor gives it a tab.
   polled: boolean;
+  //: Pushed to the capa's webhook (polled is true too): a status line
+  //: speaks of messages arriving, not of checks.
+  pushed?: boolean;
   //: The tool whose fixed login a polled event listens on.
   toolKey: string | null;
   config: TriggerEventConfigField[];

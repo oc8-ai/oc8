@@ -173,6 +173,12 @@ async def test_integrations_lists_connectable_installed_capas(
     assert by_name["microsoft365"]["toolKey"] == "microsoft365"
     assert by_name["odoo_mcp"]["kind"] == "credential"
     assert by_name["odoo_mcp"]["credentialType"] == "odoo_login"
+    # The opt-in permissions a person may switch on when signing in.
+    [teams] = by_name["microsoft365"]["scopeOptions"]
+    assert (teams["key"], teams["label"]) == ("teams_as_me", "Teams as me")
+    assert "ChannelMessage.Read.All" in teams["scopes"]
+    assert teams["label_translations"] == {"de": "Teams als ich"}
+    assert by_name["odoo_mcp"]["scopeOptions"] == []
     assert by_name["odoo_mcp"]["toolKey"] == "odoo"
     assert {f["key"] for f in by_name["odoo_mcp"]["credentialFields"]} == {
         "url",
@@ -353,3 +359,21 @@ async def test_mine_and_organisation_listings_carry_no_token_material(
         assert r.status_code == 200 and r.json()
         for needle in ("at1", "rt1", "oauth/", "secretRef", "accessSecretRef"):
             assert needle not in r.text
+
+
+async def test_a_sign_in_lists_the_permissions_it_was_granted(
+    app_session: AppSessionFactory,
+) -> None:
+    """Names only: a reconnect keeps the optional permissions already on."""
+    tenant = uuid.uuid4()
+    await member(app_session, tenant, "anna@acme.test", name="Anna")
+    anna = await member(app_session, tenant, "anna2@acme.test", name="Anna 2")
+    mine = await oauth_row(app_session, tenant, owner=anna, label="anna2@acme.test")
+    async with app_session(tenant) as db:
+        row = await db.get(m.OAuthConnection, mine)
+        assert row is not None
+        row.scopes = ["User.Read", "Chat.ReadWrite"]
+    async with api() as c:
+        r = await c.get("/api/v1/connections/mine", headers=headers(tenant, "anna2@acme.test"))
+    assert r.status_code == 200, r.text
+    assert r.json()[0]["scopes"] == ["User.Read", "Chat.ReadWrite"]

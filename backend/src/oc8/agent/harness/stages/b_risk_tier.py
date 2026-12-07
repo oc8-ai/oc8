@@ -55,6 +55,9 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "search_memory",
         "render_component",
         "request_decision",
+        # Tells the run's own person inside oc8 and their bound messengers;
+        # oc8 picks the recipient, so it needs no approval of its own.
+        "notify_owner",
         "read_reference_file",
         "read_instruction_file",
         "read_run_file",

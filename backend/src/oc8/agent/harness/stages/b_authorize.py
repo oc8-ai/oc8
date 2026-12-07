@@ -179,7 +179,7 @@ def authorize(
         )
     if tc.name == "ask_user":
         return Decision(Effect.ALLOW)
-    if tc.name in ("write_output_file", "request_decision"):
+    if tc.name in ("write_output_file", "request_decision", "notify_owner"):
         # Like ask_user: neither belongs to a connection, so the frame has
         # nothing to decide them against. Falling through used to DENY them
         # with "no grant for <connection>" -- which nothing enforced, so the

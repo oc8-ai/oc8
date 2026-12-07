@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from typing import Annotated
 from urllib.parse import urlparse
 
@@ -394,6 +395,17 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:8080,http://localhost:8081,http://localhost:8082"
 
+    #: Proxies whose `X-Forwarded-For` is believed, as comma-separated
+    #: addresses or CIDRs (e.g. "172.16.0.0/12,10.0.0.0/8"). Empty (the
+    #: default) believes no one: the client address is the socket peer.
+    #: Only rate limits read it (`oc8.api.deps.client_address`), never
+    #: authentication.
+    trusted_proxies: str = ""
+    #: How many trusted proxies stand in front of the backend, the nearest
+    #: included: 1 for the bundled Caddy alone, 2 with a load balancer that
+    #: appends to `X-Forwarded-For` in front of it.
+    trusted_proxy_hops: int = 1
+
     # Model Router
     ollama_base_url: str = "http://localhost:11434"
     anthropic_api_key: str = ""
@@ -574,6 +586,19 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def trusted_proxy_networks(self) -> list[IPv4Network | IPv6Network]:
+        """`trusted_proxies` parsed; an entry that is no address or network
+        is skipped (and so trusts nothing)."""
+        out: list[IPv4Network | IPv6Network] = []
+        for raw in self.trusted_proxies.split(","):
+            if raw.strip():
+                try:
+                    out.append(ip_network(raw.strip(), strict=False))
+                except ValueError:
+                    continue
+        return out
 
     @property
     def provider_max_tokens_map(self) -> dict[str, int]:

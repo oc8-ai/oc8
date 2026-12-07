@@ -223,6 +223,14 @@ app.kubernetes.io/component: {{ .component }}
 - name: OC8_MODEL_STREAM_STALL_SECONDS
   value: {{ .Values.oc8.modelStreamStallSeconds | quote }}
 {{- end }}
+{{- if .Values.oc8.trustedProxies }}
+- name: OC8_TRUSTED_PROXIES
+  value: {{ .Values.oc8.trustedProxies | quote }}
+{{- end }}
+{{- if .Values.oc8.trustedProxyHops }}
+- name: OC8_TRUSTED_PROXY_HOPS
+  value: {{ .Values.oc8.trustedProxyHops | quote }}
+{{- end }}
 {{- with .Values.oc8.extraEnv }}
 {{ toYaml . }}
 {{- end }}

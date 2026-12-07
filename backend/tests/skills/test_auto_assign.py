@@ -585,6 +585,7 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
             [f"{kind} (Google Workspace)" for kind in _KINDS]
             + list(_FILES.values())
             + list(_OUTLOOK.values())
+            + list(_OWN["microsoft365"].values())
         )
         # Their files land where the shared source's own folders say.
         assert sorted(s.definition.reference_root or "" for s in loaded) == sorted(
@@ -594,12 +595,14 @@ async def test_both_office_capas_ship_their_own_rows_and_an_agent_gets_one_per_t
             ]
             + ["microsoft365/skills/onedrive-files"]
             + [f"microsoft365/skills/{slug}" for slug in _OUTLOOK]
+            + [f"microsoft365/skills/{slug}" for slug in _OWN["microsoft365"]]
         )
         loaded = await load_assigned_skills(db, agent=only_ms, tenant_id=tenant)
         assert sorted(s.name for s in loaded) == sorted(
             [f"{kind} (Microsoft 365)" for kind in _KINDS]
             + [_FILES["microsoft365"]]
             + list(_OUTLOOK.values())
+            + list(_OWN["microsoft365"].values())
         )
 
 
@@ -613,12 +616,57 @@ _FILES = {
 _OUTLOOK = {
     "outlook-attachments": "Work with Outlook attachments",
     "outlook-clean-up": "Tidy up an Outlook mailbox",
+    "outlook-deadlines": "Watch deadlines in Outlook mail",
     "outlook-follow-up": "Follow up on sent Outlook mail",
     "outlook-meeting-reply": "Answer a meeting request in Outlook",
     "outlook-reply": "Reply in Outlook",
     "outlook-thread-summary": "Summarise an Outlook thread",
     "outlook-triage": "Triage Outlook mail",
 }
+
+#: The other auto skills a capa ships for its own tools (slug -> name).
+_OWN = {
+    "microsoft365": {"teams-as-me": "Write in Teams as the person"},
+    "teams": {
+        "answer-in-teams": "Answer in Teams",
+        "summarise-a-channel": "Summarise a Teams channel",
+        "post-an-update": "Post an update in Teams",
+        "hand-off-to-a-person": "Hand off to a person in Teams",
+    },
+}
+
+
+async def test_the_teams_capa_s_skills_reach_an_agent_holding_its_tools(
+    app_session: AppSessionFactory,
+) -> None:
+    """The Teams skills are auto skills of the `teams` connection: an agent
+    with those tools gets all four, one without them none."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _enable_real_capa(db, tenant, "teams")
+        dept = m.Department(tenant_id=tenant, name="Chat", frame={"tools": {"teams": _RW}})
+        bare = m.Department(tenant_id=tenant, name="Bare", frame={})
+        db.add_all([dept, bare])
+        await db.flush()
+        agents = [
+            m.Agent(
+                tenant_id=tenant,
+                department_id=d.id,
+                name=d.name,
+                status="idle",
+                narrowing={},
+                definition={},
+                presentation={},
+            )
+            for d in (dept, bare)
+        ]
+        db.add_all(agents)
+        await db.flush()
+        loaded = await load_assigned_skills(db, agent=agents[0], tenant_id=tenant)
+        assert sorted((s.name, s.definition.reference_root) for s in loaded) == sorted(
+            (name, f"teams/skills/{slug}") for slug, name in _OWN["teams"].items()
+        )
+        assert await load_assigned_skills(db, agent=agents[1], tenant_id=tenant) == []
 
 
 async def test_an_admin_edit_does_not_reach_auto_assigned_agents(

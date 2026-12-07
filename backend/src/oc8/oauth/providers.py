@@ -39,6 +39,12 @@ class OAuthProvider:
 #: What connecting a Microsoft account asks for (delegated, incremental on top
 #: of sign-in's openid/email/profile). Organisation-wide app-only access stays
 #: the admin's own app registration (client_credentials).
+#:
+#: Scopes are asked for only at connect: a refresh sends none and keeps what
+#: the person consented to. Anything beyond this set (above all a scope that
+#: needs an administrator's consent, which would stop a whole organisation
+#: from connecting) is an opt-in a capa declares (`optional_scopes` of its
+#: `oauth_provision`) and a person switches on when connecting.
 MICROSOFT_TOOL_SCOPES: Final = (
     "openid",
     "email",

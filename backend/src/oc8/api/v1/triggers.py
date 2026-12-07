@@ -303,6 +303,7 @@ async def list_trigger_events(db: DbSession, principal: CurrentPrincipal) -> lis
                 description=event.description,
                 description_translations=_translations(i18n, event.description),
                 polled=event.polled,
+                pushed=event.pushed,
                 tool_key=tool_key,
                 editor_label=event.editor_label,
                 editor_label_translations=_translations(i18n, event.editor_label),

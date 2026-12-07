@@ -19,4 +19,5 @@ only = [
     "word_get_text", "word_replace_text", "excel_read_range", "excel_write_range", "excel_append_row",
     "excel_list_worksheets", "teams_list_channels", "teams_list_chats",
     "contacts_search", "contacts_get", "powerpoint_get_text", "powerpoint_replace_file",
+    "teams_my_chats", "teams_read_my_chat", "teams_my_teams", "teams_read_channel_as_me", "teams_send_chat_as_me", "teams_post_channel_as_me",
 ]

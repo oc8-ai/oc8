@@ -20,6 +20,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
+from oc8.net import signed_bearer
+
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -43,19 +45,12 @@ def _plugin_path() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_jwks_cache() -> Iterator[None]:
-    """`_jwks_cache`/`_jwks_cache_at`/`_jwks_forced_refresh_at` are
-    module-level mutable state; without resetting them, one test's cached keys
-    -- or its spent forced-refresh budget -- would leak into the next."""
-    import channel.channel as channel_module
-
-    def _reset() -> None:
-        channel_module._jwks_cache = {}
-        channel_module._jwks_cache_at = 0.0
-        channel_module._jwks_forced_refresh_at = 0.0
-
-    _reset()
+    """The key cache and its refresh budget are process-wide state in core's
+    signed-bearer verifier; without resetting them, one test's cached keys --
+    or its spent forced-refresh budget -- would leak into the next."""
+    signed_bearer.clear_key_cache()
     yield
-    _reset()
+    signed_bearer.clear_key_cache()
 
 
 def _keypair() -> rsa.RSAPrivateKey:
@@ -92,7 +87,7 @@ def _token_for(
         "exp": now + exp_delta,
     }
     if service_url is not None:
-        payload["serviceUrl"] = service_url
+        payload["serviceurl"] = service_url
     return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
 
 
@@ -104,12 +99,10 @@ def _body(service_url: str | None = _SERVICE_URL) -> bytes:
 
 
 def _install_jwks(monkeypatch: pytest.MonkeyPatch, jwks: dict[str, Any]) -> None:
-    import channel.channel as channel_module
-
-    async def fake_fetch() -> dict[str, Any]:
+    async def fake_fetch(url: str, *, timeout_s: float) -> dict[str, Any]:
         return jwks
 
-    monkeypatch.setattr(channel_module, "_fetch_jwks", fake_fetch)
+    monkeypatch.setattr(signed_bearer, "_fetch_json", fake_fetch)
 
 
 @pytest.mark.asyncio
@@ -125,7 +118,7 @@ async def test_a_validly_signed_token_verifies(monkeypatch: pytest.MonkeyPatch) 
     assert claims is not None
     # The CLAIMS come back, not a bool: verify_inbound has to compare the
     # token's own serviceUrl against the (unsigned) Activity body's.
-    assert claims["serviceUrl"] == _SERVICE_URL
+    assert claims["serviceurl"] == _SERVICE_URL
 
 
 @pytest.mark.asyncio
@@ -176,19 +169,18 @@ async def test_an_unknown_key_id_refreshes_once_then_fails_closed(
 ) -> None:
     """A `kid` the cached JWKS has never seen retries once (the key may have
     rotated since the cache was built) before giving up."""
-    import channel.channel as channel_module
     from channel.channel import _verify_activity_jwt
 
     key = _keypair()
     jwks = {"keys": [_jwk_for(key, kid="k1")]}
     fetch_calls = 0
 
-    async def counting_fetch() -> dict[str, Any]:
+    async def counting_fetch(url: str, *, timeout_s: float) -> dict[str, Any]:
         nonlocal fetch_calls
         fetch_calls += 1
         return jwks
 
-    monkeypatch.setattr(channel_module, "_fetch_jwks", counting_fetch)
+    monkeypatch.setattr(signed_bearer, "_fetch_json", counting_fetch)
     token = _token_for(key, kid="never-published", audience="app-1")
 
     assert await _verify_activity_jwt(token, app_id="app-1") is None
@@ -204,19 +196,18 @@ async def test_repeated_unknown_key_ids_cannot_drive_a_fetch_per_request(
     limit -- make oc8 issue one outbound HTTPS GET to login.botframework.com
     for every request they send, TTL or no TTL. The second call here must
     reuse what the first already fetched."""
-    import channel.channel as channel_module
     from channel.channel import _verify_activity_jwt
 
     key = _keypair()
     jwks = {"keys": [_jwk_for(key, kid="k1")]}
     fetch_calls = 0
 
-    async def counting_fetch() -> dict[str, Any]:
+    async def counting_fetch(url: str, *, timeout_s: float) -> dict[str, Any]:
         nonlocal fetch_calls
         fetch_calls += 1
         return jwks
 
-    monkeypatch.setattr(channel_module, "_fetch_jwks", counting_fetch)
+    monkeypatch.setattr(signed_bearer, "_fetch_json", counting_fetch)
     token = _token_for(key, kid="never-published", audience="app-1")
 
     assert await _verify_activity_jwt(token, app_id="app-1") is None
@@ -231,20 +222,19 @@ async def test_a_forced_refresh_is_allowed_again_once_the_interval_has_passed(
 ) -> None:
     """The floor must not turn into a permanent block: a key really rotating
     half an hour after someone probed us has to still be picked up."""
-    import channel.channel as channel_module
     from channel.channel import _verify_activity_jwt
 
     key = _keypair()
     jwks = {"keys": [_jwk_for(key, kid="k1")]}
     fetch_calls = 0
 
-    async def counting_fetch() -> dict[str, Any]:
+    async def counting_fetch(url: str, *, timeout_s: float) -> dict[str, Any]:
         nonlocal fetch_calls
         fetch_calls += 1
         return jwks
 
     class _Clock:
-        """Stands in for the `time` MODULE inside channel.channel only --
+        """Stands in for the `time` MODULE inside the verifier only --
         patching the real `time.monotonic` would move the clock for asyncio
         and pytest too."""
 
@@ -254,14 +244,14 @@ async def test_a_forced_refresh_is_allowed_again_once_the_interval_has_passed(
             return self.now
 
     clock = _Clock()
-    monkeypatch.setattr(channel_module, "_fetch_jwks", counting_fetch)
-    monkeypatch.setattr(channel_module, "time", clock)
+    monkeypatch.setattr(signed_bearer, "_fetch_json", counting_fetch)
+    monkeypatch.setattr(signed_bearer, "time", clock)
     token = _token_for(key, kid="never-published", audience="app-1")
 
     assert await _verify_activity_jwt(token, app_id="app-1") is None
     assert fetch_calls == 2
 
-    clock.now += channel_module._JWKS_FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
+    clock.now += signed_bearer.FORCED_REFRESH_MIN_INTERVAL_SECONDS + 1
     assert await _verify_activity_jwt(token, app_id="app-1") is None
     assert fetch_calls == 3, "past the interval, a genuine rotation must still be fetched"
 
@@ -274,15 +264,14 @@ async def test_an_unreachable_jwks_endpoint_fails_closed_rather_than_raising(
     (api/v1/channels.py) wraps the call in no try/except at all -- so an httpx
     error escaping from here turned a transient login.botframework.com outage
     into a 500 with a traceback instead of the documented "not verified"."""
-    import channel.channel as channel_module
     from channel.channel import TeamsChannel, _verify_activity_jwt
 
     key = _keypair()
 
-    async def failing_fetch() -> dict[str, Any]:
+    async def failing_fetch(url: str, *, timeout_s: float) -> dict[str, Any]:
         raise httpx.ConnectError("login.botframework.com is unreachable")
 
-    monkeypatch.setattr(channel_module, "_fetch_jwks", failing_fetch)
+    monkeypatch.setattr(signed_bearer, "_fetch_json", failing_fetch)
     token = _token_for(key, kid="k1", audience="app-1")
 
     assert await _verify_activity_jwt(token, app_id="app-1") is None
@@ -298,19 +287,19 @@ async def test_an_unreachable_jwks_endpoint_fails_closed_rather_than_raising(
 async def test_a_jwks_endpoint_answering_5xx_fails_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`_fetch_jwks`'s own `raise_for_status()`, from inside the fetch."""
+    """The fetch's own `raise_for_status()`, from inside the fetch."""
     import channel.channel as channel_module
     from channel.channel import _verify_activity_jwt
 
     key = _keypair()
 
-    async def failing_fetch() -> dict[str, Any]:
+    async def failing_fetch(url: str, *, timeout_s: float) -> dict[str, Any]:
         request = httpx.Request("GET", channel_module._JWKS_URL)
         raise httpx.HTTPStatusError(
             "503", request=request, response=httpx.Response(503, request=request)
         )
 
-    monkeypatch.setattr(channel_module, "_fetch_jwks", failing_fetch)
+    monkeypatch.setattr(signed_bearer, "_fetch_json", failing_fetch)
     token = _token_for(key, kid="k1", audience="app-1")
 
     assert await _verify_activity_jwt(token, app_id="app-1") is None
@@ -353,7 +342,7 @@ async def test_verify_inbound_delegates_the_bearer_token_to_jwt_verification(
     async def fake_verify(token: str, *, app_id: str) -> dict[str, Any]:
         seen["token"] = token
         seen["app_id"] = app_id
-        return {"serviceUrl": _SERVICE_URL}
+        return {"serviceurl": _SERVICE_URL}
 
     monkeypatch.setattr(channel_module, "_verify_activity_jwt", fake_verify)
     channel = TeamsChannel(app_id="app-1", app_password="pw")
@@ -380,6 +369,38 @@ async def test_verify_inbound_accepts_a_token_whose_service_url_matches_the_body
         headers={"Authorization": f"Bearer {token}"}, body=_body()
     )
     assert verified is True
+
+
+def _real_shape_token(key: rsa.RSAPrivateKey, *, service_url_claim: str) -> str:
+    """A token as the Bot Framework sends it: `serviceurl` lowercase, with
+    `nbf` and `exp`."""
+    now = int(time.time())
+    claims = {
+        service_url_claim: _SERVICE_URL,
+        "nbf": now - 5,
+        "exp": now + 3600,
+        "iss": "https://api.botframework.com",
+        "aud": "app-1",
+    }
+    return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "k1"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("claim", "accepted"), [("serviceurl", True), ("serviceUrl", False)])
+async def test_verify_inbound_reads_the_lowercase_serviceurl_claim_only(
+    monkeypatch: pytest.MonkeyPatch, claim: str, accepted: bool
+) -> None:
+    from channel.channel import TeamsChannel
+
+    key = _keypair()
+    _install_jwks(monkeypatch, {"keys": [_jwk_for(key, kid="k1")]})
+    token = _real_shape_token(key, service_url_claim=claim)
+    channel = TeamsChannel(app_id="app-1", app_password="pw")
+
+    verified = await channel.verify_inbound(
+        headers={"Authorization": f"Bearer {token}"}, body=_body()
+    )
+    assert verified is accepted
 
 
 @pytest.mark.asyncio
@@ -474,3 +495,9 @@ async def test_post_and_put_refuse_a_service_url_off_the_allowlist() -> None:
         await channel._post("https://evil.example.com", "conv-1", {"type": "message"})
     with pytest.raises(ValueError, match="refusing to send"):
         await channel._put("https://evil.example.com", "conv-1", "act-1", {"type": "message"})
+
+
+def test_the_verifier_keeps_stale_keys_six_hours_on_an_outage() -> None:
+    import channel.channel as channel_module
+
+    assert channel_module._VERIFIER.stale_grace_s == 6 * 3600

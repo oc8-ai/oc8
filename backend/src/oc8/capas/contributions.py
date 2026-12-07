@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from oc8.channels.base import ChannelFactory
     from oc8.events.sources import Poller, RegisteredPoller
+    from oc8.events.webhooks import Parse, Route, Verify, WebhookSource
     from oc8.knowledge.access import AccessVerifier, PrincipalResolver
     from oc8.knowledge.connectors.base import Connector
     from oc8.knowledge.vector_indexes.base import VectorIndex
@@ -55,6 +56,9 @@ class PluginContributions:
         self.hooks: dict[str, Callable[..., object]] = {}
         # event type -> the poller core calls for it (`oc8.events.sources`).
         self.pollers: dict[str, RegisteredPoller] = {}
+        # event type -> the source a pushed event is verified and parsed by
+        # (`oc8.events.webhooks`).
+        self.webhook_sources: dict[str, WebhookSource] = {}
         self.trigger_options: dict[str, Callable[..., object]] = {}
         # connector type id -> who a person is for that connector's sources.
         self.principal_resolvers: dict[str, PrincipalResolver] = {}
@@ -202,6 +206,61 @@ class PluginContributions:
             raise ValueError("a poller's check must be callable")
         self.pollers[event_type] = RegisteredPoller(poller, credential_type, merge, match, check)
 
+    def add_webhook_source(
+        self,
+        event_type: str,
+        verify: Verify,
+        parse: Parse,
+        *,
+        credential_type: str,
+        merge: Callable[..., Any] | None = None,
+        match: Callable[..., Any] | None = None,
+        check: Callable[..., Any] | None = None,
+        routing_field: str = "",
+        route: Route | None = None,
+    ) -> None:
+        """A source for an event this plugin declares as a webhook in its
+        manifest (`[[plugin.triggers]]` with `webhook = true`): the outside
+        system pushes it to `POST /api/v1/events/{plugin}/webhook/{tenant_id}`
+        and cannot be polled. Its source is the plugin's name.
+
+        `verify(headers, body, credential) -> bool` (sync or async; a sync
+        one runs in a thread) says whether a call was signed for the login
+        `credential` (its fields, secrets resolved), of `credential_type`.
+        Core tries the organisation's own logins of that type -- never a
+        person's -- and refuses a call that more than one verifies. It must
+        fail closed: anything it cannot check is False.
+
+        `routing_field` and `route(headers, body) -> str | None` go
+        together: a plain, non-secret field of the login type (an app id)
+        and how to read the value a call claims for it without verifying.
+        Core then verifies only the one login with that value, keeps the
+        value unique among the organisation's logins of the type, and can
+        refuse unroutable calls cheaply while the organisation is under
+        attack (`oc8.events.webhooks`). Declare it whenever the call names
+        whom it is for.
+
+        `parse(body, credential) -> list[PolledEvent]` (sync or async) turns
+        a verified body into events with a stable `delivery_id`, the payload
+        and summary a poller would yield. `merge`, `match` and `check` mean
+        what they mean for `add_poller`: a trigger listens on the login that
+        verified, and each event goes to the first of an agent's triggers
+        whose settings `match` it."""
+        from oc8.events.webhooks import make_source
+
+        if not event_type:
+            raise ValueError("a webhook source needs the event type it serves")
+        self.webhook_sources[event_type] = make_source(
+            verify,
+            parse,
+            credential_type=credential_type,
+            merge=merge,
+            match=match,
+            check=check,
+            routing_field=routing_field,
+            route=route,
+        )
+
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:
         """The choices of a trigger setting that names `options_from = name`
         in this plugin's manifest: `async source(login_fields) -> [{"value":
@@ -291,6 +350,13 @@ def pollers_for(plugin_id: str) -> dict[str, RegisteredPoller]:
     use one is `oc8.events.sources.polled_event_spec`'s job."""
     entry = _catalogue.get(plugin_id)
     return dict(entry.pollers) if entry is not None else {}
+
+
+def webhook_sources_for(plugin_id: str) -> dict[str, WebhookSource]:
+    """Webhook sources contributed by ONE plugin, by event type. Whether a
+    tenant may use one is `oc8.events.webhooks.accept`'s job."""
+    entry = _catalogue.get(plugin_id)
+    return dict(entry.webhook_sources) if entry is not None else {}
 
 
 def forget(plugin_id: str) -> None:

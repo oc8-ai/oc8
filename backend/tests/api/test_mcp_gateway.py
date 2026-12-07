@@ -337,6 +337,7 @@ async def test_tools_list_hides_what_the_frame_forbids(
     # go quiet about something a person needs to decide.
     core = {
         "request_decision",
+        "notify_owner",
         "search_knowledge",
         "search_memory",
         "memory_write",

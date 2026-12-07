@@ -237,6 +237,7 @@ WRITING_CONTROL_TOOLS: frozenset[str] = frozenset(
         "enter_agent_mode",
         "decide_approval",
         "request_decision",
+        "notify_owner",
         "ask_user",
         "run_shell",
         "run_program",

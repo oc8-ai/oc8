@@ -153,7 +153,7 @@ async def _guarded(db: AsyncSession, what: str, hook: Callable[[], Awaitable[Non
         logger.warning("notifications: could not notify about %s", what, exc_info=True)
 
 
-async def _seat_holders(
+async def seat_holders(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
@@ -190,7 +190,7 @@ async def on_board_created(
     async def _hook() -> None:
         agent = await db.get(m.Agent, board.agent_id) if board.agent_id else None
         body = f"{board.title} · {agent.name}" if agent is not None else board.title
-        members = await _seat_holders(
+        members = await seat_holders(
             db, tenant_id=board.tenant_id, department_id=board.department_id
         )
         await notify(
@@ -223,7 +223,7 @@ async def on_run_failed(db: AsyncSession, run: m.AgentRun) -> None:
         members = (
             [person]
             if person is not None
-            else await _seat_holders(
+            else await seat_holders(
                 db, tenant_id=run.tenant_id, department_id=agent.department_id, agent_manage=True
             )
         )
@@ -275,8 +275,12 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         body: Localized = (name, name) if name else ("Someone", "Jemand")
         if approval.status == "approved":
             title: Localized = (f"Approved: {approval.title}", f"Genehmigt: {approval.title}")
+            # What push and an uncleared messenger get: the request's title
+            # can quote whatever the agent wrote.
+            neutral = "Genehmigt: eine Anfrage"
         else:
             title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
+            neutral = "Abgelehnt: eine Anfrage"
         session_id = (run.context or {}).get("chat_session_id")
         # A chat lives in the Copilot page (`frontend/src/routes/copilot.tsx`).
         link = (
@@ -292,6 +296,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             body=body,
             link=link,
             classification=_classification_of(approval),
+            neutral_text=neutral,
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)

@@ -168,6 +168,8 @@ type = "mail.received"          # the event type; its source is the capa's name
 label = "New email"
 description = "Starts the agent when a new mail arrives ..."
 polled = true                   # core polls for it through this capa's poller
+                                # or `webhook = true`: pushed to POST /api/v1/events/{capa}/webhook/{tenant_id},
+                                # verified and parsed by `contrib.add_webhook_source`
 editor_label = "On new email"   # the trigger editor's tab; `label` when empty
 
 [[plugin.triggers.config]]      # at most 16 settings

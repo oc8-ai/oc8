@@ -3,6 +3,7 @@ hires with exactly the skills it ships."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import polib
@@ -22,6 +23,7 @@ SKILLS = [
     "Daily summary",
     "Write in my style",
     "File a mail",
+    "Track deadlines",
 ]
 
 
@@ -63,9 +65,48 @@ def test_the_scheduled_runs_name_their_skills() -> None:
     template = _manifest("personal_mail_assistant").agent_template
     assert template is not None
     crons = [t for t in template.triggers if t.kind == "cron"]
-    assert [t.cron_expression for t in crons] == ["0 6 * * 1-5", "30 6 * * 1-5"]
+    assert [t.cron_expression for t in crons] == ["0 6 * * 1-5", "30 6 * * 1-5", "0 8,14 * * 1-5"]
     assert "Daily summary" in crons[0].task_text
     assert "Follow up" in crons[1].task_text
+    assert "Track deadlines" in crons[2].task_text
+    # A reminder reaches the owner now, not when they next open the agent.
+    assert "notify_owner" in crons[2].task_text
+
+
+def test_the_deadline_skill_is_tool_neutral_and_wired_into_the_assistant() -> None:
+    """Deadlines are found on intake, checked twice a workday, and the
+    unsure ones reach the owner in the daily summary."""
+    pack = _manifest("mail_skills").skill_pack
+    assert pack is not None
+    skills = {s.name: s for s in pack.skills}
+    skill = skills["Track deadlines"]
+    assert skill.category == "mail"
+    assert skill.reference_root == "skills/track-deadlines"
+    assert 1500 <= len(skill.instruction.encode()) <= 3000
+    # Tool-neutral: no tool of any one mailbox is named.
+    assert not re.search(r"\b(?:mail|gmail)_[a-z_]+\(", skill.instruction)
+    for word in (
+        "bis 12.12.",
+        "by end of week",
+        "Angebot gilt 14 Tage",
+        "possible",
+        "overdue",
+        "notify_owner",
+        # One list, found with a fixed query, so recall stays small.
+        "Frist offen / deadline open",
+        "as ONE list",
+        # A draft is no answer; a holiday counts only when known.
+        "A draft is no answer",
+        "if you know it is one",
+    ):
+        assert word in skill.instruction, word
+    assert "Possible deadlines" in skills["Daily summary"].instruction
+    template = _manifest("personal_mail_assistant").agent_template
+    assert template is not None
+    assert '"Track deadlines"' in template.mission
+    assert "notify_owner" in template.mission
+    events = [t for t in template.triggers if t.kind == "event"]
+    assert events and all("deadline" in t.task_text for t in events)
 
 
 # What reaches other people, per mailbox kind: these wait for the owner.

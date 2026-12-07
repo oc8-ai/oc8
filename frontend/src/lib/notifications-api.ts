@@ -7,12 +7,14 @@ export type NotificationKind =
   | "board.available"
   | "run.failed"
   | "approval.decided"
+  | "agent.message"
   | "batch.finished";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "board.available",
   "run.failed",
   "approval.decided",
+  "agent.message",
   "batch.finished",
 ];
 

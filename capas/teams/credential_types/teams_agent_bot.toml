@@ -1,0 +1,34 @@
+# One Teams bot: the Azure bot registration's app id, its client secret and
+# the Microsoft Entra tenant it is registered in (single-tenant). Not the
+# `teams_bot` type of the teams_approvals capa: credential type names are one
+# namespace, and this login is checked and used differently (Graph as well as
+# the Bot Framework).
+#
+# `app_id` is the routing field of the webhook (events/source.py): a call
+# names the app id it is for, and core verifies only the login with that app
+# id. It is unique among an organisation's logins of this type.
+name = "teams_agent_bot"
+display_name = "Teams bot"
+validate_entry_point = "credential:validate_teams_bot"
+
+[[fields]]
+key = "app_id"
+label = "Microsoft App ID"
+kind = "text"
+required = true
+placeholder = "00000000-0000-0000-0000-000000000000"
+help = "The Azure Bot resource -> Configuration -> Microsoft App ID (a GUID). It is also the bot id in the Teams app package. Use a bot of its own, not the one of Teams approvals."
+
+[[fields]]
+key = "app_password"
+label = "Client secret"
+kind = "password"
+help = "Entra ID -> App registrations -> the bot's app -> Certificates & secrets -> New client secret: its value. Anyone with it can act as the bot: paste it only here."
+
+[[fields]]
+key = "tenant_id"
+label = "Tenant ID"
+kind = "text"
+required = true
+placeholder = "00000000-0000-0000-0000-000000000000"
+help = "The Directory (tenant) ID of your Microsoft Entra organisation. The bot registration must be single-tenant, in Microsoft's public cloud (GCC, GCC High, DoD and 21Vianet are not supported)."

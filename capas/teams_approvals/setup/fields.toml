@@ -1,5 +1,5 @@
 title = "Connect Teams"
-description = "The Azure Bot registration's App ID and password. Never leaves the secret store unencrypted."
+description = "The Azure Bot registration's App ID and password. Never leaves the secret store unencrypted. Use an Azure Bot of its own for approvals, not the one an agent's Teams tools (the teams capa) use: a bot has one messaging endpoint."
 submit_label = "Save & test"
 
 [[fields]]

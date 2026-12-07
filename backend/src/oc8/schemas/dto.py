@@ -2104,6 +2104,9 @@ class TriggerEventDTO(CamelModel):
     description_translations: dict[str, str] = {}
     #: Core polls an outside system for it; the trigger editor gives it a tab.
     polled: bool = False
+    #: Pushed to the capa's webhook instead of polled (`polled` is true too):
+    #: the status line speaks of messages, not checks.
+    pushed: bool = False
     #: For a polled event: the tool key whose fixed login the trigger listens
     #: on (`AgentToolAccess.tool_key`); None otherwise.
     tool_key: str | None = None
@@ -2343,6 +2346,9 @@ class ConnectableIntegrationDTO(CamelModel):
     capa_id: str
     #: What making it available grants (the plugin's requested permissions).
     permissions: list[str] = []
+    #: Opt-in permissions a person may switch on when connecting their own
+    #: account: `{key, label, help, scopes}` (`StartOAuthRequest.scope_options`).
+    scope_options: list[dict[str, Any]] = []
 
 
 class ConnectionDTO(CamelModel):
@@ -2370,6 +2376,9 @@ class ConnectionDTO(CamelModel):
     #: A credential only: required field keys without a value.
     incomplete: list[str] = []
     used_by: ConnectionUsedByDTO = ConnectionUsedByDTO()
+    #: A sign-in only: the permissions it was granted (names, not tokens), so
+    #: a reconnect can keep the optional ones already switched on.
+    scopes: list[str] = []
 
 
 class CredentialCheckDTO(CamelModel):
@@ -2859,7 +2868,9 @@ class UnreadCountDTO(CamelModel):
 
 
 class NotificationSettingDTO(CamelModel):
-    kind: Literal["board.available", "run.failed", "approval.decided", "batch.finished"]
+    kind: Literal[
+        "board.available", "run.failed", "approval.decided", "agent.message", "batch.finished"
+    ]
     push_enabled: bool = True
     messenger_enabled: bool = True
 

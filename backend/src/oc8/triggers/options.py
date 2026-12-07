@@ -24,6 +24,7 @@ against the declaration, never against this list.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 import uuid
@@ -54,7 +55,8 @@ FAILURE_TTL_SECONDS: float = 30.0
 _LABEL_MAX = 200
 _CACHE_MAX = 500
 
-#: `async (login_fields) -> [{"value": str, "label": str}, ...]`.
+#: `async (login_fields) -> [{"value": str, "label": str}, ...]`. A source
+#: that declares a `tenant_id` keyword is also told the organisation asking.
 OptionSource = Callable[[dict[str, str]], Awaitable[Any]]
 
 
@@ -139,6 +141,16 @@ class Question:
     cache_key: tuple[Any, ...]
     value_max: int
     name: str
+    #: The organisation asking; handed to a source that declares a
+    #: `tenant_id` keyword (its own state, kept per organisation).
+    tenant_id: uuid.UUID | None = None
+
+
+def _takes_tenant(fn: Callable[..., Any]) -> bool:
+    try:
+        return "tenant_id" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 async def prepare(
@@ -224,6 +236,7 @@ async def _question(
         cache_key=cache_key,
         value_max=TRIGGER_LIST_ITEM_MAX if declared.kind == "list" else TRIGGER_CONFIG_VALUE_MAX,
         name=f"{spec.source}/{declared.options_from}",
+        tenant_id=tenant_id,
     )
 
 
@@ -234,9 +247,12 @@ async def ask(question: Question) -> SettingOptions:
     `FAILURE_TTL_SECONDS` so an editor opened again does not hammer a source
     that is down."""
     try:
-        raw = await asyncio.wait_for(
-            question.source(question.login), timeout=OPTIONS_TIMEOUT_SECONDS
+        asked = (
+            question.source(question.login, tenant_id=question.tenant_id)  # type: ignore[call-arg]
+            if question.tenant_id is not None and _takes_tenant(question.source)
+            else question.source(question.login)
         )
+        raw = await asyncio.wait_for(asked, timeout=OPTIONS_TIMEOUT_SECONDS)
         result = bounded(raw, value_max=question.value_max)
         ttl = OPTIONS_TTL_SECONDS
     except Exception as exc:  # the editor falls back to a typed value

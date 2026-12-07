@@ -23,6 +23,12 @@ from oc8.realtime.bus import get_event_bus
 
 logger = logging.getLogger(__name__)
 
+#: The most sensitive content a push notification carries. A push payload is
+#: shown on a lock screen and relayed by the browser vendor's push service:
+#: above this, push gets a neutral title and no body.
+PUSH_CEILING = "internal"
+_NEUTRAL_PUSH = "Neue Benachrichtigung in oc8"
+
 
 async def deliver(
     *,
@@ -33,6 +39,9 @@ async def deliver(
     body: tuple[str, str],
     link: str,
     classification: str,
+    messenger_text: str | None = None,
+    neutral_text: str | None = None,
+    push_body: str | None = None,
 ) -> None:
     members = list(member_ids)
     title_de, body_de = title[1], body[1]
@@ -79,7 +88,13 @@ async def deliver(
                     db,
                     tenant_id=tenant_id,
                     member_ids=push_to,
-                    payload={"title": title_de, "body": body_de, "url": link},
+                    payload=_push_payload(
+                        title_de,
+                        body_de if push_body is None else push_body,
+                        link,
+                        classification,
+                        neutral_text,
+                    ),
                 )
         except Exception:
             logger.warning("notification push failed (kind=%s)", kind, exc_info=True)
@@ -90,11 +105,23 @@ async def deliver(
                     db,
                     tenant_id=tenant_id,
                     member_ids=message_to,
-                    text=f"{title_de}\n{body_de}",
+                    text=messenger_text or f"{title_de}\n{body_de}",
                     classification=classification,
+                    neutral_text=neutral_text,
                 )
         except Exception:
             logger.warning("notification messenger failed (kind=%s)", kind, exc_info=True)
+
+
+def _push_payload(
+    title: str, body: str, link: str, classification: str, neutral_text: str | None
+) -> dict[str, str]:
+    from oc8.channels.notice import outranks
+
+    if outranks(classification, PUSH_CEILING):
+        neutral = (neutral_text or _NEUTRAL_PUSH).split("\n", 1)[0]
+        return {"title": neutral, "body": "", "url": link}
+    return {"title": title, "body": body, "url": link}
 
 
 async def _send_messenger(
@@ -104,6 +131,7 @@ async def _send_messenger(
     member_ids: Sequence[uuid.UUID],
     text: str,
     classification: str,
+    neutral_text: str | None = None,
 ) -> None:
     if not member_ids:
         return
@@ -125,6 +153,8 @@ async def _send_messenger(
                     db, tenant_id=tenant_id, member_id=member_id, channel=channel
                 )
                 if external_id:
-                    await tell_sender_gated(impl, external_id, text, classification)
+                    await tell_sender_gated(
+                        impl, external_id, text, classification, withheld_text=neutral_text
+                    )
             except Exception:
                 logger.warning("notification messenger send failed (%s)", channel, exc_info=True)

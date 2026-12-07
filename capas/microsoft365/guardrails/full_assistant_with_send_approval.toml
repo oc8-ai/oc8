@@ -1,7 +1,7 @@
 kind = "library"
 key = "full_assistant_with_send_approval"
 label = "Full assistant with send approval"
-summary = "Every category is reachable; every action that reaches a person (sending and replying to mail) needs approval. Teams is read-only here — Microsoft Graph does not allow sending Teams messages without a signed-in person. Does not cover a monetary threshold — no tool in this pack carries an amount."
+summary = "Every category is reachable; every action that reaches a person (sending and replying to mail, and Teams messages sent as the signed-in person) needs approval. Teams messages go out only on a person's own Microsoft sign-in, never on the organisation's connection. Does not cover a monetary threshold — no tool in this pack carries an amount."
 use_case = "general"
 read = true
 modify = true

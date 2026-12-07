@@ -191,6 +191,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "ask_user",
         "delegate_task",
         "request_decision",
+        "notify_owner",
         "search_knowledge",
         "read_context",
         "search_chat_files",

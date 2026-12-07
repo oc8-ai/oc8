@@ -167,6 +167,10 @@ async def _check_polled_target(
         credential = await db.get(Credential, target.id)
         if credential is None:
             raise InvalidTriggerConfig("the login it listens on does not exist")
+        if spec.webhook and credential.owner_member_id is not None:
+            # A pushed event is only ever verified against the organisation's
+            # own logins (`oc8.events.webhooks`): a person's would never hear.
+            raise InvalidTriggerConfig("an event of this kind listens on an organisation login")
         if await own_login_refused(credential.owner_member_id):
             raise InvalidTriggerConfig(_ORGANISATION_OR_OWN_LOGIN)
         wanted = spec.registered.credential_type
@@ -182,6 +186,11 @@ async def _check_polled_target(
             raise InvalidTriggerConfig("the login it listens on does not exist")
         if await own_login_refused(conn.owner_member_id):
             raise InvalidTriggerConfig(_ORGANISATION_OR_OWN_LOGIN)
+        if spec.webhook:
+            # A pushed event is verified with a credential (`oc8.events.webhooks`).
+            raise InvalidTriggerConfig(
+                "an event of this kind listens on a login, not an OAuth connection"
+            )
         if spec.provider is None or conn.provider != spec.provider:
             raise InvalidTriggerConfig(
                 f"a polled event of this kind listens on a {spec.provider} connection"

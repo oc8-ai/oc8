@@ -2,7 +2,7 @@ kind = "preset"
 connection = "primary"
 key = "internal_only"
 label = "Internal only"
-summary = "Works on its own, but nothing goes out: no email, not even a draft. It also cannot delete anything, cancel a calendar event, or move emails between folders or mark them read. (This pack cannot send Teams messages at all — Microsoft Graph does not allow it without a signed-in person.)"
+summary = "Works on its own, but nothing goes out: no email, not even a draft, and no Teams message. It also cannot delete anything, cancel a calendar event, or move emails between folders or mark them read."
 recommended = false
 read = true
 modify = true
@@ -17,4 +17,5 @@ only = [
     "word_get_text", "word_replace_text", "excel_read_range", "excel_write_range", "excel_append_row",
     "excel_list_worksheets", "teams_list_channels", "teams_list_chats", "contacts_search", "contacts_get",
     "powerpoint_get_text", "powerpoint_replace_file",
+    "teams_my_chats", "teams_read_my_chat", "teams_my_teams", "teams_read_channel_as_me",
 ]

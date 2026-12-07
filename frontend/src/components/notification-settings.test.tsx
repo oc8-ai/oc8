@@ -17,6 +17,7 @@ const settings = [
   { kind: "board.available", pushEnabled: true, messengerEnabled: true },
   { kind: "run.failed", pushEnabled: true, messengerEnabled: true },
   { kind: "approval.decided", pushEnabled: true, messengerEnabled: true },
+  { kind: "agent.message", pushEnabled: true, messengerEnabled: true },
   { kind: "batch.finished", pushEnabled: true, messengerEnabled: true },
 ];
 

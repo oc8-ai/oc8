@@ -11,7 +11,7 @@ runtime's McpConnection rows use.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from sqlalchemy import or_, select
@@ -23,6 +23,7 @@ from oc8.capas.manifest import (
     DEFERRABLE_PERMISSIONS,
     Manifest,
     ManifestError,
+    OAuthScopeOption,
     ToolPackConnection,
     parse_manifest,
 )
@@ -42,6 +43,11 @@ class Integration:
     provider: str | None
     credential_type: str | None
     credential_env_fields: dict[str, str]
+    #: Opt-in permissions for a person's own connect, by option key
+    #: (`SetupOAuthProvision.optional_scopes`).
+    scope_options: dict[str, OAuthScopeOption] = field(
+        default_factory=dict, hash=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -79,6 +85,7 @@ def integration_from_manifest(manifest: Manifest) -> Integration | None:
         provider=provider,
         credential_type=credential_type,
         credential_env_fields=dict(conn.credential_env_fields),
+        scope_options=dict(provision.optional_scopes) if provision is not None else {},
     )
 
 

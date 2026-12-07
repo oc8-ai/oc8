@@ -160,6 +160,7 @@ async def test_settings_defaults_and_round_trip(client: AsyncClient) -> None:
         "board.available": (True, True),
         "run.failed": (True, True),
         "approval.decided": (True, True),
+        "agent.message": (True, True),
         "batch.finished": (True, True),
     }
     put = [{"kind": "run.failed", "pushEnabled": False, "messengerEnabled": True}]

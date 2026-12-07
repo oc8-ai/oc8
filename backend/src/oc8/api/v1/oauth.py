@@ -26,6 +26,7 @@ from oc8.api.v1._serializers import oauth_connection_to_dto
 from oc8.api.v1.connections import _oauth_dto, caller_member, may_manage_integrations
 from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, VIEW, perm
 from oc8.config import get_settings
+from oc8.connections.integrations import installed_integrations
 from oc8.connections.revoke import revoke_oauth_connection
 from oc8.oauth.client import ResolvedClient, resolve_client
 from oc8.oauth.errors import (
@@ -80,6 +81,40 @@ def _frontend_redirect(**params: str) -> RedirectResponse:
 _PASS_THROUGH_ERRORS = frozenset({"consent_required", "access_denied", "interaction_required"})
 
 
+async def _optional_scopes(db: AsyncSession, provider: str, keys: list[str]) -> tuple[str, ...]:
+    """The scopes the switched-on `keys` add to a connect of `provider`: each
+    must be an option an enabled capa of that provider declares (its
+    `optional_scopes`, the allow-list). An unknown key is refused."""
+    declared: dict[str, tuple[str, ...]] = {}
+    owners: dict[str, list[str]] = {}
+    for item in await installed_integrations(db):
+        if item.available and item.integration.provider == provider:
+            for key, option in item.integration.scope_options.items():
+                declared[key] = tuple(option.scopes)
+                owners.setdefault(key, []).append(item.integration.name)
+    # Two capas declaring one key for the same provider: whose scopes it
+    # means is not decidable, so neither is granted. This check must run
+    # before `declared` is used: `declared[key]` holds only the last capa's.
+    clashing = sorted(k for k in dict.fromkeys(keys) if len(owners.get(k, [])) > 1)
+    if clashing:
+        logger.warning(
+            "oauth scope option %r of provider %s is declared by several capas: %s",
+            clashing[0],
+            provider,
+            ", ".join(sorted(owners[clashing[0]])),
+        )
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"scope option declared by several plugins: {clashing[0]}",
+        )
+    unknown = sorted(set(keys) - set(declared))
+    if unknown:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"unknown scope option: {unknown[0]}"
+        )
+    return tuple(scope for key in dict.fromkeys(keys) for scope in declared[key])
+
+
 def _provider_error_code(error: str, description: str | None) -> str:
     if any(code in (description or "") for code in ("AADSTS65001", "AADSTS90094")):
         return "admin_consent_required"
@@ -100,6 +135,13 @@ async def start_oauth(
 ) -> OAuthStartDTO:
     if body.owner == "organisation" and not await may_manage_integrations(request, db, principal):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "requires permission: integration:manage")
+    if body.scope_options and body.owner == "organisation":
+        # An option adds a person's own permissions ("as me"): the
+        # organisation's sign-in acts for nobody in particular.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "scope options are accepted for a person's own connection only",
+        )
     if body.scopes and body.owner != "organisation":
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -110,6 +152,12 @@ async def start_oauth(
         prov = get_provider(provider)
         client = await resolve_client(db, tenant_id=principal.tenant_id, provider_id=provider)
         scopes = tuple(body.scopes) if body.scopes else tool_scopes(provider)
+        if body.scope_options:
+            # Opt-in permissions (e.g. one needing an administrator's consent)
+            # are asked for only when switched on, so a plain connect never
+            # depends on them.
+            extra = await _optional_scopes(db, provider, list(body.scope_options))
+            scopes = tuple(dict.fromkeys((*scopes, *extra)))
     except OAuthNotConfigured as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     except SecretStoreUnavailable as exc:

@@ -131,6 +131,23 @@ describe("oauth hooks", () => {
     });
   });
 
+  it("passes switched-on scope options along", async () => {
+    post.mockResolvedValue({ authorizationUrl: "https://idp/auth" });
+    const { result } = renderHook(() => useStartOAuth(), { wrapper: wrapper() });
+    await act(() =>
+      result.current.mutateAsync({
+        provider: "microsoft",
+        owner: "me",
+        scopeOptions: ["teams_as_me"],
+      }),
+    );
+    expect(post).toHaveBeenCalledWith("/oauth/microsoft/start", {
+      scopeSet: "tools",
+      owner: "me",
+      scopeOptions: ["teams_as_me"],
+    });
+  });
+
   it("completes with the pending id and returns the connection", async () => {
     const c = conn({});
     post.mockResolvedValue({ connected: "microsoft", connection: c });

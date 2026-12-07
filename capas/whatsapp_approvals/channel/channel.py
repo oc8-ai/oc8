@@ -314,7 +314,8 @@ class WhatsAppChannel:
                     "messaging_product": "whatsapp",
                     "to": external_id,
                     "type": "text",
-                    "text": {"body": text},
+                    # WhatsApp's default, stated: a link is never unfurled.
+                    "text": {"body": text, "preview_url": False},
                 }
             )
         except Exception:
