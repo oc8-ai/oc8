@@ -82,3 +82,26 @@ describe("toastForEvent and decided approvals (E2E N7)", () => {
     });
   });
 });
+
+describe("toastForEvent and finished batches", () => {
+  it("toasts a batch.finished notification", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
+    toastForEvent({
+      id: "bf1",
+      type: "notification.created",
+      data: { kind: "batch.finished" },
+    } as never);
+    expect(toast).toHaveBeenLastCalledWith("Batch finished", expect.anything());
+  });
+
+  it("stays quiet for other notification kinds", () => {
+    vi.mocked(toast).mockClear();
+    toastForEvent({
+      id: "bf2",
+      type: "notification.created",
+      data: { kind: "run.failed" },
+    } as never);
+    expect(toast).not.toHaveBeenCalled();
+  });
+});

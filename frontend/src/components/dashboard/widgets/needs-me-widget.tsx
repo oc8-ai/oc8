@@ -29,6 +29,8 @@ interface QueueRow {
   title: string;
   runId: string | null;
   agentId?: string | null;
+  /** Where the raising run comes from (a batch row), shown above the title. */
+  contextLabel?: string | null;
   createdAt: string;
   /** Higher blocks more work. An item holding a run outranks one that holds
    *  nothing, and a run parked with no request against it at all is the one
@@ -94,6 +96,7 @@ export function NeedsMeWidgetBody({
         title: c.question,
         runId: c.runId,
         agentId: c.agentId,
+        contextLabel: c.contextLabel,
         createdAt: c.createdAt,
         weight: 2,
       });
@@ -161,7 +164,14 @@ export function NeedsMeWidgetBody({
             ) : (
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[color:var(--status-warning)]" />
             )}
-            <span className="min-w-0 flex-1 truncate font-medium">{row.title}</span>
+            <span className="min-w-0 flex-1">
+              {row.contextLabel && (
+                <span className="block truncate text-[11px] text-muted-foreground">
+                  {row.contextLabel}
+                </span>
+              )}
+              <span className="block truncate font-medium">{row.title}</span>
+            </span>
             {openId === `${row.kind}-${row.id}` ? (
               <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             ) : (

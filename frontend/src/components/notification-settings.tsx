@@ -19,6 +19,7 @@ export function NotificationSettings() {
     "board.available": t("New dashboards", "Neue Dashboards"),
     "run.failed": t("Failed agents", "Fehlgeschlagene Agents"),
     "approval.decided": t("Decided approvals", "Entschiedene Freigaben"),
+    "batch.finished": t("Finished batches", "Beendete Batches"),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>

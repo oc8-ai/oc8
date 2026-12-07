@@ -110,6 +110,18 @@ export function toastForEvent(e: RealtimeEvent, t: Translate = english): void {
     return;
   }
 
+  if (e.type === "notification.created") {
+    if (e.data.kind !== "batch.finished") return;
+    if (!cooled(`${e.type}:batch.finished`)) return;
+    toast(t("Batch finished", "Batch beendet"), {
+      description: t(
+        "A batch run has ended. Open the bell for the result.",
+        "Ein Batch-Lauf ist beendet. Das Ergebnis steht in der Glocke.",
+      ),
+    });
+    return;
+  }
+
   if (e.type === "handoff.status") {
     if (!cooled(e.type)) return;
     toast(t("Handoff updated", "Übergabe aktualisiert"), {

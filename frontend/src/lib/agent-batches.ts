@@ -236,6 +236,27 @@ export function rowStatusText(status: BatchRowStatus, t: Tr): string {
   }
 }
 
+export function batchStatusText(status: BatchStatus, t: Tr): string {
+  switch (status) {
+    case "draft":
+      return t("Draft", "Entwurf");
+    case "rehearsing":
+      return t("Testing", "Test läuft");
+    case "ready":
+      return t("Ready", "Bereit");
+    case "running":
+      return t("Running", "Läuft");
+    case "paused":
+      return t("Paused", "Pausiert");
+    case "completed":
+      return t("Completed", "Abgeschlossen");
+    case "cancelled":
+      return t("Cancelled", "Abgebrochen");
+    case "failed":
+      return t("Failed", "Fehlgeschlagen");
+  }
+}
+
 /** Columns as one string that ignores key order and empty options. */
 export function normalizeColumns(cols: ResultColumn[]): string {
   return JSON.stringify(

@@ -3,12 +3,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useLang } from "@/lib/i18n";
 
-export type NotificationKind = "board.available" | "run.failed" | "approval.decided";
+export type NotificationKind =
+  | "board.available"
+  | "run.failed"
+  | "approval.decided"
+  | "batch.finished";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "board.available",
   "run.failed",
   "approval.decided",
+  "batch.finished",
 ];
 
 interface LocalizedText {

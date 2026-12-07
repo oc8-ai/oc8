@@ -75,6 +75,23 @@ describe("NeedsMeWidget", () => {
     expect(screen.getByText(/nobody was asked/i)).toBeInTheDocument();
   });
 
+  it("shows a batch row's label above its question", () => {
+    mock({
+      clarifications: [
+        {
+          id: "cl1",
+          runId: "r2",
+          question: "Which account?",
+          createdAt: "2026-09-27T09:00:00Z",
+          contextLabel: "Batch 'Leads Q1', row 37",
+        },
+      ],
+    });
+    render(<NeedsMeWidget config={{}} onConfigChange={vi.fn()} />, { wrapper });
+    expect(screen.getByText("Batch 'Leads Q1', row 37")).toBeInTheDocument();
+    expect(screen.getByText("Which account?")).toBeInTheDocument();
+  });
+
   it("does not list a parked run twice when an approval already covers it", () => {
     mock({
       approvals: [{ id: "ap1", title: "Approve the Acme offer", runId: "r1", createdAt: "" }],

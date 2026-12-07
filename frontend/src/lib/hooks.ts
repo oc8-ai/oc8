@@ -218,6 +218,8 @@ export interface Clarification {
   createdAt: string;
   /** The structured questions behind `question`; empty for a plain one. */
   questions?: QuestionDTO[];
+  /** Where the asking run comes from, e.g. "Batch 'Leads Q1', row 37". */
+  contextLabel?: string | null;
 }
 
 /** One card on the My Work task board -- across every department the caller
