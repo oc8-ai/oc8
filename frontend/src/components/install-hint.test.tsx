@@ -51,6 +51,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // The held prompt lives in the module: dropped, so no test sees another's.
+  window.dispatchEvent(new Event("appinstalled"));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.localStorage.clear();
@@ -151,4 +153,39 @@ describe("InstallHint", () => {
     renderHint();
     expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
   });
+
+  it("leaves the browser's own install UI alone where the hint cannot show", () => {
+    device({ ua: ANDROID, width: 1024 });
+    const event = installPrompt(vi.fn(() => Promise.resolve()));
+    renderHint();
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+  });
+
+  it("goes away even when the browser refuses to show its prompt", async () => {
+    device({ ua: ANDROID });
+    const prompt = vi.fn(() => Promise.reject(new Error("prompt already used")));
+    const event = installPrompt(prompt);
+    renderHint();
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+    });
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(INSTALL_HINT_DISMISSED_KEY)).not.toBeNull();
+  });
 });
+
+/** The event Chromium fires when it would offer to install the app. */
+function installPrompt(prompt: () => Promise<void>) {
+  return Object.assign(new Event("beforeinstallprompt", { cancelable: true }), {
+    prompt,
+    userChoice: Promise.resolve({ outcome: "dismissed" as const }),
+  });
+}

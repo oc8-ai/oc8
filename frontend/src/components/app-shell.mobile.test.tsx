@@ -90,6 +90,8 @@ import { AppShell } from "@/components/app-shell";
 import { EditionCompositionProvider } from "@/edition/composition";
 import { LanguageProvider } from "@/lib/i18n";
 
+import { PAGES } from "../../e2e/mobile-pages.routes";
+
 const edition = [
   {
     id: "test-edition",
@@ -156,6 +158,17 @@ describe("AppShell navigation drawer on phones", () => {
     }
     expect(within(drawer).getByText("Edition header")).toBeInTheDocument();
     expect(within(drawer).getByText("Edition footer")).toBeInTheDocument();
+  });
+
+  it("has a phone check (e2e/mobile-pages.spec.ts) for every core sidebar page", async () => {
+    renderShell();
+    fireEvent.click(menuButton()!);
+    const drawer = await screen.findByRole("dialog");
+    const links = within(within(drawer).getByRole("navigation")).getAllByRole("link");
+    const corePaths = links
+      .map((a) => a.getAttribute("href"))
+      .filter((href) => href !== "/edition-page");
+    expect([...corePaths].sort()).toEqual(PAGES.map(([path]) => path).sort());
   });
 
   it("closes the drawer when a navigation entry is tapped, and navigates", async () => {

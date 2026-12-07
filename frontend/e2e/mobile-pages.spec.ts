@@ -11,6 +11,7 @@ import {
   test,
 } from "./mobile-harness";
 import type { Fixture } from "./mobile-harness";
+import { PAGES } from "./mobile-pages.routes";
 
 const AGENT_ID = "00000000-0000-4000-8000-0000000000d1";
 const DEPARTMENT_ID = "00000000-0000-4000-8000-0000000000e1";
@@ -268,29 +269,6 @@ function pageFixtures(): Record<string, Fixture> {
     "/personal-departments/default-budget": { softLimitTokens: null, hardLimitTokens: null },
   };
 }
-
-/** The sidebar's pages (app-shell.tsx `nav`), each with its header title. */
-const PAGES: [path: string, title: string][] = [
-  ["/", "Office"],
-  ["/workspace", "My work"],
-  ["/copilot", "My Copilot"],
-  ["/departments", "Departments"],
-  ["/agents", "Agents"],
-  ["/skills", "Skills"],
-  ["/handoffs", "Handoffs"],
-  ["/flows", "Flows"],
-  ["/capas", "Capas"],
-  ["/knowledge", "Knowledge"],
-  ["/activity", "Activity"],
-  ["/costs", "Costs"],
-  ["/statistics", "Statistics"],
-  ["/governance", "Access & roles"],
-  ["/members", "Users"],
-  ["/models", "Models"],
-  ["/connections", "Connections"],
-  ["/audit", "Audit"],
-  ["/settings", "Settings"],
-];
 
 for (const [path, title] of PAGES) {
   test(`${path} fits the phone`, async ({ page: tab }) => {

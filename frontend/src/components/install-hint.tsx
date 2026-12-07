@@ -58,11 +58,24 @@ function setOffered(event: BeforeInstallPromptEvent | null) {
   listeners.forEach((listener) => listener(event));
 }
 
+/** Whether the hint could show here at all, apart from the prompt itself:
+ *  a phone (the width `useIsMobile` calls one), not framed, not installed,
+ *  not dismissed. */
+function hintCanShow(): boolean {
+  return (
+    window.matchMedia?.("(max-width: 767px)").matches === true &&
+    !isFramed() &&
+    !isStandalone() &&
+    !wasDismissed()
+  );
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("beforeinstallprompt", (event) => {
-    // Held back only while our hint will offer it; once dismissed, the
+    // Held back only where our hint offers it in its place: everywhere else
+    // (wider screens, a frame, the installed app, after dismissal) the
     // browser keeps its own install UI.
-    if (wasDismissed()) return;
+    if (!hintCanShow()) return;
     event.preventDefault();
     setOffered(event as BeforeInstallPromptEvent);
   });
@@ -93,11 +106,16 @@ export function InstallHint({ className }: { className?: string }) {
 
   const install = async () => {
     if (!prompt) return;
-    await prompt.prompt();
-    await prompt.userChoice;
-    // The prompt is spent either way; the hint has had its one showing.
-    setOffered(null);
-    dismiss();
+    try {
+      await prompt.prompt();
+      await prompt.userChoice;
+    } catch {
+      // The browser refused to show it (already used, or no longer allowed).
+    } finally {
+      // The prompt is spent either way; the hint has had its one showing.
+      setOffered(null);
+      dismiss();
+    }
   };
 
   return (
