@@ -3,7 +3,7 @@
   "short_name": "oc8",
   "description": "The control panel for your AI team.",
   "id": "/",
-  "start_url": "/",
+  "start_url": "/copilot",
   "scope": "/",
   "display": "standalone",
   "background_color": "#060b14",

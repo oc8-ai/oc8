@@ -18,6 +18,7 @@ interface ManifestIcon {
 const manifest = JSON.parse(readFileSync(resolve(PUBLIC, "manifest.webmanifest"), "utf8")) as {
   name: string;
   short_name: string;
+  id: string;
   start_url: string;
   scope: string;
   display: string;
@@ -32,13 +33,18 @@ function pngSize(path: string): string {
 }
 
 describe("web app manifest", () => {
-  it("names the app and opens it standalone at the root", () => {
+  it("names the app and opens it standalone", () => {
     expect(manifest.name).toMatch(/oc8/);
     expect(manifest.short_name).toBe("oc8");
     expect(manifest.short_name.length).toBeLessThanOrEqual(12);
     expect(manifest.display).toBe("standalone");
-    expect(manifest.start_url).toBe("/");
     expect(manifest.scope).toBe("/");
+  });
+
+  it("starts the installed app on the Copilot without changing its identity", () => {
+    expect(manifest.start_url).toBe("/copilot");
+    // Unchanged, so existing installs stay the same app.
+    expect(manifest.id).toBe("/");
   });
 
   it("ships 192 and 512 icons, plain and maskable, whose files match their sizes", () => {

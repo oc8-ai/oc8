@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ChatHeaderActions, SidePanelHost, SidePanelProvider } from "@/edition/slots";
@@ -17,9 +17,10 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ApiError } from "@/lib/api";
 import { mascotState } from "@/lib/copilot-status";
-import { useMay } from "@/lib/governance-hooks";
+import { useGovernance, useMay } from "@/lib/governance-hooks";
+import { onboardingRedirect, useFrontendEdition } from "@/edition/composition";
 import { useChatSession } from "@/lib/conversation-api";
-import { useAgent } from "@/lib/hooks";
+import { useAgent, useAuth } from "@/lib/hooks";
 import { useChatSessions } from "@/lib/hooks-chat";
 import { useAgentIdeas } from "@/lib/agent-builder-api";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
@@ -58,6 +59,22 @@ function CopilotRoute() {
   const navKey = useRouterState({
     select: (s) => s.location.state.__TSR_key ?? s.location.state.key ?? s.location.href,
   });
+  // The installed app starts here, so an unfinished onboarding is sent on
+  // exactly as it is from `/`. null while the rights load, so an admin is
+  // never sent to the member welcome on the first paint.
+  const { data: me } = useAuth();
+  const may = useMay();
+  const { data: governance } = useGovernance();
+  const edition = useFrontendEdition();
+  const redirectTo = onboardingRedirect(
+    me,
+    governance ? may("department:manage") : null,
+    edition.onboarding,
+  );
+  if (redirectTo) {
+    // Edition routes are code-based and absent from the generated route types.
+    return <Navigate to={redirectTo as never} />;
+  }
   return (
     <CopilotPage
       initialSessionId={session ?? null}
