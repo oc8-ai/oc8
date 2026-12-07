@@ -223,3 +223,66 @@ def test_the_mail_assistant_reaches_every_calendar_and_contacts_tool_of_email() 
     reads = {tool for tool in offered if tool in scopes["read"]}
     assert not reads & set(policy["approval_actions"])
     assert offered - reads <= set(policy["approval_actions"])
+
+
+# The mailbox capas a mail skill must fit. The calendar tool names are shared
+# by all three; contacts exist only where the mailbox has an address book.
+_MAIL_CAPAS = ("email", "microsoft365", "google_workspace")
+_TOOL_NAME = re.compile(r"\b(?:calendar|contacts)_[a-z_]+\b")
+
+
+def _scoped_tools(capa: str) -> set[str]:
+    pack = _manifest(capa).tool_pack
+    assert pack is not None
+    tools: set[str] = set()
+    for connection in pack.connections:
+        scopes = connection.scopes
+        assert isinstance(scopes, dict)
+        tools.update(*scopes.values())
+    return tools
+
+
+def test_every_calendar_or_contacts_tool_a_skill_names_exists() -> None:
+    """A skill names a tool only when every mailbox offers it under that name,
+    or it says "where available" on the same line."""
+    offered = {capa: _scoped_tools(capa) for capa in _MAIL_CAPAS}
+    named = 0
+    for path in sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            for tool in _TOOL_NAME.findall(line):
+                named += 1
+                # Always in the standard mailbox and in Microsoft 365.
+                assert tool in offered["email"], (path.parent.name, tool)
+                assert tool in offered["microsoft365"], (path.parent.name, tool)
+                if "where available" not in line:
+                    missing = [c for c in _MAIL_CAPAS if tool not in offered[c]]
+                    assert not missing, (path.parent.name, tool, missing)
+    assert named
+
+
+def test_arranging_a_meeting_uses_any_mailbox_calendar() -> None:
+    skills = {s.name: s for s in _manifest("mail_skills").skill_pack.skills}  # type: ignore[union-attr]
+    meeting = skills["Arrange a meeting"]
+    text = meeting.instruction
+    for tool in (
+        "calendar_check_free_busy",
+        "calendar_list_events",
+        "calendar_respond_to_invite",
+        "calendar_get_event",
+        "calendar_create_event",
+    ):
+        assert f"`{tool}`" in text, tool
+    assert "invitation" in meeting.description
+    # Still only free times for the sender, never the rest of the calendar.
+    assert any("only which times are free" in rule for rule in meeting.guardrails)
+    assert "contacts" in skills["Answer a request"].instruction
+    for skill in skills.values():
+        assert len(skill.description) <= 1024, skill.name
+
+
+def test_the_summary_names_invitations() -> None:
+    summary = _manifest("mail_skills").summary
+    assert "invitations" in summary
+    catalog = polib.pofile(str(PLUGIN_ROOT / "i18n" / "de.po"))
+    german = next(entry.msgstr for entry in catalog if entry.msgid == summary)
+    assert "Einladungen" in german
