@@ -3128,6 +3128,9 @@ export interface TriggerDTO {
   //: The same when that login is an OAuth connection (never both).
   eventTargetOauthConnectionId?: string | null;
   eventConfig?: Record<string, TriggerSettingValue>;
+  //: An event trigger's "Only start if ..." text, checked on each event's
+  //: summary before the run starts; null for none.
+  precondition?: string | null;
   //: What a person calls it, to tell several triggers on one event apart.
   name?: string | null;
   //: How polling goes; null for every trigger that is not on a polled event.
@@ -3292,10 +3295,13 @@ export function useCreateAgentTrigger() {
       eventType,
       eventConfig,
       name,
+      precondition,
     }: {
       agentId: string;
       taskText: string;
       name?: string;
+      //: kind "event": only start a run if this holds for the event.
+      precondition?: string;
       //: "webhook" needs no cronExpression -- the token is generated
       //: server-side (agent tool login selection design's own "never
       //: client-supplied" rule applies here too: an unguessable value must
@@ -3320,6 +3326,7 @@ export function useCreateAgentTrigger() {
         eventType,
         eventConfig,
         name,
+        precondition,
       }),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-triggers", v.agentId] }),
   });
@@ -3340,11 +3347,14 @@ export function useUpdateAgentTrigger() {
       eventTargetCredentialId,
       eventTargetOauthConnectionId,
       name,
+      precondition,
     }: {
       agentId: string;
       triggerId: string;
       //: A new name; "" removes it, left out keeps it.
       name?: string;
+      //: An event trigger's new precondition; "" removes it, left out keeps it.
+      precondition?: string;
       cronExpression?: string;
       //: A new zone for the schedule; left out keeps the one it has.
       timezone?: string;
@@ -3371,6 +3381,7 @@ export function useUpdateAgentTrigger() {
         eventTargetCredentialId,
         eventTargetOauthConnectionId,
         name,
+        precondition,
       }),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-triggers", v.agentId] }),
   });

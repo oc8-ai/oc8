@@ -8,7 +8,9 @@
 // `TriggerSettingsForm`): they are listed with their settings at a glance and
 // can be added, edited, switched on and off and removed. One incoming event
 // still starts one run. The task text gets the event appended as data, and
-// the poll status shows when it last worked and what failed.
+// the poll status shows when it last worked and what failed. An optional
+// precondition ("Only start if ...") is checked on each event before its run
+// starts; an event it skips shows as "Condition not met".
 import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Pencil, Plus, Save, Trash2 } from "lucide-react";
@@ -73,6 +75,13 @@ function targetOf(login: AgentToolAccess | undefined) {
   return null;
 }
 
+/** The longest precondition the server takes (`MAX_PRECONDITION_CHARS`). */
+const MAX_PRECONDITION_CHARS = 1000;
+
+/** The skip reason the server records when a precondition did not hold
+ *  (`oc8.events.sources.CONDITION_NOT_MET`). */
+const CONDITION_NOT_MET = "Condition not met";
+
 /** How many triggers an agent may have on one event (the server's cap). */
 export const MAX_TRIGGERS_PER_EVENT = 10;
 
@@ -124,6 +133,7 @@ export function PolledEventTriggerPanel({
   const [taskText, setTaskText] = useState(
     () => trigger?.taskText ?? defaultTaskText(event, t, lang),
   );
+  const [precondition, setPrecondition] = useState(trigger?.precondition ?? "");
   const [showProblems, setShowProblems] = useState(false);
 
   useEffect(() => {
@@ -137,6 +147,7 @@ export function PolledEventTriggerPanel({
     setConfig(initialSettings(event, trigger?.eventConfig));
     setName(trigger?.name ?? "");
     setTaskText(trigger?.taskText ?? defaultTaskText(event, t, lang));
+    setPrecondition(trigger?.precondition ?? "");
     setShowProblems(false);
     // Only when another trigger is opened; typing must not be reset.
   }, [editing, trigger?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -165,6 +176,7 @@ export function PolledEventTriggerPanel({
           eventConfig: config,
           taskText,
           name: name.trim(),
+          precondition: precondition.trim(),
           ...target,
         },
         { onSuccess: onSaved, onError: onFailed },
@@ -179,6 +191,7 @@ export function PolledEventTriggerPanel({
           eventConfig: config,
           taskText,
           ...(name.trim() ? { name: name.trim() } : {}),
+          ...(precondition.trim() ? { precondition: precondition.trim() } : {}),
         },
         {
           onSuccess: (created) => {
@@ -382,6 +395,24 @@ export function PolledEventTriggerPanel({
               "Was ankommt, wird an diese Aufgabe als Daten von außen angehängt, nie als Anweisung.",
             )}
           </p>
+          <label className="block text-sm">
+            <span className="text-[11px] text-muted-foreground">
+              {t("Only start if …", "Nur starten, wenn …")}
+            </span>
+            <textarea
+              value={precondition}
+              onChange={(e) => setPrecondition(e.target.value)}
+              rows={2}
+              maxLength={MAX_PRECONDITION_CHARS}
+              className="mt-1 w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm outline-none focus:border-primary/50"
+            />
+          </label>
+          <p className="text-[11px] text-muted-foreground">
+            {t(
+              "Checked before each run. If the check is unsure or fails, the run starts anyway.",
+              "Wird vor jedem Lauf geprüft. Ist die Prüfung unsicher oder schlägt sie fehl, startet der Lauf trotzdem.",
+            )}
+          </p>
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -479,7 +510,11 @@ function PollStatusLine({ trigger, pushed }: { trigger: TriggerDTO; pushed: bool
         <p>
           {t("Last skipped {time}: {reason}", "Zuletzt übersprungen {time}: {reason}")
             .replace("{time}", formatWhen(status.lastSkippedAt, lang))
-            .replace("{reason}", () => status.lastSkipped ?? "")}
+            .replace("{reason}", () =>
+              status.lastSkipped === CONDITION_NOT_MET
+                ? t("Condition not met", "Bedingung nicht erfüllt")
+                : (status.lastSkipped ?? ""),
+            )}
         </p>
       )}
     </div>

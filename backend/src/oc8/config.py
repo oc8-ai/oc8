@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     # private. Default empty = no decision model is local, so a tenant can
     # never aim one at an internal service.
     decision_local_endpoints: str = ""
+    # How many trigger preconditions (oc8.events.sources.precondition_holds)
+    # may wait on decide() at once in one process. Each holds a database
+    # connection for up to decide's total timeout (20 s) next to the poll's
+    # own, and the pool is 5 + 10: a burst of events must not drain it. An
+    # event that finds no free slot within 2 s starts its run unscreened.
+    decision_max_concurrency: int = Field(default=4, ge=1, le=64)
 
     # Web search for every tenant that has not chosen a provider of its own
     # (oc8.websearch): "searxng" (with web_search_base_url, which may be an

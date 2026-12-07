@@ -742,7 +742,13 @@ async def _choose(
 async def _dispatch(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent) -> int:
     """Fire `event` once for each agent listening on the verified login.
     Returns how many runs it started."""
-    from oc8.events.sources import _already_fired, _event_label, _fire
+    from oc8.events.sources import (
+        Fired,
+        _already_fired,
+        _event_label,
+        _fire,
+        record_condition_skip,
+    )
 
     spec = verified.spec
     target = LoginTarget("credential", verified.credential_id)
@@ -770,10 +776,19 @@ async def _dispatch(tenant_id: uuid.UUID, verified: Verified, event: PolledEvent
         if chosen is None:
             continue
         key = pushed_event_key(spec.source, event.delivery_id, agent_id, target)
-        if await _already_fired(tenant_id, key):
+        if await _already_fired(tenant_id, key, chosen):
             continue
-        if await _fire(tenant_id, chosen, key, event, label):
+        outcome = await _fire(tenant_id, chosen, key, event, label)
+        if outcome is Fired.STARTED:
             started += 1
+        elif outcome is Fired.SKIPPED:
+            # Its precondition did not hold: handled, shown on the trigger,
+            # and never asked about again on a redelivery.
+            async with tenant_session(tenant_id) as db:
+                trigger = await db.get(m.Trigger, chosen)
+                if trigger is not None:
+                    row = await _cursor_row(db, trigger)
+                    record_condition_skip(row, key, datetime.now(tz=UTC))
     return started
 
 

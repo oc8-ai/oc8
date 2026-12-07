@@ -86,6 +86,7 @@ __all__ = [
     "TOTAL_TIMEOUT_S",
     "configured_decision_model",
     "decide",
+    "purpose_threshold",
     "trim_middle",
 ]
 
@@ -115,6 +116,14 @@ def _threshold(settings: dict[str, Any], purpose: str) -> float:
         if MIN_THRESHOLD <= float(raw) <= MAX_THRESHOLD:
             return float(raw)
     return DEFAULT_THRESHOLD
+
+
+async def purpose_threshold(db: AsyncSession, *, tenant_id: uuid.UUID, purpose: str) -> float:
+    """The confidence an answer for `purpose` needs to count as sure: the
+    organisation's override, else `DEFAULT_THRESHOLD`. `decide()` returns an
+    answer below it that the LLM could not improve on; callers judge it."""
+    org = await db.get(m.Organization, tenant_id)
+    return _threshold(dict(org.settings or {}) if org is not None else {}, purpose)
 
 
 async def configured_decision_model(

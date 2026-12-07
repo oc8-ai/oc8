@@ -92,6 +92,7 @@ from oc8.runtime.registry import (
 from oc8.triggers.service import (
     InvalidTriggerConfig,
     PolledTargetMissing,
+    clean_precondition,
     create_trigger,
     polled_event_target,
 )
@@ -135,6 +136,9 @@ class TriggerCreate(_Operation):
         ]
         | None
     ) = Field(default=None, max_length=16)
+    #: kind event only: "Only start if ...", checked on each event's summary
+    #: before its run starts. The trigger API's rule (`clean_precondition`).
+    precondition: str | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -142,6 +146,17 @@ class TriggerCreate(_Operation):
         # Refused when proposed, not only when applied: the person confirms
         # a card that names the zone.
         return valid_timezone(value) if value else None
+
+    @field_validator("precondition")
+    @classmethod
+    def _clean_precondition(cls, value: str | None) -> str | None:
+        return clean_precondition(value)
+
+    @model_validator(mode="after")
+    def _precondition_on_an_event(self) -> TriggerCreate:
+        if self.precondition is not None and self.kind != "event":
+            raise ValueError("only an event trigger can have a condition")
+        return self
 
 
 class PluginEnable(_Operation):
@@ -806,6 +821,7 @@ async def apply_operation(
                 created_by_member_id=actor_member_id,
                 event_target=target,
                 event_config=operation.eventConfig,
+                precondition=operation.precondition,
             )
         except SubscriptionModelNotManualOnly as exc:
             # A ChatGPT-subscription-backed agent may not be given an

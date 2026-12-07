@@ -2165,6 +2165,8 @@ class TriggerDTO(CamelModel):
     #: The same when that login is an OAuth connection (never both).
     event_target_oauth_connection_id: str | None = None
     event_config: dict[str, Any] = {}
+    #: An event trigger's "Only start if ..." text; None for none.
+    precondition: str | None = None
     #: A polled event's trigger only; None for every other trigger.
     poll_status: TriggerPollStatusDTO | None = None
     #: Why the system last switched it off or skipped it, e.g.

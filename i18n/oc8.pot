@@ -1364,6 +1364,9 @@ msgstr ""
 msgid "Checked a colleague"
 msgstr ""
 
+msgid "Checked before each run. If the check is unsure or fails, the run starts anyway."
+msgstr ""
+
 msgid "Checked oc8 and the plan"
 msgstr ""
 
@@ -1551,6 +1554,9 @@ msgid "Complexity router — picks among the tier models you configure (fast / b
 msgstr ""
 
 msgid "Condense this conversation into a decision record."
+msgstr ""
+
+msgid "Condition not met"
 msgstr ""
 
 msgid "Conditions"
@@ -4989,6 +4995,9 @@ msgid "Only on-prem models are offered: this deployment routes every embedding t
 msgstr ""
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
+msgstr ""
+
+msgid "Only start if …"
 msgstr ""
 
 msgid "Only the beginning of the answer is shown."

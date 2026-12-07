@@ -33,6 +33,13 @@ token of an OAuth connection), in its own tenant session:
 * an event the source left out on purpose (`PollResult.skipped`, its own
   loop protection, say) fires nothing; the last reason and its time are kept
   on the cursor row and shown on the trigger;
+* a trigger with a precondition ("Only start if ...") has each event's
+  summary judged by `oc8.decide` first (`precondition_holds`, polled and
+  pushed events alike): only a confident "no" skips the event, which then
+  counts as handled -- "Condition not met" shows on the trigger and its key
+  is kept on the cursor row, so it is never asked about or fired again.
+  Unsure, no answer, an error, a timeout or no free decision slot start the
+  run: a precondition is a filter, never a security decision;
 * a failure is recorded on the cursor row (exception class and message, with
   the login's secrets removed) and backs the trigger off exponentially;
 * a trigger that is skipped for a reason that is not the source's failure --
@@ -56,12 +63,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import enum
 import json
 import logging
 import re
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -72,6 +81,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.tenants.activity import TenantInactive
 
@@ -101,6 +111,20 @@ MIN_POLL_SECONDS: Final = 30
 _ERROR_LIMIT: Final = 300
 #: Longest skip reason kept on the cursor row.
 _SKIP_LIMIT: Final = 200
+#: What a trigger shows as its last skip when its precondition did not hold.
+CONDITION_NOT_MET: Final = "Condition not met"
+#: The `oc8.decide` purpose of a trigger precondition (its threshold, its audit).
+PRECONDITION_PURPOSE: Final = "trigger.precondition"
+#: How many skipped events' keys a cursor row keeps (`record_condition_skip`):
+#: more than a source hands back in one poll at `MAX_EVENTS_PER_TICK`.
+_SKIPPED_KEYS_LIMIT: Final = 200
+#: How long a precondition waits for a free decision slot before it gives up
+#: and starts the run.
+_DECIDE_SLOT_WAIT_S: float = 2.0
+#: How long a precondition waits for `decide()` before it starts the run:
+#: decide's own total (`oc8.decide.service.TOTAL_TIMEOUT_S`, 20 s of network
+#: time) and a little for its database work before that.
+PRECONDITION_TIMEOUT_S: float = 22.0
 #: How long the poll tick leaves a trigger on a webhook event before it looks
 #: at it again (in case its capa now polls the event instead).
 _PUSHED_RECHECK_SECONDS: Final = 86400
@@ -613,6 +637,7 @@ async def reset_cursor(db: AsyncSession, trigger: m.Trigger) -> None:
         row.last_error_at = None
         row.last_skipped = None
         row.last_skipped_at = None
+        row.skipped_event_keys = []
     await db.flush()
 
 
@@ -960,27 +985,191 @@ async def _baseline_id(db: AsyncSession, trigger: m.Trigger, target: LoginTarget
     return baseline
 
 
-async def _already_fired(tenant_id: uuid.UUID, key: str) -> bool:
+async def _already_fired(
+    tenant_id: uuid.UUID, key: str, trigger_id: uuid.UUID | None = None
+) -> bool:
+    """Whether the event under `key` was handled: a run holds the key, or
+    `trigger_id`'s precondition skipped it (`record_condition_skip`)."""
     async with tenant_session(tenant_id) as db:
         found = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.idempotency_key == key))
-        return found is not None
+        if found is not None:
+            return True
+        if trigger_id is None:
+            return False
+        skipped = await db.scalar(
+            select(m.EventSourceCursor.id).where(
+                m.EventSourceCursor.trigger_id == trigger_id,
+                m.EventSourceCursor.skipped_event_keys.contains([key]),
+            )
+        )
+        return skipped is not None
+
+
+def record_condition_skip(row: m.EventSourceCursor, key: str, when: datetime) -> None:
+    """The trigger's precondition skipped the event under `key`: shown on the
+    trigger, and the key kept so the event counts as handled (`_already_fired`)."""
+    row.last_skipped = CONDITION_NOT_MET
+    row.last_skipped_at = when
+    kept = [k for k in (row.skipped_event_keys or []) if k != key]
+    row.skipped_event_keys = [*kept, key][-_SKIPPED_KEYS_LIMIT:]
+
+
+_decide_slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _decision_slots() -> asyncio.Semaphore:
+    """The process's slots for preconditions waiting on `decide()`, sized by
+    `OC8_DECISION_MAX_CONCURRENCY`: each holds a database connection for up
+    to the decision timeout. One semaphore per event loop (a semaphore is
+    bound to the loop it first waits on)."""
+    global _decide_slots
+    loop = asyncio.get_running_loop()
+    if _decide_slots is None or _decide_slots[0] is not loop:
+        _decide_slots = (loop, asyncio.Semaphore(get_settings().decision_max_concurrency))
+    return _decide_slots[1]
+
+
+@asynccontextmanager
+async def _decision_slot() -> AsyncIterator[bool]:
+    """One of `_decision_slots`, held for the block; False when none came
+    free within `_DECIDE_SLOT_WAIT_S`."""
+    slots = _decision_slots()
+    try:
+        await asyncio.wait_for(slots.acquire(), _DECIDE_SLOT_WAIT_S)
+    except TimeoutError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        slots.release()
+
+
+def _screens(trigger: m.Trigger, event: PolledEvent) -> bool:
+    """Whether `event` is judged against `trigger`'s precondition: there is
+    one, and the event has a summary to judge."""
+    return bool((trigger.precondition or "").strip()) and bool(event.summary.strip())
+
+
+async def _judge(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bool:
+    """`precondition_holds` once a decision slot is held."""
+    from oc8.decide import service as decide_service
+    from oc8.decide.types import Question
+
+    condition = (trigger.precondition or "").strip()
+    try:
+        async with asyncio.timeout(PRECONDITION_TIMEOUT_S):
+            agent = await db.get(m.Agent, trigger.agent_id)
+            answers = await decide_service.decide(
+                db,
+                tenant_id=trigger.tenant_id,
+                purpose=PRECONDITION_PURPOSE,
+                context=event.summary,
+                questions={
+                    "holds": Question(
+                        "yes_no",
+                        instructions=f"Answer yes only if this holds for the event: {condition}",
+                    )
+                },
+                agent=agent,
+            )
+            answer = answers.get("holds")
+            if answer is None or answer.value is not False:
+                return True
+            threshold = await decide_service.purpose_threshold(
+                db, tenant_id=trigger.tenant_id, purpose=PRECONDITION_PURPOSE
+            )
+    except Exception as exc:  # a timeout too: the run starts
+        logger.warning(
+            "trigger %s: precondition not checked (%s), starting the run",
+            trigger.id,
+            type(exc).__name__,
+        )
+        return True
+    return answer.confidence < threshold
+
+
+async def precondition_holds(db: AsyncSession, trigger: m.Trigger, event: PolledEvent) -> bool:
+    """False only when `decide()` is confident that `trigger.precondition`
+    does not hold for `event`: its "no" reaches the purpose's threshold. Only
+    the event's summary is judged, never its payload; an empty one is not
+    judged. No precondition, no answer, an unsure one, an error, a timeout
+    (`PRECONDITION_TIMEOUT_S`) or no free decision slot within
+    `_DECIDE_SLOT_WAIT_S`: True -- the trigger fails open.
+
+    A timeout or error may leave `db` unusable: give it a session of its own."""
+    if not _screens(trigger, event):
+        return True
+    async with _decision_slot() as got:
+        if not got:
+            logger.warning("trigger %s: no free decision slot, starting the run", trigger.id)
+            return True
+        return await _judge(db, trigger, event)
+
+
+class Fired(enum.Enum):
+    """What `_fire` did with an event it handled."""
+
+    #: The trigger's run was started (or was already there: its key).
+    STARTED = "started"
+    #: Its precondition did not hold: record it (`record_condition_skip`).
+    SKIPPED = "skipped"
+
+
+async def _screened_out(tenant_id: uuid.UUID, trigger_id: uuid.UUID, event: PolledEvent) -> bool:
+    """`precondition_holds` turned around, judged in a session of its own,
+    opened only once a decision slot is held: waiting for one holds no
+    connection, and a cut-off `decide()` cannot spoil the session that fires."""
+    async with _decision_slot() as got:
+        if not got:
+            logger.warning("trigger %s: no free decision slot, starting the run", trigger_id)
+            return False
+        try:
+            async with tenant_session(tenant_id) as db:
+                trigger = await db.get(m.Trigger, trigger_id)
+                return trigger is not None and not await _judge(db, trigger, event)
+        except Exception as exc:  # the session's own failure: fail open too
+            logger.warning(
+                "trigger %s: precondition not checked (%s), starting the run",
+                trigger_id,
+                type(exc).__name__,
+            )
+            return False
 
 
 async def _fire(
     tenant_id: uuid.UUID, trigger_id: uuid.UUID, key: str, event: PolledEvent, label: str
-) -> bool:
-    """False, firing nothing, when the trigger is gone or was switched off
-    since the poll began."""
+) -> Fired | None:
+    """None, firing nothing, when the trigger is gone or was switched off
+    since the poll began. `Fired.SKIPPED` when its precondition does not
+    hold (`precondition_holds`): the event is handled, and the caller, which
+    may hold the trigger's cursor row, records the skip."""
     from oc8.triggers import scheduler
 
     async with tenant_session(tenant_id) as db:
         trigger = await db.get(m.Trigger, trigger_id)
         if trigger is None or not trigger.enabled:
-            return False
+            return None
+        if not _screens(trigger, event):
+            await scheduler.fire_trigger(
+                db,
+                trigger,
+                tenant_id=tenant_id,
+                idempotency_key=key,
+                event=event,
+                event_label=label,
+            )
+            return Fired.STARTED
+    if await _screened_out(tenant_id, trigger_id, event):
+        return Fired.SKIPPED
+    async with tenant_session(tenant_id) as db:
+        trigger = await db.get(m.Trigger, trigger_id)
+        if trigger is None or not trigger.enabled:
+            return None
         await scheduler.fire_trigger(
             db, trigger, tenant_id=tenant_id, idempotency_key=key, event=event, event_label=label
         )
-        return True
+        return Fired.STARTED
 
 
 async def _fire_events(
@@ -993,10 +1182,12 @@ async def _fire_events(
     target: LoginTarget,
     baseline_id: uuid.UUID | None,
     agent_id: uuid.UUID | None = None,
+    on_skip: Callable[[str], None] | None = None,
 ) -> bool:
     """Fire every event not fired before, up to the per-tick limit. True when
     every event is now fired, so the cursor may move past them. An event one
-    of the agent's other triggers already fired counts as fired."""
+    of the agent's other triggers already fired counts as fired, and so does
+    one the trigger's precondition skipped: `on_skip(key)` records it."""
     fired = 0
     for event in events:
         key = event_key(
@@ -1013,7 +1204,7 @@ async def _fire_events(
         )
         fired_before = False
         for form in forms:
-            if await _already_fired(tenant_id, form):
+            if await _already_fired(tenant_id, form, trigger_id):
                 fired_before = True
                 break
         if fired_before:
@@ -1022,8 +1213,11 @@ async def _fire_events(
             return False
         # Each fire in its own session: fire_trigger commits (enqueue_run),
         # which ends the transaction-local tenant binding.
-        if not await _fire(tenant_id, trigger_id, key, event, label):
+        outcome = await _fire(tenant_id, trigger_id, key, event, label)
+        if outcome is None:
             return False  # switched off meanwhile; re-enabling takes a baseline
+        if outcome is Fired.SKIPPED and on_skip is not None:
+            on_skip(key)
         fired += 1
     return True
 
@@ -1213,6 +1407,10 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
                     target=target,
                     baseline_id=cursor_row.baseline_id,
                     agent_id=trigger.agent_id,
+                    # The cursor row is held here: the skip is written here.
+                    on_skip=lambda key: record_condition_skip(
+                        cursor_row, key, datetime.now(tz=UTC)
+                    ),
                 )
         except TenantInactive:
             raise  # the organisation stopped mid-tick: not the source's fault
@@ -1399,13 +1597,22 @@ async def _poll_group(
                         baseline_id,
                         agent_id=lead.agent_id,
                     )
-                    if await _already_fired(tenant_id, key):
+                    if await _already_fired(tenant_id, key, wants.id):
                         continue
-                    if fired >= MAX_EVENTS_PER_TICK or not await _fire(
-                        tenant_id, wants.id, key, event, label
-                    ):
+                    outcome = (
+                        await _fire(tenant_id, wants.id, key, event, label)
+                        if fired < MAX_EVENTS_PER_TICK
+                        else None
+                    )
+                    if outcome is None:
                         done = False
                         break
+                    if outcome is Fired.SKIPPED:
+                        record_condition_skip(
+                            next(row for t, row, _c in ready if t.id == wants.id),
+                            key,
+                            datetime.now(tz=UTC),
+                        )
                     fired += 1
         except TenantInactive:
             raise
@@ -1504,8 +1711,6 @@ async def poll_tick(*, interval: float | None = None) -> int:
 
 
 def poll_interval_seconds() -> float:
-    from oc8.config import get_settings
-
     return float(max(MIN_POLL_SECONDS, get_settings().event_poll_seconds))
 
 

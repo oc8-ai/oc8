@@ -716,6 +716,10 @@ class CreateTriggerRequest(CamelModel):
     event_config: dict[str, Any] | None = Field(default=None, max_length=16)
     #: What a person calls it, to tell several triggers on one event apart.
     name: str | None = Field(default=None, max_length=200)
+    #: An event a capa polls or pushes only: "Only start if ...", checked on
+    #: each event's summary. At most 1,000 characters once stripped
+    #: (`triggers.service.clean_precondition`, a 422 past it).
+    precondition: str | None = None
 
 
 class UpdateTriggerRequest(CamelModel):
@@ -732,6 +736,8 @@ class UpdateTriggerRequest(CamelModel):
     event_target_oauth_connection_id: uuid.UUID | None = None
     #: A new name; empty removes it, omitted keeps it.
     name: str | None = Field(default=None, max_length=200)
+    #: A new precondition; empty removes it, omitted keeps it.
+    precondition: str | None = None
 
 
 class CreateSecretRequest(CamelModel):
