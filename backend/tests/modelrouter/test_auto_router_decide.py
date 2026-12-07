@@ -7,6 +7,7 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -15,13 +16,14 @@ from sqlalchemy import event, select
 from oc8 import config
 from oc8 import models as m
 from oc8.decide import service as decide_service
-from oc8.decide.types import Answer, Question
+from oc8.decide.types import MAX_CONTEXT_CHARS, Answer, Question
 from oc8.modelrouter import auto_router
 from oc8.modelrouter.auto_router import (
     AUTO_MODEL,
     AUTO_PROVIDER,
     COMPLEXITY_PURPOSE,
     ComplexityTier,
+    escalate_auto_router,
     estimate_complexity,
     estimate_complexity_decided,
     resolve_auto_config,
@@ -58,8 +60,23 @@ class _FakeDecide:
 
 
 class _MustNotDecide:
+    """Records any call: the router swallows what decide() raises, so the
+    test checks `calls` is empty (`_no_decide`)."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
     async def __call__(self, db: Any, **kwargs: Any) -> dict[str, Answer | None]:
-        raise AssertionError("decide() must not be called without a decision model")
+        self.calls.append(kwargs)
+        raise AssertionError("decide() must not be called")
+
+
+@pytest.fixture
+def no_decide(monkeypatch: pytest.MonkeyPatch) -> Iterator[_MustNotDecide]:
+    stub = _MustNotDecide()
+    monkeypatch.setattr(decide_service, "decide", stub)
+    yield stub
+    assert stub.calls == [], "decide() must not be called"
 
 
 def _score(level: int, confidence: float = 0.95) -> Answer:
@@ -148,9 +165,8 @@ def _count_queries(db: Any) -> Iterator[list[str]]:
 
 
 async def test_without_decision_model_regex_only_and_no_decide_call(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory, no_decide: _MustNotDecide
 ) -> None:
-    monkeypatch.setattr(decide_service, "decide", _MustNotDecide())
     tenant = await _tenant(app_session, decision=False)
     async with app_session(tenant) as db:
         tier, source = await estimate_complexity_decided(
@@ -178,9 +194,8 @@ async def test_without_decision_model_regex_only_and_no_decide_call(
 
 
 async def test_without_decision_model_resolve_routes_on_regex(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_llm_keys: None
+    app_session: AppSessionFactory, no_decide: _MustNotDecide, platform_llm_keys: None
 ) -> None:
-    monkeypatch.setattr(decide_service, "decide", _MustNotDecide())
     tenant = await _tenant(app_session, decision=False)
     await _seed_auto(app_session, tenant)
     async with app_session(tenant) as db:
@@ -358,3 +373,193 @@ async def test_without_shadow_the_decided_tier_routes(
     assert decision.signals["desired"] == "strong"
     assert decision.signals["complexity_source"] == "decision"
     assert "decision_would_tier" not in decision.signals
+
+
+@dataclass
+class _FakeRun:
+    """Stand-in for an AgentRun's context, where the router keeps its state."""
+
+    context: dict[str, Any] = field(default_factory=dict)
+
+
+async def test_a_multi_step_run_asks_decide_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_llm_keys: None
+) -> None:
+    fake = _FakeDecide(_score(5))
+    monkeypatch.setattr(decide_service, "decide", fake)
+    tenant = await _tenant(app_session, decision=True)
+    await _seed_auto(app_session, tenant, decision_shadow=False)
+    run = _FakeRun()
+    async with app_session(tenant) as db:
+        auto = await _auto(db, tenant)
+        for _step in range(3):
+            _concrete, decision = await resolve_auto_config(
+                db,
+                auto,
+                tenant_id=tenant,
+                agent_id=None,
+                run=run,  # type: ignore[arg-type]
+                turn_text="hi",
+            )
+            assert decision.tier == "strong"
+            assert decision.signals["complexity_source"] == "decision"
+    assert len(fake.calls) == 1
+    cached = run.context["auto_router"]["complexity"]
+    assert cached["source"] == "decision"
+    assert cached["tier"] == "strong"
+    assert "hi" not in str(cached)
+
+
+async def test_a_new_turn_text_is_asked_again(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeDecide(_score(3))
+    monkeypatch.setattr(decide_service, "decide", fake)
+    tenant = await _tenant(app_session, decision=True)
+    state: dict[str, Any] = {}
+    async with app_session(tenant) as db:
+        for text in ("hi", "hi", "something else"):
+            await estimate_complexity_decided(
+                db,
+                tenant_id=tenant,
+                turn_text=text,
+                needs_vision=False,
+                attached_chars=0,
+                cache=state,
+            )
+    assert [c["context"] for c in fake.calls] == ["hi", "something else"]
+
+
+async def test_an_escalation_reuses_the_cached_result(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_llm_keys: None
+) -> None:
+    fake = _FakeDecide(_score(1))
+    monkeypatch.setattr(decide_service, "decide", fake)
+    tenant = await _tenant(app_session, decision=True)
+    await _seed_auto(app_session, tenant, decision_shadow=False)
+    run = _FakeRun()
+    async with app_session(tenant) as db:
+        auto = await _auto(db, tenant)
+        _c, first = await resolve_auto_config(
+            db,
+            auto,
+            tenant_id=tenant,
+            agent_id=None,
+            run=run,
+            turn_text="hi",  # type: ignore[arg-type]
+        )
+        assert first.tier == "fast"
+        bumped = await escalate_auto_router(
+            db,
+            auto,
+            tenant_id=tenant,
+            agent_id=None,
+            run=run,  # type: ignore[arg-type]
+            reason="tool_error",
+            turn_text="hi",
+        )
+    assert bumped is not None
+    assert bumped[1].tier == "balanced"
+    assert len(fake.calls) == 1
+    assert run.context["auto_router"]["complexity"]["source"] == "decision"
+
+
+async def test_without_decision_model_the_second_step_reads_no_org(
+    app_session: AppSessionFactory, no_decide: _MustNotDecide, platform_llm_keys: None
+) -> None:
+    tenant = await _tenant(app_session, decision=False)
+    await _seed_auto(app_session, tenant)
+    run = _FakeRun()
+    async with app_session(tenant) as db:
+        auto = await _auto(db, tenant)
+        await resolve_auto_config(
+            db,
+            auto,
+            tenant_id=tenant,
+            agent_id=None,
+            run=run,
+            turn_text="hi",  # type: ignore[arg-type]
+        )
+        assert run.context["auto_router"]["decision_model"] is False
+        with _count_queries(db) as statements:
+            await resolve_auto_config(
+                db,
+                auto,
+                tenant_id=tenant,
+                agent_id=None,
+                run=run,
+                turn_text="other",  # type: ignore[arg-type]
+            )
+    assert not [s for s in statements if "from organization" in s.lower()]
+
+
+async def test_shadow_waits_for_the_shorter_cap(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_llm_keys: None
+) -> None:
+    assert auto_router.COMPLEXITY_SHADOW_TIMEOUT_S == 1.5
+    fake = _FakeDecide(_score(5))
+    fake.delay = 2.0
+    monkeypatch.setattr(decide_service, "decide", fake)
+    monkeypatch.setattr(auto_router, "COMPLEXITY_DECISION_TIMEOUT_S", 10.0)
+    monkeypatch.setattr(auto_router, "COMPLEXITY_SHADOW_TIMEOUT_S", 0.2)
+    tenant = await _tenant(app_session, decision=True)
+    await _seed_auto(app_session, tenant, decision_shadow=True)
+    async with app_session(tenant) as db:
+        auto = await _auto(db, tenant)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        _c, decision = await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=None, turn_text="hi"
+        )
+        assert loop.time() - started < 1.5
+    assert decision.tier == "fast"
+    assert "decision_would_tier" not in decision.signals
+
+
+async def test_the_agent_is_passed_to_decide(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_llm_keys: None
+) -> None:
+    fake = _FakeDecide(_score(3))
+    monkeypatch.setattr(decide_service, "decide", fake)
+    tenant = await _tenant(app_session, decision=True)
+    await _seed_auto(app_session, tenant, decision_shadow=False)
+    department = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent = m.Agent(tenant_id=tenant, department_id=department, name="Router")
+        db.add(agent)
+    async with app_session(tenant) as db:
+        auto = await _auto(db, tenant)
+        loaded = await db.get(m.Agent, agent.id)
+        await resolve_auto_config(
+            db, auto, tenant_id=tenant, agent_id=agent.id, agent=loaded, turn_text="hi"
+        )
+    [call] = fake.calls
+    assert call["agent"] is not None
+    assert call["agent"].id == agent.id
+    assert call["agent"].department_id == department
+
+
+async def test_a_large_attachment_keeps_its_floor(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The decision model reads the text only, never the attached files.
+    monkeypatch.setattr(decide_service, "decide", _FakeDecide(_score(1)))
+    tenant = await _tenant(app_session, decision=True)
+    async with app_session(tenant) as db:
+        tier, _source = await estimate_complexity_decided(
+            db, tenant_id=tenant, turn_text="hi", needs_vision=False, attached_chars=50_000
+        )
+    assert tier == ComplexityTier.STRONG
+
+
+async def test_a_turn_longer_than_the_decision_cap_is_not_asked(
+    app_session: AppSessionFactory, no_decide: _MustNotDecide
+) -> None:
+    # A cut context is never trusted without the LLM: asking is pure cost.
+    tenant = await _tenant(app_session, decision=True)
+    text = "word " * (MAX_CONTEXT_CHARS // 5 + 1)  # past what the decision model reads
+    async with app_session(tenant) as db:
+        got = await estimate_complexity_decided(
+            db, tenant_id=tenant, turn_text=text, needs_vision=False, attached_chars=0
+        )
+    assert got == (estimate_complexity(turn_text=text), "regex")

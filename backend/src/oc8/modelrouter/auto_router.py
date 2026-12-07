@@ -11,6 +11,7 @@ latched on the agent run so tool loops stay on the same model.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -326,8 +327,15 @@ COMPLEXITY_PURPOSE = "router.complexity"
 #: regex answers: the decision provider's own cap (3 s) plus the router's
 #: guard and decide()'s database work. Only with a decision model.
 COMPLEXITY_DECISION_TIMEOUT_S: float = 4.0
+#: The same in decision shadow, where the estimate is only recorded: the
+#: turn does not wait long for it.
+COMPLEXITY_SHADOW_TIMEOUT_S: float = 1.5
 _COMPLEXITY_QUESTION_ID = "complexity"
 _COMPLEXITY_LEVELS = 5
+#: Run-state keys (`_run_state`): the estimate of the judged turn, and
+#: whether the tenant has a decision model at all.
+_COMPLEXITY_STATE = "complexity"
+_DECISION_MODEL_STATE = "decision_model"
 
 
 def _complexity_questions() -> dict[str, Any]:
@@ -351,21 +359,33 @@ def _tier_for_score(level: int) -> ComplexityTier:
     return ComplexityTier.STRONG
 
 
+def _turn_key(text: str) -> str:
+    """Which turn an estimate is for, without keeping its text."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 async def _ask_decision_model(
-    *, tenant_id: uuid.UUID, turn_text: str, contains_restricted: bool
+    *,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID | None,
+    turn_text: str,
+    contains_restricted: bool,
 ) -> Any:
     """`decide()` in a session of its own: a call cut off at the cap can
-    never leave the turn's session unusable."""
+    never leave the turn's session unusable. The agent is loaded there, so
+    the audit and the usage carry it and its department."""
     from oc8.db.session import tenant_session
     from oc8.decide import service as decide_service
 
     async with tenant_session(tenant_id) as own:
+        agent = await own.get(m.Agent, agent_id) if agent_id is not None else None
         answers = await decide_service.decide(
             own,
             tenant_id=tenant_id,
             purpose=COMPLEXITY_PURPOSE,
             context=turn_text,
             questions=_complexity_questions(),
+            agent=agent,
             contains_restricted=contains_restricted,
             llm_fallback=False,
         )
@@ -379,52 +399,47 @@ def _drop_result(task: asyncio.Future[Any]) -> None:
         logger.debug("auto router: a complexity decision ended with an error")
 
 
-async def estimate_complexity_decided(
+async def _decided_tier(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
-    turn_text: str,
-    needs_vision: bool,
-    attached_chars: int,
-    contains_restricted: bool = False,
-) -> tuple[ComplexityTier, str]:
-    """The turn's complexity and where it came from: ``"decision"`` when the
-    tenant's decision model scored it confidently, else ``"regex"``
-    (`estimate_complexity`).
-
-    Without a decision model nothing is asked: the only cost is reading the
-    organisation's settings, which the session usually holds already. With
-    one, `decide()` scores the turn (``llm_fallback=False``) within
-    `COMPLEXITY_DECISION_TIMEOUT_S`; no answer, an unsure one (below the
-    purpose's threshold), an error or the cap reached all mean the regex.
-    Restricted content follows `decide()`'s rules: a cloud decision model is
-    refused, and the regex answers. Never raises; a caller's cancellation
-    propagates."""
-    regex = estimate_complexity(
-        turn_text=turn_text, needs_vision=needs_vision, attached_chars=attached_chars
-    )
+    text: str,
+    agent: m.Agent | None,
+    contains_restricted: bool,
+    timeout_s: float,
+    cache: dict[str, Any],
+) -> ComplexityTier | None:
+    """The decision model's tier for `text`, None for none. Records on
+    `cache` that there is no decision model."""
     try:
         from oc8.decide import service as decide_service
 
         if await decide_service.configured_decision_model(db, tenant_id=tenant_id) is None:
-            return regex, "regex"
+            cache[_DECISION_MODEL_STATE] = False
+            return None
+        cap = await decide_service.decision_context_cap(db, tenant_id=tenant_id)
+        if cap is not None and len(text) > cap:
+            # A cut context is never trusted without the LLM: asking would
+            # only cost time and a call.
+            return None
         threshold = await decide_service.purpose_threshold(
             db, tenant_id=tenant_id, purpose=COMPLEXITY_PURPOSE
         )
     except Exception:
         logger.warning("auto router: decision model not checked", exc_info=True)
-        return regex, "regex"
+        return None
 
     task = asyncio.ensure_future(
         _ask_decision_model(
             tenant_id=tenant_id,
-            turn_text=_normalise(turn_text),
+            agent_id=agent.id if agent is not None else None,
+            turn_text=text,
             contains_restricted=contains_restricted,
         )
     )
     task.add_done_callback(_drop_result)
     try:
-        done, _ = await asyncio.wait({task}, timeout=COMPLEXITY_DECISION_TIMEOUT_S)
+        done, _ = await asyncio.wait({task}, timeout=timeout_s)
     except asyncio.CancelledError:
         task.cancel()
         raise
@@ -432,9 +447,9 @@ async def estimate_complexity_decided(
         # Cut off: it closes its own session in the background.
         task.cancel()
         logger.info("auto router: complexity decision cut off, the regex answers")
-        return regex, "regex"
+        return None
     if task.cancelled() or task.exception() is not None:
-        return regex, "regex"
+        return None
     answer = task.result()
     value = getattr(answer, "value", None)
     if (
@@ -444,12 +459,81 @@ async def estimate_complexity_decided(
         or not 1 <= value <= _COMPLEXITY_LEVELS
         or answer.confidence < threshold
     ):
+        return None
+    return _tier_for_score(value)
+
+
+async def estimate_complexity_decided(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    turn_text: str,
+    needs_vision: bool,
+    attached_chars: int,
+    contains_restricted: bool = False,
+    agent: m.Agent | None = None,
+    timeout_s: float | None = None,
+    cache: dict[str, Any] | None = None,
+) -> tuple[ComplexityTier, str]:
+    """The turn's complexity and where it came from: ``"decision"`` when the
+    tenant's decision model scored it confidently, else ``"regex"``
+    (`estimate_complexity`).
+
+    Without a decision model nothing is asked: the only cost is reading the
+    organisation's settings, which the session usually holds already. With
+    one, `decide()` scores the turn (``llm_fallback=False``) within
+    `timeout_s` (default `COMPLEXITY_DECISION_TIMEOUT_S`); no answer, an
+    unsure one (below the purpose's threshold), an error, the cap reached or
+    a turn longer than the decision model reads all mean the regex.
+    Restricted content follows `decide()`'s rules: a cloud decision model is
+    refused, and the regex answers.
+
+    The decision model reads the text only, so the tier never falls below
+    what the attachments and images alone score (`estimate_complexity` on
+    an empty text).
+
+    `cache` is the run's router state: the outcome for this turn's text is
+    kept there (by a hash, never the text), and so is "no decision model",
+    so the later steps of a run, an escalation and a retry ask nothing and
+    read nothing. Never raises; a caller's cancellation propagates."""
+    regex = estimate_complexity(
+        turn_text=turn_text, needs_vision=needs_vision, attached_chars=attached_chars
+    )
+    state = cache if cache is not None else {}
+    if state.get(_DECISION_MODEL_STATE) is False:
         return regex, "regex"
-    tier = _tier_for_score(value)
-    if needs_vision and tier == ComplexityTier.FAST:
-        # An image is at least balanced work, as in the regex score.
-        tier = ComplexityTier.BALANCED
-    return tier, "decision"
+    text = _normalise(turn_text)
+    key = _turn_key(text)
+    decided: ComplexityTier | None
+    cached = state.get(_COMPLEXITY_STATE)
+    if isinstance(cached, dict) and cached.get("key") == key:
+        raw = cached.get("tier")
+        decided = ComplexityTier(raw) if raw in TIER_ORDER else None
+    else:
+        decided = await _decided_tier(
+            db,
+            tenant_id=tenant_id,
+            text=text,
+            agent=agent,
+            contains_restricted=contains_restricted,
+            timeout_s=COMPLEXITY_DECISION_TIMEOUT_S if timeout_s is None else timeout_s,
+            cache=state,
+        )
+        if state.get(_DECISION_MODEL_STATE) is not False:
+            state[_COMPLEXITY_STATE] = {
+                "key": key,
+                "tier": decided.value if decided is not None else None,
+                "source": "decision" if decided is not None else "regex",
+            }
+    if decided is None:
+        return regex, "regex"
+    # What the decision model cannot see: the attachments and the images.
+    floor = estimate_complexity(
+        turn_text="", needs_vision=needs_vision, attached_chars=attached_chars
+    )
+    if TIER_ORDER.index(floor.value) > TIER_ORDER.index(decided.value):
+        decided = floor
+    return decided, "decision"
 
 
 def _capability_ok(
@@ -832,6 +916,9 @@ async def resolve_auto_config(
         needs_vision=needs_vision,
         attached_chars=attached_chars,
         contains_restricted=contains_restricted,
+        agent=agent,
+        timeout_s=COMPLEXITY_SHADOW_TIMEOUT_S if decision_shadow else None,
+        cache=state,
     )
     # Until the decision model is trusted (`decision_shadow`, on unless set
     # off), the regex routes and the decided tier is only recorded.
@@ -954,6 +1041,9 @@ async def resolve_auto_config(
             "config_id": str(decision.config_id),
             "escalated": bool(decision.escalated),
             "last_reason": decision.reason,
+            # `_store_run_state` replaces the whole state: carry the cached
+            # estimate forward, so the run asks the decision model once.
+            **{k: state[k] for k in (_COMPLEXITY_STATE, _DECISION_MODEL_STATE) if k in state},
         },
     )
     await _log_decision(
