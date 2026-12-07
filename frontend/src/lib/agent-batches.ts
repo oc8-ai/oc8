@@ -90,6 +90,8 @@ export interface AgentBatchRow {
   error: string | null;
   runId: string | null;
   waitingFor: "approval" | "input" | null;
+  /** The approval or question a waiting row's run waits on: "Answer" opens it. */
+  waitingOnId: string | null;
   attempts: number;
   tokens: number;
 }

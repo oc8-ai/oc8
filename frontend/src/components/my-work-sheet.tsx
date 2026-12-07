@@ -21,9 +21,13 @@ const ignore = () => {};
 export function MyWorkSheet({
   open,
   onOpenChange,
+  selectedId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** An approval or question to open right away (a batch row's "Answer")
+   *  rather than the list. */
+  selectedId?: string;
 }) {
   const t = useT();
   return (
@@ -45,7 +49,15 @@ export function MyWorkSheet({
           </Button>
         </SheetHeader>
         <div className="min-h-0 flex-1">
-          {open && <ApprovalsWidgetBody config={NO_CONFIG} onConfigChange={ignore} inline />}
+          {open && (
+            <ApprovalsWidgetBody
+              key={selectedId ?? ""}
+              config={NO_CONFIG}
+              onConfigChange={ignore}
+              initialSelectedId={selectedId}
+              inline
+            />
+          )}
         </div>
       </SheetContent>
     </Sheet>

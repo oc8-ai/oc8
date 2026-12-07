@@ -11,8 +11,18 @@ vi.mock("@tanstack/react-router", () => ({
   ),
 }));
 vi.mock("@/components/dashboard/widgets/approvals-widget", () => ({
-  ApprovalsWidgetBody: ({ inline }: { inline?: boolean }) => (
-    <section aria-label="queue" data-inline={String(!!inline)} />
+  ApprovalsWidgetBody: ({
+    inline,
+    initialSelectedId,
+  }: {
+    inline?: boolean;
+    initialSelectedId?: string;
+  }) => (
+    <section
+      aria-label="queue"
+      data-inline={String(!!inline)}
+      data-selected={initialSelectedId ?? ""}
+    />
   ),
 }));
 
@@ -36,5 +46,14 @@ describe("MyWorkSheet", () => {
       </LanguageProvider>,
     );
     expect(screen.queryByLabelText("queue")).not.toBeInTheDocument();
+  });
+
+  it("opens on the item it was asked for", () => {
+    render(
+      <LanguageProvider>
+        <MyWorkSheet open onOpenChange={vi.fn()} selectedId="ap1" />
+      </LanguageProvider>,
+    );
+    expect(screen.getByLabelText("queue")).toHaveAttribute("data-selected", "ap1");
   });
 });

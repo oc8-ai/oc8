@@ -6,6 +6,7 @@ import { useState } from "react";
 import { ArrowLeft, Download, Loader2, Pause, Play, RotateCcw, Square } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { MyWorkSheet } from "@/components/my-work-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { downloadBatch, downloadBatchSource, type BatchDownload } from "@/lib/api";
@@ -463,6 +464,22 @@ export function AgentBatchDetail({
 }
 
 function RunLink({ agentId, row, t }: { agentId: string; row: AgentBatchRow; t: Tr }) {
+  const [answering, setAnswering] = useState(false);
+  if (row.status === "waiting" && row.waitingOnId) {
+    // The approval or question itself, in My work, without leaving the batch.
+    return (
+      <>
+        <button
+          type="button"
+          className="text-primary hover:underline"
+          onClick={() => setAnswering(true)}
+        >
+          {t("Answer", "Beantworten")}
+        </button>
+        <MyWorkSheet open={answering} onOpenChange={setAnswering} selectedId={row.waitingOnId} />
+      </>
+    );
+  }
   if (!row.runId) return null;
   return (
     <a

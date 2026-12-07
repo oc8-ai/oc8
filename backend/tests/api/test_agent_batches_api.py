@@ -463,6 +463,76 @@ async def test_rows_are_paged_and_filtered(app_session: AppSessionFactory) -> No
         assert none.json()["totalCount"] == 0
 
 
+async def test_a_waiting_row_names_what_it_waits_on(app_session: AppSessionFactory) -> None:
+    """A waiting row carries the id of the approval or question it waits on,
+    so the Batch tab can open that item itself."""
+    world = await _world(app_session)
+    bid = await _batch(app_session, world, status="running", rows=3)
+    async with app_session(world.tenant) as db:
+        task = m.Task(
+            tenant_id=world.tenant,
+            department_id=(await db.get(m.Agent, world.agent)).department_id,
+            assigned_agent_id=world.agent,
+            title="Rate",
+        )
+        db.add(task)
+        await db.flush()
+        approving = m.AgentRun(
+            tenant_id=world.tenant,
+            agent_id=world.agent,
+            state="waiting_for_approval",
+            source="batch",
+            task_id=task.id,
+        )
+        asking = m.AgentRun(
+            tenant_id=world.tenant, agent_id=world.agent, state="waiting_for_input", source="batch"
+        )
+        db.add_all([approving, asking])
+        await db.flush()
+        card = m.ApprovalRequest(
+            tenant_id=world.tenant,
+            agent_id=world.agent,
+            task_id=task.id,
+            action_type="tool_send",
+            status="pending",
+            payload={"tool": "send_mail", "arguments": {}, "run_id": str(approving.id)},
+        )
+        question = m.Clarification(
+            tenant_id=world.tenant,
+            run_id=asking.id,
+            agent_id=world.agent,
+            question="Which Acme?",
+            status="open",
+        )
+        db.add_all([card, question])
+        await db.flush()
+        rows = (
+            (
+                await db.execute(
+                    select(m.AgentBatchRow)
+                    .where(m.AgentBatchRow.batch_id == bid)
+                    .order_by(m.AgentBatchRow.row_index)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        rows[0].status, rows[0].agent_run_id = "waiting", approving.id
+        rows[1].status, rows[1].agent_run_id = "waiting", asking.id
+        card_id, question_id = str(card.id), str(question.id)
+    async with _http() as client:
+        res = await client.get(
+            f"/api/v1/agents/{world.agent}/batches/{bid}/rows", headers=_h(world, "vera")
+        )
+        assert res.status_code == 200, res.text
+    items = res.json()["items"]
+    assert [(i["waitingFor"], i["waitingOnId"]) for i in items] == [
+        ("approval", card_id),
+        ("input", question_id),
+        (None, None),
+    ]
+
+
 async def test_history_filter_by_source(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     async with app_session(world.tenant) as db:
