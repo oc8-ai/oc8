@@ -177,3 +177,16 @@ def test_approval_expiry_bounds() -> None:
 
 def test_template_paths() -> None:
     assert template_paths("a {{ x }} b {{stages.a.result.r}}") == ["x", "stages.a.result.r"]
+
+
+@pytest.mark.parametrize("bad", ["a.b", "a{b", "a}", "a b", ""])
+def test_stage_id_must_be_referenceable(bad: str) -> None:
+    with pytest.raises(FlowSpecError, match="stage id"):
+        parse_flow_spec(_spec(_handoff(bad)))
+
+
+@pytest.mark.parametrize("bad", ["a.b", "a{b", "a}"])
+def test_result_field_name_must_be_referenceable(bad: str) -> None:
+    agent = {**_agent("a")["agent"], "result_fields": [{"name": bad, "type": "number"}]}
+    with pytest.raises(FlowSpecError, match="result field"):
+        parse_flow_spec(_spec({**_agent("a"), "agent": agent}))

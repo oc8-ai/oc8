@@ -5,12 +5,15 @@ read the result of earlier ones."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from oc8.batches.template import PLACEHOLDER, ResultColumnsInvalid, parse_result_columns
+
+_STAGE_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class FlowSpecError(ValueError):
@@ -65,6 +68,11 @@ class Stage(BaseModel):
 
     @model_validator(mode="after")
     def _check_shape(self) -> Stage:
+        if not _STAGE_ID.fullmatch(self.id):
+            raise ValueError(
+                f"stage id '{self.id}' may only use letters, digits, '_' and '-' "
+                "(it is referenced as 'stages.<id>')"
+            )
         bodies = {"handoff": self.handoff, "agent": self.agent, "approval": self.approval}
         for name, body in bodies.items():
             if name == self.kind and body is None:
@@ -139,6 +147,12 @@ class FlowSpec(BaseModel):
                     cols = parse_result_columns(stage.agent.result_fields, source_columns=[])
                 except ResultColumnsInvalid as exc:
                     raise ValueError(f"stage '{stage.id}': {exc}") from exc
+                for col in cols:
+                    if any(ch in col.name for ch in ".{}"):
+                        raise ValueError(
+                            f"stage '{stage.id}': result field '{col.name}' must not "
+                            "contain '.', '{' or '}'"
+                        )
                 fields[stage.id] = {c.name for c in cols}
         for stage in self.stages:
             for text in _stage_texts(stage):

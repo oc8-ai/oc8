@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.contracts import apply_payload_map
+from oc8.collab.flow_context import read_path
 from oc8.collab.flow_spec import FlowSpec, Stage, parse_flow_spec
 from oc8.collab.handoff import create_handoff, reject_handoff
 
@@ -35,24 +36,13 @@ class FlowError(ValueError):
     """A flow engine operation failed."""
 
 
-def _extract(path: str, context: dict[str, Any]) -> Any:
-    cleaned = path[2:] if path.startswith("$.") else path.lstrip("$.")
-    value: Any = context
-    for part in cleaned.split("."):
-        if isinstance(value, dict) and part in value:
-            value = value[part]
-        else:
-            return None
-    return value
-
-
 def condition_ok(condition: str | None, context: dict[str, Any]) -> bool:
     if not condition:
         return True
     parts = condition.split(maxsplit=2)
     if len(parts) != 3 or parts[1] not in _OPS:
         raise FlowError(f"unsupported condition: {condition!r}")
-    left = _extract(parts[0], context)
+    left = read_path(context, parts[0])
     raw = parts[2]
     try:
         right: Any = float(raw)
