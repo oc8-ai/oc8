@@ -74,12 +74,14 @@ def _always_blocked(ip: str) -> bool:
     ) or any(raw in net for net in _ALWAYS_BLOCKED_NETS if net.version == raw.version)
 
 
-def _allowed_private() -> tuple[list[ipaddress.IPv4Network | ipaddress.IPv6Network], set[str]]:
-    """The operator's allowlist (OC8_OUTBOUND_ALLOWED_PRIVATE): networks and
-    exact hostnames. An unparsable entry is treated as a hostname."""
+def _nets_and_hosts(
+    value: str,
+) -> tuple[list[ipaddress.IPv4Network | ipaddress.IPv6Network], set[str]]:
+    """A comma list of CIDRs and exact hostnames. An unparsable entry is
+    treated as a hostname, lowercased."""
     nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
     hosts: set[str] = set()
-    for raw in get_settings().outbound_allowed_private.split(","):
+    for raw in value.split(","):
         entry = raw.strip().lower()
         if not entry:
             continue
@@ -88,6 +90,12 @@ def _allowed_private() -> tuple[list[ipaddress.IPv4Network | ipaddress.IPv6Netwo
         except ValueError:
             hosts.add(entry)
     return nets, hosts
+
+
+def _allowed_private() -> tuple[list[ipaddress.IPv4Network | ipaddress.IPv6Network], set[str]]:
+    """The operator's allowlist (OC8_OUTBOUND_ALLOWED_PRIVATE): networks and
+    exact hostnames."""
+    return _nets_and_hosts(get_settings().outbound_allowed_private)
 
 
 def _ip_allowed(ip: str, host: str, nets: list[Any], hosts: set[str]) -> bool:
@@ -215,9 +223,6 @@ _LOCAL_NETS = tuple(
     for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7")
 )
 
-#: Allowlisted CIDRs already warned about, so each warns once per process.
-_WARNED_GLOBAL_CIDRS: set[str] = set()
-
 
 def _local_addr(ip: str) -> _Addr | None:
     """The address `ip` names, unwrapping a v4-mapped IPv6 (``::ffff:a.b.c.d``)
@@ -231,42 +236,22 @@ def _local_addr(ip: str) -> _Addr | None:
     return addr
 
 
-def _private_ip(ip: str, host: str, nets: list[Any], hosts: set[str]) -> bool:
-    """Whether `ip` stays inside the deployment: in `_LOCAL_NETS`, in an
-    allowlisted network, or a non-public address of an allowlisted host.
-    Never an always-blocked one (cloud metadata)."""
+def _private_ip(ip: str) -> bool:
+    """Whether `ip` is in `_LOCAL_NETS`, and nothing a tunnel could carry
+    elsewhere: never always-blocked (cloud metadata), and non-global once
+    fully unwrapped (`_parse`), so 6to4, Teredo and NAT64 never count."""
     if _always_blocked(ip):
         return False
     addr = _local_addr(ip)
-    if addr is None or addr.is_multicast or addr.is_unspecified:
+    unwrapped = _parse(ip)
+    if addr is None or unwrapped is None or unwrapped.is_global:
         return False
-    if any(addr in net for net in _LOCAL_NETS if net.version == addr.version):
-        return True
-    for net in nets:
-        if net.version == addr.version and addr in net:
-            if addr.is_global and str(net) not in _WARNED_GLOBAL_CIDRS:
-                _WARNED_GLOBAL_CIDRS.add(str(net))
-                logger.warning(
-                    "OC8_OUTBOUND_ALLOWED_PRIVATE entry %s holds public addresses; "
-                    "endpoints in it count as local for restricted content",
-                    net,
-                )
-            return True
-    # Neither in a local range nor allowlisted: only a non-public address of
-    # a host the operator named (CGNAT, a tailnet). An allowlisted NAME never
-    # makes a public address local, since DNS for it can change.
-    return not addr.is_global and host.lower() in hosts
+    if addr.is_multicast or addr.is_unspecified:
+        return False
+    return any(addr in net for net in _LOCAL_NETS if net.version == addr.version)
 
 
-def private_endpoint_ip(url: str, resolver: Callable[[str], list[str]] | None = None) -> str:
-    """The inverse of `guard_outbound_url`: return the IP to connect to when
-    EVERY address `url`'s host resolves to stays inside the deployment
-    (loopback, private, or allowlisted by OC8_OUTBOUND_ALLOWED_PRIVATE, never
-    `_ALWAYS_BLOCKED_NETS`), else raise `OutboundBlocked`.
-
-    For an endpoint that claims to be local, such as a self-hosted decision
-    model: call it at dispatch time and connect through `PinnedTransport`,
-    since DNS can move the name between a check and the call."""
+def _url_host(url: str) -> str:
     value = url.strip()
     if not value:
         raise OutboundBlocked("missing host")
@@ -281,6 +266,10 @@ def private_endpoint_ip(url: str, resolver: Callable[[str], list[str]] | None = 
         raise OutboundBlocked(f"scheme not allowed: {parsed.scheme!r}")
     if not host:
         raise OutboundBlocked("missing host")
+    return host
+
+
+def _resolve_all(host: str, resolver: Callable[[str], list[str]] | None) -> list[str]:
     resolve = resolver or resolve_ips
     try:
         ips = resolve(host)
@@ -288,10 +277,56 @@ def private_endpoint_ip(url: str, resolver: Callable[[str], list[str]] | None = 
         raise OutboundBlocked(f"cannot resolve {host!r}: {exc}") from exc
     if not ips:
         raise OutboundBlocked(f"cannot resolve {host!r}")
-    nets, hosts = _allowed_private()
+    return ips
+
+
+def private_endpoint_ip(url: str, resolver: Callable[[str], list[str]] | None = None) -> str:
+    """The inverse of `guard_outbound_url`: return the IP to connect to when
+    EVERY address `url`'s host resolves to is loopback or private
+    (`_LOCAL_NETS`), else raise `OutboundBlocked`.
+
+    OC8_OUTBOUND_ALLOWED_PRIVATE plays no part: it opens SSRF exceptions, it
+    never makes anything local. A decision model also needs the operator's
+    approval: `local_decision_ip`."""
+    host = _url_host(url)
+    ips = _resolve_all(host, resolver)
     for ip in ips:
-        if not _private_ip(ip, host, nets, hosts):
+        if not _private_ip(ip):
             logger.info("local endpoint refused: host %r resolves to a non-private address", host)
+            raise OutboundBlocked(f"host {host!r} -> {ip} is not a private address")
+    return ips[0]
+
+
+def local_decision_ip(
+    url: str, approved: str, resolver: Callable[[str], list[str]] | None = None
+) -> str:
+    """The IP a decision model marked local may be called at, or
+    `OutboundBlocked`. Both must hold for EVERY resolved address:
+
+    - the platform operator approved it (`approved`, the
+      OC8_DECISION_LOCAL_ENDPOINTS list): a hostname entry matches the URL's
+      host exactly, ignoring case; a CIDR entry matches the address;
+    - it is loopback or private (`private_endpoint_ip`'s positive list).
+
+    Without the approval a tenant admin could point a "local" model at any
+    internal service (SSRF). Call it at dispatch time, and connect through
+    `PinnedTransport` to the address it returns."""
+    nets, hosts = _nets_and_hosts(approved)
+    if not nets and not hosts:
+        raise OutboundBlocked("no local decision endpoint is approved")
+    host = _url_host(url)
+    host_ok = host.lower() in hosts
+    ips = _resolve_all(host, resolver)
+    for ip in ips:
+        addr = _local_addr(ip)
+        net_ok = addr is not None and any(
+            addr in net for net in nets if net.version == addr.version
+        )
+        if not (host_ok or net_ok):
+            logger.info("local decision endpoint refused: %r -> %s is not approved", host, ip)
+            raise OutboundBlocked(f"host {host!r} -> {ip} is not an approved endpoint")
+        if not _private_ip(ip):
+            logger.info("local decision endpoint refused: %r -> %s is not private", host, ip)
             raise OutboundBlocked(f"host {host!r} -> {ip} is not a private address")
     return ips[0]
 

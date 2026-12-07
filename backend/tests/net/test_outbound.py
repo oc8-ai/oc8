@@ -7,6 +7,7 @@ from oc8.net.outbound import (
     OutboundBlocked,
     PinnedTransport,
     guard_outbound_url,
+    local_decision_ip,
     private_endpoint_ip,
 )
 
@@ -209,27 +210,18 @@ def test_private_endpoint_ip_refuses_mixed_resolution() -> None:
         private_endpoint_ip("http://laya.lan", resolver=lambda h: ["8.8.8.8", "10.0.0.5"])
 
 
-def test_private_endpoint_ip_allowlisted_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 100.64.0.0/10 (CGNAT, e.g. a tailnet) is neither private nor public.
-    with pytest.raises(OutboundBlocked):
-        private_endpoint_ip("http://laya.tail", resolver=lambda h: ["100.64.1.2"])
-    _allow(monkeypatch, "laya.tail")
-    assert private_endpoint_ip("http://laya.tail", resolver=lambda h: ["100.64.1.2"]) == (
-        "100.64.1.2"
-    )
-    # Only that exact host.
-    with pytest.raises(OutboundBlocked):
-        private_endpoint_ip("http://other.tail", resolver=lambda h: ["100.64.1.2"])
-    # An allowlisted name never makes a public address local: DNS can change.
-    with pytest.raises(OutboundBlocked):
-        private_endpoint_ip("http://laya.tail", resolver=lambda h: ["8.8.8.8"])
-
-
-def test_private_endpoint_ip_allowlisted_cidr(monkeypatch: pytest.MonkeyPatch) -> None:
-    _allow(monkeypatch, "100.64.0.0/10")
-    assert private_endpoint_ip("http://laya.tail", resolver=lambda h: ["100.64.1.2"]) == (
-        "100.64.1.2"
-    )
+def test_outbound_allowlist_no_longer_makes_anything_local(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OC8_OUTBOUND_ALLOWED_PRIVATE keeps its SSRF meaning only.
+    _allow(monkeypatch, "laya.tail, 100.64.0.0/10, 93.184.0.0/16")
+    for ip in ("100.64.1.2", "93.184.216.34"):
+        with pytest.raises(OutboundBlocked):
+            private_endpoint_ip("http://laya.tail", resolver=lambda h, ip=ip: [ip])
+        with pytest.raises(OutboundBlocked):
+            local_decision_ip(
+                "http://laya.tail", "laya.tail,100.64.0.0/10", resolver=lambda h, ip=ip: [ip]
+            )
 
 
 @pytest.mark.parametrize("url", ["", "gopher://laya.lan", "http://", "http://[::1"])
@@ -271,18 +263,51 @@ def test_private_endpoint_ip_unwraps_v4_mapped_only() -> None:
     )
 
 
-def test_private_endpoint_ip_warns_once_for_a_global_allowlisted_cidr(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    _allow(monkeypatch, "93.184.0.0/16")
-    with caplog.at_level("WARNING", logger="oc8.net.outbound"):
-        for _ in range(2):
-            assert (
-                private_endpoint_ip("http://laya.example", resolver=lambda h: ["93.184.216.34"])
-                == "93.184.216.34"
-            )
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
-    assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert "93.184.0.0/16" in message
-    assert "93.184.216.34" not in message and "laya.example" not in message
+# --- local_decision_ip: operator approval AND a private address ---
+
+
+def test_local_decision_ip_refuses_everything_when_nothing_is_approved() -> None:
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://127.0.0.1:9000", "", resolver=lambda h: [h])
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://laya.lan", " , ", resolver=lambda h: ["10.0.0.7"])
+
+
+@pytest.mark.parametrize("approved", ["laya.lan", "LAYA.lan", "10.0.0.0/24", "x.lan, 10.0.0.7/32"])
+def test_local_decision_ip_accepts_an_approved_private_endpoint(approved: str) -> None:
+    assert (
+        local_decision_ip("http://Laya.LAN:8000", approved, resolver=lambda h: ["10.0.0.7"])
+        == "10.0.0.7"
+    )
+
+
+def test_local_decision_ip_refuses_an_approved_host_resolving_publicly() -> None:
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://laya.lan", "laya.lan", resolver=lambda h: ["93.184.216.34"])
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip(
+            "http://laya.lan", "laya.lan", resolver=lambda h: ["10.0.0.7", "93.184.216.34"]
+        )
+    # An approved CIDR that holds public addresses still needs a private one.
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://laya.lan", "93.184.0.0/16", resolver=lambda h: ["93.184.216.34"])
+
+
+def test_local_decision_ip_refuses_a_private_address_that_is_not_approved() -> None:
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://other.lan", "laya.lan", resolver=lambda h: ["10.0.0.7"])
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://127.0.0.1:5432", "10.0.0.0/8", resolver=lambda h: [h])
+    # Every address must be approved, not just one.
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip(
+            "http://laya.lan", "10.0.0.7/32", resolver=lambda h: ["10.0.0.7", "10.0.0.8"]
+        )
+
+
+@pytest.mark.parametrize(
+    "ip", ["2002:a00:7::1", "2001:0:a00:7::1", "64:ff9b::a00:7", "64:ff9b:1::a00:7"]
+)
+def test_local_decision_ip_never_counts_tunnel_addresses_of_an_approved_host(ip: str) -> None:
+    with pytest.raises(OutboundBlocked):
+        local_decision_ip("http://laya.lan", "laya.lan", resolver=lambda h: [ip])

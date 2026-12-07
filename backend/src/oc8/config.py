@@ -53,11 +53,18 @@ class Settings(BaseSettings):
     # CIDRs and/or exact hostnames (e.g. "10.20.0.0/16,host.docker.internal").
     # Default empty = nothing private is reachable. The cloud metadata
     # addresses stay refused whatever is listed.
-    # It has a second meaning: a self-hosted decision model marked local
-    # counts as local (may see restricted content) only if its address is
-    # loopback, RFC 1918/ULA, or listed here. So a CIDR listed here that holds
-    # public addresses makes those addresses "local" too (logged as a warning).
+    # It never makes an endpoint "local": see decision_local_endpoints.
     outbound_allowed_private: str = ""
+
+    # Self-hosted decision model servers (e.g. Laya) the platform operator
+    # approves as local: comma-separated CIDRs and/or exact hostnames, the
+    # same format as outbound_allowed_private. A decision model a tenant marks
+    # local may see restricted content, and is called on the internal
+    # network, only when its URL's host (exact, case-insensitive) or every
+    # address it resolves to is listed here AND every address is loopback or
+    # private. Default empty = no decision model is local, so a tenant can
+    # never aim one at an internal service.
+    decision_local_endpoints: str = ""
 
     # Web search for every tenant that has not chosen a provider of its own
     # (oc8.websearch): "searxng" (with web_search_base_url, which may be an

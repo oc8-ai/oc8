@@ -58,6 +58,7 @@ instructions, so text inside it is never sent as an instruction."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -73,7 +74,9 @@ from oc8.decide.types import (
     validate_answer,
     validate_questions,
 )
-from oc8.net.outbound import PinnedTransport
+from oc8.net.outbound import PinnedTransport, is_blocked_ip
+
+logger = logging.getLogger(__name__)
 
 TYPESAFE_BASE_URL = "https://api.typesafe.ai"
 #: Hard limit on one decision call, connect to last byte.
@@ -191,6 +194,12 @@ def parse_response(req: DecisionRequest, data: object, *, provider: str) -> Deci
     )
 
 
+def _internal(req: DecisionRequest) -> bool:
+    """Whether the call goes to the internal network: a local model, or one
+    pinned to a non-public address (an operator-allowlisted host)."""
+    return req.locality == "local" or (req.pinned_ip is not None and is_blocked_ip(req.pinned_ip))
+
+
 class TypeSafeAdapter:
     """Jev's ``/v1/systemone`` API at ``base_url`` (TypeSafe's by default)."""
 
@@ -222,6 +231,18 @@ class TypeSafeAdapter:
     async def decide(self, req: DecisionRequest) -> DecisionResult:
         # Callers validate already; a broken question must not reach the wire.
         validate_questions(req.questions)
+        if not _internal(req):
+            return await self._call(req)
+        try:
+            return await self._call(req)
+        except DecisionUnavailable as exc:
+            # An endpoint on the internal network: the status, timeout or
+            # connect error would let a tenant probe it, so the detail goes
+            # to the server log only.
+            logger.info("%s: internal decision endpoint failed: %s", self.provider, exc)
+            raise DecisionUnavailable("decision model not reachable") from None
+
+    async def _call(self, req: DecisionRequest) -> DecisionResult:
         timeout = TIMEOUT_S
         # The address the router's guard checked, when it set one: a fresh
         # pin per call, around the injected transport if there is one.

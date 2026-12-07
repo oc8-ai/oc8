@@ -30,7 +30,7 @@ from oc8.modelrouter.types import (
     CompletionResult,
     ModelAdapter,
 )
-from oc8.net.outbound import OutboundBlocked, guard_outbound_url, private_endpoint_ip
+from oc8.net.outbound import OutboundBlocked, guard_outbound_url, local_decision_ip
 from oc8.observability import record_model_latency
 
 if TYPE_CHECKING:
@@ -131,6 +131,11 @@ class TenantKeyRequired(RuntimeError):
 
 logger = logging.getLogger(__name__)
 
+_LOCAL_NOT_APPROVED = (
+    "local decision models need an endpoint the platform operator has approved "
+    "(OC8_DECISION_LOCAL_ENDPOINTS)"
+)
+
 
 class ModelRouter:
     def __init__(self, settings: Settings) -> None:
@@ -212,13 +217,15 @@ class ModelRouter:
         callers use `guard_decision_async`.
 
         - A model is local only when it is marked ``locality="local"`` AND
-          every address of the URL its adapter really calls is loopback,
-          private or allowlisted (`private_endpoint_ip`). Restricted content
+          the URL its adapter really calls is approved by the platform
+          operator (OC8_DECISION_LOCAL_ENDPOINTS) and resolves only to
+          loopback or private addresses (`local_decision_ip`). Restricted content
           goes to such a model only. A model marked local that fails that
           check is refused even for unrestricted content, so a cloud
           endpoint cannot pass as local.
         - Strict BYOK, as for chat: refused without a tenant key, checked
-          first. A verified-local model is exempt, as ollama is for chat.
+          first. A model that passed the local check above is exempt, as
+          ollama is for chat.
         - A cloud model's own base URL gets the outbound rules
           (`guard_outbound_url`): it must not reach an internal host.
 
@@ -237,13 +244,16 @@ class ModelRouter:
                 raise ClassificationViolation(
                     f"decision model on '{canonical}' is marked local but has no base URL"
                 )
+            approved = self._settings.decision_local_endpoints
+            if not approved.replace(",", "").strip():
+                raise ClassificationViolation(_LOCAL_NOT_APPROVED)
             try:
-                ip = private_endpoint_ip(url, resolver)
+                ip = local_decision_ip(url, approved, resolver)
             except OutboundBlocked as exc:
-                raise ClassificationViolation(
-                    f"decision model on '{canonical}' is marked local but its address is "
-                    f"not private: {exc}"
-                ) from exc
+                # The detail (address, resolution) stays in the server log: a
+                # tenant must not learn the internal network from it.
+                logger.info("local decision model on %r refused: %s", canonical, exc)
+                raise ClassificationViolation(_LOCAL_NOT_APPROVED) from None
             return replace(req, provider=canonical, base_url=url, pinned_ip=ip)
 
         self._require_tenant_key(canonical, req.api_key)
@@ -257,10 +267,11 @@ class ModelRouter:
             try:
                 pinned = guard_outbound_url(url, resolver)
             except OutboundBlocked as exc:
+                logger.info("cloud decision model on %r refused: %s", canonical, exc)
                 raise DecisionUnavailable(
-                    f"decision model on '{canonical}' is refused: {exc}; "
-                    "a private address must be marked local, or allowlisted"
-                ) from exc
+                    "this address is not reachable for a cloud decision model; "
+                    "a self-hosted model must be approved by the platform operator"
+                ) from None
         return replace(req, provider=canonical, base_url=url, pinned_ip=pinned)
 
     async def guard_decision_async(

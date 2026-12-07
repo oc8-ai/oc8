@@ -66,7 +66,15 @@ def _req(
 
 
 def _router(**settings: object) -> ModelRouter:
+    # The platform operator approved laya.lan as a local decision endpoint.
+    settings.setdefault("decision_local_endpoints", "laya.lan")
     return ModelRouter(Settings(**settings))  # type: ignore[arg-type]
+
+
+_NOT_APPROVED = (
+    "local decision models need an endpoint the platform operator has approved "
+    "(OC8_DECISION_LOCAL_ENDPOINTS)"
+)
 
 
 async def test_restricted_decision_to_cloud_raises() -> None:
@@ -155,7 +163,10 @@ async def test_cloud_decision_endpoint_resolving_private_is_refused() -> None:
     # A cloud model's URL gets the outbound (SSRF) rules: no internal host.
     with pytest.raises(DecisionUnavailable) as info:
         _router().guard_decision(_req(locality="cloud"), resolver=_resolver())
-    assert "a private address must be marked local, or allowlisted" in str(info.value)
+    assert str(info.value) == (
+        "this address is not reachable for a cloud decision model; "
+        "a self-hosted model must be approved by the platform operator"
+    )
 
 
 async def test_cloud_decision_endpoint_resolving_public_is_pinned() -> None:
@@ -208,6 +219,67 @@ async def test_verified_local_decision_model_is_exempt_from_strict_byok() -> Non
     # Local typesafe fails the check (its fixed URL is public): no exemption.
     with pytest.raises(ClassificationViolation):
         router.guard_decision(_req(provider="jev", api_key=None), resolver=_resolver())
+
+
+async def test_no_approved_endpoint_means_no_local_decision_model() -> None:
+    router = _router(decision_local_endpoints="")
+    for url in ("http://127.0.0.1:9000", "http://laya.lan:8000"):
+        with pytest.raises(ClassificationViolation) as info:
+            router.guard_decision(
+                _req(base_url=url),
+                resolver=_resolver({"laya.lan": ["10.0.0.7"], "127.0.0.1": ["127.0.0.1"]}),
+            )
+        assert str(info.value) == _NOT_APPROVED
+
+
+async def test_an_approved_cidr_with_a_private_address_is_local() -> None:
+    router = _router(decision_local_endpoints="10.0.0.0/24")
+    out = router.guard_decision(_req(restricted=True), resolver=_resolver())
+    assert out.pinned_ip == "10.0.0.7"
+
+
+async def test_a_private_address_that_is_not_approved_is_refused_without_detail() -> None:
+    router = _router()
+    hosts = {"internal.lan": ["10.0.0.9"], "127.0.0.1": ["127.0.0.1"]}
+    for url in ("http://internal.lan:6379", "http://127.0.0.1:5432"):
+        with pytest.raises(ClassificationViolation) as info:
+            router.guard_decision(_req(base_url=url), resolver=_resolver(hosts))
+        message = str(info.value)
+        assert "10.0.0.9" not in message and "127.0.0.1" not in message
+        assert info.value.__cause__ is None
+
+
+async def test_byok_exemption_needs_an_approved_endpoint() -> None:
+    # A keyless local model on an unapproved private address is refused,
+    # never let through as "local".
+    router = _router(require_tenant_model_key=True, decision_local_endpoints="")
+    with pytest.raises(ClassificationViolation):
+        router.guard_decision(_req(api_key=None), resolver=_resolver())
+    router = _router(require_tenant_model_key=True, decision_local_endpoints="other.lan")
+    with pytest.raises(ClassificationViolation):
+        router.guard_decision(_req(api_key=None), resolver=_resolver())
+
+
+async def test_a_local_endpoint_failure_is_reported_without_detail(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="redis says hi", request=request)
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    out = _router().guard_decision(_req(), resolver=_resolver())
+    for handler in (refuse, unreachable):
+        adapter = CompatibleDecisionAdapter(
+            out.base_url or "", "", transport=httpx.MockTransport(handler)
+        )
+        with caplog.at_level("INFO"), pytest.raises(DecisionUnavailable) as info:
+            await adapter.decide(out)
+        assert str(info.value) == "decision model not reachable"
+        assert info.value.__cause__ is None
+    # The detail stays in the server log.
+    assert "503" in caplog.text and "ConnectError" in caplog.text
 
 
 async def test_guard_decision_async_does_not_block_the_loop() -> None:
