@@ -138,6 +138,7 @@ These guides walk through OAuth, scopes, and first tasks for common stacks:
 | Google Workspace | [GOOGLE_WORKSPACE](../../GOOGLE_WORKSPACE) | `google_workspace` |
 | Discord bot | [Discord](discord.md) | `discord` |
 | Slack bot | [Slack](slack.md) | `slack` |
+| Microsoft Teams bot | [Teams](teams.md) | `teams` |
 | Community bot (Discord, Slack) | [Community bot](community-bot.md) | `community_bot` |
 | Example helpdesk team | [HELPDESK_AGENT](../../HELPDESK_AGENT) | `helpdesk_support_agent` |
 

@@ -24,6 +24,21 @@ Ingress is enabled. Open the host configured in values.yaml (ingress.hosts).
 
 {{- end }}
 
+{{- if .Values.caddy.enabled }}
+
+Per-client rate limits read the client's address through Caddy: the Caddy
+Service needs externalTrafficPolicy: Local (the default for LoadBalancer
+here) or a load balancer that passes the address on (PROXY protocol or
+X-Forwarded-For). See docs/DEPLOY.md "Client addresses behind proxies".
+{{- end }}
+{{- if and .Values.backend.containerSocket.enabled (eq .Values.oc8.trustedProxies "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16") }}
+
+WARNING: backend.containerSocket.enabled is on and oc8.trustedProxies still
+trusts all private ranges. Agent sandbox containers reach the backend from a
+node address inside those ranges and could choose their own rate-limit
+bucket. Narrow oc8.trustedProxies to the CIDR of the Caddy/ingress pods.
+{{- end }}
+
 Next steps:
   1. Open the UI and complete the welcome wizard (model, agent, tools).
   2. Mount capas if not already: set backend.capas.hostPath or backend.capas.existingClaim.

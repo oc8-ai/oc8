@@ -60,6 +60,7 @@ const sidebars: SidebarsConfig = {
         'GOOGLE_WORKSPACE',
         'user/integrations/discord',
         'user/integrations/slack',
+        'user/integrations/teams',
         'user/integrations/community-bot',
         'HELPDESK_AGENT',
       ],

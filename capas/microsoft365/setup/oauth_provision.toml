@@ -6,3 +6,23 @@ provider = "microsoft"
 connector_type = "microsoft365_files"
 site_ids_field = "site_ids"
 drive_ids_field = "drive_ids"
+
+# Opt-in for a person's own connect: "Teams as me" lets their agent read their
+# Teams chats and channels and, after approval, write as them (the `teams_my_*`
+# and `*_as_me` tools). Off by default, since `ChannelMessage.Read.All` needs
+# an administrator's consent: a plain connect (mail, calendar, files) never
+# depends on it. Switched on, the connect asks for these on top of the tool
+# scopes; a person connected without them gets a "switch it on and connect
+# again" answer from those tools.
+[optional_scopes.teams_as_me]
+label = "Teams as me"
+help = "Also let your agent read your Teams chats and channels and, after your approval, write there as you. Your organisation's administrator must have consented to reading channel messages (ChannelMessage.Read.All)."
+label_translations = { de = "Teams als ich" }
+help_translations = { de = "Dein Agent darf dann auch deine Teams-Chats und -Kanäle lesen und nach deiner Freigabe dort in deinem Namen schreiben. Die Administration deiner Organisation muss dem Lesen von Kanalnachrichten zugestimmt haben (ChannelMessage.Read.All)." }
+scopes = [
+    "Chat.ReadWrite",
+    "ChannelMessage.Send",
+    "ChannelMessage.Read.All",
+    "Team.ReadBasic.All",
+    "Channel.ReadBasic.All",
+]

@@ -49,6 +49,50 @@ from oc8.runtime.run_context import merge_context
 #: Told to a bridge when its token is one person's own sign-in (not an app's).
 OAUTH_GRANT_ENV: Final = "OC8_OAUTH_GRANT"
 OAUTH_ACCOUNT_ENV: Final = "OC8_OAUTH_ACCOUNT"
+#: The permissions that person granted, space-separated: a bridge can say
+#: "switch this on and connect again" instead of failing at the provider.
+OAUTH_SCOPES_ENV: Final = "OC8_OAUTH_SCOPES"
+#: Whose account the delegated sign-in is: "person" (one member's own) or
+#: "organisation" (an admin signed in for everybody). "As me" tools act only
+#: for a person.
+OAUTH_OWNER_ENV: Final = "OC8_OAUTH_OWNER"
+#: "1" when the person the run acts for is the person whose sign-in it is,
+#: else "0" -- e.g. a binding its owner confirmed, serving another member's
+#: run. "As me" writes speak as the sign-in's owner, so a bridge sends them
+#: only on "1".
+OAUTH_ACTING_IS_OWNER_ENV: Final = "OC8_OAUTH_ACTING_IS_OWNER"
+
+
+#: Every `OC8_OAUTH_*` variable is core's to set: a value stored in a
+#: connection's own config (a copied setup, a manifest, an admin's edit) could
+#: otherwise pass an app grant off as one person's sign-in.
+_CORE_OAUTH_ENV_PREFIX: Final = "OC8_OAUTH_"
+
+
+def _without_core_oauth_env(cfg: dict[str, Any]) -> dict[str, Any]:
+    """`cfg` with every `OC8_OAUTH_*` key dropped from `env` and `secret_env`,
+    before core sets its own values."""
+    out = dict(cfg)
+    for key in ("env", "secret_env"):
+        raw = cfg.get(key)
+        if isinstance(raw, dict):
+            out[key] = {
+                k: v for k, v in raw.items() if not str(k).startswith(_CORE_OAUTH_ENV_PREFIX)
+            }
+    return out
+
+
+def oauth_owner(conn: m.OAuthConnection) -> Literal["person", "organisation"]:
+    """`OAUTH_OWNER_ENV` for a delegated sign-in: one member's own account,
+    or the organisation's (an admin signed in for everybody)."""
+    return "person" if conn.owner_member_id is not None else "organisation"
+
+
+def acting_is_owner(access: ToolAccess) -> Literal["1", "0"]:
+    """`OAUTH_ACTING_IS_OWNER_ENV`: "1" only when the run acts for a member
+    and that member owns the delegated sign-in it uses."""
+    owner = access.oauth_connection.owner_member_id if access.oauth_connection else None
+    return "1" if owner is not None and access.on_behalf_of == owner else "0"
 
 
 @dataclass(frozen=True)
@@ -75,10 +119,9 @@ def _without_identity(conn: m.McpConnection) -> dict[str, Any]:
         str(cfg.get("_plugin_name", "")), str(cfg.get("_connection_key", ""))
     )
     env = dict(declared.config.get("env") or {}) if declared is not None else {}
-    return {
-        "env": {str(k): v for k, v in env.items() if isinstance(v, str)},
-        "secret_env": {},
-    }
+    return _without_core_oauth_env(
+        {"env": {str(k): v for k, v in env.items() if isinstance(v, str)}, "secret_env": {}}
+    )
 
 
 async def require_enabled(db: AsyncSession, conn: m.McpConnection) -> None:
@@ -93,6 +136,7 @@ async def require_enabled(db: AsyncSession, conn: m.McpConnection) -> None:
 async def _effective(
     db: AsyncSession, cfg: dict[str, Any], access: ToolAccess, tenant_id: Any
 ) -> dict[str, Any]:
+    cfg = _without_core_oauth_env(cfg)
     if access.kind == "legacy":
         return cfg
     out = dict(cfg)
@@ -111,6 +155,9 @@ async def _effective(
             }
             env[OAUTH_GRANT_ENV] = "authorization_code"
             env[OAUTH_ACCOUNT_ENV] = access.oauth_connection.account_label
+            env[OAUTH_SCOPES_ENV] = " ".join(access.oauth_connection.scopes or [])
+            env[OAUTH_OWNER_ENV] = oauth_owner(access.oauth_connection)
+            env[OAUTH_ACTING_IS_OWNER_ENV] = acting_is_owner(access)
     else:
         assert access.credential is not None and access.integration is not None
         cred_type = await get_credential_type(
@@ -265,7 +312,12 @@ async def run_mcp_env(
         raise
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
-        env = await resolve_mcp_env(db, tenant_id=run.tenant_id, cfg=cfg, connection_name=conn.name)
+        env = await resolve_mcp_env(
+            db,
+            tenant_id=run.tenant_id,
+            cfg=_without_core_oauth_env(cfg),
+            connection_name=conn.name,
+        )
         return McpLaunchEnv(env, reusable=not has_oauth_ref(cfg))
     try:
         access = await resolve_tool_access(

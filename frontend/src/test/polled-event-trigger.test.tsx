@@ -47,6 +47,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 import { PolledEventTriggerPanel, polledEventTabLabels } from "@/components/polled-event-trigger";
+import { LanguageProvider } from "@/lib/i18n";
 
 const EVENT: TriggerEventDTO = {
   source: "email",
@@ -294,6 +295,57 @@ describe("polled event trigger", () => {
     expect(alert).toHaveTextContent("login failed");
     expect(alert).toHaveTextContent(when("2026-11-20T10:42:00Z"));
     expect(alert).toHaveTextContent(when("2026-11-20T09:00:00Z"));
+  });
+
+  it("speaks of messages, not checks, for a pushed event", () => {
+    const pushed = { ...EVENT, pushed: true };
+    const { unmount } = render(
+      <PolledEventTriggerPanel agentId="a1" agentName="Ada" event={pushed} triggers={[TRIGGER]} />,
+    );
+    expect(screen.getByText("No message yet")).toBeInTheDocument();
+    expect(screen.queryByText(/checked/i)).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <PolledEventTriggerPanel
+        agentId="a1"
+        agentName="Ada"
+        event={pushed}
+        triggers={[
+          {
+            ...TRIGGER,
+            pollStatus: {
+              lastPolledAt: null,
+              lastOkAt: "2026-11-20T09:00:00+00:00",
+              lastError: null,
+              lastErrorAt: null,
+            },
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByText(new RegExp(`Last message ${when("2026-11-20T09:00:00Z")}`)),
+    ).toBeInTheDocument();
+  });
+
+  it("says it in German too", async () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    try {
+      render(
+        <LanguageProvider>
+          <PolledEventTriggerPanel
+            agentId="a1"
+            agentName="Ada"
+            event={{ ...EVENT, pushed: true }}
+            triggers={[TRIGGER]}
+          />
+        </LanguageProvider>,
+      );
+      expect(await screen.findByText("Noch keine Nachricht")).toBeInTheDocument();
+    } finally {
+      window.localStorage.setItem("oc8-lang", "en");
+    }
   });
 
   it("hides an error a later successful poll cleared", () => {

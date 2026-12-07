@@ -374,6 +374,82 @@ leave `OC8_DOMAIN` empty, then point your proxy's upstream at that
 externally visible `https://...` URL your proxy serves this under, so
 generated links (e.g. password-reset emails) resolve correctly.
 
+### Client addresses behind proxies
+
+Some limits are kept per client address, for example the inbound webhooks
+of tool packs (`/api/v1/events/{capa}/webhook/{tenant_id}`). The backend
+learns a client's address from `X-Forwarded-For`, but only from proxies it
+is told to trust; from anyone else it uses the address the connection came
+from. These addresses are only ever used for limits, never to authenticate.
+
+- `OC8_TRUSTED_PROXIES`: comma-separated addresses or CIDRs of the proxies
+  that may set `X-Forwarded-For`. Empty believes no one: then every caller
+  behind a proxy shares the proxy's address and one rate-limit bucket, and
+  the backend logs a warning once when it sees the header.
+- `OC8_TRUSTED_PROXY_HOPS`: how many trusted proxies stand in front of the
+  backend, the nearest included. `1` (default) for Caddy alone; `2` when a
+  load balancer that appends to `X-Forwarded-For` sits in front of Caddy.
+
+The header is read from the right, so a client cannot choose its own address
+by sending one.
+
+**Docker Compose default.** Caddy sits alone on the `edge` network
+(`10.250.99.0/24`) at the fixed address `10.250.99.10`, and
+`OC8_TRUSTED_PROXIES` defaults to exactly that address. The private ranges as
+a whole are deliberately not trusted: agent containers also reach the
+backend, and any trusted address can pick its rate-limit bucket. If the
+subnet collides with a network on your host, set `OC8_EDGE_SUBNET` and
+`OC8_EDGE_CADDY_IP` together in `.env`. The default lies outside the address
+pools Docker hands out itself (`172.17.0.0/16`-`172.31.0.0/16`,
+`192.168.0.0/16`).
+
+**More than one stack on a host** (a second install, an E2E stack started
+from a worktree with its own project name): every stack creates its own
+`edge` network, and two networks cannot share a subnet. Give every extra
+stack its own /24 by setting both variables in its `.env`, e.g.
+`OC8_EDGE_SUBNET=10.250.100.0/24` and `OC8_EDGE_CADDY_IP=10.250.100.10` for
+the second, `10.250.101.0/24` and `10.250.101.10` for the third. Otherwise
+the second `docker compose up` fails with "Pool overlaps with other one on
+this address space".
+
+**Helm default.** `oc8.trustedProxies` trusts the private ranges
+(`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`), so the bundled Caddy pod or an
+ingress controller works out of the box. Trusting no one instead would put
+every caller from the internet into Caddy's one bucket, which a forger can
+exhaust for everyone: worse than the in-cluster risk this default carries.
+That risk: any pod that can reach the backend Service directly can choose
+its own rate-limit bucket. So narrow `oc8.trustedProxies` to the CIDR your
+Caddy or ingress pods run in when other workloads can reach the backend
+Service (no NetworkPolicy keeping them out). With
+`backend.containerSocket.enabled`, narrowing is required: agent sandbox
+containers then reach the backend NATed to the node's address, which the
+private ranges include. The install notes warn when the socket is on and the
+default is unchanged.
+
+The Caddy Service needs to keep the client's address for per-client limits.
+A `LoadBalancer` service does so with `externalTrafficPolicy: Local`, which
+the chart sets by default for that type (`caddy.service.externalTrafficPolicy`;
+set `Cluster` to opt out). With `Cluster`, a `NodePort` service, or a
+load balancer that terminates connections itself, Kubernetes or the load
+balancer replaces the client's address with its own unless it passes it on
+(the PROXY protocol, or `X-Forwarded-For` from an L7 load balancer, see
+below).
+
+**Change them when:**
+
+- *Your own proxy sits in front of Caddy* ("Behind your own reverse
+  proxy" above): set `OC8_TRUSTED_PROXY_HOPS=2`. Caddy only passes on the
+  header your proxy set when it trusts your proxy itself: add your proxy's
+  address to Caddy's `trusted_proxies` option (global `servers` option, or
+  `reverse_proxy`), or Caddy replaces the header with your proxy's address.
+- *A cloud load balancer in front of an ingress* (Kubernetes): trust the
+  ingress controller's pods, and set `trustedProxyHops` to the number of
+  proxies that append to the header. That is `2` when the load balancer
+  appends one, for example an L7 load balancer. It is `1` when the load
+  balancer passes connections through (L4 with `externalTrafficPolicy:
+  Local` or the PROXY protocol), because then the ingress sees the client
+  directly.
+
 ## Enabling the audit MAC (advanced, off by default)
 
 `OC8_AUDIT_MAC_ENABLED` keys the audit hash chain. It is **off by default** and
@@ -766,6 +842,43 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.50.0:** no migration. Tool packs can now receive pushed
+  events through a webhook, `POST /api/v1/events/{capa}/webhook/{tenant_id}`,
+  which must be reachable from the internet for a capa that uses it (the
+  bundled Caddy already forwards `/api/*`; a proxy of your own in front of it
+  must not block the path). Its per-client limits read the client address
+  from `X-Forwarded-For` only from trusted proxies (see [Client addresses
+  behind proxies](#client-addresses-behind-proxies)):
+  - *Docker Compose:* a new `edge` network (`10.250.99.0/24`) joins Caddy,
+    the backend and the frontend, with Caddy at the fixed address
+    `10.250.99.10`, and `OC8_TRUSTED_PROXIES` defaults to exactly that
+    address. Run `docker compose up -d` (not only a restart) so the network
+    is created. If the subnet collides with one of your host's networks, or
+    you run **more than one stack on the host** (a second install, an E2E
+    stack from a worktree), give every extra stack its own /24 in its `.env`
+    with `OC8_EDGE_SUBNET` and `OC8_EDGE_CADDY_IP` together, e.g.
+    `10.250.100.0/24` and `10.250.100.10`; otherwise its `up` fails with
+    "Pool overlaps with other one on this address space". A proxy of your own
+    in front of Caddy needs `OC8_TRUSTED_PROXY_HOPS=2`.
+  - *Helm:* chart 0.14.1 adds `oc8.trustedProxies` (default: the private
+    ranges) and `oc8.trustedProxyHops` (1). Narrow `trustedProxies` to the CIDR
+    of your Caddy or ingress pods when other workloads can reach the backend
+    Service, and always with `backend.containerSocket.enabled`. A `LoadBalancer`
+    Caddy Service now gets `externalTrafficPolicy: Local` by default, so it
+    keeps client addresses; traffic is then only sent to nodes that run a
+    Caddy pod. Set `caddy.service.externalTrafficPolicy: Cluster` to keep the
+    old behaviour.
+
+  A new capa, `teams`, runs an agent as a Microsoft Teams bot that starts on a
+  mention or a direct message (see [Microsoft Teams](user/integrations/teams.md));
+  nothing changes until an organisation installs it. It needs its own Azure
+  Bot, not the one `teams_approvals` uses (now 1.0.2, which refuses a shared
+  one). The `microsoft365` capa is 1.11.0: with the new **Teams as me**
+  checkbox at connect, a person lets their agent read and write their Teams
+  chats and channels as them. That option asks for five more delegated
+  permissions, one of which (`ChannelMessage.Read.All`) needs admin consent;
+  existing connections keep working and reconnect only to use it. See
+  [Teams as the signed-in person](MICROSOFT365.md#teams-as-the-signed-in-person).
 - **Upgrading to 0.48.0:** organisation-wide documents without a sign-in.
   Migration 0156 adds `data_source.org_wide_without_sign_in` (default off).
   **Effect of the upgrade:** a source that already follows source permissions

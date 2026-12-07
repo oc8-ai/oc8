@@ -15,7 +15,11 @@ from fastapi.responses import JSONResponse
 from oc8 import __version__
 from oc8.config import Settings, get_settings
 from oc8.copilot.agent_templates import collect_edition_templates
-from oc8.credentials.service import IncompleteCredential, UrlWithoutScheme
+from oc8.credentials.service import (
+    DuplicateRoutingValue,
+    IncompleteCredential,
+    UrlWithoutScheme,
+)
 from oc8.db.engine import dispose_engine
 from oc8.edition import EditionExtension
 from oc8.edition.runtime import (
@@ -161,6 +165,18 @@ def create_app(
         return JSONResponse(
             status_code=422,
             content={"detail": {"code": "credential_incomplete", "missing": exc.missing}},
+        )
+
+    @app.exception_handler(DuplicateRoutingValue)
+    async def credential_routing_duplicate(
+        request: Request, exc: DuplicateRoutingValue
+    ) -> JSONResponse:
+        """A login whose routing value another organisation login of its type
+        already has: the same 409 from every route that creates or edits
+        one, naming the field key."""
+        return JSONResponse(
+            status_code=409,
+            content={"detail": {"code": "credential_routing_duplicate", "field": exc.field}},
         )
 
     @app.exception_handler(UrlWithoutScheme)

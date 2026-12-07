@@ -1,0 +1,10 @@
+kind = "preset"
+connection = "primary"
+key = "read_only"
+label = "Read only"
+summary = "Can list a team's channels, read messages, threads and chats, look up users and fetch files, but posts, edits and deletes nothing."
+recommended = false
+read = true
+modify = false
+approval_actions = []
+approval_eur = ""

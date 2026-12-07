@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from oc8.capas.manifest import SCOPE_OPTION_KEY_PATTERN
 from oc8.chat.context.manifest import MAX_MESSAGE_REFS, MAX_PINNED_REFS
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
@@ -775,6 +776,11 @@ class StartOAuthRequest(CamelModel):
     scope_set: Literal["tools"] = "tools"
     owner: Literal["me", "organisation"] = "me"
     scopes: list[str] | None = None
+    #: Opt-in permission sets switched on for this connect, by the key an
+    #: installed capa declares for the provider (`optional_scopes`).
+    scope_options: list[Annotated[str, Field(pattern=SCOPE_OPTION_KEY_PATTERN)]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 class CreateConnectionCredentialRequest(CamelModel):

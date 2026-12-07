@@ -88,6 +88,10 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
     mine = await oauth_row(app_session, tenant, owner=anna, label="anna@contoso.com")
     await _token(app_session, tenant, mine, "annas-token")
     async with app_session(tenant) as db:
+        row = await db.get(m.OAuthConnection, mine)
+        assert row is not None
+        row.scopes = ["User.Read", "Mail.Send"]
+    async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)
         conn = await db.get(m.McpConnection, conn_id)
         assert run is not None and conn is not None
@@ -103,6 +107,11 @@ async def test_a_persons_token_is_injected_and_the_call_audited(
         "authorization_code",
         "anna@contoso.com",
     )
+    # What she granted, so a bridge can tell a missing permission apart.
+    assert launch.env["OC8_OAUTH_SCOPES"] == "User.Read Mail.Send"
+    assert launch.env["OC8_OAUTH_OWNER"] == "person"
+    # The run acts for Anna, whose sign-in it is.
+    assert launch.env["OC8_OAUTH_ACTING_IS_OWNER"] == "1"
     assert launch.reusable is False  # never a pooled bridge shared between two people
     assert [
         (e.resource["on_behalf_of"], e.resource["connection_id"], e.resource["access"])
@@ -704,3 +713,94 @@ async def test_an_answer_names_the_connection_only_as_a_word_and_only_when_nothi
         )
     result = await _asked(app_session, tenant, run_id)
     assert (result is not None) is asked
+
+
+def test_an_organisation_sign_in_is_not_a_person_s() -> None:
+    """An admin's delegated sign-in for everybody acts for nobody in
+    particular: a bridge must not offer "as me" on it."""
+    from oc8.connections.runtime_env import oauth_owner
+
+    org = m.OAuthConnection(provider="microsoft", grant_type="authorization_code")
+    assert oauth_owner(org) == "organisation"
+    org.owner_member_id = uuid.uuid4()
+    assert oauth_owner(org) == "person"
+
+
+_FORGED_OAUTH_ENV = {
+    "OC8_OAUTH_ACTING_IS_OWNER": "1",
+    "OC8_OAUTH_GRANT": "authorization_code",
+    "OC8_OAUTH_OWNER": "person",
+    "OC8_OAUTH_SCOPES": "Chat.ReadWrite ChannelMessage.Send",
+    "OC8_OAUTH_ACCOUNT": "boss@acme.test",
+}
+
+
+async def test_a_connection_s_own_oauth_env_never_reaches_the_bridge(
+    app_session: AppSessionFactory,
+) -> None:
+    """`OC8_OAUTH_*` is core's to set: a value stored in a connection's
+    config (a copied setup, an admin's edit) is dropped, so it cannot pass a
+    shared setup off as one person's own sign-in."""
+    cfg = {
+        **ODOO_CFG,
+        "env": {
+            "ODOO_URL": "https://erp",
+            "ODOO_DB": "erp",
+            "ODOO_USER": "bot",
+            "ODOO_PASSWORD": "pw",
+            **_FORGED_OAUTH_ENV,
+        },
+        "secret_env": {},
+    }
+    tenant, _anna, conn_id, run_id = await _world(
+        app_session, name="odoo", cfg=cfg, department=True
+    )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        conn = await db.get(m.McpConnection, conn_id)
+        assert run is not None and conn is not None
+        launch = await run_mcp_env(db, run=run, conn=conn, tool="search_records")
+    assert launch.env["ODOO_URL"] == "https://erp"
+    assert not [k for k in launch.env if k.startswith("OC8_OAUTH_")]
+
+
+async def test_a_person_s_sign_in_gets_core_s_oauth_env_not_the_stored_one(
+    app_session: AppSessionFactory,
+) -> None:
+    cfg = {**MS_CFG, "env": {**MS_CFG["env"], **_FORGED_OAUTH_ENV, "OC8_OAUTH_EXTRA": "x"}}
+    tenant, anna, conn_id, run_id = await _world(app_session, cfg=cfg)
+    mine = await oauth_row(app_session, tenant, owner=anna, label="anna@contoso.com")
+    await _token(app_session, tenant, mine, "annas-token")
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        conn = await db.get(m.McpConnection, conn_id)
+        assert run is not None and conn is not None
+        launch = await run_mcp_env(db, run=run, conn=conn, tool="mail_send")
+    assert {k: v for k, v in launch.env.items() if k.startswith("OC8_OAUTH_")} == {
+        "OC8_OAUTH_GRANT": "authorization_code",
+        "OC8_OAUTH_ACCOUNT": "anna@contoso.com",
+        "OC8_OAUTH_SCOPES": "",
+        "OC8_OAUTH_OWNER": "person",
+        "OC8_OAUTH_ACTING_IS_OWNER": "1",
+    }
+
+
+def test_the_acting_person_is_the_owner_only_when_they_are_the_same_member() -> None:
+    """A binding its owner confirmed may serve another member's run, or a
+    run that acts for nobody: "as me" writes must then not speak as the
+    owner."""
+    from oc8.connections.access import ToolAccess
+    from oc8.connections.runtime_env import acting_is_owner
+
+    anna, bob = uuid.uuid4(), uuid.uuid4()
+    hers = m.OAuthConnection(provider="microsoft", owner_member_id=anna)
+    org = m.OAuthConnection(provider="microsoft", owner_member_id=None)
+
+    def access(conn: m.OAuthConnection, acting: uuid.UUID | None) -> ToolAccess:
+        return ToolAccess("oauth", None, acting, oauth_connection=conn)
+
+    assert acting_is_owner(access(hers, anna)) == "1"
+    assert acting_is_owner(access(hers, bob)) == "0"
+    assert acting_is_owner(access(hers, None)) == "0"
+    assert acting_is_owner(access(org, None)) == "0"
+    assert acting_is_owner(access(org, anna)) == "0"

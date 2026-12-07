@@ -118,6 +118,7 @@ def _oauth_dto(
         grant_type=conn.grant_type,
         created_at=conn.created_at.isoformat(),
         created_by_name=names.get(conn.created_by_user_id) if conn.created_by_user_id else None,
+        scopes=[str(s) for s in (conn.scopes or [])],
     )
 
 
@@ -220,6 +221,17 @@ async def list_integrations(
                 available=item.available,
                 capa_id=str(item.capa_id),
                 permissions=list(item.permissions),
+                scope_options=[
+                    {
+                        "key": key,
+                        "label": option.label,
+                        "help": option.help,
+                        "label_translations": dict(option.label_translations),
+                        "help_translations": dict(option.help_translations),
+                        "scopes": list(option.scopes),
+                    }
+                    for key, option in integ.scope_options.items()
+                ],
             )
         )
     return out

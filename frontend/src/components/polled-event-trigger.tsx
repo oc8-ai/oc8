@@ -309,7 +309,7 @@ export function PolledEventTriggerPanel({
                   </button>
                 </div>
                 <TriggerSettingsSummary agentId={agentId} event={event} stored={row.eventConfig} />
-                <PollStatusLine trigger={row} />
+                <PollStatusLine trigger={row} pushed={!!event.pushed} />
                 <TriggerOwner agentId={agentId} trigger={row} />
               </li>
             );
@@ -408,8 +408,9 @@ export function PolledEventTriggerPanel({
 }
 
 /** When polling last ran and worked, the error that is still current, and
- *  why the source last left an event out. */
-function PollStatusLine({ trigger }: { trigger: TriggerDTO }) {
+ *  why the source last left an event out. A pushed event (`pushed`) is not
+ *  checked: the line says when a message last arrived. */
+function PollStatusLine({ trigger, pushed }: { trigger: TriggerDTO; pushed: boolean }) {
   const t = useT();
   const { lang } = useLang();
   const status = trigger.pollStatus;
@@ -428,12 +429,19 @@ function PollStatusLine({ trigger }: { trigger: TriggerDTO }) {
               "Login changed: switched off. Switch it on to listen on the agent's current login.",
               "Anmeldung geändert: ausgeschaltet. Schalte ihn ein, um auf die aktuelle Anmeldung des Agenten zu hören.",
             )
-          : status?.lastPolledAt
-            ? t("Last checked {time}", "Zuletzt geprüft {time}").replace(
-                "{time}",
-                formatWhen(status.lastPolledAt, lang),
-              )
-            : t("Not checked yet", "Noch nicht geprüft")}
+          : pushed
+            ? status?.lastOkAt
+              ? t("Last message {time}", "Letzte Nachricht {time}").replace(
+                  "{time}",
+                  formatWhen(status.lastOkAt, lang),
+                )
+              : t("No message yet", "Noch keine Nachricht")
+            : status?.lastPolledAt
+              ? t("Last checked {time}", "Zuletzt geprüft {time}").replace(
+                  "{time}",
+                  formatWhen(status.lastPolledAt, lang),
+                )
+              : t("Not checked yet", "Noch nicht geprüft")}
       </p>
       {incomplete && (
         <p role="status">

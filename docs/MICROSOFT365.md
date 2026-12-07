@@ -116,13 +116,16 @@ tools fail with a clear "Microsoft Graph rejected the credentials (HTTP 403) —
 check the app registration's Graph permissions and admin consent" message rather
 than doing something surprising.
 
-**Teams support here is read-only, and that is Microsoft's limit, not ours.** An
-agent can list a team's channels and list a person's chats, but it cannot post a
-Teams message. Microsoft Graph only allows sending a Teams channel or chat
-message on behalf of a *signed-in person*, and — as step 3 above explains — no
-person is signed in for this kind of connection. There is no Application
-permission you can tick to enable it, so oc8 does not offer a Teams send tool
-that would fail every time. Use mail when the agent needs to reach someone.
+**Teams through this connection is read-only, and that is Microsoft's limit,
+not ours.** An agent can list a team's channels and list a person's chats, but
+it cannot post a Teams message with the app's permissions. Microsoft Graph only
+allows sending a Teams channel or chat message on behalf of a *signed-in
+person*, and — as step 3 above explains — no person is signed in for this kind
+of connection. There is no Application permission you can tick to enable it.
+Two other ways reach Teams: the `teams` capa runs an agent as a **Teams bot**
+([Microsoft Teams](user/integrations/teams.md)), and a person who connects
+their own Microsoft account can let their agent write **as them** (see
+[Teams as the signed-in person](#teams-as-the-signed-in-person)).
 
 **Why `Organization.Read.All` is not optional.** When you submit the oc8 form it
 immediately asks Microsoft one harmless read-only question — "which organisation
@@ -438,6 +441,81 @@ bodies are sanitised before sending. Images are kept only if they come
 from the newest received or sent mail in the conversation, or are inline
 attachments (`cid:`). Remote images (tracking pixels) are removed. The
 signature setting is described next.
+
+---
+
+## Teams as the signed-in person
+
+A person who connects their own Microsoft account (the sign-in assistant's
+**Connect**, not this organisation form) can let their agent read their Teams
+chats and channels and, after their approval, write there **as them**. Six
+tools of this capa do that:
+
+| Tool | What it does |
+|------|--------------|
+| `teams_my_chats` | Lists the person's chats with their members (name, address, whether external). |
+| `teams_read_my_chat` | Reads one of those chats. |
+| `teams_my_teams` | Lists the teams the person is a member of. |
+| `teams_read_channel_as_me` | Reads a channel of one of those teams. |
+| `teams_send_chat_as_me` | Sends a chat message as the person (outward, needs approval). |
+| `teams_post_channel_as_me` | Posts or replies in a channel as the person (outward, needs approval). |
+
+**Switched on per person, at connect.** The connect dialog has a **Teams as
+me** checkbox, off by default. Ticked, the connect asks for five delegated
+permissions on top of the usual ones:
+
+| Delegated permission | Needed for | Admin consent |
+|---|---|---|
+| `Chat.ReadWrite` | reading the person's chats and sending to them | no |
+| `ChannelMessage.Send` | posting in channels | no |
+| `ChannelMessage.Read.All` | reading channel messages | **yes** |
+| `Team.ReadBasic.All` | listing the person's teams | no |
+| `Channel.ReadBasic.All` | reading a channel's name, to check the target | no |
+
+`ChannelMessage.Read.All` always needs an administrator's consent: before the
+first person ticks the box, an administrator grants it (Entra admin center →
+Enterprise applications → the app → **Permissions** → **Grant admin
+consent**), or adds it to the app registration's delegated permissions and
+consents there. Until then, a connect with the box ticked fails at Microsoft;
+a connect without it is unaffected and asks for exactly the permissions it
+asked for before.
+
+- **Only a person's own sign-in.** The box is not offered for an organisation
+  connection (an administrator signing in for everybody), oc8 refuses the
+  option there, and the tools refuse to act on anything but one person's own
+  sign-in. They also refuse, before calling Graph, when any of the five
+  permissions is missing, and say how to fix it.
+- **Only the person's own tasks write as them.** Core tells the bridge
+  whether the run acts for the member who owns the sign-in. A binding its
+  owner confirmed may serve other members' runs, or runs that act for
+  nobody; there the read tools still work, but `teams_send_chat_as_me` and
+  `teams_post_channel_as_me` refuse before calling Graph. A schedule or
+  trigger the owner set to act for them counts as the owner's own task, so
+  its writes work after approval; keep a Teams-bot trigger from acting for
+  its creator.
+- **Existing connections reconnect.** Someone who connected before this
+  release keeps their mail, calendar and files as they are; for the Teams
+  tools they connect again with the box ticked. Once a sign-in holds the
+  option, the dialog starts with the box ticked on every later reconnect.
+- **Who a chat message reaches is on the approval card.**
+  `teams_send_chat_as_me` takes `chatMembers`: the email address of every
+  other member of the chat, which the bridge compares with the chat's real
+  members before sending (a topic or a display name never counts). Guests and
+  people from other organisations must also be listed in `externalMembers`.
+  A chat with more than 25 other members, or with a member who has no email
+  address (for example a federated user from another organisation), is
+  refused: post in the channel instead, or pick a smaller chat. Core keeps it
+  to one message per set of people in each task.
+- **One channel post per task.** `teams_post_channel_as_me` takes the team
+  and channel by name as well as by id, and the bridge checks both against
+  Graph; a reply is checked against the post it answers. In a **shared
+  channel**, members from other organisations are not called out: the card
+  shows the team and the channel, not who reads it.
+- Text is sent escaped, so markup and `<at>` mentions arrive as plain text.
+
+The **Write in Teams as the person** skill tells the agent when to write as the
+person and when to leave it to a Teams bot. For a bot that answers in teams
+on its own, see [Microsoft Teams](user/integrations/teams.md).
 
 ---
 

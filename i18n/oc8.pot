@@ -3644,6 +3644,9 @@ msgstr ""
 msgid "Last checked {time}"
 msgstr ""
 
+msgid "Last message {time}"
+msgstr ""
+
 msgid "Last permission check: {when} · {status}"
 msgstr ""
 
@@ -4464,6 +4467,9 @@ msgid "No MCP connections yet. Add one under Capas to offer it here."
 msgstr ""
 
 msgid "No member has connected an account yet."
+msgstr ""
+
+msgid "No message yet"
 msgstr ""
 
 msgid "No microphone could be used."

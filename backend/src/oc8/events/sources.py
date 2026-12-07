@@ -77,6 +77,7 @@ from oc8.tenants.activity import TenantInactive
 
 if TYPE_CHECKING:
     from oc8.capas.manifest import TriggerConfigField
+    from oc8.events.webhooks import WebhookSource
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,9 @@ MIN_POLL_SECONDS: Final = 30
 _ERROR_LIMIT: Final = 300
 #: Longest skip reason kept on the cursor row.
 _SKIP_LIMIT: Final = 200
+#: How long the poll tick leaves a trigger on a webhook event before it looks
+#: at it again (in case its capa now polls the event instead).
+_PUSHED_RECHECK_SECONDS: Final = 86400
 
 
 @dataclass(frozen=True)
@@ -217,7 +221,9 @@ class PolledEventSpec:
     #: The key of the capa's login tool (its tool pack connection's name):
     #: what `AgentToolAccess.tool_key` and login resolution use.
     tool_key: str | None
-    registered: RegisteredPoller | None
+    #: What serves it: the poller, or for a webhook event its source
+    #: (`oc8.events.webhooks`). None when this process has neither.
+    registered: RegisteredPoller | WebhookSource | None
     #: The settings a trigger on it takes (`TriggerDecl.config`).
     config: tuple[TriggerConfigField, ...] = ()
     #: Setup field key -> the env name the capa's connection keeps it under
@@ -233,6 +239,9 @@ class PolledEventSpec:
     delegated_scope: str = ""
     #: The capa's display name (its manifest `label`), "" when it has none.
     source_label: str = ""
+    #: The event is pushed to the capa's webhook (`TriggerDecl.webhook`),
+    #: never polled: the poll tick leaves its triggers alone.
+    webhook: bool = False
 
 
 _POLLERS: dict[tuple[str, str], RegisteredPoller] = {}
@@ -280,7 +289,11 @@ async def polled_event_spec(
 ) -> PolledEventSpec | None:
     """The polled event `(source, event_type)` in this tenant (RLS-bound
     session), or None when no capa this tenant has enabled declares it as
-    polled. The source of a capa's event is the capa's name."""
+    polled. The source of a capa's event is the capa's name.
+
+    A webhook event (`TriggerDecl.webhook`) is one too: a trigger on it
+    listens on a login just the same, only its events are pushed
+    (`oc8.events.webhooks`) instead of polled; `webhook` says so."""
     from oc8.capas.manifest import (
         ManifestError,
         TriggerDecl,
@@ -310,7 +323,9 @@ async def polled_event_spec(
         (
             decl
             for decl in manifest.triggers
-            if isinstance(decl, TriggerDecl) and decl.type == event_type and decl.polled
+            if isinstance(decl, TriggerDecl)
+            and decl.type == event_type
+            and (decl.polled or decl.webhook)
         ),
         None,
     )
@@ -318,12 +333,19 @@ async def polled_event_spec(
         return None
     integration = integration_from_manifest(manifest)
     provision = manifest.setup.oauth_provision if manifest.setup is not None else None
+    registered: RegisteredPoller | WebhookSource | None
+    if declared.webhook:
+        from oc8.events.webhooks import get_webhook_source
+
+        registered = get_webhook_source(source, event_type)
+    else:
+        registered = get_poller(source, event_type)
     return PolledEventSpec(
         source=source,
         event_type=event_type,
         label=declared.label or event_type,
         tool_key=integration.tool_key if integration is not None else None,
-        registered=get_poller(source, event_type),
+        registered=registered,
         config=tuple(declared.config),
         setup_env=connection_env_fields(manifest),
         setup_kinds=(
@@ -336,6 +358,7 @@ async def polled_event_spec(
         ),
         delegated_scope=provision.delegated_scope if provision is not None else "",
         source_label=manifest.label,
+        webhook=declared.webhook,
     )
 
 
@@ -1146,7 +1169,12 @@ async def _poll_trigger(tenant_id: uuid.UUID, trigger_id: uuid.UUID, interval: f
             # and then from a fresh baseline. Not the trigger's error.
             cursor_row.cursor = None
             return 0
-        if spec.registered is None or spec.tool_key is None:
+        if spec.webhook:
+            # Its events are pushed (`oc8.events.webhooks`): nothing to poll.
+            # Not due again for a day, so the tick does not open it each time.
+            cursor_row.next_poll_at = now + timedelta(seconds=_PUSHED_RECHECK_SECONDS)
+            return 0
+        if not isinstance(spec.registered, RegisteredPoller) or spec.tool_key is None:
             # The capa is enabled but this process cannot poll it: its poller
             # failed to import, or this replica does not carry it yet (a broken
             # upgrade, a rolling deploy). Keep the position so nothing is lost,
@@ -1300,7 +1328,7 @@ async def _poll_group(
             return 0, ids
         registered = spec.registered
         if (
-            registered is None
+            not isinstance(registered, RegisteredPoller)
             or spec.tool_key is None
             or registered.merge is None
             or registered.match is None
