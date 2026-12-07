@@ -34,8 +34,7 @@ Share, then Add to Home Screen, to get notifications).
 ## Notifications
 
 Turn push notifications on in the notification settings on your **Profile**
-page. The browser then
-asks for permission.
+page. The browser then asks for permission.
 
 - **iPhone and iPad:** web push only works for the app **added to the Home
   Screen**, on iOS 16.4 or later. In a Safari tab the option is unavailable.
@@ -48,7 +47,7 @@ open, tapping a notification takes you to the item inside the app.
 ## What the phone layout offers
 
 - **Bottom tab bar:** Copilot, Approvals, Runs and Menu. The Approvals tab
-  shows how many approvals are waiting for you.
+  shows how many approvals and questions are waiting for you.
 - **Navigation drawer:** the menu button in the header opens all other pages.
 - **Copilot:** a full-screen chat with the message box above the keyboard.
   Your chat list opens in a sheet.
