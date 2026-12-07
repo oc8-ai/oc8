@@ -669,7 +669,29 @@ def test_no_session_at_the_domain_asks_for_the_session_url(
         jmap.check(account(mailbox, login(https_server)), guard=mail_guard(mailbox))
 
 
-def test_a_back_reference_to_an_earlier_batch_keeps_the_calls_together(
+def test_a_back_reference_keeps_every_call_between_in_one_request(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    got = serve_api(https_server)
+    client, found = opened(jmap, mailbox, https_server, maxCallsInRequest=2)
+    back = {"resultOf": "c0", "name": "Email/query", "path": "/ids"}
+    # c3 refers to c0: c0..c3 is one span, too long for two calls a request.
+    with pytest.raises(mailbox.MailError, match="too few method calls"):
+        jmap.call(
+            client,
+            found,
+            [CORE, MAIL],
+            [
+                ("Email/query", {"accountId": "A1"}),
+                ("Mailbox/get", {"accountId": "A1"}),
+                ("Identity/get", {"accountId": "A1"}),
+                ("Email/get", {"accountId": "A1", "#ids": back}),
+            ],
+        )
+    assert got == []
+
+
+def test_calls_are_split_into_requests_in_their_order(
     jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
 ) -> None:
     def answer(method: str, args: dict[str, Any], call_id: str) -> list[Any]:
@@ -677,26 +699,24 @@ def test_a_back_reference_to_an_earlier_batch_keeps_the_calls_together(
 
     got = serve_api(https_server, answer=answer)
     client, found = opened(jmap, mailbox, https_server, maxCallsInRequest=2)
-    back = {"resultOf": "c0", "name": "Email/query", "path": "/ids"}
+
+    def ids_of(call_id: str) -> dict[str, Any]:
+        return {"resultOf": call_id, "name": "Email/query", "path": "/ids"}
+
     answers = jmap.call(
         client,
         found,
         [CORE, MAIL],
         [
             ("Email/query", {"accountId": "A1"}),
-            ("Mailbox/get", {"accountId": "A1"}),
-            ("Identity/get", {"accountId": "A1"}),
-            ("Email/get", {"accountId": "A1", "#ids": back}),
+            ("Email/get", {"accountId": "A1", "#ids": ids_of("c0")}),
+            ("Email/query", {"accountId": "A1", "filter": {"inMailbox": "m2"}}),
+            ("Email/set", {"accountId": "A1", "#destroy": ids_of("c2")}),
         ],
     )
     batches = [[call[2] for call in body["methodCalls"]] for body in got]
-    assert batches == [["c0", "c3"], ["c1", "c2"]]
-    assert [name for name, _ in answers] == [
-        "Email/query",
-        "Mailbox/get",
-        "Identity/get",
-        "Email/get",
-    ]
+    assert batches == [["c0", "c1"], ["c2", "c3"]]
+    assert [name for name, _ in answers] == ["Email/query", "Email/get", "Email/query", "Email/set"]
 
 
 def test_requests_stay_within_the_servers_size_limit(

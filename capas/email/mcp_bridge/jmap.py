@@ -345,10 +345,11 @@ def call(
     `Email/set` after `EmailSubmission/set`, for example).
 
     Call `i` has the call id `c<i>`, which a later call's back-reference
-    (`"#ids": {"resultOf": "c0", ...}`) names. Calls linked by
-    back-references form a group that is always sent in one request; whole
-    groups are packed into requests of at most `maxCallsInRequest` calls and
-    `maxSizeRequest` bytes. A group too big for one request is refused. A
+    (`"#ids": {"resultOf": "c0", ...}`) names. Calls are never
+    reordered: a back-reference keeps the calls from the one it names to
+    itself in one request, and these spans are packed in order into
+    requests of at most `maxCallsInRequest` calls and `maxSizeRequest`
+    bytes. A span too big for one request is refused. A
     `/get` or `/set` over more objects than
     the server takes at once is split and its answers merged (not for calls
     another refers back to). Any method error is raised as `MailError`
@@ -414,40 +415,41 @@ def _request_body(using: list[str], batch: Sequence[_Wire]) -> bytes:
 def _batches(
     wire: Sequence[_Wire], using: list[str], max_calls: int, max_size: int
 ) -> list[list[_Wire]]:
-    """`wire` packed into requests. Calls linked by back-references (in
-    either direction, transitively) form one group, kept in one request;
-    whole groups are packed in order, each request within `max_calls`
-    calls and `max_size` bytes."""
-    parent = list(range(len(wire)))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
+    """`wire` packed into requests without ever reordering it: the server
+    runs a request's calls in order, and `/set` and `/get` calls depend on
+    that. A call and the call its back-reference names, with everything
+    between them, form a span; overlapping spans merge. Whole spans are
+    packed in their order, each request within `max_calls` calls and
+    `max_size` bytes; a span too big for one request is refused."""
     position = {call_id: i for i, (call_id, _, _, _) in enumerate(wire)}
+    # end[i]: the last call a span starting at call i must reach.
+    end = list(range(len(wire)))
     for i, (_, _, arguments, _) in enumerate(wire):
         for key, ref in arguments.items():
             if isinstance(key, str) and key.startswith("#") and isinstance(ref, dict):
                 target = position.get(str(ref.get("resultOf")))
                 if target is not None:
-                    parent[find(i)] = find(target)
-    groups: dict[int, list[_Wire]] = {}
-    for i, item in enumerate(wire):
-        groups.setdefault(find(i), []).append(item)
+                    low, high = min(i, target), max(i, target)
+                    end[low] = max(end[low], high)
+    spans: list[list[_Wire]] = []
+    start, reach = 0, 0
+    for j in range(len(wire)):
+        reach = max(reach, end[j])
+        if j == reach:
+            spans.append(list(wire[start : j + 1]))
+            start, reach = j + 1, j + 1
     batches: list[list[_Wire]] = []
-    for group in groups.values():  # in order of each group's first call
-        if len(group) > max_calls:
+    for span in spans:
+        if len(span) > max_calls:
             raise MailError("The JMAP server takes too few method calls at once.")
-        if len(_request_body(using, group)) > max_size:
+        if len(_request_body(using, span)) > max_size:
             raise MailError("The JMAP request is larger than the server takes.")
         if batches:
-            joined = batches[-1] + group
+            joined = batches[-1] + span
             if len(joined) <= max_calls and len(_request_body(using, joined)) <= max_size:
                 batches[-1] = joined
                 continue
-        batches.append(list(group))
+        batches.append(span)
     return batches
 
 
