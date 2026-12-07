@@ -297,81 +297,91 @@ export function CopilotPage({
       <Skeleton className="h-4 w-2/3 rounded-md" />
     </div>
   );
+  // On a phone the chat list is a sheet opened from the chat header; beside
+  // the chat everywhere else.
+  const sidebar = agentId && (
+    <CopilotSidebar
+      agentId={agentId}
+      sessionId={sessionId}
+      onSelect={openSession}
+      onStartTemporary={startTemporary}
+      collapsed={sidebarCollapsed}
+      onToggle={() => setSidebarCollapsed((v) => !v)}
+    />
+  );
+  const persona = (
+    <CopilotPersonaHeader variant="page">
+      <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
+      {mobile ? (
+        <Sheet>
+          <SheetTrigger asChild>
+            <Button variant="outline" size="sm">
+              {t("Work", "Arbeit")}
+              {profile?.status === "waiting" && profile.activeCount > 0 && (
+                // Waiting on you: the orange dot and count (DESIGN.md).
+                <span className="ml-1 inline-flex items-center gap-1 text-xs">
+                  <span className="size-2 rounded-full bg-status-warning" aria-hidden />
+                  {profile.activeCount}
+                </span>
+              )}
+            </Button>
+          </SheetTrigger>
+          <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
+            <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
+            <CopilotWorkPanel />
+          </SheetContent>
+        </Sheet>
+      ) : (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="relative"
+          onClick={togglePanel}
+          aria-expanded={panelOpen}
+          aria-controls={railId}
+          aria-label={
+            panelOpen
+              ? t("Hide work panel", "Arbeitsbereich ausblenden")
+              : workCount > 0
+                ? t(
+                    "Show work panel ({count} items)",
+                    "Arbeitsbereich einblenden ({count} Einträge)",
+                  ).replace("{count}", String(workCount))
+                : t("Show work panel", "Arbeitsbereich einblenden")
+          }
+        >
+          {panelOpen ? (
+            <PanelRightClose className="h-4 w-4" />
+          ) : (
+            <PanelRightOpen className="h-4 w-4" />
+          )}
+          {!panelOpen && workCount > 0 && (
+            <span
+              data-testid="work-rail-count"
+              aria-hidden
+              className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black tabular-nums"
+            >
+              {workCount > 99 ? "99+" : workCount}
+            </span>
+          )}
+        </Button>
+      )}
+    </CopilotPersonaHeader>
+  );
   return (
     <SidePanelProvider>
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-        {agentId && (
-          <CopilotSidebar
-            agentId={agentId}
-            sessionId={sessionId}
-            onSelect={openSession}
-            onStartTemporary={startTemporary}
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed((v) => !v)}
-          />
-        )}
+        {!mobile && sidebar}
         <section className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border">
-          <div className="border-b border-border px-4 py-3">
-            <CopilotPersonaHeader variant="page">
-              <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
-              {mobile ? (
-                <Sheet>
-                  <SheetTrigger asChild>
-                    <Button variant="outline" size="sm">
-                      {t("Work", "Arbeit")}
-                      {profile?.status === "waiting" && profile.activeCount > 0 && (
-                        // Waiting on you: the orange dot and count (DESIGN.md).
-                        <span className="ml-1 inline-flex items-center gap-1 text-xs">
-                          <span className="size-2 rounded-full bg-status-warning" aria-hidden />
-                          {profile.activeCount}
-                        </span>
-                      )}
-                    </Button>
-                  </SheetTrigger>
-                  <SheetContent
-                    side="bottom"
-                    className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]"
-                  >
-                    <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
-                    <CopilotWorkPanel />
-                  </SheetContent>
-                </Sheet>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="relative"
-                  onClick={togglePanel}
-                  aria-expanded={panelOpen}
-                  aria-controls={railId}
-                  aria-label={
-                    panelOpen
-                      ? t("Hide work panel", "Arbeitsbereich ausblenden")
-                      : workCount > 0
-                        ? t(
-                            "Show work panel ({count} items)",
-                            "Arbeitsbereich einblenden ({count} Einträge)",
-                          ).replace("{count}", String(workCount))
-                        : t("Show work panel", "Arbeitsbereich einblenden")
-                  }
-                >
-                  {panelOpen ? (
-                    <PanelRightClose className="h-4 w-4" />
-                  ) : (
-                    <PanelRightOpen className="h-4 w-4" />
-                  )}
-                  {!panelOpen && workCount > 0 && (
-                    <span
-                      data-testid="work-rail-count"
-                      aria-hidden
-                      className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black tabular-nums"
-                    >
-                      {workCount > 99 ? "99+" : workCount}
-                    </span>
-                  )}
-                </Button>
-              )}
-            </CopilotPersonaHeader>
+          <div data-testid="copilot-chat-header" className="border-b border-border px-4 py-3">
+            {mobile ? (
+              <div className="flex items-center gap-1">
+                {sidebar}
+                <div className="min-w-0 flex-1">{persona}</div>
+              </div>
+            ) : (
+              persona
+            )}
           </div>
           {foreignOwner && <ForeignSessionNotice agentId={foreignOwner} />}
           {linkedGone && !pinNote && (

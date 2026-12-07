@@ -44,7 +44,11 @@ import {
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
 import { MobileNavContext } from "@/components/mobile-nav-context";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
-import { MOBILE_TAB_BAR_PADDING, useShowsMobileTabBar } from "@/lib/mobile-shell";
+import {
+  MOBILE_TAB_BAR_BOTTOM_INSET,
+  MOBILE_TAB_BAR_PADDING,
+  useShowsMobileTabBar,
+} from "@/lib/mobile-shell";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
@@ -1062,8 +1066,9 @@ export function AppShell() {
             "flex min-w-0 flex-1 flex-col",
             fillsHeight && "h-dvh",
             // Room for the fixed tab bar, so no page ends under it; a page that
-            // fills the height ends above it.
-            showsTabBar && MOBILE_TAB_BAR_PADDING,
+            // fills the height ends above it, and its composer counts only the
+            // keyboard beyond that.
+            showsTabBar && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
           )}
         >
           <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border bg-background/85 px-4 py-4 backdrop-blur md:px-8">

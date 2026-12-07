@@ -27,3 +27,11 @@ export function useShowsMobileTabBar(): boolean {
 /** The bar's height (3.5rem) above the bottom safe area; the shell pads the
  *  page column by this much so no page ends under the bar. */
 export const MOBILE_TAB_BAR_PADDING = "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]";
+
+/** Inside the padded page column, what a bottom-pinned control (the chat
+ *  composer) must still keep clear of: the column already ends above the bar
+ *  and the safe area, so only the part of an iOS keyboard (--keyboard-inset)
+ *  that reaches higher than that. Overrides `--bottom-inset` (styles.css)
+ *  for the column, so neither the bar nor the safe area is counted twice. */
+export const MOBILE_TAB_BAR_BOTTOM_INSET =
+  "[--bottom-inset:max(0px,calc(var(--keyboard-inset,0px)-3.5rem-env(safe-area-inset-bottom,0px)))]";
