@@ -525,10 +525,96 @@ def test_the_label_lists_calendars_and_contacts_when_offered(
     )
     got = serve_api(https_server)
     label = jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))
-    assert label == "JMAP at api.example.test · calendars · contacts"
+    assert label == "JMAP at api.example.test · calendars (JMAP) · contacts (JMAP)"
     assert len(label) <= 80
     assert got[0]["methodCalls"] == [["Identity/get", {"accountId": "A1"}, "c0"]]
     assert got[0]["using"] == [CORE, MAIL, SUBMISSION]
+
+
+def test_the_label_leaves_out_what_the_account_itself_does_not_offer(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    serve_session(
+        https_server,
+        session(
+            https_server,
+            capabilities=(CORE, MAIL, SUBMISSION, CALENDARS, CONTACTS),
+            account_capabilities=(MAIL, SUBMISSION, CONTACTS),
+        ),
+    )
+    serve_api(https_server)
+    label = jmap.check(explicit(https_server, mailbox), guard=mail_guard(mailbox))
+    assert label == "JMAP at api.example.test · contacts (JMAP)"
+
+
+def test_a_caldav_url_is_checked_and_named_instead_of_jmap_calendars(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    from .caldav_fake import PASSWORD as DAV_PASSWORD
+    from .caldav_fake import USER as DAV_USER
+    from .caldav_fake import FakeCalDav
+
+    caldav = FakeCalDav(https_server)
+    serve_session(
+        https_server,
+        session(https_server, capabilities=(CORE, MAIL, SUBMISSION, CALENDARS, CONTACTS)),
+    )
+    serve_api(https_server)
+    values = login(
+        https_server,
+        jmap_url=https_server.url("/jmap/session", host="api.example.test"),
+        caldav_url=caldav.url(),
+        dav_username=DAV_USER,
+        dav_password=DAV_PASSWORD,
+    )
+    label = jmap.check(account(mailbox, values), guard=mail_guard(mailbox))
+    assert label == "JMAP at api.example.test · calendar (CalDAV) · contacts (JMAP)"
+    propfinds = caldav.requests("PROPFIND")
+    assert propfinds and all(r.headers.get("host", "").startswith("localhost") for r in propfinds)
+    # The mailbox's own password never goes to the calendar server.
+    dav_auth = {r.headers.get("authorization") for r in propfinds} - {None}
+    assert dav_auth and BASIC not in dav_auth
+
+
+def test_a_wrong_dav_password_fails_the_check_naming_the_calendar(
+    jmap: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    from .caldav_fake import USER as DAV_USER
+    from .caldav_fake import FakeCalDav
+
+    caldav = FakeCalDav(https_server)
+    serve_session(https_server, session(https_server))
+    serve_api(https_server)
+    wrong = "Wr0ng-dav_pw"
+    values = login(
+        https_server,
+        jmap_url=https_server.url("/jmap/session", host="api.example.test"),
+        caldav_url=caldav.url(),
+        dav_username=DAV_USER,
+        dav_password=wrong,
+    )
+    with pytest.raises(mailbox.MailError) as caught:
+        jmap.check(account(mailbox, values), guard=mail_guard(mailbox))
+    assert str(caught.value).startswith("Calendar: ")
+    assert caught.value.reason == "auth"
+    assert wrong not in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+async def test_a_bearer_login_with_a_dav_url_needs_the_dav_password(
+    credential: ModuleType, https_server: FakeHttps, allow_loopback: None
+) -> None:
+    values = login(
+        https_server,
+        jmap_url=f"https://localhost:{https_server.port}/jmap/session",
+        jmap_auth="bearer",
+        caldav_url=f"https://localhost:{https_server.port}/dav/",
+    )
+    with pytest.raises(CredentialCheckFailed) as caught:
+        await credential.validate_mail_account(values)
+    assert caught.value.reason == "invalid"
+    assert caught.value.detail and "Calendar and contacts password" in caught.value.detail
+    assert https_server.requests == []
 
 
 async def test_save_and_test_returns_the_label_through_core(

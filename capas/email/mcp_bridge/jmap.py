@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
+from . import dav
 from .mailbox import Account, Guard, MailError, time_zone
 from .webclient import MAX_REDIRECTS, Response, WebClient, https_url
 
@@ -596,8 +597,10 @@ def _account_offers(session: Session, account_id: str, capability: str) -> bool:
 
 def check(account: Account, *, guard: Guard | None) -> str:
     """Open the session, check it offers mail and sending for the sender
-    address, and return a short label for "Save & test", such as
-    `JMAP at api.fastmail.com · calendars · contacts`. Sends nothing."""
+    address, check the CalDAV/CardDAV server when a URL is set
+    (`dav.check`), and return a short label for "Save & test", such as
+    `JMAP at api.fastmail.com · calendars (JMAP) · contacts (JMAP)`. Sends
+    nothing."""
     time_zone(account.time_zone)
     client = client_for(account, guard)
     session = discover_session(account, client)
@@ -630,9 +633,25 @@ def check(account: Account, *, guard: Guard | None) -> str:
     ]
     if not _sends_as(identities, account.from_address):
         raise MailError(NO_IDENTITY)
-    label = f"JMAP at {urlsplit(session.api_url).hostname or ''}"
-    if CALENDARS in session.capabilities:
-        label += " · calendars"
-    if CONTACTS in session.capabilities:
-        label += " · contacts"
-    return label[:MAX_LABEL]
+    parts = [f"JMAP at {urlsplit(session.api_url).hostname or ''}"]
+    # A CalDAV/CardDAV URL the person entered wins over the JMAP server's
+    # own calendars and contacts, as in `calendar.backend_for`; it is checked.
+    if account.caldav_url:
+        parts.append(dav.check(account, "calendar", guard))
+    elif _offers(session, CALENDARS):
+        parts.append("calendars (JMAP)")
+    if account.carddav_url:
+        parts.append(dav.check(account, "addressbook", guard))
+    elif _offers(session, CONTACTS):
+        parts.append("contacts (JMAP)")
+    return " · ".join(parts)[:MAX_LABEL]
+
+
+def _offers(session: Session, capability: str) -> bool:
+    """Whether the session's account for `capability` offers it, as the
+    calendar and contacts backends require before they use it."""
+    account_id = session.account_for(capability)
+    if capability not in session.capabilities or account_id is None:
+        return False
+    offered = session.accounts.get(account_id, {}).get("accountCapabilities")
+    return isinstance(offered, Mapping) and isinstance(offered.get(capability), Mapping)

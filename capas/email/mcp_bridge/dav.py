@@ -45,7 +45,7 @@ import defusedxml
 import defusedxml.ElementTree as SafeET
 
 from .mailbox import Account, Guard, MailError
-from .webclient import MAX_REDIRECTS, Response, TooLarge, WebClient, https_url
+from .webclient import MAX_REDIRECTS, Response, TooLarge, WebClient, https_url, scope_host
 
 DAV = "DAV:"
 CALDAV = "urn:ietf:params:xml:ns:caldav"
@@ -743,3 +743,46 @@ def resolve_issued(home: DavHome, href: str) -> tuple[Collection, str]:
     if url != href:
         raise failure
     return collection, url
+
+
+# --- "Save & test" ------------------------------------------------------------
+
+#: What the check calls each kind, in its errors ("Calendar: ...") and label.
+_PART = {"calendar": ("Calendar", "calendar"), "addressbook": ("Contacts", "contacts")}
+
+
+def check(account: Account, kind: Kind, guard: Guard | None) -> str:
+    """For "Save & test": sign in to the login's CalDAV (`kind` "calendar")
+    or CardDAV server and find the account's calendars or address books,
+    with the same discovery and credential rules as the tools. At least one
+    calendar that holds events (or one address book) must be there. Returns
+    the label's part, `calendar (CalDAV)`, naming the host the home is on
+    when discovery found it on another one than the URL entered (iCloud's
+    partition hosts): `calendar (CalDAV at p52-caldav.icloud.com)`.
+
+    Raises `MailError` worded "Calendar: ..." or "Contacts: ...", with the
+    reason of the failure underneath."""
+    protocol = _PROTOCOLS[kind]
+    part, word = _PART[kind]
+    entered = account.caldav_url if kind == "calendar" else account.carddav_url
+    try:
+        client = client_for(account, kind, guard)
+        home = discover(client, entered, kind)
+        if kind == "calendar":
+            found = any("VEVENT" in c.components for c in home.collections)
+            missing = f"no calendar found on the {protocol.name} server."
+        else:
+            found = any(c.kind == "addressbook" for c in home.collections)
+            missing = f"no address book found on the {protocol.name} server."
+        if not found:
+            raise MailError(missing)
+        host = scope_host(home.home)
+        moved = host != scope_host(entered)
+    except MailError as exc:
+        text = str(exc)
+        if text.startswith("The "):
+            text = "the " + text[4:]
+        failure = MailError(f"{part}: {text}", reason=exc.reason)
+    else:
+        return f"{word} ({protocol.name} at {host})" if moved else f"{word} ({protocol.name})"
+    raise failure from None

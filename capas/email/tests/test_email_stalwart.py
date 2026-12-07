@@ -29,7 +29,7 @@ from .conftest import AGENT, ALICE, FRONT_HOST, Stalwart, raw_mail
 
 #: How long delivered mail may take to show up.
 DELIVERY_SECONDS = 60
-LABEL = f"JMAP at {FRONT_HOST} · calendars · contacts"
+LABEL = f"JMAP at {FRONT_HOST} · calendars (JMAP) · contacts (JMAP)"
 
 
 def unique(prefix: str) -> str:
@@ -139,6 +139,14 @@ async def test_save_and_test_with_only_the_server_address(
     # its own origin.
     values = stalwart.fields(jmap_url=stalwart.base)
     assert await credential.validate_mail_account(values) == LABEL
+
+
+async def test_save_and_test_checks_caldav_and_carddav_on_the_server(
+    credential: ModuleType, stalwart: Stalwart, allow_loopback: None
+) -> None:
+    values = stalwart.fields(caldav_url=stalwart.base, carddav_url=stalwart.base)
+    label = await credential.validate_mail_account(values)
+    assert label == f"JMAP at {FRONT_HOST} · calendar (CalDAV) · contacts (CardDAV)"
 
 
 def test_discovery_by_the_sender_domain(

@@ -341,6 +341,30 @@ def test_icloud_home_on_a_sibling_host_gets_credentials_from_the_authenticated_a
     assert web.allows_credentials_for(sibling)
 
 
+def test_the_check_names_the_host_the_calendars_live_on_when_it_differs(
+    dav: ModuleType, mailbox: ModuleType, https_server: FakeHttps
+) -> None:
+    icloud(https_server)
+    acct = mailbox.Account.from_fields(
+        {
+            "incoming_protocol": "imap",
+            "incoming_host": "imap.example.test",
+            "incoming_security": "ssl",
+            "incoming_port": "993",
+            "smtp_host": "smtp.example.test",
+            "smtp_security": "ssl",
+            "smtp_port": "465",
+            "username": "alice",
+            "password": PASSWORD,
+            "from_address": "alice@example.test",
+            "caldav_url": https_server.url("/", host="dav.example.test"),
+            "ca_certificate": https_server.ca_pem,
+        }
+    )
+    part = dav.check(acct, "calendar", loopback_guard(mailbox))
+    assert part == "calendar (CalDAV at p52-dav.example.test)"
+
+
 def test_a_cross_host_well_known_redirect_is_refused_and_named(
     dav: ModuleType, webclient: ModuleType, mailbox: ModuleType, https_server: FakeHttps
 ) -> None:

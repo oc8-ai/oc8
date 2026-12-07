@@ -1,11 +1,12 @@
 """The connection test for a `mail_account` login: log in to the incoming
 server (IMAP or POP3) and to SMTP, or open the JMAP session and check it can
-send as the sender address; send nothing.
+send as the sender address; send nothing. When the login names a CalDAV or
+CardDAV server, sign in there too and find a calendar or address book.
 
 Runs in the core process, under core's outbound rule for addresses a person
 typed (`events.source.guard` does the same for the poller). The protocol work
-is `mcp_bridge/mailbox.py`, loaded by path with its package, for the
-reason `events/source.py` gives.
+is in `mcp_bridge` (`mailbox.py`, `jmap.py`, `dav.py`), loaded by path with
+its package, for the reason `events/source.py` gives.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from oc8.credentials.errors import CredentialCheckFailed
 from oc8.net.outbound import OutboundBlocked, guard_outbound_host, resolve_ips
@@ -50,6 +52,7 @@ async def validate_mail_account(values: dict[str, str]) -> str | None:
     """Check the login; return a short label for it (JMAP) or None."""
     mailbox = load_bridge_module("mailbox")
     jmap = load_bridge_module("jmap")
+    dav = load_bridge_module("dav")
 
     def guard(host: str) -> list[str]:
         # As `events.source.guard`: resolved once, and only what core
@@ -74,7 +77,22 @@ async def validate_mail_account(values: dict[str, str]) -> str | None:
             label: str | None = await asyncio.to_thread(jmap.check, account, guard=guard)
         else:
             await asyncio.to_thread(mailbox.check_login, account, guard=guard)
-            label = None
+            label = await asyncio.to_thread(_dav_label, dav, account, guard)
     except mailbox.MailError as exc:
         raise CredentialCheckFailed(str(exc), reason=exc.reason) from None
     return label
+
+
+def _dav_label(dav: ModuleType, account: Any, guard: Any) -> str | None:
+    """For an IMAP/POP3 login: check the CalDAV and CardDAV servers it names
+    (`dav.check`) and label what was found, `IMAP at imap.example.com ·
+    calendar (CalDAV)`; None when it names neither, as before they existed."""
+    parts = [
+        dav.check(account, kind, guard)
+        for kind, url in (("calendar", account.caldav_url), ("addressbook", account.carddav_url))
+        if url
+    ]
+    if not parts:
+        return None
+    where = f"{account.incoming_protocol.upper()} at {account.incoming_host}"
+    return " · ".join([where, *parts])
