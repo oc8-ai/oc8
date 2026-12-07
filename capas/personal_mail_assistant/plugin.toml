@@ -19,7 +19,7 @@
 
 name = "personal_mail_assistant"
 label = "Personal mail assistant"
-version = "1.8.0"
+version = "1.9.0"
 type = "agent_template"
 trust = "first_party"
 # The mail skills (sort, answer, decide, phishing) come from `mail_skills`,
