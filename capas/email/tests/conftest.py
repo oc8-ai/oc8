@@ -177,6 +177,10 @@ def core_mailbox() -> ModuleType:
 class TestPki:
     ca_pem: str
     server_context: ssl.SSLContext
+    #: The server certificate and its key, PEM, for servers set up by hand
+    #: (Stalwart takes them through its management API).
+    cert_pem: str = ""
+    key_pem: str = ""
 
 
 def _make_pki(names: Sequence[str] = ()) -> TestPki:
@@ -258,6 +262,8 @@ def _make_pki(names: Sequence[str] = ()) -> TestPki:
     return TestPki(
         ca_pem=ca_cert.public_bytes(serialization.Encoding.PEM).decode(),
         server_context=server_context,
+        cert_pem=cert_file.read_text(),
+        key_pem=key_file.read_text(),
     )
 
 
@@ -1227,3 +1233,306 @@ class FakeJmap:
         self.emails[email_id] = email
         self.log.append(("created", email_id))
         return email
+
+
+# --- Stalwart ----------------------------------------------------------------
+
+#: Stalwart 1.x, the newest tag when this was pinned (2026-12-07).
+STALWART_IMAGE = "stalwartlabs/stalwart:v1.2.3"
+#: The mail domain on the Stalwart server; its users sign in with the full
+#: address.
+STALWART_DOMAIN = "example.com"
+#: Names the Stalwart certificate carries besides `FRONT_HOST` and `HOST`
+#: (discovery by the sender's domain asks `https://example.com/...`).
+STALWART_NAMES = (STALWART_DOMAIN,)
+STALWART_CONFIG = PLUGIN_ROOT / "tests" / "stalwart" / "config.json"
+STALWART_MANAGEMENT = "urn:stalwart:jmap"
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind((HOST, 0))
+        return int(sock.getsockname()[1])
+
+
+@dataclass
+class Stalwart:
+    """A running Stalwart server (see `stalwart_server`)."""
+
+    #: The HTTPS port on loopback, the same as in the session's URLs.
+    https_port: int
+    smtp_port: int
+    management_port: int
+    admin: tuple[str, str]
+    ca_pem: str
+
+    @property
+    def base(self) -> str:
+        return f"https://{FRONT_HOST}:{self.https_port}"
+
+    @property
+    def session_url(self) -> str:
+        return f"{self.base}/jmap/session"
+
+    def manage(self, calls: list[list[Any]]) -> list[list[Any]]:
+        """Management method calls (`x:Domain/set`, ...) as the recovery
+        administrator, over the plain HTTP listener; a refusal fails."""
+        return _stalwart_manage(self.management_port, self.admin, calls)
+
+    def fields(self, user: dict[str, str] = AGENT, **overrides: str) -> dict[str, str]:
+        """A JMAP `mail_account` login for `user` on this server."""
+        values = {
+            "incoming_protocol": "jmap",
+            "jmap_url": self.session_url,
+            "username": user["address"],
+            "password": user["password"],
+            "from_address": user["address"],
+            "from_name": "Agent Smith",
+            "ca_certificate": self.ca_pem,
+        }
+        values.update(overrides)
+        return values
+
+    def deliver(self, raw: bytes, *, sender: str, recipients: Sequence[str]) -> None:
+        """Hand `raw` to the server's SMTP listener (port 25), as another
+        mail server would."""
+        import smtplib
+
+        with smtplib.SMTP(HOST, self.smtp_port, timeout=60) as smtp:
+            smtp.ehlo("mx.outside.test")
+            smtp.sendmail(sender, list(recipients), raw)
+
+
+def _stalwart_manage(port: int, admin: tuple[str, str], calls: list[list[Any]]) -> list[list[Any]]:
+    token = base64.b64encode(f"{admin[0]}:{admin[1]}".encode()).decode()
+    headers = {"Authorization": f"Basic {token}", "Content-Type": "application/json"}
+    base = f"http://{HOST}:{port}"
+    request = urllib.request.Request(f"{base}/jmap/session", headers=headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        session = json.loads(response.read())
+    account = session["primaryAccounts"][STALWART_MANAGEMENT]
+    for call in calls:
+        call[1].setdefault("accountId", account)
+    body = {"using": ["urn:ietf:params:jmap:core", STALWART_MANAGEMENT], "methodCalls": calls}
+    request = urllib.request.Request(
+        f"{base}/jmap", data=json.dumps(body).encode(), headers=headers, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        answers: list[list[Any]] = json.loads(response.read())["methodResponses"]
+    for name, args, _ in answers:
+        refused = {k: args[k] for k in ("notCreated", "notUpdated", "notDestroyed") if args.get(k)}
+        assert name != "error" and not refused, (name, args)
+    return answers
+
+
+def _wait_for(check: Callable[[], bool], what: str, timeout: float = 180) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if check():
+                return
+        except OSError:
+            pass
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"Stalwart: {what} did not answer in {timeout:.0f} s")
+        time.sleep(0.5)
+
+
+def _http_ok(url: str, context: ssl.SSLContext | None = None) -> bool:
+    with urllib.request.urlopen(url, timeout=5, context=context) as response:
+        return bool(response.status == 200)
+
+
+def _docker_or_skip() -> None:
+    try:
+        import docker
+
+        docker.from_env().ping()
+    except Exception as exc:  # any failure means "no Docker here"
+        pytest.skip(f"Docker is not available: {type(exc).__name__}")
+
+
+def _start_stalwart(admin: tuple[str, str]) -> tuple[DockerContainer, tuple[int, int, int]]:
+    """A started Stalwart container and its HTTPS, SMTP and management ports
+    on loopback. The ports are chosen here: HTTPS must be published on the
+    port the public URL names. Another process may take a port between
+    choosing and binding it; then the container is removed and the start
+    tried again with new ones."""
+    for attempt in range(5):
+        ports = (_free_port(), _free_port(), _free_port())
+        container = (
+            DockerContainer(STALWART_IMAGE)
+            .with_env("STALWART_RECOVERY_ADMIN", f"{admin[0]}:{admin[1]}")
+            .with_env("STALWART_PUBLIC_URL", f"https://{FRONT_HOST}:{ports[0]}")
+            .with_env("STALWART_TEST_CONFIG", STALWART_CONFIG.read_text())
+            .with_tmpfs_mount("/etc/stalwart", "size=1m,mode=1777")
+            .with_tmpfs_mount("/var/lib/stalwart", "size=512m,mode=1777")
+            .with_kwargs(entrypoint=["/bin/sh", "-c"])
+            .with_command(
+                [
+                    'printf "%s" "$STALWART_TEST_CONFIG" > /etc/stalwart/config.json'
+                    " && exec /usr/local/bin/stalwart --config /etc/stalwart/config.json"
+                ]
+            )
+        )
+        # Published on loopback only (testcontainers' own helper binds every
+        # interface).
+        container.ports.update(
+            {"443/tcp": (HOST, ports[0]), "25/tcp": (HOST, ports[1]), "8080/tcp": (HOST, ports[2])}
+        )
+        try:
+            container.start()
+        except Exception as exc:
+            container.stop()
+            if "already in use" not in str(exc) or attempt == 4:
+                raise
+            continue
+        return container, ports
+    raise AssertionError("unreachable")
+
+
+@pytest.fixture(scope="session")
+def stalwart_server() -> Iterator[Stalwart]:
+    """A Stalwart mail and collaboration server (`STALWART_IMAGE`) with the
+    users `agent` and `alice` of `example.com`, its HTTPS on loopback with a
+    certificate from a test CA, for `localhost`, `127.0.0.1` and `example.com`.
+
+    Notes from the spike (Stalwart v1.2.3, 2026-12-07):
+
+    * Stalwart 1.x keeps nearly all its settings in its data store. The
+      config file (`stalwart/config.json`) only names the data store,
+      RocksDB here, on a tmpfs: nothing is written to the Docker host's disk,
+      and no volume is left behind.
+    * With a config file the server starts normally with its default
+      listeners: SMTP 25, submissions 465, IMAPS 993, POP3S 995, Sieve 4190,
+      HTTPS 443 and plain HTTP 8080. `STALWART_RECOVERY_ADMIN` gives an
+      administrator, and the setup goes through the management API: JMAP
+      method calls of `urn:stalwart:jmap` (`x:Domain/set`, `x:Account/set`,
+      `x:Certificate/set`, `x:SystemSettings/set`, `x:SpamSettings/set`) at
+      `/jmap`, over the plain listener, then `x:Action/set` with
+      `ReloadSettings` and `ReloadTlsCertificates` (the certificate is only
+      served after the latter). `SystemSettings` requires a
+      `defaultHostname`, and refuses `localhost`.
+    * The spam filter is off: mail from outside.test is junk to it.
+    * The session's URLs are built from `STALWART_PUBLIC_URL`, not from the
+      request. So HTTPS is published on the same port on loopback as that URL
+      names, and the client follows the session's URLs as it would in
+      production.
+    * Users sign in with their full address (`agent@example.com`). Their
+      identity for that address exists without any setup.
+    * The session of every user advertises core, mail, submission,
+      calendars (with `maxExpandedQueryDuration` P52W1D), contacts,
+      principals, principals:availability, calendars:parse, contacts:parse,
+      filenode, blob, quota and websocket. CalDAV and CardDAV are on the
+      same HTTPS listener: `/.well-known/caldav` and `/.well-known/carddav`
+      redirect (307) to `/dav/cal` and `/dav/card`, and
+      `/.well-known/jmap` to `/jmap/session`. The DAV collections themselves
+      were not exercised yet; the calendar and contacts tasks reuse this
+      fixture.
+    * The default mailboxes are Inbox, Drafts, Sent Items, Deleted Items and
+      Junk Mail, with their JMAP roles. Stalwart indexes new mail for search
+      a moment after storing it.
+    """
+    _docker_or_skip()
+    pki = _make_pki(STALWART_NAMES)
+    admin = ("admin", base64.urlsafe_b64encode(os.urandom(18)).decode())
+    container, (https_port, smtp_port, management_port) = _start_stalwart(admin)
+    try:
+        try:
+            _wait_for(
+                lambda: _http_ok(f"http://{HOST}:{management_port}/healthz/live"),
+                "the HTTP listener",
+            )
+        except TimeoutError as exc:
+            out, err = container.get_logs()
+            exc.add_note((out + err).decode(errors="replace")[-2000:])
+            raise
+        server = Stalwart(
+            https_port=https_port,
+            smtp_port=smtp_port,
+            management_port=management_port,
+            admin=admin,
+            ca_pem=pki.ca_pem,
+        )
+        [[_, domain, _]] = server.manage(
+            [["x:Domain/set", {"create": {"d": {"name": STALWART_DOMAIN}}}, "0"]]
+        )
+        domain_id = domain["created"]["d"]["id"]
+        server.manage(
+            [
+                [
+                    "x:Account/set",
+                    {
+                        "create": {
+                            user["login"]: {
+                                "@type": "User",
+                                "name": user["login"],
+                                "domainId": domain_id,
+                                "credentials": {
+                                    "0": {"@type": "Password", "secret": user["password"]}
+                                },
+                            }
+                            for user in (AGENT, ALICE)
+                        }
+                    },
+                    "0",
+                ],
+            ]
+        )
+        [[_, certificate, _]] = server.manage(
+            [
+                [
+                    "x:Certificate/set",
+                    {
+                        "create": {
+                            "c": {
+                                "certificate": {"@type": "Text", "value": pki.cert_pem},
+                                "privateKey": {"@type": "Text", "secret": pki.key_pem},
+                            }
+                        }
+                    },
+                    "0",
+                ]
+            ]
+        )
+        server.manage(
+            [
+                [
+                    "x:SystemSettings/set",
+                    {
+                        "update": {
+                            "singleton": {
+                                "defaultCertificateId": certificate["created"]["c"]["id"],
+                                "defaultDomainId": domain_id,
+                                # Required, and must be a domain name:
+                                # `localhost` is refused. The session's URLs
+                                # come from STALWART_PUBLIC_URL instead.
+                                "defaultHostname": f"mail.{STALWART_DOMAIN}",
+                            }
+                        }
+                    },
+                    "0",
+                ],
+                # Mail from outside.test would land in Junk Mail otherwise.
+                ["x:SpamSettings/set", {"update": {"singleton": {"enable": False}}}, "1"],
+                ["x:Action/set", {"create": {"r": {"@type": "ReloadSettings"}}}, "2"],
+                # ReloadSettings alone does not pick up the certificate.
+                ["x:Action/set", {"create": {"t": {"@type": "ReloadTlsCertificates"}}}, "3"],
+            ]
+        )
+        trust = ssl.create_default_context(cadata=pki.ca_pem)
+        _wait_for(
+            lambda: _http_ok(f"{server.base}/healthz/live", trust),
+            "HTTPS with the test certificate",
+        )
+        yield server
+    finally:
+        container.stop()
+
+
+@pytest.fixture
+def stalwart(stalwart_server: Stalwart, monkeypatch: pytest.MonkeyPatch) -> Stalwart:
+    """Stalwart, on loopback: the bridge's allowlist names it, as an operator
+    would for a mail server on the company network."""
+    monkeypatch.setenv(BRIDGE_ALLOWLIST, "127.0.0.1/32,::1/128,localhost")
+    return stalwart_server
