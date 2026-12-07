@@ -51,6 +51,7 @@ describe("NotificationSettings", () => {
       { kind: "run.failed", pushEnabled: false, messengerEnabled: true },
       settings[2],
       settings[3],
+      settings[4],
     ]);
   });
 

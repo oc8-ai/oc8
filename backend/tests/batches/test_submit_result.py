@@ -123,6 +123,17 @@ def test_a_batch_row_is_never_offered_delegate_task() -> None:
     assert "delegate_task" not in offered
 
 
+def test_a_batch_row_is_never_offered_notify_owner() -> None:
+    """A batch notifies once, when it ends: no row tells the person itself."""
+    agent = m.Agent(id=uuid.uuid4(), tenant_id=uuid.uuid4(), department_id=uuid.uuid4())
+    common: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
+    assert "notify_owner" in {t.name for t in offered_tools(agent, **common)}
+    tool = submit_result_tool(batch_of(_ctx()))
+    offered = {t.name for t in offered_tools(agent, **common, submit_result=tool)}
+    assert "submit_result" in offered
+    assert "notify_owner" not in offered
+
+
 async def _call(db: Any, tenant: Any, agent: Any, task: Any, run: Any, args: dict[str, Any]) -> str:
     out = await execute_control_tool(
         db, tenant_id=tenant, agent=agent, task=task,

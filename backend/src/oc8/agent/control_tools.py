@@ -1990,8 +1990,11 @@ def offered_tools(
         # Every other agent has someone to tell (`agent.notify_owner`): its
         # person, else its department's agent managers; the dispatch refuses
         # the rare one with nobody. Never the Assistant: it answers its person
-        # in the chat and follows up through its responsibilities.
-        offered.append(NOTIFY_OWNER)
+        # in the chat and follows up through its responsibilities. Nor a
+        # batch row (`submit_result` offered): its batch notifies once, when
+        # it ends, and a row of hundreds must not tell the person per row.
+        if submit_result is None:
+            offered.append(NOTIFY_OWNER)
     # Never in a batch row (`submit_result` offered): a sub-task's outcome
     # reaches the lead in another run, not the row's, and a retried row would
     # hand the same work out again.
