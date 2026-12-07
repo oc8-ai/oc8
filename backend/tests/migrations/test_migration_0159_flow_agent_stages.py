@@ -34,7 +34,8 @@ def _module() -> Any:
 def _agent_run(conn: sa.Connection, source: str) -> None:
     conn.execute(
         sa.text(
-            "INSERT INTO agent_run (id, tenant_id, agent_id, source, state, cursor, messages, context) VALUES (:i, :t, :a, :s, 'queued', '{}', '[]', '{}')"
+            "INSERT INTO agent_run (id, tenant_id, agent_id, source, state, cursor, messages, "
+            "context) VALUES (:i, :t, :a, :s, 'queued', '{}', '[]', '{}')"
         ),
         {"i": uuid.uuid4(), "t": _TENANT, "a": uuid.uuid4(), "s": source},
     )
@@ -56,7 +57,8 @@ def _flow_run(conn: sa.Connection, status: str, started_by: uuid.UUID | None = N
 def _approval(conn: sa.Connection, action_type: str, agent_id: uuid.UUID | None) -> None:
     conn.execute(
         sa.text(
-            "INSERT INTO approval_request (id, tenant_id, agent_id, action_type, payload, status, title, detail) "
+            "INSERT INTO approval_request (id, tenant_id, agent_id, action_type, payload, status, "
+            "title, detail) "
             "VALUES (:i, :t, :a, :x, '{}', 'pending', '', '')"
         ),
         {"i": uuid.uuid4(), "t": _TENANT, "a": agent_id, "x": action_type},
