@@ -74,8 +74,9 @@ function sharePositive(row: FeedbackCount, lang: string): string {
   );
 }
 
+// `max-w-full`: a select is as wide as its longest option (an agent's name).
 const FIELD_CLASS =
-  "rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-primary/50";
+  "max-w-full rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-primary/50";
 
 export function StatisticsPage() {
   const t = useT();
@@ -150,7 +151,7 @@ export function StatisticsPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
+        <label className="flex max-w-full flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
           {t("Agent", "Agent")}
           <select
             aria-label={t("Agent", "Agent")}
@@ -167,7 +168,7 @@ export function StatisticsPage() {
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
+        <label className="flex max-w-full flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
           {t("Department", "Abteilung")}
           <select
             aria-label={t("Department", "Abteilung")}
@@ -184,7 +185,7 @@ export function StatisticsPage() {
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
+        <label className="flex max-w-full flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
           {t("From", "Von")}
           <input
             type="date"
@@ -195,7 +196,7 @@ export function StatisticsPage() {
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
+        <label className="flex max-w-full flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
           {t("To", "Bis")}
           <input
             type="date"
@@ -206,7 +207,7 @@ export function StatisticsPage() {
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
+        <label className="flex max-w-full flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
           {t("Status", "Status")}
           <select
             aria-label={t("Status", "Status")}
@@ -223,7 +224,7 @@ export function StatisticsPage() {
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
+        <label className="flex max-w-full flex-col gap-1 text-xs uppercase tracking-wider text-muted-foreground">
           {t("Group by", "Gruppieren nach")}
           <select
             aria-label={t("Group by", "Gruppieren nach")}
@@ -277,7 +278,11 @@ export function StatisticsPage() {
         <>
           <Panel className="p-5">
             {chartType === "bar" && (
-              <ChartContainer className="aspect-auto h-72" config={chartConfig} data-testid="chart-bar">
+              <ChartContainer
+                className="aspect-auto h-72"
+                config={chartConfig}
+                data-testid="chart-bar"
+              >
                 <BarChart data={chartRows}>
                   <CartesianGrid vertical={false} />
                   <XAxis dataKey="label" tickLine={false} axisLine={false} />
@@ -287,7 +292,11 @@ export function StatisticsPage() {
               </ChartContainer>
             )}
             {chartType === "line" && (
-              <ChartContainer className="aspect-auto h-72" config={chartConfig} data-testid="chart-line">
+              <ChartContainer
+                className="aspect-auto h-72"
+                config={chartConfig}
+                data-testid="chart-line"
+              >
                 <LineChart data={chartRows}>
                   <CartesianGrid vertical={false} />
                   <XAxis dataKey="label" tickLine={false} axisLine={false} />

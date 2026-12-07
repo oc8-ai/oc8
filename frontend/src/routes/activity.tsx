@@ -1,8 +1,9 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, X } from "lucide-react";
 import { useState } from "react";
 import { Panel } from "@/components/app-shell";
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { RunFailureReason } from "@/components/run-reasoning";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import { useActivity, useAgents, useRun } from "@/lib/hooks";
@@ -37,22 +38,35 @@ function ActivityRoute() {
 }
 
 /** One run, opened from a link: who ran it, how it ended, its answer and its
- *  steps. */
+ *  steps. On a phone it is the whole page, with a way back to the list
+ *  (`fullScreen`); on a desktop it sits on top of the feed. */
 function RunFocus({
   runId,
   agentName,
   onClose,
+  fullScreen = false,
 }: {
   runId: string;
   agentName: (agentId: string) => string | undefined;
   onClose?: () => void;
+  fullScreen?: boolean;
 }) {
   const t = useT();
   const { data: run, isError } = useRun(runId);
   return (
     <Panel>
-      <section aria-label={t("Run details", "Laufdetails")} className="space-y-3 p-4">
-        <div className="flex items-center gap-2 text-sm">
+      <section aria-label={t("Run details", "Laufdetails")} className="min-w-0 space-y-3 p-4">
+        {fullScreen && onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="-ml-2 inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowLeft className="size-4" aria-hidden />
+            {t("Back to runs", "Zurück zu den Läufen")}
+          </button>
+        )}
+        <div className="flex min-w-0 items-center gap-2 text-sm">
           <span className="font-medium">
             {run ? (agentName(run.agentId) ?? t("Agent", "Agent")) : t("Agent run", "Lauf")}
           </span>
@@ -65,7 +79,7 @@ function RunFocus({
             </span>
           )}
           <span className="truncate font-mono text-xs text-muted-foreground">{runId}</span>
-          {onClose && (
+          {onClose && !fullScreen && (
             <button
               type="button"
               onClick={onClose}
@@ -99,6 +113,7 @@ export function ActivityPage({
   onCloseRun?: () => void;
 } = {}) {
   const t = useT();
+  const isMobile = useIsMobile();
   const { data: activity = [] } = useActivity();
   // Filter dropdown over every agent, not a paginated list view.
   const { data: agentsPage } = useAgents({ pageSize: 200 });
@@ -111,16 +126,21 @@ export function ActivityPage({
     (i) => (agent === "all" || i.agentId === agent) && (status === "All" || i.status === status),
   );
 
+  const run = runId ? (
+    <RunFocus
+      key={runId}
+      runId={runId}
+      agentName={(id) => agents.find((a) => a.id === id)?.name}
+      onClose={onCloseRun}
+      fullScreen={isMobile}
+    />
+  ) : null;
+  // On a phone an opened run is the page: the feed would push it off screen.
+  if (run && isMobile) return run;
+
   return (
     <div className="space-y-4">
-      {runId && (
-        <RunFocus
-          key={runId}
-          runId={runId}
-          agentName={(id) => agents.find((a) => a.id === id)?.name}
-          onClose={onCloseRun}
-        />
-      )}
+      {run}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs uppercase tracking-wider text-muted-foreground">
           {t("Filter:", "Filter:")}
@@ -128,7 +148,7 @@ export function ActivityPage({
         <select
           value={agent}
           onChange={(e) => setAgent(e.target.value)}
-          className="rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-primary/50"
+          className="max-w-full rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-primary/50"
         >
           <option value="all">{t("All agents", "Alle Agenten")}</option>
           {agents.map((a) => (
