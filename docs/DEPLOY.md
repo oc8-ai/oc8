@@ -842,6 +842,14 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.52.1:** batch-run fixes. Migration 0158 adds
+  `agent_batch_row.runs_started` (filled from `attempts`), so a row the budget
+  stopped gets its attempt back without its next run reusing the stopped
+  run's key. A new batch's token cap now starts at 50,000 tokens per row
+  (was 20,000); existing batches keep their cap. Archiving an agent ends its
+  started batches. Run links in result downloads are built from
+  `OC8_FRONTEND_BASE_URL`, no longer from the request's `Origin`: set it to
+  the URL people open oc8 at.
 - **Upgrading to 0.52.0:** batch runs. Migration 0157 adds the tables
   `agent_batch` and `agent_batch_row` and the run source `batch`. No new
   permission. Batch runs count in KPIs and budgets, stay off the activity feed

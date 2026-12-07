@@ -60,7 +60,9 @@ During a real batch, a row can need a person: an approval, a question to the
 person who started the batch, or a request to connect an account. That row is
 **set aside** (shown as *waiting*) and the batch moves on with the next row.
 The approval or question is titled "Batch '...', row N" so you can tell the
-rows apart. When it is answered, the row continues and completes.
+rows apart; a waiting row's **Answer** opens that approval or question in My
+work. When it is answered, the row continues and completes. A running batch
+whose remaining rows all wait for a person says so in the batch list.
 
 Rows run one at a time, taking their turn in the agent's queue next to its
 other work.
@@ -78,15 +80,18 @@ come from its own run.
   resume. The tokens of a row that waits for a person count once that row
   ends, so a batch with waiting rows can end slightly above its cap.
 - A batch also pauses when its **agent's budget is used up**. The row that hit
-  the budget goes back to the queue and runs again later. Raise the budget,
-  then resume the batch; resuming while the budget is still used up pauses it
-  again.
+  the budget goes back to the queue and runs again later, without using one
+  of its attempts; the tokens it used still count. During a trial, the trial
+  rows not yet started fail instead. Raise the budget, then resume the batch;
+  resuming while the budget is still used up pauses it again. A row waiting
+  for a person keeps waiting meanwhile.
 - A batch also pauses when the **organisation can't run agents** right now (for
   example because it is suspended or over its limits). It continues on its own
   once the organisation can run agents again.
 - **Cancel** ends the batch; rows not yet started stay unstarted.
-- A batch ends as **failed** when its agent is archived, and is **cancelled**
-  when the person who created it leaves the organisation.
+- A batch ends as **failed** when its agent is archived (rows still open,
+  waiting ones too, are skipped), and is **cancelled** when the person who
+  created it leaves the organisation.
 
 ## Failed rows and retry
 
@@ -103,7 +108,9 @@ count in costs, budgets and statistics.
 
 ## Downloads
 
-Download the results as **XLSX** or **CSV**. Cells that start with `=`, `+`,
+Download the results as **XLSX** or **CSV**; the *Run* column links to each
+row's run. The agent's **History** tab can show only its batch runs (filter
+**Batch**). Cells that start with `=`, `+`,
 `-` or `@` are written as text, never as a formula. You can also download the
 original file. Every download is written to the audit log.
 
