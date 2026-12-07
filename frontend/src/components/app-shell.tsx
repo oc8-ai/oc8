@@ -456,6 +456,7 @@ export function corePageTitle(
   if (p === "/") return t("Office", "Büro");
   if (p.startsWith("/workspace")) return t("My work", "Meine Arbeit");
   if (p.startsWith("/copilot")) return t("My Copilot", "Mein Copilot");
+  if (p.startsWith("/approvals")) return t("Approvals", "Freigaben");
   if (p.startsWith("/departments")) return t("Departments", "Abteilungen");
   if (p.startsWith("/agents")) return t("Agents", "Agenten");
   if (p.startsWith("/skills")) return t("Skills", "Skills");
@@ -852,6 +853,9 @@ export function AppShell() {
   // The floating Copilot: not where the page is a chat already, and only for
   // members who may use it (the dock itself checks the same permission).
   const showsDock = pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
+  // Pages that fill the height under the header and scroll inside themselves:
+  // the chat, and the approvals page, whose decision bar stays in view.
+  const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [workOpen, setWorkOpen] = useState(false);
@@ -975,7 +979,7 @@ export function AppShell() {
         </div>
       </aside>
 
-      <div className={cn("flex min-w-0 flex-1 flex-col", pathname === "/copilot" && "h-dvh")}>
+      <div className={cn("flex min-w-0 flex-1 flex-col", fillsHeight && "h-dvh")}>
         <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border bg-background/85 px-4 py-4 backdrop-blur md:px-8">
           {/* `min-w-[12rem]` (not `min-w-0`) on purpose: `flex-1` alone lets this
               shrink to nothing before the fixed-width controls to its right ever
@@ -1133,9 +1137,9 @@ export function AppShell() {
         <main
           className={cn(
             "min-w-0 flex-1",
-            // The Copilot page owns its own scrolling: a bounded flex column
-            // lets the chat fill the height under the header.
-            pathname === "/copilot" ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
+            // These pages own their scrolling: a bounded flex column lets them
+            // fill the height under the header.
+            fillsHeight ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
             // Room to scroll the last rows and table columns out from under
             // the floating Copilot button (56 px at 20 px from the bottom).
             showsDock &&

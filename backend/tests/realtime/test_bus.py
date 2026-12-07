@@ -91,7 +91,7 @@ async def test_publish_event_triggers_push_for_approval_created(
         assert calls[0]["payload"] == {
             "title": "Neue Freigabe",
             "body": "Ein Agent wartet auf deine Entscheidung.",
-            "url": "/workspace",
+            "url": f"/approvals?approval={approval_id}",
         }
     finally:
         await bus.close()
@@ -134,10 +134,75 @@ async def test_publish_event_pushes_from_envelope_without_a_committed_row(
         assert calls[0]["payload"] == {
             "title": "Nora wants to call crm_create_lead",
             "body": "Betrag über 3000 €",
-            "url": "/workspace",
+            "url": f"/approvals?approval={approval_id}",
         }
     finally:
         await bus.close()
+
+
+async def test_push_url_opens_the_approval_from_the_envelope(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tapped notification opens `/approvals` on that one approval."""
+    from oc8.realtime import bus as bus_module
+
+    tenant_id = uuid.uuid4()
+    payloads: list[dict[str, object]] = []
+
+    async def _fake_send_push_for_tenant(db: object, *, tenant_id: object, payload: dict) -> None:
+        payloads.append(payload)
+
+    monkeypatch.setattr(bus_module, "send_push_for_tenant", _fake_send_push_for_tenant)
+
+    bus = bus_module.EventBus(redis_url)
+    try:
+        await bus.publish_event(
+            tenant_id, "approval.created", {"approval_id": "X", "title": "T"}, source="test"
+        )
+        await asyncio.gather(*bus._background_tasks)
+        assert [p["url"] for p in payloads] == ["/approvals?approval=X"]
+    finally:
+        await bus.close()
+
+
+async def test_push_url_opens_the_approval_from_the_row(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch, app_session: AppSessionFactory
+) -> None:
+    """The DB-fallback branch (envelope without a title) links the same way."""
+    from oc8 import models as m
+    from oc8.realtime import bus as bus_module
+
+    tenant_id = uuid.uuid4()
+    async with app_session(tenant_id) as db:
+        approval = m.ApprovalRequest(
+            tenant_id=tenant_id, agent_id=uuid.uuid4(), action_type="tool_call", title="T"
+        )
+        db.add(approval)
+        await db.flush()
+        approval_id = approval.id
+
+    payloads: list[dict[str, object]] = []
+
+    async def _fake_send_push_for_tenant(db: object, *, tenant_id: object, payload: dict) -> None:
+        payloads.append(payload)
+
+    monkeypatch.setattr(bus_module, "send_push_for_tenant", _fake_send_push_for_tenant)
+
+    bus = bus_module.EventBus(redis_url)
+    try:
+        await bus.publish_event(
+            tenant_id, "approval.created", {"approval_id": str(approval_id)}, source="test"
+        )
+        await asyncio.gather(*bus._background_tasks)
+        assert [p["url"] for p in payloads] == [f"/approvals?approval={approval_id}"]
+    finally:
+        await bus.close()
+
+
+async def test_approval_url_quotes_the_id() -> None:
+    from oc8.realtime.bus import _approval_url
+
+    assert _approval_url("a b&c") == "/approvals?approval=a%20b%26c"
 
 
 async def test_publish_event_falls_back_to_the_default_title_for_an_empty_envelope_title(

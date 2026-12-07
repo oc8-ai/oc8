@@ -78,6 +78,11 @@ describe("app-shell: top-bar page titles", () => {
     expect(corePageTitle("/connections?tab=members", t)).toBe("Connections|Verbindungen");
   });
 
+  it("names the approvals page in the top bar", async () => {
+    const { corePageTitle } = await import("@/components/app-shell");
+    expect(corePageTitle("/approvals", t)).toBe("Approvals|Freigaben");
+  });
+
   it("still names the other core pages and leaves unknown paths to the edition", async () => {
     const { corePageTitle } = await import("@/components/app-shell");
     expect(corePageTitle("/members", t)).toBe("Users|Benutzer");

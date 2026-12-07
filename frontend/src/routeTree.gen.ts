@@ -34,6 +34,7 @@ import { Route as ConnectionsRouteImport } from './routes/connections'
 import { Route as ConfirmEmailRouteImport } from './routes/confirm-email'
 import { Route as CapasRouteImport } from './routes/capas'
 import { Route as AuditRouteImport } from './routes/audit'
+import { Route as ApprovalsRouteImport } from './routes/approvals'
 import { Route as AppStoreRouteImport } from './routes/app-store'
 import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as ActivityRouteImport } from './routes/activity'
@@ -171,6 +172,11 @@ const AuditRoute = AuditRouteImport.update({
   path: '/audit',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApprovalsRoute = ApprovalsRouteImport.update({
+  id: '/approvals',
+  path: '/approvals',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppStoreRoute = AppStoreRouteImport.update({
   id: '/app-store',
   path: '/app-store',
@@ -233,6 +239,7 @@ export interface FileRoutesByFullPath {
   '/activity': typeof ActivityRoute
   '/agents': typeof AgentsRouteWithChildren
   '/app-store': typeof AppStoreRoute
+  '/approvals': typeof ApprovalsRoute
   '/audit': typeof AuditRoute
   '/capas': typeof CapasRoute
   '/confirm-email': typeof ConfirmEmailRoute
@@ -270,6 +277,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
   '/app-store': typeof AppStoreRoute
+  '/approvals': typeof ApprovalsRoute
   '/audit': typeof AuditRoute
   '/capas': typeof CapasRoute
   '/confirm-email': typeof ConfirmEmailRoute
@@ -307,6 +315,7 @@ export interface FileRoutesById {
   '/activity': typeof ActivityRoute
   '/agents': typeof AgentsRouteWithChildren
   '/app-store': typeof AppStoreRoute
+  '/approvals': typeof ApprovalsRoute
   '/audit': typeof AuditRoute
   '/capas': typeof CapasRoute
   '/confirm-email': typeof ConfirmEmailRoute
@@ -347,6 +356,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agents'
     | '/app-store'
+    | '/approvals'
     | '/audit'
     | '/capas'
     | '/confirm-email'
@@ -384,6 +394,7 @@ export interface FileRouteTypes {
     | '/'
     | '/activity'
     | '/app-store'
+    | '/approvals'
     | '/audit'
     | '/capas'
     | '/confirm-email'
@@ -420,6 +431,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agents'
     | '/app-store'
+    | '/approvals'
     | '/audit'
     | '/capas'
     | '/confirm-email'
@@ -459,6 +471,7 @@ export interface RootRouteChildren {
   ActivityRoute: typeof ActivityRoute
   AgentsRoute: typeof AgentsRouteWithChildren
   AppStoreRoute: typeof AppStoreRoute
+  ApprovalsRoute: typeof ApprovalsRoute
   AuditRoute: typeof AuditRoute
   CapasRoute: typeof CapasRoute
   ConfirmEmailRoute: typeof ConfirmEmailRoute
@@ -664,6 +677,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/approvals': {
+      id: '/approvals'
+      path: '/approvals'
+      fullPath: '/approvals'
+      preLoaderRoute: typeof ApprovalsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/app-store': {
       id: '/app-store'
       path: '/app-store'
@@ -789,6 +809,7 @@ const rootRouteChildren: RootRouteChildren = {
   ActivityRoute: ActivityRoute,
   AgentsRoute: AgentsRouteWithChildren,
   AppStoreRoute: AppStoreRoute,
+  ApprovalsRoute: ApprovalsRoute,
   AuditRoute: AuditRoute,
   CapasRoute: CapasRoute,
   ConfirmEmailRoute: ConfirmEmailRoute,
