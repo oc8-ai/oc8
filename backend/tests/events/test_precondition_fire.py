@@ -725,6 +725,16 @@ async def test_a_cancelled_deliver_releases_its_claim(monkeypatch: pytest.Monkey
         await webhooks.deliver(delivery)
     assert released == claimed and len(claimed) == 1
 
+    # A release that fails never hides the cancel.
+    async def broken_release(key: str) -> None:
+        released.append(key)
+        raise RuntimeError("redis gone")
+
+    monkeypatch.setattr(webhooks, "_release", broken_release)
+    with pytest.raises(asyncio.CancelledError):
+        await webhooks.deliver(delivery)
+    assert len(released) == 2
+
 
 @pytest.mark.parametrize(("path", "skips"), [("decision", False), ("llm", True)])
 async def test_a_decision_models_answer_on_a_cut_summary_does_not_skip(
@@ -747,3 +757,23 @@ async def test_a_decision_models_answer_on_a_cut_summary_does_not_skip(
 
 async def test_the_outer_backstop_leaves_decide_its_own_deadline() -> None:
     assert sources.PRECONDITION_TIMEOUT_S == 28.0
+
+
+async def test_a_polls_events_wait_for_a_decision_slot_within_the_budget(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Six events, four slots, 0.3 s each: the last two wait for a slot past
+    the single-event slot wait, but well within the budget -- judged, not
+    started unscreened."""
+    from oc8.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "decision_poll_budget_s", 5.0)
+    monkeypatch.setattr(sources, "_DECIDE_SLOT_WAIT_S", 0.1)
+    fake = _use(monkeypatch, FakeDecide(_no(), delay=0.3))
+
+    polled, trigger_id = await _polled_once(app_session, [event(n) for n in range(1, 7)])
+
+    assert len(fake.calls) == 6
+    assert await _runs(app_session, polled.tenant) == []
+    row = await _cursor(app_session, polled.tenant, trigger_id)
+    assert row.last_skipped == CONDITION_NOT_MET and row.cursor == {"pos": 11}

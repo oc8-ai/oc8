@@ -1033,12 +1033,16 @@ def _decision_slots() -> asyncio.Semaphore:
 
 
 @asynccontextmanager
-async def _decision_slot() -> AsyncIterator[bool]:
+async def _decision_slot(wait: bool = True) -> AsyncIterator[bool]:
     """One of `_decision_slots`, held for the block; False when none came
-    free within `_DECIDE_SLOT_WAIT_S`."""
+    free within `_DECIDE_SLOT_WAIT_S`. `wait=False`: no wait of its own --
+    the caller bounds the whole judgement (`_walk`, by the screening budget)."""
     slots = _decision_slots()
     try:
-        await asyncio.wait_for(slots.acquire(), _DECIDE_SLOT_WAIT_S)
+        if wait:
+            await asyncio.wait_for(slots.acquire(), _DECIDE_SLOT_WAIT_S)
+        else:
+            await slots.acquire()
     except TimeoutError:
         yield False
         return
@@ -1125,11 +1129,13 @@ class Fired(enum.Enum):
     SKIPPED = "skipped"
 
 
-async def _screened_out(tenant_id: uuid.UUID, trigger_id: uuid.UUID, event: PolledEvent) -> bool:
+async def _screened_out(
+    tenant_id: uuid.UUID, trigger_id: uuid.UUID, event: PolledEvent, *, slot_wait: bool = True
+) -> bool:
     """`precondition_holds` turned around, judged in a session of its own,
     opened only once a decision slot is held: waiting for one holds no
     connection, and a cut-off `decide()` cannot spoil the session that fires."""
-    async with _decision_slot() as got:
+    async with _decision_slot(slot_wait) as got:
         if not got:
             logger.warning("trigger %s: no free decision slot, starting the run", trigger_id)
             return False
@@ -1263,7 +1269,10 @@ async def _walk(
             else:
                 try:
                     out = await asyncio.wait_for(
-                        _screened_out(tenant_id, trigger_id, event), remaining
+                        # Waits for a slot as long as the budget lasts: the
+                        # budget, not the single-event slot wait, bounds it.
+                        _screened_out(tenant_id, trigger_id, event, slot_wait=False),
+                        remaining,
                     )
                 except TimeoutError:
                     route.unscreened = True

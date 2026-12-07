@@ -892,7 +892,12 @@ async def deliver(delivery: Delivery) -> int:
             except BaseException:
                 # Cancelled mid-intake (a cancel re-raised as it came): the
                 # claim must not hold the event back from the sender's retry
-                # for a day.
-                await asyncio.shield(_release(key))
+                # for a day. A failed release never hides the cancel.
+                try:
+                    await asyncio.shield(_release(key))
+                except BaseException as exc:
+                    logger.warning(
+                        "webhook claim release failed after a cancel (%s)", type(exc).__name__
+                    )
                 raise
     return started
