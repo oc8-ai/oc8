@@ -519,7 +519,7 @@ async def test_the_ascii_file_name_transliterates(app_session: AppSessionFactory
         batch = await db.get(m.AgentBatch, bid)
         assert batch is not None
         batch.name = "Prüfung Größe \u2013 Köln"
-        batch.source_filename = "Ärger café.csv"
+        batch.source_filename = "A\u0308rger café.csv"  # decomposed, as macOS names files
         batch.source_key = f"{world.tenant}/agent_batch/{bid}/src.csv"
         await db.flush()
     await s3.put_object(f"{world.tenant}/agent_batch/{bid}/src.csv", b"a\n1\n", "text/csv")

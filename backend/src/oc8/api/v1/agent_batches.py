@@ -362,7 +362,8 @@ _SPELLED_OUT = str.maketrans(
 def _ascii_filename(filename: str) -> str:
     """`filename` in ASCII, still readable: umlauts spelled out, accents
     dropped (NFKD), anything left "_"."""
-    decomposed = unicodedata.normalize("NFKD", filename.translate(_SPELLED_OUT))
+    composed = unicodedata.normalize("NFC", filename)  # "a" + U+0308 is an "ä" too
+    decomposed = unicodedata.normalize("NFKD", composed.translate(_SPELLED_OUT))
     stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
     return "".join(c if c.isascii() else "_" for c in stripped)
 
