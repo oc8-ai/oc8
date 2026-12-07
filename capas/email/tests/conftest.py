@@ -769,6 +769,7 @@ class FakeHttps:
                     route(self, request)
 
             do_GET = do_POST = do_PUT = do_PROPFIND = do_REPORT = do_HEAD = do_OPTIONS = _any
+            do_DELETE = _any
 
         class Server(http.server.ThreadingHTTPServer):
             daemon_threads = True
@@ -802,6 +803,40 @@ def https_server(web_pki: TestPki) -> Iterator[FakeHttps]:
         yield server
     finally:
         server.close()
+
+
+# --- a fake CalDAV server ---------------------------------------------------
+
+
+@pytest.fixture
+def caldav(https_server: FakeHttps) -> Any:
+    """alice's CalDAV account on the fake HTTPS server (tests/caldav_fake.py)."""
+    from .caldav_fake import FakeCalDav
+
+    return FakeCalDav(https_server)
+
+
+@pytest.fixture
+def cal_account(caldav: Any) -> Any:
+    """An IMAP login whose CalDAV URL is `caldav`, time zone Europe/Berlin."""
+    from .caldav_fake import login
+
+    return _CAPA["mailbox"].Account.from_fields(login(caldav))
+
+
+@pytest.fixture
+def cal_env(caldav: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bridge's environment for `cal_account`'s login, as core sets it;
+    the bridge's own guard lets the fake server's loopback name through."""
+    from .caldav_fake import login
+
+    values = login(caldav)
+    for env_name, field in _CAPA["mailbox"].ENV_FIELDS.items():
+        if field in values:
+            monkeypatch.setenv(env_name, values[field])
+        else:
+            monkeypatch.delenv(env_name, raising=False)
+    monkeypatch.setenv(BRIDGE_ALLOWLIST, "localhost")
 
 
 # --- a fake JMAP server -----------------------------------------------------

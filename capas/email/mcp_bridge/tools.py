@@ -244,6 +244,73 @@ async def calendar_check_free_busy(args: dict[str, Any]) -> Any:
     )
 
 
+def _optional(args: dict[str, Any], key: str) -> str | None:
+    """`args[key]` as text, or None when the call leaves it out."""
+    return None if args.get(key) is None else _text(args, key)
+
+
+async def calendar_create_event(args: dict[str, Any]) -> Any:
+    return await _run(
+        "create_event",
+        module=calendar,
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        end=_text(args, "end", required=True),
+        attendees=_list(args, "attendees"),
+        location=_text(args, "location"),
+        body=_text(args, "body"),
+        calendar_id=_text(args, "calendarId"),
+        time_zone=_text(args, "timeZone"),
+    )
+
+
+def _attendees(args: dict[str, Any]) -> list[str]:
+    """`attendees` as given; required, but may be an empty list."""
+    if "attendees" not in args or args["attendees"] is None:
+        raise MailError("`attendees` is required (an empty list when there are none).")
+    return _list(args, "attendees")
+
+
+async def calendar_update_event(args: dict[str, Any]) -> Any:
+    return await _run(
+        "update_event",
+        module=calendar,
+        event_id=_text(args, "eventId", required=True),
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        end=_text(args, "end", required=True),
+        attendees=_attendees(args),
+        location=_optional(args, "location"),
+        body=_optional(args, "body"),
+        comment=_text(args, "comment"),
+    )
+
+
+async def calendar_cancel_event(args: dict[str, Any]) -> Any:
+    return await _run(
+        "cancel_event",
+        module=calendar,
+        event_id=_text(args, "eventId", required=True),
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        attendees=_attendees(args),
+        comment=_text(args, "comment"),
+    )
+
+
+async def calendar_respond_to_invite(args: dict[str, Any]) -> Any:
+    return await _run(
+        "respond_to_invite",
+        module=calendar,
+        event_id=_text(args, "eventId", required=True),
+        response=_text(args, "response", required=True),
+        subject=_text(args, "subject", required=True),
+        start=_text(args, "start", required=True),
+        organizer=_text(args, "organizer", required=True),
+        comment=_text(args, "comment"),
+    )
+
+
 _ID = {
     "type": "string",
     "description": "The mail id from mail_search, mail_get or the new-mail event.",
@@ -516,6 +583,104 @@ TOOLS: list[Tool] = [
             "required": ["start", "end"],
         },
     ),
+    Tool(
+        name="calendar_create_event",
+        description=(
+            "Create an event in `calendarId` (from calendar_list_calendars) or the first "
+            "writable calendar. With `attendees` (at most 50) this mailbox is the "
+            "organizer and the attendees are invited: the server sends the invitations "
+            "when it schedules (the result says whether it did). Two dates make an "
+            "all-day event, `end` exclusive." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME},
+                "attendees": _ADDRESSES,
+                "location": {"type": "string"},
+                "body": {"type": "string", "description": "The description, plain text."},
+                "calendarId": {"type": "string"},
+                "timeZone": {
+                    "type": "string",
+                    "description": (
+                        "An IANA zone (Europe/Berlin) for `start` and `end` without "
+                        "an offset; default the mailbox's."
+                    ),
+                },
+            },
+            "required": ["subject", "start", "end"],
+        },
+    ),
+    Tool(
+        name="calendar_update_event",
+        description=(
+            "Change an event you organize to the state given: `subject`, `start`, `end` "
+            "and `attendees` are the full state after the change (attendees left out are "
+            "removed, new ones invited). `location` and `body` change only when given. "
+            "Recurring events cannot be changed here." + _SHOWN
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "eventId": _EVENT_ID,
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "end": {"type": "string", "description": _TIME},
+                "attendees": {
+                    **_ADDRESSES,
+                    "description": "Everyone invited after the change; [] for nobody.",
+                },
+                "location": {"type": "string"},
+                "body": {"type": "string"},
+                "comment": {"type": "string", "description": "A note to the attendees."},
+            },
+            "required": ["eventId", "subject", "start", "end", "attendees"],
+        },
+    ),
+    Tool(
+        name="calendar_cancel_event",
+        description=(
+            "Cancel an event you organize: it is marked cancelled (never deleted) and "
+            "the server tells the attendees. `subject`, `start` and `attendees` must be "
+            "the event's current ones, as calendar_get_event shows them; otherwise the "
+            "call is refused with the current values. Recurring events cannot be "
+            "cancelled here."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "eventId": _EVENT_ID,
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "attendees": _ADDRESSES,
+                "comment": {"type": "string"},
+            },
+            "required": ["eventId", "subject", "start", "attendees"],
+        },
+    ),
+    Tool(
+        name="calendar_respond_to_invite",
+        description=(
+            "Accept, decline or tentatively accept an invitation. `subject`, `start` and "
+            "`organizer` must be the event's current ones, as calendar_get_event shows "
+            "them; otherwise the call is refused with the current values. For a "
+            "recurring invitation the answer applies to the whole series."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "eventId": _EVENT_ID,
+                "response": {"type": "string", "enum": ["accept", "decline", "tentative"]},
+                "subject": {"type": "string"},
+                "start": {"type": "string", "description": _TIME},
+                "organizer": {"type": "string"},
+                "comment": {"type": "string"},
+            },
+            "required": ["eventId", "response", "subject", "start", "organizer"],
+        },
+    ),
 ]
 
 CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
@@ -534,4 +699,8 @@ CALL_HANDLERS: dict[str, Callable[[dict[str, Any]], Awaitable[Any]]] = {
     "calendar_list_events": calendar_list_events,
     "calendar_get_event": calendar_get_event,
     "calendar_check_free_busy": calendar_check_free_busy,
+    "calendar_create_event": calendar_create_event,
+    "calendar_update_event": calendar_update_event,
+    "calendar_cancel_event": calendar_cancel_event,
+    "calendar_respond_to_invite": calendar_respond_to_invite,
 }

@@ -27,7 +27,7 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from . import caldav_calendar
-from .mailbox import Account, Guard, MailError, time_zone
+from .mailbox import _ADDRESS, Account, Guard, MailError, time_zone
 
 MAX_EVENTS = 250
 DEFAULT_EVENTS = 50
@@ -403,3 +403,241 @@ def check_free_busy(
     result["attendees"] = answers
     result["notes"] = notes
     return result
+
+
+# --- writing ----------------------------------------------------------------------------
+
+#: The most attendees one event may invite.
+MAX_ATTENDEES = 50
+MAX_SUBJECT_CHARS = 1_000
+MAX_LOCATION_CHARS = 1_000
+MAX_WRITE_BODY_CHARS = 20_000
+MAX_COMMENT_CHARS = 1_000
+RESPONSES = {"accept": "ACCEPTED", "decline": "DECLINED", "tentative": "TENTATIVE"}
+RECURRING = (
+    "This is a recurring event (or one of its occurrences). Changing or "
+    "cancelling recurring events is not supported here, so a wrong edit cannot "
+    "move or cancel a whole series: change it in your calendar app."
+)
+NOT_ORGANIZER = (
+    "You are not the organizer of this event, so you cannot change or cancel it; "
+    "answer it with calendar_respond_to_invite instead."
+)
+_ADDRESS_BAD = re.compile(r'[\x00-\x20\x7f-\x9f\u2028\u2029"<>]')
+
+
+def _written(value: str, what: str, limit: int, *, required: bool = False) -> str:
+    text = value if isinstance(value, str) else ""
+    if required and not text.strip():
+        raise MailError(f"`{what}` is required.")
+    if len(text) > limit:
+        raise MailError(f"`{what}` may be at most {limit:,} characters.")
+    return text
+
+
+def addresses(values: Sequence[str], own: set[str]) -> tuple[str, ...]:
+    """The attendees to write: valid mail addresses, lower-cased, each once,
+    without the login's own; at most `MAX_ATTENDEES`."""
+    out: list[str] = []
+    for value in values:
+        address = value.strip().lower() if isinstance(value, str) else ""
+        if _ADDRESS_BAD.search(address) or not _ADDRESS.fullmatch(address):
+            raise MailError(f"An attendee is not a valid email address: {value!r:.80}.")
+        if address not in own and address not in out:
+            out.append(address)
+    if len(out) > MAX_ATTENDEES:
+        raise MailError(f"An event may have at most {MAX_ATTENDEES} attendees.")
+    return tuple(out)
+
+
+def event_times(start: str, end: str, zone: ZoneInfo) -> tuple[datetime | date, datetime | date]:
+    """The start and end of an event to write: both dates (all-day, `end`
+    exclusive) or both date-times, `end` after `start`."""
+    since = parse_time(start, zone, "start")
+    until = parse_time(end, zone, "end")
+    if isinstance(since, datetime) != isinstance(until, datetime):
+        raise MailError(
+            "`start` and `end` must both be dates (an all-day event) or both date-times."
+        )
+    if as_datetime(until, zone) <= as_datetime(since, zone):
+        raise MailError("The end of an event must be after its start.")
+    return since, until
+
+
+def _same_start(event: Event, wanted: datetime | date) -> bool:
+    if isinstance(event.start, datetime) and isinstance(wanted, datetime):
+        return event.start == wanted
+    if not isinstance(event.start, datetime) and not isinstance(wanted, datetime):
+        return event.start == wanted
+    return False
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def check_binding(
+    event: Event,
+    own: set[str],
+    zone: ZoneInfo,
+    *,
+    subject: str,
+    start: str,
+    attendees: Sequence[str] | None = None,
+    organizer: str | None = None,
+) -> None:
+    """Refuse unless the event on the server is the one that was approved:
+    the same title (spacing and case aside), the same start instant, the
+    same attendees (the organizer and this mailbox aside) and, for an
+    answer, the same organizer. The refusal names the server's values, so
+    a new call (and its approval) can show them."""
+    differs: list[str] = []
+    if _norm(subject) != _norm(event.subject):
+        differs.append("subject")
+    if not _same_start(event, parse_time(start, zone, "start")):
+        differs.append("start")
+    skip = own | {event.organizer} | {a.email for a in event.attendees if a.email in own}
+    current = {a.email for a in event.attendees} - skip
+    if attendees is not None:
+        given = {a.strip().lower() for a in attendees if isinstance(a, str)} - skip
+        if given != current:
+            differs.append("attendees")
+    if organizer is not None and organizer.strip().lower() != event.organizer:
+        differs.append("organizer")
+    if not differs:
+        return
+    shown = event.as_result(zone)
+    values = [f'subject "{event.subject}"', f"start {shown['start']}"]
+    if attendees is not None:
+        values.append("attendees [" + ", ".join(sorted(current)) + "]")
+    if organizer is not None:
+        values.append(f"organizer {event.organizer or '(none)'}")
+    raise MailError(
+        "This event does not match what was approved ("
+        + ", ".join(differs)
+        + " differ). On the calendar it has "
+        + "; ".join(values)
+        + ". Call again with these values, so that the approval shows them."
+    )
+
+
+def _refuse_recurring(event: Event, event_id: str) -> None:
+    if event.recurring or "#" in event_id:
+        raise MailError(RECURRING)
+
+
+def _require_organizer(event: Event, own: set[str]) -> None:
+    if event.organizer and event.organizer not in own:
+        raise MailError(NOT_ORGANIZER)
+
+
+def create_event(
+    account: Account,
+    *,
+    subject: str,
+    start: str,
+    end: str,
+    attendees: Sequence[str] = (),
+    location: str = "",
+    body: str = "",
+    calendar_id: str = "",
+    time_zone: str = "",
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    backend = backend_for(account, guard)
+    zone = login_zone(account, time_zone)
+    since, until = event_times(start, end, zone)
+    draft = NewEvent(
+        subject=_written(subject, "subject", MAX_SUBJECT_CHARS, required=True),
+        start=since,
+        end=until,
+        attendees=addresses(attendees, account.own_addresses),
+        location=_written(location, "location", MAX_LOCATION_CHARS),
+        body=_written(body, "body", MAX_WRITE_BODY_CHARS),
+        calendar_id=calendar_id or None,
+    )
+    return backend.create(draft)
+
+
+def update_event(
+    account: Account,
+    *,
+    event_id: str,
+    subject: str,
+    start: str,
+    end: str,
+    attendees: Sequence[str],
+    location: str | None = None,
+    body: str | None = None,
+    comment: str = "",
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Set the event to the state given (title, times, attendees; place and
+    description only when given). Only the organizer may; a recurring event
+    is refused."""
+    backend = backend_for(account, guard)
+    zone = login_zone(account)
+    since, until = event_times(start, end, zone)
+    change = EventChange(
+        subject=_written(subject, "subject", MAX_SUBJECT_CHARS, required=True),
+        start=since,
+        end=until,
+        attendees=addresses(attendees, account.own_addresses),
+        location=None if location is None else _written(location, "location", MAX_LOCATION_CHARS),
+        body=None if body is None else _written(body, "body", MAX_WRITE_BODY_CHARS),
+        comment=_written(comment, "comment", MAX_COMMENT_CHARS),
+    )
+    event, version = backend.event(event_id)
+    _refuse_recurring(event, event_id)
+    _require_organizer(event, account.own_addresses)
+    return backend.update(event_id, version, change)
+
+
+def cancel_event(
+    account: Account,
+    *,
+    event_id: str,
+    subject: str,
+    start: str,
+    attendees: Sequence[str],
+    comment: str = "",
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Mark the event cancelled (never delete it), after checking it is the
+    one approved: same title, start and attendees."""
+    backend = backend_for(account, guard)
+    zone = login_zone(account)
+    comment = _written(comment, "comment", MAX_COMMENT_CHARS)
+    event, version = backend.event(event_id)
+    _refuse_recurring(event, event_id)
+    _require_organizer(event, account.own_addresses)
+    check_binding(
+        event, account.own_addresses, zone, subject=subject, start=start, attendees=attendees
+    )
+    return backend.cancel(event_id, version, comment)
+
+
+def respond_to_invite(
+    account: Account,
+    *,
+    event_id: str,
+    response: str,
+    subject: str,
+    start: str,
+    organizer: str,
+    comment: str = "",
+    guard: Guard | None = None,
+) -> dict[str, Any]:
+    """Answer an invitation, after checking it is the one approved: same
+    title, start and organizer. An answer to an occurrence of a recurring
+    invitation answers the whole series."""
+    if response not in RESPONSES:
+        raise MailError("`response` must be accept, decline or tentative.")
+    backend = backend_for(account, guard)
+    zone = login_zone(account)
+    comment = _written(comment, "comment", MAX_COMMENT_CHARS)
+    event, version = backend.event(event_id)
+    check_binding(
+        event, account.own_addresses, zone, subject=subject, start=start, organizer=organizer
+    )
+    return backend.respond(event_id, version, response, comment)

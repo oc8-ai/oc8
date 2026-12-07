@@ -117,6 +117,10 @@ def test_scopes_cover_every_tool_and_nothing_else(tools: ModuleType) -> None:
         "mail_move",
         "mail_mark_read",
         "mail_delete",
+        "calendar_create_event",
+        "calendar_update_event",
+        "calendar_cancel_event",
+        "calendar_respond_to_invite",
     ]
     declared = set(scopes["read"]) | set(scopes["modify"])
     assert declared == {t.name for t in tools.TOOLS}
@@ -127,9 +131,33 @@ def test_sending_tools_are_outward_and_irreversible() -> None:
     manifest = _manifest()
     assert manifest.tool_pack is not None
     config = manifest.tool_pack.connections[0].config
-    assert config["outward_tools"] == ["mail_send", "mail_reply", "mail_forward"]
+    assert config["outward_tools"] == [
+        "mail_send",
+        "mail_reply",
+        "mail_forward",
+        "calendar_create_event",
+        "calendar_update_event",
+        "calendar_cancel_event",
+        "calendar_respond_to_invite",
+    ]
     assert config["irreversible_tools"] == ["mail_send", "mail_reply", "mail_forward"]
-    assert config["destructive_tools"] == ["mail_delete"]
+    assert config["destructive_tools"] == ["mail_delete", "calendar_cancel_event"]
+    assert config["create_tools"] == ["calendar_create_event"]
+    focus = config["focus_spec"]
+    assert focus["id_fields"] == ["id", "eventId", "start"]
+    # No calendar tool is keyed on its people: each event is its own record.
+    assert not any(name.startswith("calendar_") for name in focus["outward_fields"])
+    assert {
+        name: entity
+        for name, entity in focus["tool_entities"].items()
+        if name.startswith("calendar_")
+    } == {
+        "calendar_get_event": "calendar_event",
+        "calendar_create_event": "calendar_event",
+        "calendar_update_event": "calendar_event",
+        "calendar_cancel_event": "calendar_event",
+        "calendar_respond_to_invite": "calendar_event",
+    }
 
 
 def test_the_login_type_has_the_mail_account_fields_and_no_plain_text_option(

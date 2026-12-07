@@ -20,78 +20,28 @@ import pytest
 
 from .caldav_fake import (
     ADDRESS,
-    PASSWORD,
     PERSONAL,
     SHARED,
     TASKS,
-    USER,
     FakeCalDav,
     calendar_object,
+    loopback,
     vevent,
 )
-from .conftest import AGENT, BRIDGE_ALLOWLIST, Stalwart
+from .conftest import AGENT, Stalwart
 
 BERLIN = ZoneInfo("Europe/Berlin")
-FakeHttps = Any
 
 
-def login(fake: FakeCalDav, **overrides: str) -> dict[str, str]:
-    values = {
-        "incoming_protocol": "imap",
-        "incoming_host": "imap.example.test",
-        "incoming_port": "993",
-        "incoming_security": "ssl",
-        "smtp_host": "smtp.example.test",
-        "smtp_port": "465",
-        "smtp_security": "ssl",
-        "username": USER,
-        "password": PASSWORD,
-        "from_address": ADDRESS,
-        "from_name": "Alice",
-        "caldav_url": fake.url(),
-        "time_zone": "Europe/Berlin",
-        "ca_certificate": fake.server.ca_pem,
-    }
-    values.update(overrides)
-    return values
-
-
-def loopback(host: str) -> list[str]:
-    return ["127.0.0.1"]
-
-
-@pytest.fixture
-def fake(https_server: FakeHttps) -> FakeCalDav:
-    return FakeCalDav(https_server)
-
-
-@pytest.fixture
-def account(fake: FakeCalDav, mailbox: ModuleType) -> Any:
-    return mailbox.Account.from_fields(login(fake))
-
-
-@pytest.fixture
-def cal_env(fake: FakeCalDav, mailbox: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The bridge's environment for this login, as core sets it; the bridge's
-    own guard lets the fake server's loopback name through."""
-    values = login(fake)
-    for env_name, field in mailbox.ENV_FIELDS.items():
-        if field in values:
-            monkeypatch.setenv(env_name, values[field])
-        else:
-            monkeypatch.delenv(env_name, raising=False)
-    monkeypatch.setenv(BRIDGE_ALLOWLIST, "localhost")
-
-
-def ev_url(fake: FakeCalDav, name: str, collection: str = PERSONAL) -> str:
-    return fake.url(collection + name)
+def ev_url(caldav: FakeCalDav, name: str, collection: str = PERSONAL) -> str:
+    return caldav.url(collection + name)
 
 
 # --- calendars ------------------------------------------------------------------------
 
 
-def test_only_event_calendars_are_listed(calendar: ModuleType, account: Any) -> None:
-    found = calendar.list_calendars(account, guard=loopback)
+def test_only_event_calendars_are_listed(calendar: ModuleType, cal_account: Any) -> None:
+    found = calendar.list_calendars(cal_account, guard=loopback)
     assert [(c["name"], c["writable"]) for c in found] == [("Personal", True), ("Team", False)]
     assert found[0]["id"].endswith(PERSONAL)
     assert all(TASKS not in c["id"] for c in found)
@@ -101,14 +51,14 @@ def test_only_event_calendars_are_listed(calendar: ModuleType, account: Any) -> 
 
 
 def test_a_listing_sends_an_expanded_query_in_utc(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "a.ics",
         calendar_object(vevent("a", ":20261210T090000Z", ":20261210T100000Z", "Standup")),
     )
-    result = calendar.list_events(account, start="2026-12-10", end="2026-12-10", guard=loopback)
-    reports = fake.requests("REPORT")
+    result = calendar.list_events(cal_account, start="2026-12-10", end="2026-12-10", guard=loopback)
+    reports = caldav.requests("REPORT")
     assert {r.path for r in reports} == {PERSONAL, SHARED}
     body = reports[0].body.decode()
     assert "calendar-query" in body
@@ -118,19 +68,19 @@ def test_a_listing_sends_an_expanded_query_in_utc(
     [event] = result["events"]
     assert event["subject"] == "Standup"
     assert event["start"] == "2026-12-10T10:00:00+01:00"
-    assert event["id"] == ev_url(fake, "a.ics")
-    assert event["calendar_id"] == fake.url(PERSONAL)
+    assert event["id"] == ev_url(caldav, "a.ics")
+    assert event["calendar_id"] == caldav.url(PERSONAL)
     assert result["time_zone"] == "Europe/Berlin"
     assert result["notes"] == []
 
 
 def test_expanded_occurrences_get_their_own_ids(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "r.ics", calendar_object(vevent("r", ":20261201T090000Z", ":20261201T093000Z"))
     )
-    fake.query_answer[PERSONAL + "r.ics"] = calendar_object(
+    caldav.query_answer[PERSONAL + "r.ics"] = calendar_object(
         vevent(
             "r", ":20261210T090000Z", ":20261210T093000Z", "Daily", "RECURRENCE-ID:20261210T090000Z"
         ),
@@ -138,18 +88,18 @@ def test_expanded_occurrences_get_their_own_ids(
             "r", ":20261211T090000Z", ":20261211T093000Z", "Daily", "RECURRENCE-ID:20261211T090000Z"
         ),
     )
-    result = calendar.list_events(account, start="2026-12-10", end="2026-12-11", guard=loopback)
+    result = calendar.list_events(cal_account, start="2026-12-10", end="2026-12-11", guard=loopback)
     ids = [e["id"] for e in result["events"]]
-    base = ev_url(fake, "r.ics")
+    base = ev_url(caldav, "r.ics")
     assert ids == [base + "#20261210T090000Z", base + "#20261211T090000Z"]
     assert all(e["recurring"] for e in result["events"])
     assert result["notes"] == []
 
 
 def test_an_unexpanded_series_is_shown_once_with_a_note(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "s.ics",
         calendar_object(
             vevent(
@@ -161,20 +111,20 @@ def test_an_unexpanded_series_is_shown_once_with_a_note(
             )
         ),
     )
-    result = calendar.list_events(account, start="2026-12-10", end="2026-12-11", guard=loopback)
+    result = calendar.list_events(cal_account, start="2026-12-10", end="2026-12-11", guard=loopback)
     [event] = result["events"]
     assert event["recurring"] is True and event["start"] == "2026-12-01T09:00:00+01:00"
     assert any("not expanded" in n for n in result["notes"])
     busy = calendar.check_free_busy(
-        account, start="2026-12-10T08:00", end="2026-12-10T18:00", guard=loopback
+        cal_account, start="2026-12-10T08:00", end="2026-12-10T18:00", guard=loopback
     )
     assert any("not expanded" in n for n in busy["notes"])
 
 
 def test_windows_time_zones_fall_back_with_a_note(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "w.ics",
         calendar_object(
             vevent(
@@ -184,58 +134,58 @@ def test_windows_time_zones_fall_back_with_a_note(
             )
         ),
     )
-    result = calendar.list_events(account, start="2026-12-10", end="2026-12-11", guard=loopback)
+    result = calendar.list_events(cal_account, start="2026-12-10", end="2026-12-11", guard=loopback)
     assert result["events"][0]["start"] == "2026-12-10T09:00:00+01:00"
     assert any("IANA" in n for n in result["notes"])
 
 
 def test_text_filters_and_the_limit_cuts_with_a_note(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     for i in range(5):
-        fake.add(
+        caldav.add(
             PERSONAL + f"{i}.ics",
             calendar_object(
                 vevent(f"{i}", f":2026121{i}T090000Z", f":2026121{i}T100000Z", f"Review {i}")
             ),
         )
-    fake.add(
+    caldav.add(
         PERSONAL + "x.ics",
         calendar_object(vevent("x", ":20261210T120000Z", ":20261210T130000Z", "Lunch")),
     )
     hits = calendar.list_events(
-        account, start="2026-12-09", end="2026-12-20", text="review", limit=3, guard=loopback
+        cal_account, start="2026-12-09", end="2026-12-20", text="review", limit=3, guard=loopback
     )
     assert [e["subject"] for e in hits["events"]] == ["Review 0", "Review 1", "Review 2"]
     assert any("2 more" in n for n in hits["notes"])
     lunch = calendar.list_events(
-        account, start="2026-12-09", end="2026-12-20", text="LUNCH", guard=loopback
+        cal_account, start="2026-12-09", end="2026-12-20", text="LUNCH", guard=loopback
     )
     assert [e["subject"] for e in lunch["events"]] == ["Lunch"]
 
 
 def test_a_calendar_id_must_be_one_of_the_calendars(
-    calendar: ModuleType, mailbox: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     only = calendar.list_events(
-        account, start="2026-12-10", calendar_id=fake.url(SHARED), guard=loopback
+        cal_account, start="2026-12-10", calendar_id=caldav.url(SHARED), guard=loopback
     )
     assert only["events"] == []
-    assert [r.path for r in fake.requests("REPORT")] == [SHARED]
-    for bad in (fake.url(TASKS), fake.url("/dav/cal/bob/personal/"), "personal"):
+    assert [r.path for r in caldav.requests("REPORT")] == [SHARED]
+    for bad in (caldav.url(TASKS), caldav.url("/dav/cal/bob/personal/"), "personal"):
         with pytest.raises(mailbox.MailError, match="calendar_list_calendars"):
-            calendar.list_events(account, start="2026-12-10", calendar_id=bad, guard=loopback)
+            calendar.list_events(cal_account, start="2026-12-10", calendar_id=bad, guard=loopback)
 
 
 def test_a_broken_event_is_skipped_with_a_note(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(PERSONAL + "bad.ics", b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VCALENDAR\r\n")
-    fake.add(
+    caldav.add(PERSONAL + "bad.ics", b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VCALENDAR\r\n")
+    caldav.add(
         PERSONAL + "ok.ics",
         calendar_object(vevent("ok", ":20261210T090000Z", ":20261210T100000Z")),
     )
-    result = calendar.list_events(account, start="2026-12-10", guard=loopback)
+    result = calendar.list_events(cal_account, start="2026-12-10", guard=loopback)
     assert [e["subject"] for e in result["events"]] == ["Planning"]
     assert any("could not be read" in n for n in result["notes"])
 
@@ -243,8 +193,10 @@ def test_a_broken_event_is_skipped_with_a_note(
 # --- one event ------------------------------------------------------------------------
 
 
-def test_get_event_reads_one_event(calendar: ModuleType, account: Any, fake: FakeCalDav) -> None:
-    fake.add(
+def test_get_event_reads_one_event(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
         PERSONAL + "g.ics",
         calendar_object(
             vevent(
@@ -261,7 +213,7 @@ def test_get_event_reads_one_event(calendar: ModuleType, account: Any, fake: Fak
             )
         ),
     )
-    event = calendar.get_event(account, ev_url(fake, "g.ics"), guard=loopback)
+    event = calendar.get_event(cal_account, ev_url(caldav, "g.ics"), guard=loopback)
     assert (event["start"], event["end"], event["all_day"]) == ("2026-12-24", "2026-12-25", True)
     assert event["body"] == "Line one\nLine two"
     assert event["organizer"] == "bob@example.test"
@@ -270,14 +222,14 @@ def test_get_event_reads_one_event(calendar: ModuleType, account: Any, fake: Fak
         ADDRESS: "accepted",
         "carol@example.test": "tentative",
     }
-    multiget = fake.requests("REPORT")[-1].body.decode()
+    multiget = caldav.requests("REPORT")[-1].body.decode()
     assert "calendar-multiget" in multiget and "/personal/g.ics" in multiget
 
 
 def test_get_event_reads_an_occurrence_of_a_series(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "d.ics",
         calendar_object(
             vevent("d", ":20261201T090000Z", ":20261201T093000Z", "Daily", "RRULE:FREQ=DAILY"),
@@ -290,10 +242,10 @@ def test_get_event_reads_an_occurrence_of_a_series(
             ),
         ),
     )
-    base = ev_url(fake, "d.ics")
-    moved = calendar.get_event(account, base + "#20261205T090000Z", guard=loopback)
+    base = ev_url(caldav, "d.ics")
+    moved = calendar.get_event(cal_account, base + "#20261205T090000Z", guard=loopback)
     assert moved["subject"] == "Daily (moved)" and moved["start"] == "2026-12-05T12:00:00+01:00"
-    plain = calendar.get_event(account, base + "#20261207T090000Z", guard=loopback)
+    plain = calendar.get_event(cal_account, base + "#20261207T090000Z", guard=loopback)
     assert plain["start"] == "2026-12-07T10:00:00+01:00"
     assert plain["end"] == "2026-12-07T10:30:00+01:00"
     assert plain["recurring"] is True and plain["id"] == base + "#20261207T090000Z"
@@ -314,39 +266,39 @@ def test_get_event_reads_an_occurrence_of_a_series(
     ],
 )
 def test_get_event_refuses_an_id_outside_the_calendars(
-    calendar: ModuleType, mailbox: ModuleType, account: Any, fake: FakeCalDav, event_id: str
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, event_id: str
 ) -> None:
-    base = fake.url("").rstrip("/")
+    base = caldav.url("").rstrip("/")
     with pytest.raises(mailbox.MailError, match=r"not in one of your calendars|not an event id"):
-        calendar.get_event(account, event_id.format(base=base), guard=loopback)
-    assert fake.requests("REPORT") == []
+        calendar.get_event(cal_account, event_id.format(base=base), guard=loopback)
+    assert caldav.requests("REPORT") == []
 
 
 def test_a_missing_event_says_so(
-    calendar: ModuleType, mailbox: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     with pytest.raises(mailbox.MailError, match="not found"):
-        calendar.get_event(account, ev_url(fake, "gone.ics"), guard=loopback)
+        calendar.get_event(cal_account, ev_url(caldav, "gone.ics"), guard=loopback)
 
 
 # --- free/busy ------------------------------------------------------------------------
 
 
 def test_free_busy_covers_own_calendars_and_others_are_unknown(
-    calendar: ModuleType, account: Any, fake: FakeCalDav
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "a.ics",
         calendar_object(vevent("a", ":20261210T090000Z", ":20261210T100000Z", "Secret merger")),
     )
-    fake.add(
+    caldav.add(
         SHARED + "b.ics",
         calendar_object(
             vevent("b", ":20261210T093000Z", ":20261210T110000Z", "Team sync", "LOCATION:Room 9")
         ),
     )
     result = calendar.check_free_busy(
-        account,
+        cal_account,
         start="2026-12-10T08:00",
         end="2026-12-10T18:00",
         attendees=[ADDRESS, "dora@example.test"],
@@ -373,9 +325,9 @@ def test_free_busy_covers_own_calendars_and_others_are_unknown(
 
 
 async def test_the_tools_read_the_calendar(
-    tools: ModuleType, fake: FakeCalDav, cal_env: None
+    tools: ModuleType, caldav: FakeCalDav, cal_env: None
 ) -> None:
-    fake.add(
+    caldav.add(
         PERSONAL + "t.ics",
         calendar_object(vevent("t", ":20261210T090000Z", ":20261210T100000Z", "Tool test")),
     )
@@ -401,6 +353,31 @@ CALENDAR_CALLS: dict[str, dict[str, Any]] = {
     "calendar_list_events": {"start": "2026-12-10"},
     "calendar_get_event": {"eventId": "https://dav.example.test/a.ics"},
     "calendar_check_free_busy": {"start": "2026-12-10T08:00", "end": "2026-12-10T18:00"},
+    "calendar_create_event": {
+        "subject": "X",
+        "start": "2026-12-10T08:00",
+        "end": "2026-12-10T09:00",
+    },
+    "calendar_update_event": {
+        "eventId": "https://dav.example.test/a.ics",
+        "subject": "X",
+        "start": "2026-12-10T08:00",
+        "end": "2026-12-10T09:00",
+        "attendees": [],
+    },
+    "calendar_cancel_event": {
+        "eventId": "https://dav.example.test/a.ics",
+        "subject": "X",
+        "start": "2026-12-10T08:00",
+        "attendees": [],
+    },
+    "calendar_respond_to_invite": {
+        "eventId": "https://dav.example.test/a.ics",
+        "response": "accept",
+        "subject": "X",
+        "start": "2026-12-10T08:00",
+        "organizer": "bob@example.test",
+    },
 }
 
 
@@ -414,7 +391,7 @@ def test_every_calendar_tool_is_offered(tools: ModuleType) -> None:
 async def test_without_a_calendar_every_tool_says_how_to_set_one_up(
     tools: ModuleType,
     mailbox: ModuleType,
-    fake: FakeCalDav,
+    caldav: FakeCalDav,
     cal_env: None,
     monkeypatch: pytest.MonkeyPatch,
     name: str,
@@ -423,7 +400,7 @@ async def test_without_a_calendar_every_tool_says_how_to_set_one_up(
     with pytest.raises(mailbox.MailError, match="CalDAV URL") as caught:
         await tools.CALL_HANDLERS[name](dict(CALENDAR_CALLS[name]))
     assert "login" in str(caught.value)
-    assert fake.server.requests == []
+    assert caldav.server.requests == []
 
 
 # --- a real server --------------------------------------------------------------------
@@ -435,9 +412,9 @@ def stalwart_account(mailbox: ModuleType, stalwart: Stalwart, **overrides: str) 
     )
 
 
-def stalwart_put(dav: ModuleType, account: Any, data: bytes) -> str:
-    web = dav.client_for(account, "calendar", None)
-    home = dav.discover(web, account.caldav_url, "calendar")
+def stalwart_put(dav: ModuleType, cal_account: Any, data: bytes) -> str:
+    web = dav.client_for(cal_account, "calendar", None)
+    home = dav.discover(web, cal_account.caldav_url, "calendar")
     collection = next(c for c in home.collections if "VEVENT" in c.components and c.writable)
     url = f"{collection.href}{uuid.uuid4().hex}.ics"
     dav.put(web, url, data, etag=None, create=True)

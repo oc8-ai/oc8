@@ -108,6 +108,9 @@ class FakeCalDav:
         self.objects: dict[str, tuple[str, bytes]] = {}
         self.query_answer: dict[str, bytes] = {}
         self.send_etag = True
+        #: When set, reads report this ETag instead of the stored one (the
+        #: event changed after it was read).
+        self.stale_etag = ""
         self.addresses = [f"mailto:{ADDRESS}"]
         self._counter = 0
         fake = self
@@ -208,6 +211,7 @@ class FakeCalDav:
 
     def _found(self, path: str, data: bytes) -> str:
         etag = self.objects[path][0] if path in self.objects else '"x"'
+        etag = self.stale_etag or etag
         props = (
             f"<d:getetag>{escape(etag)}</d:getetag>"
             f"<c:calendar-data>{escape(data.decode())}</c:calendar-data>"
@@ -257,3 +261,30 @@ class FakeCalDav:
         etag = self.add(path, request.body)
         headers = {"ETag": etag} if self.send_etag else {}
         handler.reply(201 if current is None else 204, b"", headers)
+
+
+def login(fake: FakeCalDav, **overrides: str) -> dict[str, str]:
+    """An IMAP `mail_account` login with this server as its CalDAV URL."""
+    values = {
+        "incoming_protocol": "imap",
+        "incoming_host": "imap.example.test",
+        "incoming_port": "993",
+        "incoming_security": "ssl",
+        "smtp_host": "smtp.example.test",
+        "smtp_port": "465",
+        "smtp_security": "ssl",
+        "username": USER,
+        "password": PASSWORD,
+        "from_address": ADDRESS,
+        "from_name": "Alice",
+        "caldav_url": fake.url(),
+        "time_zone": "Europe/Berlin",
+        "ca_certificate": fake.server.ca_pem,
+    }
+    values.update(overrides)
+    return values
+
+
+def loopback(host: str) -> list[str]:
+    """A guard for the tests: every name is the fake server on loopback."""
+    return ["127.0.0.1"]

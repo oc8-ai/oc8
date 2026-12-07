@@ -22,6 +22,7 @@ its `WebClient` only for that call.
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -46,7 +47,11 @@ _PARTSTAT = {"accepted", "declined", "tentative", "delegated", "needs-action"}
 _STATUS = {"confirmed", "tentative", "cancelled"}
 _ONE_LINE = 500
 _MAX_ATTENDEES_SHOWN = 200
-NOT_AN_EVENT = MailError("That is not an event id from calendar_list_events or calendar_get_event.")
+PRODID = "-//oc8//email capa//EN"
+READ_ONLY = "That calendar is read-only for this mailbox."
+CHANGED = "The event changed meanwhile; read it again and retry."
+_NAME_BAD = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029"]')
+NOT_AN_EVENT = "That is not an event id from calendar_list_events or calendar_get_event."
 
 
 def _text(prop: ical.Prop | None, limit: int | None = _ONE_LINE) -> str:
@@ -128,10 +133,10 @@ class CalDavCalendar:
         whole event) of an event id; refused unless it is directly inside one
         of the account's own event calendars."""
         if not isinstance(event_id, str) or not event_id:
-            raise NOT_AN_EVENT
+            raise MailError(NOT_AN_EVENT)
         href, _, recurrence = event_id.partition("#")
         if "#" in event_id and not _RECURRENCE.fullmatch(recurrence):
-            raise NOT_AN_EVENT
+            raise MailError(NOT_AN_EVENT)
         collection, url = dav.resolve_member(home, href)
         if "VEVENT" not in collection.components:
             raise MailError("That id is not in one of your calendars or address books.")
@@ -343,20 +348,258 @@ class CalDavCalendar:
 
     # --- writing ---------------------------------------------------------------------
 
+    def _writable(self, home: DavHome, calendar_id: str | None) -> Collection:
+        if calendar_id:
+            [collection] = self._pick(home, calendar_id)
+            if not collection.writable:
+                raise MailError(READ_ONLY)
+            return collection
+        for collection in self._event_calendars(home):
+            if collection.writable:
+                return collection
+        raise MailError("None of your calendars may be written to by this mailbox.")
+
+    def _organizer(self, home: DavHome) -> ical.Prop:
+        """ORGANIZER for this mailbox: its sender address, which must be one
+        of the account's calendar addresses when the server names them."""
+        address = self.account.from_address.lower()
+        if home.addresses and address not in home.addresses:
+            raise MailError(
+                f"The sender address {address} is not a calendar address of this "
+                "account on the calendar server ("
+                + ", ".join(sorted(home.addresses))
+                + "), so it cannot invite people from it. Use one of those as the "
+                "sender address of the login."
+            )
+        name = _NAME_BAD.sub("", self.account.from_name).strip()[:200]
+        return ical.address_prop("ORGANIZER", address, name)
+
+    def _result(
+        self,
+        url: str,
+        etag: str,
+        root: ical.Component,
+        collection: Collection,
+        home: DavHome,
+        status: str,
+        notes: list[str],
+        *,
+        reaches: bool,
+        reply: bool = False,
+    ) -> dict[str, Any]:
+        """A write's answer: the event as written, or read again when the
+        server gave no ETag (it may have changed the data, RFC 4791 §5.3.4)."""
+        if etag:
+            master = _master(root)
+            event = self._event(master, url, collection, self._own(home), notes)
+        else:
+            event = self._read(url)[0]
+        if event is None:
+            raise MailError("The event was saved, but it cannot be read back.")
+        sent = reaches and home.auto_schedule
+        if reaches and not home.auto_schedule:
+            notes.append(
+                "This server does not send your answer to the organizer; tell them yourself."
+                if reply
+                else "This server does not send invitations; tell the attendees yourself."
+            )
+        return {
+            "id": url,
+            "status": status,
+            "invitations_sent": sent,
+            "event": event.as_result(self.zone),
+            "notes": notes,
+        }
+
     def create(self, draft: model.NewEvent) -> dict[str, Any]:
-        raise MailError("Creating events is not available yet.")
+        client, home = self._open()
+        collection = self._writable(home, draft.calendar_id)
+        domain = self.account.from_address.rpartition("@")[2].lower()
+        token = uuid.uuid4()
+        event = ical.Component(
+            "VEVENT",
+            [
+                ical.Prop("UID", {}, f"{token}@{domain}"),
+                _stamp(),
+                *_times(draft.start, draft.end),
+                ical.text_prop("SUMMARY", draft.subject),
+            ],
+            [],
+        )
+        if draft.location:
+            event.props.append(ical.text_prop("LOCATION", draft.location))
+        if draft.body:
+            event.props.append(ical.text_prop("DESCRIPTION", draft.body))
+        event.props += [ical.Prop("SEQUENCE", {}, "0"), ical.Prop("STATUS", {}, "CONFIRMED")]
+        if draft.attendees:
+            event.props.append(self._organizer(home))
+            event.props += [_invitee(address) for address in draft.attendees]
+        root = ical.Component(
+            "VCALENDAR",
+            [
+                ical.Prop("VERSION", {}, "2.0"),
+                ical.Prop("PRODID", {}, PRODID),
+                ical.Prop("CALSCALE", {}, "GREGORIAN"),
+            ],
+            [event],
+        )
+        url = f"{collection.href}{token.hex}.ics"
+        dav.resolve_member(home, url)
+        etag = dav.put(client, url, ical.serialize(root), etag=None, create=True)
+        return self._result(
+            url, etag, root, collection, home, "created", [], reaches=bool(draft.attendees)
+        )
+
+    def _for_write(
+        self, event_id: str, version: str, *, series: bool = False
+    ) -> tuple[WebClient, DavHome, Collection, str, ical.Component]:
+        """The client, home, calendar, URL and calendar object to change,
+        read again: refused when the calendar is read-only, when it changed
+        since `version` was read, and (unless `series`) when it recurs."""
+        client, home = self._open()
+        collection, url, recurrence = self._locate(home, event_id)
+        if not collection.writable:
+            raise MailError(READ_ONLY)
+        if recurrence and not series:
+            raise MailError(model.RECURRING)
+        _, etag, root = self._read(url)
+        if not etag or etag != version:
+            raise MailError(CHANGED)
+        events = _vevents(root)
+        if not series and (
+            len(events) != 1 or _repeats(events[0]) or events[0].first("RECURRENCE-ID")
+        ):
+            raise MailError(model.RECURRING)
+        return client, home, collection, url, root
 
     def update(self, event_id: str, version: str, change: model.EventChange) -> dict[str, Any]:
-        raise MailError("Changing events is not available yet.")
+        client, home, collection, url, root = self._for_write(event_id, version)
+        event = _master(root)
+        own = self._own(home)
+        _require_organizer(event, own)
+        _set(event, "SUMMARY", ical.text_prop("SUMMARY", change.subject))
+        start, end = _times(change.start, change.end)
+        _set(event, "DTSTART", start)
+        _set(event, "DTEND", end)
+        _set(event, "DURATION", None)
+        if change.location is not None:
+            location = change.location
+            _set(event, "LOCATION", ical.text_prop("LOCATION", location) if location else None)
+        if change.body is not None:
+            body = change.body
+            _set(event, "DESCRIPTION", ical.text_prop("DESCRIPTION", body) if body else None)
+        kept = {_mailto(p.value): p for p in event.find("ATTENDEE")}
+        attendees = [p for address, p in kept.items() if address in own]
+        attendees += [kept.get(address) or _invitee(address) for address in change.attendees]
+        _set_all(event, "ATTENDEE", attendees)
+        if change.attendees and event.first("ORGANIZER") is None:
+            _set(event, "ORGANIZER", self._organizer(home))
+        if change.comment:
+            _set(event, "COMMENT", ical.text_prop("COMMENT", change.comment))
+        _bump(event)
+        etag = dav.put(client, url, ical.serialize(root), etag=version, create=False)
+        return self._result(
+            url, etag, root, collection, home, "updated", [], reaches=bool(change.attendees)
+        )
 
     def cancel(self, event_id: str, version: str, comment: str) -> dict[str, Any]:
-        raise MailError("Cancelling events is not available yet.")
+        client, home, collection, url, root = self._for_write(event_id, version)
+        event = _master(root)
+        _require_organizer(event, self._own(home))
+        _set(event, "STATUS", ical.Prop("STATUS", {}, "CANCELLED"))
+        if comment:
+            _set(event, "COMMENT", ical.text_prop("COMMENT", comment))
+        _bump(event)
+        # Never a DELETE: the cancelled event stays, and the server tells
+        # the attendees (RFC 6638).
+        etag = dav.put(client, url, ical.serialize(root), etag=version, create=False)
+        reaches = any(_mailto(p.value) not in self._own(home) for p in event.find("ATTENDEE"))
+        return self._result(url, etag, root, collection, home, "cancelled", [], reaches=reaches)
 
     def respond(self, event_id: str, version: str, response: str, comment: str) -> dict[str, Any]:
-        raise MailError("Answering invitations is not available yet.")
+        partstat = model.RESPONSES.get(response)
+        if partstat is None:
+            raise MailError("`response` must be accept, decline or tentative.")
+        client, home, collection, url, root = self._for_write(event_id, version, series=True)
+        own = self._own(home)
+        answered = False
+        for event in _vevents(root):
+            for prop in event.find("ATTENDEE"):
+                if _mailto(prop.value) in own:
+                    prop.params["PARTSTAT"] = [partstat]
+                    answered = True
+        if not answered:
+            raise MailError("You are not invited to this event: no attendee is this mailbox.")
+        master = _master(root)
+        _set(master, "DTSTAMP", _stamp())
+        if comment:
+            _set(master, "COMMENT", ical.text_prop("COMMENT", comment))
+        etag = dav.put(client, url, ical.serialize(root), etag=version, create=False)
+        notes: list[str] = []
+        if "#" in event_id or _repeats(master):
+            notes.append("This is a recurring invitation: your answer applies to the whole series.")
+        return self._result(
+            url, etag, root, collection, home, response, notes, reaches=True, reply=True
+        )
 
 
 # --- helpers ---------------------------------------------------------------------------
+
+
+def _require_organizer(event: ical.Component, own: set[str]) -> None:
+    organizer = event.first("ORGANIZER")
+    if organizer is not None and _mailto(organizer.value) not in own:
+        raise MailError(model.NOT_ORGANIZER)
+
+
+def _master(root: ical.Component) -> ical.Component:
+    events = _vevents(root)
+    if not events:
+        raise MailError("That calendar object holds no event.")
+    return next((c for c in events if c.first("RECURRENCE-ID") is None), events[0])
+
+
+def _stamp() -> ical.Prop:
+    return ical.Prop("DTSTAMP", {}, ical.utc_stamp(datetime.now(UTC)))
+
+
+def _times(start: datetime | date, end: datetime | date) -> tuple[ical.Prop, ical.Prop]:
+    """DTSTART and DTEND: UTC (`…Z`) or `VALUE=DATE`, so no VTIMEZONE is needed."""
+
+    def one(name: str, value: datetime | date) -> ical.Prop:
+        if isinstance(value, datetime):
+            return ical.Prop(name, {}, ical.utc_stamp(value))
+        return ical.Prop(name, {"VALUE": ["DATE"]}, f"{value:%Y%m%d}")
+
+    return one("DTSTART", start), one("DTEND", end)
+
+
+def _invitee(address: str) -> ical.Prop:
+    return ical.address_prop("ATTENDEE", address, RSVP="TRUE", PARTSTAT="NEEDS-ACTION")
+
+
+def _set(component: ical.Component, name: str, prop: ical.Prop | None) -> None:
+    """Put `prop` where the first `name` was (else at the end), dropping
+    every other `name`; None removes them all."""
+    _set_all(component, name, [] if prop is None else [prop])
+
+
+def _set_all(component: ical.Component, name: str, props: list[ical.Prop]) -> None:
+    at = next((i for i, p in enumerate(component.props) if p.key == name), None)
+    rest = [p for p in component.props if p.key != name]
+    if at is None:
+        at = len(rest)
+    else:
+        at = sum(1 for p in component.props[:at] if p.key != name)
+    component.props = rest[:at] + props + rest[at:]
+
+
+def _bump(event: ical.Component) -> None:
+    """SEQUENCE + 1 and a new DTSTAMP: an organizer's change (RFC 5545 §3.8.7.4)."""
+    current = event.first("SEQUENCE")
+    value = int(current.value) if current is not None and current.value.isdigit() else 0
+    _set(event, "SEQUENCE", ical.Prop("SEQUENCE", {}, str(value + 1)))
+    _set(event, "DTSTAMP", _stamp())
 
 
 def _vevents(root: ical.Component) -> list[ical.Component]:
