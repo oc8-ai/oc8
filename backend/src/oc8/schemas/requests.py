@@ -331,6 +331,10 @@ class ModelConfigWrite(CamelModel):
     #: Auto-router: log the complexity choice but always enforce balanced
     #: (or latched) until operators trust the policy.
     auto_shadow_only: bool | None = None
+    #: Auto-router: with a decision model, score each turn with it but route on
+    #: the keyword estimate and only record the decided tier. New Auto
+    #: configs start with it on.
+    auto_decision_shadow: bool | None = None
     #: Auto-router phase-2: after a cheap final answer, escalate once if the
     #: text looks uncertain / too short.
     auto_cascade_verify: bool | None = None

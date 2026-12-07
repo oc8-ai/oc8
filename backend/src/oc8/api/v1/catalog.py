@@ -234,6 +234,11 @@ def _auto_params_from_body(body: ModelConfigWrite, existing: dict | None = None)
         params["tiers"] = cleaned
     if body.auto_shadow_only is not None:
         params["shadow_only"] = bool(body.auto_shadow_only)
+    if body.auto_decision_shadow is not None:
+        params["decision_shadow"] = bool(body.auto_decision_shadow)
+    else:
+        # Compare a decision model's routing before it routes.
+        params.setdefault("decision_shadow", True)
     if body.auto_cascade_verify is not None:
         params["cascade_verify"] = bool(body.auto_cascade_verify)
     if body.auto_preference_router is not None:
@@ -736,6 +741,7 @@ async def update_model(
         auto_fields = {
             "auto_tiers",
             "auto_shadow_only",
+            "auto_decision_shadow",
             "auto_cascade_verify",
             "auto_preference_router",
             "auto_preference_examples",
@@ -771,6 +777,7 @@ async def update_model(
         for key in (
             "tiers",
             "shadow_only",
+            "decision_shadow",
             "cascade_verify",
             "preference_router",
             "preference_examples",

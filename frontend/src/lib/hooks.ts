@@ -380,6 +380,7 @@ export interface ModelDTO {
   /** Auto-router (`provider="auto"`): tier → concrete ModelConfig id. */
   autoTiers?: Record<string, string> | null;
   autoShadowOnly?: boolean;
+  autoDecisionShadow?: boolean;
   autoCascadeVerify?: boolean;
   autoPreferenceRouter?: boolean;
   autoPreferenceExamples?: Array<Record<string, unknown>> | null;
@@ -443,6 +444,7 @@ export interface ModelWriteBody {
   credentialId?: string | null;
   autoTiers?: Record<string, string> | null;
   autoShadowOnly?: boolean;
+  autoDecisionShadow?: boolean;
   autoCascadeVerify?: boolean;
   autoPreferenceRouter?: boolean;
   autoPreferenceExamples?: Array<Record<string, unknown>> | null;

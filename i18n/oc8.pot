@@ -1538,6 +1538,9 @@ msgstr ""
 msgid "Compare"
 msgstr ""
 
+msgid "Compare decision-model routing before using it"
+msgstr ""
+
 msgid "Complete it under Settings → Connections."
 msgstr ""
 

@@ -595,6 +595,7 @@ class ModelDTO(CamelModel):
     #: Auto-router (`provider="auto"`): tier → concrete ModelConfig id.
     auto_tiers: dict[str, str] | None = None
     auto_shadow_only: bool = False
+    auto_decision_shadow: bool = True
     auto_cascade_verify: bool = False
     auto_preference_router: bool = False
     auto_preference_examples: list[dict[str, Any]] | None = None

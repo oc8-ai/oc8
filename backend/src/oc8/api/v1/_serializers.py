@@ -675,6 +675,7 @@ def model_to_dto(
         health_checked_at=health.get("checkedAt"),
         auto_tiers=auto_tiers,
         auto_shadow_only=bool(params.get("shadow_only")),
+        auto_decision_shadow=bool(params.get("decision_shadow", True)),
         auto_cascade_verify=bool(params.get("cascade_verify")),
         auto_preference_router=bool(params.get("preference_router")),
         auto_preference_examples=examples if isinstance(examples, list) else None,

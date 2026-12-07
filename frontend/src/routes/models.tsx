@@ -1074,6 +1074,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
   const [tierBalanced, setTierBalanced] = useState(editing?.autoTiers?.balanced ?? "");
   const [tierStrong, setTierStrong] = useState(editing?.autoTiers?.strong ?? "");
   const [autoShadowOnly, setAutoShadowOnly] = useState(editing?.autoShadowOnly ?? false);
+  const [autoDecisionShadow, setAutoDecisionShadow] = useState(editing?.autoDecisionShadow ?? true);
   const [autoCascadeVerify, setAutoCascadeVerify] = useState(editing?.autoCascadeVerify ?? false);
   const [autoPreferenceRouter, setAutoPreferenceRouter] = useState(
     editing?.autoPreferenceRouter ?? false,
@@ -1174,6 +1175,7 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
         usedByCopilot,
         autoTiers,
         autoShadowOnly,
+        autoDecisionShadow,
         autoCascadeVerify,
         autoPreferenceRouter,
       };
@@ -1488,6 +1490,20 @@ function ModelFormDialog({ editing, onClose }: { editing: ModelDTO | null; onClo
                         "Komplexitätswahl loggen, aber immer balanced (oder gelatcht) laufen lassen, bis die Policy vertrauenswürdig ist.",
                       )}
                     </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={autoDecisionShadow}
+                    onChange={(e) => setAutoDecisionShadow(e.target.checked)}
+                  />
+                  <span className="font-medium">
+                    {t(
+                      "Compare decision-model routing before using it",
+                      "Routing per Entscheidungsmodell erst vergleichen",
+                    )}
                   </span>
                 </label>
               </div>

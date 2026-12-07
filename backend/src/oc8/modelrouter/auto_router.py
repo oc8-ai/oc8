@@ -10,6 +10,7 @@ latched on the agent run so tool loops stay on the same model.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -317,6 +318,138 @@ def estimate_complexity(
     if score >= 2:
         return ComplexityTier.BALANCED
     return ComplexityTier.FAST
+
+
+#: The `oc8.decide` purpose of Auto's complexity estimate (threshold, audit).
+COMPLEXITY_PURPOSE = "router.complexity"
+#: The longest a turn waits for the decision model's estimate before the
+#: regex answers: the decision provider's own cap (3 s) plus the router's
+#: guard and decide()'s database work. Only with a decision model.
+COMPLEXITY_DECISION_TIMEOUT_S: float = 4.0
+_COMPLEXITY_QUESTION_ID = "complexity"
+_COMPLEXITY_LEVELS = 5
+
+
+def _complexity_questions() -> dict[str, Any]:
+    from oc8.decide.types import Question
+
+    return {
+        _COMPLEXITY_QUESTION_ID: Question(
+            "score",
+            "How much reasoning does answering this need? "
+            "1 = trivial lookup, 5 = deep multi-step analysis.",
+            levels=_COMPLEXITY_LEVELS,
+        )
+    }
+
+
+def _tier_for_score(level: int) -> ComplexityTier:
+    if level <= 2:
+        return ComplexityTier.FAST
+    if level == 3:
+        return ComplexityTier.BALANCED
+    return ComplexityTier.STRONG
+
+
+async def _ask_decision_model(
+    *, tenant_id: uuid.UUID, turn_text: str, contains_restricted: bool
+) -> Any:
+    """`decide()` in a session of its own: a call cut off at the cap can
+    never leave the turn's session unusable."""
+    from oc8.db.session import tenant_session
+    from oc8.decide import service as decide_service
+
+    async with tenant_session(tenant_id) as own:
+        answers = await decide_service.decide(
+            own,
+            tenant_id=tenant_id,
+            purpose=COMPLEXITY_PURPOSE,
+            context=turn_text,
+            questions=_complexity_questions(),
+            contains_restricted=contains_restricted,
+            llm_fallback=False,
+        )
+    return answers.get(_COMPLEXITY_QUESTION_ID)
+
+
+def _drop_result(task: asyncio.Future[Any]) -> None:
+    # Retrieve what a task left behind ends with, so it never surfaces as
+    # "Task exception was never retrieved".
+    if not task.cancelled() and task.exception() is not None:
+        logger.debug("auto router: a complexity decision ended with an error")
+
+
+async def estimate_complexity_decided(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    turn_text: str,
+    needs_vision: bool,
+    attached_chars: int,
+    contains_restricted: bool = False,
+) -> tuple[ComplexityTier, str]:
+    """The turn's complexity and where it came from: ``"decision"`` when the
+    tenant's decision model scored it confidently, else ``"regex"``
+    (`estimate_complexity`).
+
+    Without a decision model nothing is asked: the only cost is reading the
+    organisation's settings, which the session usually holds already. With
+    one, `decide()` scores the turn (``llm_fallback=False``) within
+    `COMPLEXITY_DECISION_TIMEOUT_S`; no answer, an unsure one (below the
+    purpose's threshold), an error or the cap reached all mean the regex.
+    Restricted content follows `decide()`'s rules: a cloud decision model is
+    refused, and the regex answers. Never raises; a caller's cancellation
+    propagates."""
+    regex = estimate_complexity(
+        turn_text=turn_text, needs_vision=needs_vision, attached_chars=attached_chars
+    )
+    try:
+        from oc8.decide import service as decide_service
+
+        if await decide_service.configured_decision_model(db, tenant_id=tenant_id) is None:
+            return regex, "regex"
+        threshold = await decide_service.purpose_threshold(
+            db, tenant_id=tenant_id, purpose=COMPLEXITY_PURPOSE
+        )
+    except Exception:
+        logger.warning("auto router: decision model not checked", exc_info=True)
+        return regex, "regex"
+
+    task = asyncio.ensure_future(
+        _ask_decision_model(
+            tenant_id=tenant_id,
+            turn_text=_normalise(turn_text),
+            contains_restricted=contains_restricted,
+        )
+    )
+    task.add_done_callback(_drop_result)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=COMPLEXITY_DECISION_TIMEOUT_S)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if task not in done:
+        # Cut off: it closes its own session in the background.
+        task.cancel()
+        logger.info("auto router: complexity decision cut off, the regex answers")
+        return regex, "regex"
+    if task.cancelled() or task.exception() is not None:
+        return regex, "regex"
+    answer = task.result()
+    value = getattr(answer, "value", None)
+    if (
+        answer is None
+        or isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= _COMPLEXITY_LEVELS
+        or answer.confidence < threshold
+    ):
+        return regex, "regex"
+    tier = _tier_for_score(value)
+    if needs_vision and tier == ComplexityTier.FAST:
+        # An image is at least balanced work, as in the regex score.
+        tier = ComplexityTier.BALANCED
+    return tier, "decision"
 
 
 def _capability_ok(
@@ -647,6 +780,7 @@ async def resolve_auto_config(
     params = auto_params(auto_cfg)
     tiers = tier_map(auto_cfg)
     shadow_only = bool(params.get("shadow_only"))
+    decision_shadow = bool(params.get("decision_shadow", True))
     use_preference = bool(params.get("preference_router"))
     examples = preference_examples_for(auto_cfg) if use_preference else None
     if examples is not None and not examples:
@@ -691,9 +825,25 @@ async def resolve_auto_config(
         )
 
     judged = turn_text if turn_text is not None else _last_user_text(messages)
-    desired = estimate_complexity(
-        turn_text=judged, needs_vision=needs_vision, attached_chars=attached_chars
+    decided, complexity_source = await estimate_complexity_decided(
+        db,
+        tenant_id=tenant_id,
+        turn_text=judged,
+        needs_vision=needs_vision,
+        attached_chars=attached_chars,
+        contains_restricted=contains_restricted,
     )
+    # Until the decision model is trusted (`decision_shadow`, on unless set
+    # off), the regex routes and the decided tier is only recorded.
+    decision_would_tier: str | None = None
+    if complexity_source == "decision" and decision_shadow:
+        decision_would_tier = decided.value
+        desired = estimate_complexity(
+            turn_text=judged, needs_vision=needs_vision, attached_chars=attached_chars
+        )
+        complexity_source = "regex"
+    else:
+        desired = decided
     pref = (
         preference_score(messages=messages, examples=examples, text=judged)
         if use_preference
@@ -761,6 +911,8 @@ async def resolve_auto_config(
         reason=reason,
         signals={
             "desired": desired.value,
+            "complexity_source": complexity_source,
+            **({"decision_would_tier": decision_would_tier} if decision_would_tier else {}),
             "judged": "turn" if turn_text is not None else "last_user_message",
             **turn_signals(judged, needs_vision=needs_vision, attached_chars=attached_chars),
             # Not inputs to the estimate; logged to size the request.
@@ -998,6 +1150,9 @@ async def _log_decision(
     }
     if decision.shadow_would_tier is not None:
         resource["shadow_would_tier"] = decision.shadow_would_tier
+    decision_would_tier = decision.signals.get("decision_would_tier")
+    if decision_would_tier is not None:
+        resource["decision_would_tier"] = decision_would_tier
     if decision.preference_score is not None:
         resource["preference_score"] = decision.preference_score
     try:

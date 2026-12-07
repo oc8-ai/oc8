@@ -568,6 +568,16 @@ async def test_create_auto_model_with_tiers(app_session: AppSessionFactory) -> N
             assert body["autoPreferenceExamples"] == [
                 {"text": "security audit", "needs_strong": True},
             ]
+            # A new Auto config compares decision-model routing first.
+            assert body["autoDecisionShadow"] is True
+            r = await client.patch(
+                f"/api/v1/models/{body['id']}",
+                json={"provider": "auto", "model": "router", "autoDecisionShadow": False},
+                headers=headers,
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["autoDecisionShadow"] is False
+            assert r.json()["autoShadowOnly"] is True
 
             # Nested auto target rejected
             nested = await client.post(

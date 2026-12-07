@@ -122,6 +122,7 @@ describe("Model form dialog Auto provider", () => {
     expect(within(dialog).getByText(/cascade verify/i)).toBeTruthy();
     expect(within(dialog).getByText(/preference router/i)).toBeTruthy();
     expect(within(dialog).getByText(/shadow only/i)).toBeTruthy();
+    expect(within(dialog).getByText(/compare decision-model routing/i)).toBeTruthy();
   });
 
   it("posts autoTiers and toggles on create", async () => {
@@ -146,6 +147,7 @@ describe("Model form dialog Auto provider", () => {
     expect(body.autoTiers).toEqual({ fast: "m-fast", strong: "m-strong" });
     expect(body.autoCascadeVerify).toBe(true);
     expect(body.autoShadowOnly).toBe(false);
+    expect(body.autoDecisionShadow).toBe(true);
   });
 
   it("shows an Auto router badge on auto rows in the models table", () => {
