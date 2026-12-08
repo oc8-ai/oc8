@@ -55,6 +55,11 @@ never ticks it by itself. Only org admins can mark one *local*, and
 *local* only counts on a server your platform operator has approved. See
 [Decision models](../decision-models.md).
 
+**Decision thresholds**, below the list, set how sure a decision must be to
+count, per purpose: trigger conditions and Auto mode, each from 0.5 to 0.99
+(default 0.8). An empty field is the default; **Reset** empties it. Only org
+admins can change them.
+
 ## Where work goes next
 
 | Goal | Next |

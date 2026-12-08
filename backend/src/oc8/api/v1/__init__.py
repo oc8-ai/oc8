@@ -33,6 +33,7 @@ from oc8.api.v1 import (
     copilot_member,
     credentials,
     dashboard,
+    decision_settings,
     departments,
     events,
     feed,
@@ -124,6 +125,7 @@ api_router.include_router(runtimes.router, tags=["runtimes"])
 api_router.include_router(settings.router, tags=["settings"])
 api_router.include_router(preview_settings.router, tags=["settings"])
 api_router.include_router(speech_settings.router, tags=["settings"])
+api_router.include_router(decision_settings.router, tags=["settings"])
 api_router.include_router(events.router, tags=["events"])
 api_router.include_router(handoffs.router, tags=["handoffs"])
 api_router.include_router(contracts.router, tags=["contracts"])

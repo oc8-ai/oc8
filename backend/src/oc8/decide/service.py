@@ -82,15 +82,22 @@ MAX_THRESHOLD: Final = 0.99
 DECISION_MODEL_KEY: Final = "decision_model_id"
 THRESHOLDS_KEY: Final = "decision_thresholds"
 PURPOSE_RE: Final = re.compile(r"^[a-z]+(\.[a-z_]+)+$")
+#: The purposes `decide()` is asked for, each with a threshold an org admin
+#: may set (`oc8.api.v1.decision_settings`): trigger preconditions
+#: (`oc8.events.sources`) and Auto's complexity estimate
+#: (`oc8.modelrouter.auto_router`). Literal here: both import this module.
+PURPOSES: Final = ("trigger.precondition", "router.complexity")
 
 __all__ = [
     "DECISION_MODEL_KEY",
+    "PURPOSES",
     "THRESHOLDS_KEY",
     "TOTAL_TIMEOUT_S",
     "configured_decision_model",
     "decide",
     "decision_context_cap",
     "purpose_threshold",
+    "stored_thresholds",
     "trim_middle",
 ]
 
@@ -113,13 +120,25 @@ def trim_middle(text: str, cap: int) -> tuple[str, bool]:
     return text[:head] + marker + text[len(text) - tail :], True
 
 
-def _threshold(settings: dict[str, Any], purpose: str) -> float:
-    stored = settings.get(THRESHOLDS_KEY)
-    raw = stored.get(purpose) if isinstance(stored, dict) else None
+def _valid_threshold(raw: Any) -> float | None:
     if isinstance(raw, int | float) and not isinstance(raw, bool):
         if MIN_THRESHOLD <= float(raw) <= MAX_THRESHOLD:
             return float(raw)
-    return DEFAULT_THRESHOLD
+    return None
+
+
+def stored_thresholds(settings: Mapping[str, Any]) -> dict[str, float]:
+    """The valid overrides in `settings` (`Organization.settings`), by
+    purpose. A value out of range or of the wrong type counts as none."""
+    stored = settings.get(THRESHOLDS_KEY)
+    if not isinstance(stored, dict):
+        return {}
+    valid = {str(k): _valid_threshold(v) for k, v in stored.items()}
+    return {k: v for k, v in valid.items() if v is not None}
+
+
+def _threshold(settings: dict[str, Any], purpose: str) -> float:
+    return stored_thresholds(settings).get(purpose, DEFAULT_THRESHOLD)
 
 
 def _context_cap(provider_cap: int | None) -> int:

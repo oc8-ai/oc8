@@ -838,8 +838,11 @@ by default -- the question is asked again of an LLM (the agent's model), and
 the LLM's answer counts. Text cut to fit the decision model always goes to
 the LLM. Auto never asks an LLM: there an unsure answer means the keyword
 rules decide. A threshold per purpose (`trigger.precondition`,
-`router.complexity`, 0.5–0.99) can be stored in the organisation's settings
-under `decision_thresholds`; there is no screen for it yet.
+`router.complexity`, 0.5–0.99) is set by an org admin (`model:manage`) under
+**Models → Decision thresholds**, or through
+`GET`/`PUT /api/v1/settings/decision-thresholds`. It is stored in the
+organisation's settings under `decision_thresholds`, and each change writes an
+`organization.settings.updated` audit event.
 
 **Cloud or local.** A decision model is *cloud* unless an org admin marks it
 *local* on the model (Models can be managed by org admins only; the change is
