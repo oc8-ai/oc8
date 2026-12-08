@@ -465,6 +465,28 @@ async def bind_from_link(
         )
     except BindingError:
         await db.rollback()
+        # A platform reads any single word as a possible code, so a linked
+        # member's "Danke" lands here. From an account already linked it is a
+        # sentence for the Assistant; a code from it was not valid anyway.
+        # Only a live binding counts, so a stranger still hears exactly what
+        # an invalid code gets, and the non-oracle property holds. The
+        # rollback ended the transaction-local tenant binding: re-bind first,
+        # or RLS shows no binding at all.
+        await db.execute(
+            sql_text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+        )
+        bound = await binding.resolve(
+            db, tenant_id=tenant_id, channel=channel, external_id=link.external_id
+        )
+        if bound is not None:
+            await bind_from_free_text(
+                db,
+                impl,
+                tenant_id=tenant_id,
+                channel=channel,
+                text=ChannelFreeText(text=link.code, external_id=link.external_id),
+            )
+            return
         # The same sentence whatever went wrong -- expired, spent, never issued.
         # Anything more specific turns the bot into an oracle for live codes.
         await tell_sender(impl, link.external_id, "This code is not valid.")

@@ -199,3 +199,51 @@ async def test_a_strangers_voice_note_is_never_fetched(
     assert await _run_jobs() == 0
     assert fake.requests == [] and whisper.requests == []
     assert await _runs(app_session, tenant) == []
+
+
+def _text(body: str, *, sender: str = SENDER) -> dict[str, Any]:
+    message = {"from": sender, "id": "wamid.t", "type": "text", "text": {"body": body}}
+    return {"entry": [{"changes": [{"value": {"messages": [message]}}]}]}
+
+
+async def test_a_linked_members_one_word_reaches_the_assistant(
+    app_session: AppSessionFactory, meta: tuple[_FakeMeta, _FakeAudioServer], channel: Any
+) -> None:
+    """A single word parses as a link code; from a linked member it is a
+    sentence, not "This code is not valid."."""
+    fake, _whisper = meta
+    tenant = await _speech_tenant(app_session)
+    await _linked_member(app_session, tenant)
+
+    await _inbound(app_session, tenant, channel, _text("Danke"))
+
+    assert await _user_messages(app_session, tenant) == ["Danke"]
+    assert "This code is not valid." not in fake.said
+
+
+async def test_a_strangers_one_word_is_still_an_invalid_code(
+    app_session: AppSessionFactory, meta: tuple[_FakeMeta, _FakeAudioServer], channel: Any
+) -> None:
+    fake, _whisper = meta
+    tenant = await _speech_tenant(app_session)
+
+    await _inbound(app_session, tenant, channel, _text("Danke", sender="4917000000000"))
+
+    assert fake.said == ["This code is not valid."]
+    assert await _runs(app_session, tenant) == []
+
+
+async def test_a_valid_code_still_links(
+    app_session: AppSessionFactory, meta: tuple[_FakeMeta, _FakeAudioServer], channel: Any
+) -> None:
+    fake, _whisper = meta
+    tenant = await _speech_tenant(app_session)
+    async with app_session(tenant) as db:
+        row = await issue_code(db, tenant_id=tenant, user_id=uuid.uuid4(), channel=CHANNEL)
+        code = str(row.code)
+        await db.commit()
+
+    await _inbound(app_session, tenant, channel, _text(code))
+
+    assert fake.said == ["Connected. Approvals will arrive here from now on."]
+    assert await _runs(app_session, tenant) == []
