@@ -169,3 +169,60 @@ def test_no_connection_is_denied(connection_key: str | None) -> None:
     send = ToolCall(id="1", name="mail_send", arguments={})
     d = _decide(send, _ctx(), connection_key=connection_key)
     assert d.effect is Effect.DENY
+
+
+def _pending_auto() -> GuardrailContext:
+    """A connection `auto` rule with no check status: not in effect, strict."""
+    payload = {
+        "guardrails": {
+            "schema_version": 1,
+            "basic": "ausgewogen",
+            "rules": [_rule("p1", {"connection": "mail"}, "auto")],
+        },
+        "narrowing": {"tools": {"mail": OPEN}},
+    }
+    return context_from(payload=payload, frame={}, statuses={}, agent_threshold_eur=None)
+
+
+def _broken() -> GuardrailContext:
+    payload = {
+        "guardrails": {
+            "schema_version": 1,
+            "basic": "ausgewogen",
+            "rules": [{"id": "bad", "scope": {"connection": "mail"}, "state": "maybe"}],
+        },
+        "narrowing": {"tools": {"mail": OPEN}},
+    }
+    ctx = context_from(payload=payload, frame={}, statuses={}, agent_threshold_eur=None)
+    assert ctx.rules.broken
+    return ctx
+
+
+CORE_CALLS = [
+    ToolCall(id="1", name="todo_write", arguments={"todos": []}),
+    ToolCall(id="2", name="search_memory", arguments={"query": "x"}),
+    ToolCall(id="3", name="fetch_url", arguments={"url": "https://example.com"}),
+]
+
+
+@pytest.mark.parametrize("case", ["approval", "pending_auto", "broken"])
+@pytest.mark.parametrize("tc", CORE_CALLS, ids=[c.name for c in CORE_CALLS])
+def test_a_core_tool_never_inherits_the_bound_connections_verdict(case: str, tc: ToolCall) -> None:
+    """A core tool with no branch of its own is no call on the run's bound
+    connection: a rule that holds that connection must not hold it. The B
+    gate's basic posture judges it."""
+    ctx = {
+        "approval": lambda: _ctx(_rule("r1", {"connection": "mail"}, "approval")),
+        "pending_auto": _pending_auto,
+        "broken": _broken,
+    }[case]()
+    d = _decide(tc, ctx, tier="read")
+    assert d.effect is Effect.ALLOW, d
+    assert not rules_decided(d)
+
+
+def test_a_skill_load_is_never_held_by_a_connection_rule() -> None:
+    skill = ToolCall(id="1", name="skill_quote", arguments={})
+    ctx = _ctx(_rule("r1", {"connection": "mail"}, "approval"))
+    d = _decide(skill, ctx, tier="read", skill_tool_names=frozenset({"skill_quote"}))
+    assert d.effect is Effect.ALLOW

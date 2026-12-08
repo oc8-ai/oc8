@@ -354,20 +354,20 @@ def authorize(
         value_spec=value_spec,
         guardrail_attribute_specs=guardrail_attribute_specs,
     )
-    if verdict.effect is Effect.ALLOW:
-        # Decided against a connection the tool does not belong to: the B
-        # gate's basic posture judges the core tool itself, not the rules.
+    if verdict.effect is not Effect.DENY:
+        # Decided against a connection the tool does not belong to: a rule
+        # that holds that connection (an approval, a pending rule, a broken
+        # set) says nothing about this core tool. The B gate's basic posture
+        # judges it, so the verdict carries no guardrail context.
         return Decision(Effect.ALLOW, verdict.reason)
-    if verdict.effect is Effect.DENY:
-        # The frame's own code (e.g. right_not_granted) rides along for the
-        # audit, which records it when the tool runs anyway.
-        return Decision(
-            Effect.DENY,
-            verdict.reason,
-            reason_code=NOT_THIS_CONNECTION,
-            context=({"frame_reason_code": verdict.reason_code} if verdict.reason_code else {}),
-        )
-    return verdict
+    # The frame's own code (e.g. right_not_granted) rides along for the
+    # audit, which records it when the tool runs anyway.
+    return Decision(
+        Effect.DENY,
+        verdict.reason,
+        reason_code=NOT_THIS_CONNECTION,
+        context=({"frame_reason_code": verdict.reason_code} if verdict.reason_code else {}),
+    )
 
 
 def is_core_call(name: str, *, routed: bool) -> bool:
