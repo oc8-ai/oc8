@@ -49,6 +49,7 @@ _VERSIONED_COLUMNS = (
     "role_id",
     "runtime_ref",
     "is_team_lead",
+    "guardrails",
 )
 
 #: A reserved payload key holding publish PROVENANCE, never configuration.

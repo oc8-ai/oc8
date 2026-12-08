@@ -85,6 +85,7 @@ VERSIONED_FIELDS = {
     "role_id",
     "runtime_ref",
     "is_team_lead",
+    "guardrails",
     "skill_assignments",
     "knowledge_grants",
 }
