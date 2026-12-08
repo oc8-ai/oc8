@@ -44,7 +44,7 @@ const TITLES: Record<Window | Special, readonly Pair[]> = {
     ["Winding down, {name}?", "Schon Feierabend in Sicht, {name}?"],
     ["A calm evening", "Ein ruhiger Abend"],
     ["Good evening", "Guten Abend"],
-    ["Let's tie up the loose ends", "Bringen wir die losen Enden zusammen"],
+    ["Let's close the open threads", "Lass uns noch offene Punkte abschließen"],
     ["Still something on your mind?", "Beschäftigt dich noch etwas?"],
   ],
   night: [
@@ -63,13 +63,13 @@ const TITLES: Record<Window | Special, readonly Pair[]> = {
   fridayAfternoon: [
     ["Almost the weekend, {name}", "Fast Wochenende, {name}"],
     ["Friday afternoon. Nearly there", "Freitagnachmittag. Fast geschafft"],
-    ["One more push before the weekend", "Noch ein Anlauf vor dem Wochenende"],
+    ["One more push before the weekend", "Noch ein Endspurt vor dem Wochenende"],
   ],
   weekend: [
     ["Enjoying the weekend, {name}?", "Schönes Wochenende, {name}"],
     ["Weekend mode, {name}", "Wochenend-Modus, {name}"],
     ["A relaxed weekend", "Ein entspanntes Wochenende"],
-    ["Working on a weekend? I'm here", "Am Wochenende am Arbeiten? Ich bin da"],
+    ["Working on a weekend? I'm here", "Auch am Wochenende dabei? Ich bin da"],
     ["No rush today", "Heute keine Eile"],
   ],
 };

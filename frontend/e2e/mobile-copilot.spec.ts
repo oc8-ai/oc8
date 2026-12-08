@@ -11,6 +11,7 @@ import {
   signedInWithMockApi,
   test,
 } from "./mobile-harness";
+import { GREETING_LINES, GREETING_TITLES } from "../src/lib/greetings";
 
 test.beforeEach(async ({ page }) => {
   await signedInWithMockApi(page);
@@ -206,5 +207,28 @@ test("the dictation and send controls keep their place while the Copilot answers
   await expect(page.getByRole("menuitem", { name: /Send after/ })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Stop the answer" })).toBeVisible();
   await sameSpot();
+  expect(await scrollsSideways(page)).toBe(false);
+});
+
+test("an empty chat greets with a serif title under the octopus", async ({ page }) => {
+  // A Wednesday morning, local time: the title comes from the morning pool.
+  await page.clock.setFixedTime(new Date(2026, 11, 9, 8, 0, 0));
+  await page.goto("/copilot");
+  const title = page.locator("h2.font-serif").first();
+  await expect(title).toBeVisible();
+  const text = ((await title.textContent()) ?? "").trim();
+  expect(text.length).toBeGreaterThan(1);
+  // Not a placeholder: one of the pool's English titles, with or without a name.
+  const titles = GREETING_TITLES.map(([en]) => en.replace(", {name}", "").replace("{name}", ""));
+  expect(titles.some((t) => t.length > 0 && text.startsWith(t.replace(/\?$/, "")))).toBe(true);
+  const line = title.locator("xpath=following-sibling::p");
+  expect(GREETING_LINES.map(([en]) => en)).toContain(((await line.textContent()) ?? "").trim());
+  // The octopus sits above the title, and the title is serif.
+  const octopus = (await title.locator("xpath=../preceding-sibling::*[1]").boundingBox())!;
+  const box = (await title.boundingBox())!;
+  expect(box.y).toBeGreaterThan(octopus.y);
+  expect(await title.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(
+    /serif|Georgia|Times/i,
+  );
   expect(await scrollsSideways(page)).toBe(false);
 });
