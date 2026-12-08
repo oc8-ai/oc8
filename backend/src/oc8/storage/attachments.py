@@ -137,6 +137,16 @@ AUDIO_CONTENT_TYPES_BY_EXTENSION = {
     ".amr": "audio/amr",
     ".weba": "audio/webm",
 }
+#: Other names browsers and phones give these audio types, stored under the
+#: canonical one the transcription takes.
+AUDIO_CONTENT_TYPE_ALIASES = {
+    "audio/opus": "audio/ogg",
+    "audio/x-aac": "audio/aac",
+    "audio/vnd.wave": "audio/wav",
+}
+#: What a browser sends when it does not know a file's type: the extension
+#: decides then.
+GENERIC_CONTENT_TYPES = frozenset({"", "application/octet-stream", "binary/octet-stream"})
 #: An audio chat file's `index_status` while it is transcribed, and after.
 TRANSCRIBING = "transcribing"
 TRANSCRIBED = "done"
@@ -145,6 +155,24 @@ TRANSCRIPTION_FAILED = "failed"
 #: <sentence>`. The status decides what the text is (`attachment_text`); the
 #: prefix only keeps a note recognisable wherever it is seen raw.
 STATUS_NOTE_PREFIX = "[oc8-status:"
+#: Why an audio file has no transcript: (code, sentence). The code lets the
+#: chip say it in the person's language; the sentence is the fallback and what
+#: the turn's system note says. Fixed: nothing from the provider is passed on.
+NO_SPEECH = ("no_speech", "No speech was recognised in this file.")
+NO_MODEL = ("no_model", "No speech model is set up, so audio files can't be transcribed.")
+UNAVAILABLE = ("unavailable", "Transcription isn't available right now.")
+QUOTA = (
+    "quota",
+    "This file is longer than the transcription minutes left for today; they renew at midnight.",
+)
+IN_PROGRESS = (
+    "in_progress",
+    "Another transcription of yours was still running. Upload the file again.",
+)
+TOO_LARGE = ("too_large", "This file is too large to transcribe.")
+NOT_AUDIO = ("not_audio", "This file isn't in an audio format that can be transcribed.")
+FAILED = ("failed", "Transcribing this file failed.")
+NOT_QUEUED = ("not_queued", "This file couldn't be queued for transcription.")
 _BINARY_EXTRACT_TYPES = {
     "application/pdf",
     DOCX_CONTENT_TYPE,
@@ -160,6 +188,19 @@ def content_type_for(filename: str) -> str:
     if known is not None:
         return known
     return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+def upload_content_type(content_type: str | None, filename: str) -> str:
+    """The type an upload is stored under: an office or audio file whose type
+    the browser left out or made generic is known by its extension, and an
+    audio type's other names become the canonical one."""
+    declared = (content_type or "").split(";", 1)[0].strip().lower()
+    if declared in GENERIC_CONTENT_TYPES:
+        ext = posixpath.splitext(filename)[1].lower()
+        return OFFICE_CONTENT_TYPES_BY_EXTENSION.get(
+            ext, AUDIO_CONTENT_TYPES_BY_EXTENSION.get(ext, "application/octet-stream")
+        )
+    return AUDIO_CONTENT_TYPE_ALIASES.get(declared, content_type or declared)
 
 
 def is_audio(row: m.FileAttachment) -> bool:
@@ -356,7 +397,7 @@ async def copy_attachment(
         if root is None:
             # The original went before its transcript came: nothing will set it.
             index_status = TRANSCRIPTION_FAILED
-            extracted_text = status_note("failed", "Transcribing this file failed.")
+            extracted_text = status_note(*FAILED)
         elif root.index_status != TRANSCRIBING:
             index_status, extracted_text = root.index_status, root.extracted_text
     elif index_status in INDEXED_STATUSES:

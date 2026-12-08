@@ -6,7 +6,6 @@ after the same ownership/RLS checks every other protected resource uses."""
 
 from __future__ import annotations
 
-import posixpath
 import uuid
 from typing import Annotated
 
@@ -26,13 +25,12 @@ from oc8.schemas.dto import FileAttachmentDTO
 from oc8.storage import s3
 from oc8.storage.attachment_access import member_may_open_attachment
 from oc8.storage.attachments import (
-    AUDIO_CONTENT_TYPES_BY_EXTENSION,
-    OFFICE_CONTENT_TYPES_BY_EXTENSION,
     AttachmentTooLarge,
     UnsupportedContentType,
     delete_attachment_blobs,
     store_attachment_bytes,
     transcription_state,
+    upload_content_type,
 )
 
 router = APIRouter()
@@ -58,15 +56,10 @@ async def _store_upload(
 ) -> m.FileAttachment:
     raw = await file.read()
     filename = file.filename or "upload"
-    content_type = file.content_type or "application/octet-stream"
-    if content_type == "application/octet-stream":
-        # Some systems send an office document without its type (a .pptx on a
-        # machine without the office suite): its extension says what it is.
-        # An audio file, likewise.
-        ext = posixpath.splitext(filename)[1].lower()
-        content_type = OFFICE_CONTENT_TYPES_BY_EXTENSION.get(
-            ext, AUDIO_CONTENT_TYPES_BY_EXTENSION.get(ext, content_type)
-        )
+    # Some systems send an office document without its type (a .pptx on a
+    # machine without the office suite): its extension says what it is. An
+    # audio file likewise, and an audio type's other names become canonical.
+    content_type = upload_content_type(file.content_type, filename)
     try:
         return await store_attachment_bytes(
             db,

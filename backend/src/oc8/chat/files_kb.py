@@ -59,6 +59,7 @@ from oc8.knowledge.tombstone import (
     tombstone_source,
 )
 from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR, KB_KIND_CHAT
+from oc8.runtime.fencing import one_line
 from oc8.storage import s3
 from oc8.storage.attachments import (
     INDEXED_STATUSES,
@@ -266,6 +267,7 @@ def attachment_turn_text(att: m.FileAttachment) -> str:
 #: transcript it does not have. Marked as oc8's own note, so the model never
 #: reads it as something the person said.
 _SYSTEM_NOTE = "[System note, not part of the file: {}]"
+_NAME_CHARS = 200
 _NOT_READY = "the transcript of this audio file is not ready yet, so what it says is unknown."
 _NOT_TRANSCRIBED = "this audio file could not be transcribed. {}"
 
@@ -274,11 +276,13 @@ def audio_turn_text(att: m.FileAttachment) -> str:
     """What a turn says about an audio file: its transcript like a document's
     text, labelled as the transcript of the file; else a system note."""
     status, _code, note = transcription_state(att)
+    # oc8's own label line: a file name cannot break out of it.
+    name = one_line(att.filename, _NAME_CHARS)
     if status == TRANSCRIBED:
         content = att.extracted_text or ""
         cut = TRUNCATION_NOTE if len(content) >= MAX_DOCUMENT_LENGTH else ""
-        return f"\n\n[Transcript of the attached audio file: {att.filename}]\n{content}{cut}"
-    label = f"\n\n[Attached audio file: {att.filename}]\n"
+        return f"\n\n[Transcript of the attached audio file: {name}]\n{content}{cut}"
+    label = f"\n\n[Attached audio file: {name}]\n"
     if status == TRANSCRIBING:
         return label + _SYSTEM_NOTE.format(_NOT_READY)
     return label + _SYSTEM_NOTE.format(_NOT_TRANSCRIBED.format(note or "").strip())

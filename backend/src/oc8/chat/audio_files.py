@@ -21,11 +21,15 @@ file and on every copy sharing it (`finish_transcription`):
 once, the channel voice job's way (`runtime.job_record`): the record is
 written before the stream entry, claimed before any work, flagged `done` once
 the job ended; a reclaimed entry of a claimed job that never finished (its
-worker died) marks the file failed (`told`) and does nothing else.
+worker died) marks the file failed (`told`) and does nothing else. When the
+member's other transcription is still running (`TranscriptionInProgress`)
+the job is released and queued again after `RETRY_DELAY_S`, up to
+`MAX_TRIES` tries, before the file is failed.
 
 **The turn.** A message sent while a file is still transcribing waits for it
 up to `TRANSCRIPT_WAIT_S` (`wait_for_transcripts`, before the turn takes any
-lock), then goes with a note that the transcript is not ready.
+lock, with the send's transaction ended and each poll a short session of its
+own), then goes with a note that the transcript is not ready.
 
 **Sessions.** No database session is open while the provider transcribes
 (`release_db`). Neither the audio nor the words are logged.
@@ -61,9 +65,18 @@ from oc8.runtime import job_record
 from oc8.runtime.queue import RunMessage, RunQueue
 from oc8.storage import s3
 from oc8.storage.attachments import (
+    FAILED,
+    IN_PROGRESS,
+    NO_MODEL,
+    NO_SPEECH,
+    NOT_AUDIO,
+    NOT_QUEUED,
+    QUOTA,
+    TOO_LARGE,
     TRANSCRIBED,
     TRANSCRIBING,
     TRANSCRIPTION_FAILED,
+    UNAVAILABLE,
     status_note,
 )
 from oc8.tenants.activity import tenant_may_run
@@ -78,24 +91,10 @@ _KEEP_S: Final = 24 * 60 * 60
 TRANSCRIPT_WAIT_S: float = 20.0
 _POLL_S: Final = 0.5
 
-#: Why a file has no transcript: (code, sentence). The code lets the chip say
-#: it in the person's language; the sentence is the fallback and what the
-#: turn's system note says. Fixed: nothing from the provider is passed on.
-NO_SPEECH: Final = ("no_speech", "No speech was recognised in this file.")
-NO_MODEL: Final = ("no_model", "No speech model is set up, so audio files can't be transcribed.")
-UNAVAILABLE: Final = ("unavailable", "Transcription isn't available right now.")
-QUOTA: Final = (
-    "quota",
-    "This file is longer than the transcription minutes left for today; they renew at midnight.",
-)
-IN_PROGRESS: Final = (
-    "in_progress",
-    "Another transcription of yours was still running. Upload the file again.",
-)
-TOO_LARGE: Final = ("too_large", "This file is too large to transcribe.")
-NOT_AUDIO: Final = ("not_audio", "This file isn't in an audio format that can be transcribed.")
-FAILED: Final = ("failed", "Transcribing this file failed.")
-NOT_QUEUED: Final = ("not_queued", "This file couldn't be queued for transcription.")
+#: A member's other transcription still running: tried again this much later,
+#: up to `MAX_TRIES` tries in all, before the file is failed.
+RETRY_DELAY_S: float = 30.0
+MAX_TRIES: Final = 3
 
 _queue: RunQueue | None = None
 
@@ -196,14 +195,49 @@ async def run_audio_transcription(message: RunMessage) -> None:
         return
     tenant_id = uuid.UUID(record["tenant_id"])
     attachment_id = uuid.UUID(record["attachment_id"])
+    tries = int(record.get("tries") or 0) + 1
     try:
-        await _transcribe(tenant_id, attachment_id, uuid.UUID(record["member_id"]))
+        again = await _transcribe(
+            tenant_id, attachment_id, uuid.UUID(record["member_id"]), last_try=tries >= MAX_TRIES
+        )
     except Exception as exc:
         # Only the type: a provider's error text can quote the audio's words.
         logger.warning("audio file job %s failed: %s", job_id, type(exc).__name__)
         await _fail(tenant_id, attachment_id, FAILED)
+    else:
+        if again:
+            await _try_again(job_id, tenant_id, attachment_id, tries)
+            return
     # After the job or its recorded failure only -- never in a `finally`.
     await _mark_done(job_id)
+
+
+async def _sleep(seconds: float) -> None:
+    await asyncio.sleep(seconds)
+
+
+async def _try_again(
+    job_id: str, tenant_id: uuid.UUID, attachment_id: uuid.UUID, tries: int
+) -> None:
+    """The member's other transcription is still running: after
+    `RETRY_DELAY_S` the job is released (its claim dropped, its tries
+    counted) and queued again. Its entry is acknowledged once this returns;
+    a worker that dies while waiting leaves it to be redelivered, and the
+    released claim lets that redelivery run it."""
+    await _sleep(RETRY_DELAY_S)
+    key = _job_key(job_id)
+    try:
+        client = job_record.redis_client()
+        try:
+            await client.hset(key, "tries", str(tries))
+            await client.hdel(key, "claimed")
+        finally:
+            await client.aclose()
+        await get_audio_queue().enqueue(run_id=attachment_id, tenant_id=tenant_id)
+    except Exception as exc:
+        logger.warning("could not queue audio file job %s again: %s", job_id, type(exc).__name__)
+        await _fail(tenant_id, attachment_id, NOT_QUEUED)
+        await _mark_done(job_id)
 
 
 async def _mark_done(job_id: str) -> None:
@@ -235,13 +269,18 @@ async def _fail(tenant_id: uuid.UUID, attachment_id: uuid.UUID, reason: tuple[st
         )
 
 
-async def _transcribe(tenant_id: uuid.UUID, attachment_id: uuid.UUID, member_id: uuid.UUID) -> None:
+async def _transcribe(
+    tenant_id: uuid.UUID, attachment_id: uuid.UUID, member_id: uuid.UUID, *, last_try: bool
+) -> bool:
+    """Transcribe the file and set its result. True when it should be tried
+    again later: the member's other transcription was still running and this
+    was not the `last_try`."""
     from oc8.chat.files_kb import chat_of_file
 
     if not await tenant_may_run(tenant_id):
         logger.info("audio file job skipped: organisation %s is not active", tenant_id)
         await _fail(tenant_id, attachment_id, UNAVAILABLE)
-        return
+        return False
     async with tenant_session(tenant_id) as db:
         row = await db.get(m.FileAttachment, attachment_id)
         if row is None:
@@ -249,9 +288,9 @@ async def _transcribe(tenant_id: uuid.UUID, attachment_id: uuid.UUID, member_id:
             await finish_transcription(
                 db, attachment_id=attachment_id, status=TRANSCRIPTION_FAILED, text=_note(FAILED)
             )
-            return
+            return False
         if row.index_status != TRANSCRIBING:
-            return
+            return False
         session = await chat_of_file(db, row)
         agent = await db.get(m.Agent, session.agent_id) if session is not None else None
         bucket_key, mime = row.bucket_key, row.content_type
@@ -259,7 +298,12 @@ async def _transcribe(tenant_id: uuid.UUID, attachment_id: uuid.UUID, member_id:
         agent_id = agent.id if agent is not None else None
         department_id = agent.department_id if agent is not None else None
 
-    audio = await s3.get_object(bucket_key)
+    try:
+        audio = await s3.get_object(bucket_key)
+    except s3.ObjectNotFound:
+        # Its bytes went with a delete that raced this job.
+        await _fail(tenant_id, attachment_id, FAILED)
+        return False
     reason: tuple[str, str] | None = None
     transcript = ""
     async with tenant_session(tenant_id) as db:
@@ -289,6 +333,9 @@ async def _transcribe(tenant_id: uuid.UUID, attachment_id: uuid.UUID, member_id:
         except SpeechNotConfigured:
             reason = NO_MODEL
         except TranscriptionInProgress:
+            if not last_try:
+                # Nothing was reserved or audited: the file waits for its turn.
+                return True
             reason = IN_PROGRESS
         except SpeechAllowanceUsedUp:
             reason = QUOTA
@@ -308,37 +355,52 @@ async def _transcribe(tenant_id: uuid.UUID, attachment_id: uuid.UUID, member_id:
                 status=TRANSCRIBED,
                 text=transcript[:MAX_DOCUMENT_LENGTH],
             )
+    return False
+
+
+async def transcripts_pending(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    owner_id: uuid.UUID,
+    attachment_ids: Sequence[uuid.UUID],
+) -> bool:
+    """Whether any of these files of `owner_id` is still being transcribed."""
+    if not attachment_ids:
+        return False
+    pending = (
+        await db.execute(
+            select(func.count())
+            .select_from(m.FileAttachment)
+            .where(
+                m.FileAttachment.tenant_id == tenant_id,
+                m.FileAttachment.owner_id == owner_id,
+                m.FileAttachment.id.in_(list(attachment_ids)),
+                m.FileAttachment.index_status == TRANSCRIBING,
+            )
+        )
+    ).scalar_one()
+    return bool(pending)
 
 
 async def wait_for_transcripts(
-    db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     owner_id: uuid.UUID,
     attachment_ids: Sequence[uuid.UUID],
 ) -> None:
     """Wait, up to `TRANSCRIPT_WAIT_S`, until none of these files of
-    `owner_id` is still being transcribed. Plain reads, each its own snapshot
-    (read committed), so call it before the turn takes any lock: the job's
-    write must not wait on the turn that waits on it."""
-    if not attachment_ids:
-        return
+    `owner_id` is still being transcribed. Each poll is a short read of its
+    own session: the caller ends its transaction first, so no pooled
+    connection is held while waiting, and no lock the job must wait on."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + TRANSCRIPT_WAIT_S
     while True:
-        pending = (
-            await db.execute(
-                select(func.count())
-                .select_from(m.FileAttachment)
-                .where(
-                    m.FileAttachment.tenant_id == tenant_id,
-                    m.FileAttachment.owner_id == owner_id,
-                    m.FileAttachment.id.in_(list(attachment_ids)),
-                    m.FileAttachment.index_status == TRANSCRIBING,
-                )
+        async with tenant_session(tenant_id) as db:
+            pending = await transcripts_pending(
+                db, tenant_id=tenant_id, owner_id=owner_id, attachment_ids=attachment_ids
             )
-        ).scalar_one()
         remaining = deadline - loop.time()
         if not pending or remaining <= 0:
             return
-        await asyncio.sleep(min(_POLL_S, remaining))
+        await _sleep(min(_POLL_S, remaining))

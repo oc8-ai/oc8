@@ -37,7 +37,7 @@ from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.chat import tree
 from oc8.chat.audience import session_audience_or_nobody
-from oc8.chat.audio_files import wait_for_transcripts
+from oc8.chat.audio_files import transcripts_pending, wait_for_transcripts
 from oc8.chat.context.base import viewer_for_member
 from oc8.chat.context.manifest import (
     FENCE_TAG,
@@ -84,7 +84,12 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
 from oc8.runtime.person import FOR_PERSON
 from oc8.runtime.states import TERMINAL, RunState
-from oc8.storage.attachments import copy_attachment, delete_attachment_blobs
+from oc8.storage.attachments import (
+    attachment_text,
+    copy_attachment,
+    delete_attachment_blobs,
+    is_audio,
+)
 from oc8.websearch.service import RUN_CONTEXT_KEY as WEB_SEARCH_CONTEXT_KEY
 
 logger = logging.getLogger(__name__)
@@ -835,11 +840,24 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
-    if attachment_ids and edit_of is None:
-        # An audio file still being transcribed: waited for here, before this
-        # turn writes or locks anything the transcription job must write.
-        await wait_for_transcripts(
+    if (
+        attachment_ids
+        and edit_of is None
+        and await transcripts_pending(
             db, tenant_id=tenant_id, owner_id=session.id, attachment_ids=attachment_ids
+        )
+    ):
+        # An audio file still being transcribed: waited for here, before this
+        # turn writes or locks anything the transcription job must write. The
+        # caller's transaction holds only reads so far; it ends now, so no
+        # pooled connection is held while waiting, and the tenant is bound
+        # again afterwards (the idiom of the commits below).
+        await db.commit()
+        await wait_for_transcripts(
+            tenant_id=tenant_id, owner_id=session.id, attachment_ids=attachment_ids
+        )
+        await db.execute(
+            text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
         )
     # Read without the session lock, taken only at placement below (see
     # `chat.tree` on lock order): a reply landing in between is missing from
@@ -989,7 +1007,25 @@ async def send_message(
     # agent's chat is unaffected -- this is a property of the Assistant's
     # structural-change surface, not a general chat restriction.
     agent = await db.get(m.Agent, session.agent_id)
-    if agent is not None and agent.is_tenant_assistant and carries_secret_value(message):
+    # A transcript is the person's own words, so a credential spoken into an
+    # audio file meets the same gate as a typed one: the whole turn is
+    # refused, as it is for typed text, and the stored transcript redacted.
+    spoken_secrets = (
+        [
+            att
+            for att in attachments
+            if is_audio(att) and carries_secret_value(attachment_text(att) or "")
+        ]
+        if agent is not None and agent.is_tenant_assistant
+        else []
+    )
+    if (
+        agent is not None
+        and agent.is_tenant_assistant
+        and (carries_secret_value(message) or spoken_secrets)
+    ):
+        for att in spoken_secrets:
+            att.extracted_text = redact_text(att.extracted_text or "")
         # The already-flushed user turn carries the raw message -- redact it
         # in place before the durable commit below, same as the retired
         # copilot/chat.py redacted before every persistence boundary. Without

@@ -96,6 +96,7 @@ from oc8.skills.files import SkillFileError, read_skill_file
 from oc8.skills.runtime import LoadedSkill, instruction_block, skill_tool_schemas
 from oc8.storage import s3
 from oc8.storage.attachments import (
+    TRANSCRIBING,
     AttachmentTooLarge,
     UnsupportedContentType,
     is_audio,
@@ -2966,17 +2967,25 @@ async def _execute_search_chat_files(
     session, run = found
     files = await _run_chat_files(db, session=session, run=run)
     indexed = [f for f in files if f.index_status == "indexed"]
-    notes = [
-        f"{_chat_file_name(f)} is still indexing -- read it page by page with "
-        "read_chat_file in the meantime."
-        for f in files
-        if f.index_status == "queued"
-    ] + [
-        f"{_chat_file_name(f)} could not be indexed; read it with read_chat_file."
-        for f in files
-        # A failed audio file was never meant to be indexed: it has no text.
-        if f.index_status == "failed" and not is_audio(f)
-    ]
+    notes = (
+        [
+            f"{_chat_file_name(f)} is still indexing -- read it page by page with "
+            "read_chat_file in the meantime."
+            for f in files
+            if f.index_status == "queued"
+        ]
+        + [
+            f"{_chat_file_name(f)} could not be indexed; read it with read_chat_file."
+            for f in files
+            # A failed audio file was never meant to be indexed: it has no text.
+            if f.index_status == "failed" and not is_audio(f)
+        ]
+        + [
+            f"{_chat_file_name(f)} is still being transcribed; what it says is not known yet."
+            for f in files
+            if f.index_status == TRANSCRIBING and is_audio(f)
+        ]
+    )
     kb = await chat_kb_for(db, session=session, create=False)
     context, contains_restricted, skipped_local = "", False, []
     if kb is not None and indexed:
