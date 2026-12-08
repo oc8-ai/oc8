@@ -464,10 +464,12 @@ describe("writing to the own running answer (Ruling 52)", () => {
     fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
       target: { value: "then" },
     });
-    // The one choice needs no menu.
-    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Send after" })).toBeInTheDocument();
+    // Only "Send after" (and Stop) in the menu.
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      expect.stringContaining("Send after"),
+      expect.stringContaining("Stop the answer"),
+    ]);
     fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
       target: { value: "" },
     });
@@ -621,9 +623,10 @@ describe("writing to the own running answer (Ruling 52)", () => {
     fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
       target: { value: "x" },
     });
-    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Send after" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    expect(screen.getByRole("menuitem", { name: "Send" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Stop the answer" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Send after/ })).toBeNull();
     const box = type("only March");
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith("/runs/r1/inputs", {

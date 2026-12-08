@@ -231,12 +231,14 @@ describe("Composer", () => {
       contextRefs: [],
     });
     expect(onStop).not.toHaveBeenCalled();
-    // The send and Stop share one slot: the send while there is text ...
-    expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    // The send and Stop share one slot: the menu (with Stop in it) while
+    // there is text ...
     expect(screen.queryByRole("button", { name: "Stop the answer" })).toBeNull();
-    // ... Stop when there is none.
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    expect(screen.getByRole("menuitem", { name: "Stop the answer" })).toBeInTheDocument();
+    // ... Stop itself when there is none.
     fireEvent.change(box, { target: { value: "" } });
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Stop the answer" }));
     expect(onStop).toHaveBeenCalledTimes(1);
   });

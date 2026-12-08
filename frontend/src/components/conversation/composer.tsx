@@ -721,27 +721,12 @@ export function Composer(props: ComposerProps) {
                 <Square className="size-3.5" aria-hidden />
               </button>
             </div>
-            <div
-              className={slotLayer(slot === "send" || slot === "after")}
-              {...layerState(slot === "send" || slot === "after")}
-            >
+            <div className={slotLayer(slot === "send")} {...layerState(slot === "send")}>
               <button
                 type="button"
-                onClick={() => submit(slot === "after")}
+                onClick={() => submit()}
                 disabled={!canSend}
-                aria-label={
-                  slot === "after"
-                    ? t("Send after", "Danach senden")
-                    : (props.sendLabel ?? t("Send", "Senden"))
-                }
-                title={
-                  slot === "after"
-                    ? t(
-                        "Becomes the next message when the answer is done",
-                        "Wird die nächste Nachricht, wenn die Antwort fertig ist",
-                      )
-                    : undefined
-                }
+                aria-label={props.sendLabel ?? t("Send", "Senden")}
                 className={cn(
                   ICON_BUTTON,
                   canSend ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
@@ -756,24 +741,40 @@ export function Composer(props: ComposerProps) {
                 menuLabel={t("Send", "Senden")}
                 className={cn(ICON_BUTTON, "bg-primary text-primary-foreground")}
                 items={[
-                  {
-                    id: "steer",
-                    label: t("Steer now", "Jetzt einlenken"),
-                    hint: t(
-                      "Goes to the running answer before its next step",
-                      "Geht vor dem nächsten Schritt an die laufende Antwort",
-                    ),
-                    onSelect: () => submit(false),
-                  },
-                  {
-                    id: "after",
-                    label: t("Send after", "Danach senden"),
-                    hint: t(
-                      "Becomes the next message when the answer is done",
-                      "Wird die nächste Nachricht, wenn die Antwort fertig ist",
-                    ),
-                    onSelect: () => submit(true),
-                  },
+                  ...(props.sendWhileBusy && props.onSendAfter
+                    ? [
+                        {
+                          id: "steer",
+                          label: t("Steer now", "Jetzt einlenken"),
+                          hint: t(
+                            "Goes to the running answer before its next step",
+                            "Geht vor dem nächsten Schritt an die laufende Antwort",
+                          ),
+                          onSelect: () => submit(false),
+                        },
+                      ]
+                    : props.sendWhileBusy
+                      ? [
+                          {
+                            id: "send",
+                            label: props.sendLabel ?? t("Send", "Senden"),
+                            onSelect: () => submit(),
+                          },
+                        ]
+                      : []),
+                  ...(props.onSendAfter
+                    ? [
+                        {
+                          id: "after",
+                          label: t("Send after", "Danach senden"),
+                          hint: t(
+                            "Becomes the next message when the answer is done",
+                            "Wird die nächste Nachricht, wenn die Antwort fertig ist",
+                          ),
+                          onSelect: () => submit(true),
+                        },
+                      ]
+                    : []),
                   {
                     id: "stop",
                     label: t("Stop the answer", "Antwort stoppen"),

@@ -37,11 +37,11 @@ describe("sendSlotControl", () => {
     expect(slot({ busy: true, canQueue: true, sendWhileBusy: true })).toBe("stop");
   });
 
-  it("with text typed: the menu for both sends, the one queued send alone, else the plain send", () => {
+  it("with text typed: the menu whenever a send applies, so Stop stays reachable", () => {
     const typed = { busy: true, canSend: true };
     expect(slot({ ...typed, canQueue: true, sendWhileBusy: true })).toBe("menu");
-    expect(slot({ ...typed, canQueue: true })).toBe("after");
-    expect(slot({ ...typed, sendWhileBusy: true })).toBe("send");
+    expect(slot({ ...typed, canQueue: true })).toBe("menu");
+    expect(slot({ ...typed, sendWhileBusy: true })).toBe("menu");
     // A running answer that takes no message: Stop stays.
     expect(slot(typed)).toBe("stop");
   });
@@ -118,5 +118,18 @@ describe("Composer send slot", () => {
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(trigger).toHaveFocus();
+  });
+
+  it.each([
+    ["plain steer", { sendWhileBusy: true }, ["Send", "Stop the answer"]],
+    ["send after only", { onSendAfter: vi.fn() }, ["Send after", "Stop the answer"]],
+  ] as const)("%s with a draft: a menu with Stop that stops", (_name, props, labels) => {
+    const onStop = vi.fn();
+    render(<Harness busy draft="more" onStop={onStop} {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    const items = screen.getAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(labels.map((l) => expect.stringContaining(l)));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop the answer" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
   });
 });

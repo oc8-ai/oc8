@@ -8,10 +8,9 @@ export type SendSlotControl =
   | "send"
   /** Stop the running answer. */
   | "stop"
-  /** One icon that opens "Steer now" / "Send after" / Stop. */
+  /** One icon that opens the sends that apply ("Steer now", "Send after",
+   *  or the plain send) and Stop. */
   | "menu"
-  /** The only queued send ("Send after"), no menu needed. */
-  | "after"
   /** Nothing: a running answer, and a send that has no meaning. */
   | "none";
 
@@ -27,12 +26,11 @@ export interface SendSlotState {
 }
 
 /** While an answer runs, Stop owns the slot until there is something to
- *  send; then the send replaces it (Stop stays one tap away in the menu
- *  where there is one, and on Esc). */
+ *  send; then one menu icon replaces it, and Stop is an item in that menu,
+ *  so Stop is always one or two taps away (phones have no Esc). */
 export function sendSlotControl(s: SendSlotState): SendSlotControl {
   if (!s.busy) return "send";
   if (s.disabled) return s.sendWhileBusy ? "send" : "none";
   if (!s.canSend) return "stop";
-  if (s.canQueue) return s.sendWhileBusy ? "menu" : "after";
-  return s.sendWhileBusy ? "send" : "stop";
+  return s.canQueue || s.sendWhileBusy ? "menu" : "stop";
 }
