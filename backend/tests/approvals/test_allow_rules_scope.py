@@ -46,6 +46,9 @@ async def _card(
         "run_id": str(run.id),
         "risk_tier": "write",
         "connection_id": None,
+        # Why it is held (`guardrails.card_rule.card_guardrail`): the gate's
+        # per-host ask, or the basic posture for a card with no host.
+        "guardrail": {"source": "web_access" if scope is not None else "basic"},
         "direct_access": {
             "member_id": str(office.member_id),
             "member_name": "Anna",
