@@ -75,7 +75,9 @@ audit, and MCP gateway still apply.
 ### Meet people where they are
 
 **Approval channel** capas deliver the same approval record to Telegram or
-WhatsApp, so on-call staff can approve without opening the UI.
+WhatsApp, so on-call staff can approve without opening the UI. A linked member
+can also write or send a voice message to the Assistant there; oc8 transcribes
+the voice message and echoes the recognised words back.
 
 ### Grow the skill and flow library
 
