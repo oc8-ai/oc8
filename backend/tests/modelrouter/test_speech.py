@@ -53,6 +53,12 @@ def _kek(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _redis(redis_url: str) -> str:
+    """A member's transcription slot is a Redis key (`speech._one_at_a_time`)."""
+    return redis_url
+
+
 class _FakeAudioServer:
     """Stands in for `httpx.AsyncClient.send`: an OpenAI-compatible server's
     two audio endpoints. Remembers every request it was sent."""

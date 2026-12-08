@@ -50,6 +50,7 @@ import io
 import logging
 import math
 import re
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -62,7 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.modelrouter.adapters._openai_audio import AUDIO_EXTENSIONS, Transcript
-from oc8.modelrouter.audio_duration import stated_seconds
+from oc8.modelrouter.audio_duration import plausible_floor_seconds, stated_seconds
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import resolve_provider
 from oc8.modelrouter.router import ClassificationViolation
@@ -119,9 +120,12 @@ AUDIO_TYPES: Final = frozenset(AUDIO_EXTENSIONS)
 #: The most audio one transcription takes: the attachment cap
 #: (`oc8.storage.attachments.MAX_ATTACHMENT_BYTES`) and Whisper's own 25 MB.
 MAX_AUDIO_BYTES: Final = 25 * 1024 * 1024
+#: The lowest plausible bitrate of real speech audio: 6 kbit/s Opus.
+LOWEST_BYTES_PER_SECOND: Final = 750
 #: The longest duration a provider may report for one call: the largest
-#: upload at 16 kbit/s. Anything above it is capped; not a finite number, ignored.
-MAX_REPORTED_SECONDS: Final = MAX_AUDIO_BYTES / CONSERVATIVE_BYTES_PER_SECOND
+#: upload at the lowest plausible bitrate, so no real file reaches it. Above
+#: it is capped; not a finite number, ignored.
+MAX_REPORTED_SECONDS: Final = MAX_AUDIO_BYTES / LOWEST_BYTES_PER_SECOND
 #: Where a transcription comes from; names its audit events
 #: (`<origin>.audio.transcribed`).
 Origin = Literal["chat", "channel", "attachment"]
@@ -551,10 +555,17 @@ def estimate_seconds(
 ) -> float:
     """How long a recording is before Whisper says, for the reservation: the
     duration its header states when that holds together
-    (`audio_duration.stated_seconds`), else the size at 16 kbit/s -- and never
-    less than a duration the platform reports (which the sender may set)."""
-    stated = stated_seconds(_media_type(mime), data) if data is not None else None
-    base = stated if stated is not None else size / CONSERVATIVE_BYTES_PER_SECOND
+    (`audio_duration.stated_seconds`), but never less than its size at the
+    format's highest plausible bitrate (`plausible_floor_seconds`); else the
+    size at 16 kbit/s -- and never less than a duration the platform reports
+    (which the sender may set)."""
+    kind = _media_type(mime)
+    stated = stated_seconds(kind, data) if data is not None else None
+    if stated is not None and data is not None:
+        floor = plausible_floor_seconds(kind, size, data)
+        base = max(stated, floor) if floor is not None else stated
+    else:
+        base = size / CONSERVATIVE_BYTES_PER_SECOND
     platform = _valid_seconds(duration_s)
     return max(base, platform) if platform is not None else base
 
@@ -580,28 +591,58 @@ def _view(audio: bytes | io.BytesIO) -> Iterator[bytes | memoryview]:
         yield view
 
 
+#: How long a member's transcription slot lives at most: the provider's read
+#: timeout (300 s) plus the reservation and settlement. A crashed worker
+#: never locks the member out for longer.
+INFLIGHT_TTL_S: Final = 330
+_INFLIGHT_PREFIX: Final = "speech:inflight"
+#: Deletes the key only if it still holds this call's token, so a call that
+#: outlived its TTL never frees a slot another call has since taken.
+_RELEASE: Final = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+)
+
+
+def inflight_key(tenant_id: uuid.UUID, member_id: uuid.UUID) -> str:
+    return f"{_INFLIGHT_PREFIX}:{tenant_id}:{member_id}"
+
+
 @contextlib.asynccontextmanager
 async def _one_at_a_time(tenant_id: uuid.UUID, member_id: uuid.UUID | None) -> AsyncIterator[None]:
     """Hold the member's transcription slot for the reservation, the call and
-    the settlement: a transaction-scoped advisory lock on a session of its
-    own, released when it ends. A second request meanwhile is refused."""
+    the settlement: a Redis key set with NX and a TTL (`INFLIGHT_TTL_S`), so
+    no database connection is held while the provider works, and released by
+    compare-and-delete on this call's token. A second request meanwhile is
+    refused (`TranscriptionInProgress`); a slot left by a crash expires. When
+    Redis cannot be reached the transcription is refused, not run unguarded."""
     if member_id is None:
         yield
         return
-    from oc8.db.session import tenant_session
+    import redis.asyncio as redis
+    from redis.exceptions import RedisError
 
-    key = f"speech-inflight:{tenant_id}:{member_id}"
-    async with tenant_session(tenant_id) as guard:
-        got = (
-            await guard.execute(
-                select(func.pg_try_advisory_xact_lock(func.hashtextextended(key, 0)))
-            )
-        ).scalar_one()
+    key = inflight_key(tenant_id, member_id)
+    token = secrets.token_hex(16)
+    client = redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        try:
+            got = await client.set(key, token, nx=True, ex=INFLIGHT_TTL_S)
+        except RedisError as exc:
+            raise SpeechUnavailable("transcription is not available right now") from exc
         if not got:
             raise TranscriptionInProgress(
                 "a transcription is already running for you; try again when it is done"
             )
-        yield
+        try:
+            yield
+        finally:
+            try:
+                await client.eval(_RELEASE, 1, key, token)
+            except RedisError:
+                # The TTL frees the slot.
+                logger.warning("could not release the transcription slot %s", key)
+    finally:
+        await client.aclose()
 
 
 async def transcribe(

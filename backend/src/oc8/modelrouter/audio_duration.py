@@ -64,6 +64,20 @@ _WAV_TAGS: Final = frozenset({1, 3, 0xFFFE})
 
 
 def _wav(data: Data) -> float | None:
+    found = _wav_parts(data)
+    if found is None:
+        return None
+    byte_rate, data_size = found
+    return data_size / byte_rate
+
+
+def _wav_byte_rate(data: Data) -> int | None:
+    found = _wav_parts(data)
+    return found[0] if found else None
+
+
+def _wav_parts(data: Data) -> tuple[int, int] | None:
+    """(validated byte rate, audio bytes) of a PCM/float WAV, or None."""
     if bytes(data[:4]) != b"RIFF" or bytes(data[8:12]) != b"WAVE":
         return None
     at, steps = 12, 0
@@ -88,7 +102,7 @@ def _wav(data: Data) -> float | None:
             # A streamed WAV states 0 or 0xFFFFFFFF; never more than is there.
             available = len(data) - body
             stated = size if 0 < size < 0xFFFFFFFF else available
-            return min(stated, available) / byte_rate
+            return byte_rate, min(stated, available)
         at = body + size + (size & 1)
     return None
 
@@ -306,6 +320,34 @@ _READERS: Final[dict[str, Callable[[Data], float | None]]] = {
     "audio/ogg": _ogg,
     "audio/webm": _webm,
 }
+
+
+#: The most bytes per second a real recording of each format holds: Opus
+#: 256 kbit/s, MP3/AAC 320 kbit/s, FLAC 1.6 Mbit/s. A stated duration is never
+#: believed below `size / this` (`plausible_floor_seconds`).
+_MAX_BYTES_PER_SECOND: Final = {
+    "audio/ogg": 32_000,
+    "audio/webm": 32_000,
+    "audio/mpeg": 40_000,
+    "audio/mp3": 40_000,
+    "audio/mp4": 40_000,
+    "audio/x-m4a": 40_000,
+    "audio/m4a": 40_000,
+    "audio/flac": 200_000,
+    "audio/x-flac": 200_000,
+}
+_WAV_KINDS: Final = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
+
+
+def plausible_floor_seconds(kind: str, size: int, data: Data) -> float | None:
+    """The shortest `size` bytes of `kind` can really play: the size at the
+    format's highest plausible bitrate (a PCM WAV at its own validated byte
+    rate). None for a format without a ceiling."""
+    if kind in _WAV_KINDS:
+        rate = _wav_byte_rate(data) if data else None
+    else:
+        rate = _MAX_BYTES_PER_SECOND.get(kind)
+    return size / rate if rate else None
 
 
 def stated_seconds(kind: str, data: Data) -> float | None:

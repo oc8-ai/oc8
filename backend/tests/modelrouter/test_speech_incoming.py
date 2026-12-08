@@ -33,12 +33,13 @@ from oc8.modelrouter.speech import (
     unreported_charge,
 )
 from tests.conftest import AppSessionFactory
-from tests.modelrouter.test_audio_duration import flac, mp4, ogg_opus, wav
-from tests.modelrouter.test_speech import (  # noqa: F401  (the autouse key fixture)
+from tests.modelrouter.test_audio_duration import flac, mp3_xing, mp4, ogg_opus, wav, webm
+from tests.modelrouter.test_speech import (  # noqa: F401  (autouse key and Redis fixtures)
     _AUDIO,
     _FakeAudioServer,
     _kek,
     _limited_tenant,
+    _redis,
     _usage,
 )
 
@@ -69,10 +70,9 @@ def _audio(magic: bytes, size: int) -> bytes:
 
 
 async def test_the_estimate_is_the_stated_duration_else_16_kbit() -> None:
-    # A header that holds together states the length, whatever the size.
-    assert estimate_seconds(20 * _MB, "audio/mp4", None, data=mp4(180, pad=20 * _MB)) == (
-        pytest.approx(180.0)
-    )
+    # A header that holds together states the length.
+    small = mp4(180, pad=1_000)
+    assert estimate_seconds(len(small), "audio/mp4", None, data=small) == pytest.approx(180.0)
     assert estimate_seconds(0, "audio/flac", None, data=flac(42)) == pytest.approx(42.0)
     # No stated duration (a browser's webm, bare bytes): the size at 16 kbit/s.
     assert estimate_seconds(2_000 * 30, "audio/webm", None, data=_audio(_WEBM, 60_000)) == (
@@ -84,6 +84,32 @@ async def test_the_estimate_is_the_stated_duration_else_16_kbit() -> None:
     assert estimate_seconds(2_000 * 30, "audio/ogg", 45.0) == pytest.approx(45.0)
     for useless in (0.0, -3.0, float("nan"), float("inf")):
         assert estimate_seconds(2_000 * 30, "audio/ogg", useless) == pytest.approx(30.0)
+
+
+async def test_a_stated_duration_never_falls_below_the_formats_highest_bitrate() -> None:
+    """A header claiming 1 s for 320 KB is not believed below what that many
+    bytes can really play at the format's highest plausible bitrate."""
+    cases = [
+        ("audio/ogg", ogg_opus(1, pad=320_000), 32_000),
+        ("audio/webm", webm(1.0, pad=320_000), 32_000),
+        ("audio/mp4", mp4(1, pad=400_000), 40_000),
+        ("audio/mpeg", mp3_xing(38, pad=400_000), 40_000),
+        ("audio/flac", flac(1, pad=2_000_000), 200_000),
+        # A PCM WAV at its own validated byte rate (16 kHz mono: 32 000 B/s).
+        ("audio/wav", wav(1, pad_to=320_000), 32_000),
+    ]
+    for mime, data, ceiling in cases:
+        assert estimate_seconds(len(data), mime, None, data=data) == pytest.approx(
+            len(data) / ceiling
+        ), mime
+
+
+async def test_the_reported_duration_cap_sits_at_the_lowest_plausible_bitrate() -> None:
+    from oc8.modelrouter.speech import MAX_REPORTED_SECONDS
+
+    # 6 kbit/s Opus: the full 25 MB holds about 9.7 hours; no real file reaches it.
+    assert MAX_REPORTED_SECONDS == pytest.approx(MAX_AUDIO_BYTES / 750)
+    assert MAX_REPORTED_SECONDS > MAX_AUDIO_BYTES / 2_000
 
 
 async def test_a_forged_wav_falls_back_to_16_kbit() -> None:
@@ -116,8 +142,9 @@ async def test_meters_by_reported_duration_not_size(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 20 MB m4a of three minutes, under the default 60 minutes a day:
-    admitted by the duration its header states, and charged three minutes --
-    not refused as ~175 minutes at 16 kbit/s."""
+    admitted by the duration its header states (floored at 320 kbit/s, ~9
+    minutes), and charged three minutes -- not refused as ~175 minutes at
+    16 kbit/s."""
     server = _FakeAudioServer(transcript={"text": _WORDS, "duration": 180.0}).install(monkeypatch)
     tenant, member = uuid.uuid4(), uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=60)
@@ -133,7 +160,8 @@ async def test_meters_by_reported_duration_not_size(
         )
     assert result.text == _WORDS
     assert result.seconds == pytest.approx(180.0)
-    assert result.reserved_seconds == 180
+    # Reserved by the larger of the stated 180 s and the size at 320 kbit/s.
+    assert result.reserved_seconds == math.ceil(len(audio) / 40_000)
     assert len(server.requests) == 1
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
@@ -192,7 +220,8 @@ async def test_without_a_reported_duration_a_longer_platform_duration_is_the_cha
 async def test_without_a_reported_duration_a_short_header_cannot_lower_the_charge(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reserved by the header's 10 s, charged the size at 16 kbit/s."""
+    """Reserved by the header (floored at the format's highest bitrate),
+    charged the size at 16 kbit/s."""
     _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
     tenant = uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=60)
@@ -206,7 +235,8 @@ async def test_without_a_reported_duration_a_short_header_cannot_lower_the_charg
             mime="audio/mp4",
             origin="attachment",
         )
-    assert result.reserved_seconds == 10
+    # The stated 10 s, raised to the size at 320 kbit/s.
+    assert result.reserved_seconds == math.ceil(len(audio) / 40_000)
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
     assert sum(r.platform_units for r in rows) == -(-len(audio) // 2_000)
@@ -335,6 +365,154 @@ async def test_the_daily_minutes_still_bound_every_origin(
                 duration_s=61.0,
             )
     assert server.requests == []
+
+
+async def _redis_client(url: str) -> Any:
+    import redis.asyncio as redis
+
+    return redis.from_url(url, decode_responses=True)
+
+
+async def test_an_expired_slot_does_not_block(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """A slot left by a crashed call expires; the member is not locked out."""
+    import asyncio
+
+    from oc8.modelrouter.speech import inflight_key
+
+    _FakeAudioServer(transcript={"text": _WORDS, "duration": 3.0}).install(monkeypatch)
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+    client = await _redis_client(redis_url)
+    try:
+        await client.set(inflight_key(tenant, member), "crashed-call", px=100)
+
+        async def go() -> None:
+            async with app_session(tenant) as db:
+                await transcribe_incoming(
+                    db,
+                    tenant_id=tenant,
+                    member_id=member,
+                    audio=_AUDIO,
+                    mime="audio/ogg",
+                    origin="channel",
+                )
+
+        with pytest.raises(TranscriptionInProgress):
+            await go()
+        await asyncio.sleep(0.2)
+        await go()
+        assert await client.exists(inflight_key(tenant, member)) == 0
+    finally:
+        await client.aclose()
+
+
+async def test_the_slot_has_a_ttl_and_is_freed_after_a_failed_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    from oc8.modelrouter.speech import INFLIGHT_TTL_S, inflight_key
+
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    client = await _redis_client(redis_url)
+    seen: list[int] = []
+
+    async def boom(self: Any, *_a: Any, **_k: Any) -> Any:
+        seen.append(await client.ttl(inflight_key(tenant, member)))
+        raise RuntimeError("provider crashed")
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "transcribe", boom)
+    await _limited_tenant(app_session, tenant)
+    try:
+        async with app_session(tenant) as db:
+            with pytest.raises(RuntimeError):
+                await transcribe_incoming(
+                    db,
+                    tenant_id=tenant,
+                    member_id=member,
+                    audio=_AUDIO,
+                    mime="audio/ogg",
+                    origin="channel",
+                )
+        [ttl] = seen
+        assert 0 < ttl <= INFLIGHT_TTL_S
+        assert await client.exists(inflight_key(tenant, member)) == 0
+    finally:
+        await client.aclose()
+
+
+async def test_a_call_that_outlived_its_slot_does_not_free_the_next_ones(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, redis_url: str
+) -> None:
+    """Released by compare-and-delete: if the slot expired and another call
+    took it, finishing the first call leaves the second call's slot alone."""
+    from oc8.modelrouter.adapters._openai_audio import Transcript
+    from oc8.modelrouter.speech import inflight_key
+
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    client = await _redis_client(redis_url)
+
+    async def outlived(self: Any, *_a: Any, **_k: Any) -> Transcript:
+        await client.set(inflight_key(tenant, member), "the-next-call", ex=60)
+        return Transcript(text=_WORDS, seconds=2.0, usage=None)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "transcribe", outlived)
+    await _limited_tenant(app_session, tenant)
+    try:
+        async with app_session(tenant) as db:
+            await transcribe_incoming(
+                db,
+                tenant_id=tenant,
+                member_id=member,
+                audio=_AUDIO,
+                mime="audio/ogg",
+                origin="channel",
+            )
+        assert await client.get(inflight_key(tenant, member)) == "the-next-call"
+    finally:
+        await client.aclose()
+
+
+async def test_no_database_connection_is_held_during_the_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the provider works, the slot lives in Redis: no session of the
+    speech module's own is open (only the caller's)."""
+    from oc8.db import session as session_mod
+    from oc8.modelrouter.adapters._openai_audio import Transcript
+
+    open_sessions = {"n": 0}
+    real = session_mod.tenant_session
+
+    @__import__("contextlib").asynccontextmanager
+    async def counting(tenant_id: Any) -> Any:
+        open_sessions["n"] += 1
+        try:
+            async with real(tenant_id) as s:
+                yield s
+        finally:
+            open_sessions["n"] -= 1
+
+    during: list[int] = []
+
+    async def call(self: Any, *_a: Any, **_k: Any) -> Transcript:
+        during.append(open_sessions["n"])
+        return Transcript(text=_WORDS, seconds=2.0, usage=None)
+
+    monkeypatch.setattr(session_mod, "tenant_session", counting)
+    monkeypatch.setattr(OpenAICompatibleAdapter, "transcribe", call)
+    tenant = uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+    async with app_session(tenant) as db:
+        await transcribe_incoming(
+            db,
+            tenant_id=tenant,
+            member_id=uuid.uuid4(),
+            audio=_AUDIO,
+            mime="audio/ogg",
+            origin="channel",
+        )
+    assert during == [0]
 
 
 # ---------------------------------------------------------------- silence

@@ -815,13 +815,15 @@ minutes and 200 000 characters; 0 switches the feature off for members).
 Dictation minutes are charged by the duration the transcriber reports.
 Before the call a reservation is taken: the duration the recording's own
 header states (WAV, MP4/M4A, FLAC, MP3, Ogg Opus, WebM) when it holds
-together, else the size at 16 kbit/s, and never less than a duration the
+together -- never less than the size at the format's highest plausible
+bitrate -- else the size at 16 kbit/s, and never less than a duration the
 messaging platform reports. After the call the reservation is settled to the
 reported duration: a shorter recording gets the difference back, a longer one
 is charged the rest. A transcriber that reports no duration is charged the
 largest of the size at 16 kbit/s, the header's and the platform's duration.
 One transcription per member runs at a time (a second is refused until the
-first is done), so a recording whose header claims less than it holds
+first is done; the slot is a Redis key that expires after 330 s if a worker
+dies, and Redis being unreachable refuses dictation), so a recording whose header claims less than it holds
 overshoots the day by at most one recording; a transcription whose reported
 duration is more than 10x its reservation is audited as
 `<origin>.audio.allowance_overshoot` (origin `chat`, `channel` or

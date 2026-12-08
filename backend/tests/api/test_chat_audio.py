@@ -44,6 +44,12 @@ def _kek(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _redis(redis_url: str) -> str:
+    """Dictation holds the member's transcription slot in Redis."""
+    return redis_url
+
+
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     """A fake OpenAI-compatible server behind every outgoing httpx call. The
