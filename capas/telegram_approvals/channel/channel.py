@@ -283,10 +283,22 @@ def audio_from_update(update: dict[str, Any]) -> ChannelFreeText | None:
         audio_ref=ChannelAudioRef(
             file_id=file_id,
             mime=mime,
-            duration_s=duration if isinstance(duration, int | float) else None,
+            duration_s=(
+                duration
+                if isinstance(duration, int | float) and not isinstance(duration, bool)
+                else None
+            ),
             size=_positive(media.get("file_size")),
         ),
     )
+
+
+class TelegramApiError(RuntimeError):
+    """A failed Bot API call: the method and what went wrong, never the URL."""
+
+    def __init__(self, method: str, failure: str, description: str = "") -> None:
+        super().__init__(f"telegram {method} failed: {failure}")
+        self.description = description
 
 
 def _description(response: httpx.Response) -> str:
@@ -380,9 +392,21 @@ class TelegramChannel:
         )
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(f"{API}/bot{self._token}/{method}", json=payload)
-        response.raise_for_status()
+        """One Bot API call. A failure is a `TelegramApiError` naming the
+        method and status only, raised `from None`: httpx's own errors quote
+        the URL, which holds the bot token, and callers log with the
+        traceback (`say`, the poll loop)."""
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.post(f"{API}/bot{self._token}/{method}", json=payload)
+        except httpx.HTTPError as exc:
+            raise TelegramApiError(method, type(exc).__name__) from None
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError:
+            raise TelegramApiError(
+                method, f"HTTP {response.status_code}", _description(response)
+            ) from None
         body = response.json()
         if not body.get("ok"):
             raise RuntimeError(f"telegram refused {method}: {body.get('description')}")
@@ -404,14 +428,10 @@ class TelegramChannel:
             raise ChannelAudioTooLarge(f"audio is {ref.size} bytes, more than {limit}")
         try:
             found = await self._post("getFile", {"file_id": ref.file_id})
-        except httpx.HTTPStatusError as exc:
-            if "too big" in _description(exc.response):
+        except TelegramApiError as exc:
+            if "too big" in exc.description:
                 raise ChannelAudioTooLarge("telegram says the file is too big") from None
-            raise RuntimeError(
-                f"telegram getFile failed: HTTP {exc.response.status_code}"
-            ) from None
-        except httpx.HTTPError as exc:
-            raise RuntimeError(f"telegram getFile failed: {type(exc).__name__}") from None
+            raise
         size = _positive(found.get("file_size"))
         if size is not None and size > limit:
             raise ChannelAudioTooLarge(f"audio is {size} bytes, more than {limit}")

@@ -171,6 +171,15 @@ def test_an_audio_file_without_a_mime_type_is_read_as_mp3() -> None:
     assert parsed.audio_ref is not None and parsed.audio_ref.mime == "audio/mpeg"
 
 
+def test_a_duration_that_is_not_a_number_is_not_passed_on() -> None:
+    for odd in (True, "4", None):
+        update = _fixture("voice_update.json")
+        update["message"]["voice"]["duration"] = odd
+        parsed = _channel().parse_inbound(update)
+        assert isinstance(parsed, ChannelFreeText)
+        assert parsed.audio_ref is not None and parsed.audio_ref.duration_s is None
+
+
 def test_a_voice_note_without_a_sender_or_file_is_ignored() -> None:
     no_sender = _fixture("voice_update.json")
     del no_sender["message"]["from"]
@@ -302,3 +311,47 @@ async def test_telegrams_own_too_big_is_a_size_refusal(monkeypatch: pytest.Monke
     with pytest.raises(ChannelAudioTooLarge):
         await _channel().fetch_audio(_ref(size=None), config=_CORE)
     assert fake.downloads == []
+
+
+# ------------------------------------------------------- every API call
+
+
+@pytest.mark.parametrize("failure", ["status", "network"])
+async def test_a_failed_reply_logs_no_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str
+) -> None:
+    """`say` logs its failure with the traceback; the bot URL (and so the
+    token) must not be in it."""
+
+    async def send(client: Any, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        if failure == "network":
+            raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
+        return httpx.Response(
+            401, json={"ok": False, "description": "Unauthorized"}, request=request
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    caplog.set_level(logging.DEBUG)
+
+    await _channel().say("42", "Hallo")
+
+    assert "could not send a Telegram reply" in caplog.text
+    assert "sendMessage" in caplog.text
+    assert TOKEN not in caplog.text
+
+
+async def test_a_failed_poll_names_the_method_not_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`oc8.channels.poll` logs a failed poll with `logger.exception`."""
+
+    async def send(client: Any, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        return httpx.Response(409, json={"ok": False, "description": "Conflict"}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+    with pytest.raises(RuntimeError) as raised:
+        await _channel().poll(offset=0)
+
+    assert "getUpdates" in str(raised.value) and "409" in str(raised.value)
+    assert TOKEN not in _told(raised.value)
