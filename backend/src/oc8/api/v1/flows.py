@@ -15,10 +15,11 @@ from sqlalchemy import func, select
 from oc8 import models as m
 from oc8.agents.repo import agent_runnable_in, start_reach
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.approvals.repo import decided_flow_cards
 from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import FLOW, MANAGE, RUN_START, VIEW, perm
-from oc8.authz.scope import scope_for_member, scope_for_principal
+from oc8.authz.scope import HumanActor, scope_for_member, scope_for_principal
 from oc8.collab.flow_agent_stage import check_start_reach
 from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
@@ -292,7 +293,7 @@ async def start(
         # A stage naming a handoff type that no longer exists, or a condition
         # the engine cannot read: the caller's flow, not a server fault.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return await _run_dto(db, run)
+    return await _run_dto(db, run, await _approval_reader(db, principal))
 
 
 @router.get(
@@ -304,7 +305,7 @@ async def get_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal)
     run = await db.get(m.FlowRun, run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "flow run not found")
-    return await _run_dto(db, run)
+    return await _run_dto(db, run, await _approval_reader(db, principal))
 
 
 @router.post(
@@ -328,7 +329,7 @@ async def cancel_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
         await cancel_flow_run(db, run, principal=principal)
     except FlowError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    return await _run_dto(db, run)
+    return await _run_dto(db, run, await _approval_reader(db, principal))
 
 
 @router.get(
@@ -338,7 +339,8 @@ async def cancel_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
 )
 async def list_runs(db: DbSession, principal: CurrentPrincipal) -> list[FlowRunDTO]:
     rows = (await db.execute(select(m.FlowRun))).scalars().all()
-    return [await _run_dto(db, r) for r in rows]
+    reader = await _approval_reader(db, principal)
+    return [await _run_dto(db, r, reader) for r in rows]
 
 
 class StartableAgentDTO(CamelModel):
@@ -528,15 +530,24 @@ def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStage
     return [_stage_dto(run, str(stage_id), "handoff") for stage_id in recorded]
 
 
-#: The closed states of an approval card a run view reports.
-_DECIDED = ("approved", "rejected", "expired")
+async def _approval_reader(db: DbSession, principal: Principal) -> HumanActor | None:
+    """The caller as an approvals reader, or None for a caller who is no
+    member (who then sees no decision details)."""
+    try:
+        member, scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError:
+        return None
+    if member is None:
+        return None
+    return HumanActor(principal=principal, member=member, scope=scope)
 
 
 async def _with_decisions(
-    db: DbSession, run: m.FlowRun, stages: list[FlowStageDTO]
+    db: DbSession, reader: HumanActor | None, stages: list[FlowStageDTO]
 ) -> list[FlowStageDTO]:
-    """Each closed approval stage with its card's decision, decider and note,
-    read for all of the run's cards in one query."""
+    """Each closed approval stage with how its card was decided, read for all
+    of the run's cards in one query, and only for the cards `reader` may see
+    in the approvals inbox. The stage's own status shows either way."""
     ids: dict[uuid.UUID, int] = {}
     for i, stage in enumerate(stages):
         if stage.kind == "approval" and stage.approval_id:
@@ -544,25 +555,12 @@ async def _with_decisions(
                 ids[uuid.UUID(stage.approval_id)] = i
             except ValueError:
                 continue
-    if not ids:
+    if not ids or reader is None:
         return stages
-    rows = await db.execute(
-        select(
-            m.ApprovalRequest.id,
-            m.ApprovalRequest.status,
-            m.ApprovalRequest.decided_at,
-            m.ApprovalRequest.reason,
-            m.OrgMember.display_name,
-        )
-        .outerjoin(m.OrgMember, m.OrgMember.id == m.ApprovalRequest.decided_by)
-        .where(
-            m.ApprovalRequest.tenant_id == run.tenant_id,
-            m.ApprovalRequest.id.in_(ids),
-            m.ApprovalRequest.status.in_(_DECIDED),
-        )
-    )
     out = list(stages)
-    for approval_id, decision, decided_at, reason, decider in rows:
+    for approval_id, decision, decided_at, reason, decider in await decided_flow_cards(
+        db, ids, actor=reader
+    ):
         i = ids[approval_id]
         out[i] = out[i].model_copy(
             update={
@@ -575,7 +573,8 @@ async def _with_decisions(
     return out
 
 
-async def _run_dto(db: DbSession, run: m.FlowRun) -> FlowRunDTO:
+async def _run_dto(db: DbSession, run: m.FlowRun, reader: HumanActor | None) -> FlowRunDTO:
+    """A run as `reader` (`_approval_reader`) sees it."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
     return FlowRunDTO(
         id=str(run.id),
@@ -586,5 +585,5 @@ async def _run_dto(db: DbSession, run: m.FlowRun) -> FlowRunDTO:
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
-        stages=await _with_decisions(db, run, _stage_dtos(run, version)),
+        stages=await _with_decisions(db, reader, _stage_dtos(run, version)),
     )

@@ -47,6 +47,7 @@ from sqlalchemy.orm import aliased
 
 from oc8.departments.repo import is_private_to, private_department_ids
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department
+from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -266,35 +267,20 @@ async def private_card(db: AsyncSession, row: ApprovalRequest, *, actor: Decisio
     )
 
 
-async def visible_approvals(
-    db: AsyncSession,
-    *,
-    actor: DecisionActor,
-    status: str,
-    department_id: uuid.UUID | None = None,
-    limit: int = DEFAULT_LIMIT,
-) -> list[ApprovalRequest]:
-    """The approvals this actor may see, newest first.
-
-    `actor` is keyword-only with no default for the same reason it is on
-    `decide_approval`: a caller that could omit it is a caller that lists the
-    whole tenant, and nothing would fail.
-
-    `department_id` INTERSECTS the scope and never widens it. It is a filter over
-    what you may already see -- the department picker an admin gets on the screen
-    -- so asking for somebody else's department returns nothing rather than 403,
-    because a 403 there would answer "does that department exist".
-    """
+def visible_to(
+    actor: DecisionActor, *, department_id: uuid.UUID | None = None
+) -> ColumnElement[bool]:
+    """The cards this actor may see, as a predicate over `approval_request`:
+    the one term `visible_approvals` and `decided_flow_cards` share. With
+    `department_id` it narrows to that department and never widens."""
     scope = actor.scope
-    stmt = select(ApprovalRequest).where(ApprovalRequest.status == status)
-
     # A member-owned card (`is_member_owned`) is its owner's alone, from any
     # seat or none, and nobody else's -- not the department it is filed in,
     # not the unrestricted. Every other approval follows the department term.
     mine = owned_by(actor.member.id)
     if department_id is not None:
         if not scope.may_view(department_id):
-            return []
+            return false()
         departmental: ColumnElement[bool] | None = ApprovalRequest.department_id == department_id
         # The department picker narrows to one department; the person's own
         # cards belong to none.
@@ -314,7 +300,62 @@ async def visible_approvals(
     # unrestricted branch, no department picker and no seat reaches it for
     # anybody else. The owner sees it through their own seat (`departmental`).
     others = and_(not_(_owned_clause()), not_(private_to_caller(scope)))
-    stmt = stmt.where(or_(mine, others if departmental is None else and_(others, departmental)))
+    return or_(mine, others if departmental is None else and_(others, departmental))
+
+
+#: How a flow's approval card can have closed.
+DECIDED_FLOW_STATUSES = ("approved", "rejected", "expired")
+
+
+async def decided_flow_cards(
+    db: AsyncSession, approval_ids: Collection[uuid.UUID], *, actor: DecisionActor
+) -> list[tuple[uuid.UUID, str, dt.datetime | None, str | None, str | None]]:
+    """How each of these closed cards was decided, for a flow run's view:
+    `(id, status, decided_at, reason, decider's display name)`, in one query,
+    only for the cards this actor may see (`visible_to`). Nothing else of a
+    card is read out."""
+    if not approval_ids:
+        return []
+    rows = await db.execute(
+        select(
+            ApprovalRequest.id,
+            ApprovalRequest.status,
+            ApprovalRequest.decided_at,
+            ApprovalRequest.reason,
+            OrgMember.display_name,
+        )
+        .outerjoin(OrgMember, OrgMember.id == ApprovalRequest.decided_by)
+        .where(
+            ApprovalRequest.id.in_(approval_ids),
+            ApprovalRequest.status.in_(DECIDED_FLOW_STATUSES),
+            visible_to(actor),
+        )
+    )
+    return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+
+async def visible_approvals(
+    db: AsyncSession,
+    *,
+    actor: DecisionActor,
+    status: str,
+    department_id: uuid.UUID | None = None,
+    limit: int = DEFAULT_LIMIT,
+) -> list[ApprovalRequest]:
+    """The approvals this actor may see, newest first.
+
+    `actor` is keyword-only with no default for the same reason it is on
+    `decide_approval`: a caller that could omit it is a caller that lists the
+    whole tenant, and nothing would fail.
+
+    `department_id` INTERSECTS the scope and never widens it. It is a filter over
+    what you may already see -- the department picker an admin gets on the screen
+    -- so asking for somebody else's department returns nothing rather than 403,
+    because a 403 there would answer "does that department exist".
+    """
+    stmt = select(ApprovalRequest).where(
+        ApprovalRequest.status == status, visible_to(actor, department_id=department_id)
+    )
 
     # `id` breaks the tie. `created_at` defaults to `now()`, which in Postgres is
     # TRANSACTION start time, so several approvals raised inside one request --

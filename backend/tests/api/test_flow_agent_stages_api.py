@@ -33,7 +33,7 @@ from tests.factories import _make_agent
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
-_ROLES = {"anna": "operator", "root": "org_admin"}
+_ROLES = {"anna": "operator", "bert": "operator", "root": "org_admin"}
 
 
 @dataclass(frozen=True)
@@ -404,6 +404,68 @@ async def test_run_dto_shows_how_approval_stages_were_decided(
     assert never["decidedBy"] is None
     assert never["decidedAt"] is None
     assert never["decisionNote"] is None
+
+
+async def test_run_dto_shows_a_decision_only_to_who_may_see_the_card(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.authz.permissions import SEAT_APPROVER
+
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        bert = m.OrgMember(
+            tenant_id=world.tenant,
+            subject="bert",
+            subject_uuid=subject_uuid_for("bert"),
+            display_name="Bert",
+        )
+        db.add(bert)
+        await db.flush()
+        # Bert approves for the stage's department; Anna (an operator) holds
+        # `flow:view` but no seat there and no `approval:view_any`.
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=world.tenant,
+                member_id=bert.id,
+                department_id=world.department,
+                seat_role=SEAT_APPROVER,
+            )
+        )
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _approval_stage("ok", world.department)))
+        started = await _start(client, world, pub["id"])
+        run = await _flow_run(app_session, world, started.json()["id"])
+        decided = await client.post(
+            f"/api/v1/approvals/{stage_state(run, 'ok')['approval_id']}/decision",
+            json={"decision": "reject", "reason": "Too expensive"},
+            headers=_h(world, "bert"),
+        )
+        assert decided.status_code == 200, decided.text
+        await flow_approval_stage.wait_idle()
+        seen = {}
+        for subject in ("anna", "bert", "root"):
+            got = await client.get(f"/api/v1/flow-runs/{run.id}", headers=_h(world, subject))
+            assert got.status_code == 200, got.text
+            (seen[subject],) = [s for s in got.json()["stages"] if s["id"] == "ok"]
+            listed = await client.get("/api/v1/flow-runs", headers=_h(world, subject))
+            assert listed.status_code == 200, listed.text
+            (in_list,) = [r for r in listed.json() if r["id"] == str(run.id)]
+            assert in_list["stages"][0] == seen[subject]
+    # The stage's status is the flow run's own and shows to every reader.
+    assert {s["status"] for s in seen.values()} == {"rejected"}
+    for subject in ("bert", "root"):
+        assert seen[subject]["decision"] == "rejected"
+        assert seen[subject]["decidedBy"] == "Bert"
+        assert seen[subject]["decidedAt"]
+        assert seen[subject]["decisionNote"] == "Too expensive"
+    # The card itself is not Anna's to read.
+    anna = seen["anna"]
+    assert (anna["decision"], anna["decidedBy"], anna["decidedAt"], anna["decisionNote"]) == (
+        None,
+        None,
+        None,
+        None,
+    )
 
 
 async def test_flow_list_names_the_current_version(app_session: AppSessionFactory) -> None:
