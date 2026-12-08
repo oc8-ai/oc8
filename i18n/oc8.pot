@@ -3596,6 +3596,9 @@ msgstr ""
 msgid "Install oc8"
 msgstr ""
 
+msgid "Install oc8 as an app: its own window, quick to reach from your dock or taskbar"
+msgstr ""
+
 msgid "Install oc8 on your phone to get notifications."
 msgstr ""
 
@@ -8202,6 +8205,9 @@ msgid "Use a backup code"
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."

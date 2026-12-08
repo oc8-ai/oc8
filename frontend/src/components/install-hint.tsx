@@ -1,8 +1,11 @@
-// A one-time hint on phones to put oc8 on the home screen, where it can send
-// notifications: on iOS how to (Share -> Add to Home Screen), elsewhere a
-// button for the browser's own install prompt when it offered one. Not when
-// already installed, not inside a frame (the Odoo embed), not once dismissed.
-import { Download, X } from "lucide-react";
+// A one-time hint to install oc8 as an app. On phones it puts oc8 on the home
+// screen, where it can send notifications: on iOS how to (Share -> Add to Home
+// Screen), elsewhere a button for the browser's own install prompt when it
+// offered one. On the desktop: that button in Chromium browsers, the steps
+// (File -> Add to Dock) in Safari 17+, nothing in Firefox. Not when already
+// installed, not inside a frame (the Odoo embed), not once dismissed (one
+// dismissal covers phone and desktop).
+import { AppWindow, Download, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -48,6 +51,17 @@ export function isIOS(): boolean {
   return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 }
 
+/** Safari 17+ on a Mac, which can add a site to the Dock. Chrome, Edge and
+ *  the like carry "Safari" in their user agent too, so they are ruled out, and
+ *  so is an iPad that reports itself as a Mac. */
+function isDesktopSafari(): boolean {
+  const ua = navigator.userAgent;
+  if (!/Macintosh/.test(ua) || navigator.maxTouchPoints > 1) return false;
+  if (/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/.test(ua)) return false;
+  const version = /Version\/(\d+)/.exec(ua);
+  return version !== null && /Safari\//.test(ua) && Number(version[1]) >= 17;
+}
+
 // The browser offers the prompt once per page load, often before the shell
 // mounts (on the sign-in page): caught as soon as this module loads.
 let offered: BeforeInstallPromptEvent | null = null;
@@ -59,22 +73,17 @@ function setOffered(event: BeforeInstallPromptEvent | null) {
 }
 
 /** Whether the hint could show here at all, apart from the prompt itself:
- *  a phone (the width `useIsMobile` calls one), not framed, not installed,
- *  not dismissed. */
+ *  on a phone or the desktop, not framed, not installed, not dismissed. A
+ *  browser that fires `beforeinstallprompt` is one the hint can offer it in. */
 function hintCanShow(): boolean {
-  return (
-    window.matchMedia?.("(max-width: 767px)").matches === true &&
-    !isFramed() &&
-    !isStandalone() &&
-    !wasDismissed()
-  );
+  return !isFramed() && !isStandalone() && !wasDismissed();
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("beforeinstallprompt", (event) => {
     // Held back only where our hint offers it in its place: everywhere else
-    // (wider screens, a frame, the installed app, after dismissal) the
-    // browser keeps its own install UI.
+    // (a frame, the installed app, after dismissal) the browser keeps its
+    // own install UI.
     if (!hintCanShow()) return;
     event.preventDefault();
     setOffered(event as BeforeInstallPromptEvent);
@@ -87,17 +96,23 @@ export function InstallHint({ className }: { className?: string }) {
   const isMobile = useIsMobile();
   const [dismissed, setDismissed] = useState(wasDismissed);
   const [prompt, setPrompt] = useState(() => offered);
+  // The server (and the first client render, to match it) cannot know the
+  // browser: nothing is shown, and nothing read from it, before mounting.
+  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
     listeners.add(setPrompt);
     return () => {
       listeners.delete(setPrompt);
     };
   }, []);
 
-  if (!isMobile || dismissed || isFramed() || isStandalone()) return null;
-  const ios = isIOS();
-  if (!ios && !prompt) return null;
+  if (!mounted || dismissed || isFramed() || isStandalone()) return null;
+  // Steps to follow (no install prompt exists there): iOS on a phone,
+  // Safari's Dock on a Mac. Otherwise the browser's prompt, or nothing.
+  const steps = isMobile ? isIOS() : !prompt && isDesktopSafari();
+  if (!steps && !prompt) return null;
 
   const dismiss = () => {
     rememberDismissed();
@@ -122,22 +137,34 @@ export function InstallHint({ className }: { className?: string }) {
     <aside
       aria-label={t("Install oc8", "oc8 installieren")}
       className={cn(
-        "flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm",
+        "flex gap-3 rounded-lg border border-primary/30 bg-primary/5 text-sm",
+        isMobile ? "items-start p-3" : "items-center px-3 py-2",
         className,
       )}
     >
+      {!isMobile && <AppWindow className="size-4 shrink-0 text-primary" aria-hidden />}
       <p className="min-w-0 flex-1 break-words">
-        {ios
-          ? t(
-              "Tap Share → Add to Home Screen to get notifications.",
-              "Tippe auf Teilen → Zum Home-Bildschirm, damit du Benachrichtigungen bekommst.",
-            )
-          : t(
-              "Install oc8 on your phone to get notifications.",
-              "Installiere oc8 auf deinem Handy, damit du Benachrichtigungen bekommst.",
-            )}
+        {isMobile
+          ? steps
+            ? t(
+                "Tap Share → Add to Home Screen to get notifications.",
+                "Tippe auf Teilen → Zum Home-Bildschirm, damit du Benachrichtigungen bekommst.",
+              )
+            : t(
+                "Install oc8 on your phone to get notifications.",
+                "Installiere oc8 auf deinem Handy, damit du Benachrichtigungen bekommst.",
+              )
+          : steps
+            ? t(
+                "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock.",
+                "Nutze oc8 als App – eigenes Fenster, schnell im Dock. Wähle Ablage → Zum Dock hinzufügen.",
+              )
+            : t(
+                "Install oc8 as an app: its own window, quick to reach from your dock or taskbar",
+                "Installiere oc8 als App – eigenes Fenster, schnell im Dock oder in der Taskleiste",
+              )}
       </p>
-      {!ios && (
+      {!steps && (
         <button
           type="button"
           onClick={() => void install()}
