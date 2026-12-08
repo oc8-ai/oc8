@@ -5099,7 +5099,7 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr ""
 
-msgid "Only published agents on a built-in runtime that you may start."
+msgid "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search."
 msgstr ""
 
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
@@ -6300,6 +6300,9 @@ msgid "Scripts in this preview are running."
 msgstr ""
 
 msgid "Search"
+msgstr ""
+
+msgid "Search agents"
 msgstr ""
 
 msgid "Search agents, departments, runs…"

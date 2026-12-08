@@ -63,7 +63,22 @@ const agents = [
 ];
 
 /** What `GET /flows/startable-agents` says this person may put in a stage. */
-const startable = [{ id: "a-ready", name: "Researcher" }];
+const startable = [
+  { id: "a-ready", name: "Researcher" },
+  { id: "a-writer", name: "Writer" },
+];
+
+/** The search and limit each `GET /flows/startable-agents` asked for. */
+function startableQueries(): { q: string | null; limit: string | null }[] {
+  return vi
+    .mocked(api.get)
+    .mock.calls.map(([p]) => String(p))
+    .filter((p) => p.startsWith("/flows/startable-agents"))
+    .map((p) => {
+      const params = new URL(p, "http://t").searchParams;
+      return { q: params.get("q"), limit: params.get("limit") };
+    });
+}
 
 function wrapper({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -89,7 +104,10 @@ beforeEach(() => {
   vi.mocked(api.post).mockReset();
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.startsWith("/agents?")) return { items: agents, totalCount: agents.length };
-    if (path === "/flows/startable-agents") return startable;
+    if (path.startsWith("/flows/startable-agents")) {
+      const q = (new URL(path, "http://t").searchParams.get("q") ?? "").toLowerCase();
+      return startable.filter((a) => a.name.toLowerCase().includes(q));
+    }
     throw new Error(`unexpected GET ${path}`);
   });
 });
@@ -109,20 +127,62 @@ describe("CreateFlowDialog: agent and approval stages", () => {
   it("offers only the agents the server says a stage may run", async () => {
     openDialog();
     // Not asked before there is an agent stage.
-    expect(api.get).not.toHaveBeenCalledWith("/flows/startable-agents");
+    expect(startableQueries()).toEqual([]);
     setKind(1, "Agent");
     const picker = screen.getByLabelText("Stage 1 agent");
     await waitFor(() => expect(within(picker).getByRole("option", { name: "Researcher" })));
     const names = within(picker)
       .getAllByRole("option")
       .map((o) => o.textContent);
-    expect(names).toEqual(["Select…", "Researcher"]);
+    expect(names).toEqual(["Select…", "Researcher", "Writer"]);
+    // The first page only, searched on the server.
+    expect(startableQueries()).toEqual([{ q: "", limit: "50" }]);
     // One request, no per-agent fan-out.
     expect(vi.mocked(api.get).mock.calls.every(([p]) => !String(p).includes("/batches"))).toBe(
       true,
     );
     expect(screen.getByLabelText("Stage 1 instruction")).toBeTruthy();
     expect(screen.getByLabelText("Result field 1 name")).toBeTruthy();
+  });
+
+  it("searches the agents on the server as one types, debounced", async () => {
+    openDialog();
+    setKind(1, "Agent");
+    const picker = screen.getByLabelText("Stage 1 agent");
+    await waitFor(() => within(picker).getByRole("option", { name: "Writer" }));
+    const search = screen.getByLabelText("Stage 1 agent search");
+    fireEvent.change(search, { target: { value: "w" } });
+    fireEvent.change(search, { target: { value: "wri" } });
+    await waitFor(() =>
+      expect(
+        within(picker)
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["Select…", "Writer"]),
+    );
+    // Only the settled text reached the server, never each keystroke.
+    expect(startableQueries()).toEqual([
+      { q: "", limit: "50" },
+      { q: "wri", limit: "50" },
+    ]);
+  });
+
+  it("keeps the chosen agent's name when a search no longer finds it", async () => {
+    openDialog();
+    setKind(1, "Agent");
+    const picker = screen.getByLabelText("Stage 1 agent") as HTMLSelectElement;
+    await waitFor(() => within(picker).getByRole("option", { name: "Researcher" }));
+    fireEvent.change(picker, { target: { value: "a-ready" } });
+    fireEvent.change(screen.getByLabelText("Stage 1 agent search"), {
+      target: { value: "wri" },
+    });
+    await waitFor(() => within(picker).getByRole("option", { name: "Writer" }));
+    expect(picker.value).toBe("a-ready");
+    expect(
+      within(picker)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["Select…", "Researcher", "Writer"]);
   });
 
   it("asks an approval stage for department, title, detail and expiry", () => {

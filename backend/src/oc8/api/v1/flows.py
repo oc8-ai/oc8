@@ -7,9 +7,9 @@ import datetime as dt
 import hashlib
 import json
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 
 from oc8 import models as m
@@ -339,16 +339,35 @@ class StartableAgentDTO(CamelModel):
     name: str
 
 
+#: How many candidates one round reads while filling a page: refused agents
+#: are skipped, so a page may take several rounds.
+_STARTABLE_BATCH = 100
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @router.get(
     "/flows/startable-agents",
     response_model=list[StartableAgentDTO],
     dependencies=[Depends(require_permission(perm(FLOW, MANAGE)))],
 )
-async def startable_agents(db: DbSession, principal: CurrentPrincipal) -> list[StartableAgentDTO]:
+async def startable_agents(
+    db: DbSession,
+    principal: CurrentPrincipal,
+    q: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[StartableAgentDTO]:
     """The agents the caller may put in an agent stage: what publishing a
     flow with them would admit (`_refuse_unreachable_agents`). Published, on
     a built-in runtime, and inside the caller's own start reach, computed
-    once from their live token role. Only flow authors need it."""
+    once from their live token role. Only flow authors need it.
+
+    By name, the first `limit` whose name contains `q` (case aside). The name
+    filter runs in SQL; reach and runtime are checked per candidate, so the
+    candidates are read in rounds until the page is full or none are left:
+    an agent the caller may not start never makes a page short."""
     member = await _caller_member(db, principal)
     if member is None:
         return []
@@ -357,23 +376,32 @@ async def startable_agents(db: DbSession, principal: CurrentPrincipal) -> list[S
         authority=await authority_for_member(db, member, token_role=principal.role),
         scope=await scope_for_member(db, member, token_role=principal.role),
     )
-    agents = (
-        await db.execute(
-            select(m.Agent)
-            .where(
-                m.Agent.tenant_id == principal.tenant_id,
-                m.Agent.deleted_at.is_(None),
-                m.Agent.is_tenant_assistant.is_(False),
-                m.Agent.current_version_id.is_not(None),
-            )
-            .order_by(m.Agent.name, m.Agent.id)
+    query = (
+        select(m.Agent)
+        .where(
+            m.Agent.tenant_id == principal.tenant_id,
+            m.Agent.deleted_at.is_(None),
+            m.Agent.is_tenant_assistant.is_(False),
+            m.Agent.current_version_id.is_not(None),
         )
-    ).scalars()
-    return [
-        StartableAgentDTO(id=str(agent.id), name=agent.name)
-        for agent in agents
-        if agent_runnable_in(reach, agent) and await runtime_supports_rehearsal(db, agent)
-    ]
+        .order_by(func.lower(m.Agent.name), m.Agent.name, m.Agent.id)
+    )
+    typed = q.strip()
+    if typed:
+        query = query.where(m.Agent.name.ilike(f"%{_escape_like(typed)}%", escape="\\"))
+    out: list[StartableAgentDTO] = []
+    offset = 0
+    while len(out) < limit:
+        batch = (await db.execute(query.offset(offset).limit(_STARTABLE_BATCH))).scalars().all()
+        for agent in batch:
+            if agent_runnable_in(reach, agent) and await runtime_supports_rehearsal(db, agent):
+                out.append(StartableAgentDTO(id=str(agent.id), name=agent.name))
+                if len(out) == limit:
+                    break
+        if len(batch) < _STARTABLE_BATCH:
+            break
+        offset += _STARTABLE_BATCH
+    return out
 
 
 @router.get(

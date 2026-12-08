@@ -38,7 +38,8 @@ export interface StageDraft {
   condition: string;
   // Every kind's body is kept, so switching the kind back loses nothing.
   handoff: { type: string; toDepartmentId: string; gate: string };
-  agent: { agentId: string; instruction: string; fields: ResultFieldDraft[] };
+  /** `name` is the chosen agent's, for the picker; only `agentId` is published. */
+  agent: { agentId: string; name: string; instruction: string; fields: ResultFieldDraft[] };
   approval: { departmentId: string; title: string; detail: string; expiresAfterHours: number };
 }
 
@@ -53,7 +54,7 @@ export function newStageDraft(id: string): StageDraft {
     joinAll: false,
     condition: "",
     handoff: { type: "work_item", toDepartmentId: "", gate: "auto" },
-    agent: { agentId: "", instruction: "", fields: [emptyResultField()] },
+    agent: { agentId: "", name: "", instruction: "", fields: [emptyResultField()] },
     approval: { departmentId: "", title: "", detail: "", expiresAfterHours: DEFAULT_EXPIRY_HOURS },
   };
 }

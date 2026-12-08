@@ -2,7 +2,7 @@
 // agents a flow's agent stage may run, the server's refusals in readable form,
 // and how a stage's status reads.
 
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "@/lib/api";
 import type { FlowStageStatus } from "@/lib/hooks";
 
@@ -13,18 +13,26 @@ export interface StartableAgent {
   name: string;
 }
 
+/** How many agents the picker shows: the first page, by name. */
+export const STARTABLE_AGENTS_PAGE = 50;
+
 /** The agents an agent stage may run, as the server decides it for this
  *  person (`GET /flows/startable-agents`): published, on a built-in runtime,
- *  inside their start reach. Only asked while `enabled`, i.e. while the form
- *  has an agent stage. */
-export function useFlowStartableAgents(enabled: boolean) {
-  const q = useQuery({
-    queryKey: ["flows", "startable-agents"],
-    queryFn: () => api.get<StartableAgent[]>("/flows/startable-agents"),
+ *  inside their start reach; the first page whose name contains `q`. Only
+ *  asked while `enabled`, i.e. while the form has an agent stage. */
+export function useFlowStartableAgents(q: string, enabled: boolean) {
+  const search = q.trim();
+  const query = useQuery({
+    queryKey: ["flows", "startable-agents", search],
+    queryFn: () =>
+      api.get<StartableAgent[]>(
+        `/flows/startable-agents?q=${encodeURIComponent(search)}&limit=${STARTABLE_AGENTS_PAGE}`,
+      ),
     enabled,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
   });
-  return { agents: q.data ?? [], isLoading: enabled && q.isLoading };
+  return { agents: query.data ?? [], isLoading: enabled && query.isLoading };
 }
 
 export interface FlowRefusal {

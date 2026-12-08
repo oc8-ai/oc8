@@ -27,6 +27,7 @@ import {
   type StageDraft,
 } from "@/components/flows/flow-draft";
 import { describeFlowRefusal, useFlowStartableAgents, type FlowRefusal } from "@/lib/flows";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { usePublishFlow, type FlowStageKind } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { RefusalAlert } from "@/components/flows/refusal-alert";
@@ -63,8 +64,8 @@ export function CreateFlowDialog({
   const [event, setEvent] = useState("work.requested");
   const [stages, setStages] = useState<StageDraft[]>([newStageDraft("handoff")]);
   const [refusal, setRefusal] = useState<FlowRefusal | null>(null);
-  const startable = useFlowStartableAgents(open && stages.some((s) => s.kind === "agent"));
-  const agentName = (id: string) => startable.agents.find((a) => a.id === id)?.name ?? id;
+  const agentName = (id: string) =>
+    stages.find((s) => s.agent.agentId === id && s.agent.name)?.agent.name ?? id;
 
   const patchStage = (i: number, next: StageDraft) =>
     setStages((all) => all.map((s, j) => (j === i ? next : s)));
@@ -142,8 +143,6 @@ export function CreateFlowDialog({
               stage={stage}
               stages={stages}
               departments={departments}
-              agents={startable.agents}
-              agentsLoading={startable.isLoading}
               onChange={(next) => patchStage(i, next)}
               onRemove={
                 stages.length > 1
@@ -220,8 +219,6 @@ function StageEditor({
   stage,
   stages,
   departments,
-  agents,
-  agentsLoading,
   onChange,
   onRemove,
 }: {
@@ -229,8 +226,6 @@ function StageEditor({
   stage: StageDraft;
   stages: StageDraft[];
   departments: Option[];
-  agents: Option[];
-  agentsLoading: boolean;
   onChange: (next: StageDraft) => void;
   onRemove?: () => void;
 }) {
@@ -378,30 +373,21 @@ function StageEditor({
 
       {stage.kind === "agent" && (
         <>
-          <label className="grid gap-1.5">
+          <div className="grid gap-1.5">
             <span>{t("Agent", "Agent")}</span>
-            <select
-              aria-label={label("agent", "Agent")}
-              value={stage.agent.agentId}
-              onChange={(e) => set("agent", { agentId: e.target.value })}
-              className={FIELD}
-            >
-              <option value="">
-                {agentsLoading ? t("Loading…", "Lädt…") : t("Select…", "Auswählen…")}
-              </option>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
+            <AgentPicker
+              label={label}
+              agentId={stage.agent.agentId}
+              agentName={stage.agent.name}
+              onChange={(agentId, name) => set("agent", { agentId, name })}
+            />
             <span className="text-[11px] text-muted-foreground">
               {t(
-                "Only published agents on a built-in runtime that you may start.",
-                "Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst.",
+                "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search.",
+                "Nur veröffentlichte Agenten mit eingebauter Laufzeit, die du starten darfst. Die ersten 50 nach Name; tippe, um zu suchen.",
               )}
             </span>
-          </label>
+          </div>
           <label className="grid gap-1.5">
             <span>{t("Instruction", "Anweisung")}</span>
             <textarea
@@ -625,6 +611,61 @@ function Placeholders({
       >
         {insertLabel}
       </button>
+    </div>
+  );
+}
+
+/** How long the agent search waits for typing to settle before asking. */
+const SEARCH_DEBOUNCE_MS = 250;
+
+/** An agent stage's agent: a search box over the server's list of the agents
+ *  this person may start (the first page by name), and the choice. The
+ *  chosen agent stays listed by name while a search no longer finds it. */
+function AgentPicker({
+  label,
+  agentId,
+  agentName,
+  onChange,
+}: {
+  label: Tr;
+  agentId: string;
+  agentName: string;
+  onChange: (agentId: string, name: string) => void;
+}) {
+  const t = useT();
+  const [search, setSearch] = useState("");
+  const startable = useFlowStartableAgents(useDebouncedValue(search, SEARCH_DEBOUNCE_MS), true);
+  const options =
+    agentId && !startable.agents.some((a) => a.id === agentId)
+      ? [{ id: agentId, name: agentName || agentId }, ...startable.agents]
+      : startable.agents;
+  return (
+    <div className="grid gap-1.5">
+      <input
+        type="search"
+        aria-label={label("agent search", "Agentensuche")}
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder={t("Search agents", "Agenten suchen")}
+        className={FIELD}
+      />
+      <select
+        aria-label={label("agent", "Agent")}
+        value={agentId}
+        onChange={(e) =>
+          onChange(e.target.value, options.find((a) => a.id === e.target.value)?.name ?? "")
+        }
+        className={FIELD}
+      >
+        <option value="">
+          {startable.isLoading ? t("Loading…", "Lädt…") : t("Select…", "Auswählen…")}
+        </option>
+        {options.map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.name}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }

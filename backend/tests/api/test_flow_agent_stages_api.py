@@ -403,6 +403,75 @@ async def test_startable_agents_lists_only_what_a_stage_may_run(
     assert refused.status_code == 403, refused.text
 
 
+async def _published_agents(
+    app_session: AppSessionFactory, world: _World, department: uuid.UUID, *names: str
+) -> None:
+    from oc8.agents.versioning import publish_version
+
+    async with app_session(world.tenant) as db:
+        for name in names:
+            agent = m.Agent(tenant_id=world.tenant, department_id=department, name=name)
+            agent.status = "idle"
+            db.add(agent)
+            await db.flush()
+            await publish_version(db, agent, origin="system")
+
+
+async def _startable(client: AsyncClient, world: _World, query: str = "") -> list[str]:
+    got = await client.get(f"/api/v1/flows/startable-agents{query}", headers=_h(world, "root"))
+    assert got.status_code == 200, got.text
+    return [a["name"] for a in got.json()]
+
+
+async def test_startable_agents_searches_by_name_in_order(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    await _published_agents(app_session, world, world.department, "Writer", "rate checker")
+    async with _http() as client:
+        everyone = await _startable(client, world)
+        matched = await _startable(client, world, "?q=RATE")
+        literal = await _startable(client, world, "?q=%25")
+    # Ordered by name, case aside; Pia (Anna's personal agent) is out of
+    # root's reach.
+    assert everyone == ["rate checker", "Rater", "Writer"]
+    # A case-insensitive name contains.
+    assert matched == ["rate checker", "Rater"]
+    # A `%` is a character to look for, not a wildcard.
+    assert literal == []
+
+
+async def test_startable_agents_honours_and_caps_the_limit(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    await _published_agents(app_session, world, world.department, *(f"B{i:03}" for i in range(4)))
+    async with _http() as client:
+        two = await _startable(client, world, "?limit=2")
+        too_many = await client.get(
+            "/api/v1/flows/startable-agents?limit=201", headers=_h(world, "root")
+        )
+        most = await _startable(client, world, "?limit=200")
+    assert two == ["B000", "B001"]
+    assert too_many.status_code == 422, too_many.text
+    assert most == ["B000", "B001", "B002", "B003", "Rater"]
+
+
+async def test_startable_agents_refused_ones_never_shorten_a_page(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    # Sorted ahead of every startable agent: many Root may not start (Anna's
+    # personal department), then the startable ones.
+    await _published_agents(app_session, world, world.personal, *(f"A{i:03}" for i in range(120)))
+    await _published_agents(app_session, world, world.department, "C1", "C2", "C3")
+    async with _http() as client:
+        page = await _startable(client, world, "?limit=3")
+        searched = await _startable(client, world, "?q=c&limit=2")
+    assert page == ["C1", "C2", "C3"]
+    assert searched == ["C1", "C2"]
+
+
 async def test_tenant_assistant_is_never_an_agent_stage(
     app_session: AppSessionFactory,
 ) -> None:

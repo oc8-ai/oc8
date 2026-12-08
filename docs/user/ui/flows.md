@@ -101,7 +101,9 @@ draft    agent     after: [finance.approved, finance.skipped]
 1. Open **Flows**; create a flow or open an existing one.
 2. Add stages: pick the kind, then fill in the handoff, or the agent,
    instruction and result fields, or the department and question. The agent
-   list only shows agents you may start yourself.
+   list only shows agents you may start yourself: the first 50 by name. Type
+   in the search box above it to find others by name; the agent you picked
+   stays selected while you search.
 3. Say when each stage starts (`after` or `after_all`) and add a condition if
    needed.
 4. **Start run.** Fill in the start data. If you may not start one of the
