@@ -557,18 +557,13 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-_NAMED = re.compile(r"(.*) <([^<>]*)>")
-
-
 def _resource_key(text: str) -> str:
-    """What binds a room or resource: as shown, spacing aside but not case
-    (the approval card shows it exactly). A CalDAV room is shown as
-    `name <address>` and bound by its address only, so a renamed room is the
-    same room. A JMAP room has no address that is shown and is bound by its
-    name (its label): two rooms of one name are counted, not told apart."""
-    spaced = " ".join(text.split())
-    named = _NAMED.fullmatch(spaced)
-    return named.group(2).strip() if named else spaced
+    """What binds a room or resource: its whole shown text (over CalDAV
+    `name <address>`, over JMAP its label), spacing aside but not case, as
+    the approval card shows exactly what the call gives. A renamed room is
+    refused, so a card cannot name a room the server calls otherwise. Two
+    JMAP rooms with one label are counted, not told apart."""
+    return " ".join(text.split())
 
 
 def _same_resources(event: Event, given: Sequence[str]) -> bool:

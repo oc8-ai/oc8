@@ -662,13 +662,20 @@ def test_a_write_must_name_the_rooms_it_reaches(
 
 
 @pytest.mark.parametrize("write", ["update", "cancel"])
-def test_a_caldav_room_is_bound_by_its_address_not_its_name(
-    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav, write: str
+def test_a_caldav_room_is_bound_by_its_name_and_its_address(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, write: str
 ) -> None:
-    renamed = ROOM.replace("CN=Room 7", "CN=Board room")
+    # The card shows what the call gives: a name the server does not have
+    # must not pass for the room at that address.
+    renamed = ROOM.replace("CN=Room 7", "CN=CEO office")
     caldav.add(PERSONAL + "m.ics", meeting(renamed))
     call = update if write == "update" else cancel
-    call(calendar, cal_account, caldav, resources=[ROOM_7])
+    for given in (ROOM_7, "urn:uuid:5a1c-room-7", "Small room <urn:uuid:5a1c-room-7>"):
+        with pytest.raises(mailbox.MailError, match="resources differ") as caught:
+            call(calendar, cal_account, caldav, resources=[given])
+    assert 'resources ["CEO office <urn:uuid:5a1c-room-7>"]' in str(caught.value)
+    assert puts(caldav) == []
+    call(calendar, cal_account, caldav, resources=["CEO office <urn:uuid:5a1c-room-7>"])
     assert len(puts(caldav)) == 1
 
 

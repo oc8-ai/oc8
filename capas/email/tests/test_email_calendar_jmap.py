@@ -600,6 +600,26 @@ def test_a_changed_room_set_refuses_the_write(
 
 
 @pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_jmap_room_is_bound_by_its_whole_label(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    write: str,
+) -> None:
+    event = plain_meeting()
+    event["participants"]["room"] = _room("CEO office <urn:uuid:x>", "urn:uuid:x")
+    fake.put("E1", event)
+    for given in ("Small room <urn:uuid:x>", "urn:uuid:x"):
+        with pytest.raises(mailbox.MailError, match="resources differ"):
+            _write(calendar, acct, g, write, [given])
+    assert fake.sets() == []
+    _write(calendar, acct, g, write, ["CEO office <urn:uuid:x>"])
+    assert len(fake.sets()) == 1
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
 def test_a_room_that_cannot_be_shown_refuses_the_write(
     calendar: ModuleType,
     mailbox: ModuleType,

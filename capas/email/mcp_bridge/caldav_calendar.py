@@ -73,7 +73,7 @@ def _plain_href(href: str) -> bool:
 def _resource(prop: ical.Prop) -> str:
     """How a room or other non-mail attendee is shown: `name <address>`,
     both cleaned, or its address alone without a name. A write binds the
-    address only (`calendar._resource_key`)."""
+    whole of it, name and address (`calendar._resource_key`)."""
     address = one_line(prop.value)
     name = one_line((prop.params.get("CN") or [""])[0], 200).replace("<", "").replace(">", "")
     name = " ".join(name.split())
