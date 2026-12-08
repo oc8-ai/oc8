@@ -60,6 +60,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -668,6 +669,7 @@ async def transcribe(
     agent_id: uuid.UUID | None = None,
     department_id: uuid.UUID | None = None,
     duration_s: float | None = None,
+    release_db: bool = False,
 ) -> SpeechText:
     """The person's own words, as text. Dictation is like typing, so it is
     allowed whatever the chat holds; only the text comes back. Callers go
@@ -678,7 +680,12 @@ async def transcribe(
     duration, else the size at 16 kbit/s; never below the platform's). Settled
     after it to the charge: the duration the provider reports (finite, capped
     at `MAX_REPORTED_SECONDS`), rounded up; without one, `unreported_charge`.
-    One call per member at a time (`TranscriptionInProgress`)."""
+    One call per member at a time (`TranscriptionInProgress`).
+
+    `release_db`: `db` holds nothing but these reads (a background job's own
+    session), so its transaction is committed before the call -- no
+    connection is held while the provider works -- and its tenant is bound
+    again afterwards, for the caller's audit."""
     cfg = await _model_for(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT)
     provider, adapter = await _admit(db, tenant_id=tenant_id, cfg=cfg, department_id=department_id)
     size = _size(audio)
@@ -686,15 +693,68 @@ async def transcribe(
         estimate = estimate_seconds(size, content_type, duration_s, data=data)
         fallback = unreported_charge(size, content_type, duration_s, data=data)
     reserved = max(1, math.ceil(estimate))
+    limit = await _limit(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT)
+    if release_db:
+        await db.commit()
+    try:
+        result, reported = await _call(
+            tenant_id=tenant_id,
+            member_id=member_id,
+            agent_id=agent_id,
+            department_id=department_id,
+            provider=provider,
+            adapter=adapter,
+            model=cfg.model,
+            audio=audio,
+            content_type=content_type,
+            language=language,
+            limit=limit,
+            reserved=reserved,
+            fallback=fallback,
+        )
+    finally:
+        if release_db:
+            await db.execute(
+                sql_text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+            )
+    return SpeechText(
+        text=result.text,
+        seconds=reported,
+        provider=provider,
+        model=cfg.model,
+        usage=result.usage,
+        reserved_seconds=reserved,
+    )
+
+
+async def _call(
+    *,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID | None,
+    agent_id: uuid.UUID | None,
+    department_id: uuid.UUID | None,
+    provider: str,
+    adapter: _SpeechAdapter,
+    model: str,
+    audio: bytes | io.BytesIO,
+    content_type: str,
+    language: str | None,
+    limit: int,
+    reserved: int,
+    fallback: int,
+) -> tuple[Transcript, float]:
+    """The member's slot, the reservation, the provider call and the
+    settlement; returns the transcript and its valid reported seconds. Uses
+    sessions of its own only."""
     async with _one_at_a_time(tenant_id, member_id):
         reserved_at = await _reserve(
             tenant_id=tenant_id,
             member_id=member_id,
             capability=SPEECH_TO_TEXT,
-            limit=await _limit(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT),
+            limit=limit,
             units=reserved,
             provider=provider,
-            model=cfg.model,
+            model=model,
             agent_id=agent_id,
             department_id=department_id,
         )
@@ -703,7 +763,7 @@ async def transcribe(
         try:
             async with asyncio.timeout(PROVIDER_DEADLINE_S):
                 result = await adapter.transcribe(
-                    audio, model=cfg.model, content_type=content_type, language=language
+                    audio, model=model, content_type=content_type, language=language
                 )
         except TimeoutError as exc:
             raise httpx.ReadTimeout(
@@ -714,7 +774,7 @@ async def transcribe(
         await _settle(
             tenant_id=tenant_id,
             provider=provider,
-            model=cfg.model,
+            model=model,
             usage=result.usage,
             units=charged - reserved,
             reserved_at=reserved_at,
@@ -722,14 +782,7 @@ async def transcribe(
             agent_id=agent_id,
             department_id=department_id,
         )
-    return SpeechText(
-        text=result.text,
-        seconds=reported,
-        provider=provider,
-        model=cfg.model,
-        usage=result.usage,
-        reserved_seconds=reserved,
-    )
+    return result, reported
 
 
 def _is_silence(result: SpeechText) -> bool:
@@ -752,6 +805,7 @@ async def transcribe_incoming(
     language: str | None = None,
     audit_resource: Mapping[str, Any] | None = None,
     principal: Principal | None = None,
+    release_db: bool = False,
 ) -> SpeechText:
     """The one way audio becomes text, whatever it came from: chat dictation,
     a channel's voice message, an uploaded audio file. Core knows only the
@@ -765,7 +819,8 @@ async def transcribe_incoming(
     duration is far above the reservation; the caller commits. A transcript
     with no words (`NoSpeech`) is audited and charged too; the caller should
     still commit `db` for its event. `audit_resource` adds the caller's own
-    keys (a chat session, a channel) to both events."""
+    keys (a chat session, a channel) to both events. `release_db` as for
+    `transcribe`."""
     if origin not in ORIGINS:
         raise ValueError(f"unknown transcription origin {origin!r}")
     content_type = _media_type(mime)
@@ -786,6 +841,7 @@ async def transcribe_incoming(
         agent_id=agent_id,
         department_id=department_id,
         duration_s=duration_s,
+        release_db=release_db,
     )
     silence = _is_silence(result)
     from oc8.audit import append_event

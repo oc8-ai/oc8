@@ -110,10 +110,38 @@ class ChannelLink:
 class ChannelFreeText:
     """Somebody sent the bot an ordinary message -- not a link code, not a
     decision button tap. Authorization and routing happen entirely in
-    oc8.channels.dispatch; this module only describes what was received."""
+    oc8.channels.dispatch; this module only describes what was received.
+
+    A voice message carries `audio_ref` and may have empty `text`: core
+    fetches and transcribes it in the background, and only for a linked
+    member (`oc8.channels.voice_job`). `external_message_id` is the platform's
+    id of the message, unique within the channel (e.g. Telegram's chat id and
+    message id): a retried delivery of the same message carries the same one,
+    which is what keeps a voice message from being transcribed twice."""
 
     text: str
     external_id: str
+    external_message_id: str | None = None
+    audio_ref: ChannelAudioRef | None = None
+
+
+@dataclass(frozen=True)
+class ChannelAudioRef:
+    """A platform's reference to a voice message's audio -- never the bytes.
+
+    `duration_s` is what the sender's app stated and only a hint for the
+    reservation; `size` lets core refuse an oversized file without
+    downloading it. Fetched through the channel's optional `fetch_audio`."""
+
+    file_id: str
+    mime: str
+    duration_s: float | None = None
+    size: int | None = None
+
+
+class ChannelAudioTooLarge(ValueError):
+    """Raised by a channel's `fetch_audio` when the audio is above the
+    `max_bytes` core asked for, or above the platform's own download limit."""
 
 
 @dataclass(frozen=True)

@@ -162,22 +162,25 @@ def _reset_realtime_bus() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_queue_singletons() -> Iterator[None]:
-    """Same hazard as `_reset_realtime_bus`: `get_run_queue()` and
-    `get_ingestion_queue()` are lazy module-global singletons that capture a
+    """Same hazard as `_reset_realtime_bus`: `get_run_queue()`,
+    `get_ingestion_queue()` and `get_voice_queue()` are lazy module-global singletons that capture a
     redis client bound to the event loop (and settings) of first use. Across the
     full suite a queue-driving test that does NOT request `redis_url` can create
     the singleton against a stale client / a since-closed event loop, breaking a
-    later test with `RuntimeError: Event loop is closed`. Reset both around every
+    later test with `RuntimeError: Event loop is closed`. Reset them around every
     test so each rebuilds from the settings/loop active in THAT test. Production
     is one process with a stable loop, so it is unaffected."""
+    import oc8.channels.voice_job as voice_mod
     import oc8.knowledge.worker as ingest_mod
     import oc8.runtime.queue as queue_mod
 
     queue_mod._queue = None
     ingest_mod._queue = None
+    voice_mod._queue = None
     yield
     queue_mod._queue = None
     ingest_mod._queue = None
+    voice_mod._queue = None
 
 
 @pytest.fixture(autouse=True)

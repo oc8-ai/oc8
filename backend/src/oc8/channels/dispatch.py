@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -536,34 +537,91 @@ async def bind_from_free_text(
     refused" from "revoked", because all of those still get the identical
     `REFUSED` sentence. What changes is only that a total stranger is not
     answered at all.
-    """
-    from oc8.agent.assistant import get_or_create_assistant
-    from oc8.authz.permissions import COPILOT, MANAGE, perm
-    from oc8.chat.service import _SECRET_REFUSAL, create_session, list_sessions, send_message
 
-    bound = await binding.resolve(
-        db, tenant_id=tenant_id, channel=channel, external_id=text.external_id
+    A voice message (`text.audio_ref`) is authorized exactly like typed text
+    and then only queued (`oc8.channels.voice_job`): the webhook and the
+    poller never download or transcribe. The job goes on through
+    `continue_free_text` with the transcript. A channel without
+    `fetch_audio` cannot be asked for the audio, so its voice messages are
+    ignored.
+    """
+    if text.audio_ref is not None and getattr(impl, "fetch_audio", None) is None:
+        if not text.text.strip():
+            logger.info("ignoring a voice message on %s: the channel cannot fetch audio", channel)
+            return
+        text = replace(text, audio_ref=None)
+    member = await authorized_member(
+        db, impl, tenant_id=tenant_id, channel=channel, external_id=text.external_id
     )
+    if member is None:
+        return
+    if text.audio_ref is not None:
+        from oc8.channels.voice_job import NOT_QUEUED, enqueue_channel_voice
+
+        try:
+            await enqueue_channel_voice(
+                tenant_id=tenant_id,
+                channel=channel,
+                external_id=text.external_id,
+                external_message_id=text.external_message_id,
+                ref=text.audio_ref,
+            )
+        except Exception as exc:
+            # Said, not raised: a poll batch that raised would be handled again.
+            logger.warning("could not queue a voice message on %s: %s", channel, type(exc).__name__)
+            await tell_sender(impl, text.external_id, NOT_QUEUED)
+        return
+    await continue_free_text(
+        db, impl, tenant_id=tenant_id, channel=channel, member=member, text=text
+    )
+
+
+async def authorized_member(
+    db: AsyncSession, impl: Any, *, tenant_id: uuid.UUID, channel: str, external_id: str
+) -> m.OrgMember | None:
+    """The linked member who may talk to the Assistant from this account, or
+    None -- after telling a once-linked sender `REFUSED`, and telling a total
+    stranger nothing (`bind_from_free_text`'s docstring says why)."""
+    from oc8.authz.permissions import COPILOT, MANAGE, perm
+
+    bound = await binding.resolve(db, tenant_id=tenant_id, channel=channel, external_id=external_id)
     if bound is None or bound.member_id is None:
         if not await binding.has_ever_been_bound(
-            db, tenant_id=tenant_id, channel=channel, external_id=text.external_id
+            db, tenant_id=tenant_id, channel=channel, external_id=external_id
         ):
             logger.info(
                 "dropping free text on %s from an account with no binding in tenant %s",
                 channel,
                 tenant_id,
             )
-            return
-        await tell_sender(impl, text.external_id, REFUSED)
-        return
+            return None
+        await tell_sender(impl, external_id, REFUSED)
+        return None
     member = await db.get(m.OrgMember, bound.member_id)
     if (
         member is None
         or member.deleted_at is not None
         or not await _member_has_permission(db, member=member, permission=perm(COPILOT, MANAGE))
     ):
-        await tell_sender(impl, text.external_id, REFUSED)
-        return
+        await tell_sender(impl, external_id, REFUSED)
+        return None
+    return member
+
+
+async def continue_free_text(
+    db: AsyncSession,
+    impl: Any,
+    *,
+    tenant_id: uuid.UUID,
+    channel: str,
+    member: m.OrgMember,
+    text: ChannelFreeText,
+) -> None:
+    """An authorized member's words -- typed, or a voice message's transcript
+    -- into their chat: the parked question they answer, the running turn
+    they steer, else a new turn with the tenant Assistant."""
+    from oc8.agent.assistant import get_or_create_assistant
+    from oc8.chat.service import _SECRET_REFUSAL, create_session, list_sessions, send_message
 
     if await _answer_parked_question(
         db, impl, tenant_id=tenant_id, channel=channel, member=member, text=text

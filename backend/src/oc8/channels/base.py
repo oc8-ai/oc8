@@ -85,8 +85,26 @@ class ApprovalChannel(Protocol):
         None for everything that is genuinely not one of ours -- a delivery
         receipt, an edited-message event, a platform's own housekeeping.
         Returning None is normal and must never be an error.
+
+        A voice message is a `ChannelFreeText` with an `audio_ref` (a platform
+        file reference, no bytes) and its `external_message_id`. Parsing stays
+        synchronous and downloads nothing.
         """
         ...
+
+    # Optional, duck-typed like `say` and `poll` (not a Protocol member, so a
+    # channel without it still satisfies `ApprovalChannel`):
+    #
+    #     async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes
+    #
+    # The audio behind a voice message's `audio_ref`. Core calls it only from
+    # the background voice job (`oc8.channels.voice_job`), and only after the
+    # sender resolved to a linked member holding the permission typed text
+    # needs -- a stranger never causes a download. `config` is core's limits
+    # for this download: `max_bytes`, the most core transcribes; raise
+    # `ChannelAudioTooLarge` above it (or above the platform's own limit)
+    # without downloading the rest. Any other exception is "could not fetch".
+    # A channel without it keeps working: its voice messages are ignored.
 
 
 #: How core asks a plugin for a channel. The mapping is the installation's own

@@ -184,6 +184,7 @@ def main() -> None:
 
         asyncio.run(run_seed(reset=args.reset))
     elif args.command == "worker":
+        from oc8.channels.voice_job import get_voice_queue, run_channel_voice
         from oc8.knowledge.worker import get_ingestion_queue, ingest_job, recover_ingestion
         from oc8.runtime.queue import get_run_queue
         from oc8.runtime.worker import run_worker
@@ -199,6 +200,11 @@ def main() -> None:
             await asyncio.gather(
                 run_worker(get_run_queue(), housekeeping=run_worker_housekeeping),
                 run_worker(get_ingestion_queue(), handler=ingest_job, recovery=recover_ingestion),
+                # A channel's voice messages (`oc8.channels.voice_job`): a
+                # reclaimed entry goes through the same claim, so it runs once.
+                run_worker(
+                    get_voice_queue(), handler=run_channel_voice, recovery=run_channel_voice
+                ),
             )
 
         asyncio.run(_run_both())
