@@ -3098,6 +3098,9 @@ msgstr ""
 msgid "Expired"
 msgstr ""
 
+msgid "Expired: nobody decided in time"
+msgstr ""
+
 msgid "Expires"
 msgstr ""
 

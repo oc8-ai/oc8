@@ -429,6 +429,10 @@ const stage = (over: Partial<FlowStageDTO>): FlowStageDTO => ({
   afterAll: null,
   condition: null,
   firedAt: null,
+  decision: null,
+  decidedBy: null,
+  decidedAt: null,
+  decisionNote: null,
   ...over,
 });
 
@@ -515,6 +519,63 @@ describe("FlowRunStages", () => {
       within(screen.getByTestId("run-stage-ok")).getByRole("button", { name: "Open in My work" }),
     );
     expect(screen.getByTestId("my-work").textContent).toBe("ap1");
+  });
+
+  it("shows who decided an approval stage, when, and their note", () => {
+    const at = "2026-12-07T10:30:00+00:00";
+    render(
+      <FlowRunStages
+        stages={[
+          stage({
+            id: "yes",
+            kind: "approval",
+            status: "approved",
+            approvalId: "ap1",
+            decision: "approved",
+            decidedBy: "Root",
+            decidedAt: at,
+            decisionNote: "Budget is fine",
+          }),
+          stage({
+            id: "no",
+            kind: "approval",
+            status: "rejected",
+            approvalId: "ap2",
+            decision: "rejected",
+            decidedBy: "Anna",
+            decidedAt: at,
+          }),
+          stage({
+            id: "late",
+            kind: "approval",
+            status: "rejected",
+            approvalId: "ap3",
+            decision: "expired",
+            decidedAt: at,
+          }),
+        ]}
+        runStatus="rejected"
+        agentName={(id) => id}
+      />,
+      { wrapper },
+    );
+    const yes = screen.getByTestId("run-stage-yes");
+    expect(within(yes).getByText(/Approved by Root/)).toBeTruthy();
+    expect(within(yes).getByText("“Budget is fine”")).toBeTruthy();
+    const when = yes.querySelector("time");
+    expect(when?.getAttribute("dateTime")).toBe(at);
+    expect(when?.textContent).toBe(new Date(at).toLocaleString());
+    expect(within(screen.getByTestId("run-stage-no")).getByText(/Rejected by Anna/)).toBeTruthy();
+    const late = screen.getByTestId("run-stage-late");
+    expect(within(late).getByText(/Expired: nobody decided in time/)).toBeTruthy();
+    // Read-only: a closed card is not offered in My work.
+    for (const id of ["yes", "no", "late"]) {
+      expect(
+        within(screen.getByTestId(`run-stage-${id}`)).queryByRole("button", {
+          name: "Open in My work",
+        }),
+      ).toBeNull();
+    }
   });
 
   it("points a handoff waiting for its gate at My work", () => {

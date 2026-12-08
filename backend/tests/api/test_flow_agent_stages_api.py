@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -351,6 +351,59 @@ async def test_run_dto_lists_stage_states_and_results(app_session: AppSessionFac
     assert stages["later"]["result"] is None
     assert got.json()["status"] == "running"
     assert got.json()["startedBy"] == str(world.root)
+
+
+async def test_run_dto_shows_how_approval_stages_were_decided(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    spec = _spec(
+        world,
+        _approval_stage("yes", world.department),
+        _approval_stage("late", world.department),
+        _approval_stage("never", world.department, after="yes.rejected"),
+    )
+    async with _http() as client:
+        pub = await _publish(client, world, spec)
+        started = await _start(client, world, pub["id"])
+        run = await _flow_run(app_session, world, started.json()["id"])
+        decided = await client.post(
+            f"/api/v1/approvals/{stage_state(run, 'yes')['approval_id']}/decision",
+            json={"decision": "approve", "reason": "Budget is fine"},
+            headers=_h(world, "root"),
+        )
+        assert decided.status_code == 200, decided.text
+        await flow_approval_stage.wait_idle()
+        late_id = uuid.UUID(stage_state(run, "late")["approval_id"])
+        async with app_session(world.tenant) as db:
+            await db.execute(
+                update(m.ApprovalRequest)
+                .where(m.ApprovalRequest.id == late_id)
+                .values(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+            )
+        async with app_session(world.tenant) as db:
+            await flow_approval_stage.expire_due_flow_approvals(db)
+        await flow_approval_stage.wait_idle()
+        got = await client.get(f"/api/v1/flow-runs/{run.id}", headers=_h(world, "root"))
+    assert got.status_code == 200, got.text
+    stages = {s["id"]: s for s in got.json()["stages"]}
+    yes, late, never = stages["yes"], stages["late"], stages["never"]
+    assert yes["status"] == "approved"
+    assert yes["decision"] == "approved"
+    assert yes["decidedBy"] == "Root"
+    assert yes["decidedAt"]
+    assert yes["decisionNote"] == "Budget is fine"
+    # Nobody decided an expired card: it ran out, and the stage reads rejected.
+    assert late["status"] == "rejected"
+    assert late["decision"] == "expired"
+    assert late["decidedBy"] is None
+    assert late["decidedAt"]
+    assert late["decisionNote"] is None
+    # A stage that never raised a card says nothing of a decision.
+    assert never["decision"] is None
+    assert never["decidedBy"] is None
+    assert never["decidedAt"] is None
+    assert never["decisionNote"] is None
 
 
 async def test_flow_list_names_the_current_version(app_session: AppSessionFactory) -> None:

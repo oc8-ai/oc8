@@ -2809,6 +2809,12 @@ export interface FlowStageDTO {
   afterAll: string[] | null;
   condition: string | null;
   firedAt: string | null;
+  /** An approval stage's closed card: how it closed, who decided (a display
+   *  name; null for an expiry), when, and the decider's note. */
+  decision: "approved" | "rejected" | "expired" | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
 }
 
 export interface FlowRunDTO {

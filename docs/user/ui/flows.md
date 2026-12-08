@@ -109,7 +109,11 @@ draft    agent     after: [finance.approved, finance.skipped]
 4. **Start run.** Fill in the start data. If you may not start one of the
    agents, nothing starts and the message names it.
 5. Open the run to follow it live. The **run view** lists every stage with its
-   kind, status and result, and links to its agent run or approval card.
+   kind, status and result, and links to its agent run or, while it waits,
+   its approval card in My work. Once an approval stage is decided, the run
+   view shows who approved or rejected it, when, and their note; an expired
+   card says nobody decided in time. A decided card is no longer in My work,
+   so the run view is where you read the decision.
 6. **Cancel run** on a run that should stop: its open handoffs are rejected,
    open approval cards are closed, and agent runs are asked to stop (a run
    waiting for an answer or approval stops too). Completed stages stay. Needs

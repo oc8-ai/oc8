@@ -65,6 +65,13 @@ class FlowStageDTO(CamelModel):
     after: str | list[str] | None = None
     after_all: list[str] | None = None
     condition: str | None = None
+    #: An approval stage's card once it is closed: `approved`, `rejected` or
+    #: `expired`, who decided (a display name; none for an expiry), when,
+    #: and the note the decider wrote. Nothing more of the card.
+    decision: str | None = None
+    decided_by: str | None = None
+    decided_at: str | None = None
+    decision_note: str | None = None
 
 
 class FlowRunDTO(CamelModel):
@@ -521,6 +528,53 @@ def _stage_dtos(run: m.FlowRun, version: m.FlowVersion | None) -> list[FlowStage
     return [_stage_dto(run, str(stage_id), "handoff") for stage_id in recorded]
 
 
+#: The closed states of an approval card a run view reports.
+_DECIDED = ("approved", "rejected", "expired")
+
+
+async def _with_decisions(
+    db: DbSession, run: m.FlowRun, stages: list[FlowStageDTO]
+) -> list[FlowStageDTO]:
+    """Each closed approval stage with its card's decision, decider and note,
+    read for all of the run's cards in one query."""
+    ids: dict[uuid.UUID, int] = {}
+    for i, stage in enumerate(stages):
+        if stage.kind == "approval" and stage.approval_id:
+            try:
+                ids[uuid.UUID(stage.approval_id)] = i
+            except ValueError:
+                continue
+    if not ids:
+        return stages
+    rows = await db.execute(
+        select(
+            m.ApprovalRequest.id,
+            m.ApprovalRequest.status,
+            m.ApprovalRequest.decided_at,
+            m.ApprovalRequest.reason,
+            m.OrgMember.display_name,
+        )
+        .outerjoin(m.OrgMember, m.OrgMember.id == m.ApprovalRequest.decided_by)
+        .where(
+            m.ApprovalRequest.tenant_id == run.tenant_id,
+            m.ApprovalRequest.id.in_(ids),
+            m.ApprovalRequest.status.in_(_DECIDED),
+        )
+    )
+    out = list(stages)
+    for approval_id, decision, decided_at, reason, decider in rows:
+        i = ids[approval_id]
+        out[i] = out[i].model_copy(
+            update={
+                "decision": decision,
+                "decided_by": decider or None,
+                "decided_at": decided_at.isoformat() if decided_at is not None else None,
+                "decision_note": reason or None,
+            }
+        )
+    return out
+
+
 async def _run_dto(db: DbSession, run: m.FlowRun) -> FlowRunDTO:
     version = await db.get(m.FlowVersion, run.flow_version_id)
     return FlowRunDTO(
@@ -532,5 +586,5 @@ async def _run_dto(db: DbSession, run: m.FlowRun) -> FlowRunDTO:
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
-        stages=_stage_dtos(run, version),
+        stages=await _with_decisions(db, run, _stage_dtos(run, version)),
     )

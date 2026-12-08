@@ -1,6 +1,6 @@
 // A flow run, stage by stage: each stage's kind, status, the result an agent
-// stage handed back, a way to the agent's run or the approval card, and why it
-// failed.
+// stage handed back, a way to the agent's run or the waiting approval card,
+// how a closed approval was decided, and why it failed.
 
 import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
@@ -68,6 +68,45 @@ function triggerText(stage: FlowStageDTO, t: Tr): string | null {
   const after = typeof stage.after === "string" ? [stage.after] : (stage.after ?? []);
   if (after.length === 0) return null;
   return t(`after ${after.join(" or ")}`, `nach ${after.join(" oder ")}`);
+}
+
+function decisionText(stage: FlowStageDTO, t: Tr): string | null {
+  const by = stage.decidedBy;
+  switch (stage.decision) {
+    case "approved":
+      return by ? t(`Approved by ${by}`, `Freigegeben von ${by}`) : t("Approved", "Freigegeben");
+    case "rejected":
+      return by ? t(`Rejected by ${by}`, `Abgelehnt von ${by}`) : t("Rejected", "Abgelehnt");
+    case "expired":
+      return t(
+        "Expired: nobody decided in time",
+        "Abgelaufen: niemand hat rechtzeitig entschieden",
+      );
+    default:
+      return null;
+  }
+}
+
+/** How a closed approval stage was decided: shown here, read-only, as no page
+ *  shows a decided approval card. */
+function Decision({ stage }: { stage: FlowStageDTO }) {
+  const t = useT();
+  const text = decisionText(stage, t);
+  if (!text) return null;
+  return (
+    <div className="mt-1 text-[11px] text-muted-foreground">
+      <span>{text}</span>
+      {stage.decidedAt && (
+        <>
+          {" · "}
+          <time dateTime={stage.decidedAt}>{new Date(stage.decidedAt).toLocaleString()}</time>
+        </>
+      )}
+      {stage.decisionNote && (
+        <p className="mt-0.5 whitespace-pre-wrap text-foreground">{`“${stage.decisionNote}”`}</p>
+      )}
+    </div>
+  );
 }
 
 export function FlowRunStages({
@@ -157,6 +196,7 @@ export function FlowRunStages({
                   </tbody>
                 </table>
               )}
+              {stage.kind === "approval" && <Decision stage={stage} />}
               {stage.error && (
                 <p className="mt-1 text-[11px] text-[color:var(--status-error)]">{stage.error}</p>
               )}
