@@ -2,8 +2,10 @@
 
 This runbook takes a fresh checkout to a **working first agent run**: the local
 stack up, an agent created, an MCP connection, and a real task executed that
-produces a real side effect (a file on disk). Verified end to end on 2026-07-20
-against a local Ollama model — no API key, no cloud.
+produces a real side effect (a file on disk). Last verified end to end on
+2026-07-20 against a local Ollama model — no API key, no cloud — using the old
+seeded demo filesystem server, which no longer exists. The stdio filesystem
+connection example in §4 that replaces it has not been verified end to end.
 
 What the run proves: `POST /agents` → `POST /agents/{id}/run` → the durable
 worker → `run_agent` → the agent connects to an MCP server over stdio, the LLM
@@ -97,6 +99,20 @@ curl -s -X POST localhost:8099/api/v1/mcp/connections -H "authorization: Bearer 
 curl -s -X POST localhost:8099/api/v1/mcp/connections/<CONNECTION_ID>/test -H "authorization: Bearer $T"
 ```
 
+Leave `scopes` empty: the request takes it as a plain list, and the tool-call
+gate does not read that list. A tool of a connection without a capa manifest
+is classified as needing `modify` (`authz/pdp.py`'s `required_right`), which is
+what `write_file` needs anyway.
+
+What does gate the call is the agent's **department frame**: it needs a `tools`
+entry keyed by the connection's `name`, switched on and granting `modify`
+(an agent's own narrowing can only tighten it). Without one the call is denied
+with "no grant for 'Filesystem' in this frame". The entry looks like
+`"Filesystem": {"enabled": true, "read": true, "modify": true}`. It can be set
+with `PUT /api/v1/departments/<DEPT_ID>/tools` (body `{"tools": {...}}`), which
+replaces the department's whole tools map, so send the existing entries
+(`GET` the same path) along with the new one.
+
 ## 5. Create the agent (POST /agents)
 
 Request bodies are camelCase. Point the agent at the Ollama model config.
@@ -113,10 +129,9 @@ curl -s -X POST localhost:8099/api/v1/agents -H "authorization: Bearer $T" -H 'c
 curl -s -X POST localhost:8099/api/v1/agents/<AGENT_ID>/lifecycle -H "authorization: Bearer $T" -d '{"action":"start"}'
 ```
 
-Note: MCP tools are authorized by the **MCP connection's scopes**, not the
-agent's department frame — so a Sales-department agent can still use the
-filesystem tools. (The department frame gates the built-in tool categories like
-email/hubspot.)
+Note: MCP tools are authorized by the agent's **department frame** (and the
+agent's own narrowing), keyed by the connection's name — see the end of §4.
+The connection's `scopes` list does not grant anything.
 
 ## 6. Run a task with the MCP connection
 
