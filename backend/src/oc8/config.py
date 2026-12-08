@@ -53,7 +53,36 @@ class Settings(BaseSettings):
     # CIDRs and/or exact hostnames (e.g. "10.20.0.0/16,host.docker.internal").
     # Default empty = nothing private is reachable. The cloud metadata
     # addresses stay refused whatever is listed.
+    # It never makes an endpoint "local": see decision_local_endpoints.
     outbound_allowed_private: str = ""
+
+    # Self-hosted decision model servers (e.g. Laya) the platform operator
+    # approves as local: comma-separated CIDRs and/or exact hostnames, the
+    # same format as outbound_allowed_private. A decision model a tenant marks
+    # local may see restricted content, and is called on the internal
+    # network, only when its URL's host (exact, case-insensitive) or every
+    # address it resolves to is listed here AND every address is loopback or
+    # private. Default empty = no decision model is local, so a tenant can
+    # never aim one at an internal service.
+    decision_local_endpoints: str = ""
+    # How many decide() calls (trigger preconditions and Auto's complexity
+    # estimate, oc8.decide.slots) may run at once in one process. Each check
+    # can hold up to two database connections (its own and the LLM path's)
+    # for up to decide's total timeout (20 s), and the pool is 5 + 10: a
+    # burst of events must not drain it. The events of a poll or a push wait
+    # for a slot up to that poll's or push's budget (below); only a single
+    # event judged on its own (precondition_holds) gives up after 2 s. What
+    # finds no slot starts its run unscreened. Auto never waits: the regex
+    # answers.
+    decision_max_concurrency: int = Field(default=4, ge=1, le=64)
+    # The total time one poll of an event source may spend judging its
+    # events' preconditions, judged at once within the slots above. What is
+    # not judged when it runs out starts its run unscreened: a precondition
+    # fails open, so an event is never held back or dropped for it.
+    decision_poll_budget_s: float = Field(default=30.0, gt=0, le=300)
+    # The same for one pushed delivery (POST /events/{capa}/webhook/...),
+    # kept short: the sender waits for the answer and may retry on a slow one.
+    decision_push_budget_s: float = Field(default=5.0, gt=0, le=60)
 
     # Web search for every tenant that has not chosen a provider of its own
     # (oc8.websearch): "searxng" (with web_search_base_url, which may be an

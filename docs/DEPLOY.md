@@ -726,6 +726,11 @@ offer do not count. A tool error, an empty tool result or -- with *Cascade verif
 rest of it. Each decision is in the audit log (`model_router` /
 `auto_route`) with what it was based on.
 
+With a decision model (see *Decision models* below), the decision model can
+score the turn instead of the keyword rules; that is off until an admin turns
+*Compare decision-model routing before using it* off on the Auto model.
+Without a decision model nothing changes.
+
 Every chat turn is judged on its own, also a short follow-up to a hard
 question ("and for last year?"): it goes to the fast tier. Where that is not
 wanted, turn on *Cascade verify* for the Auto model, or pick a fixed model
@@ -797,6 +802,120 @@ suppression). Admins can lower the daily cap or switch dictation off (0). A
 transcription whose reported duration is more than 10x its reservation is
 audited as `chat.audio.allowance_overshoot`. One upload is at most 12 MB.
 
+## Decision models
+
+A decision model does not write text. It answers typed questions about a
+piece of text -- yes/no, one of a few options, or a level on a scale -- with
+a confidence, in well under a second and for a fraction of an LLM call.
+oc8 uses one for two things today: trigger conditions ("Only start if …",
+[Agents](user/ui/agents.md#trigger-conditions)) and, once an admin trusts it, the
+complexity estimate of *Auto* models. What people see is in
+[Decision models](user/decision-models.md).
+
+An organisation adds one under **Models → Add provider**:
+
+- **TypeSafe Jev (decision model)** -- a cloud service. It needs the
+  organisation's own TypeSafe API key; there is no platform-wide key. The
+  address is always `https://api.typesafe.ai`, whatever is stored, so the key
+  is never sent anywhere else.
+- **Self-hosted decision model (Laya)** -- a server you run that speaks Jev's
+  API, such as Laya (`laya-serve`). It needs the server URL; the API key is
+  optional. oc8 sends it at most 2 000 characters (Laya reads 512 tokens);
+  a longer text is shortened in the middle, and its answers are then always
+  checked by an LLM (see the cascade below). Other decision models get up
+  to 32 000 characters.
+
+At most one decision model is the one used for decisions (**Use this model
+for decisions** on the model). **Add provider** ticks it for a new decision
+model when the organisation has none in use yet; the model form
+(**New model**) never ticks it by itself. A decision
+model is never offered for chats, agents, the Copilot or the Auto tiers.
+Without one, nothing changes: a trigger condition is answered by the
+trigger's agent's model, and Auto keeps its keyword rules.
+
+**The cascade.** Every answer has a confidence. Below the threshold -- 0.8
+by default -- the question is asked again of an LLM (the agent's model), and
+the LLM's answer counts. Text cut to fit the decision model always goes to
+the LLM. Auto never asks an LLM: there an unsure answer means the keyword
+rules decide. A threshold per purpose (`trigger.precondition`,
+`router.complexity`, 0.5–0.99) can be stored in the organisation's settings
+under `decision_thresholds`; there is no screen for it yet.
+
+**Cloud or local.** A decision model is *cloud* unless an org admin marks it
+*local* on the model (Models can be managed by org admins only; the change is
+in the audit log and the locality shows on the model). Restricted content
+never goes to a cloud decision model: a local one answers, else a local LLM,
+else nobody -- and then the trigger's run starts (a condition fails open)
+and Auto uses its keyword rules. A trigger condition of an agent on a local
+model (Ollama, or the default model when that is local) counts as restricted
+too: the event's summary stays on your network like the run's task text, so
+a local decision model or the local LLM judges it, and without either the
+condition is not checked and the run starts. *Local* counts only when both hold, checked
+when the model is saved and again on every call, and the call goes to the
+address that was checked:
+
+1. the server's host name or address is listed in
+   `OC8_DECISION_LOCAL_ENDPOINTS`, which you set as the platform operator;
+2. every address the name resolves to is loopback or private (`127.0.0.0/8`,
+   `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `::1`, `fc00::/7`).
+
+CGNAT and tailnet addresses (`100.64.0.0/10`, which Tailscale uses) never
+count as local, nor do the cloud metadata addresses. List dedicated decision
+servers -- an exact host name or a `/32` -- not a whole office network:
+everything you list is an address any org admin can point a "local" model
+at. An organisation sees a generic error, never the address or what it
+resolved to. `OC8_OUTBOUND_ALLOWED_PRIVATE` never makes a model local; a
+self-hosted server left *cloud* on a private address needs to be listed
+there like any other internal target. A verified-local decision model needs
+no key under strict BYOK, like Ollama.
+
+**Data.** What a decision model reads: for a trigger condition, the
+condition and the event's summary (the same description of the event the
+run gets, never the full payload); for Auto, the person's message in that
+turn. TypeSafe, like most cloud model providers, is a US company: before an
+organisation in the EU adds it, check its terms, where it processes data and
+your transfer basis, as for any US-hosted LLM. A self-hosted model keeps the
+text on your network. oc8 keeps none of that text in its audit log: every
+call writes one audit event (`decision`) with the purpose, the question ids
+and kinds, the answers with their confidence, which model answered and
+whether the LLM stepped in. Usage is metered and budgeted like any model
+(input tokens only; decision providers do not bill output).
+
+| Variable | Meaning |
+| --- | --- |
+| `OC8_DECISION_LOCAL_ENDPOINTS` | Self-hosted decision servers approved as local: comma-separated CIDRs and/or exact host names, as in `OC8_OUTBOUND_ALLOWED_PRIVATE`. Default empty: no decision model is local. |
+| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). Each check can hold up to two database connections while it runs. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
+| `OC8_DECISION_POLL_BUDGET_S` | Seconds one poll of an event source may spend checking its events' conditions. Default `30` (up to 300). |
+| `OC8_DECISION_PUSH_BUDGET_S` | The same for one pushed delivery (a capa webhook such as Teams), kept short because the sender waits. Default `5` (up to 60). |
+
+Helm: `oc8.decision.localEndpoints`, `oc8.decision.maxConcurrency`,
+`oc8.decision.pollBudgetSeconds` and `oc8.decision.pushBudgetSeconds`
+(unset keeps the defaults).
+
+What is not checked when a budget runs out starts its run unchecked: a
+condition only ever filters, it never holds an event back or drops it. One
+decision call waits at most 20 s, the LLM included.
+
+**Known gaps.**
+
+- When the 20 s or a screening budget cuts off the LLM step of a decision,
+  the tokens it used so far are not metered, and the audit events it wrote
+  are rolled back.
+- A condition cut off by a poll's or push's screening budget writes no
+  `decision` audit event; the run simply starts.
+- The Jev and Laya adapters follow TypeSafe's published API description and
+  Laya's README. They have not been run against the live services yet, so
+  three things are unconfirmed: how Jev's confidence for a score answer
+  relates to the level it picks, whether every answer carries per-option
+  probabilities (without them the cascade uses the per-question confidence
+  alone), and how calls are billed (oc8 meters the input tokens the
+  provider reports, or estimates them). Compare oc8's usage with the
+  provider's invoice when you start.
+- A pushed trigger updates its last-message time on every trigger that is
+  ready for the event, also on one whose condition skipped it.
+- A decision-model call that Auto cuts off at its cap (4 s, 1.5 s while
+  comparing) is neither metered nor audited.
+
 ## Letting people connect their Microsoft or Google account
 
 On the Connections page each person can connect their own Microsoft or Google
@@ -859,6 +978,32 @@ connections themselves.
     advances the stages listening to `<stage>.rejected`; before, the run
     stayed open. `POST /flows/{id}/start` with a handoff type that has since
     been deleted now answers 201 with a failed run, not 400.
+- **Upgrading to 0.55.0:** oc8 on the phone. No migration. Phones get a
+  navigation drawer and a bottom tab bar, `/approvals` is a full-screen page,
+  and an approval push notification opens that approval. iPhone web push needs
+  the app added to the Home Screen (iOS 16.4 or later); see
+  [Install oc8 as an app](user/install-as-app.md).
+- **Upgrading to 0.54.0:** decision models and trigger conditions. See
+  [Decision models](#decision-models).
+  - **Migration 0159** adds `trigger.precondition` (the "Only start if …"
+    text, empty for every existing trigger) and
+    `event_source_cursor.skipped_event_keys` (events a condition skipped, so
+    they are not asked about again).
+  - **New settings**, all optional: `OC8_DECISION_LOCAL_ENDPOINTS` (default
+    empty: no decision model is local), `OC8_DECISION_MAX_CONCURRENCY` (4),
+    `OC8_DECISION_POLL_BUDGET_S` (30) and `OC8_DECISION_PUSH_BUDGET_S` (5);
+    Helm `oc8.decision.*` (chart 0.15.0).
+  - **Nothing changes without a decision model**: Auto keeps its keyword
+    rules (the Auto model form shows *Compare decision-model routing before
+    using it* only once there is one), and a trigger checks nothing until
+    someone gives it a condition (then the agent's model answers it). With
+    a decision model, Auto only records what the decision model would have
+    picked until an admin turns *Compare decision-model routing before
+    using it* off.
+  - What is new to see: the provider list (**Add provider**, **New model**)
+    now shows the two decision providers, **TypeSafe Jev** and
+    **Self-hosted decision model (Laya)**, and the audit log a new
+    category, `decision`.
 - **Upgrading to 0.53.0:** the `email` capa reaches mailboxes over JMAP and
   gains a calendar and contacts. No migration; rebuild the images, since the
   backend has a new dependency.

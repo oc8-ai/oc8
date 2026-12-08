@@ -24,3 +24,26 @@ export function purgeAppCaches(): void {
       .catch(() => {});
   }
 }
+
+/** Routes the open app when the worker reports a tapped notification
+ * (`{ type: "navigate", url }`). Only same-origin paths are accepted: one
+ * leading "/", never "//" or a backslash variant. Returns the unsubscribe. */
+export function listenForWorkerNavigation(navigate: (url: string) => void): () => void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return () => {};
+  const container = navigator.serviceWorker;
+  const onMessage = (event: MessageEvent) => {
+    const data = event.data as { type?: unknown; url?: unknown } | null;
+    if (!data || data.type !== "navigate" || typeof data.url !== "string") return;
+    const url = data.url;
+    if (!url.startsWith("/") || url.startsWith("//") || url.startsWith("/\\")) return;
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.origin !== window.location.origin) return;
+      navigate(parsed.pathname + parsed.search + parsed.hash);
+    } catch {
+      // Not a URL: ignore.
+    }
+  };
+  container.addEventListener("message", onMessage);
+  return () => container.removeEventListener("message", onMessage);
+}

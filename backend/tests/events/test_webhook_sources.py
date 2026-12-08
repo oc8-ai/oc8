@@ -997,11 +997,11 @@ async def test_a_retry_after_a_partial_intake_fires_only_the_agents_still_missin
     real_fire = event_sources._fire
     calls = {"n": 0}
 
-    async def flaky(*args: Any) -> bool:
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("lost the database mid-intake")
-        return await real_fire(*args)
+        return await real_fire(*args, **kwargs)
 
     async with _http() as http:
         monkeypatch.setattr(event_sources, "_fire", flaky)

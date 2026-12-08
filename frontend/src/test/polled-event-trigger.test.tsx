@@ -233,6 +233,7 @@ describe("polled event trigger", () => {
         eventConfig: { folder: "Archive" },
         taskText: "Sort the order mail.",
         name: "",
+        precondition: "",
         eventTargetCredentialId: "cred-1",
       },
       expect.anything(),
@@ -303,7 +304,8 @@ describe("polled event trigger", () => {
       <PolledEventTriggerPanel agentId="a1" agentName="Ada" event={pushed} triggers={[TRIGGER]} />,
     );
     expect(screen.getByText("No message yet")).toBeInTheDocument();
-    expect(screen.queryByText(/checked/i)).not.toBeInTheDocument();
+    // The poll status line only: the precondition's help says "Checked before each run".
+    expect(screen.queryByText(/last checked|not checked yet/i)).not.toBeInTheDocument();
     unmount();
 
     render(

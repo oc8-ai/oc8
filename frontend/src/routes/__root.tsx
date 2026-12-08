@@ -18,7 +18,7 @@ import { LanguageProvider, useT } from "../lib/i18n";
 import { LiveUpdatesProvider } from "../lib/live/provider";
 import { hasDevSession, hasCommunitySession } from "../lib/api";
 import { DevSignIn } from "../components/dev-sign-in";
-import { registerAppWorker } from "../lib/app-worker";
+import { listenForWorkerNavigation, registerAppWorker } from "../lib/app-worker";
 import { THEME_COLORS } from "../lib/theme-color";
 import { useKeyboardInset } from "../hooks/use-keyboard-inset";
 import { rememberReturnPath } from "../lib/return-path";
@@ -334,6 +334,12 @@ function RootComponent() {
   // On every route, signed in or not: the installed app caches its build
   // files from the first visit. Push reuses this registration later.
   useEffect(() => registerAppWorker(), []);
+  // A tapped notification asks the open app to route itself, not reload.
+  const appRouter = useRouter();
+  useEffect(
+    () => listenForWorkerNavigation((href) => void appRouter.navigate({ href })),
+    [appRouter],
+  );
   useKeyboardInset();
 
   return (
@@ -365,7 +371,16 @@ function RootComponent() {
                 own subtree, which no longer contains this Toaster.
               */}
               <div className={toasterTheme === "dark" ? "dark" : undefined}>
-                <Toaster theme={toasterTheme} position="bottom-right" richColors closeButton />
+                <Toaster
+                  theme={toasterTheme}
+                  position="bottom-right"
+                  // On phones (Sonner's own breakpoint) keep toasts above the tab bar.
+                  mobileOffset={{
+                    bottom: "calc(3.5rem + env(safe-area-inset-bottom, 0px) + 1rem)",
+                  }}
+                  richColors
+                  closeButton
+                />
               </div>
             </LiveUpdatesProvider>
           </EditionAppGate>

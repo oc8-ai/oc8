@@ -362,8 +362,12 @@ export interface ModelDTO {
   // these, the provider does. null/undefined means "none set".
   extra?: Record<string, unknown> | null;
   usedByCopilot: boolean;
-  /** What the model is for (spec 2026-11-27 §9). A speech model is never
-   *  offered to chats (`chatEnabled` false). Absent on an older backend: chat. */
+  /** Whether this is the organisation's decision model (oc8.decide). Absent
+   *  on an older backend. */
+  usedForDecisions?: boolean;
+  /** What the model is for (spec 2026-11-27 §9). A speech or decision model
+   *  is never offered to chats (`chatEnabled` false). Absent on an older
+   *  backend: chat. */
   capability?: ModelCapability;
   // Whether members may pick this model in a chat. Absent on an older
   // backend, where every model was pickable.
@@ -378,12 +382,13 @@ export interface ModelDTO {
   /** Auto-router (`provider="auto"`): tier → concrete ModelConfig id. */
   autoTiers?: Record<string, string> | null;
   autoShadowOnly?: boolean;
+  autoDecisionShadow?: boolean;
   autoCascadeVerify?: boolean;
   autoPreferenceRouter?: boolean;
   autoPreferenceExamples?: Array<Record<string, unknown>> | null;
 }
 
-export type ModelCapability = "chat" | "speech_to_text" | "text_to_speech";
+export type ModelCapability = "chat" | "speech_to_text" | "text_to_speech" | "decision";
 
 export interface ModelProviderDTO {
   canonical: string;
@@ -395,6 +400,11 @@ export interface ModelProviderDTO {
   connected?: boolean;
   /** Optional display label (e.g. Auto's "Auto (complexity router)"). */
   label?: string;
+  /** A decision provider (oc8.decide): its models answer typed questions
+   * and never chat; they carry the "decision" capability. */
+  decision?: boolean;
+  /** A decision provider that runs on the tenant's own server. */
+  selfHosted?: boolean;
 }
 
 export interface OrganizationSettingsDTO {
@@ -425,6 +435,9 @@ export interface ModelWriteBody {
   effort?: string;
   extra?: Record<string, unknown>;
   usedByCopilot?: boolean;
+  /** Decision models only: make this the organisation's decision model
+   * (true) or stop using it (false). Left out, nothing changes. */
+  usedForDecisions?: boolean;
   chatEnabled?: boolean;
   /** Left out on an update, the stored capability is kept. */
   capability?: ModelCapability;
@@ -433,6 +446,7 @@ export interface ModelWriteBody {
   credentialId?: string | null;
   autoTiers?: Record<string, string> | null;
   autoShadowOnly?: boolean;
+  autoDecisionShadow?: boolean;
   autoCascadeVerify?: boolean;
   autoPreferenceRouter?: boolean;
   autoPreferenceExamples?: Array<Record<string, unknown>> | null;
@@ -3181,6 +3195,9 @@ export interface TriggerDTO {
   //: The same when that login is an OAuth connection (never both).
   eventTargetOauthConnectionId?: string | null;
   eventConfig?: Record<string, TriggerSettingValue>;
+  //: An event trigger's "Only start if ..." text, checked on each event's
+  //: summary before the run starts; null for none.
+  precondition?: string | null;
   //: What a person calls it, to tell several triggers on one event apart.
   name?: string | null;
   //: How polling goes; null for every trigger that is not on a polled event.
@@ -3345,10 +3362,13 @@ export function useCreateAgentTrigger() {
       eventType,
       eventConfig,
       name,
+      precondition,
     }: {
       agentId: string;
       taskText: string;
       name?: string;
+      //: kind "event": only start a run if this holds for the event.
+      precondition?: string;
       //: "webhook" needs no cronExpression -- the token is generated
       //: server-side (agent tool login selection design's own "never
       //: client-supplied" rule applies here too: an unguessable value must
@@ -3373,6 +3393,7 @@ export function useCreateAgentTrigger() {
         eventType,
         eventConfig,
         name,
+        precondition,
       }),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-triggers", v.agentId] }),
   });
@@ -3393,11 +3414,14 @@ export function useUpdateAgentTrigger() {
       eventTargetCredentialId,
       eventTargetOauthConnectionId,
       name,
+      precondition,
     }: {
       agentId: string;
       triggerId: string;
       //: A new name; "" removes it, left out keeps it.
       name?: string;
+      //: An event trigger's new precondition; "" removes it, left out keeps it.
+      precondition?: string;
       cronExpression?: string;
       //: A new zone for the schedule; left out keeps the one it has.
       timezone?: string;
@@ -3424,6 +3448,7 @@ export function useUpdateAgentTrigger() {
         eventTargetCredentialId,
         eventTargetOauthConnectionId,
         name,
+        precondition,
       }),
     onSuccess: (_d, v) => qc.invalidateQueries({ queryKey: ["agent-triggers", v.agentId] }),
   });

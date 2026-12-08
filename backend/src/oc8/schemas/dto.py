@@ -582,8 +582,10 @@ class ModelDTO(CamelModel):
     used_by_copilot: bool = False
     #: Whether members may pick this model in a chat (`oc8.chat.model_choice`).
     chat_enabled: bool = True
-    #: chat | speech_to_text | text_to_speech (`oc8.modelrouter.speech`).
+    #: chat | speech_to_text | text_to_speech | decision (`oc8.modelrouter.speech`).
     capability: str = "chat"
+    #: Whether this is the organisation's decision model (`oc8.decide`).
+    used_for_decisions: bool = False
     #: Whether this model can think; gates the chat's reasoning-level control.
     supports_reasoning: bool = False
     credential_id: str | None = None
@@ -594,6 +596,7 @@ class ModelDTO(CamelModel):
     #: Auto-router (`provider="auto"`): tier → concrete ModelConfig id.
     auto_tiers: dict[str, str] | None = None
     auto_shadow_only: bool = False
+    auto_decision_shadow: bool = True
     auto_cascade_verify: bool = False
     auto_preference_router: bool = False
     auto_preference_examples: list[dict[str, Any]] | None = None
@@ -1795,6 +1798,8 @@ class BuilderTriggerDTO(CamelModel):
     task_text: str = ""
     #: A polled event's settings (`eventConfig`), in the order proposed.
     settings: list[BuilderTriggerSettingDTO] = []
+    #: "Only start if ...": free text, shown like the task.
+    precondition: str | None = None
 
 
 class BuilderLimitDTO(CamelModel):
@@ -2164,6 +2169,8 @@ class TriggerDTO(CamelModel):
     #: The same when that login is an OAuth connection (never both).
     event_target_oauth_connection_id: str | None = None
     event_config: dict[str, Any] = {}
+    #: An event trigger's "Only start if ..." text; None for none.
+    precondition: str | None = None
     #: A polled event's trigger only; None for every other trigger.
     poll_status: TriggerPollStatusDTO | None = None
     #: Why the system last switched it off or skipped it, e.g.

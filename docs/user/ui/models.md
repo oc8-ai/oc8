@@ -41,6 +41,20 @@ has its chat switch. Pick it under Settings → **Speech** (see
 [Settings](settings-general.md#speech)). Reading an answer with restricted
 content aloud needs a read-aloud model whose locality is local.
 
+## Decision models
+
+A decision model answers short yes/no, choice and score questions instead
+of writing text — for example whether an incoming mail meets a trigger's
+condition. Add one with **Add provider**: **TypeSafe Jev (decision model)**
+with your TypeSafe key, or **Self-hosted decision model (Laya)** with the
+address of a server your organisation runs. The list shows its capability
+**Decision**; it is never offered for chats, agents, the Copilot or the
+auto tiers. **Use this model for decisions** picks the one oc8 uses: **Add
+provider** ticks it when no decision model is in use yet; **New model**
+never ticks it by itself. Only org admins can mark one *local*, and
+*local* only counts on a server your platform operator has approved. See
+[Decision models](../decision-models.md).
+
 ## Where work goes next
 
 | Goal | Next |

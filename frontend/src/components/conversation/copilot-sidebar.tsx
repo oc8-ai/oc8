@@ -1,8 +1,9 @@
 // frontend/src/components/conversation/copilot-sidebar.tsx
 // The Copilot's chat list, grouped by pinned, project and date, with rename,
 // pin, move and delete on every row. Full-text search is an Enterprise
-// section (chatSidebarSections), not part of core. Under 640 px the list
-// opens from a button, in a sheet.
+// section (chatSidebarSections), not part of core. On phones (below 768 px)
+// the list opens from a button, in a sheet; the page puts that button in its
+// chat header.
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -36,7 +37,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useChatSlot } from "@/edition/composition";
 import { SlotBoundary } from "@/edition/slots";
 import { useConfirm } from "@/hooks/use-confirm";
-import { useIsNarrow } from "@/hooks/use-mobile";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { mostRecentSession } from "@/lib/chat-sessions";
 import {
   exportChat,
@@ -354,7 +355,7 @@ export function CopilotSidebar({
   const newChatLabel = useNewChatLabel();
   const temporaryText = useTemporaryChatText();
   const projectsHeadingId = useId();
-  const narrow = useIsNarrow();
+  const phone = useIsMobile();
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<{ project: ChatProjectDTO | null } | null>(
     null,
@@ -617,17 +618,25 @@ export function CopilotSidebar({
     </>
   );
 
-  if (narrow) {
+  if (phone) {
     return (
-      <div className="flex items-center gap-2 border-b border-border px-4 py-2">
+      <>
         <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
           <SheetTrigger asChild>
-            <Button type="button" variant="outline" className="h-9">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-10 shrink-0"
+              aria-label={t("Chats", "Chats")}
+            >
               <MessageSquare aria-hidden />
-              {t("Chats", "Chats")}
             </Button>
           </SheetTrigger>
-          <SheetContent side="left" className="flex w-4/5 max-w-sm flex-col gap-0 p-0">
+          <SheetContent
+            side="left"
+            className="flex w-4/5 max-w-sm flex-col gap-0 p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+          >
             <SheetTitle className="sr-only">{t("Chats", "Chats")}</SheetTitle>
             <SheetDescription className="sr-only">
               {t("Your chats by date and project", "Deine Chats nach Datum und Projekt")}
@@ -640,7 +649,7 @@ export function CopilotSidebar({
           </SheetContent>
         </Sheet>
         {dialogs}
-      </div>
+      </>
     );
   }
 

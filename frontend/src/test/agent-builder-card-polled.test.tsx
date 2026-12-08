@@ -1,4 +1,5 @@
-// The builder card names a proposed event trigger's settings, and once the
+// The builder card names a proposed event trigger's settings and condition
+// ("Only if: ..."), and once the
 // agent is created without its polled trigger (it had no login to listen on
 // yet), says what the person does next.
 import { render, screen } from "@testing-library/react";
@@ -70,6 +71,23 @@ describe("builder card and polled triggers", () => {
     render(<AgentBuilderCard proposalId="p1" />);
 
     expect(screen.getByText("Folder: Orders")).toBeInTheDocument();
+  });
+
+  it("shows the trigger's condition", () => {
+    m.card = {
+      ...card,
+      triggers: [{ ...card.triggers[0], precondition: "it is an invoice" }],
+    };
+    render(<AgentBuilderCard proposalId="p1" />);
+
+    expect(screen.getByText("Only if: it is an invoice")).toBeInTheDocument();
+  });
+
+  it("shows no condition when there is none", () => {
+    m.card = card;
+    render(<AgentBuilderCard proposalId="p1" />);
+
+    expect(screen.queryByText(/Only if:/)).toBeNull();
   });
 
   it("says the agent was created without its email trigger", () => {

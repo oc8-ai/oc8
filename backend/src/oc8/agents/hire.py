@@ -110,11 +110,11 @@ async def unusable_model_reason(db: AsyncSession, model_config_id: uuid.UUID) ->
     """Why this model cannot run a newly hired agent, or None when it can: it
     is not this tenant's (the RLS-bound session does not see it), or it is a
     speech model (spec 2026-11-27 §9)."""
-    from oc8.modelrouter.speech import is_speech_model
+    from oc8.modelrouter.speech import capability_of, not_a_chat_model
 
     cfg = await db.get(m.ModelConfig, model_config_id)
     if cfg is None:
         return "model not found"
-    if is_speech_model(cfg):
-        return "a speech model cannot run an agent"
+    if not_a_chat_model(cfg):
+        return f"a {capability_of(cfg).replace('_', '-')} model cannot run an agent"
     return None

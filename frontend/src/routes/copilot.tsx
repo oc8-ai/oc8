@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate, useRouterState } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ChatHeaderActions, SidePanelHost, SidePanelProvider } from "@/edition/slots";
@@ -17,15 +17,17 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ApiError } from "@/lib/api";
 import { mascotState } from "@/lib/copilot-status";
-import { useMay } from "@/lib/governance-hooks";
+import { useGovernance, useMay } from "@/lib/governance-hooks";
+import { onboardingRedirect, useFrontendEdition } from "@/edition/composition";
 import { useChatSession } from "@/lib/conversation-api";
-import { useAgent } from "@/lib/hooks";
+import { useAgent, useAuth } from "@/lib/hooks";
 import { useChatSessions } from "@/lib/hooks-chat";
 import { useAgentIdeas } from "@/lib/agent-builder-api";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { useCopilotWorkCount } from "@/lib/copilot-work-count";
 import { useLang, useT } from "@/lib/i18n";
 import { urlId } from "@/lib/ids";
+import { leavesCopilotForHome } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 
 export interface CopilotSearch {
@@ -58,6 +60,25 @@ function CopilotRoute() {
   const navKey = useRouterState({
     select: (s) => s.location.state.__TSR_key ?? s.location.state.key ?? s.location.href,
   });
+  // The installed app starts here, so an unfinished onboarding is sent on
+  // exactly as it is from `/`. null while the rights load, so an admin is
+  // never sent to the member welcome on the first paint.
+  const { data: me } = useAuth();
+  const may = useMay();
+  const { data: governance } = useGovernance();
+  const edition = useFrontendEdition();
+  const redirectTo = onboardingRedirect(
+    me,
+    governance ? may("department:manage") : null,
+    edition.onboarding,
+  );
+  if (redirectTo) {
+    // Edition routes are code-based and absent from the generated route types.
+    return <Navigate to={redirectTo as never} />;
+  }
+  if (leavesCopilotForHome(Boolean(governance), may("copilot:use"))) {
+    return <Navigate to="/" />;
+  }
   return (
     <CopilotPage
       initialSessionId={session ?? null}
@@ -260,11 +281,7 @@ export function CopilotPage({
       promptStarters={starters}
       emptyState={
         <div className="flex flex-col items-center gap-3 pt-12 pb-6 text-center">
-          <CopilotAvatar
-            avatar={profile?.avatar ?? { shape: "round", color: "indigo" }}
-            state={mascotState(profile?.status ?? "ready")}
-            size={64}
-          />
+          <CopilotAvatar state={mascotState(profile?.status ?? "ready")} size={64} />
           <p className="text-sm text-foreground">
             {t(
               "I'm {name}. Tell me what to keep an eye on and I'll take it from there.",
@@ -280,81 +297,91 @@ export function CopilotPage({
       <Skeleton className="h-4 w-2/3 rounded-md" />
     </div>
   );
+  // On a phone the chat list is a sheet opened from the chat header; beside
+  // the chat everywhere else.
+  const sidebar = agentId && (
+    <CopilotSidebar
+      agentId={agentId}
+      sessionId={sessionId}
+      onSelect={openSession}
+      onStartTemporary={startTemporary}
+      collapsed={sidebarCollapsed}
+      onToggle={() => setSidebarCollapsed((v) => !v)}
+    />
+  );
+  const persona = (
+    <CopilotPersonaHeader variant="page">
+      <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
+      {mobile ? (
+        <Sheet>
+          <SheetTrigger asChild>
+            <Button variant="outline" size="sm">
+              {t("Work", "Arbeit")}
+              {profile?.status === "waiting" && profile.activeCount > 0 && (
+                // Waiting on you: the orange dot and count (DESIGN.md).
+                <span className="ml-1 inline-flex items-center gap-1 text-xs">
+                  <span className="size-2 rounded-full bg-status-warning" aria-hidden />
+                  {profile.activeCount}
+                </span>
+              )}
+            </Button>
+          </SheetTrigger>
+          <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
+            <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
+            <CopilotWorkPanel />
+          </SheetContent>
+        </Sheet>
+      ) : (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="relative"
+          onClick={togglePanel}
+          aria-expanded={panelOpen}
+          aria-controls={railId}
+          aria-label={
+            panelOpen
+              ? t("Hide work panel", "Arbeitsbereich ausblenden")
+              : workCount > 0
+                ? t(
+                    "Show work panel ({count} items)",
+                    "Arbeitsbereich einblenden ({count} Einträge)",
+                  ).replace("{count}", String(workCount))
+                : t("Show work panel", "Arbeitsbereich einblenden")
+          }
+        >
+          {panelOpen ? (
+            <PanelRightClose className="h-4 w-4" />
+          ) : (
+            <PanelRightOpen className="h-4 w-4" />
+          )}
+          {!panelOpen && workCount > 0 && (
+            <span
+              data-testid="work-rail-count"
+              aria-hidden
+              className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black tabular-nums"
+            >
+              {workCount > 99 ? "99+" : workCount}
+            </span>
+          )}
+        </Button>
+      )}
+    </CopilotPersonaHeader>
+  );
   return (
     <SidePanelProvider>
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-        {agentId && (
-          <CopilotSidebar
-            agentId={agentId}
-            sessionId={sessionId}
-            onSelect={openSession}
-            onStartTemporary={startTemporary}
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed((v) => !v)}
-          />
-        )}
+        {!mobile && sidebar}
         <section className="flex min-h-0 min-w-0 flex-1 flex-col border-r border-border">
-          <div className="border-b border-border px-4 py-3">
-            <CopilotPersonaHeader variant="page">
-              <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
-              {mobile ? (
-                <Sheet>
-                  <SheetTrigger asChild>
-                    <Button variant="outline" size="sm">
-                      {t("Work", "Arbeit")}
-                      {profile?.status === "waiting" && profile.activeCount > 0 && (
-                        // Waiting on you: the orange dot and count (DESIGN.md).
-                        <span className="ml-1 inline-flex items-center gap-1 text-xs">
-                          <span className="size-2 rounded-full bg-status-warning" aria-hidden />
-                          {profile.activeCount}
-                        </span>
-                      )}
-                    </Button>
-                  </SheetTrigger>
-                  <SheetContent
-                    side="bottom"
-                    className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]"
-                  >
-                    <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
-                    <CopilotWorkPanel />
-                  </SheetContent>
-                </Sheet>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="relative"
-                  onClick={togglePanel}
-                  aria-expanded={panelOpen}
-                  aria-controls={railId}
-                  aria-label={
-                    panelOpen
-                      ? t("Hide work panel", "Arbeitsbereich ausblenden")
-                      : workCount > 0
-                        ? t(
-                            "Show work panel ({count} items)",
-                            "Arbeitsbereich einblenden ({count} Einträge)",
-                          ).replace("{count}", String(workCount))
-                        : t("Show work panel", "Arbeitsbereich einblenden")
-                  }
-                >
-                  {panelOpen ? (
-                    <PanelRightClose className="h-4 w-4" />
-                  ) : (
-                    <PanelRightOpen className="h-4 w-4" />
-                  )}
-                  {!panelOpen && workCount > 0 && (
-                    <span
-                      data-testid="work-rail-count"
-                      aria-hidden
-                      className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black tabular-nums"
-                    >
-                      {workCount > 99 ? "99+" : workCount}
-                    </span>
-                  )}
-                </Button>
-              )}
-            </CopilotPersonaHeader>
+          <div data-testid="copilot-chat-header" className="border-b border-border px-4 py-3">
+            {mobile ? (
+              <div className="flex items-center gap-1">
+                {sidebar}
+                <div className="min-w-0 flex-1">{persona}</div>
+              </div>
+            ) : (
+              persona
+            )}
           </div>
           {foreignOwner && <ForeignSessionNotice agentId={foreignOwner} />}
           {linkedGone && !pinNote && (

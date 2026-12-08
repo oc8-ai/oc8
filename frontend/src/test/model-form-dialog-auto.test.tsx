@@ -124,6 +124,33 @@ describe("Model form dialog Auto provider", () => {
     expect(within(dialog).getByText(/shadow only/i)).toBeTruthy();
   });
 
+  it("hides the decision-model comparison when there is no decision model", () => {
+    renderPage();
+    const dialog = selectAutoProvider(openNewModelDialog());
+
+    expect(within(dialog).queryByText(/compare decision-model routing/i)).toBeNull();
+  });
+
+  it("shows the decision-model comparison once there is a decision model", () => {
+    modelsMock.mockReturnValue({
+      data: [
+        model({ id: "m-fast", model: "haiku", displayName: "Haiku", name: "Haiku" }),
+        model({
+          id: "m-jev",
+          provider: "typesafe",
+          model: "jev-latest",
+          name: "Jev",
+          capability: "decision",
+          usedForDecisions: true,
+        }),
+      ],
+    });
+    renderPage();
+    const dialog = selectAutoProvider(openNewModelDialog());
+
+    expect(within(dialog).getByText(/compare decision-model routing/i)).toBeTruthy();
+  });
+
   it("posts autoTiers and toggles on create", async () => {
     renderPage();
     const dialog = selectAutoProvider(openNewModelDialog());
@@ -146,6 +173,7 @@ describe("Model form dialog Auto provider", () => {
     expect(body.autoTiers).toEqual({ fast: "m-fast", strong: "m-strong" });
     expect(body.autoCascadeVerify).toBe(true);
     expect(body.autoShadowOnly).toBe(false);
+    expect(body.autoDecisionShadow).toBe(true);
   });
 
   it("shows an Auto router badge on auto rows in the models table", () => {

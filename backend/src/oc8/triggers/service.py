@@ -46,6 +46,9 @@ _TOO_MANY_POLLED_TRIGGERS = (
 )
 #: The longest name a trigger may be given.
 TRIGGER_NAME_MAX = 80
+#: The longest precondition ("Only start if ...") an event trigger may have.
+MAX_PRECONDITION_CHARS: Final = 1000
+_PRECONDITION_EVENTS_ONLY = "only a trigger on an event a capa polls or pushes can have a condition"
 _ORGANISATION_OR_OWN_LOGIN = (
     "a polled event listens on an organisation login, "
     "or on the department owner's own login acting for them"
@@ -343,6 +346,30 @@ def _name(name: str | None) -> str | None:
     return text or None
 
 
+def clean_precondition(text: str | None) -> str | None:
+    """A precondition as stored: stripped, None for none. Raises
+    `InvalidTriggerConfig` past `MAX_PRECONDITION_CHARS`. The one rule for
+    the trigger API and the Copilot (`copilot.capabilities.TriggerCreate`)."""
+    cleaned = (text or "").strip()
+    if len(cleaned) > MAX_PRECONDITION_CHARS:
+        raise InvalidTriggerConfig(
+            f"a trigger's condition is at most {MAX_PRECONDITION_CHARS} characters"
+        )
+    return cleaned or None
+
+
+async def _takes_precondition(db: AsyncSession, trigger: Trigger) -> bool:
+    """Whether `trigger` is on an event a capa polls or pushes: the events
+    `oc8.events.sources._fire` starts, where a precondition is checked."""
+    if trigger.kind != "event" or trigger.event_source is None or trigger.event_type is None:
+        return False
+    if _saved_target(trigger) is not None:
+        return True
+    from oc8.events.sources import polled_event_spec
+
+    return await polled_event_spec(db, trigger.event_source, trigger.event_type) is not None
+
+
 async def polled_event_target(
     db: AsyncSession,
     *,
@@ -393,6 +420,7 @@ async def create_trigger(
     event_config: dict[str, Any] | None = None,
     name: str | None = None,
     incomplete_off: bool = False,
+    precondition: str | None = None,
 ) -> Trigger:
     """The event target and `event_config` are for a polled event only: the
     login the agent is fixed to for the event capa's tools -- the
@@ -407,7 +435,12 @@ async def create_trigger(
     do not refuse the trigger; it is created switched off, marked
     `SETTINGS_INCOMPLETE`, for a person to complete (a hire from a template,
     whose settings nobody may have filled in yet). `settings_refusal` says
-    what is missing."""
+    what is missing.
+
+    `precondition` ("Only start if ...", `clean_precondition`) is for an
+    event a capa polls or pushes only: each event's summary is checked
+    against it before the run starts (`oc8.events.sources`)."""
+    condition = clean_precondition(precondition)
     target = event_target or _target(event_target_credential_id, event_target_oauth_connection_id)
     next_run_at = None
     polled = False
@@ -471,6 +504,8 @@ async def create_trigger(
         raise InvalidTriggerConfig(f"unknown trigger kind: {kind!r}")
     if not polled and (target is not None or event_config):
         raise InvalidTriggerConfig("only a polled event listens on a login")
+    if condition is not None and not polled:
+        raise InvalidTriggerConfig(_PRECONDITION_EVENTS_ONLY)
 
     # Generated here, never client-supplied -- a caller naming its own token
     # would defeat the "unguessable" half of the auth model. Collision odds
@@ -499,6 +534,7 @@ async def create_trigger(
         event_type=event_type,
         webhook_token=webhook_token,
         event_config=config,
+        precondition=condition,
     )
     if incomplete:
         trigger.enabled = False
@@ -584,9 +620,11 @@ async def update_trigger(
     event_target_credential_id: uuid.UUID | None = None,
     event_target_oauth_connection_id: uuid.UUID | None = None,
     name: str | None = None,
+    precondition: str | None = None,
 ) -> Trigger:
-    """`name` None keeps the name; an empty one removes it. `timezone` None
-    keeps the zone the trigger has -- a row saved before triggers carried one
+    """`name` None keeps the name; an empty one removes it. So does
+    `precondition`, for a trigger on an event a capa polls or pushes only.
+    `timezone` None keeps the zone the trigger has -- a row saved before triggers carried one
     stays in UTC until someone names a zone.
 
     `event_config` and the target ids are for a polled trigger only: new
@@ -596,6 +634,11 @@ async def update_trigger(
     backlog."""
     if name is not None:
         trigger.name = _name(name)
+    if precondition is not None:
+        condition = clean_precondition(precondition)
+        if condition is not None and not await _takes_precondition(db, trigger):
+            raise InvalidTriggerConfig(_PRECONDITION_EVENTS_ONLY)
+        trigger.precondition = condition
     if task_text is not None:
         trigger.task_text = task_text
     target = _target(event_target_credential_id, event_target_oauth_connection_id)

@@ -17,6 +17,7 @@ import {
   KeyRound,
   LayoutGrid,
   LogOut,
+  Menu,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -30,7 +31,7 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   DropdownMenu,
@@ -41,6 +42,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { NotificationsSheet, OPEN_NOTIFICATIONS_EVENT } from "@/components/inbox-sheets";
+import { MobileNavContext } from "@/components/mobile-nav-context";
+import { InstallHint } from "@/components/install-hint";
+import { MobileTabBar } from "@/components/mobile-tab-bar";
+import {
+  MOBILE_TAB_BAR_BOTTOM_INSET,
+  MOBILE_TAB_BAR_PADDING,
+  useShowsMobileTabBar,
+} from "@/lib/mobile-shell";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { GlobalSearch } from "@/components/global-search";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
@@ -337,6 +348,7 @@ function NavItemSection({
   onReveal,
   sidebarCollapsed = false,
   onExpandSidebar,
+  panelIdPrefix = "",
 }: {
   section: NavSection;
   items: NavLink[];
@@ -351,6 +363,9 @@ function NavItemSection({
   /** Un-collapses the whole sidebar -- the same setter the dock's toggle
    *  button uses. Only called from the rail-mode click handler below. */
   onExpandSidebar?: () => void;
+  /** Keeps panel ids unique when a second copy of the navigation (the phone
+   *  drawer) renders next to the sidebar's. */
+  panelIdPrefix?: string;
 }) {
   const t = useT();
   const holdsActive = items.some((c) => (c.exact ? pathname === c.to : pathname.startsWith(c.to)));
@@ -360,7 +375,7 @@ function NavItemSection({
   }, [holdsActive, id, onReveal]);
   const open = !collapsed;
   const Icon = section.icon;
-  const panelId = `nav-section-${section.section}`;
+  const panelId = `${panelIdPrefix}nav-section-${section.section}`;
 
   // The rail has no room for a chevron or its children -- clicking the
   // section here does two things at once: it un-collapses the whole sidebar
@@ -448,6 +463,71 @@ function NavItemSection({
   );
 }
 
+/** Everything the sidebar lists: the edition's header slot, the navigation and
+ *  the edition's footer slot. The desktop `<aside>` and the phone drawer both
+ *  render this one component, so the two can never list different entries. */
+function SidebarNavigation({
+  entries,
+  isVisible,
+  pathname,
+  collapsed,
+  closedSections,
+  onToggleSection,
+  onRevealSection,
+  onExpandSidebar,
+  panelIdPrefix,
+}: {
+  entries: NavEntry[];
+  /** Whether the caller may open a screen (see `visible` in `AppShell`). */
+  isVisible: (item: NavLink) => boolean;
+  pathname: string;
+  /** Whole-sidebar rail state; the drawer is never a rail. */
+  collapsed: boolean;
+  closedSections: Set<string>;
+  onToggleSection: (id: string) => void;
+  onRevealSection: (id: string) => void;
+  onExpandSidebar: () => void;
+  /** See `NavItemSection`; the drawer passes one, the sidebar none. */
+  panelIdPrefix?: string;
+}) {
+  return (
+    <>
+      <EditionSidebarHeader collapsed={collapsed} />
+
+      <nav className="flex-1 min-h-0 space-y-1 overflow-y-auto px-3 py-2">
+        {entries.map((entry) => {
+          if (!isSection(entry)) {
+            return isVisible(entry) ? (
+              <NavItemLink key={entry.to} item={entry} pathname={pathname} collapsed={collapsed} />
+            ) : null;
+          }
+          // A section with nothing in it the caller may open is not rendered
+          // as an empty heading: an employee who holds nothing sees Workspace
+          // and Access, and Access lives in here — which is why this section
+          // survives for him while its other four children do not.
+          const children = entry.children.filter(isVisible);
+          if (children.length === 0) return null;
+          return (
+            <NavItemSection
+              key={entry.section}
+              section={entry}
+              items={children}
+              pathname={pathname}
+              collapsed={closedSections.has(entry.section)}
+              onToggle={() => onToggleSection(entry.section)}
+              onReveal={onRevealSection}
+              sidebarCollapsed={collapsed}
+              onExpandSidebar={onExpandSidebar}
+              panelIdPrefix={panelIdPrefix}
+            />
+          );
+        })}
+      </nav>
+      <EditionSidebarFooter collapsed={collapsed} />
+    </>
+  );
+}
+
 /** The top bar's title for a core page; `undefined` when the path is not one. */
 export function corePageTitle(
   p: string,
@@ -456,6 +536,7 @@ export function corePageTitle(
   if (p === "/") return t("Office", "Büro");
   if (p.startsWith("/workspace")) return t("My work", "Meine Arbeit");
   if (p.startsWith("/copilot")) return t("My Copilot", "Mein Copilot");
+  if (p.startsWith("/approvals")) return t("Approvals", "Freigaben");
   if (p.startsWith("/departments")) return t("Departments", "Abteilungen");
   if (p.startsWith("/agents")) return t("Agents", "Agenten");
   if (p.startsWith("/skills")) return t("Skills", "Skills");
@@ -565,11 +646,7 @@ export function AppShell() {
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
-      <CopilotAvatar
-        avatar={copilotProfile?.avatar ?? { shape: "round", color: "indigo" }}
-        state={mascotState(copilotProfile?.status ?? "ready")}
-        size={16}
-      />
+      <CopilotAvatar state={mascotState(copilotProfile?.status ?? "ready")} size={16} />
       {copilotProfile?.status === "working" && (
         <span className="h-1.5 w-1.5 rounded-full bg-[color:var(--status-running)]" />
       )}
@@ -744,6 +821,39 @@ export function AppShell() {
     (item.strict ? may(item.needs) : can(item.needs)) ||
     (SEAT_VISIBLE_NAV.has(item.to) && seated);
 
+  // The tab bar shows a tab only where the sidebar shows its entry.
+  const showsNavTo = (to: string) => {
+    const link = nav
+      .flatMap((entry) => (isSection(entry) ? entry.children : [entry]))
+      .find((item) => item.to === to);
+    return link !== undefined && visible(link);
+  };
+
+  const navigationProps = {
+    entries: nav,
+    isVisible: visible,
+    pathname,
+    closedSections,
+    onToggleSection: toggleSection,
+    onRevealSection: revealSection,
+    onExpandSidebar: expandSidebar,
+  };
+
+  // Phones have no room for the sidebar: the same navigation opens as a drawer,
+  // from the header's menu button or from anything else in the shell that asks
+  // through `MobileNavContext`. Arriving somewhere closes it.
+  const isMobile = useIsMobile();
+  const [navOpen, setNavOpen] = useState(false);
+  const mobileNav = useMemo(() => ({ openNav: () => setNavOpen(true), navOpen }), [navOpen]);
+  useEffect(() => {
+    setNavOpen(false);
+  }, [pathname]);
+  // Widening past the breakpoint unmounts the drawer; it must not come back
+  // open when the window narrows again.
+  useEffect(() => {
+    if (!isMobile) setNavOpen(false);
+  }, [isMobile]);
+
   const pageTitle = (p: string) =>
     corePageTitle(p, t) ?? editionPageTitle(edition.navigation, p, t) ?? "oc8";
   const pageSubtitle = (p: string) => {
@@ -849,9 +959,16 @@ export function AppShell() {
     syncThemeColor(theme);
   }, [theme]);
 
+  // Phones get a bottom tab bar (not inside a frame); its Copilot tab replaces
+  // the floating Copilot there.
+  const showsTabBar = useShowsMobileTabBar();
   // The floating Copilot: not where the page is a chat already, and only for
   // members who may use it (the dock itself checks the same permission).
-  const showsDock = pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
+  const showsDock =
+    !showsTabBar && pathname !== "/workspace" && pathname !== "/copilot" && can("copilot:use");
+  // Pages that fill the height under the header and scroll inside themselves:
+  // the chat, and the approvals page, whose decision bar stays in view.
+  const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [workOpen, setWorkOpen] = useState(false);
@@ -864,304 +981,330 @@ export function AppShell() {
   useEffect(() => listenForPushSubscriptionChanges(), []);
 
   return (
-    // viewport-fit=cover: header, sidebar and page keep clear of a landscape notch.
-    <div className="flex min-h-dvh w-full bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-foreground">
-      <aside
-        className={cn(
-          // Pinned to the viewport: a long menu scrolls inside the nav, and
-          // the status line with the version stays in view below it.
-          "hidden md:sticky md:top-0 md:flex md:h-dvh shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200",
-          collapsed ? "md:w-[4.25rem]" : "md:w-64",
-        )}
-      >
-        <div
+    <MobileNavContext.Provider value={mobileNav}>
+      {/* viewport-fit=cover: header, sidebar and page keep clear of a landscape notch. */}
+      <div className="flex min-h-dvh w-full bg-background pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] text-foreground">
+        <aside
           className={cn(
-            "flex items-center justify-between gap-2 py-5 pr-3 pl-6",
-            collapsed && "justify-center px-0",
+            // Pinned to the viewport: a long menu scrolls inside the nav, and
+            // the status line with the version stays in view below it.
+            "hidden md:sticky md:top-0 md:flex md:h-dvh shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-200",
+            collapsed ? "md:w-[4.25rem]" : "md:w-64",
           )}
         >
-          {/* The lockup SVG already draws "oc8" as artwork (brand sheet:
+          <div
+            className={cn(
+              "flex items-center justify-between gap-2 py-5 pr-3 pl-6",
+              collapsed && "justify-center px-0",
+            )}
+          >
+            {/* The lockup SVG already draws "oc8" as artwork (brand sheet:
               "Wordmark -- drawn artwork, not type -- never reset in a
               font") -- a second, separately-typeset "oc8" beside it was a
               duplicate wordmark, not a second brand element. Collapsed to the
               rail, there is no room for the wordmark -- rather than inventing
               a second, square mark, the toggle takes its place, so the way
               back out sits where the collapse happened. */}
-          {!collapsed && (
-            <img
-              src={theme === "dark" ? "/oc8_Logo_white.svg" : "/oc8_Logo.svg"}
-              alt="oc8"
-              className="h-9 w-auto shrink-0 select-none"
-              draggable={false}
-            />
-          )}
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-expanded={!collapsed}
-            aria-label={
-              collapsed
-                ? t("Expand sidebar", "Seitenleiste ausklappen")
-                : t("Collapse sidebar", "Seitenleiste einklappen")
-            }
-            title={
-              collapsed
-                ? t("Expand sidebar", "Seitenleiste ausklappen")
-                : t("Collapse sidebar", "Seitenleiste einklappen")
-            }
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+            {!collapsed && (
+              <img
+                src={theme === "dark" ? "/oc8_Logo_white.svg" : "/oc8_Logo.svg"}
+                alt="oc8"
+                className="h-9 w-auto shrink-0 select-none"
+                draggable={false}
+              />
+            )}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-expanded={!collapsed}
+              aria-label={
+                collapsed
+                  ? t("Expand sidebar", "Seitenleiste ausklappen")
+                  : t("Collapse sidebar", "Seitenleiste einklappen")
+              }
+              title={
+                collapsed
+                  ? t("Expand sidebar", "Seitenleiste ausklappen")
+                  : t("Collapse sidebar", "Seitenleiste einklappen")
+              }
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+          <SidebarNavigation {...navigationProps} collapsed={collapsed} />
+
+          <div
+            className={cn(
+              "border-t border-sidebar-border px-4 py-4 text-xs text-muted-foreground",
+              collapsed && "flex justify-center px-0",
+            )}
           >
             {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
+              <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
             ) : (
-              <PanelLeftClose className="h-4 w-4" />
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-2">
+                  <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
+                  {t("All systems operational", "Alle Systeme betriebsbereit")}
+                </span>
+                {APP_VERSION && <span className="font-mono text-xs">v{APP_VERSION}</span>}
+              </div>
             )}
-          </button>
-        </div>
-        <EditionSidebarHeader collapsed={collapsed} />
-
-        <nav className="flex-1 min-h-0 space-y-1 overflow-y-auto px-3 py-2">
-          {nav.map((entry) => {
-            if (!isSection(entry)) {
-              return visible(entry) ? (
-                <NavItemLink
-                  key={entry.to}
-                  item={entry}
-                  pathname={pathname}
-                  collapsed={collapsed}
-                />
-              ) : null;
-            }
-            // A section with nothing in it the caller may open is not rendered
-            // as an empty heading: an employee who holds nothing sees Workspace
-            // and Access, and Access lives in here — which is why this section
-            // survives for him while its other four children do not.
-            const children = entry.children.filter(visible);
-            if (children.length === 0) return null;
-            return (
-              <NavItemSection
-                key={entry.section}
-                section={entry}
-                items={children}
-                pathname={pathname}
-                collapsed={closedSections.has(entry.section)}
-                onToggle={() => toggleSection(entry.section)}
-                onReveal={revealSection}
-                sidebarCollapsed={collapsed}
-                onExpandSidebar={expandSidebar}
-              />
-            );
-          })}
-        </nav>
-        <EditionSidebarFooter collapsed={collapsed} />
+          </div>
+        </aside>
 
         <div
           className={cn(
-            "border-t border-sidebar-border px-4 py-4 text-xs text-muted-foreground",
-            collapsed && "flex justify-center px-0",
+            "flex min-w-0 flex-1 flex-col",
+            fillsHeight && "h-dvh",
+            // Room for the fixed tab bar, so no page ends under it; a page that
+            // fills the height ends above it, and its composer counts only the
+            // keyboard beyond that.
+            showsTabBar && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
           )}
         >
-          {collapsed ? (
-            <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
-          ) : (
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-2">
-                <span className="status-dot text-[color:var(--status-running)] bg-[color:var(--status-running)]" />
-                {t("All systems operational", "Alle Systeme betriebsbereit")}
-              </span>
-              {APP_VERSION && <span className="font-mono text-xs">v{APP_VERSION}</span>}
-            </div>
-          )}
-        </div>
-      </aside>
-
-      <div className={cn("flex min-w-0 flex-1 flex-col", pathname === "/copilot" && "h-dvh")}>
-        <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border bg-background/85 px-4 py-4 backdrop-blur md:px-8">
-          {/* `min-w-[12rem]` (not `min-w-0`) on purpose: `flex-1` alone lets this
+          <header className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-border bg-background/85 px-4 py-4 backdrop-blur md:px-8">
+            {/* `min-w-[12rem]` (not `min-w-0`) on purpose: `flex-1` alone lets this
               shrink to nothing before the fixed-width controls to its right ever
               wrap, which crushed the title into a one-word-per-line column at a
               few hundred px of window width rather than the row wrapping like it
               was meant to. A real minimum forces the WHOLE block onto its own
               line once the row is actually too narrow for both. */}
-          <div className="min-w-[12rem] flex-1">
-            <h1 className="font-serif text-2xl leading-none md:text-3xl">{pageTitle(pathname)}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">{pageSubtitle(pathname)}</p>
-          </div>
-          <GlobalSearch />
-          <button
-            type="button"
-            aria-label={
-              theme === "dark"
-                ? t("Switch to light mode", "Zu hellem Modus wechseln")
-                : t("Switch to dark mode", "Zu dunklem Modus wechseln")
-            }
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            className="grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
-          >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
-          {/* A panel on the right, so the person keeps their page; the panel
-              links to the full page, and the sidebar's "My work" opens it. */}
-          <button
-            type="button"
-            onClick={() => setWorkOpen(true)}
-            aria-label={t("Open my work", "Meine Arbeit öffnen")}
-            className="relative hidden h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground sm:inline-flex"
-          >
-            <ShieldCheck className="h-4 w-4" />
-            <span>{t("My work", "Meine Arbeit")}</span>
-            {workCount > 0 && (
-              <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                {workCount}
-              </span>
+            {isMobile && (
+              <button
+                type="button"
+                onClick={mobileNav.openNav}
+                aria-label={t("Open menu", "Menü öffnen")}
+                aria-expanded={navOpen}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground md:hidden"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
             )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setWorkOpen(true)}
-            aria-label={t("Open my work", "Meine Arbeit öffnen")}
-            className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground sm:hidden"
-          >
-            <ShieldCheck className="h-4 w-4" />
-            {workCount > 0 && (
-              <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                {workCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setNotifOpen(true)}
-            aria-label={t("Alerts", "Benachrichtigungen")}
-            className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
-          >
-            <Bell className="h-4 w-4" />
-            {notifCount > 0 && (
-              <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                {notifCount}
-              </span>
-            )}
-          </button>
-          {/* Was "LK" / "Lena Krüger" / "Administrator" for every caller, on
-              every deployment. A workspace that narrows what you see by who you
-              are cannot have somebody else's name in its corner. */}
-          <div className="flex items-center gap-3 rounded-md border border-border bg-panel py-1.5 pl-1.5 pr-3">
-            <Link
-              to="/profile"
-              aria-label={t("Profile", "Profil")}
-              title={t("Profile", "Profil")}
-              className="flex items-center gap-2 rounded-md transition hover:opacity-80"
-            >
-              <span className="grid h-7 w-7 place-items-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
-                {initials(standing.displayName)}
-              </span>
-              <div className="hidden text-xs leading-tight sm:block">
-                <div className="font-medium">{standing.displayName || "—"}</div>
-                <div className="text-muted-foreground">
-                  {assignedRole ?? roleLabel(standing.role, t)}
-                </div>
-              </div>
-            </Link>
+            <div className="min-w-[12rem] flex-1">
+              <h1 className="font-serif text-2xl leading-none md:text-3xl">
+                {pageTitle(pathname)}
+              </h1>
+              <p className="mt-1 text-sm text-muted-foreground">{pageSubtitle(pathname)}</p>
+            </div>
+            <GlobalSearch />
             <button
               type="button"
-              onClick={() => {
-                void revokePushOnSignOut().finally(async () => {
-                  // Community mode is checked first, mirroring api.ts's own
-                  // 401-handling precedence: clearing the wrong key here
-                  // left the community token in place, so "Sign out"
-                  // reloaded straight back into the same authenticated
-                  // session instead of actually signing out.
-                  if (hasCommunitySession()) {
-                    // Owns its own reload/SSO-redirect -- see its doc
-                    // comment in api.ts. A reload here would race a pending
-                    // SSO redirect and silently cancel it.
-                    await logoutCommunity();
-                  } else {
-                    logoutDev();
-                    window.location.reload();
-                  }
-                });
-              }}
-              aria-label={t("Sign out", "Abmelden")}
-              title={t("Sign out", "Abmelden")}
-              className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background/40 text-muted-foreground transition hover:text-foreground focus:outline-none"
+              aria-label={
+                theme === "dark"
+                  ? t("Switch to light mode", "Zu hellem Modus wechseln")
+                  : t("Switch to dark mode", "Zu dunklem Modus wechseln")
+              }
+              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              className="grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-            <NotificationBell />
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                aria-label={t("Change language", "Sprache ändern")}
-                className="ml-1 inline-flex items-center gap-1 rounded-md border border-border bg-background/40 px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:text-foreground focus:outline-none"
-              >
-                <span className="text-sm leading-none">
-                  {locales.find((l) => l.code === lang)?.flag}
+            {/* A panel on the right, so the person keeps their page; the panel
+              links to the full page, and the sidebar's "My work" opens it. */}
+            <button
+              type="button"
+              onClick={() => setWorkOpen(true)}
+              aria-label={t("Open my work", "Meine Arbeit öffnen")}
+              className="relative hidden h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground sm:inline-flex"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              <span>{t("My work", "Meine Arbeit")}</span>
+              {workCount > 0 && (
+                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
+                  {workCount}
                 </span>
-                <span className="uppercase tracking-wider">{lang}</span>
-                <ChevronDown className="h-3 w-3" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuLabel className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                  Sprache · Language
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {locales.map((l) => (
-                  <DropdownMenuItem
-                    key={l.code}
-                    onSelect={() => {
-                      if (l.code === lang) return;
-                      setLang(l.code);
-                      toast.success(
-                        `${t("Language switched to", "Sprache umgestellt auf")} ${l.nativeName}`,
-                      );
-                    }}
-                    className="flex items-center gap-2 text-sm"
-                  >
-                    <span className="text-base leading-none">{l.flag}</span>
-                    <span className="flex-1">{l.nativeName}</span>
-                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      {l.code}
-                    </span>
-                    {lang === l.code && <Check className="h-3.5 w-3.5 text-primary" />}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </header>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setWorkOpen(true)}
+              aria-label={t("Open my work", "Meine Arbeit öffnen")}
+              className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground sm:hidden"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              {workCount > 0 && (
+                <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
+                  {workCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotifOpen(true)}
+              aria-label={t("Alerts", "Benachrichtigungen")}
+              className="relative grid h-10 w-10 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
+            >
+              <Bell className="h-4 w-4" />
+              {notifCount > 0 && (
+                <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
+                  {notifCount}
+                </span>
+              )}
+            </button>
+            {/* Was "LK" / "Lena Krüger" / "Administrator" for every caller, on
+              every deployment. A workspace that narrows what you see by who you
+              are cannot have somebody else's name in its corner. */}
+            <div className="flex items-center gap-3 rounded-md border border-border bg-panel py-1.5 pl-1.5 pr-3">
+              <Link
+                to="/profile"
+                aria-label={t("Profile", "Profil")}
+                title={t("Profile", "Profil")}
+                className="flex items-center gap-2 rounded-md transition hover:opacity-80"
+              >
+                <span className="grid h-7 w-7 place-items-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
+                  {initials(standing.displayName)}
+                </span>
+                <div className="hidden text-xs leading-tight sm:block">
+                  <div className="font-medium">{standing.displayName || "—"}</div>
+                  <div className="text-muted-foreground">
+                    {assignedRole ?? roleLabel(standing.role, t)}
+                  </div>
+                </div>
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  void revokePushOnSignOut().finally(async () => {
+                    // Community mode is checked first, mirroring api.ts's own
+                    // 401-handling precedence: clearing the wrong key here
+                    // left the community token in place, so "Sign out"
+                    // reloaded straight back into the same authenticated
+                    // session instead of actually signing out.
+                    if (hasCommunitySession()) {
+                      // Owns its own reload/SSO-redirect -- see its doc
+                      // comment in api.ts. A reload here would race a pending
+                      // SSO redirect and silently cancel it.
+                      await logoutCommunity();
+                    } else {
+                      logoutDev();
+                      window.location.reload();
+                    }
+                  });
+                }}
+                aria-label={t("Sign out", "Abmelden")}
+                title={t("Sign out", "Abmelden")}
+                className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background/40 text-muted-foreground transition hover:text-foreground focus:outline-none"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+              <NotificationBell />
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  aria-label={t("Change language", "Sprache ändern")}
+                  className="ml-1 inline-flex items-center gap-1 rounded-md border border-border bg-background/40 px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:text-foreground focus:outline-none"
+                >
+                  <span className="text-sm leading-none">
+                    {locales.find((l) => l.code === lang)?.flag}
+                  </span>
+                  <span className="uppercase tracking-wider">{lang}</span>
+                  <ChevronDown className="h-3 w-3" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuLabel className="text-[10px] uppercase tracking-widest text-muted-foreground">
+                    Sprache · Language
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {locales.map((l) => (
+                    <DropdownMenuItem
+                      key={l.code}
+                      onSelect={() => {
+                        if (l.code === lang) return;
+                        setLang(l.code);
+                        toast.success(
+                          `${t("Language switched to", "Sprache umgestellt auf")} ${l.nativeName}`,
+                        );
+                      }}
+                      className="flex items-center gap-2 text-sm"
+                    >
+                      <span className="text-base leading-none">{l.flag}</span>
+                      <span className="flex-1">{l.nativeName}</span>
+                      <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                        {l.code}
+                      </span>
+                      {lang === l.code && <Check className="h-3.5 w-3.5 text-primary" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </header>
 
-        <main
-          className={cn(
-            "min-w-0 flex-1",
-            // The Copilot page owns its own scrolling: a bounded flex column
-            // lets the chat fill the height under the header.
-            pathname === "/copilot" ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
-            // Room to scroll the last rows and table columns out from under
-            // the floating Copilot button (56 px at 20 px from the bottom).
-            showsDock &&
-              "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
-          )}
-        >
-          <EditionBanners />
-          <EditionCapabilityGate path={pathname}>
-            <Outlet />
-          </EditionCapabilityGate>
-        </main>
-      </div>
-      <MyWorkSheet open={workOpen} onOpenChange={setWorkOpen} />
-      <NotificationsSheet
-        open={notifOpen}
-        onOpenChange={setNotifOpen}
-        onOpenApprovals={() => navigate({ to: "/workspace" })}
-      />
-      {/*
+          <main
+            className={cn(
+              "min-w-0 flex-1",
+              // These pages own their scrolling: a bounded flex column lets them
+              // fill the height under the header.
+              fillsHeight ? "flex min-h-0 flex-col" : "px-4 py-6 md:px-8 md:py-8",
+              // Room to scroll the last rows and table columns out from under
+              // the floating Copilot button (56 px at 20 px from the bottom).
+              showsDock &&
+                "pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-[calc(7rem+env(safe-area-inset-bottom,0px))]",
+            )}
+          >
+            {/* At the top of the page, in its flow: it covers neither the tab
+              bar nor anything on the page. Not on the Copilot, whose chat
+              needs the phone's whole height for the conversation. */}
+            {pathname !== "/copilot" && (
+              <InstallHint className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"} />
+            )}
+            <EditionBanners />
+            <EditionCapabilityGate path={pathname}>
+              <Outlet />
+            </EditionCapabilityGate>
+          </main>
+        </div>
+        <MyWorkSheet open={workOpen} onOpenChange={setWorkOpen} />
+        <NotificationsSheet
+          open={notifOpen}
+          onOpenChange={setNotifOpen}
+          onOpenApprovals={() => navigate({ to: "/workspace" })}
+        />
+        {/*
         The app-wide <Toaster/> lives in `routes/__root.tsx`, not here: mounting
         it inside the shell meant it was created fresh on every /login -> / swap,
         and `sonner` does not replay toasts raised before a Toaster mounted. It
         still follows this theme -- root reads the same persisted "bf-theme".
       */}
-      {showsDock && <CopilotDock />}
-    </div>
+        {showsDock && <CopilotDock />}
+        {showsTabBar && (
+          <MobileTabBar
+            workCount={workCount}
+            showsCopilot={showsNavTo("/copilot")}
+            showsRuns={showsNavTo("/activity")}
+          />
+        )}
+        {isMobile && (
+          <Sheet open={navOpen} onOpenChange={setNavOpen}>
+            <SheetContent
+              side="left"
+              aria-describedby={undefined}
+              className="flex w-72 max-w-[85vw] flex-col gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
+              // A tapped link closes the drawer even when it leads to the page
+              // already open, which the route-change effect would not notice.
+              onClick={(e) => {
+                if ((e.target as Element).closest("a")) setNavOpen(false);
+              }}
+            >
+              <SheetTitle className="flex items-center py-5 pr-12 pl-6">
+                <img
+                  src={theme === "dark" ? "/oc8_Logo_white.svg" : "/oc8_Logo.svg"}
+                  alt="oc8"
+                  className="h-9 w-auto shrink-0 select-none"
+                  draggable={false}
+                />
+              </SheetTitle>
+              <SidebarNavigation {...navigationProps} collapsed={false} panelIdPrefix="drawer-" />
+            </SheetContent>
+          </Sheet>
+        )}
+      </div>
+    </MobileNavContext.Provider>
   );
 }
 

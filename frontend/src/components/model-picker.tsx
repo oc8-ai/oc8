@@ -90,7 +90,10 @@ function ConnectModelInline({
 }) {
   const t = useT();
   const createModel = useCreateModel();
-  const [provider, setProvider] = useState(providers[0]?.canonical ?? "");
+  // Chat providers only: Auto is not a provider to connect, and a decision
+  // provider (oc8.decide) never runs an agent.
+  const connectable = providers.filter((p) => p.canonical !== AUTO_PROVIDER && !p.decision);
+  const [provider, setProvider] = useState(connectable[0]?.canonical ?? "");
   const [modelTag, setModelTag] = useState("");
   const [locality, setLocality] = useState<"cloud" | "local">("cloud");
   const [displayName, setDisplayName] = useState("");
@@ -137,13 +140,11 @@ function ConnectModelInline({
           onChange={(e) => setProvider(e.target.value)}
           className="w-full rounded-md border border-border bg-background/40 px-3 py-2 text-sm"
         >
-          {providers
-            .filter((p) => p.canonical !== AUTO_PROVIDER)
-            .map((p) => (
-              <option key={p.canonical} value={p.canonical}>
-                {p.canonical} ({p.locality})
-              </option>
-            ))}
+          {connectable.map((p) => (
+            <option key={p.canonical} value={p.canonical}>
+              {p.canonical} ({p.locality})
+            </option>
+          ))}
         </select>
       </label>
       <label className="block">

@@ -179,7 +179,11 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
               : t("Allow this action?", "Diese Aktion erlauben?")}
           </p>
           <p className="text-xs text-muted-foreground">
-            {approval.toolName ? <code className="font-mono">{approval.toolName}</code> : title}
+            {approval.toolName ? (
+              <code className="break-all font-mono">{approval.toolName}</code>
+            ) : (
+              title
+            )}
             {why ? ` · ${why}` : ""}
           </p>
         </div>
@@ -229,7 +233,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
               )}
             </dl>
           )}
-          <p className="max-h-72 overflow-y-auto whitespace-pre-wrap px-3 py-2.5 text-sm">
+          <p className="max-h-72 overflow-y-auto whitespace-pre-wrap px-3 py-2.5 text-sm [overflow-wrap:anywhere]">
             {shown.body}
           </p>
         </div>

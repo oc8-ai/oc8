@@ -7,19 +7,21 @@ fall back to the local default model.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from oc8.config import Settings, get_settings
+from oc8.decide.types import DecisionRequest, DecisionUnavailable
 from oc8.modelrouter.adapters.ollama import OllamaAdapter
-from oc8.modelrouter.registry import build_adapter, canonical_provider
+from oc8.modelrouter.registry import build_adapter, canonical_provider, decision_provider_entry
 from oc8.modelrouter.streaming import stream_with_fallback
 from oc8.modelrouter.trim import overflow_tokens, trim_for_overflow
 from oc8.modelrouter.types import (
@@ -27,6 +29,12 @@ from oc8.modelrouter.types import (
     CompletionRequest,
     CompletionResult,
     ModelAdapter,
+)
+from oc8.net.outbound import (
+    OutboundBlocked,
+    base_url_has_login,
+    guard_outbound_url,
+    local_decision_ip,
 )
 from oc8.observability import record_model_latency
 
@@ -128,6 +136,16 @@ class TenantKeyRequired(RuntimeError):
 
 logger = logging.getLogger(__name__)
 
+CLOUD_DECISION_UNREACHABLE = (
+    "this address is not reachable for a cloud decision model; "
+    "a self-hosted model must be approved by the platform operator"
+)
+
+LOCAL_DECISION_NOT_APPROVED = (
+    "local decision models need an endpoint the platform operator has approved "
+    "(OC8_DECISION_LOCAL_ENDPOINTS)"
+)
+
 
 class ModelRouter:
     def __init__(self, settings: Settings) -> None:
@@ -189,6 +207,96 @@ class ModelRouter:
             request_id=req.request_id,
         )
         return adapter, resolved, canonical, model
+
+    def _require_tenant_key(self, requested: str, api_key: str | None) -> None:
+        if self._settings.require_tenant_model_key and not api_key:
+            raise TenantKeyRequired(
+                f"provider '{requested}' requires a per-tenant API key "
+                f"(credential type '{requested}_api_key'); none is configured for this tenant"
+            )
+
+    def guard_decision(
+        self,
+        req: DecisionRequest,
+        *,
+        resolver: Callable[[str], list[str]] | None = None,
+    ) -> DecisionRequest:
+        """The pre-dispatch guard for a decision call. Call it before EVERY
+        dispatch, never once at save time: the address is checked again each
+        time because DNS can change. It resolves DNS, so it blocks; async
+        callers use `guard_decision_async`.
+
+        - A model is local only when it is marked ``locality="local"`` AND
+          the URL its adapter really calls is approved by the platform
+          operator (OC8_DECISION_LOCAL_ENDPOINTS) and resolves only to
+          loopback or private addresses (`local_decision_ip`). Restricted content
+          goes to such a model only. A model marked local that fails that
+          check is refused even for unrestricted content, so a cloud
+          endpoint cannot pass as local.
+        - Strict BYOK, as for chat: refused without a tenant key, checked
+          first. A model that passed the local check above is exempt, as
+          ollama is for chat.
+        - A base URL that carries a login is refused, with the generic text.
+        - A cloud model's own base URL gets the outbound rules
+          (`guard_outbound_url`): it must not reach an internal host.
+
+        Returns the request with the canonical provider and ``pinned_ip``,
+        the checked address the adapter connects to. `resolver` is for tests.
+        """
+        entry = decision_provider_entry(req.provider.strip())
+        if entry is None:
+            raise DecisionUnavailable(f"'{req.provider}' is not a decision provider")
+        canonical = entry.canonical
+        url = entry.fixed_base_url or req.base_url
+        if url and base_url_has_login(url):
+            # httpx would send the login as Basic auth on every call. The
+            # text stays generic: the address is not the tenant's business.
+            logger.info("decision model on %r refused: a login in its base URL", canonical)
+            if req.locality == "local":
+                raise ClassificationViolation(LOCAL_DECISION_NOT_APPROVED)
+            raise DecisionUnavailable(CLOUD_DECISION_UNREACHABLE)
+
+        if req.locality == "local":
+            # Locality first: a model that proves local needs no tenant key.
+            if not url:
+                raise ClassificationViolation(
+                    f"decision model on '{canonical}' is marked local but has no base URL"
+                )
+            approved = self._settings.decision_local_endpoints
+            if not approved.replace(",", "").strip():
+                raise ClassificationViolation(LOCAL_DECISION_NOT_APPROVED)
+            try:
+                ip = local_decision_ip(url, approved, resolver)
+            except OutboundBlocked as exc:
+                # The detail (address, resolution) stays in the server log: a
+                # tenant must not learn the internal network from it.
+                logger.info("local decision model on %r refused: %s", canonical, exc)
+                raise ClassificationViolation(LOCAL_DECISION_NOT_APPROVED) from None
+            return replace(req, provider=canonical, base_url=url, pinned_ip=ip)
+
+        self._require_tenant_key(canonical, req.api_key)
+        if req.contains_restricted:
+            raise ClassificationViolation(
+                "request contains restricted-classified content; cannot dispatch to "
+                f"cloud decision provider '{canonical}'"
+            )
+        pinned: str | None = None
+        if url and not entry.fixed_base_url:
+            try:
+                pinned = guard_outbound_url(url, resolver)
+            except OutboundBlocked as exc:
+                logger.info("cloud decision model on %r refused: %s", canonical, exc)
+                raise DecisionUnavailable(CLOUD_DECISION_UNREACHABLE) from None
+        return replace(req, provider=canonical, base_url=url, pinned_ip=pinned)
+
+    async def guard_decision_async(
+        self,
+        req: DecisionRequest,
+        *,
+        resolver: Callable[[str], list[str]] | None = None,
+    ) -> DecisionRequest:
+        """`guard_decision` off the event loop: its DNS lookup blocks."""
+        return await asyncio.to_thread(self.guard_decision, req, resolver=resolver)
 
     @staticmethod
     def _retry_trimmed(req: CompletionRequest, exc: Exception) -> CompletionRequest | None:

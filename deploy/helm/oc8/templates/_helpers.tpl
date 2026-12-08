@@ -101,6 +101,23 @@ app.kubernetes.io/component: {{ .component }}
 - name: OC8_OUTBOUND_ALLOWED_PRIVATE
   value: {{ .Values.oc8.outboundAllowedPrivate | quote }}
 {{- end }}
+{{- $decision := .Values.oc8.decision | default dict }}
+{{- if $decision.localEndpoints }}
+- name: OC8_DECISION_LOCAL_ENDPOINTS
+  value: {{ $decision.localEndpoints | quote }}
+{{- end }}
+{{- if $decision.maxConcurrency }}
+- name: OC8_DECISION_MAX_CONCURRENCY
+  value: {{ $decision.maxConcurrency | quote }}
+{{- end }}
+{{- if $decision.pollBudgetSeconds }}
+- name: OC8_DECISION_POLL_BUDGET_S
+  value: {{ $decision.pollBudgetSeconds | quote }}
+{{- end }}
+{{- if $decision.pushBudgetSeconds }}
+- name: OC8_DECISION_PUSH_BUDGET_S
+  value: {{ $decision.pushBudgetSeconds | quote }}
+{{- end }}
 - name: OC8_DATABASE_URL
   value: {{ printf "postgresql+asyncpg://oc8_app:oc8@%s:5432/oc8" (include "oc8.postgresHost" .) | quote }}
 - name: OC8_MIGRATION_URL

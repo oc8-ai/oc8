@@ -1081,7 +1081,8 @@ PROPOSE_CHANGE = NeutralTool(
                     "eventSource, eventType, eventConfig (object of text "
                     'settings the event declares, e.g. {"folder": '
                     '"INBOX"}; a polled event listens on the agent\'s fixed '
-                    "login, never one you name)]. "
+                    "login, never one you name), precondition (kind event: "
+                    "only start if this holds for the event)]. "
                     "plugin.enable: pluginId (uuid), [grantedPermissions "
                     "(list of strings)]. "
                     "integration.prepare: integrationId (uuid), "
@@ -1154,6 +1155,15 @@ _EVENT_CONFIG = {
         "trigger.create with kind event: the settings the event declares, as "
         'text, e.g. {"folder": "INBOX"}; leave out for its defaults. A polled '
         "event listens on the agent's own fixed login for the event's system."
+    ),
+}
+_PRECONDITION = {
+    "type": "string",
+    "maxLength": 1000,
+    "description": (
+        "trigger.create with kind event, optional: only start the run if this "
+        "holds for the event, e.g. 'it is an invoice'. Checked on each event's "
+        "summary; when the check is unsure, the run starts anyway."
     ),
 }
 #: The mission is the only job-specific part of an agent's prompt
@@ -1264,6 +1274,7 @@ _BUILDER_OPERATION = {
         "eventSource": {"type": "string", "description": "trigger.create with kind event."},
         "eventType": {"type": "string", "description": "trigger.create with kind event."},
         "eventConfig": _EVENT_CONFIG,
+        "precondition": _PRECONDITION,
         "connectionName": {
             "type": "string",
             "description": "agent.guardrail.set: a system builder_options lists.",
@@ -1361,6 +1372,7 @@ PROPOSE_AGENT = NeutralTool(
                 "description": "...this event type. Pass taskText with it.",
             },
             "eventConfig": _EVENT_CONFIG,
+            "precondition": _PRECONDITION,
             "taskText": {
                 **_TEXT,
                 "description": _TASK_TEXT_FIELD,

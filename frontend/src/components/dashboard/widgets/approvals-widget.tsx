@@ -250,6 +250,17 @@ export function ApprovalsWidgetBody({
       ? (clarifications.find((c) => c.id === current.id) ?? null)
       : null;
 
+  // A link (a tapped push) named an item that is no longer waiting: decided
+  // elsewhere, or answered on another device. Only said once both queues
+  // have loaded -- before that, every id is "not there yet". An item decided
+  // right here is gone from the queue too, but that is no news to the person.
+  const linkedItemGone =
+    initialSelectedId !== undefined &&
+    approvalsQuery.data !== undefined &&
+    clarificationsQuery.data !== undefined &&
+    !decidedIds.has(initialSelectedId) &&
+    !rows.some((r) => r.id === initialSelectedId);
+
   const viewOnlyBecause: ViewOnlyBecause =
     standing.unrestricted && !standing.decidesEverywhere ? "role" : "seat";
 
@@ -427,6 +438,15 @@ export function ApprovalsWidgetBody({
             <div className="mt-0.5 text-muted-foreground">
               {loadError instanceof Error ? loadError.message : String(loadError)}
             </div>
+          </div>
+        </div>
+      )}
+
+      {linkedItemGone && (
+        <div role="status" className="flex items-start gap-2 px-3 py-2 text-xs">
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[color:var(--status-running)]" />
+          <div>
+            {t("This approval has already been handled.", "Diese Freigabe ist schon erledigt.")}
           </div>
         </div>
       )}

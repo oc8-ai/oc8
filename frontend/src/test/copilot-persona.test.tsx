@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as hc from "@/lib/hooks-copilot";
-import { CopilotPersonaHeader } from "@/components/copilot-persona";
+import { CopilotAvatar, CopilotPersonaHeader } from "@/components/copilot-persona";
 
 vi.mock("@/lib/api", () => ({ api: { get: vi.fn(), post: vi.fn() } }));
 afterEach(() => vi.restoreAllMocks());
@@ -76,5 +76,32 @@ describe("CopilotPersonaHeader", () => {
     expect(screen.queryByRole("button", { name: /pause/i })).not.toBeInTheDocument();
     expect(screen.getByText("child-slot")).toBeInTheDocument();
     expect(screen.getByText("Ready")).toBeInTheDocument();
+  });
+});
+
+describe("CopilotAvatar", () => {
+  it("is the oc8 octopus at the given size, hidden from assistive tech", () => {
+    const { container } = render(<CopilotAvatar state="idle" size={40} />);
+    const img = container.querySelector("img")!;
+    expect(img).toHaveAttribute("src", "/octopus_oc8.svg");
+    expect(img).toHaveAttribute("alt", "");
+    expect(img).toHaveAttribute("aria-hidden", "true");
+    expect(img).toHaveAttribute("draggable", "false");
+    expect(img).toHaveAttribute("width", "40");
+    expect(img).toHaveAttribute("height", "40");
+    expect(img.className).toContain("select-none");
+    expect(container.querySelector("svg circle")).toBeNull();
+  });
+  it("shows the working, paused and waiting states", () => {
+    const { container, rerender } = render(<CopilotAvatar state="working" />);
+    const root = () => container.querySelector("[data-avatar-state]")!;
+    expect(root().className).toContain("motion-safe:animate-pulse");
+    rerender(<CopilotAvatar state="paused" />);
+    expect(root().className).toContain("opacity-50");
+    expect(root().className).toContain("grayscale");
+    expect(screen.queryByTestId("avatar-waiting-dot")).not.toBeInTheDocument();
+    rerender(<CopilotAvatar state="waiting" />);
+    expect(screen.getByTestId("avatar-waiting-dot")).toBeInTheDocument();
+    expect(root()).toHaveAttribute("data-avatar-state", "waiting");
   });
 });

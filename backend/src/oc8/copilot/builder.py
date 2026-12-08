@@ -231,6 +231,7 @@ def _texts(operation: Operation) -> list[str]:
                 operation.eventSource,
                 operation.eventType,
                 *(operation.eventConfig or {}).values(),
+                operation.precondition,
             )
             if text is not None
         ]
