@@ -199,7 +199,9 @@ export function ApprovalsWidgetBody({
   const [decided, setDecided] = useState<DecidedRow[]>([]);
   // A just-decided item stays in the queue for ~600 ms with its check (or
   // cross) before it leaves. The decision is already sent by then.
-  const [leaving, setLeaving] = useState<{ row: Row; outcome: DecidedRow["outcome"] }[]>([]);
+  const [leaving, setLeaving] = useState<
+    { row: Row; outcome: DecidedRow["outcome"]; index: number }[]
+  >([]);
   const timers = useRef<number[]>([]);
   useEffect(() => {
     const pending = timers.current;
@@ -250,6 +252,16 @@ export function ApprovalsWidgetBody({
       }),
     [rows, kindFilter, activeDept],
   );
+
+  // A just-decided row keeps its place (disabled, with its check) until it
+  // leaves; the list does not shift under the person's thumb.
+  const displayed = useMemo(() => {
+    const list: { row: Row; outcome?: DecidedRow["outcome"] }[] = filtered.map((row) => ({ row }));
+    for (const l of [...leaving].sort((x, y) => x.index - y.index)) {
+      list.splice(Math.min(l.index, list.length), 0, { row: l.row, outcome: l.outcome });
+    }
+    return list;
+  }, [filtered, leaving]);
 
   const current = rows.find((r) => r.id === selectedId) ?? null;
   const currentApproval =
@@ -310,9 +322,10 @@ export function ApprovalsWidgetBody({
       }
       const outcome = decision === "approve" ? "approved" : "rejected";
       haptic(decision === "approve" ? "success" : "warning");
-      const leavingRow = rows.find((r) => r.id === a.id);
+      const index = filtered.findIndex((r) => r.id === a.id);
+      const leavingRow = index >= 0 ? filtered[index] : undefined;
       if (leavingRow) {
-        setLeaving((prev) => [{ row: leavingRow, outcome }, ...prev]);
+        setLeaving((prev) => [...prev, { row: leavingRow, outcome, index }]);
         timers.current.push(
           window.setTimeout(() => setLeaving((prev) => prev.filter((l) => l.row.id !== a.id)), 600),
         );
@@ -495,7 +508,7 @@ export function ApprovalsWidgetBody({
 
       <div className="flex-1 overflow-y-auto">
         <div className="divide-y divide-border">
-          {filtered.length === 0 && leaving.length === 0 && !loadError && (
+          {displayed.length === 0 && !loadError && (
             <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
               <Sparkles className="h-5 w-5 text-primary" />
               <div className="text-sm">
@@ -510,22 +523,13 @@ export function ApprovalsWidgetBody({
               </div>
             </div>
           )}
-          {leaving.map((l) => (
-            <QueueRow
-              key={l.row.id}
-              row={l.row}
-              active={false}
-              showDepartment={departmentOptions.length > 1}
-              outcome={l.outcome}
-              onOpen={() => undefined}
-            />
-          ))}
-          {filtered.map((r) => (
+          {displayed.map(({ row: r, outcome }) => (
             <QueueRow
               key={r.id}
               row={r}
               active={r.id === selectedId}
               showDepartment={departmentOptions.length > 1}
+              outcome={outcome}
               onOpen={() => setSelectedId(r.id)}
             />
           ))}

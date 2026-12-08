@@ -16,12 +16,15 @@ const columns: Record<number, string> = { 2: "grid-cols-2", 3: "grid-cols-3", 4:
 const iconClass =
   "inline-flex transition-transform duration-100 group-active:scale-90 motion-reduce:group-active:scale-100";
 
+const tapHaptic = () => haptic("tap");
+
 /** The Approvals count. It pops when the count rises, and only then. */
 function CountBadge({ count }: { count: number }) {
-  const previous = useRef(count);
+  // Starts unset: the first value after load is not news.
+  const previous = useRef<number | null>(null);
   const [pop, setPop] = useState({ key: 0, on: false });
   useEffect(() => {
-    const rose = count > previous.current;
+    const rose = previous.current !== null && count > previous.current;
     previous.current = count;
     setPop((p) => ({ key: rose ? p.key + 1 : p.key, on: rose }));
   }, [count]);
@@ -70,7 +73,6 @@ export function MobileTabBar({
     if (previousActive.current !== active) {
       previousActive.current = active;
       setSprung(active);
-      if (active) haptic("tap");
     }
   }, [active]);
   if (!shows) return null;
@@ -93,6 +95,7 @@ export function MobileTabBar({
       {showsCopilot && (
         <Link
           to="/copilot"
+          onClick={tapHaptic}
           aria-current={current("copilot")}
           className={cn(tabClass, tone("copilot"))}
         >
@@ -104,6 +107,7 @@ export function MobileTabBar({
       )}
       <Link
         to="/approvals"
+        onClick={tapHaptic}
         aria-current={current("approvals")}
         className={cn(tabClass, tone("approvals"))}
       >
@@ -116,7 +120,12 @@ export function MobileTabBar({
         <span>{t("Approvals", "Freigaben")}</span>
       </Link>
       {showsRuns && (
-        <Link to="/activity" aria-current={current("runs")} className={cn(tabClass, tone("runs"))}>
+        <Link
+          to="/activity"
+          onClick={tapHaptic}
+          aria-current={current("runs")}
+          className={cn(tabClass, tone("runs"))}
+        >
           <TabIcon springing={sprung === "runs" && active === "runs"}>
             <Activity className="h-5 w-5" />
           </TabIcon>
@@ -125,7 +134,10 @@ export function MobileTabBar({
       )}
       <button
         type="button"
-        onClick={openNav}
+        onClick={() => {
+          tapHaptic();
+          openNav();
+        }}
         aria-haspopup="dialog"
         aria-expanded={navOpen}
         className={cn(tabClass, "text-muted-foreground hover:text-foreground")}

@@ -494,9 +494,15 @@ describe("ApprovalsWidget decision feedback", () => {
       taskTitle: null,
       toolName: null,
     };
+    const newer = {
+      ...approval,
+      id: "a-new",
+      title: "Newer item",
+      createdAt: new Date(Date.now() + 60000).toISOString(),
+    };
     const mutateAsync = vi.fn().mockResolvedValue({ resumed: true });
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
-      data: [approval],
+      data: [newer, approval],
       isPending: false,
     } as never);
     vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
@@ -522,6 +528,10 @@ describe("ApprovalsWidget decision feedback", () => {
     expect(mutateAsync).toHaveBeenCalledTimes(1);
     expect(await screen.findByTestId("decision-mark")).toBeInTheDocument();
     expect(vibrate).toHaveBeenCalledWith([12, 40, 12]);
+    // The check sits on the decided row, in its original second place.
+    const row = screen.getByTestId("decision-mark").closest("button")!;
+    expect(row).toHaveTextContent("Pay the invoice");
+    expect(row.previousElementSibling).toHaveTextContent("Newer item");
     vi.unstubAllGlobals();
   });
 });

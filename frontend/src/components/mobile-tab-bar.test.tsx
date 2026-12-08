@@ -16,14 +16,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
       children,
       to,
       className,
+      onClick,
       ...rest
     }: {
       children?: ReactNode;
       to?: string;
       className?: string;
+      onClick?: () => void;
       "aria-current"?: "page";
     }) => (
-      <a href={to} className={className} aria-current={rest["aria-current"]}>
+      <a href={to} className={className} onClick={onClick} aria-current={rest["aria-current"]}>
         {children}
       </a>
     ),
@@ -177,6 +179,31 @@ describe("MobileTabBar", () => {
     const runs = screen.getByRole("link", { name: "Runs" });
     expect(runs.querySelector(".tab-spring")).not.toBeNull();
     expect(screen.getByRole("link", { name: "Copilot" }).querySelector(".tab-spring")).toBeNull();
+  });
+
+  it("does not pop the badge for the first count after load", () => {
+    renderBar(4);
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+  });
+
+  it("buzzes on a press of a tab, not when the current tab changes by itself", () => {
+    const vibrate = vi.fn(() => true);
+    vi.stubGlobal("navigator", { vibrate });
+    m.pathname = "/copilot";
+    const view = render(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    m.pathname = "/activity";
+    view.rerender(
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={0} showsCopilot showsRuns />
+      </MobileNavContext.Provider>,
+    );
+    expect(vibrate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("link", { name: "Copilot" }));
+    expect(vibrate).toHaveBeenCalledWith(10);
   });
 
   it("shows no badge when nothing waits", () => {
