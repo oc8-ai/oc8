@@ -468,6 +468,42 @@ async def test_run_dto_shows_a_decision_only_to_who_may_see_the_card(
     )
 
 
+async def test_run_list_reads_every_runs_decisions_in_one_query(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.api.v1 import flows as flows_api
+
+    world = await _world(app_session)
+    async with _http() as client:
+        pub = await _publish(client, world, _spec(world, _approval_stage("ok", world.department)))
+        run_ids = []
+        for note in ("first", "second"):
+            started = await _start(client, world, pub["id"])
+            run = await _flow_run(app_session, world, started.json()["id"])
+            decided = await client.post(
+                f"/api/v1/approvals/{stage_state(run, 'ok')['approval_id']}/decision",
+                json={"decision": "approve", "reason": note},
+                headers=_h(world, "root"),
+            )
+            assert decided.status_code == 200, decided.text
+            await flow_approval_stage.wait_idle()
+            run_ids.append(str(run.id))
+        calls: list[int] = []
+        real = flows_api.decided_flow_cards
+
+        async def counted(db: Any, approval_ids: Any, *, actor: Any) -> Any:
+            calls.append(len(approval_ids))
+            return await real(db, approval_ids, actor=actor)
+
+        monkeypatch.setattr(flows_api, "decided_flow_cards", counted)
+        listed = await client.get("/api/v1/flow-runs", headers=_h(world, "root"))
+    assert listed.status_code == 200, listed.text
+    notes = {r["id"]: r["stages"][0]["decisionNote"] for r in listed.json()}
+    assert [notes[i] for i in run_ids] == ["first", "second"]
+    # One query for every run's cards, not one per run.
+    assert calls == [2]
+
+
 async def test_flow_list_names_the_current_version(app_session: AppSessionFactory) -> None:
     world = await _world(app_session)
     async with _http() as client:

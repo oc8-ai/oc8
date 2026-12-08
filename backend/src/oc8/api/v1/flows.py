@@ -340,7 +340,9 @@ async def cancel_run(run_id: uuid.UUID, db: DbSession, principal: CurrentPrincip
 async def list_runs(db: DbSession, principal: CurrentPrincipal) -> list[FlowRunDTO]:
     rows = (await db.execute(select(m.FlowRun))).scalars().all()
     reader = await _approval_reader(db, principal)
-    return [await _run_dto(db, r, reader) for r in rows]
+    # Every run's cards in one query, not one per run.
+    decisions = await _decisions(db, reader, set().union(*(_card_ids(r) for r in rows)))
+    return [await _run_dto(db, r, reader, decisions) for r in rows]
 
 
 class StartableAgentDTO(CamelModel):
@@ -540,40 +542,76 @@ async def _approval_reader(db: DbSession, principal: Principal) -> HumanActor | 
     return HumanActor(principal=principal, member=member, scope=scope)
 
 
-async def _with_decisions(
-    db: DbSession, reader: HumanActor | None, stages: list[FlowStageDTO]
+#: How a card was decided: `(status, decided_at, reason, decider's name)`.
+_Decision = tuple[str, dt.datetime | None, str | None, str | None]
+
+
+def _card_ids(run: m.FlowRun) -> set[uuid.UUID]:
+    """The approval cards a run's stages raised, from its recorded state."""
+    ids: set[uuid.UUID] = set()
+    for state in ((run.context or {}).get("stages") or {}).values():
+        raw = state.get("approval_id") if isinstance(state, dict) else None
+        if raw is None:
+            continue
+        try:
+            ids.add(uuid.UUID(str(raw)))
+        except ValueError:
+            continue
+    return ids
+
+
+async def _decisions(
+    db: DbSession, reader: HumanActor | None, card_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, _Decision]:
+    """How each of these closed cards was decided, in ONE query, and only for
+    the cards `reader` may see in the approvals inbox (`decided_flow_cards`)."""
+    if not card_ids or reader is None:
+        return {}
+    rows = await decided_flow_cards(db, card_ids, actor=reader)
+    return {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
+
+
+def _with_decisions(
+    stages: list[FlowStageDTO], decisions: dict[uuid.UUID, _Decision]
 ) -> list[FlowStageDTO]:
-    """Each closed approval stage with how its card was decided, read for all
-    of the run's cards in one query, and only for the cards `reader` may see
-    in the approvals inbox. The stage's own status shows either way."""
-    ids: dict[uuid.UUID, int] = {}
-    for i, stage in enumerate(stages):
-        if stage.kind == "approval" and stage.approval_id:
-            try:
-                ids[uuid.UUID(stage.approval_id)] = i
-            except ValueError:
-                continue
-    if not ids or reader is None:
-        return stages
-    out = list(stages)
-    for approval_id, decision, decided_at, reason, decider in await decided_flow_cards(
-        db, ids, actor=reader
-    ):
-        i = ids[approval_id]
-        out[i] = out[i].model_copy(
-            update={
-                "decision": decision,
-                "decided_by": decider or None,
-                "decided_at": decided_at.isoformat() if decided_at is not None else None,
-                "decision_note": reason or None,
-            }
+    """Each closed approval stage with how its card was decided, when the
+    reader may see it. The stage's own status shows either way."""
+    out: list[FlowStageDTO] = []
+    for stage in stages:
+        try:
+            card = uuid.UUID(stage.approval_id) if stage.approval_id else None
+        except ValueError:
+            card = None
+        found = decisions.get(card) if card is not None and stage.kind == "approval" else None
+        if found is None:
+            out.append(stage)
+            continue
+        decision, decided_at, reason, decider = found
+        out.append(
+            stage.model_copy(
+                update={
+                    "decision": decision,
+                    "decided_by": decider or None,
+                    "decided_at": decided_at.isoformat() if decided_at is not None else None,
+                    "decision_note": reason or None,
+                }
+            )
         )
     return out
 
 
-async def _run_dto(db: DbSession, run: m.FlowRun, reader: HumanActor | None) -> FlowRunDTO:
-    """A run as `reader` (`_approval_reader`) sees it."""
+async def _run_dto(
+    db: DbSession,
+    run: m.FlowRun,
+    reader: HumanActor | None,
+    decisions: dict[uuid.UUID, _Decision] | None = None,
+) -> FlowRunDTO:
+    """A run as `reader` (`_approval_reader`) sees it. `decisions` are its
+    cards' (`_decisions`), read here when not given: a list reads every
+    run's at once."""
     version = await db.get(m.FlowVersion, run.flow_version_id)
+    if decisions is None:
+        decisions = await _decisions(db, reader, _card_ids(run))
     return FlowRunDTO(
         id=str(run.id),
         flow_version_id=str(run.flow_version_id),
@@ -583,5 +621,5 @@ async def _run_dto(db: DbSession, run: m.FlowRun, reader: HumanActor | None) -> 
         context={k: v for k, v in (run.context or {}).items() if not k.startswith("__")},
         trigger_event=run.trigger_event,
         started_by=str(run.started_by) if run.started_by is not None else None,
-        stages=await _with_decisions(db, reader, _stage_dtos(run, version)),
+        stages=_with_decisions(_stage_dtos(run, version), decisions),
     )
