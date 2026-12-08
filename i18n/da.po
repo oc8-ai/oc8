@@ -4923,9 +4923,6 @@ msgstr "Hukommelse"
 msgid "Memory deleted"
 msgstr "Minde slettet"
 
-msgid "Menu"
-msgstr ""
-
 msgid "Message"
 msgstr ""
 
