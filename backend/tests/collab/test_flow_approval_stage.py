@@ -427,3 +427,29 @@ def test_existing_dispatch_sweep_test_still_passes() -> None:
     }
     assert "flow_approval" in dispatched
     assert dispatched <= set(EFFECT_PERMISSIONS)
+
+
+async def test_unparseable_spec_on_decision_withdraws_the_other_open_cards(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, dept_id = await _department(app_session)
+    spec = _spec(dept_id, _approval_stage("ok", dept_id), _approval_stage("other", dept_id))
+    run = await _start(app_session, tenant, spec)
+    ok, other = await _card(app_session, run, "ok"), await _card(app_session, run, "other")
+    async with app_session(tenant) as db:
+        # The stored spec stops parsing while both cards wait.
+        await db.execute(
+            update(m.FlowVersion)
+            .where(m.FlowVersion.id == run.flow_version_id)
+            .values(spec={"broken": True})
+        )
+    await _decide(app_session, ok, dept_id, "approve")
+
+    run = await _reload(app_session, run)
+    assert stage_state(run, "ok")["status"] == "failed"
+    assert run.status == "failed"
+    # the other stage is stopped and its card closed, not left pending
+    assert stage_state(run, "other")["status"] == "skipped"
+    assert (await _card(app_session, run, "other")).status == "expired"
+    assert other.status == "pending"
+

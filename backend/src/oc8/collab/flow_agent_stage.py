@@ -40,7 +40,12 @@ from oc8.collab.flow_context import (
     set_stage,
     stage_state,
 )
-from oc8.collab.flow_engine import FlowError, end_run, record_outcome
+from oc8.collab.flow_engine import (
+    FLOW_CANCELLED_KIND,
+    FlowError,
+    end_run_without_spec,
+    record_outcome,
+)
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.runtime.states import TERMINAL, RunState
 
@@ -185,9 +190,10 @@ async def _fail(
     ):
         # The engine could not settle it: without its version, or with the
         # stage gone from it, there is no spec to settle by. Nothing can
-        # advance the run any more, so it ends as failed rather than hang.
+        # advance the run any more, so it ends as failed rather than hang,
+        # and the work its other stages still have open is withdrawn.
         set_stage(locked, stage_id, status="failed", error=error)
-        await end_run(db, locked, "failed")
+        await end_run_without_spec(db, locked, "failed")
     await db.commit()
     await _rebind(db, tenant_id)
 
@@ -340,6 +346,7 @@ async def _stamp(
                 actor_id=None,
                 actor_type="system",
                 resource_extra={"flow_run_id": str(flow_run_id)},
+                cancellation_kind=FLOW_CANCELLED_KIND,
             )
     await db.flush()
 

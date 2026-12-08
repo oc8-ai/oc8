@@ -592,6 +592,20 @@ async def _withdraw_open_work(
     await withdraw_run_cards(db, run.id)
 
 
+async def end_run_without_spec(db: AsyncSession, run: m.FlowRun, status: str = "failed") -> None:
+    """End a run whose spec cannot be read (its version is gone, or it no
+    longer parses), so nothing can settle it any more: every stage still
+    open is marked `skipped`, the work the run still has open is withdrawn
+    (`_withdraw_open_work`), and the run ends as `status`. The caller holds
+    the run's lock and commits."""
+    stages = (run.context or {}).get("stages") or {}
+    for stage_id, state in stages.items():
+        if isinstance(state, dict) and state.get("status") in OPEN:
+            set_stage(run, stage_id, status="skipped", error=f"flow {status}")
+    await _withdraw_open_work(db, run, principal=None, actor_type="system")
+    await end_run(db, run, status)
+
+
 #: The flow run statuses a cancel may still stop.
 CANCELLABLE: frozenset[str] = frozenset({"running", "suspended"})
 #: The error a stage still open when its run was cancelled shows.

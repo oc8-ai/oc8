@@ -611,3 +611,76 @@ async def test_invalid_stored_spec_fails_the_stage_once(
     async with app_session(agent.tenant_id) as db:
         await flow_agent_stage.sweep_flow_agent_stages(db)
     assert retried == []
+
+
+async def test_invalid_stored_spec_stops_the_other_stage_runs(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
+
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        spec = _spec(
+            agent.department_id, _agent_stage("rate", agent.id), _agent_stage("other", agent.id)
+        )
+        run = await _flow_run(db, agent, spec, started_by=member.id, customer="ACME")
+    await flow_agent_stage.wait_idle()
+    run = await _reload(app_session, run)
+    other = await _stage_run(app_session, run, "other")
+    async with app_session(agent.tenant_id) as db:
+        # The stored spec stops parsing, and `rate` lost its start (no run,
+        # fired long ago): the sweep restarts it and hits the broken spec.
+        await db.execute(
+            update(m.FlowVersion)
+            .where(m.FlowVersion.id == run.flow_version_id)
+            .values(spec={"broken": True})
+        )
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        stages = dict(live.context["stages"])
+        old = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=3)).isoformat()
+        rate = {k: v for k, v in stages["rate"].items() if k != "run_id"}
+        stages["rate"] = {**rate, "fired_at": old}
+        live.context = {**live.context, "stages": stages}
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage.sweep_flow_agent_stages(db)
+
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert run.status == "failed"
+    # the other stage is stopped and its run cancelled, not left running
+    assert stage_state(run, "other")["status"] == "skipped"
+    async with app_session(agent.tenant_id) as db:
+        stop = (
+            await db.execute(select(m.RunCancellation).where(m.RunCancellation.run_id == other.id))
+        ).scalar_one()
+        assert stop.cancellation_kind == FLOW_CANCELLED_KIND
+
+
+async def test_late_start_after_the_flow_stopped_is_cancelled_as_flow_cancelled(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.collab.flow_engine import FLOW_CANCELLED_KIND
+
+    agent, _member, run = await _start_one(app_session)
+    agent_run = await _stage_run(app_session, run, "rate")
+    async with app_session(agent.tenant_id) as db:
+        live = await db.get(m.FlowRun, run.id)
+        assert live is not None
+        # The flow stopped while the run was being created: nobody stopped it.
+        live.status = "cancelled"
+        stages = dict(live.context["stages"])
+        stages["rate"] = {k: v for k, v in stages["rate"].items() if k != "run_id"}
+        live.context = {**live.context, "stages": stages}
+    async with app_session(agent.tenant_id) as db:
+        await flow_agent_stage._stamp(
+            db, flow_run_id=run.id, stage_id="rate", agent_run_id=agent_run.id
+        )
+    async with app_session(agent.tenant_id) as db:
+        stop = (
+            await db.execute(
+                select(m.RunCancellation).where(m.RunCancellation.run_id == agent_run.id)
+            )
+        ).scalar_one()
+        assert stop.cancellation_kind == FLOW_CANCELLED_KIND

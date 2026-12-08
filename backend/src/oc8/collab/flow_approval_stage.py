@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.flow_context import render, set_stage, stage_state
-from oc8.collab.flow_engine import FlowError, end_run, record_outcome
+from oc8.collab.flow_engine import FlowError, end_run_without_spec, record_outcome
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, Stage
 
 logger = logging.getLogger(__name__)
@@ -120,7 +120,7 @@ async def _fail_unparseable(
 ) -> None:
     """The stored spec no longer parses, so the engine cannot settle by it:
     the stage fails and, with nothing left to advance the run, so does the
-    run."""
+    run; the work its other stages still have open is withdrawn."""
     locked = await db.get(m.FlowRun, flow_run_id, with_for_update=True, populate_existing=True)
     if (
         locked is not None
@@ -128,7 +128,7 @@ async def _fail_unparseable(
         and stage_state(locked, stage_id).get("status") == "waiting"
     ):
         set_stage(locked, stage_id, status="failed", error=error)
-        await end_run(db, locked, "failed")
+        await end_run_without_spec(db, locked, "failed")
 
 
 async def _record(
