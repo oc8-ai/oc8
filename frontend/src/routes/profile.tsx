@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Check, Copy, Link2, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Panel, revokePushOnSignOut } from "@/components/app-shell";
+import { Panel } from "@/components/app-shell";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,6 +26,7 @@ import { EmailEnroll, PasskeyEnroll } from "@/components/second-factor";
 import { TotpEnroll } from "@/components/totp-enroll";
 import { allowRuleLabel } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
+import { signOutLocally } from "@/lib/sign-out";
 import { removePasskey, removeSecondFactor, renamePasskey, type TwoFactorMethod } from "@/lib/totp";
 import { methodLabel } from "@/lib/two-factor";
 import {
@@ -173,13 +174,7 @@ export function AccountPanel({ initialDisplayName }: { initialDisplayName: strin
         // docstring in auth.py) -- so the caller must be signed out right
         // now, not merely told about it. Same precedence and same steps as
         // the sign-out button in `app-shell.tsx`.
-        if (hasCommunitySession()) {
-          // Owns its own reload/SSO-redirect -- see its doc comment in api.ts.
-          await logoutCommunity();
-        } else {
-          logoutDev();
-          window.location.reload();
-        }
+        await signOutLocally(t);
         return;
       }
       if (r.verificationRequired) {
@@ -412,14 +407,7 @@ function SignOutEverywherePanel() {
       );
       return;
     }
-    await revokePushOnSignOut();
-    if (hasCommunitySession()) {
-      // Owns its own reload/SSO-redirect -- see its doc comment in api.ts.
-      await logoutCommunity();
-    } else {
-      logoutDev();
-      window.location.reload();
-    }
+    await signOutLocally(t);
   }
 
   return (

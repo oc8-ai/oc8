@@ -104,8 +104,14 @@ describe("AuthGate: refresh before the sign-in", () => {
     window.localStorage.setItem(COMMUNITY_TOKEN_KEY, jwt(Math.floor(Date.now() / 1000) + 600));
     const fetchMock = stubBackend(async () => res(200, { token: "fresh" }));
     await renderAt("/welcome");
-    await screen.findByText("Welcome", { exact: false }).catch(() => undefined);
+    // The gate has mounted (it asked for the auth mode) and let the app through.
+    await vi.waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/auth/config"))).toBe(true),
+    );
+    await vi.waitFor(() => expect(screen.queryByText("Signing in…")).not.toBeInTheDocument());
     expect(refreshCalls(fetchMock)).toHaveLength(0);
+    expect(hrefSets).toEqual([]);
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).not.toBe("fresh");
   });
 
   it.each([401, 403, 404])("shows the sign-in when the refresh answers %i", async (status) => {
@@ -117,10 +123,41 @@ describe("AuthGate: refresh before the sign-in", () => {
     expect(refreshCalls(fetchMock)).toHaveLength(1);
   });
 
-  it("shows the sign-in on a network error", async () => {
-    stubBackend(() => Promise.reject(new TypeError("offline")));
+  it.each([
+    ["a network error", () => Promise.reject(new TypeError("offline"))],
+    ["a 503", async () => res(503)],
+  ])("does not sign out on %s: it offers a retry", async (_name, answer) => {
+    let attempt = 0;
+    const fetchMock = stubBackend(() =>
+      attempt++ === 0 ? answer() : Promise.resolve(res(200, { token: "fresh" })),
+    );
+    await renderAt("/welcome");
+
+    expect(await screen.findByText("No connection – try again")).toBeInTheDocument();
+    expect(screen.queryByText("Redirecting…")).not.toBeInTheDocument();
+    expect(hrefSets).toEqual([]);
+
+    await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+
+    await vi.waitFor(() => expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBe("fresh"));
+    expect(screen.queryByText("No connection – try again")).not.toBeInTheDocument();
+    expect(refreshCalls(fetchMock)).toHaveLength(2);
+  });
+
+  it("drops an expired token the refresh could not renew before the sign-in", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, jwt(Math.floor(Date.now() / 1000) - 60));
+    stubBackend(async () => res(401));
     await renderAt("/welcome");
     expect(await screen.findByText("Redirecting…")).toBeInTheDocument();
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBeNull();
+  });
+
+  it("does not refresh after a sign-out on this device", async () => {
+    window.localStorage.setItem("oc8-signed-out", "1");
+    const fetchMock = stubBackend(async () => res(200, { token: "fresh" }));
+    await renderAt("/welcome");
+    expect(await screen.findByText("Redirecting…")).toBeInTheDocument();
+    expect(refreshCalls(fetchMock)).toHaveLength(0);
   });
 
   it("does not refresh on a public route", async () => {

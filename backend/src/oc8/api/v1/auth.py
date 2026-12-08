@@ -1465,21 +1465,28 @@ async def revoke_all_sessions(
 @router.post(
     "/auth/logout",
     status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
     dependencies=[Depends(unguarded("logout is always available and is a no-op"))],
 )
-async def password_logout() -> None:
-    """Logout endpoint (no-op with stateless JWT).
+async def password_logout(request: Request) -> Response:
+    """Logout endpoint.
 
-    With JWT tokens, logout is handled client-side: the frontend simply discards
-    the token. This endpoint exists for symmetry and client convenience.
-
-    Raises: Nothing (always succeeds).
-    """
-    # Stateless JWT: no server-side session to revoke.
-    # Client discards the token; subsequent requests without a token fail at
-    # the authorization layer. Future work could implement token revocation via
-    # a blacklist (see spec §8 rate limits + audit events).
-    pass
+    The access token is stateless, so the client discards it. When a remember
+    cookie does arrive (the browser scopes it to `/auth/session`, so only a
+    client that sends it by hand, or a deployment that widens its path), this
+    also revokes that device's session. The cookie is always cleared.
+    Answers 204 either way. `POST /auth/session/sign-out` stays the route a
+    browser calls."""
+    raw = request.cookies.get(remember.COOKIE_NAME)
+    if raw and remember.enabled():
+        remember.require_same_origin(request)
+        async with tenant_session(None) as unbound_db:
+            org = await _get_singleton_organization(unbound_db)
+        async with tenant_session(org.id) as db:
+            await remember.revoke_current(db, raw)
+    signed_out = Response(status_code=status.HTTP_204_NO_CONTENT)
+    remember.clear_cookie(signed_out, request)
+    return signed_out
 
 
 # =============================================================================

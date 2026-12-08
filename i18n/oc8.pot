@@ -4601,6 +4601,9 @@ msgstr ""
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr ""
 
+msgid "No connection – try again"
+msgstr ""
+
 msgid "No connection matches your search."
 msgstr ""
 
@@ -8712,6 +8715,9 @@ msgid "warning"
 msgstr ""
 
 msgid "We could not tell which account you signed in with. Please try again."
+msgstr ""
+
+msgid "We couldn't confirm the sign-out with the server – you're signed out on this device."
 msgstr ""
 
 msgid "We recommend an API key instead of a password."

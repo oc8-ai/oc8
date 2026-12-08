@@ -856,6 +856,23 @@ async def test_sign_out_revokes_this_device(client: AsyncClient, org_in_db: m.Or
     assert (await _refresh(client, other_device)).status_code == 200
 
 
+async def test_legacy_logout_revokes_this_device_and_clears_the_cookie(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    await _setup_admin(client)
+    this_device = _remember(await _login(client, "admin@example.com"))
+    other_device = _remember(await _login(client, "admin@example.com"))
+    r = await _post(client, "/api/v1/auth/logout", this_device)
+    assert r.status_code == 204, r.text
+    assert _cleared(r)
+    assert (await _refresh(client, this_device)).status_code == 401
+    assert (await _refresh(client, other_device)).status_code == 200
+    # Without a cookie it is still the no-op it was, and still clears.
+    r = await _post(client, "/api/v1/auth/logout", None)
+    assert r.status_code == 204
+    assert _cleared(r)
+
+
 async def test_sign_out_without_a_cookie_still_clears(
     client: AsyncClient, org_in_db: m.Organization
 ) -> None:

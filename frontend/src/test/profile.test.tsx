@@ -37,7 +37,7 @@ const {
   logoutCommunityMock: vi.fn(),
   logoutDevMock: vi.fn(),
   revokeAllSessionsMock: vi.fn(),
-  signOutOnServerMock: vi.fn(),
+  signOutOnServerMock: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -649,6 +649,7 @@ describe("Profile page — sign out on all devices", () => {
     revokeAllSessionsMock.mockReset();
     logoutCommunityMock.mockReset();
     signOutOnServerMock.mockReset();
+    signOutOnServerMock.mockResolvedValue(true);
     toastErrorMock.mockReset();
     hasCommunitySessionMock.mockReturnValue(true);
   });

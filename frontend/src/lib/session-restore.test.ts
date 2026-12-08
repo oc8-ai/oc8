@@ -3,10 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   API_URL,
   COMMUNITY_TOKEN_KEY,
+  SIGNED_OUT_KEY,
   api,
+  logoutCommunity,
   needsSessionRestore,
   restoreSession,
   revokeAllSessions,
+  setCommunityToken,
   setSessionRenewer,
   signOutOnServer,
 } from "./api";
@@ -78,7 +81,7 @@ describe("restoreSession", () => {
   it("posts the refresh with the CSRF header and credentials and stores the token", async () => {
     const fetchMock = stubFetch(() => json(200, { token: "fresh" }));
 
-    await expect(restoreSession()).resolves.toBe(true);
+    await expect(restoreSession()).resolves.toBe("restored");
 
     const [url, init] = callsTo(fetchMock, "/auth/session/refresh")[0];
     expect(String(url)).toBe(`${API_URL}/auth/session/refresh`);
@@ -90,15 +93,27 @@ describe("restoreSession", () => {
     expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBe("fresh");
   });
 
-  it.each([401, 403, 500])("is false on a %i and stores nothing", async (status) => {
+  it.each([401, 403])("is refused on a %i and stores nothing", async (status) => {
     stubFetch(() => json(status, { detail: "no" }));
-    await expect(restoreSession()).resolves.toBe(false);
+    await expect(restoreSession()).resolves.toBe("refused");
     expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBeNull();
   });
 
-  it("is false on a network error", async () => {
+  it("is unreachable on a 5xx or a network error, and keeps the stored token", async () => {
+    const expired = jwt(Math.floor(Date.now() / 1000) - 10);
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, expired);
+    stubFetch(() => json(503, {}));
+    await expect(restoreSession()).resolves.toBe("unreachable");
     stubFetch(() => Promise.reject(new TypeError("offline")));
-    await expect(restoreSession()).resolves.toBe(false);
+    await expect(restoreSession()).resolves.toBe("unreachable");
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBe(expired);
+  });
+
+  it("drops an expired stored token when the refresh is refused", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, jwt(Math.floor(Date.now() / 1000) - 10));
+    stubFetch(() => json(401, {}));
+    await expect(restoreSession()).resolves.toBe("refused");
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBeNull();
   });
 
   it("on a 404 is never asked again, not even by a later 401", async () => {
@@ -107,8 +122,8 @@ describe("restoreSession", () => {
       url.endsWith("/auth/session/refresh") ? json(404, {}) : json(401, {}),
     );
 
-    await expect(restoreSession()).resolves.toBe(false);
-    await expect(restoreSession()).resolves.toBe(false);
+    await expect(restoreSession()).resolves.toBe("refused");
+    await expect(restoreSession()).resolves.toBe("refused");
     await expect(api.get("/me")).rejects.toThrow("session expired");
 
     expect(callsTo(fetchMock, "/auth/session/refresh")).toHaveLength(1);
@@ -117,8 +132,52 @@ describe("restoreSession", () => {
   it("does nothing when an edition registered its own renewer", async () => {
     const fetchMock = stubFetch(() => json(200, { token: "fresh" }));
     setSessionRenewer(async () => false);
-    await expect(restoreSession()).resolves.toBe(false);
+    await expect(restoreSession()).resolves.toBe("refused");
     expect(callsTo(fetchMock, "/auth/session/refresh")).toHaveLength(0);
+  });
+});
+
+describe("the signed-out marker", () => {
+  it("is set by a local sign-out, and then no refresh is made at start or on a 401", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
+    const fetchMock = stubFetch(() => json(200, { token: "fresh" }));
+    await logoutCommunity();
+    expect(window.localStorage.getItem(SIGNED_OUT_KEY)).toBe("1");
+
+    expect(needsSessionRestore()).toBe(false);
+    await expect(restoreSession()).resolves.toBe("refused");
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "stale");
+    stubFetch((url) => json(401, {}));
+    await expect(api.get("/me")).rejects.toThrow("session expired");
+    expect(callsTo(fetchMock, "/auth/session/refresh")).toHaveLength(0);
+  });
+
+  it("is cleared by a sign-in, not by a refresh", async () => {
+    window.localStorage.setItem(SIGNED_OUT_KEY, "1");
+    stubFetch(() => json(200, { token: "fresh" }));
+    await restoreSession();
+    expect(window.localStorage.getItem(SIGNED_OUT_KEY)).toBe("1");
+    setCommunityToken("signed-in");
+    expect(window.localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+  });
+
+  it("stops the reload loop: a renewed token the API still refuses ends the cycle", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
+    const fetchMock = stubFetch((url) =>
+      url.endsWith("/auth/session/refresh")
+        ? json(200, { token: "fresh" })
+        : url.endsWith("/auth/session/sign-out")
+          ? new Response(null, { status: 204 })
+          : json(401, {}),
+    );
+    await expect(api.get("/me")).rejects.toThrow("session expired");
+    // The device session is ended on the server, best effort ...
+    expect(callsTo(fetchMock, "/auth/session/sign-out")).toHaveLength(1);
+    // ... and the next start (the reload) does not sign back in.
+    expect(window.localStorage.getItem(SIGNED_OUT_KEY)).toBe("1");
+    expect(needsSessionRestore()).toBe(false);
+    await expect(restoreSession()).resolves.toBe("refused");
+    expect(callsTo(fetchMock, "/auth/session/refresh")).toHaveLength(1);
   });
 });
 
@@ -191,7 +250,7 @@ describe("request() on a 401 with no edition renewer", () => {
 describe("signOutOnServer", () => {
   it("posts the sign-out with the CSRF header and credentials", async () => {
     const fetchMock = stubFetch(() => new Response(null, { status: 204 }));
-    await signOutOnServer();
+    await expect(signOutOnServer()).resolves.toBe(true);
     const [url, init] = callsTo(fetchMock, "/auth/session/sign-out")[0];
     expect(String(url)).toBe(`${API_URL}/auth/session/sign-out`);
     expect(init?.method).toBe("POST");
@@ -199,7 +258,24 @@ describe("signOutOnServer", () => {
     expect((init?.headers as Record<string, string>)["x-oc8-auth"]).toBe("1");
   });
 
-  it("never throws, and gives up when the server hangs", async () => {
+  it("is false when the server cannot be reached or refuses", async () => {
+    stubFetch(() => Promise.reject(new TypeError("offline")));
+    await expect(signOutOnServer()).resolves.toBe(false);
+    stubFetch(() => json(403, {}));
+    await expect(signOutOnServer()).resolves.toBe(false);
+  });
+
+  it("makes no call where an edition renews sessions or the feature is off", async () => {
+    const fetchMock = stubFetch(() => new Response(null, { status: 404 }));
+    await expect(signOutOnServer()).resolves.toBe(true); // learns of the 404
+    await expect(signOutOnServer()).resolves.toBe(true);
+    expect(callsTo(fetchMock, "/auth/session/sign-out")).toHaveLength(1);
+    setSessionRenewer(async () => true);
+    await expect(signOutOnServer()).resolves.toBe(true);
+    expect(callsTo(fetchMock, "/auth/session/sign-out")).toHaveLength(1);
+  });
+
+  it("gives up after 3 seconds when the server hangs", async () => {
     vi.useFakeTimers();
     try {
       stubFetch(
@@ -210,7 +286,7 @@ describe("signOutOnServer", () => {
       );
       const done = signOutOnServer();
       await vi.advanceTimersByTimeAsync(10_000);
-      await expect(done).resolves.toBeUndefined();
+      await expect(done).resolves.toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -228,6 +304,17 @@ describe("revokeAllSessions", () => {
     const headers = init?.headers as Record<string, string>;
     expect(headers["x-oc8-auth"]).toBe("1");
     expect(headers.authorization).toBe("Bearer tok");
+  });
+
+  it("renews a 401 like any request and retries once", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
+    const fetchMock = stubFetch((url, init) => {
+      if (url.endsWith("/auth/session/refresh")) return json(200, { token: "fresh" });
+      const auth = (init?.headers as Record<string, string>).authorization;
+      return auth === "Bearer fresh" ? new Response(null, { status: 204 }) : json(401, {});
+    });
+    await revokeAllSessions();
+    expect(callsTo(fetchMock, "/auth/sessions/revoke-all")).toHaveLength(2);
   });
 
   it("throws an ApiError carrying the status on a refusal", async () => {
