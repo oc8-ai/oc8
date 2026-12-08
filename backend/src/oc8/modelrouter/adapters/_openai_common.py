@@ -331,8 +331,35 @@ _MAX_TOKENS_REFUSED = re.compile(
 _TEMPERATURE_REFUSED = re.compile(r"temperature", re.IGNORECASE)
 #: A server that does not take a named `tool_choice` (some gateways, older
 #: vLLM without guided decoding): asked again without it, so the forced tool
-#: is only ever a hint where it is not supported.
-_TOOL_CHOICE_REFUSED = re.compile(r"tool_choice", re.IGNORECASE)
+#: is only ever a hint where it is not supported. Narrow on purpose: an
+#: unrelated 400 that merely echoes the request names `tool_choice` too.
+_TOOL_CHOICE_REFUSED = re.compile(
+    r"tool_choice[^.]{0,80}(?:not supported|unsupported|invalid|must be|only|requires)"
+    r"|(?:unsupported|unrecognized|extra)[^.]{0,80}tool_choice",
+    re.IGNORECASE,
+)
+
+
+def _refused_param(text: str) -> str | None:
+    """`error.param` of an OpenAI-style error body, if it names one."""
+    try:
+        body = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    param = error.get("param") if isinstance(error, dict) else None
+    return param if isinstance(param, str) and param else None
+
+
+def _tool_choice_refused(text: str) -> bool:
+    """The provider refused `tool_choice` itself: its error names it as the
+    parameter, or (without one) says so in so many words."""
+    param = _refused_param(text)
+    if param is not None:
+        return param == "tool_choice"
+    return bool(_TOOL_CHOICE_REFUSED.search(text))
+
+
 #: A model that reasons by default and takes function tools on Chat Completions
 #: only with reasoning switched off (gpt-6.2-sol, gpt-6-astra: "set
 #: reasoning_effort to 'none'"). Sending no effort at all is refused as well,
@@ -382,14 +409,14 @@ def adapt_refused_payload(
         and _REASONING_NONE_ASKED.search(text)
     ):
         return {**payload, "reasoning_effort": "none"}
-    if "tool_choice" in payload and _TOOL_CHOICE_REFUSED.search(text):
-        return {k: v for k, v in payload.items() if k != "tool_choice"}
     if "max_tokens" in payload and _MAX_TOKENS_REFUSED.search(text):
         adapted = {k: v for k, v in payload.items() if k != "max_tokens"}
         adapted["max_completion_tokens"] = payload["max_tokens"]
         return adapted
     if "temperature" in payload and _TEMPERATURE_REFUSED.search(text):
         return {k: v for k, v in payload.items() if k != "temperature"}
+    if "tool_choice" in payload and _tool_choice_refused(text):
+        return {k: v for k, v in payload.items() if k != "tool_choice"}
     return None
 
 

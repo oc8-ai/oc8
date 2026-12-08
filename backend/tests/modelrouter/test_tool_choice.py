@@ -153,14 +153,57 @@ def test_the_named_choice_wins_over_an_operators_extra() -> None:
     assert build_payload(plain)["tool_choice"] == "none"
 
 
-def test_a_gateway_that_refuses_tool_choice_is_asked_again_without_it() -> None:
-    payload = build_payload(_req("openai_compatible", "m"))
+def _refusal(body: dict[str, Any]) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "http://gateway.test/v1/chat/completions")
-    response = httpx.Response(
-        400, json={"error": {"message": "tool_choice is not supported"}}, request=request
-    )
-    exc = httpx.HTTPStatusError("400", request=request, response=response)
-    adapted = adapt_refused_payload(payload, exc)
+    response = httpx.Response(400, json=body, request=request)
+    return httpx.HTTPStatusError("400", request=request, response=response)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": "tool_choice is not supported"}},
+        {"error": {"message": "Unrecognized request argument supplied: tool_choice"}},
+        {"error": {"message": "tool_choice must be one of auto or none"}},
+        {"error": {"message": "Invalid value.", "param": "tool_choice"}},
+    ],
+    ids=["not_supported", "unrecognized", "must_be", "param"],
+)
+def test_a_gateway_that_refuses_tool_choice_is_asked_again_without_it(
+    body: dict[str, Any],
+) -> None:
+    payload = build_payload(_req("openai_compatible", "m"))
+    adapted = adapt_refused_payload(payload, _refusal(body))
     assert adapted is not None
     assert "tool_choice" not in adapted
     assert adapted["tools"] == payload["tools"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # An unrelated refusal that merely echoes the request.
+        {
+            "error": {
+                "message": "messages[1].content is empty; request was "
+                '{"tool_choice": {"type": "function"}}',
+                "param": "messages",
+            }
+        },
+        {"error": {"message": "context length exceeded (tool_choice set)"}},
+    ],
+    ids=["echoed_request", "mentioned_in_passing"],
+)
+def test_an_unrelated_400_that_mentions_tool_choice_is_not_adapted(
+    body: dict[str, Any],
+) -> None:
+    payload = build_payload(_req("openai_compatible", "m"))
+    assert adapt_refused_payload(payload, _refusal(body)) is None
+
+
+def test_a_temperature_refusal_still_drops_temperature_first() -> None:
+    payload = build_payload(_req("openai_compatible", "m"))
+    body = {"error": {"message": "temperature is not supported", "param": "temperature"}}
+    adapted = adapt_refused_payload(payload, _refusal(body))
+    assert adapted is not None
+    assert "temperature" not in adapted and "tool_choice" in adapted
