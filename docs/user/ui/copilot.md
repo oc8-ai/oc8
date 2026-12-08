@@ -122,15 +122,20 @@ reads its transcript like the text of any other file.
 
 - Its chip says **Transcribing…** until the transcript is there. A message
   sent meanwhile waits a little for it; Copilot says when it is not ready yet.
+  After ten minutes the chip stops checking and says **Still transcribing —
+  reload later**; a transcription that got lost is marked failed within an
+  hour.
 - If it cannot be transcribed, the file stays attached and its chip says why:
   no speech recognised, no speech model set up, transcription not available
   right now, longer than your minutes left for today, another transcription
   of yours still running (upload it again), too large, or not an audio format
   that can be transcribed.
-- A recording in which you **speak a password or other credential value** is
-  treated like a typed one: the transcript is not stored, the chip says
-  "This recording contains a secret, so its transcript was not kept", and a
-  message sending it is refused.
+- In a chat with the **Assistant** (Copilot), a recording in which you
+  **speak a password or other credential value** is treated like a typed one:
+  the transcript is not stored, the chip says "This recording contains a
+  secret, so its transcript was not kept", and a message sending it is
+  refused. In a chat with any other agent the transcript is passed on like
+  the text of a document, as an attached file's text always is.
 - The transcription counts against your daily dictation minutes, by the
   recording's real length.
 
@@ -384,18 +389,24 @@ Assistant** in that chat:
   **🎤 your words**, so you can see what was understood. The Assistant then
   answers them like a typed message.
 - Only **linked members** are heard: oc8 does not even download a voice
-  message from someone who has not linked their account — they get the usual
-  "link first" reply.
+  message from someone who has not linked their account. A total stranger
+  gets no reply at all; only a sender whose account was linked before (and
+  has since been unlinked) gets the usual refusal.
+- A linked member also needs a **role that allows the Assistant**; a member
+  whose role does not (or who has no role) is refused on the channel, for
+  typed and spoken messages alike.
 - A **one-word** message ("Thanks", "Hallo") from a linked member reaches the
   Assistant too; it is no longer taken for a link code.
 - A voice message that cannot be turned into text gets a short reply instead
   of an answer: no speech model is set up, your minutes for today are used
   up, another voice message of yours is still being transcribed ("send this
-  one again when it is done"), no speech was heard, or it is too large
-  (Telegram: at most 20 MB).
+  one again when it is done"), no speech was heard, transcription is not
+  available right now, or it is too long ("send a shorter one"; Telegram
+  hands over at most 20 MB).
 - A voice message that contains a password or other credential **value** is
   refused like a typed one (see [Credentials are refused](#credentials-are-refused)),
-  and the words are not echoed.
+  and the words are not echoed. This applies because the channel talks to
+  the Assistant, the same rule as for its typed messages.
 
 ## Temporary chat
 

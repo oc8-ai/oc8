@@ -864,9 +864,18 @@ service in the background (stream `oc8:channel-voice:stream`); the webhook
 answers the platform at once. Each worker process takes one voice message at
 a time by default, and one can take up to five minutes, so others wait behind
 it. Run more worker replicas, or set `OC8_VOICE_WORKER_CONCURRENCY` (default
-1) to let one process take several at once. A member still has one
-transcription at a time: a second voice message from the same person while
-the first is being transcribed is refused with "send it again".
+1) to let one process take several at once (in `.env` for Docker Compose,
+under `oc8.extraEnv` for Helm). The setting governs both streams the worker
+transcribes: messenger voice messages (`oc8:channel-voice:stream`) and audio
+files uploaded to a chat (`oc8:attachment-audio:stream`), each with that many
+consumers. A member still has one transcription at a time: a second voice
+message from the same person while the first is being transcribed is refused
+with "send it again".
+
+An audio file whose transcription job was lost (a crash between the upload
+and its queueing, a Redis restart without persistence) is marked failed by
+the worker's housekeeping once it has been transcribing for an hour; its chip
+stops asking after ten minutes and says to reload later.
 
 ## Decision models
 
@@ -1074,7 +1083,8 @@ connections themselves.
     "🎤 <text>" before the Assistant answers; WhatsApp also takes typed
     messages to the Assistant now. Strangers' voice messages are never
     downloaded. `OC8_VOICE_WORKER_CONCURRENCY` (default 1) sets how many voice
-    messages one worker process transcribes at once.
+    messages, and as many chat audio files, one worker process transcribes at
+    once (`.env` for Docker Compose, `oc8.extraEnv` for Helm).
   - **Metering by real duration:** every transcription -- dictation, audio
     files, voice messages -- counts against the member's daily dictation
     minutes by the duration the transcriber reports (the recording cap rises
@@ -1093,6 +1103,14 @@ connections themselves.
     `audio.allowance_overshoot`; `chat.audio.transcribed` stays.
   - **Capas:** `telegram_approvals` 1.3.0 and `whatsapp_approvals` 1.2.0
     (voice; WhatsApp chat); the new first-party `local_whisper_provider`.
+  - **Refresh the capas tree:** capas are not baked into the image. Update
+    the `capas/` folder the backend and worker read (`OC8_CAPAS_PATH`) to this
+    release before restarting them -- with Docker Compose a `git pull` does it
+    for the bundled `./capas` mount; with Helm refresh what
+    `backend.capas.hostPath` or the capas PVC holds; a hand-mounted folder
+    must be copied over. Without it `local_whisper_provider` is missing (no
+    local transcription is offered) and Telegram and WhatsApp keep their old
+    capas, which cannot fetch voice messages.
 - **Upgrading to 0.59.0:** a calmer phone composer. No migration, and the
   Helm chart's values are unchanged (chart 0.15.0, `appVersion` 0.59.0). Web
   is on by default in the Copilot's composer for people who never chose; the
