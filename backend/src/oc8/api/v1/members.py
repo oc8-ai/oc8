@@ -321,6 +321,8 @@ async def create_member(
     invite_smtp: SmtpConfig | None = None
     invite_recipient: str | None = None
     if body.password is not None:
+        # Before the member row is written (family locks first).
+        await remember.revoke_all(db, member.id)
         try:
             member.password_hash = hash_password(body.password)
         except PasswordHashingError as exc:
@@ -338,7 +340,6 @@ async def create_member(
             reason="password set through POST /members",
             principal=principal,
         )
-        await remember.revoke_all(db, member.id)
     elif inviter is None and not get_settings().is_dev and member.password_hash is None:
         # A re-invite (this same branch, reached again for a subject whose
         # first link leaked, went to the wrong inbox, or simply expired
@@ -444,6 +445,8 @@ async def set_member_password(
     member = await get_member(db, tenant_id=principal.tenant_id, member_id=member_id)
     if member is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "member not found")
+    # Before the member row is written (family locks first).
+    await remember.revoke_all(db, member.id)
     try:
         member.password_hash = hash_password(body.password)
     except PasswordHashingError as exc:
@@ -461,7 +464,6 @@ async def set_member_password(
         reason="password reset by an administrator",
         principal=principal,
     )
-    await remember.revoke_all(db, member.id)
     await db.commit()
 
 
@@ -491,10 +493,11 @@ async def reset_member_two_factor(
             "You cannot reset your own two-factor authentication. Remove a method from "
             "your profile instead.",
         )
+    # A remembered device must sign in again with whatever they set up next.
+    # First: the family locks come before the member-row lock and writes.
+    await remember.revoke_all(db, member.id)
     await lock_member(db, member.id)
     await remove_all_second_factors(db, tenant_id=principal.tenant_id, member=member)
-    # A remembered device must sign in again with whatever they set up next.
-    await remember.revoke_all(db, member.id)
     await audit_two_factor(
         db,
         tenant_id=principal.tenant_id,
@@ -807,6 +810,8 @@ async def delete_member_route(
             "You cannot delete yourself — that would lock the only door back.",
         )
 
+    # Before the soft delete writes the member row (family locks first).
+    await remember.revoke_all(db, member.id)
     gone = await delete_member(db, tenant_id=principal.tenant_id, member_id=member.id)
     if gone is None:  # pragma: no cover - get_member already 404'd
         raise HTTPException(status.HTTP_404_NOT_FOUND, "member not found")
@@ -826,7 +831,6 @@ async def delete_member_route(
     # themselves (provider revoke best-effort, tokens and secrets deleted).
     await purge_member_connections(db, tenant_id=principal.tenant_id, member_id=member.id)
     await _spend_unused_tokens(db, tenant_id=principal.tenant_id, member_id=member.id)
-    await remember.revoke_all(db, member.id)
     await append_event(
         db,
         tenant_id=principal.tenant_id,

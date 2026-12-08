@@ -57,6 +57,22 @@ async def test_the_table_exists() -> None:
     } <= columns
 
 
+async def test_the_member_carries_a_revocation_epoch() -> None:
+    engine = create_async_engine(get_settings().migration_async_url)
+    try:
+        async with engine.connect() as conn:
+            rows = await conn.execute(
+                sa.text(
+                    "SELECT data_type, is_nullable FROM information_schema.columns "
+                    "WHERE table_name = 'org_member' AND column_name = 'sessions_revoked_at'"
+                )
+            )
+            found = rows.one()
+    finally:
+        await engine.dispose()
+    assert tuple(found) == ("timestamp with time zone", "YES")
+
+
 async def test_sessions_are_not_backed_up() -> None:
     assert "member_session" in EXCLUDED_TABLES
 

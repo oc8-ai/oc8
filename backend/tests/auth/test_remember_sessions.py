@@ -53,7 +53,7 @@ org_in_db = _password_auth.org_in_db
 
 PASSWORD = "SecurePassword123!"
 COOKIE = "oc8_remember"
-COOKIE_PATH = "/api/v1/auth/session"
+COOKIE_PATH = "/api/v1/auth"
 REFRESH = "/api/v1/auth/session/refresh"
 SIGN_OUT = "/api/v1/auth/session/sign-out"
 REVOKE_ALL = "/api/v1/auth/sessions/revoke-all"
@@ -300,6 +300,9 @@ async def test_only_the_hash_and_a_short_device_label_are_stored(
 
 
 async def _enrol_totp(c: AsyncClient, token: str) -> str:
+    """Enrol from a client that carries no remember cookie (another device,
+    or an API client): the enrolling device's own cookie is not marked."""
+    c.cookies.clear()
     secret: str = (await c.post("/api/v1/auth/totp/enroll", headers=_auth(token))).json()["secret"]
     confirm = await c.post(
         "/api/v1/auth/totp/confirm",
@@ -1050,10 +1053,180 @@ async def test_another_identity_provider_gets_no_cookie_and_no_refresh(
     assert (await client.post(REVOKE_ALL, headers=_auth("x"))).status_code in (401, 404)
 
 
-async def test_the_cookie_path_is_the_refresh_routes_own() -> None:
+async def test_the_cookie_path_covers_the_session_routes() -> None:
     from oc8.api.v1.auth import router
 
     # The auth router is mounted under /api/v1 (oc8.main).
     paths = {"/api/v1" + getattr(route, "path", "") for route in router.routes}
     assert REFRESH in paths and SIGN_OUT in paths
     assert REFRESH.startswith(COOKIE_PATH + "/") and SIGN_OUT.startswith(COOKIE_PATH + "/")
+
+
+# --- the revocation epoch: an open device ends too ------------------------------
+
+RENEW = "/api/v1/auth/session/renew"
+
+
+async def test_an_open_device_cannot_renew_after_sign_out_everywhere(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    await _setup_admin(client)
+    device_a = await _login(client, "admin@example.com")
+    device_b = await _login(client, "admin@example.com")
+    assert (await client.post(RENEW, headers=_auth(device_b.json()["token"]))).status_code == 200
+    r = await client.post(REVOKE_ALL, headers=_auth(device_a.json()["token"]))
+    assert r.status_code == 204, r.text
+    renewed = await client.post(RENEW, headers=_auth(device_b.json()["token"]))
+    assert renewed.status_code == 401, renewed.text
+    assert (await client.post(RENEW, headers=_auth(device_a.json()["token"]))).status_code == 401
+
+
+async def test_a_refresh_is_refused_after_the_epoch_even_if_the_family_missed_the_revoke(
+    client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
+) -> None:
+    """Belt and braces: a family the revocation did not reach (here: the
+    revoke is undone by hand) is still refused by the epoch."""
+    await _setup_admin(client)
+    login = await _login(client, "admin@example.com")
+    raw = _remember(login)
+    client.cookies.clear()
+    await client.post(REVOKE_ALL, headers=_auth(login.json()["token"]))
+    async with app_session(ACME_TENANT_ID) as db:
+        await db.execute(update(m.MemberSession).values(revoked_at=None))
+    r = await _refresh(client, raw)
+    assert r.status_code == 401
+    assert _cleared(r)
+    # Its own family is revoked now (the refresh did it); the setup's was not touched.
+    assert any(x.revoked_at is not None for x in await _rows(app_session))
+
+
+async def test_a_refresh_is_refused_after_sign_out_everywhere(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    await _setup_admin(client)
+    login = await _login(client, "admin@example.com")
+    raw = _remember(login)
+    client.cookies.clear()
+    await client.post(REVOKE_ALL, headers=_auth(login.json()["token"]))
+    assert (await _refresh(client, raw)).status_code == 401
+
+
+async def test_a_new_sign_in_after_sign_out_everywhere_works(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    await _setup_admin(client)
+    old = await _login(client, "admin@example.com")
+    client.cookies.clear()
+    await client.post(REVOKE_ALL, headers=_auth(old.json()["token"]))
+    await asyncio.sleep(1.1)  # tokens carry whole seconds; the epoch has them in full
+    fresh = await _login(client, "admin@example.com")
+    token = fresh.json()["token"]
+    assert (await client.post(RENEW, headers=_auth(token))).status_code == 200
+    assert (await _refresh(client, _remember(fresh))).status_code == 200
+    assert (await client.post(RENEW, headers=_auth(old.json()["token"]))).status_code == 401
+
+
+async def test_a_password_change_on_one_device_ends_the_other_devices_renewal(
+    client: AsyncClient, org_in_db: m.Organization, app_session: AppSessionFactory
+) -> None:
+    await _setup_admin(client)
+    device_a = await _login(client, "admin@example.com")
+    device_b = await _login(client, "admin@example.com")
+    r = await client.put(
+        "/api/v1/auth/me/password",
+        json={"currentPassword": PASSWORD, "newPassword": "AnotherPassword456!"},
+        headers=_auth(device_a.json()["token"]),
+    )
+    assert r.status_code == 204, r.text
+    assert (await client.post(RENEW, headers=_auth(device_b.json()["token"]))).status_code == 401
+    async with app_session(ACME_TENANT_ID) as db:
+        epoch = (
+            await db.execute(
+                select(m.OrgMember.sessions_revoked_at).where(
+                    m.OrgMember.subject == "admin@example.com"
+                )
+            )
+        ).scalar_one()
+    assert epoch is not None
+
+
+async def test_an_existing_access_token_still_works_until_it_expires(
+    client: AsyncClient, org_in_db: m.Organization
+) -> None:
+    """Pins the documented limit: the epoch is checked at renewal and refresh,
+    not on every request, so a token already issued works until its expiry."""
+    await _setup_admin(client)
+    login = await _login(client, "admin@example.com")
+    token = login.json()["token"]
+    await client.post(REVOKE_ALL, headers=_auth(token))
+    assert (await client.get("/api/v1/me", headers=_auth(token))).status_code == 200
+
+
+# --- /auth/config: rememberSessions ----------------------------------------------
+
+
+async def test_config_says_whether_sessions_are_remembered(
+    client: AsyncClient, org_in_db: m.Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on = await client.get("/api/v1/auth/config")
+    assert on.json()["rememberSessions"] is True
+    monkeypatch.setattr(get_settings(), "remember_session_days", 0)
+    off = await client.get("/api/v1/auth/config")
+    assert off.json()["rememberSessions"] is False
+
+
+async def test_config_says_no_for_another_identity_provider(
+    client: AsyncClient, org_in_db: m.Organization, other_provider: None
+) -> None:
+    r = await client.get("/api/v1/auth/config")
+    assert r.json()["rememberSessions"] is False
+
+
+# --- enrolling a factor keeps the enrolling device signed in ------------------------
+
+
+async def test_the_enrolling_device_keeps_its_session_and_others_do_not(
+    client: AsyncClient,
+    org_in_db: m.Organization,
+    db_session: AsyncSession,
+    app_session: AppSessionFactory,
+) -> None:
+    await _setup_admin(client)
+    await _add_member(db_session, "bea@example.com")
+    device_a = await _login(client, "bea@example.com")
+    device_b = await _login(client, "bea@example.com")
+    raw_a, raw_b = _remember(device_a), _remember(device_b)
+    token = device_a.json()["token"]
+    secret = (await client.post("/api/v1/auth/totp/enroll", headers=_auth(token))).json()["secret"]
+    client.cookies.clear()
+    confirm = await client.post(
+        "/api/v1/auth/totp/confirm",
+        json={"secret": secret, "code": pyotp.TOTP(secret).now()},
+        headers={**_auth(token), "Cookie": f"{COOKIE}={raw_a}"},
+    )
+    assert confirm.status_code == 200, confirm.text
+    client.cookies.clear()
+    kept = await _refresh(client, raw_a)
+    assert kept.status_code == 200, kept.text
+    assert (await _refresh(client, _remember(kept))).status_code == 200
+    assert (await _refresh(client, raw_b)).status_code == 401
+
+
+async def test_a_cookie_of_another_member_marks_nothing(
+    client: AsyncClient, org_in_db: m.Organization, db_session: AsyncSession
+) -> None:
+    setup = await _setup_admin(client)
+    admin_cookie = _remember(setup)
+    await _add_member(db_session, "bea@example.com")
+    bea = await _login(client, "bea@example.com")
+    token = bea.json()["token"]
+    secret = (await client.post("/api/v1/auth/totp/enroll", headers=_auth(token))).json()["secret"]
+    client.cookies.clear()
+    await client.post(
+        "/api/v1/auth/totp/confirm",
+        json={"secret": secret, "code": pyotp.TOTP(secret).now()},
+        headers={**_auth(token), "Cookie": f"{COOKIE}={admin_cookie}"},
+    )
+    # The admin has no second factor: their device still refreshes, and it was
+    # never marked as having proven one.
+    assert (await _refresh(client, admin_cookie)).status_code == 200

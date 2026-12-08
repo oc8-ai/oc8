@@ -121,6 +121,13 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: was never mandatory, or has never held org_admin.
     totp_grace_started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
+    #: The member's revocation epoch (migration 0161): a Community password
+    #: session whose `auth_time` is not later than this is refused by
+    #: `POST /auth/session/renew` and by a remembered-device refresh. Set by
+    #: `oc8.auth.remember.revoke_all` (sign out everywhere, a new password, a
+    #: second-factor reset, removal). NULL: never revoked.
+    sessions_revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
     #: The person's own first-run welcome, shown by an edition that has one:
     #: 'pending' for a member created after migration 0106, 'completed' or
     #: 'skipped' once they finished or dismissed it. Separate from

@@ -271,7 +271,7 @@ async def totp_enroll(principal: CurrentPrincipal, db: DbSession) -> TotpEnrollR
     dependencies=[Depends(unguarded(_CONFIRM_UNGUARDED_REASON))],
 )
 async def totp_confirm(
-    body: TotpConfirmRequest, principal: CurrentPrincipal, db: DbSession
+    body: TotpConfirmRequest, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> TotpConfirmResponse:
     """Verifies the first real code against the secret the client is holding
     (proof of control -- an arbitrary secret the client wasn't given would
@@ -352,6 +352,8 @@ async def totp_confirm(
         principal=principal,
     )
     await db.commit()
+    # This device proved a second factor by enrolling one.
+    await remember.mark_second_factor(request, principal.tenant_id, member_id)
     return TotpConfirmResponse(backup_codes=codes)
 
 

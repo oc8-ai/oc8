@@ -2,7 +2,8 @@
 
 Adds `member_session`, one row per link of a device's rotating remember
 token (only its SHA-256 is stored), tenant-isolated by RLS like
-`passkey_challenge`. See `oc8.auth.remember`.
+`passkey_challenge`, and `org_member.sessions_revoked_at`, the member's
+revocation epoch ("sign out on every device"). See `oc8.auth.remember`.
 
 Revision ID: 0161
 Revises: 0160
@@ -22,6 +23,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE org_member ADD COLUMN IF NOT EXISTS sessions_revoked_at timestamptz")
     op.execute("""
         CREATE TABLE IF NOT EXISTS member_session (
             id uuid PRIMARY KEY,
@@ -66,4 +68,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE org_member DROP COLUMN IF EXISTS sessions_revoked_at")
     op.execute("DROP TABLE IF EXISTS member_session")

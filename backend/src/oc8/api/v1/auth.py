@@ -509,6 +509,9 @@ async def change_own_password(
     """
     member = await _own_member_or_404(db, principal)
     _verified_or_401(member, body.current_password)
+    # A new password signs every remembered device out, this one included.
+    # First: the family locks come before any write to the member row.
+    await remember.revoke_all(db, member.id)
     try:
         member.password_hash = hash_password(body.new_password)
     except PasswordHashingError as exc:
@@ -526,8 +529,6 @@ async def change_own_password(
         reason="changed by the member themselves",
         principal=principal,
     )
-    # A new password signs every remembered device out, this one included.
-    await remember.revoke_all(db, member.id)
     await db.commit()
 
 
@@ -799,6 +800,7 @@ async def auth_config() -> AuthConfig:
             sso_logout_url=sso_logout_url,
             member_invites=_member_invites(),
             account_management_url=s.account_management_url or None,
+            remember_sessions=remember.enabled(),
         )
     return AuthConfig(
         mode="community",
@@ -810,6 +812,7 @@ async def auth_config() -> AuthConfig:
         sso_logout_url=sso_logout_url,
         member_invites=_member_invites(),
         account_management_url=s.account_management_url or None,
+        remember_sessions=remember.enabled(),
     )
 
 
@@ -1298,6 +1301,10 @@ async def renew_session(
         or claims.get("pwd") != password_fingerprint(member.password_hash)
     ):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "sign in again")
+    # "Sign out on all devices", a new password, a second-factor reset: a
+    # session that started before the member's revocation epoch ends here.
+    if remember.session_predates_revocation(member.sessions_revoked_at, signed_in):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "signed out; sign in again")
     # The same 2FA decision as a sign-in: once it would demand enrolling a
     # second factor, a renewal no longer hands out a session that skips it. (A
     # member who owes a code at sign-in passed it then: that is this session.)
@@ -1349,7 +1356,8 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
     minted as a password sign-in mints it: `password_login_role()` (never a
     role stored at sign-in; an assigned `role_id` still overrides), the current
     password fingerprint, and the same second-factor gate -- a member who was
-    removed, changed their password since, now owes a second factor
+    removed, signed out everywhere since (the member's revocation epoch),
+    changed their password since, now owes a second factor
     enrolment, or now owes a code this device's sign-in never gave is signed
     out on this device (its family revoked) and answered 401. 404 where
     another identity provider keeps sessions, or when `remember_session_days`
@@ -1383,6 +1391,13 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
             or not secrets.compare_digest(
                 session.password_fp, password_fingerprint(member.password_hash)
             )
+        ):
+            await remember.revoke_family(db, session.family_id)
+            return _no_remembered_session(request)
+        # The device's sign-in predates the member's revocation epoch (a
+        # revocation that missed this family): signed out here too.
+        if await remember.family_predates_revocation(
+            db, session.family_id, member.sessions_revoked_at
         ):
             await remember.revoke_family(db, session.family_id)
             return _no_remembered_session(request)
@@ -1424,7 +1439,7 @@ async def sign_out_device(request: Request) -> Response:
 
     `POST /auth/logout` is the legacy sign-out: it also clears the cookie and
     revokes a device session when one arrives, but the cookie is scoped to
-    `/auth/session/*`, so a browser reaches this route without it. Answers 204
+    `/auth`, so a browser reaches this route with it too. Answers 204
     with or without a cookie."""
     _community_sessions_only()
     remember.require_same_origin(request)
@@ -1473,9 +1488,8 @@ async def password_logout(request: Request) -> Response:
     """Logout endpoint.
 
     The access token is stateless, so the client discards it. When a remember
-    cookie does arrive (the browser scopes it to `/auth/session`, so only a
-    client that sends it by hand, or a deployment that widens its path), this
-    also revokes that device's session. The cookie is always cleared.
+    cookie does arrive (the browser scopes it to `/auth`, so it does reach
+    this route), this also revokes that device's session. The cookie is always cleared.
     A cookie without the CSRF header and a same-origin `Origin` is refused
     with 403; without a cookie it answers 204, the stateless no-op it always
     was. `POST /auth/session/sign-out` stays the route a browser calls."""
@@ -1907,6 +1921,8 @@ async def reset_password(body: ResetPasswordRequest) -> None:
             db, tenant_id=org.id, token=body.token, purpose=("password_reset", "invite")
         )
         member = await _member_for_token(db, row)
+        # Before the member row is written (family locks first).
+        await remember.revoke_all(db, member.id)
         try:
             member.password_hash = hash_password(body.new_password)
         except PasswordHashingError as exc:
@@ -1923,4 +1939,3 @@ async def reset_password(body: ResetPasswordRequest) -> None:
             resource={"member_id": str(member.id)},
             reason="reset by the member via an emailed link; no session was involved",
         )
-        await remember.revoke_all(db, member.id)

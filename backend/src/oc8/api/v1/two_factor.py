@@ -26,7 +26,7 @@ from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.api.v1.auth import PasswordSessionResponse
 from oc8.api.v1.totp import mint_full_session, refuse_enrol_token_once_enrolled
-from oc8.auth import Principal
+from oc8.auth import Principal, remember
 from oc8.auth.email_otp import (
     Capped,
     CheckResult,
@@ -226,7 +226,7 @@ async def email_enroll(principal: CurrentPrincipal, db: DbSession) -> EmailCodeS
     dependencies=[Depends(unguarded(_ENROL_REASON))],
 )
 async def email_confirm(
-    body: EmailCodeRequest, principal: CurrentPrincipal, db: DbSession
+    body: EmailCodeRequest, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> EmailConfirmResponse:
     """Enrol the email method with the code from `enroll`, and hand out
     backup codes if the member has none yet."""
@@ -280,6 +280,8 @@ async def email_confirm(
             method="email",
             principal=principal,
         )
+    # This device proved a second factor by enrolling one.
+    await remember.mark_second_factor(request, tenant_id, member_id)
     return EmailConfirmResponse(backup_codes=codes)
 
 
@@ -558,7 +560,7 @@ async def passkey_register_options(
     dependencies=[Depends(unguarded(_ENROL_REASON))],
 )
 async def passkey_register_verify(
-    body: PasskeyRegisterRequest, principal: CurrentPrincipal, db: DbSession
+    body: PasskeyRegisterRequest, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> PasskeyRegisterResponse:
     """Register the passkey the browser created for the challenge from
     `options`, and hand out backup codes if the member has none yet."""
@@ -615,6 +617,8 @@ async def passkey_register_verify(
             principal=principal,
         )
         factor_id = factor.id
+    # This device proved a second factor by enrolling one.
+    await remember.mark_second_factor(request, tenant_id, member_id)
     return PasskeyRegisterResponse(id=str(factor_id), backup_codes=codes)
 
 

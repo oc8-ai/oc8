@@ -34,6 +34,7 @@ import base64
 import datetime as dt
 import hashlib
 import hmac
+import logging
 import math
 import secrets
 import uuid
@@ -41,7 +42,7 @@ from ipaddress import IPv6Address, ip_address
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Response, status
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -49,14 +50,21 @@ from oc8.auth.password import password_fingerprint
 from oc8.auth.provider import DevIdentityProvider, get_identity_provider
 from oc8.config import get_settings
 from oc8.db.base import uuid7
+from oc8.db.session import tenant_session
+
+logger = logging.getLogger(__name__)
 
 COOKIE_NAME = "oc8_remember"
-#: The session routes (`/session/refresh`, `/session/sign-out`): the cookie
-#: is sent to nothing else. Deliberately the parent of the refresh route, not
-#: the refresh route itself (as the design first said): a cookie scoped to
-#: `/session/refresh` never reaches sign-out, which must revoke this device.
-#: `/session/renew` is under it too and ignores it.
-COOKIE_PATH = "/api/v1/auth/session"
+#: The auth routes: `/auth/session/refresh` and `/auth/session/sign-out`
+#: read the cookie, and so do `/auth/logout` and the second-factor enrolment
+#: routes (`mark_second_factor`), which sit beside the session routes, not
+#: under them. Deliberately not the refresh route itself (as the design first
+#: said): a cookie scoped to `/session/refresh` never reaches sign-out, which
+#: must revoke this device. The cookie is httpOnly (no script reads it) and
+#: `SameSite=Strict`; every route that reads it either checks the same-origin
+#: header or is bearer-authenticated and only reads it to confirm the same
+#: member.
+COOKIE_PATH = "/api/v1/auth"
 #: The header a refresh or sign-out must carry, with a same-origin `Origin`.
 #: A cross-site page cannot set it without a CORS preflight; the same name
 #: the SaaS session routes use.
@@ -259,6 +267,14 @@ async def revoke_current(db: AsyncSession, raw: str) -> None:
 async def revoke_all(db: AsyncSession, member_id: uuid.UUID) -> None:
     """Sign the member out on every device.
 
+    Also sets the member's revocation epoch (`org_member.sessions_revoked_at`):
+    a renewal or refresh of a session that started before it is refused, so a
+    device that is open right now cannot keep itself alive (see
+    `session_predates_revocation`). Call this BEFORE writing the member row
+    (a new password hash, `lock_member`, a soft delete): it takes the family
+    locks first, and the member-row write comes last, so the lock order is the
+    same as a refresh's (family lock, then member row).
+
     Takes each family's lock, in one stable order (ascending lock key), then
     revokes in one UPDATE. A refresh holds exactly one family lock and takes
     nothing before it, so it cannot deadlock with this. A family this missed
@@ -279,6 +295,86 @@ async def revoke_all(db: AsyncSession, member_id: uuid.UUID) -> None:
         .where(m.MemberSession.member_id == member_id, m.MemberSession.revoked_at.is_(None))
         .values(revoked_at=dt.datetime.now(tz=dt.UTC))
     )
+    await db.execute(
+        update(m.OrgMember)
+        .where(m.OrgMember.id == member_id)
+        .values(sessions_revoked_at=dt.datetime.now(tz=dt.UTC))
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def mark_second_factor(request: Request, tenant_id: uuid.UUID, member_id: uuid.UUID) -> None:
+    """A member just enrolled a second factor on this device: record on its
+    remember family that it has one, so its next refresh is not refused for
+    lacking a code. Other password-only devices of the member stay refused.
+
+    Only when the request carries a remember cookie that belongs to
+    `member_id` (the cookie is `COOKIE_PATH`-scoped, so it arrives on the
+    enrolment routes). Best effort in its own transaction: the enrolment has
+    already committed, a failure here only costs this device a sign-in later.
+    Never logs the token."""
+    raw = request.cookies.get(COOKIE_NAME)
+    if not raw or not enabled():
+        return
+    try:
+        async with tenant_session(tenant_id) as db:
+            family_id = (
+                await db.execute(
+                    select(m.MemberSession.family_id).where(
+                        m.MemberSession.token_hash == _hash(raw),
+                        m.MemberSession.member_id == member_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if family_id is None:
+                return
+            await _lock_family(db, family_id)
+            await db.execute(
+                update(m.MemberSession)
+                .where(
+                    m.MemberSession.family_id == family_id,
+                    m.MemberSession.revoked_at.is_(None),
+                    m.MemberSession.second_factor_at.is_(None),
+                )
+                .values(second_factor_at=dt.datetime.now(tz=dt.UTC))
+            )
+    except Exception:
+        logger.exception("could not record the second factor on the device's session")
+
+
+def session_predates_revocation(
+    revoked_at: dt.datetime | None, started_at: int | dt.datetime
+) -> bool:
+    """True when a session that started at `started_at` is ended by the
+    member's revocation epoch.
+
+    A token's `auth_time` is whole seconds, the epoch has microseconds, so the
+    epoch is rounded DOWN to the second and a session is ended when it started
+    in that second or earlier: a token minted in the same second as the
+    revocation might predate it, and being wrong that way only asks a person to
+    sign in again. A session of a later second is never ended."""
+    if revoked_at is None:
+        return False
+    if isinstance(started_at, dt.datetime):
+        return started_at <= revoked_at
+    return started_at <= int(revoked_at.timestamp())
+
+
+async def family_predates_revocation(
+    db: AsyncSession, family_id: uuid.UUID, revoked_at: dt.datetime | None
+) -> bool:
+    """True when the device's sign-in (the family's oldest link) is no later
+    than the member's revocation epoch."""
+    if revoked_at is None:
+        return False
+    started = (
+        await db.execute(
+            select(func.min(m.MemberSession.created_at)).where(
+                m.MemberSession.family_id == family_id
+            )
+        )
+    ).scalar_one_or_none()
+    return started is not None and session_predates_revocation(revoked_at, started)
 
 
 # --- HTTP ---------------------------------------------------------------------

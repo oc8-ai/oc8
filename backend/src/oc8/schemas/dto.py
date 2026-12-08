@@ -2214,6 +2214,10 @@ class AuthConfig(CamelModel):
     #: `OC8_ACCOUNT_MANAGEMENT_URL`. None when not configured; the screen then
     #: only says those details are managed elsewhere.
     account_management_url: str | None = None
+    #: True when this deployment keeps people signed in on a device (the
+    #: Community password provider with `OC8_REMEMBER_SESSION_DAYS` above 0).
+    #: The profile's "Signed-in devices" panel shows only then.
+    remember_sessions: bool = False
 
 
 class SecretDTO(CamelModel):
