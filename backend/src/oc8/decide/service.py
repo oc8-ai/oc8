@@ -19,13 +19,16 @@ guard refuses it, and the LLM path answers with a local model only. If there
 is none, every answer is ``None``.
 
 `decide()` never raises for a provider or model problem and never waits more
-than `TOTAL_TIMEOUT_S` for the network: what is not answered by then is
-``None``. The caller's session is safe from it: all database work (settings,
-the model, its key, address and budget, the LLM fallback model) happens
-before the deadline, each part in a savepoint, and the LLM path, which
-writes and may be cut off, runs in a session of its own. A caller's
-cancellation propagates. It is never
-a hard security decision. It raises `ValueError` only for invalid arguments.
+than `TOTAL_TIMEOUT_S` (or the caller's ``network_timeout_s``) for the
+network: what is not answered by then is ``None``. The caller's session is
+safe from it: all database work (settings, the model, its key, address and
+budget, the LLM fallback model) happens before the deadline, each part in a
+savepoint, the metering and the audit after it, and the decision model's
+dispatch touches no database. So a caller may run `decide()` on its own
+session, and a cut-off dispatch leaves that session usable. The LLM path,
+which writes and may be cut off, runs in a session of its own. A caller's
+cancellation propagates. It is never a hard security decision. It raises
+`ValueError` only for invalid arguments.
 
 Every call writes one audit event (``category="decision"``) with the purpose,
 the question ids and kinds, the answers with confidence and path, who
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
 from collections.abc import Mapping
@@ -461,6 +465,7 @@ async def decide(
     contains_restricted: bool = False,
     llm_fallback: bool = True,
     subject: Mapping[str, str] | None = None,
+    network_timeout_s: float | None = None,
 ) -> dict[str, Answer | None]:
     """Each question's answer, ``None`` where there is none.
 
@@ -471,13 +476,27 @@ async def decide(
     confidence: callers judge it. An answer from a context cut to fit the
     decision model is never returned. `subject` names what is decided about,
     ids only (``{"trigger_id": ..., "event_key": ...}``), for the audit.
-    Raises `ValueError` only for an invalid purpose, context or question
-    set."""
+
+    `network_timeout_s` (default `TOTAL_TIMEOUT_S`) is the deadline, and it
+    counts network time only: the planning before the dispatch and the
+    metering and audit after it run on `db` outside it, each in a savepoint,
+    and only the provider calls are bounded. A caller with a short cap of its
+    own (Auto) passes it here and runs `decide()` on its own session; with
+    ``llm_fallback=False`` that is the only connection it takes. A dispatch
+    cut off by the deadline, or by a caller's cancellation, never touches
+    `db` (the guard and the adapter use no database).
+
+    Raises `ValueError` only for an invalid purpose, context, question set or
+    timeout."""
     if not isinstance(purpose, str) or not PURPOSE_RE.match(purpose):
         raise ValueError(f"purpose {purpose!r} must match {PURPOSE_RE.pattern}")
     if not isinstance(context, str):
         raise ValueError("context must be a string")
     validate_questions(questions)
+    if network_timeout_s is None:
+        network_timeout_s = TOTAL_TIMEOUT_S
+    if not network_timeout_s > 0 or math.isinf(network_timeout_s):
+        raise ValueError("network_timeout_s must be a positive number of seconds")
 
     run = _Run(answers=dict.fromkeys(questions))
     plan = _Plan()
@@ -518,7 +537,7 @@ async def decide(
             run.llm_skipped = "error"
 
     # The deadline counts network time only, from here.
-    deadline = asyncio.get_running_loop().time() + TOTAL_TIMEOUT_S
+    deadline = asyncio.get_running_loop().time() + network_timeout_s
 
     # 2. The decision model: network only, within the deadline.
     if plan.request is not None:
@@ -527,7 +546,7 @@ async def decide(
                 await _dispatch_decision(run, plan.request)
         except TimeoutError:
             run.timed_out = True
-            logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
+            logger.info("decide %s timed out after %ss", purpose, network_timeout_s)
 
     pending = list(questions)
     if run.decision is not None:
@@ -578,7 +597,7 @@ async def decide(
                 )
             except TimeoutError:
                 run.timed_out = True
-                logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
+                logger.info("decide %s timed out after %ss", purpose, network_timeout_s)
             except Exception as exc:
                 logger.warning("decide %s: llm path failed: %s", purpose, type(exc).__name__)
             else:

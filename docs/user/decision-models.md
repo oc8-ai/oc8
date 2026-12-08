@@ -127,8 +127,8 @@ decision model, turn the setting off and it picks the tier.
 - A condition check cut off by the screening time budget leaves no
   *decision* audit entry; the run simply starts.
 - When Auto cuts off a decision model that is too slow (after 4 seconds,
-  1.5 while comparing), that call is neither counted on Costs nor recorded
-  in the audit log.
+  1.5 while comparing), the audit log records the decision as timed out, but
+  that call is not counted on Costs.
 
 ## Related
 

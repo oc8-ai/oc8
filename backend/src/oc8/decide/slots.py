@@ -2,10 +2,12 @@
 
 Each `decide()` holds up to two database connections (the caller's and the
 LLM path's own) for up to its total timeout, and the pool is 5 + 10: a burst
-must not drain it. Trigger preconditions (`oc8.events.sources`) and Auto's
-complexity estimate (`oc8.modelrouter.auto_router`) share the slots, sized
-by `OC8_DECISION_MAX_CONCURRENCY`. No imports beyond the settings, so both
-can import it without a cycle."""
+must not drain it. Auto's estimate has no LLM path and runs on the turn's own
+session, so it holds no connection beyond the one the turn already has.
+Trigger preconditions (`oc8.events.sources`) and Auto's complexity estimate
+(`oc8.modelrouter.auto_router`) share the slots, sized by
+`OC8_DECISION_MAX_CONCURRENCY`. No imports beyond the settings, so both can
+import it without a cycle."""
 
 from __future__ import annotations
 

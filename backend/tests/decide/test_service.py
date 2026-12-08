@@ -938,3 +938,106 @@ async def test_an_unapproved_local_decision_model_audits_not_local(
         )
     [audit] = await _audits(app_session, tenant)
     assert audit.resource["decision_refused"] == "not_local"
+
+
+async def test_a_network_timeout_bounds_the_dispatch_and_keeps_the_callers_session(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """`network_timeout_s` cuts off a slow decision model; the caller's
+    session runs a query and commits after it, the audit says it timed out,
+    and the cut-off call is not metered (a documented gap)."""
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+
+    started = time.monotonic()
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            network_timeout_s=0.2,
+        )
+        assert answers == {"q1": None, "q2": None}
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+        await db.commit()
+    assert time.monotonic() - started < 5
+    assert usage_rows == []
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["timed_out"] is True
+
+
+async def test_a_network_timeout_never_counts_the_database_work(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """Planning before the dispatch, and metering and audit after it, run
+    outside the deadline: slow database work never turns into no answer."""
+    tenant, _ = await _tenant(app_session, decision={})
+
+    async def slow_key(db: Any, **_k: Any) -> str:
+        await db.execute(text("SELECT pg_sleep(0.5)"))
+        return "sk-test"
+
+    monkeypatch.setattr(service, "resolve_model_key", slow_key)
+    adapter = _FakeAdapter({"q1": _yes(0.97), "q2": _choice("OPT-sales", 0.9)}, delay=0.05)
+    _install(monkeypatch, adapter, _FakeLlm({}))
+
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            network_timeout_s=0.3,
+        )
+    assert answers["q1"] is not None and answers["q1"].path == "decision"
+    [row] = usage_rows
+    assert row["provider"] == "typesafe" and row["tokens_in"] == 77
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["timed_out"] is False
+
+
+async def test_a_cancellation_during_the_dispatch_keeps_the_callers_session(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+    async with app_session(tenant) as db:
+        task = asyncio.create_task(
+            decide(
+                db,
+                tenant_id=tenant,
+                purpose="router.complexity",
+                context=CONTEXT,
+                questions=QUESTIONS,
+                llm_fallback=False,
+                network_timeout_s=10,
+            )
+        )
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+        await db.commit()
+
+
+@pytest.mark.parametrize("bad", [0, -1.0, float("nan")])
+async def test_decide_refuses_an_invalid_network_timeout(
+    app_session: AppSessionFactory, bad: float
+) -> None:
+    tenant, _ = await _tenant(app_session)
+    async with app_session(tenant) as db:
+        with pytest.raises(ValueError):
+            await decide(
+                db,
+                tenant_id=tenant,
+                purpose="router.complexity",
+                context=CONTEXT,
+                questions=QUESTIONS,
+                network_timeout_s=bad,
+            )
