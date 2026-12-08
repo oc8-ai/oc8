@@ -31,6 +31,7 @@ from oc8.modelrouter.types import (
     ToolCall,
     ToolCallDelta,
     Usage,
+    forced_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -288,6 +289,11 @@ def _build_payload(
     # them outright.
     if include_temperature and "thinking" not in payload and anthropic_takes_temperature(req.model):
         payload["temperature"] = req.params.temperature
+    # A forced tool: Anthropic refuses one next to extended thinking, so
+    # there the model is left to call it by itself (the prompt asks it to).
+    forced = forced_tool(req)
+    if forced is not None and "thinking" not in payload:
+        payload["tool_choice"] = {"type": "tool", "name": forced}
     return payload
 
 

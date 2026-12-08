@@ -33,6 +33,7 @@ from oc8.modelrouter.types import (
     TextPart,
     ToolCall,
     Usage,
+    forced_tool,
 )
 
 # Stands in for the answer the model never got to give: a tool result followed
@@ -244,11 +245,17 @@ def build_payload(req: CompletionRequest, *, openai_api: bool = False) -> dict[s
             }
             for t in req.tools
         ]
+    if (forced := forced_tool(req)) is not None:
+        payload["tool_choice"] = {"type": "function", "function": {"name": forced}}
     # Applied last so an operator-typed key can never clobber a field this
     # adapter relies on -- see ModelParams.extra.
     if req.params.extra:
         for key, value in req.params.extra.items():
             if key in _RESERVED_PAYLOAD_KEYS:
+                continue
+            # oc8's own forced tool wins; without one the operator's key
+            # passes as before.
+            if key == "tool_choice" and "tool_choice" in payload:
                 continue
             # api.openai.com gets its budget under this name from the adapter;
             # on a gateway it stays the operator's own key, as before.
@@ -322,6 +329,50 @@ _MAX_TOKENS_REFUSED = re.compile(
     re.IGNORECASE,
 )
 _TEMPERATURE_REFUSED = re.compile(r"temperature", re.IGNORECASE)
+#: A server that does not take a named `tool_choice` (some gateways, older
+#: vLLM without guided decoding): asked again without it, so the forced tool
+#: is only ever a hint where it is not supported. Narrow on purpose: an
+#: unrelated 400 that merely echoes the request names `tool_choice` too.
+_TOOL_CHOICE_REFUSED = re.compile(
+    r"tool_choice[^.]{0,80}(?:not supported|unsupported|invalid|must be|only|requires)"
+    r"|(?:unsupported|unrecognized|extra)[^.]{0,80}tool_choice",
+    re.IGNORECASE,
+)
+
+
+def _refused_param(text: str) -> str | None:
+    """`error.param` of an OpenAI-style error body, if it names one."""
+    try:
+        body = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    param = error.get("param") if isinstance(error, dict) else None
+    return param if isinstance(param, str) and param else None
+
+
+def tool_choice_refused(exc: Exception) -> bool:
+    """`exc` is a provider's refusal of `tool_choice` itself (any API)."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    if exc.response.status_code not in _PARAM_REFUSAL_STATUSES:
+        return False
+    try:
+        text = exc.response.text
+    except Exception:
+        text = str(exc).split(": ", 1)[-1]
+    return _tool_choice_refused(text)
+
+
+def _tool_choice_refused(text: str) -> bool:
+    """The provider refused `tool_choice` itself: its error names it as the
+    parameter, or (without one) says so in so many words."""
+    param = _refused_param(text)
+    if param is not None:
+        return param == "tool_choice"
+    return bool(_TOOL_CHOICE_REFUSED.search(text))
+
+
 #: A model that reasons by default and takes function tools on Chat Completions
 #: only with reasoning switched off (gpt-6.2-sol, gpt-6-astra: "set
 #: reasoning_effort to 'none'"). Sending no effort at all is refused as well,
@@ -377,6 +428,8 @@ def adapt_refused_payload(
         return adapted
     if "temperature" in payload and _TEMPERATURE_REFUSED.search(text):
         return {k: v for k, v in payload.items() if k != "temperature"}
+    if "tool_choice" in payload and _tool_choice_refused(text):
+        return {k: v for k, v in payload.items() if k != "tool_choice"}
     return None
 
 

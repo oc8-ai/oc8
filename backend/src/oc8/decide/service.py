@@ -19,13 +19,18 @@ guard refuses it, and the LLM path answers with a local model only. If there
 is none, every answer is ``None``.
 
 `decide()` never raises for a provider or model problem and never waits more
-than `TOTAL_TIMEOUT_S` for the network: what is not answered by then is
-``None``. The caller's session is safe from it: all database work (settings,
-the model, its key, address and budget, the LLM fallback model) happens
-before the deadline, each part in a savepoint, and the LLM path, which
-writes and may be cut off, runs in a session of its own. A caller's
-cancellation propagates. It is never
-a hard security decision. It raises `ValueError` only for invalid arguments.
+than `TOTAL_TIMEOUT_S` (or the caller's ``network_timeout_s``) for the
+network: what is not answered by then is ``None``. The caller's session is
+safe from it: all database work (settings, the model, its key, address and
+budget, the LLM fallback model) happens before the deadline, each part in a
+savepoint, and the decision model's dispatch touches no database. So a
+caller may run `decide()` on its own session, and a cut-off dispatch leaves
+that session usable. The LLM path, which writes and may be cut off, runs in
+a session of its own. The metering and the audit are written after the
+deadline in a short session of their own that commits at once (`_record`):
+a caller that rolls back never loses them. A caller's
+cancellation propagates. It is never a hard security decision. It raises
+`ValueError` only for invalid arguments.
 
 Every call writes one audit event (``category="decision"``) with the purpose,
 the question ids and kinds, the answers with confidence and path, who
@@ -38,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
 from collections.abc import Mapping
@@ -82,16 +88,25 @@ MAX_THRESHOLD: Final = 0.99
 DECISION_MODEL_KEY: Final = "decision_model_id"
 THRESHOLDS_KEY: Final = "decision_thresholds"
 PURPOSE_RE: Final = re.compile(r"^[a-z]+(\.[a-z_]+)+$")
+#: The purposes `decide()` is asked for, each with a threshold an org admin
+#: may set (`oc8.api.v1.decision_settings`): trigger preconditions
+#: (`oc8.events.sources`) and Auto's complexity estimate
+#: (`oc8.modelrouter.auto_router`). Literal here: both import this module.
+PURPOSES: Final = ("trigger.precondition", "router.complexity")
 
 __all__ = [
     "DECISION_MODEL_KEY",
+    "PURPOSES",
     "THRESHOLDS_KEY",
     "TOTAL_TIMEOUT_S",
+    "background_backlog_full",
     "configured_decision_model",
     "decide",
     "decision_context_cap",
     "purpose_threshold",
+    "stored_thresholds",
     "trim_middle",
+    "wait_for_recordings",
 ]
 
 
@@ -113,13 +128,25 @@ def trim_middle(text: str, cap: int) -> tuple[str, bool]:
     return text[:head] + marker + text[len(text) - tail :], True
 
 
-def _threshold(settings: dict[str, Any], purpose: str) -> float:
-    stored = settings.get(THRESHOLDS_KEY)
-    raw = stored.get(purpose) if isinstance(stored, dict) else None
+def _valid_threshold(raw: Any) -> float | None:
     if isinstance(raw, int | float) and not isinstance(raw, bool):
         if MIN_THRESHOLD <= float(raw) <= MAX_THRESHOLD:
             return float(raw)
-    return DEFAULT_THRESHOLD
+    return None
+
+
+def stored_thresholds(settings: Mapping[str, Any]) -> dict[str, float]:
+    """The valid overrides in `settings` (`Organization.settings`), by
+    purpose. A value out of range or of the wrong type counts as none."""
+    stored = settings.get(THRESHOLDS_KEY)
+    if not isinstance(stored, dict):
+        return {}
+    valid = {str(k): _valid_threshold(v) for k, v in stored.items()}
+    return {k: v for k, v in valid.items() if v is not None}
+
+
+def _threshold(settings: dict[str, Any], purpose: str) -> float:
+    return stored_thresholds(settings).get(purpose, DEFAULT_THRESHOLD)
 
 
 def _context_cap(provider_cap: int | None) -> int:
@@ -165,6 +192,19 @@ async def configured_decision_model(
     if decision_provider_entry(cfg.provider.strip()) is None:
         return None
     return cfg
+
+
+@dataclass(frozen=True)
+class _Who:
+    """The ids `_record` writes about the agent: read before a background
+    write, which must not touch the caller's session or its objects."""
+
+    id: uuid.UUID
+    department_id: uuid.UUID | None
+
+    @classmethod
+    def of(cls, agent: m.Agent | None) -> _Who | None:
+        return cls(agent.id, agent.department_id) if agent is not None else None
 
 
 @dataclass
@@ -332,9 +372,7 @@ async def _within(deadline: float, coro: Any) -> Any:
     raise TimeoutError
 
 
-async def _meter(
-    db: AsyncSession, run: _Run, *, tenant_id: uuid.UUID, agent: m.Agent | None
-) -> None:
+async def _meter(db: AsyncSession, run: _Run, *, tenant_id: uuid.UUID, agent: _Who | None) -> None:
     """Never fails `decide()`: each row in its own savepoint."""
     who: dict[str, Any] = {
         "agent_id": agent.id if agent is not None else None,
@@ -388,7 +426,7 @@ async def _audit(
     tenant_id: uuid.UUID,
     purpose: str,
     questions: dict[str, Question],
-    agent: m.Agent | None,
+    agent: _Who | None,
     contains_restricted: bool,
     subject: Mapping[str, str] | None,
 ) -> None:
@@ -411,6 +449,10 @@ async def _audit(
         resource["decision_refused"] = run.decision_refused
     if run.llm_skipped:
         resource["llm_skipped"] = run.llm_skipped
+    if llm is not None and llm.no_tool_call:
+        # Counted per call, so the rate of LLM answers without the forced
+        # tool call shows in the audit log.
+        resource["llm_no_tool_call"] = True
     if subject:
         resource["subject"] = {str(k): str(v) for k, v in subject.items()}
     answered = any(a is not None for a in run.answers.values())
@@ -430,6 +472,85 @@ async def _audit(
         logger.warning("decide: could not write the audit event", exc_info=True)
 
 
+async def _record(
+    run: _Run,
+    *,
+    tenant_id: uuid.UUID,
+    purpose: str,
+    questions: dict[str, Question],
+    agent: _Who | None,
+    contains_restricted: bool,
+    subject: Mapping[str, str] | None,
+) -> None:
+    """The metering and the audit, in a short session of their own that
+    commits at once: the provider was called whatever becomes of the
+    caller's transaction, so a caller that rolls back (a failed turn) never
+    takes the usage or the audit event with it. Never fails `decide()`."""
+    try:
+        async with tenant_session(tenant_id) as rec:
+            await _meter(rec, run, tenant_id=tenant_id, agent=agent)
+            await _audit(
+                rec,
+                run,
+                tenant_id=tenant_id,
+                purpose=purpose,
+                questions=questions,
+                agent=agent,
+                contains_restricted=contains_restricted,
+                subject=subject,
+            )
+    except Exception:
+        logger.warning("decide %s: could not record the call", purpose, exc_info=True)
+
+
+#: Background writes (`decide(record_in_background=True)`): a strong
+#: reference until each ends, so none is collected half-way.
+_RECORDING: set[asyncio.Task[None]] = set()
+#: Background writes allowed to wait at once: twice the database pool
+#: (`oc8.db.engine` keeps SQLAlchemy's 5 + 10). A backlog waiting for a
+#: drained pool must not grow unbounded, and a provider call that happened is
+#: never left unmetered: a caller checks `background_backlog_full()` before it
+#: dispatches (Auto then asks nothing), and a write that finds the backlog
+#: full anyway runs inline (backpressure), never skipped.
+MAX_BACKGROUND_RECORDINGS: int = 2 * (5 + 10)
+#: How long the app's shutdown waits for background writes (`oc8.main`).
+SHUTDOWN_RECORDING_TIMEOUT_S: Final = 5.0
+
+
+def background_backlog_full() -> bool:
+    """Whether background writes are at their cap: a caller that would
+    record in the background should not dispatch now."""
+    return len(_RECORDING) >= MAX_BACKGROUND_RECORDINGS
+
+
+def _recorded(task: asyncio.Task[None]) -> None:
+    _RECORDING.discard(task)
+    if task.cancelled():
+        logger.warning("decide: a background usage and audit write was cancelled")
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning(
+            "decide: could not record the call in the background: %s", type(exc).__name__
+        )
+
+
+async def wait_for_recordings(*, within_s: float | None = None) -> None:
+    """Until every background write has ended, or `within_s` seconds have
+    passed (the app's shutdown). What is still pending then is logged, and
+    lost when the process stops."""
+    loop = asyncio.get_running_loop()
+    deadline = None if within_s is None else loop.time() + within_s
+    while _RECORDING:
+        remaining = None if deadline is None else deadline - loop.time()
+        if remaining is not None and remaining <= 0:
+            logger.warning(
+                "decide: %d background usage and audit write(s) still pending", len(_RECORDING)
+            )
+            return
+        await asyncio.wait(set(_RECORDING), timeout=remaining)
+
+
 async def decide(
     db: AsyncSession,
     *,
@@ -442,6 +563,8 @@ async def decide(
     contains_restricted: bool = False,
     llm_fallback: bool = True,
     subject: Mapping[str, str] | None = None,
+    network_timeout_s: float | None = None,
+    record_in_background: bool = False,
 ) -> dict[str, Answer | None]:
     """Each question's answer, ``None`` where there is none.
 
@@ -452,13 +575,34 @@ async def decide(
     confidence: callers judge it. An answer from a context cut to fit the
     decision model is never returned. `subject` names what is decided about,
     ids only (``{"trigger_id": ..., "event_key": ...}``), for the audit.
-    Raises `ValueError` only for an invalid purpose, context or question
-    set."""
+
+    `network_timeout_s` (default `TOTAL_TIMEOUT_S`) is the deadline, and it
+    counts network time only: the planning before the dispatch runs on `db`
+    outside it, each part in a savepoint, the metering and the audit after
+    it in a short session of their own, and only the provider calls are
+    bounded. A caller with a short cap of its own (Auto) passes it here and
+    runs `decide()` on its own session; with ``llm_fallback=False`` it takes
+    a second connection only for that short write, after the dispatch. A
+    dispatch cut off by the deadline, or by a caller's cancellation, never
+    touches `db` (the guard and the adapter use no database).
+
+    Raises `ValueError` only for an invalid purpose, context, question set or
+    timeout.
+
+    `record_in_background`: the usage and audit write runs as a task of its
+    own, and `decide()` returns as soon as the answers are in. For a caller
+    on a hot path (Auto) that must not wait for a pooled connection after
+    the network call. A write lost because the process stops first is not
+    recovered."""
     if not isinstance(purpose, str) or not PURPOSE_RE.match(purpose):
         raise ValueError(f"purpose {purpose!r} must match {PURPOSE_RE.pattern}")
     if not isinstance(context, str):
         raise ValueError("context must be a string")
     validate_questions(questions)
+    if network_timeout_s is None:
+        network_timeout_s = TOTAL_TIMEOUT_S
+    if not network_timeout_s > 0 or math.isinf(network_timeout_s):
+        raise ValueError("network_timeout_s must be a positive number of seconds")
 
     run = _Run(answers=dict.fromkeys(questions))
     plan = _Plan()
@@ -499,7 +643,7 @@ async def decide(
             run.llm_skipped = "error"
 
     # The deadline counts network time only, from here.
-    deadline = asyncio.get_running_loop().time() + TOTAL_TIMEOUT_S
+    deadline = asyncio.get_running_loop().time() + network_timeout_s
 
     # 2. The decision model: network only, within the deadline.
     if plan.request is not None:
@@ -508,7 +652,7 @@ async def decide(
                 await _dispatch_decision(run, plan.request)
         except TimeoutError:
             run.timed_out = True
-            logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
+            logger.info("decide %s timed out after %ss", purpose, network_timeout_s)
 
     pending = list(questions)
     if run.decision is not None:
@@ -559,7 +703,7 @@ async def decide(
                 )
             except TimeoutError:
                 run.timed_out = True
-                logger.info("decide %s timed out after %ss", purpose, TOTAL_TIMEOUT_S)
+                logger.info("decide %s timed out after %ss", purpose, network_timeout_s)
             except Exception as exc:
                 logger.warning("decide %s: llm path failed: %s", purpose, type(exc).__name__)
             else:
@@ -567,15 +711,21 @@ async def decide(
                 for qid, answer in outcome.answers.items():
                     if answer is not None:
                         run.answers[qid] = answer
-    await _meter(db, run, tenant_id=tenant_id, agent=agent)
-    await _audit(
-        db,
+    record = _record(
         run,
         tenant_id=tenant_id,
         purpose=purpose,
         questions=questions,
-        agent=agent,
+        agent=_Who.of(agent),
         contains_restricted=contains_restricted,
-        subject=subject,
+        subject=dict(subject) if subject else None,
     )
+    # Backlog full: written inline, so the caller waits (backpressure); a
+    # call that happened is never left unmetered or unaudited.
+    if record_in_background and not background_backlog_full():
+        task = asyncio.create_task(record)
+        _RECORDING.add(task)
+        task.add_done_callback(_recorded)
+    else:
+        await record
     return dict(run.answers)

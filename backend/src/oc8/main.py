@@ -90,6 +90,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await app.state.realtime_manager.close()
+        # Decisions' usage and audit writes still in the background (Auto):
+        # a short wait before the pool goes away.
+        from oc8.decide import service as decide_service
+
+        await decide_service.wait_for_recordings(
+            within_s=decide_service.SHUTDOWN_RECORDING_TIMEOUT_S
+        )
         await dispose_engine()
         shutdown_observability()
 

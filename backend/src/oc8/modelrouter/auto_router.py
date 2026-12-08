@@ -10,7 +10,6 @@ latched on the agent run so tool loops stay on the same model.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -323,9 +322,10 @@ def estimate_complexity(
 
 #: The `oc8.decide` purpose of Auto's complexity estimate (threshold, audit).
 COMPLEXITY_PURPOSE = "router.complexity"
-#: The longest a turn waits for the decision model's estimate before the
-#: regex answers: the decision provider's own cap (3 s) plus the router's
-#: guard and decide()'s database work. Only with a decision model.
+#: The longest a turn waits for the decision model's network call (the
+#: router's guard and the provider, whose own cap is 3 s) before the regex
+#: answers: `decide()`'s network deadline. Its database work, on the turn's
+#: session, is not counted. Only with a decision model.
 COMPLEXITY_DECISION_TIMEOUT_S: float = 4.0
 #: The same in decision shadow, where the estimate is only recorded: the
 #: turn does not wait long for it.
@@ -364,44 +364,6 @@ def _turn_key(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-async def _ask_decision_model(
-    *,
-    tenant_id: uuid.UUID,
-    agent_id: uuid.UUID | None,
-    turn_text: str,
-    contains_restricted: bool,
-    run_id: uuid.UUID | None = None,
-) -> Any:
-    """`decide()` in a session of its own: a call cut off at the cap can
-    never leave the turn's session unusable. The agent is loaded there, so
-    the audit and the usage carry it and its department; the run is the
-    audit's subject."""
-    from oc8.db.session import tenant_session
-    from oc8.decide import service as decide_service
-
-    async with tenant_session(tenant_id) as own:
-        agent = await own.get(m.Agent, agent_id) if agent_id is not None else None
-        answers = await decide_service.decide(
-            own,
-            tenant_id=tenant_id,
-            purpose=COMPLEXITY_PURPOSE,
-            context=turn_text,
-            questions=_complexity_questions(),
-            agent=agent,
-            contains_restricted=contains_restricted,
-            llm_fallback=False,
-            subject={"run_id": str(run_id)} if run_id is not None else None,
-        )
-    return answers.get(_COMPLEXITY_QUESTION_ID)
-
-
-def _drop_result(task: asyncio.Future[Any]) -> None:
-    # Retrieve what a task left behind ends with, so it never surfaces as
-    # "Task exception was never retrieved".
-    if not task.cancelled() and task.exception() is not None:
-        logger.debug("auto router: a complexity decision ended with an error")
-
-
 async def _decided_tier(
     db: AsyncSession,
     *,
@@ -416,10 +378,13 @@ async def _decided_tier(
     """The decision model's tier for `text`, None for none. Records on
     `cache` that there is no decision model.
 
-    The call takes one of the process's decision slots (`oc8.decide.slots`,
-    shared with trigger preconditions) without waiting: with none free the
-    regex answers. The slot is held until the call ends, even when the turn
-    stopped waiting for it at the cap."""
+    `decide()` runs on `db`, the turn's session, with `timeout_s` as its
+    network deadline: no second connection while the call runs. Its usage
+    and audit are written afterwards by a background task of `decide()`'s,
+    which the turn does not wait for. The call takes one of the
+    process's decision slots (`oc8.decide.slots`, shared with trigger
+    preconditions) without waiting: with none free the regex answers. The
+    slot is held until `decide()` returns, so not during that write."""
     try:
         from oc8.decide import service as decide_service
 
@@ -440,34 +405,39 @@ async def _decided_tier(
 
     from oc8.decide.slots import decision_slots, take_free_decision_slot
 
+    if decide_service.background_backlog_full():
+        # Decisions' usage and audit writes are backed up (a drained pool):
+        # ask nothing, so no provider call goes unrecorded or waits inline.
+        logger.info("auto router: decision write backlog full, the regex answers")
+        return None
     if not await take_free_decision_slot():
         logger.info("auto router: no free decision slot, the regex answers")
         return None
-    slots = decision_slots()
-    task = asyncio.ensure_future(
-        _ask_decision_model(
-            tenant_id=tenant_id,
-            agent_id=agent.id if agent is not None else None,
-            turn_text=text,
-            contains_restricted=contains_restricted,
-            run_id=run_id,
-        )
-    )
-    task.add_done_callback(_drop_result)
-    task.add_done_callback(lambda _t: slots.release())
     try:
-        done, _ = await asyncio.wait({task}, timeout=timeout_s)
-    except asyncio.CancelledError:
-        task.cancel()
-        raise
-    if task not in done:
-        # Cut off: it closes its own session in the background.
-        task.cancel()
-        logger.info("auto router: complexity decision cut off, the regex answers")
+        # On the turn's own session: `decide()`'s database work runs outside
+        # its deadline, and the cap bounds the network call only, so a cut-off
+        # call never leaves this session unusable.
+        answers = await decide_service.decide(
+            db,
+            tenant_id=tenant_id,
+            purpose=COMPLEXITY_PURPOSE,
+            context=text,
+            questions=_complexity_questions(),
+            agent=agent,
+            contains_restricted=contains_restricted,
+            llm_fallback=False,
+            subject={"run_id": str(run_id)} if run_id is not None else None,
+            network_timeout_s=timeout_s,
+            # The usage and audit write needs a pooled connection; the turn
+            # never waits for it, and the slot is released before it runs.
+            record_in_background=True,
+        )
+    except Exception:
+        logger.warning("auto router: complexity decision failed", exc_info=True)
         return None
-    if task.cancelled() or task.exception() is not None:
-        return None
-    answer = task.result()
+    finally:
+        decision_slots().release()
+    answer = answers.get(_COMPLEXITY_QUESTION_ID)
     value = getattr(answer, "value", None)
     if (
         answer is None

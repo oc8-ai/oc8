@@ -1028,6 +1028,9 @@ msgstr ""
 msgid "Auto (department lead)"
 msgstr ""
 
+msgid "Auto mode: how demanding a message is"
+msgstr ""
+
 msgid "Auto router"
 msgstr ""
 
@@ -2021,6 +2024,9 @@ msgstr ""
 msgid "Could not save speech."
 msgstr ""
 
+msgid "Could not save the decision thresholds."
+msgstr ""
+
 msgid "Could not save the default budget."
 msgstr ""
 
@@ -2436,6 +2442,12 @@ msgid "decision"
 msgstr ""
 
 msgid "Decision"
+msgstr ""
+
+msgid "Decision thresholds"
+msgstr ""
+
+msgid "Decision thresholds saved"
 msgstr ""
 
 msgid "Decisions and questions waiting on you."
@@ -3549,6 +3561,9 @@ msgid "How should I work on chats in this project?"
 msgstr ""
 
 msgid "How should this base get content?"
+msgstr ""
+
+msgid "How sure a decision must be to count. Below it, a trigger condition is asked again of the agent's model, and Auto uses its keyword rules. Leave a field empty for the default."
 msgstr ""
 
 msgid "How this connection is listed. Empty: the app's name."
@@ -6005,6 +6020,9 @@ msgstr ""
 msgid "Reset to shipped version?"
 msgstr ""
 
+msgid "Reset to the default"
+msgstr ""
+
 msgid "Reset to the shipped version"
 msgstr ""
 
@@ -8144,6 +8162,9 @@ msgstr ""
 msgid "Trigger & review"
 msgstr ""
 
+msgid "Trigger conditions"
+msgstr ""
+
 msgid "Trigger event"
 msgstr ""
 
@@ -8316,6 +8337,9 @@ msgid "USD per 1M tokens — managed by your platform operator"
 msgstr ""
 
 msgid "Use a backup code"
+msgstr ""
+
+msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"

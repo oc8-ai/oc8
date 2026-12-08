@@ -30,6 +30,7 @@ from oc8.modelrouter.adapters._openai_common import (
     parse_response,
     post_completion,
     stream_completion,
+    tool_choice_refused,
 )
 from oc8.modelrouter.adapters.chatgpt_subscription import (
     build_responses_payload,
@@ -37,7 +38,12 @@ from oc8.modelrouter.adapters.chatgpt_subscription import (
     post_responses,
     stream_responses_sse,
 )
-from oc8.modelrouter.types import CompletionChunk, CompletionRequest, CompletionResult
+from oc8.modelrouter.types import (
+    CompletionChunk,
+    CompletionRequest,
+    CompletionResult,
+    forced_tool,
+)
 
 _API_URL = "https://api.openai.com/v1/chat/completions"
 _RESPONSES_URL = "https://api.openai.com/v1/responses"
@@ -59,8 +65,12 @@ def _moves_to_responses(req: CompletionRequest, exc: httpx.HTTPStatusError) -> b
     return True
 
 
-def _responses_payload(req: CompletionRequest) -> dict[str, Any]:
+def _responses_payload(req: CompletionRequest, *, named_choice: bool = True) -> dict[str, Any]:
     payload = build_responses_payload(req)
+    # The forced tool, as the Responses API names a function; asked again
+    # with "auto" if this model refuses it (`_complete_responses`).
+    if named_choice and (forced := forced_tool(req)) is not None:
+        payload["tool_choice"] = {"type": "function", "name": forced}
     payload["max_output_tokens"] = req.params.max_tokens
     cache_key = (req.params.extra or {}).get("prompt_cache_key")
     if cache_key:
@@ -118,12 +128,32 @@ class OpenAIAdapter:
             yield chunk
 
     async def _complete_responses(self, req: CompletionRequest) -> CompletionResult:
-        data = await post_responses(_RESPONSES_URL, _responses_payload(req), self._headers())
+        try:
+            data = await post_responses(_RESPONSES_URL, _responses_payload(req), self._headers())
+        except httpx.HTTPStatusError as exc:
+            if forced_tool(req) is None or not tool_choice_refused(exc):
+                raise
+            data = await post_responses(
+                _RESPONSES_URL, _responses_payload(req, named_choice=False), self._headers()
+            )
         return parse_responses_result(data, provider=self.provider, model=req.model)
 
     async def _stream_responses(self, req: CompletionRequest) -> AsyncIterator[CompletionChunk]:
+        emitted = False
+        try:
+            async for chunk in stream_responses_sse(
+                _RESPONSES_URL, _responses_payload(req), self._headers()
+            ):
+                emitted = True
+                yield chunk
+            return
+        except httpx.HTTPStatusError as exc:
+            # A refusal arrives before any event; after one, it is the
+            # caller's.
+            if emitted or forced_tool(req) is None or not tool_choice_refused(exc):
+                raise
         async for chunk in stream_responses_sse(
-            _RESPONSES_URL, _responses_payload(req), self._headers()
+            _RESPONSES_URL, _responses_payload(req, named_choice=False), self._headers()
         ):
             yield chunk
 

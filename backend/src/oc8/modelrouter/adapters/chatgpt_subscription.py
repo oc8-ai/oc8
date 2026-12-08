@@ -269,6 +269,9 @@ def build_responses_payload(req: CompletionRequest) -> dict[str, Any]:
         payload["instructions"] = instructions
     if req.tools:
         payload["tools"] = to_responses_tools(req.tools)
+        # Always "auto", also with `ModelParams.tool_choice`: the ChatGPT
+        # backend has not been tried with a named choice. OpenAI's own
+        # Responses path names it (`openai._responses_payload`).
         payload["tool_choice"] = "auto"
     # The one `ModelParams` field forwarded (see point 4 in the module
     # docstring): it tunes the reasoning models this backend serves instead of
