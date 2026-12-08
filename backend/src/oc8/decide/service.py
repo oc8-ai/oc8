@@ -23,10 +23,12 @@ than `TOTAL_TIMEOUT_S` (or the caller's ``network_timeout_s``) for the
 network: what is not answered by then is ``None``. The caller's session is
 safe from it: all database work (settings, the model, its key, address and
 budget, the LLM fallback model) happens before the deadline, each part in a
-savepoint, the metering and the audit after it, and the decision model's
-dispatch touches no database. So a caller may run `decide()` on its own
-session, and a cut-off dispatch leaves that session usable. The LLM path,
-which writes and may be cut off, runs in a session of its own. A caller's
+savepoint, and the decision model's dispatch touches no database. So a
+caller may run `decide()` on its own session, and a cut-off dispatch leaves
+that session usable. The LLM path, which writes and may be cut off, runs in
+a session of its own. The metering and the audit are written after the
+deadline in a short session of their own that commits at once (`_record`):
+a caller that rolls back never loses them. A caller's
 cancellation propagates. It is never a hard security decision. It raises
 `ValueError` only for invalid arguments.
 
@@ -453,6 +455,37 @@ async def _audit(
         logger.warning("decide: could not write the audit event", exc_info=True)
 
 
+async def _record(
+    run: _Run,
+    *,
+    tenant_id: uuid.UUID,
+    purpose: str,
+    questions: dict[str, Question],
+    agent: m.Agent | None,
+    contains_restricted: bool,
+    subject: Mapping[str, str] | None,
+) -> None:
+    """The metering and the audit, in a short session of their own that
+    commits at once: the provider was called whatever becomes of the
+    caller's transaction, so a caller that rolls back (a failed turn) never
+    takes the usage or the audit event with it. Never fails `decide()`."""
+    try:
+        async with tenant_session(tenant_id) as rec:
+            await _meter(rec, run, tenant_id=tenant_id, agent=agent)
+            await _audit(
+                rec,
+                run,
+                tenant_id=tenant_id,
+                purpose=purpose,
+                questions=questions,
+                agent=agent,
+                contains_restricted=contains_restricted,
+                subject=subject,
+            )
+    except Exception:
+        logger.warning("decide %s: could not record the call", purpose, exc_info=True)
+
+
 async def decide(
     db: AsyncSession,
     *,
@@ -478,13 +511,14 @@ async def decide(
     ids only (``{"trigger_id": ..., "event_key": ...}``), for the audit.
 
     `network_timeout_s` (default `TOTAL_TIMEOUT_S`) is the deadline, and it
-    counts network time only: the planning before the dispatch and the
-    metering and audit after it run on `db` outside it, each in a savepoint,
-    and only the provider calls are bounded. A caller with a short cap of its
-    own (Auto) passes it here and runs `decide()` on its own session; with
-    ``llm_fallback=False`` that is the only connection it takes. A dispatch
-    cut off by the deadline, or by a caller's cancellation, never touches
-    `db` (the guard and the adapter use no database).
+    counts network time only: the planning before the dispatch runs on `db`
+    outside it, each part in a savepoint, the metering and the audit after
+    it in a short session of their own, and only the provider calls are
+    bounded. A caller with a short cap of its own (Auto) passes it here and
+    runs `decide()` on its own session; with ``llm_fallback=False`` it takes
+    a second connection only for that short write, after the dispatch. A
+    dispatch cut off by the deadline, or by a caller's cancellation, never
+    touches `db` (the guard and the adapter use no database).
 
     Raises `ValueError` only for an invalid purpose, context, question set or
     timeout."""
@@ -605,9 +639,7 @@ async def decide(
                 for qid, answer in outcome.answers.items():
                     if answer is not None:
                         run.answers[qid] = answer
-    await _meter(db, run, tenant_id=tenant_id, agent=agent)
-    await _audit(
-        db,
+    await _record(
         run,
         tenant_id=tenant_id,
         purpose=purpose,

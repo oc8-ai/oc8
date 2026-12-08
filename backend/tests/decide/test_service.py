@@ -1041,3 +1041,37 @@ async def test_decide_refuses_an_invalid_network_timeout(
                 questions=QUESTIONS,
                 network_timeout_s=bad,
             )
+
+
+async def test_a_caller_that_rolls_back_keeps_the_usage_and_the_audit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The provider was called whatever becomes of the caller's transaction:
+    the usage row and the audit event are committed in a session of their
+    own, so a turn that fails and rolls back after `decide()` keeps them."""
+    from oc8.models.ops import TokenUsageRecord
+
+    tenant, _ = await _tenant(app_session, decision={})
+    adapter = _FakeAdapter({"q1": _yes(0.97), "q2": _choice("OPT-sales", 0.9)}, tokens_in=41)
+    _install(monkeypatch, adapter, _FakeLlm({}))
+
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            network_timeout_s=5,
+        )
+        assert answers["q1"] is not None
+        await db.rollback()
+
+    [audit] = await _audits(app_session, tenant)
+    assert audit.action == "router.complexity" and audit.decision == "answered"
+    async with app_session(tenant) as db:
+        [row] = (
+            await db.scalars(select(TokenUsageRecord).where(TokenUsageRecord.tenant_id == tenant))
+        ).all()
+    assert (row.provider, row.tokens_in) == ("typesafe", 41)

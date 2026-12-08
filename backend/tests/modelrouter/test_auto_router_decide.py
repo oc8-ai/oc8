@@ -711,17 +711,24 @@ def _real_decide(monkeypatch: pytest.MonkeyPatch, adapter: _FakeDecisionAdapter)
 async def test_auto_with_a_decision_model_uses_the_turns_session_only(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The real `decide()` runs on the turn's session: no session of its
-    own, and no other pooled connection checked out while it runs."""
+    """The real `decide()` runs on the turn's session: no session of its own
+    and no other pooled connection until the network call is over; only
+    then one short session writes the usage and the audit, and commits."""
     import oc8.db.session as db_session
 
-    adapter = _FakeDecisionAdapter(5)
+    log: list[str] = []
+
+    class _Logged(_FakeDecisionAdapter):
+        async def decide(self, req: Any) -> Any:
+            log.append("dispatch")
+            return await super().decide(req)
+
+    adapter = _Logged(5)
     _real_decide(monkeypatch, adapter)
-    opened: list[uuid.UUID] = []
     real_tenant_session = db_session.tenant_session
 
     def spy(tenant_id: uuid.UUID, *args: Any, **kwargs: Any) -> Any:
-        opened.append(tenant_id)
+        log.append("session")
         return real_tenant_session(tenant_id, *args, **kwargs)
 
     monkeypatch.setattr(db_session, "tenant_session", spy)
@@ -729,11 +736,10 @@ async def test_auto_with_a_decision_model_uses_the_turns_session_only(
     tenant = await _tenant(app_session, decision=True)
     async with app_session(tenant) as db:
         await db.execute(select(m.Organization.id))  # the turn holds its connection
-        checkouts: list[object] = []
         pool = db.bind.sync_engine.pool
 
         def on_checkout(*_a: Any) -> None:
-            checkouts.append(object())
+            log.append("checkout")
 
         event.listen(pool, "checkout", on_checkout)
         try:
@@ -744,8 +750,10 @@ async def test_auto_with_a_decision_model_uses_the_turns_session_only(
             event.remove(pool, "checkout", on_checkout)
     assert got == (ComplexityTier.STRONG, "decision")
     assert adapter.calls == 1
-    assert opened == []
-    assert checkouts == []
+    # Nothing but the turn's own connection before and during the dispatch;
+    # afterwards exactly one session, the write.
+    assert log[0] == "dispatch"
+    assert log.count("session") == 1
     async with app_session(tenant) as db:
         [audit] = (
             await db.scalars(

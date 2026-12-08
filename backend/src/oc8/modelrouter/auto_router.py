@@ -379,7 +379,8 @@ async def _decided_tier(
     `cache` that there is no decision model.
 
     `decide()` runs on `db`, the turn's session, with `timeout_s` as its
-    network deadline: no second connection. The call takes one of the
+    network deadline: no second connection while the call runs, only a
+    short one afterwards that writes its usage and audit. The call takes one of the
     process's decision slots (`oc8.decide.slots`, shared with trigger
     preconditions) without waiting: with none free the regex answers. The
     slot is held until `decide()` returns."""

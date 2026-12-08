@@ -887,7 +887,7 @@ whether the LLM stepped in. Usage is metered and budgeted like any model
 | Variable | Meaning |
 | --- | --- |
 | `OC8_DECISION_LOCAL_ENDPOINTS` | Self-hosted decision servers approved as local: comma-separated CIDRs and/or exact host names, as in `OC8_OUTBOUND_ALLOWED_PRIVATE`. Default empty: no decision model is local. |
-| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). A trigger-condition check can hold up to two database connections while it runs (its own and, when the LLM steps in, the LLM's); Auto's estimate runs on the turn's own connection and takes no other. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
+| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). A trigger-condition check can hold up to two database connections while it runs (its own and, when the LLM steps in, the LLM's); Auto's estimate runs on the turn's own connection, and takes a second one only briefly afterwards to write its usage and audit event. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
 | `OC8_DECISION_POLL_BUDGET_S` | Seconds one poll of an event source may spend checking its events' conditions. Default `30` (up to 300). |
 | `OC8_DECISION_PUSH_BUDGET_S` | The same for one pushed delivery (a capa webhook such as Teams), kept short because the sender waits. Default `5` (up to 60). |
 
@@ -918,7 +918,7 @@ decision call waits at most 20 s, the LLM included.
   ready for the event, also on one whose condition skipped it.
 - A decision-model call that Auto cuts off at its cap (4 s, 1.5 s while
   comparing) is audited as timed out but not metered. The cap counts the
-  network call only; the database work around it runs on the turn's own
+  network call only; the database work before it runs on the turn's own
   connection.
 
 ## Letting people connect their Microsoft or Google account
