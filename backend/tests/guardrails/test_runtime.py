@@ -52,7 +52,9 @@ def value_cond(op: str, value: Any, then: str | None) -> dict[str, Any]:
     }
 
 
-def payload(*rules: dict[str, Any], basic: BasicSetting = "ausgewogen", **tools: Any) -> dict:
+def payload(
+    *rules: dict[str, Any], basic: BasicSetting = "ausgewogen", **tools: Any
+) -> dict[str, Any]:
     return {
         "guardrails": {"schema_version": 1, "basic": basic, "rules": list(rules)},
         "narrowing": {"tools": {k: v for k, v in tools.items()} or {"mail": OPEN}},
@@ -158,6 +160,20 @@ def test_open_frame_disabled_connection_denies_even_overriding_agent() -> None:
     # The open frame's rights stay dormant: they live in the rules now.
     read = decide(ctx, facts("read", connection="odoo", tool="search", right="read"))
     assert read.effect is Effect.ALLOW
+
+
+def test_narrowing_only_surface_is_a_hard_floor() -> None:
+    """A tool outside the narrowing's `only` list is denied and not offered,
+    even where the rules would let it run on its own."""
+    p = payload(
+        rule("r1", {"connection": "mail", "tool": "mail_send"}, "auto"),
+        mail={**OPEN, "only": ["mail_read"]},
+    )
+    ctx = ctx_of(p)
+    d = decide(ctx)
+    assert d.effect is Effect.DENY and d.reason_code == "tool_not_in_frame"
+    assert not offers(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+    assert offers(ctx, connection="mail", tool="mail_read", tier="read", right="read")
 
 
 def test_assigned_policies_closed_frame_is_the_intersection() -> None:

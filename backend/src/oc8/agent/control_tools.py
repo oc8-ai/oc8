@@ -3575,6 +3575,7 @@ async def _execute_read_resource(
     run_id: uuid.UUID | None = None,
     direct_row: m.McpConnection | None = None,
     narrowing: Mapping[str, Any] | None = None,
+    pinned: Mapping[str, Any] | None = None,
 ) -> ControlOutcome:
     """One resource body, through the same pool as a tool call.
 
@@ -3595,19 +3596,24 @@ async def _execute_read_resource(
     if agent.is_tenant_assistant:
         row = direct_row if direct_row is not None and direct_row.name == connection else None
     else:
-        from oc8.authz.pdp import effective_tool_policies, reachable_connections
         from oc8.connections.tool_connection import tool_connection
+        from oc8.guardrails.runtime import reachable_of
 
         dept = await db.get(m.Department, agent.department_id)
-        policies = effective_tool_policies(
-            (dept.frame or {}) if dept is not None else {},
-            dict(narrowing) if narrowing is not None else (agent.narrowing or {}),
+        payload: Mapping[str, Any] = (
+            pinned
+            if pinned is not None
+            else {
+                "narrowing": dict(narrowing) if narrowing is not None else (agent.narrowing or {}),
+                "guardrails": agent.guardrails,
+                "definition": agent.definition or {},
+            }
         )
         from oc8.connections.usable import needs_department
 
         row = (
             await tool_connection(db, name=connection, department_id=agent.department_id)
-            if connection in reachable_connections(policies)
+            if connection in reachable_of(payload, (dept.frame or {}) if dept is not None else {})
             else None
         )
         if row is not None and needs_department(row):
@@ -4410,6 +4416,7 @@ async def execute_control_tool(
             run_id=run_id,
             direct_row=direct_read_conn,
             narrowing=(pinned["narrowing"] or {}) if pinned is not None else None,
+            pinned=pinned,
         )
 
     if tc.name == PROCEDURE_STEP_DONE.name:

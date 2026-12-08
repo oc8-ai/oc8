@@ -74,8 +74,9 @@ def authorize(
     connection's `scopes` (unclassified == write, fail-closed), and `tier` is
     the call's risk tier as the B gate tiers it, so an approval card stores
     the tier the rules judged. `input_schema` is the advertised tool's own
-    (None: unknown), which says which condition fields apply to it. memory_write is gated by the §10 tier policy instead;
-    delegate_task (§7) is ALLOW/DENY only -- a delegation carries no monetary
+    (None: unknown), which says which condition fields apply to it.
+    memory_write is gated by the §10 tier policy instead; delegate_task (§7)
+    is ALLOW/DENY only -- a delegation carries no monetary
     value. Checks needing the DB (does the target exist, is it in this
     department) live in _delegate, since this function is deliberately pure.
 

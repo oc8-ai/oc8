@@ -10,13 +10,21 @@ version, the admin floor and the assignment.
 
 Three layers, outermost first:
 
-1. **Assignment** (`assigned_policies`): which connections the agent has.
-   A closed (personal) frame is the old intersection. An open department
-   frame is dormant for guardrails -- its restrictions were copied into the
-   agent's rules -- except that a connection it switched off stays off for
-   every agent. A connection the frame grants and the agent never overrode
-   stays assigned, as the old intersection had it. Denied with the old
-   reason codes (`connection_not_in_frame`, ...).
+1. **Assignment** (`assigned_policies`): which connections the agent has,
+   with the rights and the `only` surface its narrowing still carries,
+   both held as a hard floor. A closed (personal) frame is the old
+   intersection. Denied with the old reason codes
+   (`connection_not_in_frame`, `right_not_granted`, `tool_not_in_frame`).
+
+   A shared (open) department frame is no longer intersected as a ceiling:
+   it is dormant for guardrails, as the owner decided for Stage 1. Its
+   restrictions were copied into each agent's rules by migration 0162 (and
+   `guardrails_of` copies them for a payload from before rules); a ceiling
+   the department holds over its agents returns in a later stage. Only
+   assignment survives: a connection the frame switched off stays off for
+   every agent, including one whose narrowing switched it back on, and a
+   connection the frame grants and the agent never overrode stays
+   assigned, as the old intersection had it.
 2. **The rules** (`evaluate.evaluate_rules`), the basic setting included.
 3. **The floor** (`evaluate.floor_verdict`): a closed admin frame and the
    active skills' thresholds. No rule loosens it; `combine` takes the
@@ -269,6 +277,19 @@ async def load_guardrail_context(
     )
 
 
+def threshold_of(presentation: Mapping[str, Any] | None) -> float | None:
+    """The agent's own `approval_value_eur` (its presentation), as a number;
+    None when unset or unreadable. Only a payload from before rules reads it
+    (`guardrails_of`); a stored rule set already carries it."""
+    raw = (presentation or {}).get("approval_value_eur")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def _admin_policies(ctx: GuardrailContext) -> dict[str, ToolPolicy] | None:
     if ctx.admin_frame is None:
         return None
@@ -300,7 +321,8 @@ def _reason(v: Verdict, facts: CallFacts) -> str:
     if v.source == "admin":
         by = "the administrator's limits"
     elif v.source == "skill":
-        by = "an active skill's threshold"
+        threshold, actual = v.context.get("threshold"), v.context.get("actual")
+        by = f"value €{actual:g} meets an active skill's threshold €{threshold:g}"
     if v.state == "never":
         return f"{what} is never allowed ({by})"
     if v.state == "approval":
@@ -329,7 +351,7 @@ def decide_connection_call(
     """The verdict on one connection call: assignment, then the rules
     against the floor; see the module docstring."""
     denied = pdp.frame_denial(
-        ctx.assigned, connection_key=facts.connection, right=facts.right, tool=None
+        ctx.assigned, connection_key=facts.connection, right=facts.right, tool=facts.tool
     )
     if denied is not None:
         return denied
@@ -350,12 +372,44 @@ def decide_connection_call(
     }
     if verdict.source == "condition":
         context.update(_condition_context(ctx, verdict, facts))
+    if verdict.state == "never":
+        # The denial's terms, as the PDP names its own: which tool on which
+        # connection, for the person (`oc8.connections.tool_denied`).
+        for key, value in (
+            ("connection", facts.connection),
+            ("tool", facts.tool),
+            ("right", facts.right),
+        ):
+            context.setdefault(key, value)
     effect = {
         "never": Effect.DENY,
         "approval": Effect.REQUIRE_APPROVAL,
         "auto": Effect.ALLOW,
     }[verdict.state]
     return Decision(effect, _reason(verdict, facts), reason_code=_code(verdict), context=context)
+
+
+def withheld_by_department(
+    frame: Mapping[str, Any] | None, *, connection: str, right: str, tool: str | None
+) -> bool:
+    """Whether the department itself withholds a connection call, so only an
+    administrator can allow it: a closed (personal) frame that does not
+    grant it, or a shared frame that does not list the connection or
+    switched it off. Every other restriction is the agent's own -- a shared
+    frame's rights and `only` are dormant, copied into the agent's rules."""
+    frame = frame or {}
+    if pdp.frame_is_closed(dict(frame)):
+        return (
+            pdp.frame_denial(
+                pdp.effective_tool_policies(dict(frame), {}),
+                connection_key=connection,
+                right=right,
+                tool=tool,
+            )
+            is not None
+        )
+    raw = _tools(frame).get(connection)
+    return raw is None or not ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled
 
 
 def rules_decided(decision: Decision) -> bool:
@@ -372,7 +426,7 @@ def offers(
     that depends on the call's arguments does not hide it)."""
     if connection is None:
         return False
-    if pdp.frame_denial(ctx.assigned, connection_key=connection, right=right, tool=None):
+    if pdp.frame_denial(ctx.assigned, connection_key=connection, right=right, tool=tool):
         return False
     admin = _admin_policies(ctx)
     if admin is not None and pdp.frame_denial(
@@ -440,6 +494,15 @@ def reachable(ctx: GuardrailContext) -> list[str]:
         allowed = set(pdp.reachable_connections(admin))
         keys = [key for key in keys if key in allowed]
     return [key for key in keys if not _never_everywhere(ctx, key)]
+
+
+def reachable_of(payload: Mapping[str, Any], frame: Mapping[str, Any]) -> list[str]:
+    """`reachable` for a payload read outside a run (the roster, the run
+    context): nothing it asks depends on a rule's check status, since an
+    unconditional `never` holds whether or not the rule is in effect."""
+    return reachable(
+        context_from(payload=payload, frame=frame, statuses={}, agent_threshold_eur=None)
+    )
 
 
 def usage_limits(

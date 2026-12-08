@@ -1640,8 +1640,10 @@ async def test_a_frame_denial_is_recorded_and_told_to_the_model_plainly(
     )
     assert code == 200, body
     assert body["status"] == "denied", body
-    assert "department does not allow the tool 'create_record'" in body["output"]
-    assert "department's guardrails" in body["output"]
+    # The shared frame's rights are the agent's own rules now (a `never` on
+    # changes), so the person is sent to the agent's guardrails.
+    assert "this agent's guardrails do not allow the tool 'create_record'" in body["output"]
+    assert "agent's guardrails" in body["output"]
 
     async with app_session(tenant) as db:  # type: ignore[operator]
         run = await db.get(m.AgentRun, run_id)
@@ -1650,11 +1652,11 @@ async def test_a_frame_denial_is_recorded_and_told_to_the_model_plainly(
         denied = run.context["tool_denied"]
         record = run.context["toolCalls"][-1]
     # The call record keeps the PDP's own reason; only the model gets the sentence.
-    assert record["reason"] == "'odoo' does not grant 'modify'"
+    assert record["reason"].startswith("'create_record' on 'odoo' is never allowed"), record
     assert denied["connection"] == "odoo"
     assert denied["tool"] == "create_record"
-    assert denied["reason"] == "right_not_granted"
-    assert denied["scope"] == "department"
+    assert denied["reason"] == "guardrail_never"
+    assert denied["scope"] == "agent"
     assert denied["departmentId"] == str(agent.department_id)
 
 

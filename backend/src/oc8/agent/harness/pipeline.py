@@ -199,22 +199,33 @@ class Harness:
             not rules_decided
             and basic_posture(basic, tier, always_ask_writes=always_ask_writes) == "ask"
         ):
-            cfg = config or {}
-            templates = cfg.get("approval_templates")
-            template = templates.get(tc.name) if isinstance(templates, dict) else None
             return GateVerdict(
                 effect="ask",
-                preview=render_preview(
-                    tool=tc.name,
-                    connection=connection,
-                    arguments=tc.arguments,
-                    template=str(template) if template is not None else None,
-                    record=record_label,
+                preview=self.preview(
+                    tc, connection=connection, config=config, record_label=record_label
                 ),
                 tier=tier,
             )
 
         return GateVerdict(effect="allow", tier=tier)
+
+    @staticmethod
+    def preview(
+        tc: ToolCall, *, connection: str, config: dict[str, Any] | None, record_label: str
+    ) -> str:
+        """The human-readable question an approval card asks about `tc`:
+        the connection's `approval_templates` entry for the tool, else a
+        neutral one. Also for a call the rules held before the gate ran."""
+        cfg = config or {}
+        templates = cfg.get("approval_templates")
+        template = templates.get(tc.name) if isinstance(templates, dict) else None
+        return render_preview(
+            tool=tc.name,
+            connection=connection,
+            arguments=tc.arguments,
+            template=str(template) if template is not None else None,
+            record=record_label,
+        )
 
     def note_web_access(self, tc: ToolCall, *, core: bool) -> bool:
         """Record the web scope a call reached once it ran, so later calls to

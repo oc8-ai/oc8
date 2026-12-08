@@ -1,7 +1,8 @@
 """PUT /agents/{id}/autonomy -- the deliberate switch that lets an agent act
 without asking (E2E F2).
 
-`b_approval.posture` lets an outward call (send a mail, post a message) run
+The old autonomy setting, read as the basic setting
+(`guardrails.legacy.basic_from_autonomy`), lets an outward call (send a mail, post a message) run
 unasked only for an agent whose definition says `autonomy: "autonomous"` AND
 grants the `outward` tier. Nothing could set either, so every send of an
 "autonomous" guardrail preset still waited for a person."""
@@ -18,8 +19,10 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.agent.harness.stages.b_approval import autonomy_of, posture
+from oc8.agent.harness.stages.b_approval import autonomy_grants_of, autonomy_of
 from oc8.auth import get_identity_provider
+from oc8.guardrails.legacy import basic_from_autonomy
+from oc8.guardrails.runtime import basic_posture
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 
@@ -91,9 +94,10 @@ async def test_an_admin_makes_an_agent_autonomous_for_outward_calls(
         )
         assert len(events) == 1
         assert events[0].resource.get("agent_id") == str(agent_id)
-    assert posture(
-        "outward", autonomy_of(definition), granted="outward" in definition["b5_grants"]
-    ) == ("allow")
+    # Read as rules (`guardrails_of` for a set from before rules): the basic
+    # setting lets an outward call run unasked.
+    basic = basic_from_autonomy(autonomy_of(definition), autonomy_grants_of(definition))
+    assert basic_posture(basic, "outward") == "allow"
 
 
 async def test_leaving_autonomous_drops_the_grants(app_session: AppSessionFactory) -> None:

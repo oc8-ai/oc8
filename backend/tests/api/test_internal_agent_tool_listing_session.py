@@ -23,6 +23,7 @@ import pytest
 from oc8.agent import mcp_pool
 from oc8.api.v1 import internal_agent
 from oc8.connections.runtime_env import McpLaunchEnv
+from oc8.guardrails.runtime import context_from
 from oc8.modelrouter.types import NeutralTool
 
 pytestmark = pytest.mark.asyncio
@@ -74,6 +75,10 @@ async def test_logins_are_resolved_one_at_a_time_and_listing_needs_no_session(
         dept=SimpleNamespace(frame=FRAME),  # type: ignore[arg-type]
         conns=[_conn("email"), _conn("odoo")],
         pinned={"narrowing": {}},
+        # No database here: the agent's rules are handed in.
+        guardrails=context_from(
+            payload={"narrowing": {}}, frame=FRAME, statuses={}, agent_threshold_eur=None
+        ),
     )
     assert most == 1
     # What runs beside the preamble takes no session to misuse.
@@ -103,6 +108,10 @@ async def test_a_login_that_fails_to_resolve_is_named_not_dropped(
         dept=SimpleNamespace(frame=FRAME),  # type: ignore[arg-type]
         conns=[_conn("email")],
         pinned={"narrowing": {}},
+        # No database here: the agent's rules are handed in.
+        guardrails=context_from(
+            payload={"narrowing": {}}, frame=FRAME, statuses={}, agent_threshold_eur=None
+        ),
     )
     schemas, _routes, unavailable, _r, _p = await internal_agent._list_connection_tools(prepared)
     assert schemas == []

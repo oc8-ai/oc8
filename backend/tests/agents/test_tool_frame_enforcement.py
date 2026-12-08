@@ -38,6 +38,12 @@ def _call(name: str, **args: Any) -> ToolCall:
     return ToolCall(id="1", name=name, arguments=dict(args))
 
 
+def _policies() -> Any:
+    from oc8.authz.pdp import effective_tool_policies
+
+    return effective_tool_policies(FRAME, {})
+
+
 def _authz(tc: ToolCall, *, key: str | None = "odoo", scopes: dict[str, Any] | None = None,
            agent: m.Agent | None = None,
            skill_thresholds: tuple[float | None, ...] = (),
@@ -51,7 +57,14 @@ def _authz(tc: ToolCall, *, key: str | None = "odoo", scopes: dict[str, Any] | N
         agent or _agent(),
         tc,
         frame=FRAME,
-        guardrails=guardrails_for(effective_tool_policies(FRAME, {})),
+        # The agent's own threshold is one of its rules now (`guardrails_of`
+        # folds `approval_value_eur` in), not read off the agent per call.
+        guardrails=guardrails_for(
+            effective_tool_policies(FRAME, {}),
+            agent_threshold_eur=(agent.presentation or {}).get("approval_value_eur")
+            if agent is not None
+            else None,
+        ),
         tier="write",
         input_schema=None,
         connection_key=key,
@@ -80,7 +93,30 @@ def test_read_classified_tool_is_allowed_with_read_rights() -> None:
 
 
 def test_write_tool_allowed_where_the_frame_grants_write() -> None:
+    # Under the threshold. A call with no readable value is doubt under a
+    # threshold whose field may apply (schema unknown here): it asks.
+    d = _authz(_call("post_entry", value_eur=100), key="odoo")
+    assert d.effect is Effect.ALLOW
+
+
+def test_a_write_without_a_readable_value_asks_under_a_threshold() -> None:
     d = _authz(_call("post_entry"), key="odoo")
+    assert d.effect is Effect.REQUIRE_APPROVAL
+
+
+def test_a_write_whose_tool_declares_no_value_runs() -> None:
+    schema = {"type": "object", "properties": {"title": {"type": "string"}}}
+    d = _authorize(
+        _agent(),
+        _call("post_entry", title="x"),
+        frame=FRAME,
+        guardrails=guardrails_for(_policies()),
+        tier="write",
+        input_schema=schema,
+        connection_key="odoo",
+        tool_scopes=None,
+        value_spec={"direct_fields": ["value_eur"]},
+    )
     assert d.effect is Effect.ALLOW
 
 

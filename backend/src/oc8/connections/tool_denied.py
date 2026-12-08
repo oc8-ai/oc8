@@ -1,6 +1,9 @@
-"""A tool call the frame withholds, told to the person and to the model.
+"""A tool call the frame or the agent's guardrails withhold, told to the
+person and to the model.
 
-`authorize_tool_call` names its four frame denials (`Decision.reason_code`).
+The assignment and the admin floor name their four frame denials
+(`Decision.reason_code`), and an agent's `never` rule names itself
+(`guardrail_never`, `oc8.guardrails.runtime`).
 Without more, the model got the PDP's internal sentence ("'microsoft365' does
 not grant the tool 'mail_search' in this frame") and reported a vague
 technical blocker; nobody learnt that an admin allows the tool in the
@@ -23,7 +26,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.authz.pdp import Decision, Effect, authorize_tool_call, effective_tool_policies
+from oc8.authz.pdp import Decision, Effect
 from oc8.connections.integrations import integration_for_connection
 from oc8.runtime.run_context import merge_context
 
@@ -31,6 +34,8 @@ from oc8.runtime.run_context import merge_context
 FRAME_DENIALS: Final = frozenset(
     {"connection_not_in_frame", "connection_disabled", "right_not_granted", "tool_not_in_frame"}
 )
+#: The DENY codes described here: the frame's and an agent rule's `never`.
+DESCRIBED_DENIALS: Final = FRAME_DENIALS | {"guardrail_never"}
 
 
 #: How much of a model-supplied name is echoed back (to the model, onto the
@@ -47,7 +52,7 @@ class ToolDenied:
     connection: str
     tool: str | None
     right: str | None
-    #: One of FRAME_DENIALS.
+    #: One of DESCRIBED_DENIALS.
     reason: str
     #: Where it is allowed: the department's guardrails, or -- the frame
     #: grants it and only the agent's own narrowing withholds it -- the
@@ -103,12 +108,16 @@ def tool_denied(
     agent: m.Agent,
     conn: m.McpConnection | None = None,
 ) -> ToolDenied | None:
-    """The description of a frame denial; None for any other decision.
+    """The description of a frame or rule denial; None for any other
+    decision.
 
-    `frame` is the department frame the call was decided against (with the
-    agent's narrowing): asking the frame alone the same question tells whose
-    guardrails withhold it."""
-    if decision.effect is not Effect.DENY or decision.reason_code not in FRAME_DENIALS:
+    `frame` is the department frame the call was decided against: whether
+    the department itself withholds it
+    (`oc8.guardrails.runtime.withheld_by_department`) tells whose guardrails
+    to send the person to."""
+    from oc8.guardrails.runtime import withheld_by_department
+
+    if decision.effect is not Effect.DENY or decision.reason_code not in DESCRIBED_DENIALS:
         return None
     terms = decision.context
     # read_resource takes its connection from the call's arguments: capped too.
@@ -117,19 +126,13 @@ def tool_denied(
         return None
     tool = terms.get("tool")
     right = terms.get("right")
-    by_frame = authorize_tool_call(
-        policies=effective_tool_policies(dict(frame or {}), {}),
-        connection_key=connection,
-        right=str(right or "read"),
-        value=None,
-        tool=str(tool) if tool else None,
+    by_department = withheld_by_department(
+        frame, connection=connection, right=str(right or "read"), tool=str(tool) if tool else None
     )
     # An agent without a department has no department guardrails to send
     # anyone to: only its own.
     scope: Literal["department", "agent"] = (
-        "department"
-        if agent.department_id is not None and by_frame.reason_code in FRAME_DENIALS
-        else "agent"
+        "department" if agent.department_id is not None and by_department else "agent"
     )
     integration = integration_for_connection(conn) if conn is not None else None
     return ToolDenied(

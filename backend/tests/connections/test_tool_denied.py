@@ -26,6 +26,7 @@ ONLY_CALENDAR = {
         }
     }
 }
+CLOSED_ONLY_CALENDAR = {**ONLY_CALENDAR, "closed": True}
 FULL = {"tools": {"microsoft365": {"enabled": True, "read": True, "modify": True}}}
 
 
@@ -55,9 +56,11 @@ def _conn() -> m.McpConnection:
 
 
 def test_a_tool_the_department_withholds_is_described_for_the_person() -> None:
+    """A closed (personal) frame's `only` is the admin's: only an
+    administrator can lift it."""
     agent = _agent()
-    decision = _decide(ONLY_CALENDAR, {})
-    denied = tool_denied(decision, frame=ONLY_CALENDAR, agent=agent, conn=_conn())
+    decision = _decide(CLOSED_ONLY_CALENDAR, {})
+    denied = tool_denied(decision, frame=CLOSED_ONLY_CALENDAR, agent=agent, conn=_conn())
     assert denied is not None
     assert denied.as_context() == {
         "connection": "microsoft365",
@@ -72,8 +75,8 @@ def test_a_tool_the_department_withholds_is_described_for_the_person() -> None:
 
 
 def test_the_model_is_told_in_one_sentence_what_to_tell_the_person() -> None:
-    decision = _decide(ONLY_CALENDAR, {})
-    denied = tool_denied(decision, frame=ONLY_CALENDAR, agent=_agent(), conn=_conn())
+    decision = _decide(CLOSED_ONLY_CALENDAR, {})
+    denied = tool_denied(decision, frame=CLOSED_ONLY_CALENDAR, agent=_agent(), conn=_conn())
     assert denied is not None
     text = denied.model_message()
     assert text.startswith("ERROR: ")
@@ -98,6 +101,26 @@ def test_a_tool_the_agent_narrowing_withholds_points_at_the_agent() -> None:
     text = denied.model_message()
     assert "this agent's guardrails do not allow the tool 'mail_search'" in text
     assert "agent's guardrails" in text
+
+
+def test_a_shared_frames_only_is_the_agents_own_rule_now() -> None:
+    """A shared department's `only` is dormant: the migration copied it into
+    the agent's rules, which whoever manages the agent can change."""
+    decision = _decide(ONLY_CALENDAR, {})
+    denied = tool_denied(decision, frame=ONLY_CALENDAR, agent=_agent(), conn=_conn())
+    assert denied is not None and denied.scope == "agent"
+
+
+def test_a_never_rule_is_described_for_the_person() -> None:
+    decision = Decision(
+        Effect.DENY,
+        "never",
+        reason_code="guardrail_never",
+        context={"connection": "microsoft365", "tool": "mail_send", "right": "modify"},
+    )
+    denied = tool_denied(decision, frame=FULL, agent=_agent(), conn=None)
+    assert denied is not None
+    assert denied.reason == "guardrail_never" and denied.scope == "agent"
 
 
 def test_a_connection_the_department_does_not_grant_at_all() -> None:

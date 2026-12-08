@@ -105,8 +105,6 @@ from oc8.audit.tool_calls import audit_tool_result, run_link
 from oc8.authz.pdp import (
     Decision,
     Effect,
-    effective_tool_policies,
-    offers_tool,
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
@@ -126,6 +124,8 @@ from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
 from oc8.copilot.door import chat_door
 from oc8.edition.tools import EditionOffer, edition_offer
+from oc8.guardrails import runtime as guardrail_runtime
+from oc8.guardrails.runtime import GuardrailContext
 from oc8.memory.policy import authorize_memory_write
 from oc8.modelrouter import ToolCall
 from oc8.previews.card import held_file_terms
@@ -259,6 +259,21 @@ async def _connections(
     return await _with_integrations(db, run, dept, list(seen.values()))
 
 
+async def _guardrails(
+    db: DbSession, agent: m.Agent, pinned: Mapping[str, Any], dept: m.Department | None
+) -> GuardrailContext:
+    """The agent's guardrail rules for this request (`oc8.guardrails.runtime`):
+    the run's pinned payload under the department frame as it is now -- the
+    same context the in-process engine and the isolated runtime build."""
+    return await guardrail_runtime.load_guardrail_context(
+        db,
+        agent_id=agent.id,
+        payload=pinned,
+        frame=dept.frame if dept is not None else {},
+        agent_threshold_eur=guardrail_runtime.threshold_of(agent.presentation),
+    )
+
+
 async def _with_integrations(
     db: DbSession, run: m.AgentRun, dept: m.Department | None, found: list[m.McpConnection]
 ) -> list[m.McpConnection]:
@@ -269,7 +284,7 @@ async def _with_integrations(
     if agent is None or dept is None:
         return found
     pinned = await resolve_version(db, run, agent)
-    policies = effective_tool_policies(dept.frame or {}, pinned["narrowing"] or {})
+    policies = (await _guardrails(db, agent, pinned, dept)).assigned
     return found + await integration_connections(
         db, agent=agent, policies=policies, have={c.name for c in found}, run=run
     )
@@ -280,6 +295,7 @@ async def _remember_routes(
     run: m.AgentRun,
     routes: dict[str, Route],
     file_arguments: dict[str, list[Any]] | None = None,
+    gate_specs: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Keep the routing table on the run, so a CALL need not rediscover it.
 
@@ -297,11 +313,31 @@ async def _remember_routes(
         {
             "tool_routes": {name: [r.connection, r.tool] for name, r in routes.items()},
             "tool_file_arguments": file_arguments or {},
+            # Each advertised tool's input schema and annotations: a call is
+            # tiered and its rule conditions resolved as the listing showed
+            # the tool (`_gate_spec`), as the other runtimes do.
+            "tool_gate_specs": gate_specs or {},
             # Which systems that record covers: a system down while listing
             # took no part in it, and its tools' files are not "none".
             "tool_file_connections": listed_connections(routes),
         },
     )
+
+
+def _gate_spec(context: Mapping[str, Any], advertised: str) -> dict[str, Any]:
+    """What the run's last listing recorded of the tool advertised as
+    `advertised`: `inputSchema` and `annotations` (`_remember_routes`). Empty
+    when unknown: the tool is then tiered by its scopes alone and every
+    condition field may apply to it (doubt, never looser)."""
+    specs = context.get("tool_gate_specs")
+    spec = specs.get(advertised) if isinstance(specs, Mapping) else None
+    if not isinstance(spec, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for key in ("inputSchema", "annotations"):
+        if isinstance(spec.get(key), dict):
+            out[key] = spec[key]
+    return out
 
 
 def listed_connections(routes: Mapping[str, Any]) -> list[str]:
@@ -484,9 +520,8 @@ async def _initialize_result(
         "capabilities": {"tools": {"listChanged": False}},
         "serverInfo": {"name": SERVER_NAME, "version": "1.0.0"},
     }
-    frame = dept.frame if dept is not None else {}
     pinned = await resolve_version(db, run, agent)
-    policies = effective_tool_policies(frame, pinned["narrowing"] or {})
+    policies = (await _guardrails(db, agent, pinned, dept)).assigned
     lines: list[str] = []
     for conn in conns:
         policy = policies.get(conn.name)
@@ -538,9 +573,9 @@ async def _list_tools(
     `tools/list`, and a mid-run edit must not change what a running run is
     offered. The frame stays live on purpose -- it is the tenant's ceiling.
     """
-    frame = dept.frame if dept is not None else {}
     pinned = await resolve_version(db, run, agent)
-    policies = effective_tool_policies(frame, pinned["narrowing"] or {})
+    guardrails = await _guardrails(db, agent, pinned, dept)
+    policies = guardrails.assigned
     chat_mode = mode_from_context(run.context)
     if chat_mode is not None and not chat_mode.allows_tools:
         # /ask and /summarise take no tools at all -- returning early also
@@ -607,9 +642,16 @@ async def _list_tools(
         allowed[conn.name] = [
             t
             for t in discovered
-            # The gate's own frame checks (authz.pdp.offers_tool): one rule
+            # The gate's own checks (oc8.guardrails.runtime.offers): one rule
             # for what is offered and what is let through.
-            if offers_tool(policies, connection_key=conn.name, tool=t.name, scopes=scopes)
+            if guardrail_runtime.offers_listed(
+                guardrails,
+                connection=conn.name,
+                tool=t.name,
+                scopes=scopes,
+                config=cfg,
+                annotations=getattr(t, "annotations", None),
+            )
             # Scopes are known HERE (unlike in offered_tools), so a read-only
             # mode's writing tools are withheld rather than offered-then-denied.
             and mode_refusal(
@@ -635,6 +677,14 @@ async def _list_tools(
             for conn_name, tools in allowed.items()
             for tool in tools
             if getattr(tool, "file_arguments", None)
+        },
+        {
+            by_route[(conn_name, tool.name)]: {
+                "inputSchema": tool.parameters,
+                "annotations": getattr(tool, "annotations", None),
+            }
+            for conn_name, tools in allowed.items()
+            for tool in tools
         },
     )
 
@@ -823,6 +873,7 @@ def _authorize_unbound(
     pinned: Mapping[str, Any],
     skill_tool_names: frozenset[str],
     edition: EditionOffer,
+    guardrails: GuardrailContext,
 ) -> Decision:
     """The PEP for a tool that belongs to no connection (delegate_task, an
     edition tool): no scopes and no connection key -- the checks that matter
@@ -831,9 +882,13 @@ def _authorize_unbound(
         agent,
         tc,
         frame=frame,
+        guardrails=guardrails,
+        tier=classify_tier(
+            tc.name, scopes=None, config={}, annotations=None, arguments=tc.arguments
+        ),
+        input_schema=None,
         skill_tool_names=skill_tool_names,
         delegation_depth=int(run.context.get("delegation_depth", 0)),
-        tool_policies=effective_tool_policies(frame, narrowing),
         narrowing=narrowing,
         is_team_lead=bool(pinned["is_team_lead"]),
         tool_scopes=None,
@@ -890,6 +945,7 @@ async def _call_tool(
     # Resolved once, beside the frame, which alone stays a live read.
     pinned = await resolve_version(db, run, agent)
     narrowing: dict[str, Any] = pinned["narrowing"] or {}
+    guardrails = await _guardrails(db, agent, pinned, dept)
     # Which system this call belongs to, and what it is called THERE. Every
     # seam below -- the right classification, the value, the record, whether it
     # reaches a person -- belongs to that connection and to no other, which is
@@ -1121,6 +1177,7 @@ async def _call_tool(
                 pinned=pinned,
                 skill_tool_names=skill_tool_names,
                 edition=edition,
+                guardrails=guardrails,
             )
         else:
             mode_denial = mode_refusal(mode_from_context(run.context), name, tool_scopes=None)
@@ -1207,6 +1264,7 @@ async def _call_tool(
             pinned=pinned,
             skill_tool_names=skill_tool_names,
             edition=edition,
+            guardrails=guardrails,
         )
         if (
             edition_decision.effect is not Effect.DENY
@@ -1283,10 +1341,24 @@ async def _call_tool(
         except FileReferenceError as exc:
             file_refusal = str(exc)
     tc = ToolCall(id=str(uuid.uuid4()), name=name, arguments=arguments)
+    # The tool as the listing showed it: tiered by its annotations, its rule
+    # conditions resolved against its schema -- as the other runtimes do.
+    gate_spec = _gate_spec(run.context, advertised)
+    call_tier = classify_tier(
+        tc.name,
+        scopes=scopes,
+        config=cfg,
+        annotations=gate_spec.get("annotations"),
+        arguments=tc.arguments,
+        core=is_core_call(tc.name, routed=routed),
+    )
     decision = _authorize(
         agent,
         tc,
         frame=frame,
+        guardrails=guardrails,
+        tier=call_tier,
+        input_schema=gate_spec.get("inputSchema"),
         skill_tool_names=skill_tool_names,
         delegation_depth=int(run.context.get("delegation_depth", 0)),
         skill_thresholds=tuple(
@@ -1295,7 +1367,6 @@ async def _call_tool(
             for g in s.definition.guardrails
             if g.type == "value_threshold" and g.then == "require_approval"
         ),
-        tool_policies=effective_tool_policies(frame, narrowing),
         narrowing=narrowing,
         is_team_lead=bool(pinned["is_team_lead"]),
         connection_key=conn.name if conn is not None else None,
@@ -1340,7 +1411,13 @@ async def _call_tool(
                 agent_id=agent.id,
                 tool_key=conn.name,
                 tool=tc.name,
-                policy=effective_tool_policies(frame, narrowing).get(conn.name),
+                limits=guardrail_runtime.usage_limits(
+                    guardrails,
+                    connection=conn.name,
+                    tool=tc.name,
+                    tier=call_tier,
+                    right=required_right(tc.name, scopes),
+                ),
             )
         )
     ):
@@ -1438,14 +1515,7 @@ async def _call_tool(
         decision.effect is not Effect.DENY
         and (
             sim := _rehearse(
-                tier=lambda: classify_tier(
-                    tc.name,
-                    scopes=scopes,
-                    config=cfg,
-                    annotations=None,
-                    arguments=tc.arguments,
-                    core=is_core_call(tc.name, routed=routed),
-                ),
+                tier=lambda: call_tier,
                 needs_approval=decision.effect is Effect.REQUIRE_APPROVAL,
             )
         )
@@ -1590,7 +1660,13 @@ async def _call_tool(
         agent_id=agent.id,
         tool_key=conn.name,
         tool=tc.name,
-        policy=effective_tool_policies(frame, narrowing).get(conn.name),
+        limits=guardrail_runtime.usage_limits(
+            guardrails,
+            connection=conn.name,
+            tool=tc.name,
+            tier=call_tier,
+            right=required_right(tc.name, scopes),
+        ),
     )
     if usage_hold.refusal is not None:
         await record_limit_refusal(

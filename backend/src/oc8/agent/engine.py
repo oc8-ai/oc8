@@ -66,7 +66,7 @@ from oc8.agent.harness.stages.a_compaction import (
     should_compact,
 )
 from oc8.agent.harness.stages.a_masking import mask_observations
-from oc8.agent.harness.stages.b_approval import autonomy_of, strip_justification
+from oc8.agent.harness.stages.b_approval import strip_justification
 from oc8.agent.harness.stages.b_authorize import (
     authorize as _authorize,  # re-exported for mcp_gateway.py and older tests
 )
@@ -172,10 +172,9 @@ from oc8.authz.pdp import (
     NOT_THIS_CONNECTION,
     Decision,
     Effect,
-    effective_tool_policies,
-    has_usage_limit,
-    offers_tool,
+    UsageLimit,
     required_right,
+    usage_limits_for,
 )
 from oc8.capas.claude_hooks import dispatch_claude_event
 from oc8.capas.claude_hooks.context import (
@@ -207,6 +206,7 @@ from oc8.connections.usable import direct_connection
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.edition.tools import edition_offer
+from oc8.guardrails import runtime as guardrail_runtime
 from oc8.hooks.bus import dispatch_filter
 from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
@@ -916,7 +916,17 @@ async def run_agent(
         ]
         department = await db.get(m.Department, agent.department_id)
         frame: dict[str, Any] = department.frame if department is not None else {}
-        tool_policies = effective_tool_policies(frame, pinned["narrowing"] or {})
+        # The agent's guardrail rules for this run (pinned payload, the
+        # frame live): every connection call is decided, offered and counted
+        # through them (oc8.guardrails.runtime), as in the isolated runtime.
+        guardrail_ctx = await guardrail_runtime.load_guardrail_context(
+            db,
+            agent_id=agent.id,
+            payload=pinned,
+            frame=frame,
+            agent_threshold_eur=guardrail_runtime.threshold_of(agent.presentation),
+        )
+        tool_policies = guardrail_ctx.assigned
         extra_conns: list[m.McpConnection] = list(mcp_conns) if mcp_conns else []
         if not extra_conns and run_row is not None:
             raw_ids = run_row.context.get("mcp_connection_ids")
@@ -1583,9 +1593,7 @@ async def run_agent(
             # A test run: only provably read-only calls execute (agent/rehearsal.py).
             rehearsal = is_rehearsal(run_row)
             definition = agent.definition if isinstance(agent.definition, dict) else {}
-            autonomy = autonomy_of(definition)
-            raw_b5_grants = definition.get("b5_grants")
-            b5_grants = raw_b5_grants if isinstance(raw_b5_grants, list) else []
+            basic = guardrail_ctx.rules.basic
 
             def _call_tier(
                 tc: ToolCall,
@@ -1605,6 +1613,21 @@ async def run_agent(
                     annotations=offered.annotations if offered is not None else None,
                     arguments=tc.arguments,
                     core=is_core_call(tc.name, routed=shown != tc.name),
+                )
+
+            def _input_schema(shown: str) -> dict[str, Any] | None:
+                """The input schema of the tool the model was offered as
+                `shown`: which condition fields apply to the call."""
+                offered = next((tool for tool in _offered() if tool.name == shown), None)
+                return offered.parameters if offered is not None else None
+
+            def _limits(
+                call_key: str | None, tool: str, *, tier: RiskTier, right: str
+            ) -> tuple[UsageLimit, ...]:
+                """The usage limits a call counts against (its rules and the
+                admin floor)."""
+                return guardrail_runtime.usage_limits(
+                    guardrail_ctx, connection=call_key, tool=tool, tier=tier, right=right
                 )
 
             def _simulate(
@@ -1651,6 +1674,7 @@ async def run_agent(
                 spec: dict[str, Any] | None,
                 advertised: str | None = None,
                 direct: bool = False,
+                rules_decided: bool = False,
             ) -> GateVerdict:
                 # `tc` carries the real tool name; the offer (and its
                 # annotations) is listed under the name the model saw, which a
@@ -1667,8 +1691,8 @@ async def run_agent(
                     ledger=harness.state.ledger,
                     connection=connection or "oc8",
                     config=config,
-                    autonomy=autonomy,
-                    granted=tier in b5_grants,
+                    basic=basic,
+                    rules_decided=rules_decided,
                     record_label=describe_focus(tc.name, tc.arguments, spec) or "",
                     identity=identity,
                     procedures=_active_procedures(active_skills),
@@ -1832,12 +1856,17 @@ async def run_agent(
                     ]
                 held = ToolCall(id="held", name=advertised, arguments=arguments)
                 auth_held = ToolCall(id="held", name=real, arguments=arguments)
+                held_tier = _call_tier(
+                    auth_held, scopes=scopes, config=config, advertised=advertised
+                )
                 decision = _authorize(
                     agent,
                     auth_held,
                     frame=frame,
+                    guardrails=guardrail_ctx,
+                    tier=held_tier,
+                    input_schema=_input_schema(advertised),
                     delegation_depth=task.delegation_depth,
-                    tool_policies=tool_policies,
                     connection_key=call_key,
                     tool_scopes=scopes,
                     skill_tool_names=skill_tool_names
@@ -1869,6 +1898,7 @@ async def run_agent(
                     spec=spec,
                     advertised=advertised,
                     direct=call_key is not None and call_key in direct_view.granted,
+                    rules_decided=guardrail_runtime.rules_decided(decision),
                 )
                 waived = (
                     gate.effect == "deny"
@@ -2221,14 +2251,29 @@ async def run_agent(
                                 agent_id=agent.id,
                                 tool_key=held_route[0],
                                 tool=held_route[6],
-                                policy=(
-                                    direct_limits(
-                                        held_view,
-                                        connection_key=held_route[0] or "",
-                                        narrowing=pinned["narrowing"] or {},
+                                limits=(
+                                    usage_limits_for(
+                                        direct_limits(
+                                            held_view,
+                                            connection_key=held_route[0] or "",
+                                            narrowing=pinned["narrowing"] or {},
+                                        ),
+                                        held_route[6],
                                     )
                                     if held_direct
-                                    else tool_policies.get(held_route[0] or "")
+                                    else _limits(
+                                        held_route[0],
+                                        held_route[6],
+                                        tier=_call_tier(
+                                            ToolCall(
+                                                id="held", name=held_route[6], arguments=arguments
+                                            ),
+                                            scopes=held_route[1],
+                                            config=held_route[5],
+                                            advertised=tool_name,
+                                        ),
+                                        right=required_right(held_route[6], held_route[1]),
+                                    )
                                 ),
                             )
                             if effect == "run" and replayed is None
@@ -3279,12 +3324,23 @@ async def run_agent(
                             break
                         if _pre_tc.id in file_refusals:
                             break
+                        pre_tier = _call_tier(
+                            ToolCall(
+                                id=_pre_tc.id,
+                                name=_pre_tc.name,
+                                arguments=strip_justification(_pre_tc.arguments)[0],
+                            ),
+                            scopes=tool_scopes,
+                            config=connection_config,
+                        )
                         pre_decision = _authorize(
                             agent,
                             _pre_tc,
                             frame=frame,
+                            guardrails=guardrail_ctx,
+                            tier=pre_tier,
+                            input_schema=_input_schema(_pre_tc.name),
                             delegation_depth=task.delegation_depth,
-                            tool_policies=tool_policies,
                             connection_key=connection_key,
                             tool_scopes=tool_scopes,
                             skill_tool_names=skill_tool_names,
@@ -3315,23 +3371,7 @@ async def run_agent(
                         ):
                             # A rehearsal prefetches only calls it runs for real.
                             break
-                        if (
-                            classify_tier(
-                                _pre_tc.name,
-                                scopes=tool_scopes,
-                                config=connection_config,
-                                annotations=next(
-                                    (
-                                        tool.annotations
-                                        for tool in _offered()
-                                        if tool.name == _pre_tc.name
-                                    ),
-                                    None,
-                                ),
-                                arguments=_pre_tc.arguments,
-                            )
-                            != "read"
-                        ):
+                        if pre_tier != "read":
                             break
                         if (
                             outward_target(
@@ -3348,8 +3388,11 @@ async def run_agent(
                             is not None
                         ):
                             break
-                        if has_usage_limit(
-                            tool_policies, connection_key=connection_key, tool=_pre_tc.name
+                        if _limits(
+                            connection_key,
+                            _pre_tc.name,
+                            tier=pre_tier,
+                            right=required_right(_pre_tc.name, tool_scopes),
                         ):
                             # Counted at dispatch, one call at a time: a
                             # prefetched call would run before its count.
@@ -3449,12 +3492,27 @@ async def run_agent(
                         and not skill_load
                     )
                     direct_nudge = False
+                    # Tiered as the B gate tiers it (on the arguments as they
+                    # will be sent), so the rules judge the tier a held call's
+                    # card stores.
+                    call_tier = _call_tier(
+                        ToolCall(
+                            id=auth_tc.id,
+                            name=auth_tc.name,
+                            arguments=strip_justification(auth_tc.arguments)[0],
+                        ),
+                        scopes=call_scopes,
+                        config=call_config,
+                        advertised=tc.name,
+                    )
                     decision = _authorize(
                         agent,
                         auth_tc,
                         frame=frame,
+                        guardrails=guardrail_ctx,
+                        tier=call_tier,
+                        input_schema=_input_schema(tc.name),
                         delegation_depth=task.delegation_depth,
-                        tool_policies=tool_policies,
                         connection_key=call_key,
                         tool_scopes=call_scopes,
                         skill_tool_names=skill_tool_names,
@@ -3690,6 +3748,7 @@ async def run_agent(
                                 spec=call_focus,
                                 advertised=tc.name,
                                 direct=direct_call,
+                                rules_decided=guardrail_runtime.rules_decided(decision),
                             )
                             if gate_verdict.effect == "ask":
                                 decided_verdict = decided.get(_call_sig(tc)) if decided else None
@@ -3734,14 +3793,22 @@ async def run_agent(
                                 agent_id=agent.id,
                                 tool_key=call_key,
                                 tool=auth_tc.name,
-                                policy=(
-                                    direct_limits(
-                                        direct_view,
-                                        connection_key=call_key or "",
-                                        narrowing=pinned["narrowing"] or {},
+                                limits=(
+                                    usage_limits_for(
+                                        direct_limits(
+                                            direct_view,
+                                            connection_key=call_key or "",
+                                            narrowing=pinned["narrowing"] or {},
+                                        ),
+                                        auth_tc.name,
                                     )
                                     if direct_call
-                                    else tool_policies.get(call_key or "")
+                                    else _limits(
+                                        call_key,
+                                        auth_tc.name,
+                                        tier=call_tier,
+                                        right=required_right(auth_tc.name, call_scopes),
+                                    )
                                 ),
                             )
                         ):
@@ -3884,8 +3951,22 @@ async def run_agent(
                                         # only the run id says which turn's run
                                         # the decision resumes.
                                         **({"run_id": str(run_id)} if run_id is not None else {}),
+                                        # Held by the rules before the gate
+                                        # ran: the same question it would ask.
                                         "preview": (
-                                            gate_verdict.preview if gate_verdict is not None else ""
+                                            gate_verdict.preview
+                                            if gate_verdict is not None
+                                            else harness.preview(
+                                                auth_tc,
+                                                connection=call_key or "oc8",
+                                                config=call_config,
+                                                record_label=describe_focus(
+                                                    auth_tc.name, auth_tc.arguments, call_focus
+                                                )
+                                                or "",
+                                            )
+                                            if guardrail_runtime.rules_decided(decision)
+                                            else ""
                                         ),
                                         # Raised after the B gate answered "ask":
                                         # read-before-write had passed for it.
@@ -4003,9 +4084,8 @@ async def run_agent(
                             and simulated is None
                             and gate_verdict is not None
                             and should_clarify(
-                                tier=gate_verdict.tier,
-                                autonomy=autonomy,
-                                granted=gate_verdict.tier in b5_grants,
+                                gate_verdict.tier,
+                                allowed_unasked=gate_verdict.effect == "allow",
                                 clarify_enabled=definition.get("clarify_before_irreversible")
                                 is not False,
                                 already_done=harness.state.clarification_done,
@@ -4419,8 +4499,8 @@ async def run_agent(
                                 # replay is not a new call: it gets its first
                                 # result back, even at the limit, and counts
                                 # nothing.
-                                policy=(
-                                    None
+                                limits=(
+                                    ()
                                     if (
                                         early_replay := await replay_for(
                                             db,
@@ -4432,13 +4512,21 @@ async def run_agent(
                                         )
                                     )
                                     is not None
-                                    else direct_limits(
-                                        direct_view,
-                                        connection_key=call_key or "",
-                                        narrowing=pinned["narrowing"] or {},
+                                    else usage_limits_for(
+                                        direct_limits(
+                                            direct_view,
+                                            connection_key=call_key or "",
+                                            narrowing=pinned["narrowing"] or {},
+                                        ),
+                                        auth_tc.name,
                                     )
                                     if direct_call
-                                    else tool_policies.get(call_key or "")
+                                    else _limits(
+                                        call_key,
+                                        auth_tc.name,
+                                        tier=call_tier,
+                                        right=required_right(auth_tc.name, call_scopes),
+                                    )
                                 ),
                             )
                         ).refusal is not None:
@@ -4908,12 +4996,13 @@ async def run_agent(
             )
 
         def _offerable(listed: list[NeutralTool], conn: m.McpConnection) -> list[NeutralTool]:
-            # Offered only what the gate would let through (authz.pdp.offers_tool):
-            # the frame's `only`, the agent's narrowing and the right each tool
-            # needs. Listing the server's whole surface offered tools every
-            # call of which is denied (live 2026-11-13: mail_* on a frame that
-            # grants files only). Filtered before routes are built, so a
-            # withheld tool never forces another system's twin to be qualified.
+            # Offered only what the gate would let through
+            # (oc8.guardrails.runtime.offers): the assignment, the admin floor,
+            # and no unconditional `never` rule. Listing the server's whole
+            # surface offered tools every call of which is denied (live
+            # 2026-11-13: mail_* on a frame that grants files only). Filtered
+            # before routes are built, so a withheld tool never forces another
+            # system's twin to be qualified.
             scopes = _mcp_auth(conn).tool_scopes
             if agent.is_tenant_assistant:
                 # The Copilot's tools are its grants' -- the person's
@@ -4929,10 +5018,18 @@ async def run_agent(
                         narrowing=pinned["narrowing"] or {},
                     )
                 ]
+            cfg = conn.config if isinstance(conn.config, dict) else {}
             return [
                 t
                 for t in listed
-                if offers_tool(tool_policies, connection_key=conn.name, tool=t.name, scopes=scopes)
+                if guardrail_runtime.offers_listed(
+                    guardrail_ctx,
+                    connection=conn.name,
+                    tool=t.name,
+                    scopes=scopes,
+                    config=cfg,
+                    annotations=t.annotations,
+                )
             ]
 
         async def _run_with_session_end() -> RunResult:
@@ -4944,11 +5041,13 @@ async def run_agent(
                     coding = [
                         t
                         for t in toolset.tools
-                        if offers_tool(
-                            tool_policies,
-                            connection_key=CODING_FRAME_KEY,
+                        if guardrail_runtime.offers_listed(
+                            guardrail_ctx,
+                            connection=CODING_FRAME_KEY,
                             tool=t.name,
                             scopes=tool_scopes,
+                            config=connection_config,
+                            annotations=t.annotations,
                         )
                     ]
                     return await loop(coding, toolset)

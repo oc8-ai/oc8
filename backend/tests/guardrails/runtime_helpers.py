@@ -21,11 +21,12 @@ def guardrails_for(
     *,
     frame: Mapping[str, Any] | None = None,
     definition: Mapping[str, Any] | None = None,
+    agent_threshold_eur: float | None = None,
 ) -> GuardrailContext:
     narrowing = {"tools": {key: p.to_json() for key, p in (policies or {}).items()}}
     return context_from(
         payload={"narrowing": narrowing, "definition": dict(definition or {})},
         frame=frame or {},
         statuses={},
-        agent_threshold_eur=None,
+        agent_threshold_eur=agent_threshold_eur,
     )
