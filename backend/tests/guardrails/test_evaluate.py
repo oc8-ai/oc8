@@ -416,6 +416,18 @@ def test_a_loosening_approval_needs_every_recipient(to: Any) -> None:
     assert run(gs, call(values={TO: FieldValue(True, True, ["a@firma.de"])})).state == "approval"
 
 
+def test_a_lookalike_at_sign_does_not_evade_a_never() -> None:
+    gs = gset(rule("a", ACTION, "auto", conditions=[to_cond("ends_with", "@evil.com", "never")]))
+    v = run(gs, call(values={TO: FieldValue(True, True, "x\uff20evil.com")}))
+    assert v.state == "never"
+
+
+def test_a_quoted_local_part_does_not_evade_a_never() -> None:
+    gs = gset(rule("a", ACTION, "auto", conditions=[to_cond("eq", "ceo@firma.de", "never")]))
+    v = run(gs, call(values={TO: FieldValue(True, True, '"ceo"@firma.de')}))
+    assert v.state == "never"
+
+
 def test_doubt_never_loosens_a_condition() -> None:
     # Loosening in doubt: no match.
     gs = gset(rule("a", ACTION, "approval", conditions=[value_cond("lte", 5000, "auto")]))

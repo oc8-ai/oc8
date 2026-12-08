@@ -337,3 +337,41 @@ def test_an_idn_rule_never_loosens() -> None:
 
 def test_euro_condition_value_rounds_to_the_cent() -> None:
     assert outcome(eur("gte", 5000.004), present(4999.998)) == "match"
+
+
+# --- quoted local parts, lookalike at-signs, choices on addresses ---------------
+
+
+def test_a_quoted_local_part_is_doubt() -> None:
+    never_ceo = cond("one_of", ["ceo@firma.de"], type="choice", then="never")
+    assert outcome(never_ceo, present('"ceo"@firma.de')) == "doubt"
+    not_ceo = cond("neq", "ceo@firma.de", type="text", then="auto")
+    assert outcome(not_ceo, present('"ceo"@firma.de')) == "doubt"
+
+
+def test_ends_with_a_full_address_matches_only_exactly() -> None:
+    bob = firma("auto", value="bob@firma.de")
+    assert outcome(bob, present("bob@firma.de")) == "match"
+    assert outcome(bob, present("evil.bob@firma.de")) != "match"
+    assert outcome(firma("auto", value="a@firma.de"), present("evil.a@firma.de")) != "match"
+    assert outcome(bob, present("x@firma.de")) == "no_match"
+    assert outcome(firma("auto", value=".bob@firma.de"), present("x.bob@firma.de")) == "doubt"
+    # A pure domain suffix keeps the label-boundary rule.
+    assert outcome(firma("auto", value="firma.de"), present("x@sub.firma.de")) == "match"
+
+
+@pytest.mark.parametrize("at", ["\uff20", "\ufe6b"])
+def test_lookalike_at_signs_are_doubt(at: str) -> None:
+    evil = cond("ends_with", "@evil.com", type="text", then="never")
+    assert outcome(evil, present(f"x{at}evil.com")) == "doubt"
+    assert outcome(evil, present(["a@firma.de", f"x{at}evil.com"])) == "doubt"
+    assert outcome(cond("eq", "hello", type="text"), present(f"hel{at}lo")) == "doubt"
+
+
+def test_a_choice_on_addresses_uses_the_address_rules() -> None:
+    never_evil = cond("one_of", ["x@evil.com"], type="choice", then="never")
+    assert outcome(never_evil, present("x@evil.com, a@b.de")) == "match"
+    assert outcome(never_evil, present("Evil <X@Evil.com>")) == "match"
+    assert outcome(never_evil, present("x\uff20evil.com")) == "doubt"
+    only_firma = cond("one_of", ["a@firma.de"], type="choice", then="auto")
+    assert outcome(only_firma, present("a@firma.de, x@evil.com")) == "no_match"

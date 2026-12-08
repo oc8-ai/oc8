@@ -11,10 +11,13 @@ means for the rule. A field that does not apply to the call is `no_match`.
   addresses (`oc8.guardrails.addresses`): display names and trailing dots
   dropped, a comma- or semicolon-separated string split into its
   addresses, compared ASCII-lowercased in the form the mailer delivers.
-  Anything that does not parse as plain addresses is doubt. On an address,
-  `ends_with` matches on a label boundary only (a value starting with `@`
-  or `.`, or the label before it ends there; otherwise doubt), and a
-  loosening `contains` is always doubt: a partial match never loosens.
+  Anything that does not parse as plain addresses (a quoted local part, an
+  `@` lookalike such as the fullwidth one) is doubt; text holding an `@`
+  lookalike never compares as plain text. On an address, `ends_with` with
+  `@...` pins the domain, a whole address matches only itself, and a
+  domain suffix matches on a label boundary only (otherwise doubt); a
+  loosening `contains` is always doubt: a partial match never loosens. A
+  `choice` on an address-like value follows the same address rules.
 - A choice compares numbers with numbers (`1.0` is `1`) and text with text;
   a mix is doubt.
 - A date accepts ISO strings. An aware datetime is read in the tenant's
@@ -35,7 +38,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from oc8.guardrails.addresses import ascii_lower, parse_addresses
+from oc8.guardrails.addresses import (
+    ascii_lower,
+    has_at_lookalike,
+    looks_like_address,
+    parse_addresses,
+)
 from oc8.guardrails.model import RuleCondition
 
 Outcome = Literal["match", "no_match", "doubt"]
@@ -80,7 +88,7 @@ class _Address(str):
 
 
 def _text(raw: Any) -> str:
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or has_at_lookalike(raw):
         raise _Doubt
     return raw.strip().casefold()
 
@@ -88,7 +96,7 @@ def _text(raw: Any) -> str:
 def _address_value(raw: Any) -> str:
     """A comparison value as an address compares: trimmed, ASCII-lowercased,
     a trailing dot dropped. Empty is doubt."""
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or has_at_lookalike(raw):
         raise _Doubt
     value = ascii_lower(raw.strip()).rstrip(".")
     if not value:
@@ -232,7 +240,19 @@ def _address_compare(cond: RuleCondition, x: _Address, loosens: bool) -> bool:
     if op == "neq":
         return x != v
     if op == "ends_with":
-        if v.startswith(("@", ".")) or not x.endswith(v):
+        if v.startswith("@"):
+            return x.endswith(v)  # pinned to the domain
+        if "@" in v:
+            if v.startswith("."):
+                raise _Doubt
+            # A whole address: only itself. A longer address ending in it
+            # ("evil.bob@" for "bob@") is doubt, so it tightens, never loosens.
+            if x == v:
+                return True
+            if x.endswith(v):
+                raise _Doubt
+            return False
+        if v.startswith(".") or not x.endswith(v):
             return x.endswith(v)
         if x == v or x[-len(v) - 1] in "@.":
             return True
@@ -273,11 +293,11 @@ def _addresses(text: str) -> list[_Address | None]:
 
 def _elements(cond: RuleCondition, value: Any) -> list[Any]:
     items = list(value) if isinstance(value, list | tuple) else [value]
-    if cond.type != "text":
+    if cond.type not in ("text", "choice"):
         return items
     out: list[Any] = []
     for item in items:
-        if isinstance(item, str) and "@" in item:
+        if isinstance(item, str) and looks_like_address(item):
             out.extend(_addresses(item))
         else:
             out.append(item)
