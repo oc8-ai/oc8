@@ -587,6 +587,109 @@ async def test_startable_agents_refused_ones_never_shorten_a_page(
     assert searched == ["C1", "C2"]
 
 
+async def test_startable_agents_sql_matches_the_start_rules(
+    app_session: AppSessionFactory,
+) -> None:
+    """The SQL filter of `startable_agent_rows` and the per-agent rules every
+    other start door asks (`agent_runnable_in`, `runtime_supports_rehearsal`)
+    agree on a mixed set, for an every-agent and a departmental reach."""
+    from oc8.agents.repo import agent_runnable_in, start_reach
+    from oc8.agents.versioning import publish_version
+    from oc8.api.v1.flows import startable_agent_rows
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.permissions import RUN_START
+    from oc8.authz.scope import scope_for_member
+    from oc8.runtime.registry import runtime_supports_rehearsal
+
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        other = m.Department(tenant_id=world.tenant, name="Elsewhere")
+        db.add(other)
+        await db.flush()
+        # Cara may start runs only through her seat in the agents'
+        # department: a departmental reach, none in `other`.
+        role = m.Role(tenant_id=world.tenant, name="starter", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=world.tenant, role_id=role.id, permission=RUN_START))
+        cara = m.OrgMember(
+            tenant_id=world.tenant,
+            subject="cara",
+            subject_uuid=subject_uuid_for("cara"),
+            display_name="Cara",
+            role_id=role.id,
+        )
+        db.add(cara)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=world.tenant,
+                member_id=cara.id,
+                department_id=world.department,
+                seat_role="dept_viewer",
+            )
+        )
+        made: list[tuple[str, dict[str, Any], bool]] = [
+            ("Ok", {}, True),
+            ("Draft", {}, False),
+            ("Plugged", {"runtime_ref": "plugin:somewhere"}, True),
+            ("Blank runtime", {"runtime_ref": ""}, True),
+            ("In process", {"runtime_ref": "builtin:in-process"}, True),
+            ("Isolated", {"runtime_ref": "builtin:isolated"}, True),
+            ("Hiring", {}, True),
+            ("Gone", {"deleted_at": dt.datetime.now(dt.UTC)}, True),
+            ("Copilot", {"is_tenant_assistant": True}, True),
+            ("Far", {"department_id": other.id}, True),
+        ]
+        for name, fields, published in made:
+            agent = m.Agent(
+                tenant_id=world.tenant,
+                name=name,
+                **{"department_id": world.department, "status": "idle", **fields},
+            )
+            db.add(agent)
+            await db.flush()
+            if published:
+                await publish_version(db, agent, origin="system")
+            if name == "Hiring":
+                # Published once, then put up for hire approval again.
+                agent.status = "pending_approval"
+                await db.flush()
+    seen: dict[str, list[str]] = {}
+    departmental: dict[str, bool] = {}
+    for subject, token_role in (("root", "org_admin"), ("anna", "operator"), ("cara", None)):
+        async with app_session(world.tenant) as db:
+            member = (
+                await db.execute(select(m.OrgMember).where(m.OrgMember.subject == subject))
+            ).scalar_one()
+            reach = await start_reach(
+                db,
+                authority=await authority_for_member(db, member, token_role=token_role),
+                scope=await scope_for_member(db, member, token_role=token_role),
+            )
+            departmental[subject] = not reach.every_agent
+            got = await startable_agent_rows(
+                db, tenant_id=world.tenant, reach=reach, q="", limit=200
+            )
+            everyone = (await db.execute(select(m.Agent))).scalars().all()
+            expected = [
+                a
+                for a in everyone
+                if a.current_version_id is not None
+                and not a.is_tenant_assistant
+                and agent_runnable_in(reach, a)
+                and await runtime_supports_rehearsal(db, a)
+            ]
+            expected.sort(key=lambda a: (a.name.lower(), a.name))
+        assert [a.name for a in got] == [a.name for a in expected], subject
+        seen[subject] = [a.name for a in got]
+    # Root and Anna reach every department but somebody else's personal
+    # one; Cara only her seat's department.
+    assert seen["root"] == ["Blank runtime", "Far", "In process", "Isolated", "Ok", "Rater"]
+    assert seen["cara"] == ["Blank runtime", "In process", "Isolated", "Ok", "Rater"]
+    assert departmental == {"root": False, "anna": False, "cara": True}
+
+
 async def test_tenant_assistant_is_never_an_agent_stage(
     app_session: AppSessionFactory,
 ) -> None:

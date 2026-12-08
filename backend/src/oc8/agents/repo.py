@@ -367,6 +367,28 @@ def agent_runnable_in(reach: RunReach, agent: Agent | None) -> bool:
     return in_start_reach(reach, agent)
 
 
+def runnable_agent_clause(reach: RunReach) -> ColumnElement[bool]:
+    """`agent_runnable_in` as an `Agent` predicate, for a listing that must
+    cut its page in SQL: the same terms in the same meaning. Keep the two in
+    step; `test_startable_agents_sql_matches_the_start_rules` compares them."""
+    if reach.personal_refused is None:
+        raise ValueError("a start question needs a start reach (agents.repo.start_reach)")
+    terms: list[ColumnElement[bool]] = [
+        Agent.deleted_at.is_(None),
+        Agent.status != "pending_approval",
+    ]
+    if reach.personal_refused:
+        terms.append(Agent.department_id.not_in(reach.personal_refused))
+    if not reach.every_agent:
+        if not reach.departments:
+            return false()
+        terms += [
+            Agent.department_id.in_(reach.departments),
+            Agent.is_tenant_assistant.is_(False),
+        ]
+    return and_(*terms)
+
+
 async def resolve_run_reach(
     request: Request, db: AsyncSession, actor: HumanActor, permission: str
 ) -> RunReach:

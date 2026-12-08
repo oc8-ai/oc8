@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 
 from oc8 import models as m
-from oc8.agents.repo import agent_runnable_in, start_reach
+from oc8.agents.repo import RunReach, runnable_agent_clause, start_reach
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
 from oc8.approvals.repo import decided_flow_cards
 from oc8.auth.principal import Principal
@@ -25,7 +25,7 @@ from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY, stage_state
 from oc8.collab.flow_engine import CANCELLABLE, FlowError, cancel_flow_run, start_flow_run
 from oc8.collab.flow_spec import FlowSpec, FlowSpecError, parse_flow_spec
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
-from oc8.runtime.registry import runtime_supports_rehearsal
+from oc8.runtime.registry import rehearsal_runtime_clause
 from oc8.schemas.base import CamelModel
 
 router = APIRouter()
@@ -348,11 +348,6 @@ class StartableAgentDTO(CamelModel):
     name: str
 
 
-#: How many candidates one round reads while filling a page: refused agents
-#: are skipped, so a page may take several rounds.
-_STARTABLE_BATCH = 100
-
-
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -373,10 +368,9 @@ async def startable_agents(
     a built-in runtime, and inside the caller's own start reach, computed
     once from their live token role. Only flow authors need it.
 
-    By name, the first `limit` whose name contains `q` (case aside). The name
-    filter runs in SQL; reach and runtime are checked per candidate, so the
-    candidates are read in rounds until the page is full or none are left:
-    an agent the caller may not start never makes a page short."""
+    By name, the first `limit` whose name contains `q` (case aside). Every
+    rule is in the one SQL statement (`startable_agent_rows`), so an agent
+    the caller may not start never makes a page short."""
     member = await _caller_member(db, principal)
     if member is None:
         return []
@@ -385,32 +379,36 @@ async def startable_agents(
         authority=await authority_for_member(db, member, token_role=principal.role),
         scope=await scope_for_member(db, member, token_role=principal.role),
     )
+    rows = await startable_agent_rows(
+        db, tenant_id=principal.tenant_id, reach=reach, q=q, limit=limit
+    )
+    return [StartableAgentDTO(id=str(agent.id), name=agent.name) for agent in rows]
+
+
+async def startable_agent_rows(
+    db: DbSession, *, tenant_id: uuid.UUID, reach: RunReach, q: str, limit: int
+) -> list[m.Agent]:
+    """The first `limit` agents by name, whose name contains `q`, that an
+    agent stage may run under `reach`, cut in ONE statement: published, not
+    the tenant assistant, startable (`runnable_agent_clause`, which is
+    `agent_runnable_in`) and on a runtime that honours rehearsal
+    (`rehearsal_runtime_clause`, which is `runtime_supports_rehearsal`)."""
     query = (
         select(m.Agent)
         .where(
-            m.Agent.tenant_id == principal.tenant_id,
-            m.Agent.deleted_at.is_(None),
+            m.Agent.tenant_id == tenant_id,
             m.Agent.is_tenant_assistant.is_(False),
             m.Agent.current_version_id.is_not(None),
+            runnable_agent_clause(reach),
+            rehearsal_runtime_clause(),
         )
         .order_by(func.lower(m.Agent.name), m.Agent.name, m.Agent.id)
+        .limit(limit)
     )
     typed = q.strip()
     if typed:
         query = query.where(m.Agent.name.ilike(f"%{_escape_like(typed)}%", escape="\\"))
-    out: list[StartableAgentDTO] = []
-    offset = 0
-    while len(out) < limit:
-        batch = (await db.execute(query.offset(offset).limit(_STARTABLE_BATCH))).scalars().all()
-        for agent in batch:
-            if agent_runnable_in(reach, agent) and await runtime_supports_rehearsal(db, agent):
-                out.append(StartableAgentDTO(id=str(agent.id), name=agent.name))
-                if len(out) == limit:
-                    break
-        if len(batch) < _STARTABLE_BATCH:
-            break
-        offset += _STARTABLE_BATCH
-    return out
+    return list((await db.execute(query)).scalars().all())
 
 
 @router.get(
