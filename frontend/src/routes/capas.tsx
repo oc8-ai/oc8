@@ -375,8 +375,8 @@ export function CapasPage() {
   return (
     <div className="space-y-6">
       <Panel className="p-5">
-        <header className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
+        <header className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
             <div className="grid h-9 w-9 place-items-center rounded-md bg-primary/15 text-primary">
               <Layers className="h-4 w-4" />
             </div>
@@ -391,7 +391,7 @@ export function CapasPage() {
             </div>
           </div>
           {mayManage && (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setCustomMcpOpen(true)}

@@ -341,7 +341,7 @@ async def test_approval_push_goes_only_to_the_audience(
     pushes to that member's subscriptions, never to the whole tenant's."""
     from oc8.realtime import bus as bus_module
 
-    tenant, owner = uuid.uuid4(), uuid.uuid4()
+    tenant, owner, approval_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     tenant_calls: list[Any] = []
     member_calls: list[dict[str, Any]] = []
 
@@ -361,7 +361,7 @@ async def test_approval_push_goes_only_to_the_audience(
             tenant,
             [owner],
             "approval.created",
-            {"approval_id": str(uuid.uuid4()), "title": "Mail senden?", "detail": _SECRET},
+            {"approval_id": str(approval_id), "title": "Mail senden?", "detail": _SECRET},
             source="test",
         )
         await asyncio.gather(*bus._background_tasks)
@@ -374,7 +374,7 @@ async def test_approval_push_goes_only_to_the_audience(
             "member_ids": [owner],
             "title": "Mail senden?",
             "body": _SECRET,
-            "url": "/workspace",
+            "url": f"/approvals?approval={approval_id}",
         }
     ]
 

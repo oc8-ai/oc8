@@ -39,6 +39,12 @@ describe("edition wiring", () => {
     expect(index).not.toContain("wantsOnboarding");
   });
 
+  it("sends an unfinished onboarding from the Copilot too, as the installed app starts there", () => {
+    const copilot = src("src/routes/copilot.tsx");
+    expect(copilot).toContain("onboardingRedirect(");
+    expect(copilot).toContain("<Navigate");
+  });
+
   it("appends edition profile sections to the profile page", () => {
     const profile = src("src/routes/profile.tsx");
     expect(profile.indexOf("<EditionProfileSections />")).toBeGreaterThan(

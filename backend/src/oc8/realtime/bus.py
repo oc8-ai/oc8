@@ -9,6 +9,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import quote
 
 import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 #: Shown when an approval carries no title of its own.
 DEFAULT_PUSH_TITLE = "Neue Freigabe angefordert"
+
+
+def _approval_url(approval_id: str) -> str:
+    """Where a tapped approval notification lands: the approvals page, opened on it."""
+    return f"/approvals?approval={quote(approval_id, safe='')}"
 
 
 def channel_for(tenant_id: uuid.UUID) -> str:
@@ -180,7 +186,7 @@ class EventBus:
             return {
                 "title": str(data.get("title") or "") or DEFAULT_PUSH_TITLE,
                 "body": data.get("detail"),
-                "url": "/workspace",
+                "url": _approval_url(approval_id),
             }
         row = await db.get(m.ApprovalRequest, uuid.UUID(approval_id))
         if row is None:
@@ -193,7 +199,7 @@ class EventBus:
         return {
             "title": row.title or DEFAULT_PUSH_TITLE,
             "body": row.detail,
-            "url": "/workspace",
+            "url": _approval_url(approval_id),
         }
 
     async def close(self) -> None:

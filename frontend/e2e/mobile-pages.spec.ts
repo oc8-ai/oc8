@@ -1,0 +1,362 @@
+// Every page of the sidebar at phone width (390 x 844): its title shows and
+// nothing makes the page scroll sideways. A run opened from a link takes the
+// whole screen on a phone, with a way back to the list; an approval holding
+// a call with a long tool name and a mail body wraps instead of overflowing.
+import {
+  COPILOT_AGENT_ID,
+  defaultFixtures,
+  expect,
+  scrollsSideways,
+  signedInWithMockApi,
+  test,
+} from "./mobile-harness";
+import type { Fixture } from "./mobile-harness";
+import { PAGES } from "./mobile-pages.routes";
+
+const AGENT_ID = "00000000-0000-4000-8000-0000000000d1";
+const DEPARTMENT_ID = "00000000-0000-4000-8000-0000000000e1";
+const RUN_ID = "00000000-0000-4000-8000-0000000000f1";
+const APPROVAL_ID = "00000000-0000-4000-8000-0000000000f2";
+const MINUTES_AGO = new Date(Date.now() - 12 * 60_000).toISOString();
+
+/** Long enough to overflow 390 px if a row does not wrap or truncate it. */
+const LONG = "Eingangsrechnungen-der-Gartenbau-Beispiel-GmbH-pruefen-und-verbuchen";
+
+// Every right the sidebar asks for (app-shell.tsx `nav`), so every page shows.
+const PERMISSIONS = [
+  "department:view",
+  "copilot:use",
+  "agent:view",
+  "agent:manage",
+  "skill:view",
+  "handoff:view",
+  "flow:view",
+  "integration:view",
+  "knowledge:view",
+  "run:view",
+  "budget:view",
+  "statistics:view",
+  "member:view",
+  "member:manage",
+  "model:view",
+  "connection:own",
+  "audit:view",
+  "settings:view",
+  "approval:view",
+  "approval:decide",
+  "role:view",
+  "plugin:manage",
+];
+
+const page = <T>(items: T[]) => ({ items, totalCount: items.length });
+
+const AGENT = {
+  id: AGENT_ID,
+  name: `Buchhaltung ${LONG}`,
+  role: "Prüft Eingangsrechnungen",
+  llm: "claude-sonnet",
+  provider: "Claude",
+  status: "running",
+  tools: ["odoo.account_move_search_read_with_a_very_long_tool_name"],
+  lastAction: LONG,
+  lastRun: "vor 12 Minuten",
+  tasksToday: 3,
+  guardrails: [],
+  schedule: "",
+  avatarColor: "indigo",
+  departmentId: DEPARTMENT_ID,
+};
+
+const DEPARTMENT = {
+  id: DEPARTMENT_ID,
+  name: "Finanzen",
+  icon: "wallet",
+  goal: LONG,
+  okr: "",
+  kpiLabel: "Rechnungen",
+  kpiValue: "42",
+  activity: 40,
+  accent: "220",
+  promptCachingEnabled: false,
+  kind: "standard",
+};
+
+/** A held mail with a long tool name, recipient and body: the card that
+ *  must wrap on a phone. */
+const APPROVAL = {
+  id: APPROVAL_ID,
+  agentId: AGENT_ID,
+  agentName: AGENT.name,
+  title: `Mail senden: ${LONG}`,
+  detail: "Die Regel verlangt eine Freigabe für ausgehende Mails.",
+  amount: null,
+  time: "",
+  status: "pending",
+  actionType: "tool_call",
+  departmentId: DEPARTMENT_ID,
+  departmentName: "Finanzen",
+  createdAt: MINUTES_AGO,
+  runId: RUN_ID,
+  toolName: "odoo_mail_compose_message_send_mail_with_a_very_long_tool_name",
+  toolArguments: {
+    to: `buchhaltung-${LONG.toLowerCase()}@example.com`,
+    subject: `Rückfrage zu ${LONG}`,
+    body: `Hallo,\n\nbitte prüft https://example.com/${"ein-sehr-langer-pfad-".repeat(8)}ende und meldet euch.\n\n${LONG}${LONG}`,
+  },
+  reasonContext: null,
+};
+
+const ACTIVITY = {
+  id: "act-1",
+  agentId: AGENT_ID,
+  status: "warning",
+  message: LONG,
+  time: "12:04",
+  detail: LONG,
+};
+
+const RUN = {
+  id: RUN_ID,
+  agentId: AGENT_ID,
+  state: "done",
+  output: `Erledigt: ${LONG}\n\nQuelle: https://example.com/${"ein-sehr-langer-pfad-".repeat(8)}ende`,
+  steps: 2,
+  toolCalls: [],
+};
+
+/** The shell's own reads on every page, and what each page needs to show its
+ *  content instead of a "could not load" state. Empty lists where a page has
+ *  a real empty state; one row where a row's layout is what could overflow. */
+function pageFixtures(): Record<string, Fixture> {
+  const governance = defaultFixtures()["/governance"] as Record<string, unknown>;
+  return {
+    "/governance": { ...governance, permissions: PERMISSIONS, callerPermissions: PERMISSIONS },
+    "/i18n/core": { locales: [] },
+    "/agents": page([AGENT]),
+    "/agents/*": AGENT,
+    "/departments": page([DEPARTMENT]),
+    "/integrations": [],
+    "/knowledge/bases": page([]),
+    "/activity": [ACTIVITY],
+    "/runs/*": RUN,
+    "/notifications/unread-count": { count: 0 },
+    "/notifications": { items: [], totalCount: 0, nextCursor: null },
+    "/assistant": { agentId: COPILOT_AGENT_ID },
+    "/approvals": (url: URL) => (url.searchParams.get("status") === "pending" ? [APPROVAL] : []),
+    "/clarifications": [],
+    "/settings/organization": {
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "Gartenbau Beispiel GmbH",
+      slug: "gartenbau",
+      tier: "team",
+      region: "eu",
+      timezone: "Europe/Berlin",
+    },
+    "/dashboard/layout": null,
+    "/skills": page([]),
+    "/handoff-types": [],
+    "/handoffs": [],
+    "/flows": [],
+    "/flow-runs": [],
+    "/capas/available": page([]),
+    "/mcp/connections": [],
+    "/knowledge/connectors": [],
+    "/knowledge/sources": page([]),
+    "/secrets": [],
+    "/model-cost-reconciliation": [],
+    "/usage": [],
+    "/kpis": {
+      runCount: 0,
+      totalDurationMs: null,
+      executionDurationMs: null,
+      approvalWaitMs: null,
+      responseTimeMs: null,
+      avgToolCallDurationMs: null,
+    },
+    "/stats/feedback": [],
+    "/roles": [
+      {
+        id: null,
+        name: "org_admin",
+        description: "Darf alles in dieser Organisation.",
+        kind: "builtin",
+        builtin: true,
+        canEdit: false,
+        holderCount: 1,
+        permissions: PERMISSIONS,
+      },
+    ],
+    "/members": page([
+      {
+        id: "00000000-0000-4000-8000-000000000002",
+        subject: "e2e-user",
+        email: `${LONG.toLowerCase()}@example.com`,
+        displayName: "E2E",
+        roleId: null,
+        roleName: "org_admin",
+        allDepartments: true,
+        firstSeenAt: MINUTES_AGO,
+        seats: [],
+      },
+    ]),
+    "/model-prices/policy": { readOnly: true },
+    "/model-prices": [],
+    "/models": [],
+    "/models/providers": [],
+    "/connections/integrations": [],
+    "/connections/mine": [],
+    "/connections/members": [],
+    "/credential-types": [],
+    "/credentials": [],
+    "/trigger-events": [],
+    "/audit/integrity": {
+      status: "ok",
+      verifiedThroughSeq: 1,
+      headHash: "a".repeat(64),
+      verifiedAt: MINUTES_AGO,
+      brokenAtSeq: null,
+      breakKind: null,
+      missingCount: null,
+      firstBreakAt: null,
+      eventCount: 1,
+    },
+    "/audit": {
+      events: [
+        {
+          id: "audit-1",
+          seq: 1,
+          ts: MINUTES_AGO,
+          actorType: "member",
+          actorId: "00000000-0000-4000-8000-000000000002",
+          category: "governance",
+          action: "role.assigned",
+          resource: { type: "member", id: "00000000-0000-4000-8000-000000000002" },
+          decision: "allow",
+          reason: LONG,
+          responsibleType: null,
+          responsibleId: null,
+          hash: "a".repeat(64),
+          prevHash: "0".repeat(64),
+        },
+      ],
+      nextBeforeSeq: null,
+    },
+    "/settings/organization/two-factor": {
+      requirement: "optional",
+      methods: ["totp"],
+      graceDays: 7,
+      emailAvailable: false,
+      passkeyAvailable: true,
+    },
+    "/settings/copilot": { maxActiveFollowups: 5 },
+    "/settings/copilot/skills": [],
+    "/settings/copilot/personal-skills": [],
+    "/settings/previews": { runScripts: false },
+    "/settings/web-search": {
+      provider: null,
+      baseUrl: null,
+      hasKey: false,
+      source: null,
+      platformAvailable: false,
+    },
+    "/settings/speech": {
+      speechToTextModelId: null,
+      textToSpeechModelId: null,
+      dailyTranscriptionMinutes: 0,
+      dailyReadAloudCharacters: 0,
+    },
+    "/settings/personal-departments": { enabled: false, maxAgents: 3 },
+    "/personal-departments/default-budget": { softLimitTokens: null, hardLimitTokens: null },
+  };
+}
+
+for (const [path, title] of PAGES) {
+  test(`${path} fits the phone`, async ({ page: tab }) => {
+    await signedInWithMockApi(tab, pageFixtures());
+    await tab.goto(path);
+    await expect(tab.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
+    // Let the page's reads land: an overflow is in the content, not the skeleton.
+    await tab.waitForLoadState("networkidle");
+    expect(await overflowing(tab)).toEqual([]);
+  });
+}
+
+test("an approval holding a mail wraps its tool name and body", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto(`/approvals?approval=${APPROVAL_ID}`);
+  await expect(tab.getByText(APPROVAL.toolName).first()).toBeVisible();
+  await tab.waitForLoadState("networkidle");
+  expect(await overflowing(tab)).toEqual([]);
+});
+
+test("a run opened from a link takes the whole screen, with a way back", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto(`/activity?run=${RUN_ID}`);
+  const run = tab.getByRole("region", { name: "Run details" });
+  await expect(run).toBeVisible();
+  await tab.waitForLoadState("networkidle");
+  // The run alone: the feed and its filters are not under it on a phone.
+  await expect(tab.getByRole("combobox")).toHaveCount(0);
+  await expect(tab.getByText(`— ${ACTIVITY.message}`)).toHaveCount(0);
+  expect(await overflowing(tab)).toEqual([]);
+
+  await tab.getByRole("button", { name: "Back to runs" }).click();
+  await expect(tab).toHaveURL(/\/activity$/);
+  await expect(run).toHaveCount(0);
+  await expect(tab.getByRole("combobox")).toBeVisible();
+  await expect(tab.getByText(`— ${ACTIVITY.message}`)).toBeVisible();
+});
+
+test("the install hint shows once, at the top, clear of the tab bar", async ({ page: tab }) => {
+  // The device is an iPhone (playwright.config.ts): the hint names the steps.
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto("/agents");
+  const hint = tab.getByRole("complementary", { name: "Install oc8" });
+  await expect(hint).toBeVisible();
+  await expect(hint).toContainText("Tap Share → Add to Home Screen");
+  const hintBox = (await hint.boundingBox())!;
+  const barBox = (await tab.getByRole("navigation", { name: "Tabs" }).boundingBox())!;
+  expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(barBox.y);
+
+  // Not over the Copilot's chat.
+  await tab.goto("/copilot");
+  await expect(tab.getByRole("textbox", { name: "Message" })).toBeVisible();
+  await expect(hint).toHaveCount(0);
+
+  await tab.goto("/agents");
+  await hint.getByRole("button", { name: "Dismiss" }).click();
+  await expect(hint).toHaveCount(0);
+  await tab.reload();
+  await expect(tab.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  await expect(hint).toHaveCount(0);
+});
+
+/** What sticks out past the screen's right edge, outermost first, or `[]`
+ *  when nothing scrolls sideways (`scrollsSideways`). Names the elements so a
+ *  failure says where to look. */
+async function overflowing(tab: import("@playwright/test").Page): Promise<string[]> {
+  if (!(await scrollsSideways(tab))) return [];
+  return tab.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const out: string[] = [];
+    for (const el of document.querySelectorAll("main *, header *")) {
+      const box = el.getBoundingClientRect();
+      const parent = el.parentElement?.getBoundingClientRect();
+      // Inside a container that scrolls (or clips) sideways is fine.
+      let scrolls = false;
+      for (let up = el.parentElement; up && !scrolls; up = up.parentElement) {
+        scrolls = getComputedStyle(up).overflowX !== "visible";
+      }
+      if (
+        !scrolls &&
+        box.width > 0 &&
+        box.right > width + 1 &&
+        (!parent || parent.right <= width + 1)
+      ) {
+        const cls = typeof el.className === "string" ? el.className.slice(0, 120) : "";
+        out.push(`${el.tagName.toLowerCase()}.${cls} (right ${Math.round(box.right)})`);
+      }
+    }
+    return out.length > 0 ? out.slice(0, 10) : ["(the page scrolls sideways)"];
+  });
+}
