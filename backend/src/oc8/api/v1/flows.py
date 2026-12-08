@@ -363,6 +363,7 @@ async def startable_agents(db: DbSession, principal: CurrentPrincipal) -> list[S
             .where(
                 m.Agent.tenant_id == principal.tenant_id,
                 m.Agent.deleted_at.is_(None),
+                m.Agent.is_tenant_assistant.is_(False),
                 m.Agent.current_version_id.is_not(None),
             )
             .order_by(m.Agent.name, m.Agent.id)

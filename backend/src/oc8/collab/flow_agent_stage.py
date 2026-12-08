@@ -94,6 +94,10 @@ async def _agent_refusal(
         return f"The agent {agent_id} does not exist"
     if agent.deleted_at is not None:
         return f"The agent '{agent.name}' was archived"
+    if agent.is_tenant_assistant:
+        # Checked here, not in `in_start_reach`, which lets every-agent reach
+        # start the assistant for the run route and the Copilot.
+        return "The assistant cannot run as a flow stage"
     if agent.status == "pending_approval":
         return f"The agent '{agent.name}' is awaiting hire approval"
     if agent.current_version_id is None:

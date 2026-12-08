@@ -403,6 +403,40 @@ async def test_startable_agents_lists_only_what_a_stage_may_run(
     assert refused.status_code == 403, refused.text
 
 
+async def test_tenant_assistant_is_never_an_agent_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    world = await _world(app_session)
+    async with app_session(world.tenant) as db:
+        assistant = m.Agent(
+            tenant_id=world.tenant,
+            department_id=world.department,
+            name="Copilot",
+            status="idle",
+            is_tenant_assistant=True,
+        )
+        db.add(assistant)
+        await db.flush()
+        from oc8.agents.versioning import publish_version
+
+        await publish_version(db, assistant, origin="system")
+    async with _http() as client:
+        refused = await client.post(
+            "/api/v1/flows",
+            json={"spec": _spec(world, _agent_stage("ask", assistant.id))},
+            headers=_h(world, "root"),
+        )
+        listed = await client.get("/api/v1/flows/startable-agents", headers=_h(world, "root"))
+    # An org admin reaches every agent, the assistant included, yet the spec
+    # rules it out: it may not run as a flow stage.
+    assert refused.status_code == 403, refused.text
+    (entry,) = refused.json()["detail"]["agents"]
+    assert entry["agentId"] == str(assistant.id)
+    assert "assistant cannot run as a flow stage" in entry["reason"]
+    assert listed.status_code == 200, listed.text
+    assert [a["name"] for a in listed.json()] == ["Rater"]
+
+
 # --------------------------------------------------------- cancel / archive
 
 

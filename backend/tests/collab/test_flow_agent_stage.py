@@ -270,6 +270,24 @@ async def test_agent_stage_fails_readably_when_its_agent_is_archived(
     assert await _runs(app_session, agent.tenant_id, FLOW_SOURCE) == []
 
 
+async def test_agent_stage_fails_readably_when_its_agent_is_the_assistant(
+    app_session: AppSessionFactory,
+) -> None:
+    agent = await _make_agent(app_session, status="idle")
+    async with app_session(agent.tenant_id) as db:
+        member = await _starter(db, agent)
+        spec = _spec(agent.department_id, _agent_stage("rate", agent.id))
+        run = await _flow_run(db, agent, spec, started_by=member.id)
+        live = await db.get(m.Agent, agent.id)
+        assert live is not None
+        live.is_tenant_assistant = True
+    await flow_agent_stage.wait_idle()
+
+    run = await _reload(app_session, run)
+    assert stage_state(run, "rate")["status"] == "failed"
+    assert stage_state(run, "rate")["error"] == "The assistant cannot run as a flow stage"
+
+
 async def test_agent_stage_fails_when_starter_lost_reach(
     app_session: AppSessionFactory,
 ) -> None:
