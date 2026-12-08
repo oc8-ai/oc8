@@ -18,6 +18,7 @@ The weight is one dictionary lookup -- nothing is queried here for it either.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import uuid
 
@@ -75,7 +76,11 @@ async def record_usage(
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
     member_id: uuid.UUID | None = None,
+    ts: dt.datetime | None = None,
 ) -> None:
+    """Append one usage row. `ts` defaults to the database's now(); a caller
+    passes one only to book a row on the day of an earlier one (a speech
+    settlement lands on its reservation's day)."""
     # `tokens_in`/`tokens_out` are what the limits count; the provider's own
     # counts are kept beside them only when a weight made the two differ.
     weight = get_model_token_weight(model)
@@ -119,6 +124,7 @@ async def record_usage(
             cache_write_tokens=cache_write_tokens,
             member_id=member_id,
         )
+        .values(**({"ts": ts} if ts is not None else {}))
         .on_conflict_do_nothing(index_elements=["request_id"])
     )
     await session.execute(stmt)

@@ -340,8 +340,9 @@ async def _reserve(
     model: str,
     agent_id: uuid.UUID | None,
     department_id: uuid.UUID | None,
-) -> None:
-    """Reserve `units` of the member's day BEFORE the provider is called.
+) -> dt.datetime:
+    """Reserve `units` of the member's day BEFORE the provider is called;
+    returns the reservation row's timestamp, which its settlement reuses.
 
     One short transaction of its own: a per-member advisory lock, today's use
     (every earlier reservation included), the refusal (`SpeechAllowanceUsedUp`)
@@ -383,6 +384,7 @@ async def _reserve(
                     f"this would pass today's allowance for {what}: "
                     f"{limit - used} of {limit} {unit} are left"
                 )
+        reserved_at: dt.datetime = (await own.execute(select(func.now()))).scalar_one()
         await record_usage(
             own,
             tenant_id=tenant_id,
@@ -395,7 +397,9 @@ async def _reserve(
             agent_id=agent_id,
             department_id=department_id,
             member_id=member_id,
+            ts=reserved_at,
         )
+    return reserved_at
 
 
 async def _limit(db: AsyncSession, *, tenant_id: uuid.UUID, capability: str) -> int:
@@ -453,6 +457,7 @@ async def _settle(
     model: str,
     usage: Usage | None,
     units: int,
+    reserved_at: dt.datetime,
     member_id: uuid.UUID | None,
     agent_id: uuid.UUID | None,
     department_id: uuid.UUID | None,
@@ -463,9 +468,11 @@ async def _settle(
     tokens. Committed on a session of its own under the same per-member lock
     as `_reserve`, so it is ordered with every reservation, and stands even
     when the caller's transaction is rolled back. A credit never exceeds this
-    call's own reservation (the charge is at least 1 second), so the day's
-    use cannot go negative. A failed write never fails the person's dictation
-    (as for embeddings)."""
+    call's own reservation (the charge is at least 1 second), and the row is
+    booked at the reservation's timestamp (`reserved_at`), so it counts on
+    the reservation's day: a call reserved before midnight and settled after
+    it cannot lower the next day's use, and no day's use can go negative. A
+    failed write never fails the person's dictation (as for embeddings)."""
     from oc8.db.session import tenant_session
     from oc8.metering.usage import record_usage
 
@@ -494,6 +501,7 @@ async def _settle(
                 agent_id=agent_id,
                 department_id=department_id,
                 member_id=member_id,
+                ts=reserved_at,
             )
     except Exception:
         logger.warning(
@@ -604,7 +612,7 @@ async def transcribe(
     size = _size(audio)
     estimate = estimate_seconds(size, content_type, duration_s, header=_head(audio))
     reserved = max(1, math.ceil(estimate))
-    await _reserve(
+    reserved_at = await _reserve(
         tenant_id=tenant_id,
         member_id=member_id,
         capability=SPEECH_TO_TEXT,
@@ -632,6 +640,7 @@ async def transcribe(
             model=cfg.model,
             usage=result.usage,
             units=charged - reserved,
+            reserved_at=reserved_at,
             member_id=member_id,
             agent_id=agent_id,
             department_id=department_id,

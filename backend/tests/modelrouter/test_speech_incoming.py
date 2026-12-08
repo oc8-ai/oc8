@@ -590,3 +590,121 @@ async def test_unknown_origin_is_a_programming_error(
                 origin="email",  # type: ignore[arg-type]
             )
     assert server.requests == []
+
+
+# ---------------------------------------------------------------- settlement
+
+
+async def test_a_settlement_after_midnight_counts_on_the_reservations_day(
+    app_session: AppSessionFactory,
+) -> None:
+    """Reserved at 23:59:59, settled after midnight: the credit is booked at
+    the reservation's timestamp, so the new day's use is not lowered (a
+    negative row today would be a quota bypass)."""
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+
+    from oc8.metering.usage import record_usage
+    from oc8.modelrouter import speech
+    from oc8.triggers.zones import organisation_timezone
+
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+    async with app_session(tenant) as db:
+        zone = await organisation_timezone(db, tenant)
+        local = dt.datetime.now(tz=dt.UTC).astimezone(ZoneInfo(zone))
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        reserved_at = (midnight - dt.timedelta(seconds=1)).astimezone(dt.UTC)
+        await record_usage(
+            db,
+            tenant_id=tenant,
+            request_id=uuid.uuid4(),
+            model="whisper-1",
+            provider="openai_compatible",
+            tokens_in=0,
+            tokens_out=0,
+            platform_units=30,
+            member_id=member,
+            ts=reserved_at,
+        )
+    await speech._settle(
+        tenant_id=tenant,
+        provider="openai_compatible",
+        model="whisper-1",
+        usage=None,
+        units=-20,
+        reserved_at=reserved_at,
+        member_id=member,
+        agent_id=None,
+        department_id=None,
+    )
+    async with app_session(tenant) as db:
+        today = await speech.used_today(
+            db, tenant_id=tenant, member_id=member, capability=speech.SPEECH_TO_TEXT
+        )
+        rows = await _usage(db, tenant)
+    assert today == 0
+    assert sorted(r.platform_units for r in rows) == [-20, 30]
+    assert {r.ts for r in rows} == {reserved_at}
+
+
+async def test_a_settlement_is_booked_at_its_reservations_timestamp(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _FakeAudioServer(transcript={"text": _WORDS, "duration": 10.0}).install(monkeypatch)
+    tenant = uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+    async with app_session(tenant) as db:
+        await transcribe_incoming(
+            db,
+            tenant_id=tenant,
+            member_id=uuid.uuid4(),
+            audio=_audio(_OGG, 4_000 * 30),
+            mime="audio/ogg",
+            origin="channel",
+        )
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+    assert sorted(r.platform_units for r in rows) == [-20, 30]
+    assert len({r.ts for r in rows}) == 1
+
+
+async def test_a_credit_leaves_the_token_budgets_and_the_day_correct(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Budgets and provider limits sum tokens, which a settlement only ever
+    adds; the credit lowers platform units alone, and never below zero."""
+    from oc8.metering.budget import current_month_tokens
+    from oc8.metering.provider_budget import provider_month_tokens
+    from oc8.modelrouter import speech
+
+    _FakeAudioServer(
+        transcript={
+            "text": _WORDS,
+            "duration": 10.0,
+            "usage": {"type": "tokens", "input_tokens": 40, "output_tokens": 3},
+        }
+    ).install(monkeypatch)
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    await _limited_tenant(app_session, tenant)
+    async with app_session(tenant) as db:
+        await transcribe_incoming(
+            db,
+            tenant_id=tenant,
+            member_id=member,
+            audio=_audio(_OGG, 4_000 * 30),
+            mime="audio/ogg",
+            origin="channel",
+        )
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+        assert await current_month_tokens(db, tenant_id=tenant, department_id=None) == 43
+        assert await provider_month_tokens(db, tenant_id=tenant, provider="openai_compatible") == 43
+        assert (
+            await speech.used_today(
+                db, tenant_id=tenant, member_id=member, capability=speech.SPEECH_TO_TEXT
+            )
+            == 10
+        )
+    assert all(r.tokens_in >= 0 and r.tokens_out >= 0 for r in rows)
+    assert sum(r.platform_units for r in rows) == 10
