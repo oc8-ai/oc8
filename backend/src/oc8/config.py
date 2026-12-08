@@ -463,6 +463,18 @@ class Settings(BaseSettings):
     # an in-progress pilot keep working on the platform key.
     require_tenant_model_key: bool = False
 
+    #: The platform's own Whisper server (OpenAI-compatible, e.g. the compose
+    #: `whisper` service: `http://whisper:8000/v1`). Set, it is offered to every
+    #: tenant as the keyless `local_whisper` transcriber; unset, nobody sees it.
+    speech_local_url: str | None = None
+    #: The model that server transcribes with; a tenant's local transcription
+    #: model is created with this name. Keep it equal to OC8_WHISPER_MODEL.
+    speech_local_model: str = "Systran/faster-whisper-small"
+    #: How many channel voice messages, and as many chat audio files, one
+    #: worker process transcribes at once (`oc8.channels.voice_job`,
+    #: `oc8.chat.audio_files`; each takes up to five minutes).
+    voice_worker_concurrency: int = 1
+
     github_webhook_secret: str = ""
 
     # Object storage (file attachments: chat + agent Instructions uploads).

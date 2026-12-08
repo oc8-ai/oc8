@@ -6,7 +6,6 @@ after the same ownership/RLS checks every other protected resource uses."""
 
 from __future__ import annotations
 
-import posixpath
 import uuid
 from typing import Annotated
 
@@ -20,22 +19,25 @@ from oc8.approvals.repo import lists_preview
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import AGENT, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.chat.audio_files import enqueue_audio_transcription
 from oc8.chat.files_kb import enqueue_chat_file_ingest, forget_chat_file
 from oc8.schemas.dto import FileAttachmentDTO
 from oc8.storage import s3
 from oc8.storage.attachment_access import member_may_open_attachment
 from oc8.storage.attachments import (
-    OFFICE_CONTENT_TYPES_BY_EXTENSION,
     AttachmentTooLarge,
     UnsupportedContentType,
     delete_attachment_blobs,
     store_attachment_bytes,
+    transcription_state,
+    upload_content_type,
 )
 
 router = APIRouter()
 
 
 def _attachment_dto(row: m.FileAttachment) -> FileAttachmentDTO:
+    transcription, note_code, note = transcription_state(row)
     return FileAttachmentDTO(
         id=str(row.id),
         filename=row.filename,
@@ -43,6 +45,9 @@ def _attachment_dto(row: m.FileAttachment) -> FileAttachmentDTO:
         size_bytes=row.size_bytes,
         is_image=row.is_image,
         created_at=row.created_at.isoformat(),
+        transcription=transcription,
+        transcription_note_code=note_code,
+        transcription_note=note,
     )
 
 
@@ -51,12 +56,10 @@ async def _store_upload(
 ) -> m.FileAttachment:
     raw = await file.read()
     filename = file.filename or "upload"
-    content_type = file.content_type or "application/octet-stream"
-    if content_type == "application/octet-stream":
-        # Some systems send an office document without its type (a .pptx on a
-        # machine without the office suite): its extension says what it is.
-        ext = posixpath.splitext(filename)[1].lower()
-        content_type = OFFICE_CONTENT_TYPES_BY_EXTENSION.get(ext, content_type)
+    # Some systems send an office document without its type (a .pptx on a
+    # machine without the office suite): its extension says what it is. An
+    # audio file likewise, and an audio type's other names become canonical.
+    content_type = upload_content_type(file.content_type, filename)
     try:
         return await store_attachment_bytes(
             db,
@@ -97,6 +100,9 @@ async def upload_chat_attachment(
     # message goes out (spec §5.4). Only a large file is queued.
     await enqueue_chat_file_ingest(db, attachment=row, session=session)
     await db.commit()
+    # An audio file is transcribed in the background, charged to the uploader;
+    # queued once its row is committed, so the worker can read it.
+    await enqueue_audio_transcription(db, attachment=row, member_id=actor.member.id)
     return _attachment_dto(row)
 
 
@@ -169,6 +175,18 @@ async def download_file(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.get("/files/{attachment_id}/status", response_model=FileAttachmentDTO)
+async def file_status(
+    attachment_id: uuid.UUID,
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_departmental(perm(AGENT, VIEW)))],
+) -> FileAttachmentDTO:
+    """A file's metadata without its bytes, under the download's own access
+    rule: what an audio file's chip polls while it is transcribed."""
+    return _attachment_dto(await _owned_attachment(request, db, actor, attachment_id))
 
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

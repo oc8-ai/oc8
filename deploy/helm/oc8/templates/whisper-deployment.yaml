@@ -1,0 +1,119 @@
+{{- if .Values.whisper.enabled }}
+# Self-hosted speech to text: speaches, an OpenAI-compatible faster-whisper
+# server. The backend is pointed at it (OC8_SPEECH_LOCAL_URL), which offers it
+# to every organisation as "Local transcription (Whisper)". ClusterIP only.
+# speaches serves only cached models, so the start downloads the model into the
+# volume first (a no-op once it is there).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "oc8.fullname" . }}-whisper
+  labels:
+    {{- include "oc8.labels" . | nindent 4 }}
+    app.kubernetes.io/component: whisper
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.whisper.storageClassName }}
+  storageClassName: {{ .Values.whisper.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.whisper.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "oc8.fullname" . }}-whisper
+  labels:
+    {{- include "oc8.labels" . | nindent 4 }}
+    app.kubernetes.io/component: whisper
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+  selector:
+    {{- include "oc8.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: whisper
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "oc8.fullname" . }}-whisper
+  labels:
+    {{- include "oc8.labels" . | nindent 4 }}
+    app.kubernetes.io/component: whisper
+spec:
+  replicas: 1
+  # One ReadWriteOnce volume: the old pod lets go before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "oc8.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: whisper
+  template:
+    metadata:
+      labels:
+        {{- include "oc8.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: whisper
+    spec:
+      securityContext:
+        # The image runs as `ubuntu` (1000); the volume must be writable by it.
+        fsGroup: 1000
+      containers:
+        - name: whisper
+          image: {{ .Values.images.whisper.repository }}:{{ .Values.images.whisper.tag }}
+          imagePullPolicy: {{ .Values.images.whisper.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - >-
+              python -c "import os, huggingface_hub;
+              huggingface_hub.snapshot_download(os.environ['OC8_WHISPER_MODEL'])"
+              && exec uvicorn --factory speaches.main:create_app
+          env:
+            - name: OC8_WHISPER_MODEL
+              value: {{ .Values.whisper.model | quote }}
+            - name: WHISPER__TTL
+              value: "-1"
+            - name: WHISPER__COMPUTE_TYPE
+              value: "int8"
+            - name: ENABLE_UI
+              value: "false"
+            - name: LOG_LEVEL
+              value: "info"
+          ports:
+            - name: http
+              containerPort: 8000
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            # The first start downloads the model: allow 15 minutes.
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+          {{- with .Values.whisper.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: models
+              mountPath: /home/ubuntu/.cache/huggingface/hub
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ include "oc8.fullname" . }}-whisper
+{{- end }}

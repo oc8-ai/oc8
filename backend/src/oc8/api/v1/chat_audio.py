@@ -3,8 +3,10 @@ answer aloud, through the tenant's speech models (`oc8.modelrouter.speech`).
 
 - `GET /chat/audio/capabilities`: which voice buttons the chat shows.
 - `POST /chat/audio/transcribe`: multipart `file` (one recording, at most
-  12 MB), `session_id` (required) and optional `language` -> `{"text": ...}`.
+  25 MB), `session_id` (required) and optional `language` -> `{"text": ...}`.
   The text is put into the composer for the person to review; nothing is sent.
+  It goes through the one transcription seam (`transcribe_incoming`, origin
+  "chat"); silence comes back as an empty text, which the composer reports.
 - `POST /chat/sessions/{sid}/messages/{mid}/speech`: the answer as an
   `audio/mpeg` stream, its markdown read as plain words, at most 20 000
   characters. A restricted answer needs a local speech model (409).
@@ -42,17 +44,22 @@ from oc8.authz.scope import HumanActor
 from oc8.modelrouter.adapters._openai_audio import UnexpectedAudioResponse
 from oc8.modelrouter.router import ClassificationViolation
 from oc8.modelrouter.speech import (
+    AUDIO_TYPES,
+    MAX_AUDIO_BYTES,
     MAX_SPOKEN_CHARS,
     SPEECH_TO_TEXT,
     TEXT_TO_SPEECH,
+    AudioRefused,
+    NoSpeech,
     SpeechAllowanceUsedUp,
     SpeechNotConfigured,
     SpeechUnavailable,
+    TranscriptionInProgress,
     configured_speech_model,
     daily_limit,
     speakable,
     synthesize,
-    transcribe,
+    transcribe_incoming,
 )
 from oc8.schemas.base import CamelModel
 
@@ -63,15 +70,11 @@ _ChatActor = Annotated[
     HumanActor, Depends(require_departmental(perm(AGENT, VIEW), or_tenant_wide=COPILOT_USE))
 ]
 
-#: Below OpenAI's 25 MB: 12 MB reserves about 100 minutes at the 16 kbit/s
-#: the allowance assumes (it bounds upload bytes; see `oc8.modelrouter.speech`).
-MAX_AUDIO_BYTES = 12 * 1024 * 1024
+#: `MAX_AUDIO_BYTES` (25 MB) is the transcription cap: the attachment cap and
+#: Whisper's own. The daily minutes are charged by the duration Whisper reports.
 #: The multipart envelope around the audio: boundaries, headers, two fields.
 _MAX_ENVELOPE_BYTES = 64 * 1024
 _MAX_BODY_BYTES = MAX_AUDIO_BYTES + _MAX_ENVELOPE_BYTES
-
-#: What a browser's MediaRecorder (or an uploaded voice memo) records.
-AUDIO_TYPES = frozenset({"audio/webm", "audio/mp4", "audio/mpeg", "audio/wav", "audio/ogg"})
 
 _LANGUAGE = re.compile(r"^[a-z]{2,3}$")
 
@@ -206,9 +209,17 @@ def _audio_type(part: _Part) -> str:
 def _speech_error(exc: Exception) -> HTTPException:
     """The person's answer for a failed speech call. A provider failure names
     at most its status or its exception's class: its message may carry a URL
-    or a key."""
+    or a key. A transcription of the member's that is still running is a 429
+    too, but typed, so the composer can tell it from a used-up allowance."""
+    if isinstance(exc, TranscriptionInProgress):
+        return HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            {"code": "transcription_in_progress", "message": str(exc)},
+        )
     if isinstance(exc, SpeechAllowanceUsedUp):
         return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc))
+    if isinstance(exc, AudioRefused):
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
     if isinstance(exc, SpeechNotConfigured):
         return HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
     if isinstance(exc, ClassificationViolation):
@@ -236,6 +247,7 @@ def _speech_error(exc: Exception) -> HTTPException:
 #: What a speech call raises on purpose or the provider's HTTP client raises.
 #: Anything else (a KeyError, a database error) is our bug and stays a 500.
 _PROVIDER_ERRORS = (
+    AudioRefused,
     SpeechAllowanceUsedUp,
     SpeechUnavailable,
     ClassificationViolation,
@@ -311,69 +323,36 @@ async def transcribe_audio(request: Request, db: DbSession, actor: _ChatActor) -
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid session_id") from exc
     session = await session_owned_by_caller(session_id, db, actor)
     agent = await db.get(m.Agent, session.agent_id)
-    size = audio_part.data.tell()
-    audio_part.data.seek(0)
+    department_id = agent.department_id if agent is not None else None
     try:
-        result = await transcribe(
+        result = await transcribe_incoming(
             db,
             tenant_id=actor.principal.tenant_id,
-            audio=audio_part.data,
-            content_type=content_type,
-            language=language,
             member_id=actor.member.id,
+            audio=audio_part.data,
+            mime=content_type,
+            origin="chat",
             agent_id=session.agent_id,
-            department_id=agent.department_id if agent is not None else None,
+            department_id=department_id,
+            language=language,
+            audit_resource={
+                "session_id": str(session.id),
+                # The key `GET /audit?chat_session_id=` reads, as on chat.feedback.
+                "chat_session_id": str(session.id),
+            },
+            principal=actor.principal,
         )
+    except NoSpeech:
+        # Charged and audited like any dictation; the composer tells the
+        # person nothing was recognised, as it did for an empty text.
+        await db.commit()
+        return Transcription(text="")
     except Exception as exc:
         if not _is_provider_error(exc):
             raise
         raise _speech_error(exc) from exc
     finally:
         audio_part.data.close()
-    await append_event(
-        db,
-        tenant_id=actor.principal.tenant_id,
-        actor_type="operator",
-        actor_id=actor.member.id,
-        category="chat",
-        action="chat.audio.transcribed",
-        resource={
-            "session_id": str(session.id),
-            # The key `GET /audit?chat_session_id=` reads, as on chat.feedback.
-            "chat_session_id": str(session.id),
-            # Names the subject, so the audit read treats a personal agent's
-            # event as personal (PR #187).
-            "agent_id": str(session.agent_id),
-            "department_id": str(agent.department_id) if agent is not None else None,
-            "provider": result.provider,
-            "model": result.model,
-            "seconds": result.seconds,
-            "bytes": size,
-        },
-        principal=actor.principal,
-    )
-    if result.overshoots:
-        # The allowance bounds upload bytes, not minutes: very low-bitrate or
-        # mostly silent audio holds far more time than it reserved. Not
-        # stopped (an accepted residual), but shown to an admin.
-        await append_event(
-            db,
-            tenant_id=actor.principal.tenant_id,
-            actor_type="operator",
-            actor_id=actor.member.id,
-            category="chat",
-            action="chat.audio.allowance_overshoot",
-            resource={
-                "session_id": str(session.id),
-                "chat_session_id": str(session.id),
-                "agent_id": str(session.agent_id),
-                "department_id": str(agent.department_id) if agent is not None else None,
-                "model": result.model,
-                "reserved_seconds": result.reserved_seconds,
-                "reported_seconds": result.seconds,
-            },
-            principal=actor.principal,
-        )
     await db.commit()
     return Transcription(text=result.text)
 

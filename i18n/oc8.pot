@@ -260,6 +260,9 @@ msgstr ""
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr ""
 
+msgid "A transcription is already running. Try again in a moment."
+msgstr ""
+
 msgid "A trigger is switched off until its settings are complete"
 msgstr ""
 
@@ -702,6 +705,9 @@ msgid "another agent"
 msgstr ""
 
 msgid "Another tool already has this name."
+msgstr ""
+
+msgid "Another transcription of yours was still running. Upload the file again."
 msgstr ""
 
 msgid "Answer"
@@ -1239,6 +1245,9 @@ msgid "Cancel batch"
 msgstr ""
 
 msgid "Cancel flow run?"
+msgstr ""
+
+msgid "Cancel recording"
 msgstr ""
 
 msgid "Cancel requested"
@@ -2090,6 +2099,9 @@ msgstr ""
 msgid "Could not start the test"
 msgstr ""
 
+msgid "Could not switch to local transcription."
+msgstr ""
+
 msgid "Could not sync a source"
 msgstr ""
 
@@ -2700,6 +2712,9 @@ msgid "Dictation minutes per day"
 msgstr ""
 
 msgid "Dictation model"
+msgstr ""
+
+msgid "Dictation uses local transcription"
 msgstr ""
 
 msgid "Did something"
@@ -3635,6 +3650,9 @@ msgstr ""
 msgid "In the user's context"
 msgstr ""
 
+msgid "In use: local transcription (Whisper)"
+msgstr ""
+
 msgid "Included automatically: modifying requires read access."
 msgstr ""
 
@@ -4209,6 +4227,9 @@ msgid "Method"
 msgstr ""
 
 msgid "Microphone access was denied."
+msgstr ""
+
+msgid "Microphone level"
 msgstr ""
 
 msgid "Mine"
@@ -4797,6 +4818,12 @@ msgid "No skills match your search."
 msgstr ""
 
 msgid "No sources linked yet."
+msgstr ""
+
+msgid "No speech model is set up, so audio files can't be transcribed."
+msgstr ""
+
+msgid "No speech was recognised in this file."
 msgstr ""
 
 msgid "No speech was recognized."
@@ -5441,7 +5468,7 @@ msgstr ""
 msgid "per hour"
 msgstr ""
 
-msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
+msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
 
 msgid "per-agent, optional"
@@ -6224,6 +6251,9 @@ msgstr ""
 msgid "Runs"
 msgstr ""
 
+msgid "Runs on this server, no API key needed."
+msgstr ""
+
 msgid "Runs, durations, and waiting time across the tenant."
 msgstr ""
 
@@ -6974,7 +7004,16 @@ msgstr ""
 msgid "Still in use"
 msgstr ""
 
+msgid "Still transcribing — reload later."
+msgstr ""
+
 msgid "Stop"
+msgstr ""
+
+msgid "Stop and insert the text"
+msgstr ""
+
+msgid "Stop and send"
 msgstr ""
 
 msgid "Stop counting"
@@ -7841,6 +7880,18 @@ msgstr ""
 msgid "This feature is not available for your organisation."
 msgstr ""
 
+msgid "This file couldn't be queued for transcription."
+msgstr ""
+
+msgid "This file is longer than the transcription minutes left for today; they renew at midnight."
+msgstr ""
+
+msgid "This file is too large to transcribe."
+msgstr ""
+
+msgid "This file isn't in an audio format that can be transcribed."
+msgstr ""
+
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
 msgstr ""
 
@@ -7937,7 +7988,7 @@ msgstr ""
 msgid "This question needs an answer."
 msgstr ""
 
-msgid "This recording is larger than 12 MB. Try a shorter one."
+msgid "This recording contains a secret, so its transcript was not kept."
 msgstr ""
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
@@ -8180,6 +8231,21 @@ msgstr ""
 msgid "Total tokens"
 msgstr ""
 
+msgid "Transcribing …"
+msgstr ""
+
+msgid "Transcribing this file failed."
+msgstr ""
+
+msgid "Transcribing…"
+msgstr ""
+
+msgid "Transcription isn't available right now."
+msgstr ""
+
+msgid "Transcription isn't available right now. Try again in a moment."
+msgstr ""
+
 msgid "Transport"
 msgstr ""
 
@@ -8379,6 +8445,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use local transcription (Whisper)"
 msgstr ""
 
 msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."

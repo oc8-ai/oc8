@@ -36,3 +36,28 @@ export function useUpdateSpeechSettings() {
     },
   });
 }
+
+const LOCAL_KEY = ["settings", "speech", "local-whisper"] as const;
+
+/** Whether the platform runs its own Whisper server for this tenant. */
+export function useLocalTranscription(enabled = true) {
+  return useQuery({
+    queryKey: LOCAL_KEY,
+    enabled,
+    queryFn: () => api.get<{ available: boolean }>("/settings/speech/local-whisper"),
+  });
+}
+
+/** Dictate with the platform's Whisper server: the server creates (once) the
+ *  tenant's model for it and picks it; the other settings stay. */
+export function useChooseLocalTranscription() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<SpeechSettingsDTO>("/settings/speech/local-whisper"),
+    onSuccess: (data) => {
+      qc.setQueryData(KEY, data);
+      void qc.invalidateQueries({ queryKey: ["models"] });
+      void qc.invalidateQueries({ queryKey: ["chat", "audio", "capabilities"] });
+    },
+  });
+}

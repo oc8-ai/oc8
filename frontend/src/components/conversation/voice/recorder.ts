@@ -34,10 +34,22 @@ export function formatClock(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** The time since `startedAt` (0 while it is null), ticking every
+ *  `everyMs`. Used by the leaves that show it, so a recording re-renders
+ *  only them, not the composer. */
+export function useElapsed(startedAt: number | null, everyMs = 250): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (startedAt === null) return;
+    const ticker = setInterval(() => setNow(Date.now()), everyMs);
+    return () => clearInterval(ticker);
+  }, [startedAt, everyMs]);
+  return startedAt === null ? 0 : Math.max(0, now - startedAt);
+}
+
 interface Take {
   recorder: MediaRecorder;
   stream: MediaStream;
-  ticker: ReturnType<typeof setInterval>;
   cap: ReturnType<typeof setTimeout>;
   /** Thrown away when it stops (chat switch, unmount), not handed on. */
   discard: boolean;
@@ -48,7 +60,10 @@ export type RecorderPhase = "idle" | "starting" | "recording";
 /** `onRecorded` gets the recording once it stops (by `stop()` or the cap). */
 export function useRecorder(onRecorded: (recording: Blob) => void) {
   const [phase, setPhase] = useState<RecorderPhase>("idle");
-  const [elapsedMs, setElapsedMs] = useState(0);
+  // When the recording started (Date.now()), null while there is none.
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  // The microphone while it records, for the bar's level meter.
+  const [stream, setStream] = useState<MediaStream | null>(null);
   const take = useRef<Take | null>(null);
   // A cancel while the microphone is still being asked for.
   const cancelled = useRef(false);
@@ -106,7 +121,6 @@ export function useRecorder(onRecorded: (recording: Blob) => void) {
       recorder,
       stream,
       discard: false,
-      ticker: setInterval(() => setElapsedMs(Date.now() - startedAt), 250),
       cap: setTimeout(() => {
         if (recorder.state !== "inactive") recorder.stop();
       }, MAX_RECORDING_MS),
@@ -115,24 +129,25 @@ export function useRecorder(onRecorded: (recording: Blob) => void) {
       if (event.data.size > 0) chunks.push(event.data);
     };
     recorder.onstop = () => {
-      clearInterval(current.ticker);
       clearTimeout(current.cap);
       current.stream.getTracks().forEach((track) => track.stop());
       if (take.current === current) take.current = null;
       setPhase("idle");
-      setElapsedMs(0);
+      setStartedAt(null);
+      setStream(null);
       if (current.discard || chunks.length === 0) return;
       const type = recorder.mimeType || mimeType || chunks[0].type;
       handOn.current(new Blob(chunks, { type }));
     };
     take.current = current;
-    setElapsedMs(0);
     recorder.start();
+    setStartedAt(startedAt);
+    setStream(stream);
     setPhase("recording");
   }, []);
 
   // Leaving the page drops a recording in progress and frees the microphone.
   useEffect(() => cancel, [cancel]);
 
-  return { phase, elapsedMs, start, stop, cancel };
+  return { phase, startedAt, stream, start, stop, cancel };
 }

@@ -183,6 +183,8 @@ class ModelRouter:
         # availability downgrade can silently route it to ollama or the platform
         # key. Checked on the REQUESTED provider, not the resolved one.
         requested = canonical_provider(req.provider) or "ollama"
+        # Only ollama is keyless here: a platform-hosted provider is exempt for
+        # transcription (`speech._admit`), never for a completion.
         if self._settings.require_tenant_model_key and requested != "ollama" and not req.api_key:
             raise TenantKeyRequired(
                 f"provider '{requested}' requires a per-tenant API key "

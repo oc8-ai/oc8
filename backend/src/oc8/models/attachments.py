@@ -28,7 +28,9 @@ class FileAttachment(Base, PkMixin, TenantMixin, TimestampMixin):
     #: A chat file's indexing (spec §5.4, migration 0138): None (not a chat
     #: file, or older than this), 'inline' (small enough to hand over whole),
     #: 'queued', 'indexed' (searchable in the chat's own knowledge base) or
-    #: 'failed' (handed over inline and truncated instead).
+    #: 'failed' (handed over inline and truncated instead). An audio chat file
+    #: (migration 0161): 'transcribing', then 'done' (the transcript is
+    #: `extracted_text`) or 'failed' (a status note is, never the file's words).
     index_status: Mapped[str | None] = mapped_column(Text)
     #: The attachment whose indexed text this row shares -- an edited turn's
     #: copy of a file is not ingested again. None for the original itself.
@@ -40,7 +42,8 @@ class FileAttachment(Base, PkMixin, TenantMixin, TimestampMixin):
             name="ck_file_attachment_owner_type",
         ),
         CheckConstraint(
-            "index_status IS NULL OR index_status IN ('queued','indexed','failed','inline')",
+            "index_status IS NULL OR index_status IN "
+            "('queued','indexed','failed','inline','transcribing','done')",
             name="ck_file_attachment_index_status",
         ),
     )

@@ -23,7 +23,7 @@ from sqlalchemy import select
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-from oc8.config import Settings
+from oc8.config import Settings, get_settings
 from oc8.decide.types import DecisionAdapter
 from oc8.modelrouter.adapters.anthropic import AnthropicAdapter
 from oc8.modelrouter.adapters.chatgpt_subscription import ChatGptSubscriptionAdapter
@@ -62,6 +62,14 @@ class ProviderEntry:
     #: provider or per model name (spec §6). Prefills a new model config's
     #: `supports_reasoning`; the admin can change it.
     supports_reasoning: bool | Callable[[str], bool] = False
+    #: A service the platform operator runs for everyone (the bundled Whisper
+    #: server): offered to every tenant while `available` without a capa
+    #: install, and transcribing without a tenant key even under strict BYOK
+    #: (`speech._admit`; a completion still needs one). Only a capa the
+    #: operator put in the capas folder as `first_party` is honoured
+    #: (`oc8.capas.loader`): the folder is the trust boundary, since whoever
+    #: writes there also writes the manifest's label.
+    platform_hosted: bool = False
 
 
 _PROVIDERS: tuple[ProviderEntry, ...] = (
@@ -345,7 +353,21 @@ async def available_provider_entries(
         if discovered is None or not load_plugin(discovered):
             continue
         out.extend(providers_for(name).values())
+    seen = {e.canonical for e in out}
+    out.extend(e for e in _platform_hosted_entries() if e.canonical not in seen)
     return out
+
+
+def _platform_hosted_entries() -> list[ProviderEntry]:
+    """The platform's own services, offered to every tenant while available.
+    What may appear here is decided by the operator, who alone writes the
+    capas folder; the loader additionally refuses `platform_hosted` from a
+    capa not marked `first_party`, so a third-party capa dropped in as
+    `verified` cannot reach every tenant by declaring it."""
+    settings = get_settings()
+    return [
+        e for e in _plugin_entries().values() if e.platform_hosted and e.available(settings, None)
+    ]
 
 
 #: The smallest context window a model may be recorded with. A chat

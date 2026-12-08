@@ -10,7 +10,7 @@ spoken answer is streamed through.
 from __future__ import annotations
 
 import io
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,17 +19,32 @@ import httpx
 from oc8.modelrouter.http_errors import araise_for_status_with_body, raise_for_status_with_body
 from oc8.modelrouter.types import Usage
 
-_TRANSCRIBE_TIMEOUT_S = 300.0
+#: Up to five minutes for the answer: a CPU Whisper server takes a while on a
+#: long recording. Connecting stays short, so an absent server fails fast.
+_TRANSCRIBE_TIMEOUT_S = httpx.Timeout(300.0, connect=10.0)
 _SPEECH_TIMEOUT_S = httpx.Timeout(120.0, connect=15.0)
 
-#: The file name sent with the audio, by content type. The client's own name
-#: never leaves: the provider only needs the extension to pick a decoder.
-_EXTENSIONS: dict[str, str] = {
+#: The file name sent with the audio, by content type: every type Whisper
+#: decodes, under the names browsers, phones and messengers give them. The
+#: client's own name never leaves: the provider only needs the extension to
+#: pick a decoder.
+AUDIO_EXTENSIONS: dict[str, str] = {
     "audio/webm": "webm",
-    "audio/mp4": "mp4",
-    "audio/mpeg": "mp3",
-    "audio/wav": "wav",
     "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/mp4": "mp4",
+    "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/flac": "flac",
+    "audio/x-flac": "flac",
+    # WhatsApp's audio files besides its ogg voice notes. No header reader:
+    # estimated at the conservative 2,000 B/s (`speech.estimate_seconds`).
+    "audio/aac": "aac",
+    "audio/amr": "amr",
 }
 
 
@@ -81,19 +96,29 @@ async def post_transcription(
     model: str,
     content_type: str,
     language: str | None,
+    extra_fields: Mapping[str, str] | None = None,
 ) -> Transcript:
     """The recording as text, with its length where the provider says it.
 
     `verbose_json` is asked first: it carries `duration`, which the member's
-    daily allowance counts. A model that refuses that format (a 4xx naming
-    `response_format`, as gpt-4o-transcribe answers) is asked again once with
-    `json`, and remembered per (base URL, model) for this process."""
+    daily allowance is charged by. A model that refuses that format (a 4xx
+    naming `response_format`, as gpt-4o-transcribe answers) is asked again
+    once with `json`, and remembered per (base URL, model) for this process.
+
+    `extra_fields` are form fields only some servers take (the platform's
+    Whisper: `vad_filter`); the adapter that knows its server passes them, so
+    OpenAI and other compatible servers are never sent a field they may
+    refuse. They never replace the model, format or language set here."""
     key = (base_url, model)
     formats = ("json",) if key in _NO_VERBOSE_JSON else ("verbose_json", "json")
-    filename = f"audio.{_EXTENSIONS.get(content_type, 'webm')}"
+    filename = f"audio.{AUDIO_EXTENSIONS.get(content_type, 'webm')}"
     async with httpx.AsyncClient(timeout=_TRANSCRIBE_TIMEOUT_S) as client:
         for response_format in formats:
-            fields: dict[str, str] = {"model": model, "response_format": response_format}
+            fields: dict[str, str] = {
+                **(extra_fields or {}),
+                "model": model,
+                "response_format": response_format,
+            }
             if language:
                 fields["language"] = language
             if isinstance(audio, io.BytesIO):

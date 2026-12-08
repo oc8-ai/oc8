@@ -1,8 +1,9 @@
 // Settings: voice in the chat (spec 2026-11-27 §5.4, §9). One model for
 // dictation and one for reading answers aloud, each optional (the chat hides
 // the button without one), and the per-member daily allowance for each.
+// When the platform runs its own Whisper server, it is offered for dictation.
 import { useState } from "react";
-import { AudioLines, Loader2, Save } from "lucide-react";
+import { AudioLines, Check, Loader2, Mic, Save } from "lucide-react";
 import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
@@ -11,6 +12,8 @@ import { useMay } from "@/lib/governance-hooks";
 import { useModels, type ModelCapability, type ModelDTO } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import {
+  useChooseLocalTranscription,
+  useLocalTranscription,
   useSpeechSettings,
   useUpdateSpeechSettings,
   type SpeechSettingsDTO,
@@ -47,6 +50,9 @@ function limitOf(raw: string, max: number): number | null {
   return raw.trim() !== "" && Number.isInteger(value) && value >= 0 && value <= max ? value : null;
 }
 
+/** The keyless provider of the platform's own Whisper server. */
+const LOCAL_WHISPER = "local_whisper";
+
 const FIELD =
   "mt-1 w-full rounded-md border border-border bg-background/30 px-3 py-2 text-sm text-foreground disabled:opacity-60";
 
@@ -62,6 +68,8 @@ export function SpeechSetting() {
   const { data } = useSpeechSettings(canView);
   const { data: models = [] } = useModels();
   const update = useUpdateSpeechSettings();
+  const { data: local } = useLocalTranscription(canView);
+  const chooseLocal = useChooseLocalTranscription();
   const [form, setForm] = useState<Form>({
     speechToTextModelId: "",
     textToSpeechModelId: "",
@@ -102,6 +110,25 @@ export function SpeechSetting() {
     }
   }
 
+  async function pickLocal() {
+    try {
+      const saved = await chooseLocal.mutateAsync();
+      setSeen(saved);
+      // Only dictation changes; an edit in progress elsewhere is kept.
+      set({ speechToTextModelId: saved.speechToTextModelId ?? "" });
+      toast.success(
+        t("Dictation uses local transcription", "Diktat nutzt die lokale Transkription"),
+      );
+    } catch {
+      toast.error(
+        t(
+          "Could not switch to local transcription.",
+          "Lokale Transkription konnte nicht eingestellt werden.",
+        ),
+      );
+    }
+  }
+
   if (!canView) {
     return (
       <Panel id="speech" className="p-5">
@@ -116,6 +143,10 @@ export function SpeechSetting() {
     );
   }
   const disabled = !canManage || !data;
+  // The saved dictation model is the platform's Whisper: nothing to switch to.
+  const localInUse =
+    !!seen?.speechToTextModelId &&
+    models.some((m) => m.id === seen.speechToTextModelId && m.provider === LOCAL_WHISPER);
   const picker = (
     label: string,
     value: string,
@@ -167,6 +198,36 @@ export function SpeechSetting() {
           "speech_to_text",
           (id) => set({ speechToTextModelId: id }),
         )}
+        {local?.available && canManage && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void pickLocal()}
+              disabled={disabled || localInUse || chooseLocal.isPending}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground disabled:opacity-40"
+            >
+              {chooseLocal.isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+              ) : localInUse ? (
+                <Check className="h-3 w-3" aria-hidden />
+              ) : (
+                <Mic className="h-3 w-3" aria-hidden />
+              )}
+              {localInUse
+                ? t(
+                    "In use: local transcription (Whisper)",
+                    "In Verwendung: lokale Transkription (Whisper)",
+                  )
+                : t("Use local transcription (Whisper)", "Lokale Transkription (Whisper) nutzen")}
+            </button>
+            <span className="text-xs text-muted-foreground">
+              {t(
+                "Runs on this server, no API key needed.",
+                "Läuft auf diesem Server, ohne API-Schlüssel.",
+              )}
+            </span>
+          </div>
+        )}
         {picker(
           t("Read-aloud model", "Vorlesemodell"),
           form.textToSpeechModelId,
@@ -203,8 +264,8 @@ export function SpeechSetting() {
         </div>
         <p className="text-xs text-muted-foreground">
           {t(
-            "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it.",
-            "Pro Mitglied und Tag. 0 schaltet es aus. Diktat wird nach Upload-Größe gezählt, sehr stille Aufnahmen können darüber liegen.",
+            "Per member per day. 0 switches it off. Dictation is counted by each recording's real length.",
+            "Pro Mitglied und Tag. 0 schaltet es aus. Diktat wird nach der tatsächlichen Länge jeder Aufnahme gezählt.",
           )}
         </p>
         <p className="text-xs text-muted-foreground">

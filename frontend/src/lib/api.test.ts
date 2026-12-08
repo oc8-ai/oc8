@@ -6,6 +6,7 @@ import {
   api,
   getToken,
   hasCommunitySession,
+  ATTACHMENT_ACCEPT,
   isAllowedAttachment,
   logoutCommunity,
   setCommunityToken,
@@ -473,5 +474,37 @@ describe("chat attachment types", () => {
     expect(isAllowedAttachment({ name: "Q3.pptx", type: pptx })).toBe(true);
     expect(isAllowedAttachment({ name: "Q3.pptx", type: "" })).toBe(true);
     expect(isAllowedAttachment({ name: "Q3.pptx", type: "application/octet-stream" })).toBe(true);
+  });
+
+  it("accepts audio files, by their type or by their name", () => {
+    expect(isAllowedAttachment({ name: "memo.m4a", type: "audio/x-m4a" })).toBe(true);
+    expect(isAllowedAttachment({ name: "call.mp3", type: "audio/mpeg" })).toBe(true);
+    expect(isAllowedAttachment({ name: "note.ogg", type: "audio/ogg" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.wav", type: "audio/wav" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.flac", type: "" })).toBe(true);
+    expect(isAllowedAttachment({ name: "memo.m4a", type: "application/octet-stream" })).toBe(true);
+    // A video is not an audio file, whatever its container.
+    expect(isAllowedAttachment({ name: "clip.mp4", type: "video/mp4" })).toBe(false);
+    expect(ATTACHMENT_ACCEPT).toContain(".m4a");
+    expect(ATTACHMENT_ACCEPT).toContain("audio/mpeg");
+  });
+
+  it("offers .mp4 and .webm recordings in the picker, as the server takes them", () => {
+    const accept = ATTACHMENT_ACCEPT.split(",");
+    for (const entry of [".mp4", ".webm", ".weba", "audio/mp4", "audio/webm", "audio/ogg"]) {
+      expect(accept).toContain(entry);
+    }
+    expect(isAllowedAttachment({ name: "memo.mp4", type: "audio/mp4" })).toBe(true);
+    expect(isAllowedAttachment({ name: "memo.mp4", type: "" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.webm", type: "application/octet-stream" })).toBe(true);
+    expect(isAllowedAttachment({ name: "clip.webm", type: "video/webm" })).toBe(false);
+  });
+
+  it("accepts the other names of audio types and a generic type by extension", () => {
+    expect(isAllowedAttachment({ name: "voice", type: "audio/opus" })).toBe(true);
+    expect(isAllowedAttachment({ name: "song", type: "audio/x-aac" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take", type: "audio/vnd.wave" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.wav", type: "binary/octet-stream" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.exe", type: "binary/octet-stream" })).toBe(false);
   });
 });

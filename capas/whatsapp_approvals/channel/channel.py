@@ -1,4 +1,5 @@
-"""Render an approval as a WhatsApp message, and read a button reply back.
+"""Render an approval as a WhatsApp message, read a button reply back, and
+hand a linked member's sentence or voice message to the Assistant.
 
 The second channel exists to prove the seam: core did not change to gain it.
 Everything that differs from Telegram lives here, and the differences are real
@@ -27,15 +28,20 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from oc8.channels.notice import (
     ApprovalNotice,
+    ChannelAudioRef,
+    ChannelAudioTooLarge,
     ChannelCapabilities,
     ChannelDecision,
+    ChannelFreeText,
     ChannelLink,
 )
 
@@ -50,6 +56,17 @@ API = "https://graph.facebook.com/v21.0"
 _MAX_BUTTONS = 3
 _MAX_BUTTON_TEXT = 20
 _MAX_BODY = 1024
+
+#: WhatsApp's own limit for an audio message.
+MAX_AUDIO_BYTES = 16 * 1024 * 1024
+#: A voice note recorded in WhatsApp is Opus in Ogg.
+_VOICE_MIME = "audio/ogg"
+#: Where Meta serves media from (`lookaside.fbsbx.com` today). The download
+#: carries the access token, so a URL anywhere else is never fetched.
+_MEDIA_HOST_SUFFIXES = ("fbsbx.com", "fbcdn.net", "whatsapp.net")
+#: A Cloud API media id is a plain token (digits today); nothing else is put
+#: into a Graph API path.
+_MEDIA_ID = re.compile(r"[0-9A-Za-z_-]{1,128}")
 
 
 def render(notice: ApprovalNotice) -> str:
@@ -166,6 +183,77 @@ def parse_reply(update: Mapping[str, Any]) -> ChannelDecision | ChannelLink | No
     return None
 
 
+def free_text_from(update: Mapping[str, Any]) -> ChannelFreeText | None:
+    """A sentence or a voice message -> free text for the Assistant, or None.
+
+    Asked only after `parse_reply`, so a link code and a button reply keep
+    their meaning; what is left of a `text` is a sentence. An `audio` message
+    carries a reference to its media and no words, and downloads nothing:
+    core fetches it later, and only for a linked member. The sender is `from`,
+    the same id a link code binds; the message id (`wamid.…`) is unique, and
+    a retried webhook carries the same one."""
+    for message in _entries(update):
+        sender = message.get("from")
+        if not sender:
+            continue
+        message_id = str(message.get("id") or "") or None
+        text = message.get("text")
+        if isinstance(text, dict):
+            body = str(text.get("body") or "").strip()
+            if body:
+                return ChannelFreeText(
+                    text=body, external_id=str(sender), external_message_id=message_id
+                )
+        audio = message.get("audio")
+        if isinstance(audio, dict) and audio.get("id"):
+            return ChannelFreeText(
+                text="",
+                external_id=str(sender),
+                external_message_id=message_id,
+                audio_ref=ChannelAudioRef(
+                    file_id=str(audio["id"]),
+                    mime=str(audio.get("mime_type") or "").strip() or _VOICE_MIME,
+                ),
+            )
+    return None
+
+
+def _positive(value: Any) -> int | None:
+    """A size Meta stated, as a number or a digit string; None otherwise."""
+    if isinstance(value, str) and value.isdigit():
+        value = int(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _is_meta_media_url(url: str) -> bool:
+    """An https URL on one of Meta's media hosts (the host or a subdomain)."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(
+        host == suffix or host.endswith("." + suffix) for suffix in _MEDIA_HOST_SUFFIXES
+    )
+
+
+async def _download(client: httpx.AsyncClient, url: str, *, token: str, limit: int) -> bytes:
+    """GET the media into memory, refusing past `limit` bytes -- by the stated
+    Content-Length before reading, and by counting while reading, because a
+    stated length is only a claim. Errors never carry the URL."""
+    async with client.stream(
+        "GET", url, headers={"Authorization": f"Bearer {token}"}, follow_redirects=False
+    ) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"whatsapp media download failed: HTTP {response.status_code}")
+        stated = response.headers.get("content-length")
+        if stated and stated.isdigit() and int(stated) > limit:
+            raise ChannelAudioTooLarge(f"audio is {stated} bytes, more than {limit}")
+        received = bytearray()
+        async for chunk in response.aiter_bytes():
+            received += chunk
+            if len(received) > limit:
+                raise ChannelAudioTooLarge(f"audio is more than {limit} bytes")
+    return bytes(received)
+
+
 def verify_signature(*, headers: Mapping[str, str], body: bytes, app_secret: str) -> bool:
     """Meta's `X-Hub-Signature-256`, over the RAW body.
 
@@ -216,8 +304,48 @@ class WhatsAppChannel:
     async def verify_inbound(self, *, headers: Mapping[str, str], body: bytes) -> bool:
         return verify_signature(headers=headers, body=body, app_secret=self._app_secret)
 
-    def parse_inbound(self, update: Mapping[str, Any]) -> ChannelDecision | ChannelLink | None:
-        return parse_reply(update)
+    def parse_inbound(
+        self, update: Mapping[str, Any]
+    ) -> ChannelDecision | ChannelLink | ChannelFreeText | None:
+        return parse_reply(update) or free_text_from(update)
+
+    async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes:
+        """A voice message's audio, the Cloud API way: `GET /{media-id}` for a
+        short-lived URL and the size, then that URL with the access token.
+
+        Refuses (`ChannelAudioTooLarge`) above `config["max_bytes"]` or
+        WhatsApp's 16 MB for audio, before downloading when Meta states the
+        size and by a hard cap on the stream either way. Nothing here logs,
+        and no error names the URL or the token."""
+        if not _MEDIA_ID.fullmatch(ref.file_id):
+            raise RuntimeError("not a WhatsApp media id")
+        max_bytes = config.get("max_bytes") or ""
+        limit = MAX_AUDIO_BYTES
+        if max_bytes.isdigit():
+            limit = min(limit, int(max_bytes))
+        if ref.size is not None and ref.size > limit:
+            raise ChannelAudioTooLarge(f"audio is {ref.size} bytes, more than {limit}")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as client:
+                found = await client.get(
+                    f"{API}/{ref.file_id}", headers={"Authorization": f"Bearer {self._token}"}
+                )
+                if found.status_code != 200:
+                    raise RuntimeError(f"whatsapp media lookup failed: HTTP {found.status_code}")
+                media = found.json()
+                media = media if isinstance(media, dict) else {}
+                size = _positive(media.get("file_size"))
+                if size is not None and size > limit:
+                    raise ChannelAudioTooLarge(f"audio is {size} bytes, more than {limit}")
+                url = str(media.get("url") or "")
+                if not _is_meta_media_url(url):
+                    # The token goes with the download: only to Meta, over https.
+                    raise RuntimeError("whatsapp media lookup returned no Meta media url")
+                return await _download(client, url, token=self._token, limit=limit)
+        except (httpx.HTTPError, ValueError) as exc:
+            if isinstance(exc, ChannelAudioTooLarge):
+                raise
+            raise RuntimeError(f"whatsapp media fetch failed: {type(exc).__name__}") from None
 
     async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=10) as client:

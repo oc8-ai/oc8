@@ -1,0 +1,16 @@
+# Model provider plugin: the platform's own Whisper server (the compose/Helm
+# `whisper` service, an OpenAI-compatible faster-whisper server). Unlike a BYOK
+# provider it needs no key and no per-tenant install: it is platform-hosted,
+# offered to every tenant while OC8_SPEECH_LOCAL_URL names the server, and to
+# none otherwise. Transcription still goes through the speech admission and
+# the member's daily minutes.
+
+[plugin]
+name = "local_whisper_provider"
+version = "1.0.0"
+type = "model_adapter"
+trust = "first_party"
+summary = "Local transcription (Whisper): the platform's own speech-to-text server"
+
+[plugin.entry_points]
+providers = "provider.provider:register"

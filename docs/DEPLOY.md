@@ -242,6 +242,44 @@ whatever serves the LLM gateway (`/llm`) -- or the calls a process without
 them makes count once. They apply to calls booked from then on; usage records
 are never rewritten.
 
+## Local transcription (Whisper)
+
+The optional `whisper` service (profile `speech`) runs a self-hosted
+speech-to-text server. Compose cannot tell the backend that a profile is
+running, so set **both** lines in `.env`, then re-up:
+
+```bash
+COMPOSE_PROFILES=speech
+OC8_SPEECH_LOCAL_URL=http://whisper:8000/v1
+```
+
+Every organisation is then offered **Local transcription (Whisper)** under
+Settings → Speech, without an API key. Leave `OC8_SPEECH_LOCAL_URL` empty when
+the profile is not running, or dictation with it fails. `OC8_WHISPER_MODEL`
+picks the model (default `Systran/faster-whisper-small`); the first start
+downloads it into the `oc8-whisper` volume before it serves anything (the
+health check allows 15 minutes), later starts reuse it. On Helm,
+`whisper.enabled=true` sets the URL for you; `whisper.model`,
+`whisper.storage` and `whisper.resources` size it.
+
+The server is [speaches](https://github.com/speaches-ai/speaches)
+(OpenAI-compatible faster-whisper). It has no published port: only the
+backend and the worker reach it. It is metered like any other transcriber
+(the member's daily dictation minutes, see *Dictation and reading answers
+aloud*).
+
+**CPU or GPU.** The bundled image (`ghcr.io/speaches-ai/speaches:0.8.3-cpu`)
+runs on a CPU with int8 weights: `small` (the default, multilingual) is fast
+enough on a CPU; `Systran/faster-whisper-medium` is more accurate (German too)
+at about three times the CPU time and memory. Give the service the cores and
+memory the model needs (`whisper.resources` on Helm). For a GPU use the
+`-cuda` tag of the same version: in Compose override the `whisper` service's
+`image` and reserve the device (`deploy.resources.reservations.devices` with
+`driver: nvidia`, `capabilities: [gpu]`); on Helm set
+`images.whisper.tag=0.8.3-cuda` and
+`whisper.resources.limits."nvidia.com/gpu"=1` on a cluster with the NVIDIA
+device plugin. A GPU makes the larger models (`medium`, `large-v3`) fast.
+
 ## Prebuilt agent runtime images
 
 The sandbox images for oc8's agent runtimes are published to GitHub Container
@@ -788,19 +826,56 @@ OpenAI and OpenAI-compatible providers can serve speech
 (`/audio/transcriptions`, `/audio/speech`). Reading an answer with
 restricted content aloud requires a read-aloud model whose locality is
 *local* (a speech server you run yourself); dictation is the person's own
-words and goes to the dictation model in any chat. Audio is not stored.
+words and goes to the dictation model in any chat. The self-hosted Whisper
+(see *Local transcription (Whisper)*) is a dictation model that needs no key.
+Recorded dictation and messenger voice messages are not stored; an audio file
+attached to a chat is stored like any attachment, and its transcript becomes
+the file's text.
 
 Speech cost shows 0 (usage is recorded in platform units -- seconds and
 characters -- not tokens). Spend is bounded per member per day: dictation
 minutes and read-aloud characters, set in Settings → Speech (defaults 60
-minutes and 200 000 characters; 0 switches the feature off for members). The
-dictation allowance bounds upload **bytes** per day (the minutes times
-16 kbit/s); real audio time can exceed it by the ratio of 16 kbit/s to the
-recording's actual bitrate -- about 2.7x for constant low-bitrate Opus, up to
-about 50x for mostly silent recordings (variable bitrate with silence
-suppression). Admins can lower the daily cap or switch dictation off (0). A
-transcription whose reported duration is more than 10x its reservation is
-audited as `chat.audio.allowance_overshoot`. One upload is at most 12 MB.
+minutes and 200 000 characters; 0 switches the feature off for members).
+Dictation minutes are charged by the duration the transcriber reports.
+Before the call a reservation is taken: the duration the recording's own
+header states (WAV, MP4/M4A, FLAC, MP3, Ogg Opus, WebM) when it holds
+together -- never less than the size at the format's highest plausible
+bitrate -- else the size at 16 kbit/s, and never less than a duration the
+messaging platform reports. After the call the reservation is settled to the
+reported duration: a shorter recording gets the difference back, a longer one
+is charged the rest. A transcriber that reports no duration is charged the
+largest of the size at 16 kbit/s, the header's and the platform's duration.
+One transcription per member runs at a time (a second is refused until the
+first is done; the slot is a Redis key that expires after 330 s if a worker
+dies, and Redis being unreachable refuses dictation), so a recording whose header claims less than it holds
+overshoots the day by at most one recording; a transcription whose reported
+duration is more than 10x its reservation is audited as
+`<origin>.audio.allowance_overshoot` (origin `chat`, `channel` or
+`attachment`).
+
+A credit is booked at its reservation's timestamp -- up to a few minutes in
+the past -- so it counts on the day it was reserved; charges and tokens are
+booked when they are made. In the usage export a credit is a row with a
+negative `platformUnits`; totals per day stay non-negative. One recording is
+at most 25 MB.
+
+Voice messages sent to a messenger channel are transcribed by the `worker`
+service in the background (stream `oc8:channel-voice:stream`); the webhook
+answers the platform at once. Each worker process takes one voice message at
+a time by default, and one can take up to five minutes, so others wait behind
+it. Run more worker replicas, or set `OC8_VOICE_WORKER_CONCURRENCY` (default
+1) to let one process take several at once (in `.env` for Docker Compose,
+under `oc8.extraEnv` for Helm). The setting governs both streams the worker
+transcribes: messenger voice messages (`oc8:channel-voice:stream`) and audio
+files uploaded to a chat (`oc8:attachment-audio:stream`), each with that many
+consumers. A member still has one transcription at a time: a second voice
+message from the same person while the first is being transcribed is refused
+with "send it again".
+
+An audio file whose transcription job was lost (a crash between the upload
+and its queueing, a Redis restart without persistence) is marked failed by
+the worker's housekeeping once it has been transcribing for an hour; its chip
+stops asking after ten minutes and says to reload later.
 
 ## Decision models
 
@@ -983,6 +1058,59 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.60.0:** voice input everywhere. Migration 0161; the
+  Helm chart gains an optional Whisper deployment (chart 0.16.0,
+  `appVersion` 0.60.0, off by default). Rebuild the backend and the worker.
+  - **Self-hosted transcription (optional):** the `whisper` service runs
+    behind the Compose profile `speech`. Set `COMPOSE_PROFILES=speech` **and**
+    `OC8_SPEECH_LOCAL_URL=http://whisper:8000/v1` by hand in `.env` (Compose
+    cannot tell the backend that a profile runs), and optionally
+    `OC8_WHISPER_MODEL` (default `Systran/faster-whisper-small`). On Helm set
+    `whisper.enabled=true`; the URL is set for you. The first start downloads
+    the model, so it can take minutes before the service is healthy. It runs
+    on a CPU by default; see *Local transcription (Whisper)* for the GPU
+    image. Organisations then pick **Local transcription (Whisper)** under
+    Settings → Speech. Without it, nothing changes.
+  - **Migration 0161:** `file_attachment.index_status` also allows
+    `transcribing` (an audio chat file's transcription is running) and `done`
+    (its transcript is the file's text); no new column. A downgrade hands a
+    transcribed file over as inline text. Audio files (mp3,
+    m4a/mp4, wav, flac, ogg/opus, webm, aac, amr; at most 25 MB) are now
+    accepted as chat attachments and transcribed in the background by the
+    worker.
+  - **Messenger voice:** a linked member's voice message on Telegram or
+    WhatsApp is transcribed by the `worker` service and echoed back as
+    "🎤 <text>" before the Assistant answers; WhatsApp also takes typed
+    messages to the Assistant now. Strangers' voice messages are never
+    downloaded. `OC8_VOICE_WORKER_CONCURRENCY` (default 1) sets how many voice
+    messages, and as many chat audio files, one worker process transcribes at
+    once (`.env` for Docker Compose, `oc8.extraEnv` for Helm).
+  - **Metering by real duration:** every transcription -- dictation, audio
+    files, voice messages -- counts against the member's daily dictation
+    minutes by the duration the transcriber reports (the recording cap rises
+    from 12 MB to 25 MB). A reservation taken before the call is settled
+    afterwards, so the usage export now has **credit rows**: a negative
+    `platformUnits`, booked back-dated at the reservation's timestamp (up to a
+    few minutes in the past) so it lands on the day it was reserved. Daily
+    totals stay non-negative; a script that sums usage rows must not assume
+    every row is positive.
+  - **Accepted residual:** a recording whose header claims less than it holds
+    can overshoot a member's daily minutes once -- by at most one recording,
+    since one transcription per member runs at a time -- and is audited as
+    `<origin>.audio.allowance_overshoot`.
+  - **New audit actions:** `attachment.audio.transcribed`,
+    `channel.audio.transcribed`, and `attachment.`/`channel.` variants of
+    `audio.allowance_overshoot`; `chat.audio.transcribed` stays.
+  - **Capas:** `telegram_approvals` 1.3.0 and `whatsapp_approvals` 1.2.0
+    (voice; WhatsApp chat); the new first-party `local_whisper_provider`.
+  - **Refresh the capas tree:** capas are not baked into the image. Update
+    the `capas/` folder the backend and worker read (`OC8_CAPAS_PATH`) to this
+    release before restarting them -- with Docker Compose a `git pull` does it
+    for the bundled `./capas` mount; with Helm refresh what
+    `backend.capas.hostPath` or the capas PVC holds; a hand-mounted folder
+    must be copied over. Without it `local_whisper_provider` is missing (no
+    local transcription is offered) and Telegram and WhatsApp keep their old
+    capas, which cannot fetch voice messages.
 - **Upgrading to 0.59.1:** the phone composer rests on the keyboard. No
   migration, and the Helm chart's values are unchanged (chart 0.15.0,
   `appVersion` 0.59.1).

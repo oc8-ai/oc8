@@ -53,6 +53,12 @@ def _kek(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _redis(redis_url: str) -> str:
+    """A member's transcription slot is a Redis key (`speech._one_at_a_time`)."""
+    return redis_url
+
+
 class _FakeAudioServer:
     """Stands in for `httpx.AsyncClient.send`: an OpenAI-compatible server's
     two audio endpoints. Remembers every request it was sent."""
@@ -705,7 +711,7 @@ async def test_a_longer_reported_duration_is_added_to_the_reservation(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reservation is the size estimate; when the provider reports more
-    seconds, the difference is appended -- never less, never refunded."""
+    seconds, the difference is appended."""
     _FakeAudioServer(transcript={"text": "ok", "duration": 40.2}).install(monkeypatch)
     tenant = uuid.uuid4()
     audio = b"x" * (2_000 * 10)
@@ -719,9 +725,11 @@ async def test_a_longer_reported_duration_is_added_to_the_reservation(
     assert sorted(r.platform_units for r in rows) == [10, 31]
 
 
-async def test_a_shorter_reported_duration_refunds_nothing(
+async def test_a_shorter_reported_duration_is_settled_to_it(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Dictation is charged the duration Whisper reports: the unused part of
+    the reservation is credited back, as an appended row."""
     _FakeAudioServer(transcript={"text": "ok", "duration": 2.0}).install(monkeypatch)
     tenant = uuid.uuid4()
     audio = b"x" * (2_000 * 10)
@@ -731,7 +739,8 @@ async def test_a_shorter_reported_duration_refunds_nothing(
             db, tenant_id=tenant, audio=audio, content_type="audio/webm", language=None
         )
         rows = await _usage(db, tenant)
-    assert [r.platform_units for r in rows] == [10]
+    assert sorted(r.platform_units for r in rows) == [-8, 10]
+    assert sum(r.platform_units for r in rows) == 2
 
 
 async def test_verbose_json_is_asked_first_for_the_duration(
@@ -863,13 +872,15 @@ async def test_a_zero_allowance_switches_the_feature_off(
 async def test_parallel_dictations_cannot_overshoot_the_allowance(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reserve-then-call under a per-member lock: five at once against an
-    allowance that fits two -- two pass, three are refused."""
+    """Reserve-then-call under a per-member lock, one call at a time: five at
+    once against an allowance that fits two -- at most two pass, the rest are
+    refused."""
     import asyncio
 
     from oc8.modelrouter.speech import SpeechAllowanceUsedUp
 
-    server = _FakeAudioServer(transcript={"text": "ok", "duration": 1.0}).install(monkeypatch)
+    # Each really is 30 s, so no settlement credit races the refusals.
+    server = _FakeAudioServer(transcript={"text": "ok", "duration": 30.0}).install(monkeypatch)
     tenant, member = uuid.uuid4(), uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=1)
     audio = b"x" * (2_000 * 30)
@@ -890,8 +901,11 @@ async def test_parallel_dictations_cannot_overshoot_the_allowance(
             return "ok"
 
     outcomes = await asyncio.gather(*(one() for _ in range(5)))
-    assert sorted(outcomes) == ["ok", "ok", "refused", "refused", "refused"]
-    assert len(server.requests) == 2
+    # The day fits two; one member runs one at a time, so the rest are
+    # refused for the allowance or for the transcription already running.
+    passed = outcomes.count("ok")
+    assert 1 <= passed <= 2
+    assert len(server.requests) == passed
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
     assert sum(r.platform_units for r in rows) <= 60
@@ -916,3 +930,54 @@ async def test_speakable_is_linear_on_adversarial_markdown() -> None:
         start = time.perf_counter()
         speakable(text)
         assert time.perf_counter() - start < 0.2, text[:20]
+
+
+# ------------------------------------------------ a refusal by the provider
+
+
+def _refusing(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    async def send(client: Any, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        await request.aread()
+        return httpx.Response(
+            status, json={"error": {"message": "Invalid file format."}}, request=request
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+
+async def test_a_provider_refusal_credits_the_reservation_back(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 4xx (an unsupported format: aac or amr on OpenAI's Whisper) means the
+    provider did no work: the member does not pay for audio it rejected. The
+    credit is booked at the reservation's timestamp, like any credit."""
+    _refusing(monkeypatch, 400)
+    tenant = uuid.uuid4()
+    audio = b"x" * (2_000 * 10)
+    async with app_session(tenant) as db:
+        await _tenant(db, tenant)
+        with pytest.raises(httpx.HTTPStatusError):
+            await transcribe(
+                db, tenant_id=tenant, audio=audio, content_type="audio/aac", language=None
+            )
+        rows = await _usage(db, tenant)
+    assert sorted(r.platform_units for r in rows) == [-10, 10]
+    assert len({r.ts for r in rows}) == 1
+
+
+@pytest.mark.parametrize("status", [500, 503])
+async def test_a_provider_failure_keeps_the_reservation(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A 5xx may come after the work was done: the reservation stands."""
+    _refusing(monkeypatch, status)
+    tenant = uuid.uuid4()
+    audio = b"x" * (2_000 * 10)
+    async with app_session(tenant) as db:
+        await _tenant(db, tenant)
+        with pytest.raises(httpx.HTTPStatusError):
+            await transcribe(
+                db, tenant_id=tenant, audio=audio, content_type="audio/webm", language=None
+            )
+        rows = await _usage(db, tenant)
+    assert [r.platform_units for r in rows] == [10]

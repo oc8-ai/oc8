@@ -114,6 +114,31 @@ into one message.
   200 000 characters.
 - Deleting a file, or the whole chat, erases its indexed content.
 
+### Audio files
+
+An audio file (MP3, M4A/MP4, WAV, FLAC, Ogg/Opus, WebM, AAC, AMR; at most
+25 MB) attached to a chat is **transcribed in the background**, and Copilot
+reads its transcript like the text of any other file.
+
+- Its chip says **Transcribing…** until the transcript is there. A message
+  sent meanwhile waits a little for it; Copilot says when it is not ready yet.
+  After ten minutes the chip stops checking and says **Still transcribing —
+  reload later**; a transcription that got lost is marked failed within an
+  hour.
+- If it cannot be transcribed, the file stays attached and its chip says why:
+  no speech recognised, no speech model set up, transcription not available
+  right now, longer than your minutes left for today, another transcription
+  of yours still running (upload it again), too large, or not an audio format
+  that can be transcribed.
+- In a chat with the **Assistant** (Copilot), a recording in which you
+  **speak a password or other credential value** is treated like a typed one:
+  the transcript is not stored, the chip says "This recording contains a
+  secret, so its transcript was not kept", and a message sending it is
+  refused. In a chat with any other agent the transcript is passed on like
+  the text of a document, as an attached file's text always is.
+- The transcription counts against your daily dictation minutes, by the
+  recording's real length.
+
 ## Formulas and diagrams
 
 Answers can hold math and diagrams, rendered in the chat:
@@ -324,21 +349,64 @@ Admins set the provider under Settings → **Web search** (see
 
 Shown only when your admin set up speech models (Settings → **Speech**).
 
-- **Dictation:** the microphone button (**Dictate a message**) records; press
-  it again to stop. The words are **inserted** into the message box for you to
-  read over — never sent on their own. A recording stops after 10 minutes, with
-  a countdown in the last 30 seconds; recordings over 12 MB are refused.
-  Dictation is your own words, so it also works in a chat with restricted
-  content.
+- **Dictation:** the microphone button (**Dictate a message**) opens the
+  **recording bar** in place of the message box and its row:
+  - **✕** discards the recording (Esc does the same);
+  - in the middle, a **live waveform** of your voice and the clock (with
+    reduced motion, a quiet level meter instead);
+  - **■** stops and puts the words **into the message box**, after what is
+    already there, for you to read over;
+  - **↑** stops and **sends** them straight away (Enter does the same), with
+    what the box already held and any attached files — the same send as the
+    Send button. If that send is not possible (a file is still uploading,
+    or the chat cannot take a message now) **↑** is not offered; if it is
+    refused, the words stay in the box.
+
+  While the words are being turned into text the bar says **Transcribing …**.
+  A recording stops after 10 minutes, with a countdown in the last 30 seconds;
+  recordings over 25 MB are refused. Dictation is your own words, so it also
+  works in a chat with restricted content.
 - **Read aloud:** the speaker button under an answer reads it; press again to
   stop. An answer with restricted content can only be read aloud when the
   read-aloud model is a local one; otherwise the button is disabled and says
   why. Very long answers (over 20 000 characters of text) cannot be read aloud.
 - **Daily limits:** each person has a daily allowance of dictation minutes
-  and read-aloud characters, set by the admin. When it is used up, oc8 says
-  so. Dictation is counted by the size of the recording, so a recording with a
-  lot of silence can use up more than its actual length.
-- Audio is not stored.
+  and read-aloud characters, set by the admin. The minutes count everything
+  you have transcribed — dictation, audio files, voice messages from Telegram
+  or WhatsApp — by the recording's **real length**. When they are used up, oc8
+  says so; they renew at midnight. You have one transcription running at a
+  time: a second one started meanwhile is refused.
+- Recorded dictation and voice messages are not stored; an audio file you
+  attach is stored like any other file.
+
+### Voice messages on Telegram and WhatsApp
+
+When your organisation runs the Telegram or WhatsApp approval channel and you
+have linked your account there, you can also **write or speak to the
+Assistant** in that chat:
+
+- A **voice message** is turned into text, and the words come back to you as
+  **🎤 your words**, so you can see what was understood. The Assistant then
+  answers them like a typed message.
+- Only **linked members** are heard: oc8 does not even download a voice
+  message from someone who has not linked their account. A total stranger
+  gets no reply at all; only a sender whose account was linked before (and
+  has since been unlinked) gets the usual refusal.
+- A linked member also needs a **role that allows the Assistant**; a member
+  whose role does not (or who has no role) is refused on the channel, for
+  typed and spoken messages alike.
+- A **one-word** message ("Thanks", "Hallo") from a linked member reaches the
+  Assistant too; it is no longer taken for a link code.
+- A voice message that cannot be turned into text gets a short reply instead
+  of an answer: no speech model is set up, your minutes for today are used
+  up, another voice message of yours is still being transcribed ("send this
+  one again when it is done"), no speech was heard, transcription is not
+  available right now, or it is too long ("send a shorter one"; Telegram
+  hands over at most 20 MB).
+- A voice message that contains a password or other credential **value** is
+  refused like a typed one (see [Credentials are refused](#credentials-are-refused)),
+  and the words are not echoed. This applies because the channel talks to
+  the Assistant, the same rule as for its typed messages.
 
 ## Temporary chat
 

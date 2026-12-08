@@ -94,6 +94,16 @@ app.kubernetes.io/component: {{ .component }}
 {{- end }}
 {{- end }}
 
+{{- define "oc8.speechLocalUrl" -}}
+{{- if .Values.oc8.speechLocalUrl }}
+{{- .Values.oc8.speechLocalUrl }}
+{{- else if .Values.whisper.enabled }}
+{{- printf "http://%s-whisper:8000/v1" (include "oc8.fullname" .) }}
+{{- else }}
+{{- "" }}
+{{- end }}
+{{- end }}
+
 {{- define "oc8.backendEnv" -}}
 - name: OC8_ENV
   value: {{ .Values.oc8.env | quote }}
@@ -218,6 +228,13 @@ app.kubernetes.io/component: {{ .component }}
 {{- if $ollamaUrl }}
 - name: OC8_OLLAMA_BASE_URL
   value: {{ $ollamaUrl | quote }}
+{{- end }}
+{{- $speechLocalUrl := include "oc8.speechLocalUrl" . }}
+{{- if $speechLocalUrl }}
+- name: OC8_SPEECH_LOCAL_URL
+  value: {{ $speechLocalUrl | quote }}
+- name: OC8_SPEECH_LOCAL_MODEL
+  value: {{ .Values.whisper.model | quote }}
 {{- end }}
 {{- if .Values.oc8.defaultEmbeddingModel }}
 - name: OC8_DEFAULT_EMBEDDING_MODEL

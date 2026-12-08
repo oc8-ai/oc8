@@ -1,0 +1,18 @@
+{
+  "update_id": 912345679,
+  "message": {
+    "message_id": 4712,
+    "from": {"id": 123456789, "is_bot": false, "first_name": "Nora", "language_code": "de"},
+    "chat": {"id": 123456789, "first_name": "Nora", "type": "private"},
+    "date": 1765190460,
+    "audio": {
+      "duration": 183,
+      "file_name": "Besprechung.m4a",
+      "mime_type": "audio/x-m4a",
+      "title": "Besprechung",
+      "file_id": "CQACAgIAAxkBAAIBaGdBdWRpb0ZpbGU",
+      "file_unique_id": "AgADQXVkaW8",
+      "file_size": 2930412
+    }
+  }
+}

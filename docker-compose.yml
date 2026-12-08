@@ -1,7 +1,7 @@
 # Full-stack oc8 for a test server. See docs/DEPLOY.md.
 # Core: postgres, redis, migrate (one-shot), backend, worker, ingestion-worker,
 # scheduler, frontend, caddy, searxng (web search). Optional: ollama (profile:
-# ollama).
+# ollama), whisper (profile: speech; self-hosted speech to text).
 #
 # Every long-running service carries `restart: unless-stopped`; only `migrate`
 # does not, because a one-shot job that has already run must not run again.
@@ -114,6 +114,16 @@ x-backend-env: &backend-env
   OC8_OLLAMA_EMBEDDING_KEEP_ALIVE: ${OC8_OLLAMA_EMBEDDING_KEEP_ALIVE:-30m}
   OC8_DEFAULT_EMBEDDING_MODEL: ${OC8_DEFAULT_EMBEDDING_MODEL:-nomic-embed-text}
   OC8_LOCAL_EMBEDDING_MODEL: ${OC8_LOCAL_EMBEDDING_MODEL:-nomic-embed-text}
+  # The bundled Whisper server (profile `speech`). Compose cannot tell whether a
+  # profile runs, so set OC8_SPEECH_LOCAL_URL=http://whisper:8000/v1 in .env
+  # together with COMPOSE_PROFILES=speech; empty, no organisation is offered
+  # local transcription. The model name must be the one the server loads.
+  OC8_SPEECH_LOCAL_URL: ${OC8_SPEECH_LOCAL_URL:-}
+  OC8_SPEECH_LOCAL_MODEL: ${OC8_WHISPER_MODEL:-Systran/faster-whisper-small}
+  # How many voice messages (stream oc8:channel-voice:stream) and, as many
+  # again, chat audio files (oc8:attachment-audio:stream) one worker process
+  # transcribes at once; each can take up to five minutes.
+  OC8_VOICE_WORKER_CONCURRENCY: ${OC8_VOICE_WORKER_CONCURRENCY:-1}
   OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
   # Plugin folders (§13). WORKDIR is /app, so this matches the ./capas
   # bind mount on the backend and worker services below.
@@ -539,6 +549,43 @@ services:
     # CPU-only by default. For GPU, add a deploy.resources.reservations.devices
     # block per the ollama docs.
 
+  # Self-hosted speech to text: speaches, an OpenAI-compatible faster-whisper
+  # server (POST /v1/audio/transcriptions, verbose_json, VAD filter on by
+  # default). Offered to every organisation as "Local transcription (Whisper)"
+  # once OC8_SPEECH_LOCAL_URL points at it (see the backend env above). No port
+  # is published: only the backend and the workers reach it. speaches serves
+  # only models already in its cache, so the start downloads OC8_WHISPER_MODEL
+  # into the named volume first (a no-op once it is there), then serves it.
+  # CPU-only; the -cuda image tag runs on a GPU.
+  whisper:
+    restart: unless-stopped
+    profiles: ["speech"]
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
+    environment:
+      OC8_WHISPER_MODEL: ${OC8_WHISPER_MODEL:-Systran/faster-whisper-small}
+      # Keep the model loaded: unloading after five idle minutes makes the
+      # next dictation wait for the load.
+      WHISPER__TTL: "-1"
+      WHISPER__COMPUTE_TYPE: int8
+      ENABLE_UI: "false"
+      LOG_LEVEL: info
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        python -c "import os, huggingface_hub;
+        huggingface_hub.snapshot_download(os.environ['OC8_WHISPER_MODEL'])"
+        && exec uvicorn --factory speaches.main:create_app
+    volumes:
+      - oc8-whisper:/home/ubuntu/.cache/huggingface/hub
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # The first start downloads the model before it serves anything.
+      start_period: 15m
+
 networks:
   default:
   # Where agent containers live. `internal` means no route off the host: they can
@@ -565,4 +612,5 @@ volumes:
   oc8-caddy-data:
   oc8-caddy-config:
   oc8-ollama:
+  oc8-whisper:
   oc8-miniodata:

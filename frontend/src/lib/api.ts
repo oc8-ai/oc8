@@ -674,6 +674,13 @@ export interface FileAttachmentDTO {
   sizeBytes: number;
   isImage: boolean;
   createdAt: string;
+  /** An audio chat file's transcription (null/absent for any other file):
+   *  it runs in the background after the upload. */
+  transcription?: "transcribing" | "done" | "failed" | null;
+  /** Why a failed one has no transcript: a code the chip words itself, and
+   *  the server's own sentence as the fallback. */
+  transcriptionNoteCode?: string | null;
+  transcriptionNote?: string | null;
 }
 
 /** Mirrors `_MAX_BYTES` in `backend/src/oc8/api/v1/files.py`. The server's
@@ -699,6 +706,27 @@ export const ATTACHMENT_CONTENT_TYPES = [
   "image/jpeg",
   "image/gif",
   "image/webp",
+  // Audio, transcribed after the upload (`AUDIO_CONTENT_TYPES`). No video:
+  // an .mp4 or .webm a browser calls video/* is refused; one it calls audio/*
+  // or gives no type is taken.
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/m4a",
+  "audio/ogg",
+  "audio/webm",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/wave",
+  "audio/flac",
+  "audio/x-flac",
+  "audio/aac",
+  "audio/amr",
+  // Other names for the same types; the server stores the canonical one.
+  "audio/opus",
+  "audio/x-aac",
+  "audio/vnd.wave",
 ] as const;
 
 export const ATTACHMENT_EXTENSIONS = [
@@ -714,6 +742,19 @@ export const ATTACHMENT_EXTENSIONS = [
   ".jpeg",
   ".gif",
   ".webp",
+  ".mp3",
+  ".m4a",
+  ".ogg",
+  ".oga",
+  ".opus",
+  ".wav",
+  ".flac",
+  ".aac",
+  ".amr",
+  // A browser's own recordings; a declared video/* type is still refused.
+  ".mp4",
+  ".webm",
+  ".weba",
 ] as const;
 
 /** For `<input type="file" accept>`. */
@@ -722,10 +763,13 @@ export const ATTACHMENT_ACCEPT = [...ATTACHMENT_EXTENSIONS, ...ATTACHMENT_CONTEN
 /** Whether `file` is a type the chat accepts. A declared MIME type decides
  * when there is one the browser knows; otherwise the extension does (some
  * systems report `.md` or `.csv` with an empty or generic type). */
+/** Types a browser sends when it does not know: the extension decides. */
+const GENERIC_TYPES = ["application/octet-stream", "binary/octet-stream"];
+
 export function isAllowedAttachment(file: { name: string; type: string }): boolean {
   const type = file.type.toLowerCase();
   if ((ATTACHMENT_CONTENT_TYPES as readonly string[]).includes(type)) return true;
-  if (type && type !== "application/octet-stream") return false;
+  if (type && !GENERIC_TYPES.includes(type)) return false;
   const dot = file.name.lastIndexOf(".");
   const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
   return (ATTACHMENT_EXTENSIONS as readonly string[]).includes(ext);
@@ -745,6 +789,12 @@ export async function uploadChatAttachment(
   });
   if (!res.ok) throw await toError(res);
   return (await res.json()) as FileAttachmentDTO;
+}
+
+/** A file's metadata without its bytes (GET /files/{id}/status): what an
+ *  audio file's chip polls while it is transcribed. */
+export function fetchAttachmentStatus(id: string): Promise<FileAttachmentDTO> {
+  return api.get<FileAttachmentDTO>(`/files/${id}/status`);
 }
 
 /** One dictation (POST /chat/audio/transcribe): the text is for the composer,

@@ -44,6 +44,6 @@ def test_index_status_is_checked(pg_url: str) -> None:
                 "INSERT INTO file_attachment (id, tenant_id, owner_type, owner_id, bucket_key, "
                 "filename, content_type, size_bytes, is_image, index_status, created_at, "
                 "updated_at) VALUES (%s, %s, 'chat_message', %s, %s, 'f.txt', 'text/plain', 1, "
-                "false, 'done', now(), now())",
+                "false, 'bogus', now(), now())",
                 (uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4().hex),
             )

@@ -100,9 +100,16 @@ Pick a **Dictation model** and a **Read-aloud model** (speech models are added
 under [Models](models.md); **None** switches that half off), and the daily
 allowance per member: **Dictation minutes per day** (default 60) and
 **Read-aloud characters per day** (default 200 000). 0 switches it off for
-members. Dictation is counted by upload size, so recordings with a lot of
-silence can exceed the minutes. Speech usage shows as 0 in [Costs](costs.md)
-for now.
+members. The minutes cover every transcription — dictation in the chat, audio
+files and voice messages from Telegram or WhatsApp — and are counted by the
+recording's real length, not its size. Speech usage shows as 0 in
+[Costs](costs.md) for now.
+
+When your operator runs oc8's own speech-to-text server (see
+[DEPLOY](../../DEPLOY.md#local-transcription-whisper)), the **Dictation model**
+list offers **Local transcription (Whisper)**. It needs no API key and keeps
+the audio on your own servers; choosing it is all there is to set up. Its
+minutes count like those of any other provider.
 
 ## What you do here
 

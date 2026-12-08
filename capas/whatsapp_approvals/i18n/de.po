@@ -5,8 +5,8 @@ msgstr "Content-Type: text/plain; charset=UTF-8\n"
 msgid "Link WhatsApp"
 msgstr "WhatsApp verbinden"
 
-msgid "Receive approvals on WhatsApp and decide right there"
-msgstr "Freigaben auf WhatsApp erhalten und dort entscheiden"
+msgid "Receive approvals on WhatsApp and chat with the Assistant by text and voice"
+msgstr "Freigaben auf WhatsApp erhalten und mit dem Assistenten schreiben oder sprechen"
 
 msgid "Connect WhatsApp"
 msgstr "WhatsApp verbinden"

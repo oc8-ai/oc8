@@ -76,6 +76,19 @@ helm upgrade --install oc8 ./deploy/helm/oc8 \
 
 Then pull a model into the Ollama pod and select it in **Settings → Models**.
 
+### Local transcription (Whisper)
+
+```bash
+helm upgrade --install oc8 ./deploy/helm/oc8 \
+  ... \
+  --set whisper.enabled=true
+```
+
+Runs a speaches (faster-whisper) server inside the cluster and points the
+backend at it. Every organisation can then pick **Local transcription
+(Whisper)** under **Settings → Speech**, without an API key. The model
+(`whisper.model`) is downloaded into a volume on first start.
+
 ### Agent sandboxes (Docker-out-of-Docker)
 
 Off by default. Enabling mounts the container runtime socket — **root-equivalent**
@@ -100,6 +113,7 @@ oc8:
 | `caddy.service.type` | `LoadBalancer` (default), `NodePort`, or `ClusterIP` |
 | `ingress.enabled` | Use Ingress instead of Caddy (set `caddy.enabled: false`) |
 | `ollama.enabled` | Bundled Ollama StatefulSet |
+| `whisper.enabled` | Bundled Whisper server for keyless local transcription; `whisper.model` picks the model |
 | `oc8.sandboxUser` | User the isolated runtime runs as; `1000:1000` for the `agent-isolated` images |
 | `oc8.agentRuntime.*` | Isolated runtime image, `memLimit`, `cpuLimit`, `pidsLimit`, `features` (empty = backend defaults) |
 | `oc8.extraEnv` | Extra `OC8_*` environment variables for every backend process |

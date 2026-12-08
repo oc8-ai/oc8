@@ -33,9 +33,18 @@ _EMBED_TIMEOUT_S = 60.0
 class OpenAICompatibleAdapter:
     provider = "openai_compatible"
 
-    def __init__(self, base_url: str, api_key: str = "") -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str = "",
+        *,
+        transcription_fields: dict[str, str] | None = None,
+    ) -> None:
+        """`transcription_fields`: extra form fields for `/audio/transcriptions`
+        that only this server takes (the platform's Whisper: `vad_filter`)."""
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
+        self._transcription_fields = dict(transcription_fields or {})
 
     @property
     def base_url(self) -> str:
@@ -102,6 +111,7 @@ class OpenAICompatibleAdapter:
             model=model,
             content_type=content_type,
             language=language,
+            extra_fields=self._transcription_fields,
         )
 
     async def open_speech(

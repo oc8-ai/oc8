@@ -33,6 +33,10 @@ images:
     repository: ollama/ollama
     tag: latest
     pullPolicy: IfNotPresent
+  whisper:
+    repository: ghcr.io/speaches-ai/speaches
+    tag: 0.8.3-cpu
+    pullPolicy: IfNotPresent
 
 # --- Required secrets (generate before install) ---
 #   openssl rand -hex 32
@@ -106,6 +110,9 @@ oc8:
     retentionDays: 0
 
   ollamaBaseUrl: "" # set automatically when ollama.enabled=true
+  # The platform's Whisper server; set automatically when whisper.enabled=true.
+  # Set, every organisation is offered "Local transcription (Whisper)".
+  speechLocalUrl: ""
   # Embedding model for new knowledge bases and for memory. Empty keeps the
   # backend default (nomic-embed-text on Ollama). Any `<provider>/<model>`
   # whose provider can embed (OpenAI-compatible) works too; each organisation
@@ -226,6 +233,17 @@ ollama:
   enabled: false
   storage: 20Gi
   storageClassName: ""
+
+# Self-hosted speech to text (speaches, OpenAI-compatible faster-whisper).
+whisper:
+  enabled: false
+  # A faster-whisper (CTranslate2) model from Hugging Face, downloaded into the
+  # volume on first start. small is multilingual and fast enough on a CPU;
+  # Systran/faster-whisper-medium is more accurate at ~3x the CPU and memory.
+  model: Systran/faster-whisper-small
+  storage: 5Gi
+  storageClassName: ""
+  resources: {}
 
 serviceAccount:
   create: true

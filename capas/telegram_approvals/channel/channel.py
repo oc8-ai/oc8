@@ -29,6 +29,8 @@ import httpx
 
 from oc8.channels.notice import (
     ApprovalNotice,
+    ChannelAudioRef,
+    ChannelAudioTooLarge,
     ChannelCapabilities,
     ChannelDecision,
     ChannelFreeText,
@@ -50,6 +52,14 @@ _MAX_CALLBACK = 64
 #: a shortened question an approver can act on beats a message that never
 #: arrives, and the full text is one tap away in oc8.
 _MAX_TEXT = 4096
+
+#: The Bot API's own download limit: `getFile` refuses a bigger file.
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+
+#: A voice note is always Opus in Ogg; an audio file without a type is
+#: Telegram's "music", most often an mp3.
+_VOICE_MIME = "audio/ogg"
+_AUDIO_MIME = "audio/mpeg"
 
 
 def _escape(text: str) -> str:
@@ -228,6 +238,97 @@ def link_code_from_update(update: dict[str, Any]) -> tuple[str, str] | None:
     return text, str(sender)
 
 
+def _positive(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def audio_from_update(update: dict[str, Any]) -> ChannelFreeText | None:
+    """A `voice` or `audio` message -> free text with no words and a reference
+    to its audio, or None. Downloads nothing: core fetches the audio later,
+    and only for a linked member.
+
+    `duration` is what the sender's app stated, passed on as it is (core
+    treats it as a hint). The message id is unique only within its chat, so
+    the chat id is part of it."""
+    message = update.get("message")
+    if not isinstance(message, dict):
+        return None
+    sender = _sender_id(message)
+    if sender is None:
+        return None
+    voice = message.get("voice")
+    audio = message.get("audio")
+    if isinstance(voice, dict):
+        media, mime = voice, _VOICE_MIME
+    elif isinstance(audio, dict):
+        media = audio
+        mime = str(audio.get("mime_type") or "").strip() or _AUDIO_MIME
+    else:
+        return None
+    file_id = str(media.get("file_id") or "")
+    if not file_id:
+        return None
+    chat = message.get("chat")
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    message_id = message.get("message_id")
+    duration = media.get("duration")
+    return ChannelFreeText(
+        text="",
+        external_id=str(sender),
+        external_message_id=(
+            f"{chat_id if chat_id is not None else sender}:{message_id}"
+            if message_id is not None
+            else None
+        ),
+        audio_ref=ChannelAudioRef(
+            file_id=file_id,
+            mime=mime,
+            duration_s=(
+                duration
+                if isinstance(duration, int | float) and not isinstance(duration, bool)
+                else None
+            ),
+            size=_positive(media.get("file_size")),
+        ),
+    )
+
+
+class TelegramApiError(RuntimeError):
+    """A failed Bot API call: the method and what went wrong, never the URL."""
+
+    def __init__(self, method: str, failure: str, description: str = "") -> None:
+        super().__init__(f"telegram {method} failed: {failure}")
+        self.description = description
+
+
+def _description(response: httpx.Response) -> str:
+    """The Bot API's error text (`{"ok": false, "description": ...}`), lowercased."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    return str(body.get("description") or "").lower() if isinstance(body, dict) else ""
+
+
+async def _download(client: httpx.AsyncClient, url: str, *, limit: int) -> bytes:
+    """GET `url` into memory, refusing past `limit` bytes -- by the stated
+    Content-Length before reading, and by counting while reading, because a
+    stated length is only a claim. Errors never carry the URL: it holds the
+    bot token."""
+    async with client.stream("GET", url) as response:
+        if response.status_code != 200:
+            raise RuntimeError(f"telegram file download failed: HTTP {response.status_code}")
+        stated = response.headers.get("content-length")
+        if stated and stated.isdigit() and int(stated) > limit:
+            raise ChannelAudioTooLarge(f"audio is {stated} bytes, more than {limit}")
+        received = bytearray()
+        async for chunk in response.aiter_bytes():
+            received += chunk
+            if len(received) > limit:
+                raise ChannelAudioTooLarge(f"audio is more than {limit} bytes")
+    return bytes(received)
+
+
 class TelegramChannel:
     """Contributed to core as an `ApprovalChannel`."""
 
@@ -268,6 +369,9 @@ class TelegramChannel:
         if linked is not None:
             code, sender = linked
             return ChannelLink(code=code, external_id=sender)
+        spoken = audio_from_update(dict(update))
+        if spoken is not None:
+            return spoken
         message = dict(update).get("message")
         if not isinstance(message, dict):
             return None
@@ -288,13 +392,59 @@ class TelegramChannel:
         )
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(f"{API}/bot{self._token}/{method}", json=payload)
-        response.raise_for_status()
+        """One Bot API call. A failure is a `TelegramApiError` naming the
+        method and status only, raised `from None`: httpx's own errors quote
+        the URL, which holds the bot token, and callers log with the
+        traceback (`say`, the poll loop)."""
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.post(f"{API}/bot{self._token}/{method}", json=payload)
+        except httpx.HTTPError as exc:
+            raise TelegramApiError(method, type(exc).__name__) from None
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError:
+            raise TelegramApiError(
+                method, f"HTTP {response.status_code}", _description(response)
+            ) from None
         body = response.json()
         if not body.get("ok"):
             raise RuntimeError(f"telegram refused {method}: {body.get('description')}")
         return body.get("result") or {}
+
+    async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes:
+        """The voice message's audio: `getFile`, then the file download.
+
+        Refuses (`ChannelAudioTooLarge`) above `config["max_bytes"]` or the
+        Bot API's 20 MB, before downloading where a size is known (the
+        message's, then getFile's) and by a hard cap on the stream either
+        way. Nothing here logs, and no error names a URL: both carry the bot
+        token."""
+        max_bytes = config.get("max_bytes") or ""
+        limit = MAX_DOWNLOAD_BYTES
+        if max_bytes.isdigit():
+            limit = min(limit, int(max_bytes))
+        if ref.size is not None and ref.size > limit:
+            raise ChannelAudioTooLarge(f"audio is {ref.size} bytes, more than {limit}")
+        try:
+            found = await self._post("getFile", {"file_id": ref.file_id})
+        except TelegramApiError as exc:
+            if "too big" in exc.description:
+                raise ChannelAudioTooLarge("telegram says the file is too big") from None
+            raise
+        size = _positive(found.get("file_size"))
+        if size is not None and size > limit:
+            raise ChannelAudioTooLarge(f"audio is {size} bytes, more than {limit}")
+        file_path = str(found.get("file_path") or "")
+        if not file_path:
+            raise RuntimeError("telegram getFile returned no file path")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as client:
+                return await _download(
+                    client, f"{API}/file/bot{self._token}/{file_path}", limit=limit
+                )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"telegram file download failed: {type(exc).__name__}") from None
 
     async def poll(self, *, offset: int) -> tuple[list[dict[str, Any]], int]:
         """Fetch whatever Telegram has queued since `offset`, for a deployment

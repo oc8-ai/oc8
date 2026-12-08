@@ -210,6 +210,19 @@ def load_plugin(discovered: DiscoveredPlugin) -> bool:
             _outcomes[plugin_id] = False
             return False
 
+    if discovered.trust != "first_party" and any(
+        entry.platform_hosted for entry in contrib.providers.values()
+    ):
+        # A platform-hosted provider reaches every tenant without an install;
+        # only the platform's own capas may offer one.
+        logger.warning(
+            "refusing to load plugin %s: only a first_party plugin may offer a "
+            "platform-hosted model provider",
+            plugin_id,
+        )
+        _outcomes[plugin_id] = False
+        return False
+
     record(contrib)
     _outcomes[plugin_id] = True
     return True

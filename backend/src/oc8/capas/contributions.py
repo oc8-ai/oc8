@@ -133,11 +133,19 @@ class PluginContributions:
         available: object,
         aliases: tuple[str, ...] = (),
         supports_reasoning: bool | Callable[[str], bool] = False,
+        platform_hosted: bool = False,
     ) -> None:
         """A model provider. `supports_reasoning` says whether its models can
         think, for the whole provider or per model name; it prefills a new
         model config's "Can think" switch. A provider whose adapter reads
-        `req.params.reasoning` should declare it (spec 2026-11-11 §6)."""
+        `req.params.reasoning` should declare it (spec 2026-11-11 §6).
+
+        `platform_hosted` marks a service the platform runs for everyone: every
+        tenant may use it while `available`, without installing the capa, and
+        may transcribe with it without a key. The trust boundary is the
+        operator's capas folder (whoever writes there writes the manifest
+        too); within it the loader honours this only for a capa marked
+        `first_party`, so a third-party capa cannot reach every tenant."""
         from oc8.modelrouter.registry import ProviderEntry
 
         if not canonical:
@@ -155,6 +163,7 @@ class PluginContributions:
             factory=factory,  # type: ignore[arg-type]
             available=available,  # type: ignore[arg-type]
             supports_reasoning=supports_reasoning,
+            platform_hosted=bool(platform_hosted),
         )
 
     def add_hook(self, point: str, fn: Callable[..., object]) -> None:

@@ -24,6 +24,7 @@ from oc8 import models as m
 from oc8.credentials.service import create_credential
 from tests.api.test_personal_agent_content import _headers, _http, _subject_uuid, _world
 from tests.conftest import AppSessionFactory
+from tests.modelrouter.test_audio_duration import mp4
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,6 +42,12 @@ def _kek(monkeypatch: pytest.MonkeyPatch) -> None:
         base64.b64encode(bytes(range(32))).decode(),
         raising=False,
     )
+
+
+@pytest.fixture(autouse=True)
+def _redis(redis_url: str) -> str:
+    """Dictation holds the member's transcription slot in Redis."""
+    return redis_url
 
 
 @pytest.fixture
@@ -446,8 +453,7 @@ async def test_dictation_returns_the_text_and_meters_and_audits_without_it(
             .scalars()
             .all()
         )
-        # The reservation (the upload at 16 kbit/s) plus the reported seconds
-        # beyond it: 2.5 s rounded up.
+        # Settled to the reported seconds: 2.5 s rounded up.
         assert sum(r.platform_units for r in rows) == 3
         assert {(r.member_id, r.agent_id) for r in rows} == {(owner, w.personal_agent)}
         assert {(r.provider, r.model) for r in rows} == {("openai_compatible", "whisper-1")}
@@ -513,19 +519,87 @@ async def test_dictation_refuses_what_is_not_audio(
     assert provider == []
 
 
-async def test_dictation_over_12_mb_is_too_large(
+async def test_dictation_over_25_mb_is_too_large(
     app_session: AppSessionFactory, provider: list[httpx.Request]
 ) -> None:
+    """The cap is the attachment cap (and Whisper's own)."""
     async with _http() as http:
         w, *_ = await _speech_world(app_session, http)
         session_id, _ = await _chat(app_session, w.tenant, w.personal_agent, "owner")
         r = await http.post(
             "/api/v1/chat/audio/transcribe",
             headers=_headers(w.tenant, "owner", "member"),
-            **_upload(audio=b"\0" * (12 * 1024 * 1024 + 1), session_id=str(session_id)),
+            **_upload(audio=b"\0" * (25 * 1024 * 1024 + 1), session_id=str(session_id)),
         )
     assert r.status_code == 413, r.text
+    assert "25 MB" in r.json()["detail"]
     assert provider == []
+
+
+async def test_dictation_takes_a_voice_memo_over_12_mb(
+    app_session: AppSessionFactory, provider: list[httpx.Request]
+) -> None:
+    """A 13 MB m4a voice memo was refused under the old 12 MB cap."""
+    async with _http() as http:
+        w, *_ = await _speech_world(app_session, http)
+        session_id, _ = await _chat(app_session, w.tenant, w.personal_agent, "owner")
+        r = await http.post(
+            "/api/v1/chat/audio/transcribe",
+            headers=_headers(w.tenant, "owner", "member"),
+            **_upload(
+                # Reserved by the ten minutes its header states.
+                audio=mp4(600, pad=13 * 1024 * 1024),
+                content_type="audio/x-m4a",
+                session_id=str(session_id),
+            ),
+        )
+    assert r.status_code == 200, r.text
+    [request] = provider
+    assert b'filename="audio.m4a"' in request.content
+
+
+async def test_dictation_of_silence_returns_no_text_and_is_still_audited(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The composer says "no speech was recognized" for an empty text, as
+    before; the call is still charged and audited."""
+    real_send = httpx.AsyncClient.send
+
+    async def send(client: Any, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if request.url.host != "speech.example":
+            return await real_send(client, request, **kwargs)
+        await request.aread()
+        return httpx.Response(200, json={"text": "", "duration": 6.0}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    async with _http() as http:
+        w, *_ = await _speech_world(app_session, http)
+        session_id, _ = await _chat(app_session, w.tenant, w.personal_agent, "owner")
+        r = await http.post(
+            "/api/v1/chat/audio/transcribe",
+            headers=_headers(w.tenant, "owner", "member"),
+            **_upload(session_id=str(session_id)),
+        )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"text": ""}
+    async with app_session(w.tenant) as db:
+        [event] = (
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(m.AuditEvent.action == "chat.audio.transcribed")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        units = await db.scalar(
+            select(func.sum(m.TokenUsageRecord.platform_units)).where(
+                m.TokenUsageRecord.tenant_id == w.tenant
+            )
+        )
+    assert event.resource["no_speech"] is True
+    assert event.resource["chat_session_id"] == str(session_id)
+    assert units == 6
 
 
 async def test_without_a_speech_model_dictation_and_speech_are_not_found(
@@ -874,7 +948,7 @@ async def test_a_bad_language_is_refused(
     assert provider == []
 
 
-async def test_a_chunked_upload_over_12_mb_is_too_large(
+async def test_a_chunked_upload_over_25_mb_is_too_large(
     app_session: AppSessionFactory, provider: list[httpx.Request]
 ) -> None:
     """No Content-Length to refuse up front: the bytes are counted as read."""
@@ -894,7 +968,7 @@ async def test_a_chunked_upload_over_12_mb_is_too_large(
         async def body() -> Any:
             yield head
             chunk = b"\0" * (1024 * 1024)
-            for _ in range(13):
+            for _ in range(26):
                 yield chunk
             yield f"\r\n--{boundary}--\r\n".encode()
 
@@ -1127,12 +1201,25 @@ async def test_the_gateway_refuses_an_agent_pinned_to_a_speech_model(
 
 
 async def test_parallel_dictations_are_reserved_not_raced(
-    app_session: AppSessionFactory, provider: list[httpx.Request]
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Five recordings at once against a day that fits two: two are
-    transcribed, three refused, and the day is not overshot."""
+    """Five recordings at once against a day that fits two: at most two are
+    transcribed (one at a time per member), the rest refused, and the day is
+    not overshot."""
     import asyncio
 
+    provider: list[httpx.Request] = []
+    real_send = httpx.AsyncClient.send
+
+    async def send(client: Any, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if request.url.host != "speech.example":
+            return await real_send(client, request, **kwargs)
+        await request.aread()
+        provider.append(request)
+        # Each really is 30 s, so no settlement credit races the refusals.
+        return httpx.Response(200, json={"text": "ok", "duration": 30.0}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
     async with _http() as http:
         w, _chat_model, stt, tts = await _speech_world(app_session, http)
         r = await http.put(
@@ -1159,8 +1246,12 @@ async def test_parallel_dictations_are_reserved_not_raced(
                 for _ in range(5)
             )
         )
-    assert sorted(r.status_code for r in results) == [200, 200, 429, 429, 429]
-    assert len(provider) == 2
+    # The day fits two; one member runs one at a time, so the rest are
+    # refused (429) for the allowance or the transcription already running.
+    passed = [r.status_code for r in results].count(200)
+    assert 1 <= passed <= 2
+    assert sorted(r.status_code for r in results) == [200] * passed + [429] * (5 - passed)
+    assert len(provider) == passed
     async with app_session(w.tenant) as db:
         units = await db.scalar(
             select(func.sum(m.TokenUsageRecord.platform_units)).where(
@@ -1256,3 +1347,32 @@ async def test_a_duration_far_above_the_reservation_is_audited(
     assert event.resource["reserved_seconds"] == 1
     assert event.resource["reported_seconds"] == pytest.approx(50.0)
     assert _SECRET_WORDS not in str(event.resource)
+
+
+async def test_a_busy_dictation_is_refused_with_a_typed_code(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One transcription per member at a time: the composer tells this 429
+    from a used-up allowance by its code, not by its words."""
+    from oc8.api.v1 import chat_audio
+    from oc8.modelrouter.speech import TranscriptionInProgress
+
+    async def busy(*_args: Any, **_kwargs: Any) -> Any:
+        raise TranscriptionInProgress(
+            "a transcription is already running for you; try again when it is done"
+        )
+
+    monkeypatch.setattr(chat_audio, "transcribe_incoming", busy)
+    async with _http() as http:
+        w, *_ = await _speech_world(app_session, http)
+        session_id, _ = await _chat(app_session, w.tenant, w.personal_agent, "owner")
+        r = await http.post(
+            "/api/v1/chat/audio/transcribe",
+            headers=_headers(w.tenant, "owner", "member"),
+            **_upload(session_id=str(session_id)),
+        )
+    assert r.status_code == 429, r.text
+    assert r.json()["detail"] == {
+        "code": "transcription_in_progress",
+        "message": "a transcription is already running for you; try again when it is done",
+    }

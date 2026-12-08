@@ -72,6 +72,8 @@ Default: **[My work](ui/my-work.md)** in the app (also header badge).
 Optional capas deliver approvals to **Telegram** or **WhatsApp** so on-call
 staff can approve without logging into the UI. The same approval record is used;
 only the notification channel differs.
+A linked member can also write or send a voice message to the Assistant
+there; see [Voice messages on Telegram and WhatsApp](ui/copilot.md#voice-messages-on-telegram-and-whatsapp).
 
 ## Audit trail
 
