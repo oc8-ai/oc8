@@ -16,6 +16,7 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.main import create_app
 from oc8.modelrouter.types import CompletionResult, Usage
+from oc8.runtime.person import FOR_PERSON
 from oc8.runtime.run_inputs import ConsumedInput
 from tests.api.test_internal_agent import _agent_token, _as_stream, _plain_agent_run
 from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _seed, _token
@@ -41,6 +42,12 @@ _TEXT_REPR = repr(_TEXT)[1:-1]
 
 
 async def _queue(db: Any, tenant: uuid.UUID, run_id: uuid.UUID) -> uuid.UUID:
+    """Queue a message from Alice on a run that is hers: an input is delivered
+    only while its author may still steer the run (`may_still_take`), and a
+    run that names nobody is nobody's to steer."""
+    run = await db.get(m.AgentRun, run_id)
+    assert run is not None
+    run.context = {**run.context, FOR_PERSON: "alice"}
     alice = m.OrgMember(
         tenant_id=tenant, subject="alice", subject_uuid=uuid.uuid4(), display_name="Alice"
     )

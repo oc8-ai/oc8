@@ -2,8 +2,10 @@
 
 This runbook takes a fresh checkout to a **working first agent run**: the local
 stack up, an agent created, an MCP connection, and a real task executed that
-produces a real side effect (a file on disk). Verified end to end on 2026-07-20
-against a local Ollama model — no API key, no cloud.
+produces a real side effect (a file on disk). Last verified end to end on
+2026-07-20 against a local Ollama model — no API key, no cloud — using the old
+seeded demo filesystem server, which no longer exists. The stdio filesystem
+connection example in §4 that replaces it has not been verified end to end.
 
 What the run proves: `POST /agents` → `POST /agents/{id}/run` → the durable
 worker → `run_agent` → the agent connects to an MCP server over stdio, the LLM
@@ -26,13 +28,14 @@ cd backend
 docker compose up -d                      # Postgres (:5433) + Redis (:6381)
 # migrate the dev DB to head (idempotent):
 OC8_MIGRATION_URL="postgresql+psycopg://oc8_migrate:oc8@localhost:5433/oc8" uv run alembic upgrade head
-uv run oc8 seed --reset                   # ACME + GLOBEX tenants, agents, a demo MCP connection
+uv run oc8 seed --reset                   # ACME + GLOBEX tenants, departments, agents, model configs
 ```
 
-The seed creates a tenant (`ACME Industries`), departments, ~16 agents, model
-configs, and — importantly — a **demo MCP connection** ("Filesystem (demo)")
-that launches `mcp_servers/demo_fs.py` over stdio with `read_file`/`write_file`/
-`list_files` tools, sandboxed to `/tmp/oc8-workspace`.
+The seed creates a tenant (`ACME Industries`) with departments, ~16 agents,
+model configs and data sources, plus a minimal second tenant (Globex) for
+isolation tests. It seeds **no MCP connections**: the department frames name
+tool keys (`hubspot`, `odoo`, `microsoft365`, …) without a connection behind
+them. You add the connection this run uses yourself in §4.
 
 ## 2. Start the LLM (Ollama path)
 
@@ -75,10 +78,40 @@ T=$(curl -s -X POST localhost:8099/api/v1/auth/dev-login -d '{}' -H 'content-typ
 
 # a department to put the agent in:
 curl -s localhost:8099/api/v1/departments -H "authorization: Bearer $T" | python3 -c 'import sys,json;[print(d["id"],d["name"]) for d in json.load(sys.stdin)]'
-# the Ollama model config id + the demo MCP connection id:
+# the Ollama model config id:
 docker exec oc8-postgres psql -U oc8_migrate -d oc8 -tA -c "SELECT id,model FROM model_config WHERE provider='ollama';"
-docker exec oc8-postgres psql -U oc8_migrate -d oc8 -tA -c "SELECT id,name FROM mcp_connection;"
 ```
+
+Then add a stdio MCP connection to a filesystem server of your choice that
+offers a `write_file` tool and is sandboxed to `/tmp/oc8-workspace` (for
+example the reference `@modelcontextprotocol/server-filesystem`, run through
+`npx`), and note the returned `id`:
+
+```bash
+mkdir -p /tmp/oc8-workspace
+curl -s -X POST localhost:8099/api/v1/mcp/connections -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{
+  "name": "Filesystem",
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/oc8-workspace"]
+}'
+# optional: check it starts and lists its tools
+curl -s -X POST localhost:8099/api/v1/mcp/connections/<CONNECTION_ID>/test -H "authorization: Bearer $T"
+```
+
+Leave `scopes` empty: the request takes it as a plain list, and the tool-call
+gate does not read that list. A tool of a connection without a capa manifest
+is classified as needing `modify` (`authz/pdp.py`'s `required_right`), which is
+what `write_file` needs anyway.
+
+What does gate the call is the agent's **department frame**: it needs a `tools`
+entry keyed by the connection's `name`, switched on and granting `modify`
+(an agent's own narrowing can only tighten it). Without one the call is denied
+with "no grant for 'Filesystem' in this frame". The entry looks like
+`"Filesystem": {"enabled": true, "read": true, "modify": true}`. It can be set
+with `PUT /api/v1/departments/<DEPT_ID>/tools` (body `{"tools": {...}}`), which
+replaces the department's whole tools map, so send the existing entries
+(`GET` the same path) along with the new one.
 
 ## 5. Create the agent (POST /agents)
 
@@ -96,17 +129,16 @@ curl -s -X POST localhost:8099/api/v1/agents -H "authorization: Bearer $T" -H 'c
 curl -s -X POST localhost:8099/api/v1/agents/<AGENT_ID>/lifecycle -H "authorization: Bearer $T" -d '{"action":"start"}'
 ```
 
-Note: MCP tools are authorized by the **MCP connection's scopes**, not the
-agent's department frame — so a Sales-department agent can still use the demo
-filesystem tools. (The department frame gates the built-in tool categories like
-email/hubspot.)
+Note: MCP tools are authorized by the agent's **department frame** (and the
+agent's own narrowing), keyed by the connection's name — see the end of §4.
+The connection's `scopes` list does not grant anything.
 
 ## 6. Run a task with the MCP connection
 
 ```bash
 curl -s -X POST localhost:8099/api/v1/agents/<AGENT_ID>/run -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{
   "task": "Use the write_file tool to create hello.txt with content: Hello from oc8 first end-to-end run.",
-  "mcpConnectionId": "<the demo MCP connection id>"
+  "mcpConnectionId": "<the connection id from step 4>"
 }'
 # poll the run (the first Ollama inference is slow — the model loads into RAM):
 curl -s localhost:8099/api/v1/runs/<RUN_ID> -H "authorization: Bearer $T"

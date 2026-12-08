@@ -4,6 +4,7 @@ container round-trip is exercised live (needs Docker), not here."""
 from __future__ import annotations
 
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -652,6 +653,17 @@ async def _post_tool(
                 headers={"Authorization": f"Bearer {token}"},
             )
             return r.status_code, (r.json() if r.content else {})
+
+
+_STEP_STAMP = re.compile(r"^\[step \d+/\d+ · [^\]]+\] ")
+
+
+def _unstamped(output: str) -> str:
+    """A tool result without the "[step N/max · HH:MM tz]" stamp the harness
+    puts in front of every result the model (and the live log) sees."""
+    stamp = _STEP_STAMP.match(output)
+    assert stamp is not None, output
+    return output[stamp.end() :]
 
 
 async def _plain_agent_run(db: Any, tenant: uuid.UUID, **run_ctx: Any) -> tuple[Any, Any, Any]:
@@ -1588,7 +1600,7 @@ async def test_a_denied_call_records_no_timing(
         assert run is not None
         entry = run.context["toolCalls"][-1]
 
-    assert entry["result"].startswith("ERROR:")
+    assert _unstamped(entry["result"]).startswith("ERROR")
     assert "startedAt" not in entry
     assert "durationMs" not in entry
 
@@ -1769,6 +1781,7 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
     for their own call sites. Driven against a real FastMCP server, not a
     mock."""
     from oc8 import models as m
+    from oc8.agent.provenance import fence
     from oc8.modelrouter.types import CompletionResult, Usage
 
     tenant = uuid.uuid4()
@@ -1853,7 +1866,9 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
     code, body = await _post_tool(tenant, agent_id, run_id, "echo", {"text": "hi"})
     assert code == 200, body
     assert body["status"] == "ok", body
-    assert body["output"] == "hi", body
+    # The remote server's answer, fenced as external material from its
+    # connection and tool.
+    assert _unstamped(body["output"]) == fence("hi", source="echo:echo"), body
 
 
 # ------------------------------------------------- department prompt caching
@@ -2848,7 +2863,7 @@ async def test_run_shell_without_a_local_result_is_an_error(app_session: object)
 
     code, body = await _post_tool(tenant, agent_id, run_id, "run_shell", {"command": "echo hi"})
     assert code == 200, body
-    assert body["output"].startswith("ERROR")
+    assert _unstamped(body["output"]).startswith("ERROR")
 
 
 @pytest.mark.asyncio
