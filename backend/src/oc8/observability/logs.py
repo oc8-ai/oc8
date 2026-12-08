@@ -49,7 +49,18 @@ def redact(text: str) -> str:
 
 
 def _masked(value: object) -> object:
-    return redact(value) if isinstance(value, str) else value
+    """A string is masked as it is; any other value that would print a secret
+    (an `httpx.URL`, an exception) is replaced by its masked text."""
+    if isinstance(value, str):
+        return redact(value)
+    text = str(value)
+    masked = redact(text)
+    return masked if masked != text else value
+
+
+def _leaks(record: logging.LogRecord) -> bool:
+    message = record.getMessage()
+    return redact(message) != message
 
 
 class RedactingFilter(logging.Filter):
@@ -65,14 +76,19 @@ class RedactingFilter(logging.Filter):
         try:
             message = record.getMessage()
             if redact(message) != message:
-                # Mask the parts, never collapse them: a formatter may read
-                # `args` structurally (uvicorn's access formatter unpacks it).
+                # Mask the parts first: a formatter may read `args`
+                # structurally (uvicorn's access formatter unpacks it).
                 if isinstance(record.msg, str):
                     record.msg = redact(record.msg)
                 if isinstance(record.args, tuple):
                     record.args = tuple(_masked(a) for a in record.args)
                 elif isinstance(record.args, dict):
                     record.args = {k: _masked(v) for k, v in record.args.items()}
+                # Whatever still prints a secret once formatted (a secret split
+                # across parts, a %r of a container) is collapsed to the
+                # masked text: a lost structure beats a leaked token.
+                if _leaks(record):
+                    record.msg, record.args = redact(record.getMessage()), None
             if record.exc_info and not record.exc_text:
                 record.exc_text = logging.Formatter().formatException(record.exc_info)
             if record.exc_text:

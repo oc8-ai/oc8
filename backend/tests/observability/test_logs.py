@@ -242,3 +242,21 @@ def test_uvicorns_access_format_still_works_after_redaction() -> None:
         assert "200" in line
     finally:
         access.removeHandler(handler)
+
+
+def test_a_secret_in_a_non_string_argument_is_masked() -> None:
+    """httpx logs its request URL as an `httpx.URL`, not a str: the masked
+    record must not print the token whatever the argument's type."""
+    import httpx
+
+    root = _target()
+    keeping = _Keeping()
+    root.addHandler(keeping)
+    setup_logging(Settings(), root=root)
+
+    url = httpx.URL("https://api.telegram.org/file/bot123:SECRET/voice.ogg")
+    logging.getLogger(f"{root.name}.x").warning("HTTP Request: %s %s", "GET", url)
+    logging.getLogger(f"{root.name}.x").warning("parts %r", ["/bot123:SECRET/x"])
+
+    assert all("SECRET" not in r.getMessage() for r in keeping.records)
+    assert len(keeping.records) == 2
