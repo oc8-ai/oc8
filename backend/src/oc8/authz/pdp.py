@@ -169,7 +169,8 @@ class UsageLimit:
         return "/".join(sorted(self.tools))
 
     def covers(self, tool: str) -> bool:
-        return tool in self.tools
+        # `*` counts every tool of the connection (a connection-wide rule limit).
+        return "*" in self.tools or tool in self.tools
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> UsageLimit:

@@ -214,3 +214,10 @@ def test_a_stored_malformed_limit_closes_only_its_own_tool_key() -> None:
 def test_a_write_still_refuses_a_malformed_limit() -> None:
     with pytest.raises(ValueError):
         ToolPolicy.from_json({"enabled": True, "limits": [{"max": 5}]}, strict=True)
+
+
+def test_star_covers_every_tool() -> None:
+    limit = UsageLimit(tools=("*",), max=50, per="day")
+    assert limit.covers("mail_send")
+    assert limit.covers("anything")
+    assert not UsageLimit(tools=("mail_send",), max=1).covers("mail_reply")

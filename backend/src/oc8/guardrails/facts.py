@@ -1,0 +1,189 @@
+"""The facts about one tool call that the rule evaluator reads.
+
+`call_facts` resolves every condition field a set's rules name into a
+`FieldValue`, once, before the evaluator runs; the evaluator itself never
+touches arguments, schemas or capa specs.
+
+A field applies to a call when its root is declared by the tool's input
+schema, when the schema is unknown, or when the call carries a value for it
+anyway -- a threshold must still hold for a value the schema forgot to
+declare. A capa attribute applies only to the tools it names (all of the
+connection's tools when it names none). `value_eur` applies only where the
+connection declares a value spec. A capa key nobody declares, and a Stage 2
+record field, are applicable without a value: doubt.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from oc8.agent.harness.stages.b_risk_tier import RiskTier
+from oc8.agent.tool_semantics import _extract_one_attribute, extract_value
+from oc8.guardrails.compare import FieldValue
+from oc8.guardrails.model import FieldRef
+
+VALUE_EUR = "value_eur"
+_MAX_DEPTH = 8
+
+
+@dataclass(frozen=True)
+class CallFacts:
+    connection: str
+    tool: str
+    tier: RiskTier
+    right: Literal["read", "modify"]
+    values: Mapping[tuple[str, str], FieldValue]
+
+
+def field_key(ref: FieldRef) -> tuple[str, str]:
+    """The key a field's value is stored under in `CallFacts.values`."""
+    if ref.source == "arg":
+        return ("arg", ref.path or "")
+    if ref.source == "capa":
+        return ("capa", ref.key or "")
+    return ("record", json.dumps(ref.check_path, sort_keys=True, default=str))
+
+
+def _dig(obj: Any, parts: Sequence[str]) -> Any:
+    """Follow a dotted path; a numeric part indexes a list, any other part
+    maps over a list (`lines.price` gives every line's price)."""
+    if not parts:
+        return obj
+    head, rest = parts[0], parts[1:]
+    if isinstance(obj, Mapping):
+        return _dig(obj.get(head), rest) if head in obj else None
+    if isinstance(obj, list | tuple):
+        if head.isdigit():
+            i = int(head)
+            return _dig(obj[i], rest) if i < len(obj) else None
+        found = [v for v in (_dig(item, parts) for item in obj) if v is not None]
+        return found or None
+    return None
+
+
+def _properties(schema: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    props = (schema or {}).get("properties")
+    return props if isinstance(props, Mapping) else {}
+
+
+def _all_property_names(schema: Any, depth: int = 0) -> set[str]:
+    if depth > _MAX_DEPTH or not isinstance(schema, Mapping):
+        return set()
+    names: set[str] = set()
+    for key, sub in _properties(schema).items():
+        names.add(str(key))
+        names |= _all_property_names(sub, depth + 1)
+    items = schema.get("items")
+    if isinstance(items, Mapping):
+        names |= _all_property_names(items, depth + 1)
+    return names
+
+
+def _declared(
+    schema: Mapping[str, Any] | None, *, roots: Iterable[str], anywhere: Iterable[str]
+) -> bool:
+    """Whether the schema declares one of `roots` at the top level or one of
+    `anywhere` at any depth; an unknown schema declares everything."""
+    if schema is None:
+        return True
+    top = _properties(schema)
+    if any(r in top for r in roots):
+        return True
+    names = set(anywhere)
+    return bool(names) and bool(names & _all_property_names(schema))
+
+
+def _spec_fields(spec: Mapping[str, Any] | None) -> tuple[list[str], list[str]]:
+    """(top-level roots, keys found at any depth) a value spec reads."""
+    spec = spec or {}
+    anywhere = [str(k) for k in spec.get("direct_fields") or []]
+    roots: list[str] = []
+    line_items = spec.get("line_items")
+    if isinstance(line_items, Mapping):
+        path = line_items.get("path")
+        if isinstance(path, list) and path:
+            roots.append(str(path[0]))
+    field = spec.get("field")
+    if field:
+        roots.append(str(field).split(".")[0])
+    return roots, anywhere
+
+
+def _value(applicable: bool, raw: Any) -> FieldValue:
+    present = raw is not None
+    return FieldValue(applicable=applicable or present, present=present, value=raw)
+
+
+def _arg(path: str, arguments: Mapping[str, Any], schema: Mapping[str, Any] | None) -> FieldValue:
+    parts = path.split(".")
+    raw = _dig(arguments, parts)
+    return _value(_declared(schema, roots=[parts[0]], anywhere=()), raw)
+
+
+def _value_eur(
+    arguments: Mapping[str, Any],
+    schema: Mapping[str, Any] | None,
+    value_spec: Mapping[str, Any] | None,
+) -> FieldValue:
+    if not value_spec:
+        return FieldValue(applicable=False, present=False, value=None)
+    raw = extract_value(dict(arguments), dict(value_spec))
+    roots, anywhere = _spec_fields(value_spec)
+    return _value(_declared(schema, roots=roots, anywhere=anywhere), raw)
+
+
+def _attribute(
+    key: str,
+    tool: str,
+    arguments: Mapping[str, Any],
+    schema: Mapping[str, Any] | None,
+    attribute_specs: Sequence[Mapping[str, Any]],
+) -> FieldValue:
+    spec = next((s for s in attribute_specs if s.get("key") == key), None)
+    if spec is None:
+        return FieldValue(applicable=True, present=False, value=None)
+    tools = spec.get("tools") or []
+    if tools and tool not in tools:
+        return FieldValue(applicable=False, present=False, value=None)
+    raw = _extract_one_attribute(dict(arguments), dict(spec))
+    extract = spec.get("extract")
+    roots, anywhere = _spec_fields(extract if isinstance(extract, Mapping) else None)
+    return _value(_declared(schema, roots=roots, anywhere=anywhere), raw)
+
+
+def call_facts(
+    *,
+    connection: str,
+    tool: str,
+    tier: RiskTier,
+    right: str,
+    arguments: Mapping[str, Any],
+    input_schema: Mapping[str, Any] | None,
+    value_spec: Mapping[str, Any] | None,
+    attribute_specs: Sequence[Mapping[str, Any]],
+    refs: Iterable[FieldRef],
+) -> CallFacts:
+    """Resolve every field in `refs` for this call; see the module docstring."""
+    values: dict[tuple[str, str], FieldValue] = {}
+    for ref in refs:
+        key = field_key(ref)
+        if key in values:
+            continue
+        if ref.source == "arg" and ref.path:
+            values[key] = _arg(ref.path, arguments, input_schema)
+        elif ref.source == "capa" and ref.key == VALUE_EUR:
+            values[key] = _value_eur(arguments, input_schema, value_spec)
+        elif ref.source == "capa" and ref.key:
+            values[key] = _attribute(ref.key, tool, arguments, input_schema, attribute_specs)
+        else:
+            values[key] = FieldValue(applicable=True, present=False, value=None)
+    return CallFacts(
+        connection=connection,
+        tool=tool,
+        tier=tier,
+        right="read" if right == "read" else "modify",
+        values=values,
+    )
