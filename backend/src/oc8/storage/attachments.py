@@ -136,6 +136,10 @@ AUDIO_CONTENT_TYPES_BY_EXTENSION = {
     ".aac": "audio/aac",
     ".amr": "audio/amr",
     ".weba": "audio/webm",
+    # A browser's own recordings (MediaRecorder). A declared video/* is still
+    # refused; only a generic or missing type reaches this table.
+    ".mp4": "audio/mp4",
+    ".webm": "audio/webm",
 }
 #: Other names browsers and phones give these audio types, stored under the
 #: canonical one the transcription takes.

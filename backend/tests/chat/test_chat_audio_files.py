@@ -998,3 +998,16 @@ async def test_the_sweep_leaves_finished_files_alone(
 
     row = await _row(app_session, tenant, uploaded["id"])
     assert (row.index_status, row.extracted_text) == ("done", _WORDS)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("memo.mp4", "audio/mp4"), ("take.webm", "audio/webm"), ("take.weba", "audio/webm")],
+)
+def test_mp4_and_webm_audio_are_known_by_their_extension(name: str, expected: str) -> None:
+    """The picker offers .mp4 and .webm (a browser's own recordings); with a
+    generic type the extension decides, as for every other audio file."""
+    from oc8.storage.attachments import upload_content_type
+
+    assert upload_content_type("application/octet-stream", name) == expected
+    assert upload_content_type("", name) == expected

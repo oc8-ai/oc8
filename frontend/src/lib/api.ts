@@ -707,7 +707,8 @@ export const ATTACHMENT_CONTENT_TYPES = [
   "image/gif",
   "image/webp",
   // Audio, transcribed after the upload (`AUDIO_CONTENT_TYPES`). No video:
-  // an .mp4 or .webm a browser calls video/* is refused.
+  // an .mp4 or .webm a browser calls video/* is refused; one it calls audio/*
+  // or gives no type is taken.
   "audio/mpeg",
   "audio/mp3",
   "audio/mp4",
@@ -750,6 +751,10 @@ export const ATTACHMENT_EXTENSIONS = [
   ".flac",
   ".aac",
   ".amr",
+  // A browser's own recordings; a declared video/* type is still refused.
+  ".mp4",
+  ".webm",
+  ".weba",
 ] as const;
 
 /** For `<input type="file" accept>`. */

@@ -489,6 +489,17 @@ describe("chat attachment types", () => {
     expect(ATTACHMENT_ACCEPT).toContain("audio/mpeg");
   });
 
+  it("offers .mp4 and .webm recordings in the picker, as the server takes them", () => {
+    const accept = ATTACHMENT_ACCEPT.split(",");
+    for (const entry of [".mp4", ".webm", ".weba", "audio/mp4", "audio/webm", "audio/ogg"]) {
+      expect(accept).toContain(entry);
+    }
+    expect(isAllowedAttachment({ name: "memo.mp4", type: "audio/mp4" })).toBe(true);
+    expect(isAllowedAttachment({ name: "memo.mp4", type: "" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.webm", type: "application/octet-stream" })).toBe(true);
+    expect(isAllowedAttachment({ name: "clip.webm", type: "video/webm" })).toBe(false);
+  });
+
   it("accepts the other names of audio types and a generic type by extension", () => {
     expect(isAllowedAttachment({ name: "voice", type: "audio/opus" })).toBe(true);
     expect(isAllowedAttachment({ name: "song", type: "audio/x-aac" })).toBe(true);
