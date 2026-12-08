@@ -835,6 +835,15 @@ booked when they are made. In the usage export a credit is a row with a
 negative `platformUnits`; totals per day stay non-negative. One recording is
 at most 25 MB.
 
+Voice messages sent to a messenger channel are transcribed by the `worker`
+service in the background (stream `oc8:channel-voice:stream`); the webhook
+answers the platform at once. Each worker process takes one voice message at
+a time by default, and one can take up to five minutes, so others wait behind
+it. Run more worker replicas, or set `OC8_VOICE_WORKER_CONCURRENCY` (default
+1) to let one process take several at once. A member still has one
+transcription at a time: a second voice message from the same person while
+the first is being transcribed is refused with "send it again".
+
 ## Decision models
 
 A decision model does not write text. It answers typed questions about a

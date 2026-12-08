@@ -470,6 +470,9 @@ class Settings(BaseSettings):
     #: The model that server transcribes with; a tenant's local transcription
     #: model is created with this name. Keep it equal to OC8_WHISPER_MODEL.
     speech_local_model: str = "Systran/faster-whisper-small"
+    #: How many channel voice messages one worker process transcribes at once
+    #: (`oc8.channels.voice_job`; each takes up to five minutes).
+    voice_worker_concurrency: int = 1
 
     github_webhook_secret: str = ""
 

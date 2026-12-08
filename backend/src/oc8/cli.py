@@ -202,8 +202,13 @@ def main() -> None:
                 run_worker(get_ingestion_queue(), handler=ingest_job, recovery=recover_ingestion),
                 # A channel's voice messages (`oc8.channels.voice_job`): a
                 # reclaimed entry goes through the same claim, so it runs once.
-                run_worker(
-                    get_voice_queue(), handler=run_channel_voice, recovery=run_channel_voice
+                # Each consumer takes one at a time; OC8_VOICE_WORKER_CONCURRENCY
+                # runs more of them on the one stream.
+                *(
+                    run_worker(
+                        get_voice_queue(), handler=run_channel_voice, recovery=run_channel_voice
+                    )
+                    for _ in range(max(1, get_settings().voice_worker_concurrency))
                 ),
             )
 

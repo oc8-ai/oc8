@@ -577,11 +577,18 @@ async def bind_from_free_text(
 
 
 async def authorized_member(
-    db: AsyncSession, impl: Any, *, tenant_id: uuid.UUID, channel: str, external_id: str
+    db: AsyncSession,
+    impl: Any,
+    *,
+    tenant_id: uuid.UUID,
+    channel: str,
+    external_id: str,
+    quiet: bool = False,
 ) -> m.OrgMember | None:
     """The linked member who may talk to the Assistant from this account, or
     None -- after telling a once-linked sender `REFUSED`, and telling a total
-    stranger nothing (`bind_from_free_text`'s docstring says why)."""
+    stranger nothing (`bind_from_free_text`'s docstring says why). `quiet`
+    tells nobody anything: a check repeated later in the same exchange."""
     from oc8.authz.permissions import COPILOT, MANAGE, perm
 
     bound = await binding.resolve(db, tenant_id=tenant_id, channel=channel, external_id=external_id)
@@ -595,7 +602,8 @@ async def authorized_member(
                 tenant_id,
             )
             return None
-        await tell_sender(impl, external_id, REFUSED)
+        if not quiet:
+            await tell_sender(impl, external_id, REFUSED)
         return None
     member = await db.get(m.OrgMember, bound.member_id)
     if (
@@ -603,7 +611,8 @@ async def authorized_member(
         or member.deleted_at is not None
         or not await _member_has_permission(db, member=member, permission=perm(COPILOT, MANAGE))
     ):
-        await tell_sender(impl, external_id, REFUSED)
+        if not quiet:
+            await tell_sender(impl, external_id, REFUSED)
         return None
     return member
 

@@ -606,3 +606,222 @@ async def test_a_queue_failure_is_told_and_the_retry_is_taken(
 
     await _inbound(app_session, tenant, impl, _voice(5))
     assert len(await _queued()) == 1
+
+
+# ------------------------------------------------- never lost in silence
+
+
+async def test_a_failure_after_the_echo_is_told(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    """Anything that breaks after the claim is told, even once the echo is
+    out; the job is marked done, so a reclaim does not tell it twice."""
+    from oc8.channels.voice_job import FAILED, run_channel_voice
+
+    _FakeAudioServer(transcript={"text": _WORDS, "duration": 2.0}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    channel_of(impl)
+
+    async def broken(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError(f"something mentioning {_WORDS}")
+
+    monkeypatch.setattr("oc8.channels.voice_job.continue_free_text", broken)
+    await _inbound(app_session, tenant, impl, _voice(1))
+    (message,) = await _queued()
+    await run_channel_voice(message)
+    await run_channel_voice({**message, "redelivered": True})
+
+    assert _said(impl) == [f"🎤 {_WORDS}", FAILED]
+
+
+async def test_an_abandoned_job_is_told_once_and_not_transcribed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    """A worker claimed the job and died: the reclaim tells the sender once
+    and never fetches or transcribes (at most one charge)."""
+    from oc8.channels.voice_job import FAILED, _claim, run_channel_voice
+
+    server = _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    channel_of(impl)
+
+    await _inbound(app_session, tenant, impl, _voice(1))
+    (message,) = await _queued()
+    assert await _claim(message["run_id"]) is not None  # the worker that died
+    reclaimed = {**message, "redelivered": True}
+    await run_channel_voice(reclaimed)
+    await run_channel_voice(reclaimed)
+
+    impl.fetch_audio.assert_not_awaited()
+    assert server.requests == []
+    assert _said(impl) == [FAILED]
+
+
+async def test_an_inactive_organisation_is_told(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    from oc8.channels.voice_job import UNAVAILABLE
+    from oc8.tenants.activity import set_tenant_activity_gate
+
+    server = _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    channel_of(impl)
+    await _inbound(app_session, tenant, impl, _voice(1))
+
+    async def inactive(_tenant: uuid.UUID) -> bool:
+        return False
+
+    set_tenant_activity_gate(inactive)
+    try:
+        assert await _run_jobs() == 1
+    finally:
+        set_tenant_activity_gate(None)
+
+    impl.fetch_audio.assert_not_awaited()
+    assert server.requests == []
+    assert _said(impl) == [UNAVAILABLE]
+
+
+# ------------------------------------------- asked again when the job runs
+
+
+async def _revoke(db: Any, tenant: uuid.UUID, member_id: uuid.UUID) -> None:
+    import datetime as dt
+
+    row = (
+        (
+            await db.execute(
+                select(m.ApprovalChannelBinding).where(
+                    m.ApprovalChannelBinding.tenant_id == tenant,
+                    m.ApprovalChannelBinding.external_id == _SENDER,
+                )
+            )
+        )
+        .scalars()
+        .one()
+    )
+    row.revoked_at = dt.datetime.now(dt.UTC)
+
+
+async def _delete_member(db: Any, tenant: uuid.UUID, member_id: uuid.UUID) -> None:
+    import datetime as dt
+
+    member = await db.get(m.OrgMember, member_id)
+    member.deleted_at = dt.datetime.now(dt.UTC)
+
+
+async def _drop_permission(db: Any, tenant: uuid.UUID, member_id: uuid.UUID) -> None:
+    member = await db.get(m.OrgMember, member_id)
+    member.role_id = None
+
+
+@pytest.mark.parametrize("change", [_revoke, _delete_member, _drop_permission])
+async def test_the_sender_is_authorized_again_when_the_job_runs(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    channel_of: Any,
+    change: Any,
+) -> None:
+    """Revoked, deleted or stripped of the permission between the webhook and
+    the job: no download, no transcription, the usual refusal."""
+    server = _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    member_id = await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    channel_of(impl)
+    await _inbound(app_session, tenant, impl, _voice(1))
+
+    async with app_session(tenant) as db:
+        await change(db, tenant, member_id)
+    assert await _run_jobs() == 1
+
+    impl.fetch_audio.assert_not_awaited()
+    assert server.requests == []
+    assert _said(impl) == [REFUSED]
+    assert await _runs(app_session, tenant) == []
+
+
+async def test_a_sender_revoked_during_the_transcription_gets_no_turn(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    """The check is repeated after the transcription, quietly: the echo is
+    out, but no turn starts and no second refusal is sent."""
+    from oc8.modelrouter.adapters._openai_audio import Transcript
+    from oc8.modelrouter.adapters.openai_compatible import OpenAICompatibleAdapter
+
+    tenant = await _speech_tenant(app_session)
+    member_id = await _bound_member(app_session, tenant)
+
+    async def call(self: Any, *_a: Any, **_k: Any) -> Transcript:
+        async with app_session(tenant) as db:
+            await _revoke(db, tenant, member_id)
+        return Transcript(text=_WORDS, seconds=2.0, usage=None)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "transcribe", call)
+    impl = VoiceChannel()
+    channel_of(impl)
+    await _inbound(app_session, tenant, impl, _voice(1))
+    assert await _run_jobs() == 1
+
+    assert _said(impl) == [f"🎤 {_WORDS}"]
+    assert await _runs(app_session, tenant) == []
+
+
+# ------------------------------------------------------------- the echo
+
+
+async def test_a_long_echo_is_cut(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    from oc8.channels.voice_job import ECHO_MAX_CHARS
+
+    long_text = "Wort " * 2_000
+    _FakeAudioServer(transcript={"text": long_text, "duration": 600.0}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    channel_of(impl)
+
+    await _inbound(app_session, tenant, impl, _voice(1))
+    assert await _run_jobs() == 1
+
+    echo = _said(impl)[0]
+    assert echo == "🎤 " + long_text.strip()[:ECHO_MAX_CHARS] + "…"
+    # The turn itself carries the whole transcript.
+    assert await _user_messages(app_session, tenant) == [long_text.strip()]
+
+
+async def test_a_voice_message_without_a_message_id_is_warned_about(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    channel_of: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from oc8.channels.voice_job import enqueue_channel_voice
+
+    tenant = uuid.uuid4()
+    ref = ChannelAudioRef(file_id="file-x", mime="audio/ogg")
+    with caplog.at_level("WARNING", logger="oc8.channels.voice_job"):
+        assert await enqueue_channel_voice(
+            tenant_id=tenant,
+            channel=CHANNEL,
+            external_id=_SENDER,
+            external_message_id=None,
+            ref=ref,
+        )
+        # De-duplicated by the file reference instead.
+        assert not await enqueue_channel_voice(
+            tenant_id=tenant,
+            channel=CHANNEL,
+            external_id=_SENDER,
+            external_message_id=None,
+            ref=ref,
+        )
+    assert "no external_message_id" in caplog.text
+    await _queued()

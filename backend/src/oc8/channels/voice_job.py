@@ -42,7 +42,6 @@ from typing import Any, Final
 
 import redis.asyncio as redis
 
-from oc8 import models as m
 from oc8.channels.dispatch import authorized_member, continue_free_text, tell_sender
 from oc8.channels.notice import ChannelAudioRef, ChannelAudioTooLarge, ChannelFreeText
 from oc8.channels.registry import channels_for_tenant
@@ -90,8 +89,10 @@ NOT_AUDIO: Final = "That voice message is not in an audio format I can transcrib
 NOT_FETCHED: Final = "I couldn't download that voice message. Please send it again."
 NOT_QUEUED: Final = "I couldn't take that voice message right now. Please send it again."
 FAILED: Final = "Transcribing that voice message failed. Please try again or type your message."
-#: The echo of an accepted transcript.
+#: The echo of an accepted transcript, cut to fit every platform's message
+#: (Telegram takes 4,096 characters).
 ECHO_PREFIX: Final = "🎤 "
+ECHO_MAX_CHARS: Final = 4_000
 
 _queue: RunQueue | None = None
 
@@ -141,6 +142,10 @@ async def enqueue_channel_voice(
     platform's retry can queue it."""
     # A channel that names no message id: the file reference is the next
     # best thing a retry repeats.
+    if not external_message_id:
+        logger.warning(
+            "voice message on %s carries no external_message_id; de-duplicated by its file", channel
+        )
     message_id = external_message_id or ref.file_id
     job_id = str(uuid.uuid4())
     dedupe = _dedupe_key(tenant_id, channel, message_id)
@@ -201,24 +206,93 @@ def _ref(record: dict[str, str]) -> ChannelAudioRef:
     )
 
 
+async def _mark(job_id: str, field: str) -> bool:
+    """Set a flag on the job's record once; True if this call set it."""
+    client = _redis()
+    try:
+        return bool(await client.hsetnx(_job_key(job_id), field, "1"))
+    finally:
+        await client.aclose()
+
+
+async def _record(job_id: str) -> dict[str, str]:
+    client = _redis()
+    try:
+        return {str(k): str(v) for k, v in (await client.hgetall(_job_key(job_id))).items()}
+    finally:
+        await client.aclose()
+
+
+async def _channel(tenant_id: uuid.UUID, channel: str) -> Any:
+    async with tenant_session(tenant_id) as db:
+        return (await channels_for_tenant(db, tenant_id=tenant_id)).get(channel)
+
+
 async def run_channel_voice(message: RunMessage) -> None:
-    """The worker's handler for one voice job, and its recovery: a job already
-    claimed (a redelivery, a reclaim after a stall) does nothing."""
-    record = await _claim(message["run_id"])
+    """The worker's handler for one voice job, and its recovery.
+
+    At most once: a job already claimed never transcribes again. Never in
+    silence either: whatever fails after the claim is told (`FAILED`), and
+    the record is marked `done` however the job ends. A reclaimed entry whose
+    job was claimed but never done (its worker died) tells the sender
+    `FAILED` once (`told`) and does nothing else."""
+    job_id = message["run_id"]
+    record = await _claim(job_id)
     if record is None:
-        logger.info("voice job %s was already taken or has expired", message["run_id"])
+        if message.get("redelivered"):
+            await _tell_abandoned(job_id)
+        else:
+            logger.info("voice job %s was already taken or has expired", job_id)
         return
     tenant_id = uuid.UUID(record["tenant_id"])
-    if not await tenant_may_run(tenant_id):
-        logger.info("voice job skipped: organisation %s is not active", tenant_id)
+    channel, external_id = record["channel"], record["external_id"]
+    seen: dict[str, Any] = {}
+    try:
+        if not await tenant_may_run(tenant_id):
+            logger.info("voice job skipped: organisation %s is not active", tenant_id)
+            impl = await _channel(tenant_id, channel)
+            if impl is not None:
+                await tell_sender(impl, external_id, UNAVAILABLE)
+            return
+        await _transcribe_and_continue(
+            tenant_id=tenant_id,
+            channel=channel,
+            external_id=external_id,
+            external_message_id=record["external_message_id"],
+            ref=_ref(record),
+            seen=seen,
+        )
+    except Exception as exc:
+        # Only the type: an exception's text can carry the transcript or a URL.
+        logger.warning("voice job on %s failed: %s", channel, type(exc).__name__)
+        if seen.get("impl") is not None:
+            await tell_sender(seen["impl"], external_id, FAILED)
+    finally:
+        await _mark_done(job_id)
+
+
+async def _mark_done(job_id: str) -> None:
+    try:
+        await _mark(job_id, "done")
+    except Exception as exc:
+        # Left undone, a reclaim would tell the sender a failure that wasn't.
+        logger.warning("could not mark voice job %s done: %s", job_id, type(exc).__name__)
+
+
+async def _tell_abandoned(job_id: str) -> None:
+    """A claimed job whose worker died before it was done: told once."""
+    record = await _record(job_id)
+    if "tenant_id" not in record or "claimed" not in record or "done" in record:
         return
-    await _transcribe_and_continue(
-        tenant_id=tenant_id,
-        channel=record["channel"],
-        external_id=record["external_id"],
-        external_message_id=record["external_message_id"],
-        ref=_ref(record),
-    )
+    if not await _mark(job_id, "told"):
+        return
+    logger.warning("voice job %s was abandoned by its worker; the sender is told", job_id)
+    try:
+        impl = await _channel(uuid.UUID(record["tenant_id"]), record["channel"])
+        if impl is not None:
+            await tell_sender(impl, record["external_id"], FAILED)
+    finally:
+        await _mark_done(job_id)
 
 
 async def _transcribe_and_continue(
@@ -228,6 +302,7 @@ async def _transcribe_and_continue(
     external_id: str,
     external_message_id: str,
     ref: ChannelAudioRef,
+    seen: dict[str, Any],
 ) -> None:
     from oc8.agent.assistant import get_or_create_assistant
     from oc8.copilot.redaction import carries_secret_value
@@ -239,6 +314,7 @@ async def _transcribe_and_continue(
         if fetch is None:
             logger.info("voice job dropped: channel %s cannot fetch audio any more", channel)
             return
+        seen["impl"] = impl
         member = await authorized_member(
             db, impl, tenant_id=tenant_id, channel=channel, external_id=external_id
         )
@@ -294,8 +370,11 @@ async def _transcribe_and_continue(
             refusal = TOO_LARGE if len(audio) > MAX_AUDIO_BYTES else NOT_AUDIO
         except SpeechUnavailable:
             refusal = UNAVAILABLE
-        except Exception:
-            logger.warning("transcribing a voice message on %s failed", channel, exc_info=True)
+        except Exception as exc:
+            # Only the type: a provider's error text can quote the audio's words.
+            logger.warning(
+                "transcribing a voice message on %s failed: %s", channel, type(exc).__name__
+            )
             refusal = FAILED
     del audio
     if refusal is not None:
@@ -306,10 +385,14 @@ async def _transcribe_and_continue(
     if carries_secret_value(transcript):
         await tell_sender(impl, external_id, SECRET_REFUSAL)
         return
-    await tell_sender(impl, external_id, f"{ECHO_PREFIX}{transcript}")
+    await tell_sender(impl, external_id, ECHO_PREFIX + _cut(transcript))
     async with tenant_session(tenant_id) as db:
-        member = await db.get(m.OrgMember, member_id)
-        if member is None or member.deleted_at is not None:
+        # Asked again, quietly: the binding or the permission may have gone
+        # while the audio was transcribed, and the echo was already sent.
+        member = await authorized_member(
+            db, impl, tenant_id=tenant_id, channel=channel, external_id=external_id, quiet=True
+        )
+        if member is None or member.id != member_id:
             return
         await continue_free_text(
             db,
@@ -323,3 +406,9 @@ async def _transcribe_and_continue(
                 external_message_id=external_message_id,
             ),
         )
+
+
+def _cut(transcript: str) -> str:
+    if len(transcript) <= ECHO_MAX_CHARS:
+        return transcript
+    return transcript[:ECHO_MAX_CHARS] + "…"
