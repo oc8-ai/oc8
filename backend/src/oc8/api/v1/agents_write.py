@@ -69,6 +69,7 @@ from oc8.connections.value_spec import check_agent_narrowing
 from oc8.departments.frames import clip_narrowing_to_frame
 from oc8.departments.owner_confirmation import (
     CORE,
+    RULES,
     SKILLS,
     TOOLS,
     OwnersChange,
@@ -1375,7 +1376,7 @@ async def _publish_or_refuse(
     # The owner's own publish in their personal department keeps their
     # confirmation (`owners_change_done`); anybody else's leaves it waiting.
     change = await owners_change_begins(
-        db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS})
+        db, agent.department_id, published_by, touches=frozenset({CORE, TOOLS, RULES})
     )
     try:
         version = await publish_version(
