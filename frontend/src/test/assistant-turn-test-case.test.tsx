@@ -228,10 +228,13 @@ describe("The row of buttons under an answer", () => {
   it("is visible only once its buttons are there: the run ends before the answer arrives", () => {
     const { rerender } = render(turnAt("running", false));
     expect(screen.getByTestId("turn-actions").className).toMatch(/\bopacity-0\b/);
-    // The run is over, the message list has not been refetched yet: no empty,
-    // visible row (and none held open as a gap).
+    // The run succeeded, the message list has not been refetched yet: the
+    // room stays, still unseen and empty.
     rerender(turnAt("done", false));
-    expect(screen.queryByTestId("turn-actions")).toBeNull();
+    const waiting = screen.getByTestId("turn-actions");
+    expect(waiting.className).toMatch(/\bopacity-0\b/);
+    expect(waiting).toHaveAttribute("aria-hidden", "true");
+    expect(waiting).toBeEmptyDOMElement();
     // The answer lands: the row comes with its buttons.
     rerender(turnAt("done", true));
     const row = screen.getByTestId("turn-actions");
@@ -243,6 +246,8 @@ describe("The row of buttons under an answer", () => {
     const { rerender } = render(turnAt("running", false));
     expect(screen.getByTestId("turn-actions")).toBeInTheDocument();
     rerender(turnAt("failed", false));
+    expect(screen.queryByTestId("turn-actions")).toBeNull();
+    rerender(turnAt("interrupted", false));
     expect(screen.queryByTestId("turn-actions")).toBeNull();
   });
 });
