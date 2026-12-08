@@ -228,3 +228,15 @@ def test_a_connection_the_agent_lost_is_not_judged() -> None:
     gone = _part(_set(THRESHOLD))
     assert rules_loosenings(gone, _part(_set()), connections=["odoo"]) == []
     assert rules_loosenings(gone, _part(_set()), connections=["mail"]) == ["rules:mail"]
+
+
+@pytest.mark.parametrize("tools", ["unreadable", {"*": {"enabled": True, "unreadable": "[]"}}])
+def test_an_unreadable_tools_part_judges_every_connection(tools: Any) -> None:
+    from oc8.authz.tightening import grant_loosenings
+
+    confirmed = {"tools": tools, "rules": _part(_set(THRESHOLD))}
+    current = {"tools": tools, "rules": _part(_set())}
+    assert "rules:mail" in grant_loosenings(confirmed, current)
+    # A readable part without the connection: it is gone, nothing to judge.
+    gone = {"tools": {"odoo": {"enabled": True}}, "rules": _part(_set())}
+    assert "rules:mail" not in grant_loosenings({**confirmed, "tools": gone["tools"]}, gone)

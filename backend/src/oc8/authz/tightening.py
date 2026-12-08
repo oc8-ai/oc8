@@ -431,7 +431,12 @@ def _rules_loosenings(
     # agent runtime.
     from oc8.guardrails.tightening import rules_loosenings
 
-    return rules_loosenings(conf, cur, connections=None if tools is None else list(tools))
+    # Only a readable tools part may leave a connection out (it is gone);
+    # an unreadable one (not a mapping, or `_grant_tools`'s `*` placeholder)
+    # judges every connection a rule names.
+    if tools is None or "*" in tools:
+        return rules_loosenings(conf, cur, connections=None)
+    return rules_loosenings(conf, cur, connections=list(tools))
 
 
 _PART_CHECKS: dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], list[str]]] = {
