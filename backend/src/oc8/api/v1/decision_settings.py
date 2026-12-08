@@ -62,8 +62,18 @@ class DecisionThresholdsWrite(CamelModel):
         return value
 
 
-async def _organization(db: DbSession, principal: CurrentPrincipal) -> m.Organization:
-    organization = await db.get(m.Organization, principal.tenant_id)
+async def _organization(
+    db: DbSession, principal: CurrentPrincipal, *, for_update: bool = False
+) -> m.Organization:
+    """The caller's organisation. `for_update` locks its row and reads it
+    afresh: the settings are written back whole, so a concurrent change to
+    another key must not be overwritten with what was read before it."""
+    organization = await db.get(
+        m.Organization,
+        principal.tenant_id,
+        with_for_update=for_update,
+        populate_existing=for_update,
+    )
     if organization is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "organization not found")
     return organization
@@ -101,7 +111,7 @@ async def get_decision_thresholds(db: DbSession, principal: CurrentPrincipal) ->
 async def put_decision_thresholds(
     body: DecisionThresholdsWrite, db: DbSession, principal: CurrentPrincipal
 ) -> DecisionThresholds:
-    organization = await _organization(db, principal)
+    organization = await _organization(db, principal, for_update=True)
     overrides = {purpose: v for purpose, v in body.thresholds.items() if v is not None}
     # jsonb: replaced whole, or SQLAlchemy never notices the mutation.
     organization.settings = {**(organization.settings or {}), THRESHOLDS_KEY: overrides}

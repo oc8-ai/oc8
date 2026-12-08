@@ -169,3 +169,32 @@ async def test_a_stored_invalid_value_reads_as_the_default(app_session: AppSessi
     assert rows["trigger.precondition"]["value"] == DEFAULT_THRESHOLD
     assert rows["trigger.precondition"]["overridden"] is False
     assert rows["router.complexity"]["value"] == 0.7
+
+
+async def test_the_put_locks_the_organization_row(app_session: AppSessionFactory) -> None:
+    """Thresholds are written into `Organization.settings` whole: the row is
+    read FOR UPDATE, so a concurrent settings change (the decision model, the
+    speech models) is never overwritten with what was read before it."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    tenant = await _org(app_session)
+    statements: list[str] = []
+
+    def before(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    app = create_app()
+    event.listen(Engine, "before_cursor_execute", before)
+    try:
+        async with LifespanManager(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                put = await c.put(
+                    URL,
+                    json={"thresholds": {"trigger.precondition": 0.9}},
+                    headers=_headers(tenant),
+                )
+    finally:
+        event.remove(Engine, "before_cursor_execute", before)
+    assert put.status_code == 200
+    assert any("from organization" in s.lower() and "for update" in s.lower() for s in statements)
