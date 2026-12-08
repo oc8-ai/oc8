@@ -59,3 +59,23 @@ def test_the_gate_catches_a_stray_use(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _uses(stray) == ["1: import authorize_tool_call", "3: .offers_tool"]
+
+
+#: The old autonomy readers, retired with `PUT /agents/{id}/autonomy`: the
+#: basic setting of an agent's rules says how far it acts unasked.
+_RETIRED = frozenset({"autonomy_of", "autonomy_grants_of"})
+
+
+def test_nothing_reads_the_old_autonomy() -> None:
+    found = []
+    for path in sorted(_SOURCE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        rel = path.relative_to(_SOURCE).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                found += [f"{rel}:{node.lineno}" for a in node.names if a.name in _RETIRED]
+            elif isinstance(node, ast.FunctionDef) and node.name in _RETIRED:
+                found.append(f"{rel}:{node.lineno}: def {node.name}")
+            elif isinstance(node, ast.Attribute) and node.attr in _RETIRED:
+                found.append(f"{rel}:{node.lineno}: .{node.attr}")
+    assert not found, "the old autonomy helpers are gone; read the rules:\n" + "\n".join(found)

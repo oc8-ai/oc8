@@ -419,6 +419,11 @@ async def publish_version(
         action="agent.version.published",
         resource={"agent_id": str(agent.id), "version_no": version.version_no},
     )
+    # The rules this version puts in effect (deferred: the guardrail status
+    # module reaches the risk tiers, which import the agent runtime).
+    from oc8.guardrails.status import took_effect
+
+    await took_effect(db, agent, payload, by=published_by)
     # Inside this transaction, and last: the hooks may read the version row and
     # the audit event, and a refusal must be able to undo both. Every publish
     # path reaches here -- `create_agent`'s v1, the publish endpoint, and the

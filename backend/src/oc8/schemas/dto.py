@@ -1017,11 +1017,6 @@ class AgentDetailDTO(AgentDTO):
     #: Token limit of one run (agent.definition["max_run_tokens"], see
     #: oc8.agent.run_limits). None means "inherit settings.agent_max_run_tokens".
     max_run_tokens: int | None = None
-    #: `definition["autonomy"]` and `["b5_grants"]` of the working copy: how
-    #: far the agent acts before asking, and the risk tiers it may act on
-    #: unasked (`b_approval.posture`). See `PUT /agents/{id}/autonomy`.
-    autonomy: str = "default"
-    autonomy_grants: list[str] = []
     #: `definition["web_search"]` of the working copy: the agent's own "Web
     #: search" switch, on unless it was switched off
     #: (`oc8.websearch.service.agent_switch`). Whether a run then searches
@@ -3035,3 +3030,128 @@ class AgentBatchRowDTO(CamelModel):
     waiting_on_id: str | None = None
     attempts: int
     tokens: int
+
+
+# -- guardrail rules ("Was darf er?") ----------------------------------------------
+
+
+class GuardrailFieldRefDTO(CamelModel):
+    source: str
+    path: str | None = None
+    key: str | None = None
+    check_path: dict[str, Any] | None = None
+
+
+class GuardrailScopeDTO(CamelModel):
+    connection: str | None = None
+    tool: str | None = None
+    kind: str | None = None
+    except_tools: list[str] = []
+    own_action: str | None = None
+
+
+class GuardrailConditionDTO(CamelModel):
+    field: GuardrailFieldRefDTO
+    type: str
+    op: str
+    value: Any = None
+    then: str | None = None
+
+
+class GuardrailLimitDTO(CamelModel):
+    max: int
+    per: str
+    tools: list[str] | None = None
+
+
+class RuleStatusInfoDTO(CamelModel):
+    """A rule's check status for its current version. `in_effect`: accepted,
+    checkable and in the published version. `needs_reconfirm`: a migrated
+    condition the strict check refuses (⚠️ until someone edits it)."""
+
+    check: str
+    detail: dict[str, Any] = {}
+    interpretation: dict[str, Any] | None = None
+    in_effect: bool = False
+    needs_reconfirm: bool = False
+
+
+class RuleDTO(CamelModel):
+    """One rule as `agent.guardrails` stores it, plus its status. `locked`:
+    the admin's (a personal frame's limit copied by migration 0162)."""
+
+    id: str
+    scope: GuardrailScopeDTO
+    state: str | None = None
+    conditions: list[GuardrailConditionDTO] = []
+    limit: GuardrailLimitDTO | None = None
+    text: str | None = None
+    understood_as: str | None = None
+    accepted: bool = False
+    origin: str = "user"
+    risk_acknowledged: bool = False
+    yields_to_conditions: bool = False
+    status: RuleStatusInfoDTO
+    locked: bool = False
+
+
+class FieldOptionDTO(CamelModel):
+    ref: GuardrailFieldRefDTO
+    label: str
+    type: str
+    ops: list[str]
+    enum_values: list[str] = []
+
+
+class ActionDTO(CamelModel):
+    """One action of a connection and the state it has now. `state_source`:
+    `basic`, `row`, `rule`, `admin` or `strict`."""
+
+    tool: str
+    label: str
+    kind: str
+    tier: str
+    right: str
+    state: str
+    state_source: str
+    rule_count: int = 0
+    locked: bool = False
+    fields: list[FieldOptionDTO] = []
+
+
+class ConnectionActionsDTO(CamelModel):
+    connection: str
+    label: str
+    actions: list[ActionDTO] = []
+    connection_fields: list[FieldOptionDTO] = []
+    schema_known: bool = False
+
+
+class AdminRowDTO(CamelModel):
+    """A row "Vom Admin festgelegt": the personal frame's limit, locked."""
+
+    connection: str
+    tool: str | None = None
+    kind: str | None = None
+    state: str
+    note: str
+
+
+class AgentGuardrailsDTO(CamelModel):
+    basic: str
+    rules: list[RuleDTO] = []
+    actions: list[ConnectionActionsDTO] = []
+    admin_rows: list[AdminRowDTO] = []
+    may_edit: bool = False
+    internal_domains: list[str] = []
+
+
+class GuardrailCatalogDTO(CamelModel):
+    actions: list[ConnectionActionsDTO] = []
+    internal_domains: list[str] = []
+
+
+class RuleStatusDTO(CamelModel):
+    id: str
+    check: str
+    detail: dict[str, Any] = {}

@@ -265,22 +265,27 @@ def _value_fits(cond: RuleCondition) -> bool:
     return fits(cond.value)
 
 
+def rule_misfits(rule: GuardrailRule) -> list[str]:
+    """One rule's locators and values that do not fit; refused on write
+    only. A rule migration 0162 wrote as always doubt has one."""
+    found: list[str] = []
+    for i, cond in enumerate(rule.conditions):
+        ref = cond.field
+        if ref.source == "arg" and not ref.path:
+            found.append(f"rule {rule.id} condition {i}: an arg field needs a path")
+        if ref.source == "capa" and not ref.key:
+            found.append(f"rule {rule.id} condition {i}: a capa field needs a key")
+        if not _value_fits(cond):
+            found.append(
+                f"rule {rule.id} condition {i}: {cond.value!r} does not fit "
+                f"{cond.op} on a {cond.type} field"
+            )
+    return found
+
+
 def _misfits(parsed: GuardrailSet) -> list[str]:
     """Locators and values that do not fit; refused on write only."""
-    found: list[str] = []
-    for rule in parsed.rules:
-        for i, cond in enumerate(rule.conditions):
-            ref = cond.field
-            if ref.source == "arg" and not ref.path:
-                found.append(f"rule {rule.id} condition {i}: an arg field needs a path")
-            if ref.source == "capa" and not ref.key:
-                found.append(f"rule {rule.id} condition {i}: a capa field needs a key")
-            if not _value_fits(cond):
-                found.append(
-                    f"rule {rule.id} condition {i}: {cond.value!r} does not fit "
-                    f"{cond.op} on a {cond.type} field"
-                )
-    return found
+    return [problem for rule in parsed.rules for problem in rule_misfits(rule)]
 
 
 def _says_never(item: Mapping[str, Any]) -> bool:

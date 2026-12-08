@@ -71,6 +71,7 @@ from oc8.departments.personal import (
     owned_personal_department,
 )
 from oc8.departments.repo import is_private_to, visible_department, visible_departments
+from oc8.guardrails.assignment import guardrail_fields
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import AgentDTO, BoardDTO, DepartmentDetailDTO, DepartmentDTO, TaskDTO
@@ -572,6 +573,26 @@ async def _caller_owns(db: AsyncSession, principal: Principal, dept: m.Departmen
     return member is not None and member.id == dept.owner_member_id
 
 
+def _refuse_guardrails_on_shared(dept: m.Department, tools: dict[str, dict[str, Any]]) -> None:
+    """422 `guardrails_live_on_agents` for a shared department's tool entry
+    that narrows beyond on/off: a shared frame is dormant for guardrails,
+    which live in each agent's rules. Only what the request sets counts (a
+    right left out is not a right taken away). A personal department's
+    closed frame is the admin's limit and keeps every field."""
+    if dept.kind == DEPARTMENT_KIND_PERSONAL:
+        return
+    moved = [
+        {"tool": key, "fields": fields}
+        for key, raw in sorted(tools.items())
+        if (fields := guardrail_fields(raw))
+    ]
+    if moved:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            {"error": "guardrails_live_on_agents", "violations": moved},
+        )
+
+
 @router.put(
     "/departments/{dept_id}/tools",
     response_model=DepartmentToolsDTO,
@@ -584,6 +605,9 @@ async def set_department_tools(
     _p: CurrentPrincipal,
 ) -> DepartmentToolsDTO:
     dept = await _get_department(db, dept_id)
+    _refuse_guardrails_on_shared(
+        dept, {key: policy.model_dump(exclude_unset=True) for key, policy in body.tools.items()}
+    )
     await lock_owned_frame(db, dept)
     change = await owners_change_begins(
         db, dept.id, await _caller_member_id(db, _p), touches=frozenset({TOOLS})

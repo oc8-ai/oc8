@@ -263,15 +263,11 @@ async def test_a_rollback_that_would_exceed_todays_frame_is_refused(
             assert created.status_code == 201, created.text
             agent_id = str(created.json()["id"])
 
-            # Narrow the agent, publish v2, then TIGHTEN the frame so v1's
-            # narrowing no longer fits inside it.
+            # Switch the tool off for the agent, publish v2, then switch it
+            # off in the department so v1's assignment no longer fits.
             narrowed = await client.put(
                 f"/api/v1/agents/{agent_id}/narrowing",
-                json={
-                    "narrowing": {
-                        "tools": {"odoo": {"enabled": True, "read": True, "modify": False}}
-                    }
-                },
+                json={"narrowing": {"tools": {"odoo": {"enabled": False}}}},
                 headers=headers,
             )
             assert narrowed.status_code == 200, narrowed.text
@@ -285,7 +281,7 @@ async def test_a_rollback_that_would_exceed_todays_frame_is_refused(
     async with app_session(tenant) as db:
         dept = await db.get(m.Department, department_id)
         assert dept is not None
-        dept.frame = {"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}}
+        dept.frame = {"tools": {"odoo": {"enabled": False, "read": True, "modify": True}}}
 
     app = create_app()
     async with LifespanManager(app):

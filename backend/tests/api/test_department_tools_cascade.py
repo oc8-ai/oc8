@@ -360,9 +360,11 @@ async def test_a_real_operator_override_survives_every_department_toggle_even_wh
     app = create_app()
     async with LifespanManager(app):
         async with _client(app) as c:
+            # Its own login makes it the agent's own (the assignment equals
+            # the department's otherwise).
             r0 = await c.put(
                 f"/api/v1/agents/{agent_id}/narrowing",
-                json={"narrowing": {"tools": {"Odoo": {"enabled": True}}}},
+                json={"narrowing": {"tools": {"Odoo": {"enabled": True, "connection_id": "own"}}}},
                 headers=_headers(tenant),
             )
             assert r0.status_code == 200, r0.text
@@ -494,14 +496,12 @@ async def test_a_cascade_is_published_so_the_next_run_actually_gets_the_tool(
         assert "narrowing.tools" in status.changed_fields
 
 
-@pytest.mark.parametrize(("frame_eur", "cascaded"), [(200, None), (0, 0)])
+@pytest.mark.parametrize(("frame_eur", "cascaded"), [(200, None), (0, None)])
 async def test_cascade_copies_no_positive_threshold_onto_a_connection_without_value_spec(
     app_session: AppSessionFactory, frame_eur: int, cascaded: int | None
 ) -> None:
-    """The cascade writes the department's policy onto the agent. A positive
-    threshold on a connection that reports no amount never fires, and copied
-    it goes stale when the department changes its value -- the frame's own
-    applies anyway (`connections.value_spec`). €0 is enforced and copied."""
+    """The cascade writes the agent's assignment only: no threshold, whatever
+    the department's -- an agent's thresholds are its rules."""
     from oc8.departments.frames import cascade_department_tools_change
 
     tenant = uuid.uuid4()
@@ -584,11 +584,16 @@ async def test_a_cascade_publishes_nothing_over_a_pending_hire(
         db.add(dept)
         await db.flush()
         ready = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Nora",
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
             narrowing={"tools": {"Odoo": {"enabled": False}}},
         )
         pending = m.Agent(
-            tenant_id=tenant, department_id=dept.id, name="Pia", status="pending_approval",
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Pia",
+            status="pending_approval",
             narrowing={"tools": {"Odoo": {"enabled": False}}},
         )
         db.add_all([ready, pending])

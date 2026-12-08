@@ -1,0 +1,258 @@
+"""The action catalog ("Was darf er?" rows), the admin's locked rows and the
+save checks that read them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from oc8.guardrails.catalog import (
+    VALUE_EUR_LABEL,
+    AdminRow,
+    admin_rows,
+    admin_rule_ids,
+    build_connection_actions,
+)
+from oc8.guardrails.legacy import rules_from_legacy
+from oc8.guardrails.model import GuardrailRule, GuardrailSet, RuleScope
+from oc8.guardrails.validate import RuleRefused, check_against, parse_for_save
+
+SCOPES = {"read": ["mail_read"], "modify": ["mail_send", "mail_delete"]}
+ATTRS = [
+    {"key": "recipient_domain", "label": "Empfänger-Domain", "datatype": "string", "tools": []},
+    {"key": "priority", "label": "Priorität", "datatype": "enum", "enum_values": ["low", "high"]},
+]
+
+
+@dataclass
+class _Listed:
+    name: str
+    parameters: dict[str, Any]
+    annotations: dict[str, Any] | None = None
+
+
+LISTING = [
+    _Listed(
+        "mail_send",
+        {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string"},
+                "count": {"type": "integer"},
+                "attachments": {"type": "array"},
+                "urgent": {"type": "boolean"},
+                "mode": {"enum": ["a", "b"]},
+            },
+        },
+    ),
+    _Listed("mail_delete", {"type": "object", "properties": {}}, {"destructiveHint": True}),
+]
+
+
+def _catalog(listing: Any = LISTING, value_spec: bool = True) -> Any:
+    return build_connection_actions(
+        "mail",
+        label="Mail",
+        scopes=SCOPES,
+        config={},
+        tool_labels={"mail_send": {"verb": "Sent", "object": "a mail"}},
+        guardrail_attributes=ATTRS,
+        value_spec=value_spec,
+        listing=listing,
+    )
+
+
+def test_catalog_lists_capa_fields_first() -> None:
+    catalog = _catalog()
+    assert catalog.schema_known
+    send = next(a for a in catalog.actions if a.tool == "mail_send")
+    assert send.label == "Sent a mail"
+    assert send.right == "modify"
+    refs = [(f.ref.source, f.ref.key or f.ref.path) for f in send.fields]
+    assert refs == [
+        ("capa", "recipient_domain"),
+        ("capa", "priority"),
+        ("capa", "value_eur"),
+        ("arg", "to"),
+        ("arg", "count"),
+        ("arg", "urgent"),
+        ("arg", "mode"),
+    ]
+    amount = send.fields[2]
+    assert amount.label == VALUE_EUR_LABEL and amount.type == "number"
+    assert send.fields[1].enum_values == ("low", "high")
+    assert send.fields[6].type == "choice"
+    assert [(f.ref.key) for f in catalog.connection_fields] == [
+        "recipient_domain",
+        "priority",
+        "value_eur",
+    ]
+
+
+def test_catalog_without_schema_offers_only_capa_fields() -> None:
+    catalog = _catalog(listing=None, value_spec=False)
+    assert not catalog.schema_known
+    assert {a.tool for a in catalog.actions} == {"mail_read", "mail_send", "mail_delete"}
+    for action in catalog.actions:
+        assert all(f.ref.source == "capa" for f in action.fields)
+
+
+def test_catalog_tiers_and_kinds() -> None:
+    catalog = _catalog()
+    by_tool = {a.tool: a for a in catalog.actions}
+    assert (by_tool["mail_read"].tier, by_tool["mail_read"].kind) == ("read", "read")
+    assert by_tool["mail_send"].kind == "write"
+    # The warm listing's annotation raises the tier, as the gate tiers it.
+    assert by_tool["mail_delete"].tier == "destructive"
+    assert by_tool["mail_delete"].kind == "delete"
+    # A label that needs the call's arguments falls back to the name.
+    assert by_tool["mail_read"].label == "mail read"
+
+
+def test_admin_rows_from_closed_frame() -> None:
+    frame = {
+        "closed": True,
+        "tools": {
+            "mail": {
+                "enabled": True,
+                "read": True,
+                "modify": False,
+                "approval_actions": ["mail_send"],
+                "limits": [{"tools": ["mail_send"], "max": 9, "per": "day"}],
+            },
+            "odoo": {"enabled": False},
+            "crm": {"enabled": True, "read": True, "modify": True, "approval_eur": 500},
+        },
+    }
+    assert admin_rows(frame) == [
+        AdminRow("crm", None, None, "approval", "approval_from_eur:500"),
+        AdminRow("mail", None, "change", "never", "no_change"),
+        AdminRow("mail", "mail_send", None, "approval", "approval"),
+        AdminRow("mail", "mail_send", None, "never", "limit:9/day"),
+        AdminRow("odoo", None, None, "never", "off"),
+    ]
+    assert admin_rows({"tools": frame["tools"]}) == []
+    assert admin_rows(None) == []
+
+
+def test_migrated_frame_limits_are_the_admins() -> None:
+    frame = {
+        "closed": True,
+        "tools": {
+            "mail": {
+                "enabled": True,
+                "read": True,
+                "modify": True,
+                "limits": [{"tools": ["mail_send"], "max": 9, "per": "day"}],
+            }
+        },
+    }
+    narrowing = {
+        "tools": {
+            "mail": {
+                "enabled": True,
+                "read": True,
+                "modify": True,
+                "limits": [{"tools": ["mail_read"], "max": 3, "per": "hour"}],
+            }
+        }
+    }
+    gs = rules_from_legacy(
+        frame=frame, narrowing=narrowing, definition={}, agent_threshold_eur=None, admin_frame=True
+    )
+    limits = {r.limit.tools[0]: r.id for r in gs.rules if r.limit and r.limit.tools}
+    assert admin_rule_ids(gs, frame) == {limits["mail_send"]}
+    assert admin_rule_ids(gs, {"tools": frame["tools"]}) == frozenset()
+
+
+# -- save checks -----------------------------------------------------------------
+
+
+def _rule(rule_id: str, scope: dict[str, Any], state: Any = "approval", **kw: Any) -> GuardrailRule:
+    return GuardrailRule(id=rule_id, scope=RuleScope(**scope), state=state, **kw)
+
+
+def _check(*rules: GuardrailRule, locked: dict[str, str] | None = None) -> None:
+    check_against(
+        GuardrailSet(rules=list(rules)),
+        assigned={"mail"},
+        catalog=[_catalog()],
+        locked=locked or {},
+    )
+
+
+def test_refuses_unknown_connection_and_tool() -> None:
+    with pytest.raises(RuleRefused) as exc:
+        _check(_rule("a", {"connection": "mail"}), _rule("b", {"connection": "odoo"}))
+    assert (exc.value.code, exc.value.index) == ("unknown_connection", 1)
+    with pytest.raises(RuleRefused) as exc:
+        _check(_rule("a", {"connection": "mail", "tool": "mail_sned"}))
+    assert exc.value.code == "unknown_tool"
+    with pytest.raises(RuleRefused) as exc:
+        _check(_rule("a", {"connection": "mail", "except_tools": ["nope"]}))
+    assert exc.value.code == "unknown_tool"
+
+
+def test_auto_on_a_destructive_action_needs_the_acknowledged_risk() -> None:
+    delete = {"connection": "mail", "tool": "mail_delete"}
+    with pytest.raises(RuleRefused) as exc:
+        _check(_rule("a", delete, "auto"))
+    assert exc.value.code == "risk_not_acknowledged"
+    _check(_rule("a", delete, "auto", risk_acknowledged=True))
+    _check(_rule("a", {"connection": "mail", "tool": "mail_send"}, "auto"))
+
+
+def test_admin_rules_stay_as_they_are() -> None:
+    from oc8.guardrails.model import RuleLimit, rule_hash
+
+    admin = _rule(
+        "m-1", {"connection": "mail"}, None, limit=RuleLimit(max=9, per="day"), origin="migrated"
+    )
+    _check(admin, locked={"m-1": rule_hash(admin)})
+    with pytest.raises(RuleRefused) as exc:
+        _check(locked={"m-1": rule_hash(admin)})
+    assert exc.value.code == "admin_rule_locked"
+    looser = admin.model_copy(update={"limit": RuleLimit(max=99, per="day")})
+    with pytest.raises(RuleRefused):
+        _check(looser, locked={"m-1": rule_hash(admin)})
+
+
+def test_an_unchanged_migrated_doubt_condition_does_not_block_a_save() -> None:
+    doubt = {
+        "id": "m-x",
+        "scope": {"connection": "mail"},
+        "state": None,
+        "conditions": [
+            {
+                "field": {"source": "capa", "key": "recipients"},
+                "type": "number",
+                "op": "eq",
+                "value": [10],
+                "then": "never",
+            }
+        ],
+        "accepted": True,
+        "origin": "migrated",
+    }
+    stored = GuardrailSet(rules=[GuardrailRule.model_validate(doubt)])
+    raw = {"schema_version": 1, "basic": "ausgewogen", "rules": [doubt]}
+    assert parse_for_save(raw, stored=stored).rules == stored.rules
+    with pytest.raises(RuleRefused) as exc:
+        parse_for_save(raw, stored=GuardrailSet())
+    assert (exc.value.code, exc.value.index) == ("invalid_rule", 0)
+    changed = {**doubt, "conditions": [{**doubt["conditions"][0], "value": [11]}]}
+    with pytest.raises(RuleRefused):
+        parse_for_save({**raw, "rules": [changed]}, stored=stored)
+
+
+def test_stage2_slots_and_duplicate_ids_are_refused() -> None:
+    own = {"id": "a", "scope": {"own_action": "x"}, "state": "never"}
+    with pytest.raises(RuleRefused) as exc:
+        parse_for_save({"rules": [own]}, stored=GuardrailSet())
+    assert exc.value.code == "stage_not_available"
+    dup = {"id": "a", "scope": {}, "state": "never"}
+    with pytest.raises(RuleRefused) as exc:
+        parse_for_save({"rules": [dup, dup]}, stored=GuardrailSet())
+    assert (exc.value.code, exc.value.index) == ("invalid_rule", 1)

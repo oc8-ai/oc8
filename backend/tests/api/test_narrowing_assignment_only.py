@@ -1,0 +1,180 @@
+"""`PUT /agents/{id}/narrowing` takes the assignment only (which connections,
+which login); guardrails live in the rules. `PUT /departments/{id}/tools`
+takes no guardrail fields on a shared department, whose frame is dormant
+for guardrails; a personal department's frame stays the admin's to edit."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+
+from oc8 import models as m
+from oc8.auth import get_identity_provider
+from oc8.authz.scope import subject_uuid_for
+from oc8.departments.personal import ENABLED_KEY, FRAME_KEY, get_or_create_personal_department
+from oc8.main import create_app
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+OPEN = {"enabled": True, "read": True, "modify": True}
+
+
+def _h(tenant: uuid.UUID, subject: str = "admin", role: str = "org_admin") -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=tenant, subject=subject, role=role)
+    return {"Authorization": f"Bearer {token}"}
+
+
+@asynccontextmanager
+async def _http() -> AsyncIterator[AsyncClient]:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            yield c
+
+
+async def _seed(app_session: AppSessionFactory, frame: dict[str, Any]) -> tuple[uuid.UUID, ...]:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        dept = m.Department(tenant_id=tenant, name="Support", frame=frame)
+        db.add(dept)
+        await db.flush()
+        agent = m.Agent(
+            tenant_id=tenant,
+            department_id=dept.id,
+            name="Nora",
+            narrowing={},
+            definition={},
+            guardrails={"schema_version": 1, "basic": "ausgewogen", "rules": []},
+        )
+        db.add(agent)
+        await db.flush()
+        return tenant, dept.id, agent.id
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {**OPEN, "read": False},
+        {**OPEN, "modify": False},
+        {**OPEN, "only": ["mail_read"]},
+        {**OPEN, "approval_eur": 100},
+        {**OPEN, "approval_actions": ["modify"]},
+        {**OPEN, "limits": [{"tools": ["mail_send"], "max": 3, "per": "day"}]},
+        {
+            **OPEN,
+            "conditions": [{"attribute": "x", "datatype": "number", "operator": ">", "value": 1}],
+        },
+    ],
+)
+async def test_narrowing_put_refuses_guardrail_fields(
+    app_session: AppSessionFactory, entry: dict[str, Any]
+) -> None:
+    tenant, _dept, agent_id = await _seed(app_session, {"tools": {"mail": OPEN}})
+    async with _http() as c:
+        resp = await c.put(
+            f"/api/v1/agents/{agent_id}/narrowing",
+            json={"narrowing": {"tools": {"mail": entry}}},
+            headers=_h(tenant),
+        )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["error"] == "guardrails_moved"
+    assert resp.json()["detail"]["violations"][0]["tool"] == "mail"
+
+
+async def test_narrowing_put_stores_the_assignment(app_session: AppSessionFactory) -> None:
+    tenant, _dept, agent_id = await _seed(
+        app_session, {"tools": {"mail": OPEN, "odoo": {"enabled": False}}}
+    )
+    narrowing = {
+        "tools": {
+            "mail": {"enabled": True, "connection_id": "c-1", "only": None, "approval_actions": []},
+            "crm": {"enabled": False},
+        },
+        "memory": {"department": ["read"]},
+    }
+    async with _http() as c:
+        resp = await c.put(
+            f"/api/v1/agents/{agent_id}/narrowing",
+            json={"narrowing": narrowing},
+            headers=_h(tenant),
+        )
+        assert resp.status_code == 200, resp.text
+        off = await c.put(
+            f"/api/v1/agents/{agent_id}/narrowing",
+            json={"narrowing": {"tools": {"odoo": OPEN}}},
+            headers=_h(tenant),
+        )
+        assert off.status_code == 422
+        assert off.json()["detail"]["error"] == "narrowing_exceeds_frame"
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        assert agent.narrowing == {
+            "tools": {
+                "mail": {**OPEN, "connection_id": "c-1"},
+                "crm": {"enabled": False, "read": True, "modify": True},
+            },
+            "memory": {"department": ["read"]},
+        }
+
+
+def _tools(**entries: dict[str, Any]) -> dict[str, Any]:
+    return {"tools": entries}
+
+
+async def test_department_tools_refuse_guardrail_fields_on_shared_department(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, dept_id, _agent = await _seed(app_session, {"tools": {}})
+    async with _http() as c:
+        refused = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail={**OPEN, "approvalEur": 50}),
+            headers=_h(tenant),
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["error"] == "guardrails_live_on_agents"
+        assert refused.json()["detail"]["violations"] == [
+            {"tool": "mail", "fields": ["approval_eur"]}
+        ]
+        ok = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail=OPEN, odoo={"enabled": False}),
+            headers=_h(tenant),
+        )
+        assert ok.status_code == 200, ok.text
+
+
+async def test_personal_department_frame_still_editable(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(
+            m.Organization(
+                id=tenant,
+                slug=f"t{tenant.hex[:8]}",
+                name="T",
+                tier="standard",
+                region="eu",
+                settings={ENABLED_KEY: True, FRAME_KEY: {"mail": OPEN}},
+            )
+        )
+        member = m.OrgMember(tenant_id=tenant, subject="ada", subject_uuid=subject_uuid_for("ada"))
+        db.add(member)
+        await db.flush()
+        dept = await get_or_create_personal_department(db, member=member)
+        dept_id = dept.id
+    async with _http() as c:
+        resp = await c.put(
+            f"/api/v1/departments/{dept_id}/tools",
+            json=_tools(mail={**OPEN, "modify": False, "approvalActions": ["read"]}),
+            headers=_h(tenant),
+        )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["tools"]["mail"]["approval_actions"] == ["read"]

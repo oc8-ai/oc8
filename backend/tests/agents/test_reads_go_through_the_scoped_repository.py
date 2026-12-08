@@ -45,7 +45,16 @@ ALLOWED: dict[str, str] = {
         "_load_agent, and create_agent's own department-existence check -- both "
         "authorized by authorize_agent_write before any frame-derived computation"
     ),
+    "api/v1/agent_guardrails.py": (
+        "GET loads the agent through visible_agent and then its department; PUT "
+        "loads the agent like _load_agent and runs authorize_agent_write before "
+        "anything else"
+    ),
     "api/v1/catalog.py": "a different permission (catalog:view), id-only reads",
+    "guardrails/validate.py": (
+        "checks a rule set against the department of an agent its caller was "
+        "already authorized to write (authorize_agent_write runs first)"
+    ),
     "api/v1/skills_write.py": "loads the agent it is about to assign a skill to",
     "metering/budget.py": "raises and reads its own tenant-scope incident; no human here",
     "agent_tests/suites.py": (

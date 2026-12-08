@@ -28,7 +28,7 @@ from oc8.authz.pdp import RIGHTS, ToolPolicy, narrowing_within_frame
 from oc8.capas.discovery import connection_supports_value_spec, resolve_tool_pack_connection
 from oc8.connections.limit_tools import unknown_limit_tools
 from oc8.connections.tool_connection import not_retired
-from oc8.connections.value_spec import has_value_spec
+from oc8.guardrails.assignment import assignment_entry
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +148,9 @@ async def cascade_department_tools_change(
 ) -> None:
     """Shared by `set_department_tools` and `reset_department_tool`: cascade
     each tool's new `enabled` default to every CURRENT agent in this
-    department that has never *deliberately* touched this tool key. See
+    department that has never *deliberately* touched this tool key, as an
+    assignment entry (`guardrails.assignment`): on or off and the login,
+    never a guardrail field -- those live in each agent's rules. See
     `set_department_tools`'s own long comment (unchanged, kept there rather
     than duplicated here) for why this reads `narrowing_overridden_keys` and
     never writes to it, and why the whole policy dict is written rather than
@@ -201,26 +203,19 @@ async def cascade_department_tools_change(
     # Read BEFORE the write below, which would make every one of them dirty.
     publishable = {agent.id for agent in touched if not (await draft_status(db, agent)).dirty}
     for key in changed_keys:
-        new_policy = dict(new_tools.get(key, {}))
-        eur = new_policy.get("approval_eur")
-        if (
-            isinstance(eur, int | float)
-            and eur > 0
-            and agents
-            and not await has_value_spec(db, tenant_id=agents[0].tenant_id, key=key)
-        ):
-            # A positive threshold on a connection that reports no amount never
-            # fires, and an agent copy goes stale when the department changes
-            # its value; the frame's own applies anyway. €0 is enforced and
-            # copied (`connections.value_spec`).
-            del new_policy["approval_eur"]
+        new_policy = new_tools.get(key, {})
         for agent in agents:
             if key in (agent.narrowing_overridden_keys or []):
                 continue  # a genuine, deliberate operator override -- never touch it
             narrowing = dict(agent.narrowing or {})
             agent_tools = dict(narrowing.get("tools", {}))
             previous = agent_tools.get(key)
-            agent_tools[key] = dict(new_policy)
+            # Assignment only: on or off as the department now has it. What
+            # the agent may do there is its rules (a closed frame's rights
+            # are the floor, so the entry takes them).
+            agent_tools[key] = assignment_entry(
+                new_policy, frame_policy=new_policy if clip_to_frame else None
+            )
             # The agent's login stays its own: a department change is about
             # what may be done, never whose account does it.
             if isinstance(previous, dict) and previous.get("connection_id"):

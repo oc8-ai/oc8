@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from oc8.agent.harness.pipeline import GateVerdict, Harness
 from oc8.agent.harness.stages.b_approval import (
-    autonomy_of,
     render_preview,
     strip_justification,
 )
@@ -17,14 +16,6 @@ def test_strip_justification_copies_arguments_and_returns_text() -> None:
     assert arguments == {"id": 7}
     assert justification == "Needed to fix the record"
     assert original == {"id": 7, "justification": "Needed to fix the record"}
-
-
-def test_autonomy_defaults_and_rejects_unknown_values() -> None:
-    assert autonomy_of(None) == "default"
-    assert autonomy_of({}) == "default"
-    assert autonomy_of({"autonomy": "unknown"}) == "default"
-    assert autonomy_of({"autonomy": "conservative"}) == "conservative"
-    assert autonomy_of({"autonomy": "autonomous"}) == "autonomous"
 
 
 def _gate(tier: str, *, basic: str, rules_decided: bool, name: str = "x") -> GateVerdict:

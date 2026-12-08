@@ -31,11 +31,7 @@ async def _seed_department_with_two_agents(
         dept = m.Department(
             tenant_id=tenant,
             name="Helpdesk",
-            frame={
-                "tools": {
-                    "odoo": {"enabled": True, "read": True, "modify": False}
-                }
-            },
+            frame={"tools": {"odoo": {"enabled": True, "read": True, "modify": False}}},
         )
         db.add(dept)
         await db.flush()
@@ -60,7 +56,7 @@ async def test_enabling_a_tool_absent_from_the_frame_succeeds(
                     "narrowing": {
                         "tools": {
                             "odoo": {"enabled": True, "read": True},
-                            "salesforce": {"enabled": True, "read": True, "modify": False},
+                            "salesforce": {"enabled": True, "read": True},
                         }
                     }
                 },
@@ -79,9 +75,7 @@ async def test_agent_exclusive_tool_shows_up_in_effective_tools(
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
             put_r = await c.put(
                 f"/api/v1/agents/{lennart_id}/narrowing",
-                json={
-                    "narrowing": {"tools": {"salesforce": {"enabled": True, "read": True}}}
-                },
+                json={"narrowing": {"tools": {"salesforce": {"enabled": True, "read": True}}}},
                 headers=_headers(tenant),
             )
             assert put_r.status_code == 200, put_r.text
@@ -105,9 +99,7 @@ async def test_a_sibling_agent_in_the_same_department_does_not_inherit_the_exclu
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
             put_r = await c.put(
                 f"/api/v1/agents/{lennart_id}/narrowing",
-                json={
-                    "narrowing": {"tools": {"salesforce": {"enabled": True, "read": True}}}
-                },
+                json={"narrowing": {"tools": {"salesforce": {"enabled": True, "read": True}}}},
                 headers=_headers(tenant),
             )
             assert put_r.status_code == 200, put_r.text

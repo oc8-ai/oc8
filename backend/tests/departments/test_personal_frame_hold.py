@@ -363,9 +363,11 @@ async def test_a_standard_department_is_never_held(app_session: AppSessionFactor
         dept.frame = {"tools": {"a": _R}}
         dept.frame_capa_defaults = {"tools": {"b": _RW}}
 
-    await _put_tools(agent.tenant_id, agent.department_id, {"a": _RW, "b": _R})
+    # A shared frame takes on/off only (its guardrails live in the agents'
+    # rules); loosening `a` from read-only to all rights is not held.
+    await _put_tools(agent.tenant_id, agent.department_id, {"a": _RW, "b": _RW})
     dept = await _dept(app_session, agent.tenant_id, agent.department_id)
-    assert _same_tools(dept.frame["tools"], {"a": _RW, "b": _R})
+    assert _same_tools(dept.frame["tools"], {"a": _RW, "b": _RW})
     assert dept.pending_frame_tools is None
 
     async with _http() as c:
