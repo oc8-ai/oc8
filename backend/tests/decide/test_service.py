@@ -46,9 +46,12 @@ class _FakeAdapter:
     delay: float = 0.0
     calls: list[DecisionRequest] = field(default_factory=list)
     provider: str = "typesafe"
+    #: Set once the dispatch has begun, for a test that cancels during it.
+    dispatching: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def decide(self, req: DecisionRequest) -> DecisionResult:
         self.calls.append(req)
+        self.dispatching.set()
         if self.delay:
             await asyncio.sleep(self.delay)
         return DecisionResult(
@@ -773,7 +776,8 @@ async def test_decide_lets_cancellation_through(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
 ) -> None:
     tenant, _ = await _tenant(app_session, decision={})
-    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+    adapter = _FakeAdapter({"q1": _yes(0.99)}, delay=30)
+    _install(monkeypatch, adapter, _FakeLlm({}))
     async with app_session(tenant) as db:
         task = asyncio.create_task(
             decide(
@@ -784,7 +788,8 @@ async def test_decide_lets_cancellation_through(
                 questions=QUESTIONS,
             )
         )
-        await asyncio.sleep(0.3)
+        # Cancelled once the dispatch is under way, never before.
+        await asyncio.wait_for(adapter.dispatching.wait(), timeout=10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -1005,7 +1010,8 @@ async def test_a_cancellation_during_the_dispatch_keeps_the_callers_session(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
 ) -> None:
     tenant, _ = await _tenant(app_session, decision={})
-    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+    adapter = _FakeAdapter({"q1": _yes(0.99)}, delay=30)
+    _install(monkeypatch, adapter, _FakeLlm({}))
     async with app_session(tenant) as db:
         task = asyncio.create_task(
             decide(
@@ -1018,7 +1024,8 @@ async def test_a_cancellation_during_the_dispatch_keeps_the_callers_session(
                 network_timeout_s=10,
             )
         )
-        await asyncio.sleep(0.3)
+        # Cancelled once the dispatch is under way, never before.
+        await asyncio.wait_for(adapter.dispatching.wait(), timeout=10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
