@@ -188,7 +188,11 @@ function inviteRefusal(err: unknown): InviteRefusal | null {
   }
   if (!detail || typeof detail.code !== "string" || typeof detail.message !== "string") return null;
   const url = detail.actionUrl;
-  const sameApp = typeof url === "string" && url.startsWith("/") && !url.startsWith("//") && !url.startsWith("/\\");
+  const sameApp =
+    typeof url === "string" &&
+    url.startsWith("/") &&
+    !url.startsWith("//") &&
+    !url.startsWith("/\\");
   return {
     message: detail.message,
     action: sameApp && detail.actionLabel ? { label: detail.actionLabel, url } : null,
@@ -232,11 +236,21 @@ function CreateMemberDialog({
   const submit = () => {
     const trimmed = subject.trim();
     if (!trimmed) {
-      toast.error(t("Enter a sign-in email or username.", "Gib eine Anmelde-E-Mail oder einen Benutzernamen ein."));
+      toast.error(
+        t(
+          "Enter a sign-in email or username.",
+          "Gib eine Anmelde-E-Mail oder einen Benutzernamen ein.",
+        ),
+      );
       return;
     }
     if (localAuth && password.length > 0 && password.length < 8) {
-      toast.error(t("Password must be at least 8 characters.", "Das Passwort muss mindestens 8 Zeichen haben."));
+      toast.error(
+        t(
+          "Password must be at least 8 characters.",
+          "Das Passwort muss mindestens 8 Zeichen haben.",
+        ),
+      );
       return;
     }
     createMember.mutate(
@@ -271,7 +285,10 @@ function CreateMemberDialog({
           toast.error(
             err instanceof Error
               ? err.message
-              : t("Could not create user. Try again.", "Benutzer konnte nicht angelegt werden. Versuch es erneut."),
+              : t(
+                  "Could not create user. Try again.",
+                  "Benutzer konnte nicht angelegt werden. Versuch es erneut.",
+                ),
           );
         },
       },
@@ -353,7 +370,10 @@ function CreateMemberDialog({
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={t("Leave empty to set up later", "Leer lassen, um später einzurichten")}
+                placeholder={t(
+                  "Leave empty to set up later",
+                  "Leer lassen, um später einzurichten",
+                )}
                 className="rounded-md border border-input bg-background px-3 py-2"
               />
               <span className="text-xs text-muted-foreground">
@@ -433,7 +453,10 @@ function MembersTable() {
         </div>
       ) : error ? (
         <p className="mt-6 text-sm text-destructive">
-          {t("The user list could not be loaded.", "Die Benutzerliste konnte nicht geladen werden.")}
+          {t(
+            "The user list could not be loaded.",
+            "Die Benutzerliste konnte nicht geladen werden.",
+          )}
         </p>
       ) : assignees.length === 0 ? (
         <div className="mt-6 rounded-md border border-dashed border-border bg-muted/20 px-4 py-6 text-center">
@@ -493,7 +516,11 @@ function MemberRow({ member, t }: MemberRowProps) {
   return (
     <tr className="border-b border-border/50 hover:bg-muted/20">
       <td className="py-3">
-        <Link to="/members/$memberId" params={{ memberId: member.id }} className="block hover:underline">
+        <Link
+          to="/members/$memberId"
+          params={{ memberId: member.id }}
+          className="block hover:underline"
+        >
           <div className="font-medium">{member.displayName || signInEmail}</div>
         </Link>
       </td>

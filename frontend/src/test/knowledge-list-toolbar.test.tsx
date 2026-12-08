@@ -225,9 +225,6 @@ describe("Knowledge page", () => {
     fireEvent.click(screen.getByRole("button", { name: /data sources/i }));
     fireEvent.click(screen.getByRole("button", { name: /^sync$/i }));
 
-    expect(syncMutate).toHaveBeenCalledWith(
-      { sourceId: "ds-1", kbId: "kb-1" },
-      expect.anything(),
-    );
+    expect(syncMutate).toHaveBeenCalledWith({ sourceId: "ds-1", kbId: "kb-1" }, expect.anything());
   });
 });

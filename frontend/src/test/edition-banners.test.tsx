@@ -9,8 +9,14 @@ describe("edition banners", () => {
     render(
       <EditionCompositionProvider
         extensions={[
-          { id: "first", banners: [{ id: "one", component: () => <div role="status">First notice</div> }] },
-          { id: "second", banners: [{ id: "two", component: () => <div role="status">Second notice</div> }] },
+          {
+            id: "first",
+            banners: [{ id: "one", component: () => <div role="status">First notice</div> }],
+          },
+          {
+            id: "second",
+            banners: [{ id: "two", component: () => <div role="status">Second notice</div> }],
+          },
         ]}
       >
         <EditionBanners />

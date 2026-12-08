@@ -1087,10 +1087,7 @@ function AssignPicker({
     <div className="mt-3 rounded-md border border-border p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label className="text-[10px] uppercase tracking-widest text-muted-foreground">
-          {t(
-            `Assign ${roleLabel(roleName, t)} to`,
-            `${roleLabel(roleName, t)} zuweisen an`,
-          )}
+          {t(`Assign ${roleLabel(roleName, t)} to`, `${roleLabel(roleName, t)} zuweisen an`)}
         </label>
         <span className="text-[11px] text-muted-foreground">
           {t(
@@ -1139,7 +1136,9 @@ function AssignPicker({
                 {/* What the assignment REPLACES. Absent means the token decides,
                     which is not "no permissions" and is said as itself. */}
                 <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
-                  {a.roleName ? roleLabel(a.roleName, t) : t("from their sign-in", "aus ihrer Anmeldung")}
+                  {a.roleName
+                    ? roleLabel(a.roleName, t)
+                    : t("from their sign-in", "aus ihrer Anmeldung")}
                 </span>
               </label>
             </li>
