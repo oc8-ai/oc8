@@ -76,7 +76,7 @@ async def _make_conn(
     return conn.id
 
 
-async def test_demo_fs_test_succeeds_and_discovers_tools(
+async def test_a_connection_test_succeeds_and_discovers_tools(
     app_session: AppSessionFactory, tmp_path: Path
 ) -> None:
     tenant = uuid.uuid4()
