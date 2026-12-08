@@ -1192,6 +1192,11 @@ msgstr "Zurück zum Büro"
 
 #, fuzzy
 #| msgid "Back to users"
+msgid "Back to runs"
+msgstr "Zurück zu Benutzern"
+
+#, fuzzy
+#| msgid "Back to users"
 msgid "Back to the list"
 msgstr "Zurück zu Benutzern"
 
@@ -3977,6 +3982,14 @@ msgstr "In Editor einfügen"
 msgid "Install"
 msgstr "Installieren"
 
+#, fuzzy
+#| msgid "Install"
+msgid "Install oc8"
+msgstr "Installieren"
+
+msgid "Install oc8 on your phone to get notifications."
+msgstr ""
+
 msgid "Installation failed."
 msgstr "Installation fehlgeschlagen."
 
@@ -4496,6 +4509,9 @@ msgstr "Gedächtnis"
 
 msgid "Memory deleted"
 msgstr "Erinnerung gelöscht"
+
+msgid "Menu"
+msgstr ""
 
 msgid "Message"
 msgstr "Nachricht"
@@ -5636,6 +5652,11 @@ msgstr "Guardrails öffnen →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "Agent run"
+msgid "Open menu"
+msgstr "Lauf"
 
 #, fuzzy
 #| msgid "all departments"
@@ -7692,6 +7713,9 @@ msgstr "System"
 msgid "Table"
 msgstr "Tabelle"
 
+msgid "Tabs"
+msgstr ""
+
 msgid "Take care of what just arrived."
 msgstr ""
 
@@ -7704,6 +7728,9 @@ msgid "Tamper-evident record of every decision."
 msgstr "Manipulationssicheres Protokoll jeder Entscheidung."
 
 msgid "Tap again to play."
+msgstr ""
+
+msgid "Tap Share → Add to Home Screen to get notifications."
 msgstr ""
 
 msgid "Target"
@@ -8399,6 +8426,11 @@ msgstr "Dieser Agent wurde schon angelegt."
 
 msgid "This app is not installed."
 msgstr "Diese App ist nicht installiert."
+
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "This approval has already been handled."
+msgstr "Dieser Agent wurde schon angelegt."
 
 msgid "This archive cannot be restored:"
 msgstr "Dieses Archiv kann nicht wiederhergestellt werden:"

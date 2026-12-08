@@ -1090,6 +1090,11 @@ msgstr "Terug naar Live"
 msgid "Back to office"
 msgstr "Terug naar kantoor"
 
+#, fuzzy
+#| msgid "Back to users"
+msgid "Back to runs"
+msgstr "Terug naar gebruikers"
+
 msgid "Back to the list"
 msgstr "Terug naar de lijsr"
 
@@ -3629,6 +3634,14 @@ msgstr "In editor invoegen"
 msgid "Install"
 msgstr "Installeren"
 
+#, fuzzy
+#| msgid "Install"
+msgid "Install oc8"
+msgstr "Installeren"
+
+msgid "Install oc8 on your phone to get notifications."
+msgstr ""
+
 msgid "Installation failed."
 msgstr "Installatie mislukt."
 
@@ -4118,6 +4131,9 @@ msgstr "Geheugen"
 
 msgid "Memory deleted"
 msgstr "Herinnering verwijderd"
+
+msgid "Menu"
+msgstr ""
 
 msgid "Message"
 msgstr "Bericht"
@@ -5122,6 +5138,11 @@ msgstr "Vangrails openen →"
 
 msgid "Open in a larger editor"
 msgstr "Openen in een grotere editor"
+
+#, fuzzy
+#| msgid "Agent run"
+msgid "Open menu"
+msgstr "Agent-run"
 
 msgid "Open my personal department"
 msgstr "Open mijn persoonlijke afdeling"
@@ -6978,6 +6999,9 @@ msgstr "Systeem"
 msgid "Table"
 msgstr "Tabel"
 
+msgid "Tabs"
+msgstr ""
+
 msgid "Take care of what just arrived."
 msgstr "Zorg voor wat er net is binnengekomen."
 
@@ -6989,6 +7013,9 @@ msgstr "Register van alle beslissingen waarin manipulatie zichtbaar wordt."
 
 msgid "Tap again to play."
 msgstr "Tik nogmaals om af te spelen."
+
+msgid "Tap Share → Add to Home Screen to get notifications."
+msgstr ""
 
 msgid "Target"
 msgstr "Doel"
@@ -7623,6 +7650,11 @@ msgstr "Deze agent is al aangemaakt."
 
 msgid "This app is not installed."
 msgstr "Deze app is niet geïnstalleerd."
+
+#, fuzzy
+#| msgid "This dashboard was already saved."
+msgid "This approval has already been handled."
+msgstr "Dit dashboard is al opgeslagen."
 
 msgid "This archive cannot be restored:"
 msgstr "Dit archief kan niet worden hersteld:"

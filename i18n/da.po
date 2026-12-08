@@ -1240,6 +1240,11 @@ msgstr "Tilbage til kontoret"
 
 #, fuzzy
 #| msgid "Back to users"
+msgid "Back to runs"
+msgstr "Tilbage til brugere"
+
+#, fuzzy
+#| msgid "Back to users"
 msgid "Back to the list"
 msgstr "Tilbage til brugere"
 
@@ -4229,6 +4234,14 @@ msgstr "Indsæt i editoren"
 msgid "Install"
 msgstr "Installér"
 
+#, fuzzy
+#| msgid "Install"
+msgid "Install oc8"
+msgstr "Installér"
+
+msgid "Install oc8 on your phone to get notifications."
+msgstr ""
+
 msgid "Installation failed."
 msgstr "Installation mislykkedes."
 
@@ -4768,6 +4781,9 @@ msgstr "Hukommelse"
 
 msgid "Memory deleted"
 msgstr "Minde slettet"
+
+msgid "Menu"
+msgstr ""
 
 msgid "Message"
 msgstr ""
@@ -5958,6 +5974,11 @@ msgstr "Ny guardrail"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "Agent"
+msgid "Open menu"
+msgstr "Agent"
 
 #, fuzzy
 #| msgid "all departments"
@@ -8138,6 +8159,9 @@ msgstr "System"
 msgid "Table"
 msgstr "Tabel"
 
+msgid "Tabs"
+msgstr ""
+
 msgid "Take care of what just arrived."
 msgstr ""
 
@@ -8150,6 +8174,9 @@ msgid "Tamper-evident record of every decision."
 msgstr "Manipulationssikker registrering af hver beslutning."
 
 msgid "Tap again to play."
+msgstr ""
+
+msgid "Tap Share → Add to Home Screen to get notifications."
 msgstr ""
 
 msgid "Target"
@@ -8877,6 +8904,11 @@ msgstr "Denne agent har endnu ikke skrevet nogen minder."
 #| msgid "No Capas installed yet."
 msgid "This app is not installed."
 msgstr "Endnu ingen Capas installeret."
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This approval has already been handled."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
 msgid "This archive cannot be restored:"
 msgstr "Dette arkiv kan ikke gendannes:"
