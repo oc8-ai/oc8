@@ -31,10 +31,15 @@ You are an operator → ★ Profile (notify me) → My work when something waits
   this off.
 - **Sign out** in the avatar menu ends the session on this device only.
 - **Auf allen Geräten abmelden** (sign out on all devices) in your profile
-  ends every device at once. Use it if you lost a phone or used a shared
-  computer.
-- You are also signed out everywhere when your password changes, when your
-  second factor is reset, or when an admin removes you from the organisation.
+  ends this device at once and every other device **within an hour at most**:
+  a device that is open right now keeps working until its current access
+  expires (up to an hour) and then has to sign in again. Use it if you lost a
+  phone or used a shared computer. The button shows only where oc8 keeps you
+  signed in.
+- The same happens when your password changes, when your second factor is
+  reset, or when an admin removes you from the organisation.
+- When you set up a second factor on a device, that device stays signed in;
+  your other devices that only used a password have to sign in again.
 
 ## Related
 
