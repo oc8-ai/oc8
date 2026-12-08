@@ -16,6 +16,7 @@ const push = vi.hoisted(() => ({
 vi.mock("@/lib/push-notifications", () => ({
   isPushSupported: () => push.supported,
   getPushSubscriptionStatus: push.status,
+  prefetchVapidKey: () => Promise.resolve(),
   subscribeToPush: push.subscribe,
 }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
@@ -146,6 +147,17 @@ describe("PushEnableCard", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(card()).toBeInTheDocument();
+  });
+
+  it("hides with the server's message when push is not configured", async () => {
+    device();
+    push.subscribe.mockRejectedValue(new Error("push-not-configured"));
+    render(<PushEnableCard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(card()).not.toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith(
+      "Push notifications aren't configured on this server yet.",
+    );
   });
 
   it("is gone for good after the close button", async () => {

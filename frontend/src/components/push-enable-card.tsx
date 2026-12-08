@@ -14,6 +14,7 @@ import { isFramed } from "@/lib/mobile-shell";
 import {
   getPushSubscriptionStatus,
   isPushSupported,
+  prefetchVapidKey,
   subscribeToPush,
 } from "@/lib/push-notifications";
 import { cn } from "@/lib/utils";
@@ -60,6 +61,7 @@ export function PushEnableCard({
     ) {
       return;
     }
+    void prefetchVapidKey();
     let cancelled = false;
     getPushSubscriptionStatus()
       .then((subscription) => {
@@ -88,6 +90,15 @@ export function PushEnableCard({
       if (err instanceof Error && err.message === "permission-denied") {
         // Answered in the browser's prompt: asking again would not help.
         setEligible(false);
+      } else if (err instanceof Error && err.message === "push-not-configured") {
+        // Nothing the person can do: not worth another tap, this session.
+        setEligible(false);
+        toast.error(
+          t(
+            "Push notifications aren't configured on this server yet.",
+            "Push-Benachrichtigungen sind auf diesem Server noch nicht eingerichtet.",
+          ),
+        );
       } else {
         toast.error(t("Something went wrong.", "Etwas ist schiefgelaufen."));
       }

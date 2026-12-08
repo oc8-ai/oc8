@@ -13,6 +13,7 @@ const push = vi.hoisted(() => ({
 vi.mock("@/lib/push-notifications", () => ({
   isPushSupported: () => push.supported,
   getPushSubscriptionStatus: push.status,
+  prefetchVapidKey: () => Promise.resolve(),
   subscribeToPush: push.subscribe,
   unsubscribeFromPush: push.unsubscribe,
 }));
@@ -81,6 +82,16 @@ describe("PushDeviceSection", () => {
       await screen.findByText("Allow oc8 again in the browser or in the system settings."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("blocked with a leftover subscription: still offers to turn it off", async () => {
+    device({ permission: "denied" });
+    push.status.mockResolvedValue({ endpoint: "e" });
+    render(<PushDeviceSection />);
+    const off = await screen.findByRole("button", { name: "Turn off" });
+    expect(off).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(off);
+    await waitFor(() => expect(push.unsubscribe).toHaveBeenCalled());
   });
 
   it("turns blocked when the person denies the prompt", async () => {

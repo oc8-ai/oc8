@@ -50,25 +50,49 @@ function isEndpointTaken(err: unknown): boolean {
   return err instanceof Error && err.message === ENDPOINT_TAKEN_DETAIL;
 }
 
+// The VAPID key, fetched ahead of the tap (see `prefetchVapidKey`). `null`:
+// not fetched yet; "" is what an instance without keys serves.
+let vapidKey: string | null = null;
+
+async function fetchVapidKey(): Promise<string> {
+  const { publicKey } = await api.get<{ publicKey: string }>(
+    "/notifications/push/vapid-public-key",
+  );
+  vapidKey = publicKey;
+  return publicKey;
+}
+
+/** Fetch the VAPID key before anyone taps. iOS Safari only shows the
+ * permission prompt while the tap's user activation is alive, and a network
+ * round trip before `requestPermission()` can use it up -- so the tap must
+ * find the key already here. Best-effort: on failure `subscribeToPush` fetches
+ * it itself after the prompt. */
+export function prefetchVapidKey(): Promise<void> {
+  if (vapidKey !== null) return Promise.resolve();
+  return fetchVapidKey().then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
 export async function subscribeToPush(): Promise<void> {
   if (!isPushSupported()) {
     throw new Error("push-not-supported");
   }
-  // The VAPID key comes FIRST, before any prompt. An instance with no keys
-  // configured serves "", and `urlBase64ToUint8Array("")` produces garbage that
-  // makes `pushManager.subscribe()` throw -- after the OS permission dialog has
-  // already been answered. A notification permission is granted once and then
-  // lives in browser settings, so burning it on a server that cannot send
-  // anything is not a recoverable mistake for the user.
-  const { publicKey } = await api.get<{ publicKey: string }>(
-    "/notifications/push/vapid-public-key",
-  );
-  if (!publicKey) {
-    throw new Error("push-not-configured");
-  }
+  // An instance with no keys configured serves "". A notification permission
+  // is granted once and then lives in browser settings, so it must not be
+  // burnt on a server that cannot send anything: known from the prefetch, we
+  // stop before asking.
+  if (vapidKey === "") throw new Error("push-not-configured");
+  // The prompt is the FIRST call of the tap: nothing is awaited before it
+  // (see `prefetchVapidKey`).
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
     throw new Error("permission-denied");
+  }
+  const publicKey = vapidKey ?? (await fetchVapidKey());
+  if (!publicKey) {
+    throw new Error("push-not-configured");
   }
   const registration = await navigator.serviceWorker.register("/sw.js");
   await navigator.serviceWorker.ready;

@@ -8,6 +8,7 @@ import { useT } from "@/lib/i18n";
 import {
   getPushSubscriptionStatus,
   isPushSupported,
+  prefetchVapidKey,
   subscribeToPush,
   unsubscribeFromPush,
 } from "@/lib/push-notifications";
@@ -33,6 +34,7 @@ export function PushDeviceSection() {
 
   useEffect(() => {
     setCapability(readCapability());
+    void prefetchVapidKey();
     getPushSubscriptionStatus()
       .then(setSubscription)
       .catch(() => {})
@@ -102,11 +104,12 @@ export function PushDeviceSection() {
           )}
           {error && <div className="mt-1 text-xs text-destructive">{error}</div>}
         </div>
-        {capability === "ready" && (
+        {(capability === "ready" || (capability === "blocked" && subscription)) && (
           <button
             type="button"
             disabled={loading || busy}
             onClick={handleToggle}
+            aria-pressed={!!subscription}
             className="h-8 shrink-0 rounded-md border border-border bg-panel px-3 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
           >
             {subscription ? t("Turn off", "Ausschalten") : t("Turn on", "Einschalten")}
