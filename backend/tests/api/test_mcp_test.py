@@ -16,9 +16,42 @@ from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
 
-_DEMO_FS = str(
-    Path(__file__).resolve().parents[2] / "mcp_servers" / "demo_fs.py"
-)  # backend/mcp_servers/demo_fs.py — adjust parents[N] if the path differs; assert it exists
+# A stand-in for the demo filesystem MCP server (`mcp_servers/demo_fs.py`)
+# the private tree shipped and its seed launched: that file was never part of
+# this repository, and the seed stopped creating its connection. Same three
+# tools, written per test like `_MINI_SERVER` below.
+_DEMO_FS_SERVER = """
+try:
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:
+    from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("demo-fs")
+
+
+@mcp.tool()
+def list_files() -> list[str]:
+    return []
+
+
+@mcp.tool()
+def read_file(path: str) -> str:
+    return ""
+
+
+@mcp.tool()
+def write_file(path: str, content: str) -> str:
+    return "ok"
+
+
+mcp.run()
+"""
+
+
+def _demo_fs(tmp_path: Path) -> str:
+    script = tmp_path / "demo_fs.py"
+    script.write_text(_DEMO_FS_SERVER)
+    return str(script)
 
 
 def _h(tenant: uuid.UUID, role: str = "org_admin") -> dict[str, str]:
@@ -43,11 +76,12 @@ async def _make_conn(
     return conn.id
 
 
-async def test_demo_fs_test_succeeds_and_discovers_tools(app_session: AppSessionFactory) -> None:
-    assert Path(_DEMO_FS).exists(), _DEMO_FS  # noqa: ASYNC240 - a one-off existence check, not I/O on the hot path
+async def test_demo_fs_test_succeeds_and_discovers_tools(
+    app_session: AppSessionFactory, tmp_path: Path
+) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        conn_id = await _make_conn(db, tenant, sys.executable, [_DEMO_FS])
+        conn_id = await _make_conn(db, tenant, sys.executable, [_demo_fs(tmp_path)])
         await db.commit()
     app = create_app()
     async with LifespanManager(app):
@@ -127,8 +161,7 @@ async def test_timeout_records_error(
 
 
 # A minimal real stdio MCP server for the log-event tests below -- spawned
-# fresh per test (test_mcp_client_timeout.py's own pattern), not demo_fs.py,
-# so these tests don't depend on that fixture's presence.
+# fresh per test (test_mcp_client_timeout.py's own pattern).
 _MINI_SERVER = """
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
