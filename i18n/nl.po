@@ -1030,6 +1030,9 @@ msgstr "Auto"
 msgid "Auto (department lead)"
 msgstr "Auto (afdelingshoofd)"
 
+msgid "Auto mode: how demanding a message is"
+msgstr ""
+
 msgid "Auto router"
 msgstr "Auto-router"
 
@@ -2039,6 +2042,11 @@ msgstr "Instellingen opslaan mislukt."
 msgid "Could not save speech."
 msgstr "Kon spraak niet opslaan."
 
+#, fuzzy
+#| msgid "Could not save the endpoints."
+msgid "Could not save the decision thresholds."
+msgstr "De endpoints konden niet worden opgeslagen."
+
 msgid "Could not save the default budget."
 msgstr "Het standaardbudget kon niet worden opgeslagen."
 
@@ -2449,6 +2457,16 @@ msgstr "beslissing"
 
 msgid "Decision"
 msgstr "Beslissing"
+
+#, fuzzy
+#| msgid "Action on threshold"
+msgid "Decision thresholds"
+msgstr "Actie bij drempel"
+
+#, fuzzy
+#| msgid "Action on threshold"
+msgid "Decision thresholds saved"
+msgstr "Actie bij drempel"
 
 msgid "Decisions and questions waiting on you."
 msgstr "Beslissingen en vragen die op jou wachten."
@@ -3528,6 +3546,9 @@ msgstr "Hoe moet ik werken aan chats in dit project?"
 
 msgid "How should this base get content?"
 msgstr "Hoe moet de kennisbank zijn inhoud krijgen?"
+
+msgid "How sure a decision must be to count. Below it, a trigger condition is asked again of the agent's model, and Auto uses its keyword rules. Leave a field empty for the default."
+msgstr ""
 
 msgid "How this connection is listed. Empty: the app's name."
 msgstr "Hoe deze verbinding wordt weergegeven. Leeg: de naam van de app."
@@ -5978,6 +5999,11 @@ msgstr "Terugzetten naar meegeleverde versie"
 msgid "Reset to shipped version?"
 msgstr "Terugzetten naar meegeleverde versie?"
 
+#, fuzzy
+#| msgid "Runtime reset to the built-in default"
+msgid "Reset to the default"
+msgstr "Runtime teruggezet naar de ingebouwde standaard"
+
 msgid "Reset to the shipped version"
 msgstr "Terugzetten naar de meegeleverde versie"
 
@@ -8121,6 +8147,11 @@ msgstr "Trigger {n}"
 msgid "Trigger & review"
 msgstr "Trigger en beoordeling"
 
+#, fuzzy
+#| msgid "Trigger settings"
+msgid "Trigger conditions"
+msgstr "Triggerinstellingen"
+
 msgid "Trigger removed"
 msgstr "Trigger verwijderd"
 
@@ -8293,6 +8324,9 @@ msgstr "USD per 1M tokens — beheerd door de platformoperator"
 
 msgid "Use a backup code"
 msgstr "Back-upcode gebruiken"
+
+msgid "Use a value from 0.5 to 0.99."
+msgstr ""
 
 msgid "Use as test case"
 msgstr "Gebruik als testgeval"

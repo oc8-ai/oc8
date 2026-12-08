@@ -1285,6 +1285,9 @@ msgstr "Auto"
 msgid "Auto (department lead)"
 msgstr "Auto (responsable del departamento)"
 
+msgid "Auto mode: how demanding a message is"
+msgstr ""
+
 #, fuzzy
 msgid "Auto router"
 msgstr "Enrutador Auto"
@@ -2579,6 +2582,10 @@ msgid "Could not save speech."
 msgstr "No se pudo guardar."
 
 #, fuzzy
+msgid "Could not save the decision thresholds."
+msgstr "No se pudieron guardar los endpoints."
+
+#, fuzzy
 msgid "Could not save the default budget."
 msgstr "No se pudo guardar el preajuste."
 
@@ -3120,6 +3127,14 @@ msgstr "decisión"
 #, fuzzy
 msgid "Decision"
 msgstr "Decisión"
+
+#, fuzzy
+msgid "Decision thresholds"
+msgstr "Acción al alcanzar el umbral"
+
+#, fuzzy
+msgid "Decision thresholds saved"
+msgstr "Acción al alcanzar el umbral"
 
 #, fuzzy
 msgid "Decisions and questions waiting on you."
@@ -4511,6 +4526,9 @@ msgstr "¿Cómo debería trabajar en los chats de este proyecto?"
 #, fuzzy
 msgid "How should this base get content?"
 msgstr "¿Cómo debe obtener contenido esta base?"
+
+msgid "How sure a decision must be to count. Below it, a trigger condition is asked again of the agent's model, and Auto uses its keyword rules. Leave a field empty for the default."
+msgstr ""
 
 msgid "How this connection is listed. Empty: the app's name."
 msgstr ""
@@ -7611,6 +7629,10 @@ msgstr ""
 msgid "Reset to shipped version?"
 msgstr ""
 
+#, fuzzy
+msgid "Reset to the default"
+msgstr "Entorno de ejecución restablecido al valor integrado predeterminado"
+
 msgid "Reset to the shipped version"
 msgstr ""
 
@@ -10321,6 +10343,10 @@ msgid "Trigger & review"
 msgstr "Fuente quitada"
 
 #, fuzzy
+msgid "Trigger conditions"
+msgstr "Conexiones"
+
+#, fuzzy
 msgid "Trigger removed"
 msgstr "Fuente quitada"
 
@@ -10539,6 +10565,9 @@ msgstr "USD por 1M de tokens: gestionado por el operador de tu plataforma"
 #, fuzzy
 msgid "Use a backup code"
 msgstr "Guarda tus códigos de respaldo"
+
+msgid "Use a value from 0.5 to 0.99."
+msgstr ""
 
 msgid "Use as test case"
 msgstr ""
