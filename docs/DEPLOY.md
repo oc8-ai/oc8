@@ -988,7 +988,19 @@ connections themselves.
   `appVersion` 0.58.0). See [Install oc8 as an app](user/install-as-app.md).
   - **Web push needs VAPID keys:** set `OC8_VAPID_PUBLIC_KEY`,
     `OC8_VAPID_PRIVATE_KEY` and `OC8_VAPID_SUBJECT`. Without them no push is
-    sent; the in-app notifications still work.
+    sent; the in-app notifications still work. The pair is P-256: the public
+    key is the uncompressed point and the private key the raw 32 bytes, both
+    base64url without padding. `npx web-push generate-vapid-keys` prints such a
+    pair, or with Python and `cryptography`:
+
+    ```sh
+    python -c "import base64;from cryptography.hazmat.primitives.asymmetric import ec;from cryptography.hazmat.primitives import serialization as s;k=ec.generate_private_key(ec.SECP256R1());b=lambda x:base64.urlsafe_b64encode(x).rstrip(b'=').decode();print('OC8_VAPID_PUBLIC_KEY='+b(k.public_key().public_bytes(s.Encoding.X962,s.PublicFormat.UncompressedPoint)));print('OC8_VAPID_PRIVATE_KEY='+b(k.private_numbers().private_value.to_bytes(32,'big')))"
+    ```
+
+    Generate the pair once and keep it: a new pair voids every existing push
+    subscription. With Docker Compose, put the three in `.env`. With Helm, add
+    them to `oc8.extraEnv`; take the private key from a Secret with
+    `valueFrom.secretKeyRef` rather than writing it into the values file.
   - **Approval push goes only to who may decide:** a push for a new approval
     reaches the members who may decide that item, no longer the whole tenant.
   - **New notification kinds `approval.created` and `clarification.created`:**

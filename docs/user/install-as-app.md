@@ -34,7 +34,8 @@ Share, then Add to Home Screen, to get notifications).
 - **Firefox:** cannot install web apps. Use oc8 in a tab.
 
 The installed app opens in its own window and appears in your app launcher or
-Dock. Dismissing the install hint once hides it on every device.
+Dock. Dismissing the install hint hides it in this browser, on phone and
+desktop sizes alike; other browsers and devices still show it.
 
 ## Notifications
 
