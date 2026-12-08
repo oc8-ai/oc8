@@ -114,9 +114,7 @@ def test_external_output_is_fenced_before_spill() -> None:
 def test_budget_note_fires_once_when_the_cumulative_size_crosses_the_line() -> None:
     chunk = "x"
     increment = _stamp_prefix_len(0, 40, "UTC") + len(chunk)
-    h = Harness(
-        state=HarnessState(tool_output_chars=TOOL_OUTPUT_BUDGET_WARNING_CHARS - increment)
-    )
+    h = Harness(state=HarnessState(tool_output_chars=TOOL_OUTPUT_BUDGET_WARNING_CHARS - increment))
     notes: list[list[str]] = []
     for i in range(10):
         notes.append(h.shape(_call(i=i), chunk, max_steps=40, tz="UTC").reminders)
@@ -260,8 +258,8 @@ def test_gate_denies_write_without_a_prior_read() -> None:
         ledger=h.state.ledger,
         connection="records",
         config={"entity_lookup_tools": ["find_records"]},
-        autonomy="default",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=False,
         record_label="Customer #7",
         identity=("customer", "7"),
     )
@@ -284,8 +282,8 @@ def test_gate_asks_for_destructive_default_with_preview() -> None:
             "read_before_write": False,
             "approval_templates": {"search_records": "Allow deletion of {record}?"},
         },
-        autonomy="default",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=False,
         record_label="Customer #7",
         identity=("customer", "7"),
     )
@@ -304,14 +302,14 @@ def test_gate_allows_read() -> None:
         ledger=h.state.ledger,
         connection="records",
         config={},
-        autonomy="default",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=False,
         record_label="",
         identity=None,
     ) == GateVerdict(effect="allow", tier="read")
 
 
-def test_gate_allows_autonomous_destructive_after_read() -> None:
+def test_gate_allows_destructive_the_rules_allowed_after_read() -> None:
     h = Harness()
     note_access(
         h.state.ledger,
@@ -329,23 +327,26 @@ def test_gate_allows_autonomous_destructive_after_read() -> None:
         ledger=h.state.ledger,
         connection="records",
         config={},
-        autonomy="autonomous",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=True,
         record_label="Customer #7",
         identity=("customer", "7"),
     ) == GateVerdict(effect="allow", tier="destructive")
 
 
-def test_gate_asks_autonomous_outward_without_grant() -> None:
+def test_gate_asks_balanced_outward() -> None:
     h = Harness()
-    assert h.gate(
-        _call(message="hello"),
-        tier="outward",
-        ledger=h.state.ledger,
-        connection="messages",
-        config={"read_before_write": False},
-        autonomy="autonomous",
-        granted=False,
-        record_label="Channel #1",
-        identity=None,
-    ).effect == "ask"
+    assert (
+        h.gate(
+            _call(message="hello"),
+            tier="outward",
+            ledger=h.state.ledger,
+            connection="messages",
+            config={"read_before_write": False},
+            basic="ausgewogen",
+            rules_decided=False,
+            record_label="Channel #1",
+            identity=None,
+        ).effect
+        == "ask"
+    )

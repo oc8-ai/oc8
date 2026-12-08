@@ -8,7 +8,6 @@ from typing import Any
 
 from oc8 import models as m
 from oc8.agent.harness.pipeline import Harness
-from oc8.agent.harness.stages.b_approval import posture
 from oc8.agent.harness.stages.b_authorize import authorize
 from oc8.agent.harness.stages.b_direct_access import (
     HOLDING_DEPARTMENT,
@@ -26,7 +25,9 @@ from oc8.authz.pdp import (
     Effect,
     ToolPolicy,
 )
+from oc8.guardrails.runtime import basic_posture
 from oc8.modelrouter import ToolCall
+from tests.guardrails.runtime_helpers import guardrails_for
 
 SCOPES: dict[str, list[str]] = {"read": ["search_records"], "modify": ["update_record"]}
 SALES = uuid.uuid4()
@@ -109,7 +110,9 @@ def test_the_copilot_reaches_a_connection_only_through_the_view() -> None:
         _copilot(),
         call,
         frame={},
-        tool_policies=frame_grants,
+        guardrails=guardrails_for(frame_grants),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=SCOPES,
     )
@@ -118,7 +121,9 @@ def test_the_copilot_reaches_a_connection_only_through_the_view() -> None:
         _copilot(),
         call,
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=SCOPES,
         direct_access=_view((SALES, READ_ONLY)),
@@ -136,7 +141,9 @@ def _decide_read_resource(
         copilot,
         ToolCall(id="c", name="read_resource", arguments={"connection": "things", "uri": "x/1"}),
         frame={},
-        tool_policies={"things": READ_WRITE},
+        guardrails=guardrails_for({"things": READ_WRITE}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
         direct_access=view,
@@ -168,7 +175,9 @@ def test_a_connection_tool_named_like_a_core_tool_is_decided_as_the_connections(
         _copilot(),
         call,
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=scopes,
         routed=True,
@@ -183,7 +192,9 @@ def test_an_ordinary_agent_is_untouched_by_the_view() -> None:
         plain,
         ToolCall(id="c", name="search_records", arguments={}),
         frame={},
-        tool_policies={"things": READ_ONLY},
+        guardrails=guardrails_for({"things": READ_ONLY}),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=SCOPES,
     )
@@ -191,10 +202,10 @@ def test_an_ordinary_agent_is_untouched_by_the_view() -> None:
 
 
 def test_posture_asks_every_non_read_tier_when_told_to() -> None:
-    assert posture("read", "autonomous", granted=False, always_ask_writes=True) == "allow"
+    assert basic_posture("selbststaendig", "read", always_ask_writes=True) == "allow"
     for tier in ("write", "destructive", "irreversible", "outward"):
-        assert posture(tier, "autonomous", granted=True, always_ask_writes=True) == "ask"
-    assert posture("write", "autonomous", granted=False) == "allow"
+        assert basic_posture("selbststaendig", tier, always_ask_writes=True) == "ask"
+    assert basic_posture("selbststaendig", "write") == "allow"
 
 
 def test_the_gate_asks_for_a_direct_write_under_autonomous_autonomy() -> None:
@@ -204,8 +215,8 @@ def test_the_gate_asks_for_a_direct_write_under_autonomous_autonomy() -> None:
         ledger=Ledger(),
         connection="things",
         config=None,
-        autonomy="autonomous",
-        granted=False,
+        basic="ausgewogen",
+        rules_decided=False,
         record_label="",
         identity=None,
         always_ask_writes=True,
@@ -224,7 +235,9 @@ def test_the_copilots_own_eur_threshold_still_applies_to_a_direct_call() -> None
         agent,
         call,
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=SCOPES,
         value_spec={"direct_fields": ["amount"]},
@@ -236,7 +249,9 @@ def test_the_copilots_own_eur_threshold_still_applies_to_a_direct_call() -> None
         agent,
         cheap,
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=SCOPES,
         value_spec={"direct_fields": ["amount"]},
@@ -350,7 +365,9 @@ def test_authorize_applies_the_copilots_pinned_narrowing_to_a_direct_call() -> N
         agent,
         ToolCall(id="c", name="update_record", arguments={}),
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key="things",
         tool_scopes=SCOPES,
         direct_access=_view((SALES, READ_WRITE)),

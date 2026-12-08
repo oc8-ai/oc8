@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.agent.usage_limits import give_back, limit_refusal, take, used
 from oc8.audit import append_event
-from oc8.authz.pdp import ToolPolicy, UsageLimit, usage_limits_for
+from oc8.authz.pdp import UsageLimit
 from oc8.realtime.emit import record_activity
 
 
@@ -74,15 +74,18 @@ async def reserve_usage(
     agent_id: uuid.UUID,
     tool_key: str | None,
     tool: str,
-    policy: ToolPolicy | None,
+    limits: tuple[UsageLimit, ...],
     now: dt.datetime | None = None,
 ) -> UsageHold:
-    """Take one count from every limit on `tool`, all or none.
+    """Take one count from every limit in `limits` (the call's, from
+    `oc8.guardrails.runtime.usage_limits`), all or none. `tool` names the
+    call for the caller; the limits already say what counts it.
 
     A call with no limit on it costs nothing: no transaction is opened."""
+    del tool
     now = now or dt.datetime.now(dt.UTC)
     hold = UsageHold(tenant_id=tenant_id, agent_id=agent_id, tool_key=tool_key or "", now=now)
-    limits = usage_limits_for(policy, tool) if tool_key else ()
+    limits = limits if tool_key else ()
     if not limits:
         return hold
     from oc8.db.session import tenant_session
@@ -140,7 +143,7 @@ async def usage_full(
     agent_id: uuid.UUID,
     tool_key: str | None,
     tool: str,
-    policy: ToolPolicy | None,
+    limits: tuple[UsageLimit, ...],
     now: dt.datetime | None = None,
 ) -> str | None:
     """Read-only: the refusal a call would get if it ran now, or None.
@@ -148,8 +151,9 @@ async def usage_full(
     Asked before a call is parked for approval: a person should not be asked
     to approve a call the limit would refuse anyway. Takes nothing -- the call
     is counted (and may still be refused) when it actually runs."""
+    del tool
     now = now or dt.datetime.now(dt.UTC)
-    limits = usage_limits_for(policy, tool) if tool_key else ()
+    limits = limits if tool_key else ()
     if not limits:
         return None
     from oc8.db.session import tenant_session

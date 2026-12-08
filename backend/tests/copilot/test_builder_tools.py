@@ -27,6 +27,7 @@ from tests.copilot.builder_helpers import (
     invoice_checker_ops,
     propose_as_admin,
 )
+from tests.guardrails.runtime_helpers import guardrails_for
 
 COMMON: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
 
@@ -111,7 +112,9 @@ def test_the_pep_agrees_with_the_offer(tool: str, mode_key: str | None, effect: 
         _copilot(),
         ToolCall(id="c", name=tool, arguments={}),
         frame={"tools": {}},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
         chat_mode=MODES[mode_key] if mode_key else None,
@@ -526,7 +529,9 @@ def test_a_connection_tool_named_like_a_builder_tool_gets_no_core_pass(
         _copilot(),
         ToolCall(id="c", name="propose_agent", arguments={}),
         frame={"tools": {}},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key="odoo",
         tool_scopes=scopes,
         chat_mode=MODES[mode_key] if mode_key else None,
@@ -687,7 +692,9 @@ def test_the_pep_agrees_with_the_propose_board_offer(mode_key: str, effect: Effe
         _copilot(),
         ToolCall(id="c", name="propose_board", arguments={}),
         frame={"tools": {}},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
         chat_mode=MODES[mode_key],

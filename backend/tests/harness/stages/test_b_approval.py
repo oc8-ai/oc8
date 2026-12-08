@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from oc8.agent.harness.pipeline import GateVerdict, Harness
 from oc8.agent.harness.stages.b_approval import (
     autonomy_of,
-    posture,
     render_preview,
     strip_justification,
 )
+from oc8.modelrouter import ToolCall
 
 
 def test_strip_justification_copies_arguments_and_returns_text() -> None:
@@ -26,14 +27,35 @@ def test_autonomy_defaults_and_rejects_unknown_values() -> None:
     assert autonomy_of({"autonomy": "autonomous"}) == "autonomous"
 
 
-def test_posture_table() -> None:
-    assert posture("read", "conservative", granted=False) == "allow"
-    assert posture("write", "default", granted=False) == "allow"
-    assert posture("write", "conservative", granted=False) == "ask"
-    assert posture("destructive", "default", granted=False) == "ask"
-    assert posture("irreversible", "autonomous", granted=False) == "allow"
-    assert posture("outward", "autonomous", granted=False) == "ask"
-    assert posture("outward", "autonomous", granted=True) == "allow"
+def _gate(tier: str, *, basic: str, rules_decided: bool, name: str = "x") -> GateVerdict:
+    h = Harness()
+    return h.gate(
+        ToolCall(id="1", name=name, arguments={}),
+        tier=tier,
+        ledger=h.state.ledger,
+        connection="records",
+        config={"read_before_write": False},
+        basic=basic,  # type: ignore[arg-type]
+        rules_decided=rules_decided,
+        record_label="",
+        identity=None,
+    )
+
+
+def test_gate_skips_posture_when_rules_decided() -> None:
+    """A connection call the rules allowed runs: the basic setting was
+    already applied by the evaluator, so the gate does not ask again."""
+    for tier in ("write", "outward", "destructive", "irreversible"):
+        assert _gate(tier, basic="vorsichtig", rules_decided=True).effect == "allow"
+
+
+def test_gate_uses_basic_posture_for_control_tools() -> None:
+    assert _gate("write", basic="vorsichtig", rules_decided=False).effect == "ask"
+    assert _gate("write", basic="ausgewogen", rules_decided=False).effect == "allow"
+    assert _gate("outward", basic="ausgewogen", rules_decided=False).effect == "ask"
+    assert _gate("outward", basic="selbststaendig", rules_decided=False).effect == "allow"
+    assert _gate("destructive", basic="selbststaendig", rules_decided=False).effect == "ask"
+    assert _gate("read", basic="vorsichtig", rules_decided=False).effect == "allow"
 
 
 def test_preview_uses_template_and_missing_keys_are_empty() -> None:

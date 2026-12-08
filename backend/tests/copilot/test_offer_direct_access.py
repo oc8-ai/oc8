@@ -27,6 +27,7 @@ from tests.copilot.direct_access_helpers import (
     direct_office,
     grant,
 )
+from tests.guardrails.runtime_helpers import guardrails_for
 
 COMMON: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
 
@@ -80,7 +81,9 @@ def test_the_pep_allows_the_offer_only_for_the_copilot_with_a_present_member() -
     )
     kw: dict[str, Any] = {
         "frame": {},
-        "tool_policies": {},
+        "guardrails": guardrails_for(),
+        "tier": "read",
+        "input_schema": None,
         "connection_key": None,
         "tool_scopes": None,
     }

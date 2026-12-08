@@ -17,6 +17,7 @@ from oc8.copilot.tools import COPILOT_TOOLS, execute_copilot_tool
 from oc8.modelrouter import NeutralTool, ToolCall
 from tests.conftest import AppSessionFactory
 from tests.copilot.helpers import Seat
+from tests.guardrails.runtime_helpers import guardrails_for
 
 _SOON = dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=30)
 
@@ -66,7 +67,9 @@ def test_plan_withholds_the_dot_tools_and_authorize_agrees() -> None:
             a,
             ToolCall(id="c", name="responsibility_open", arguments={"title": "t", "goal": "g"}),
             frame={"tools": {}},
-            tool_policies={"x": ToolPolicy(enabled=True, read=True, modify=True)},
+            guardrails=guardrails_for({"x": ToolPolicy(enabled=True, read=True, modify=True)}),
+            tier="write",
+            input_schema=None,
             connection_key=None,
             tool_scopes=None,
             chat_mode=MODES[mode_key] if mode_key else None,

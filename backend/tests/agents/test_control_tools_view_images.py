@@ -19,6 +19,7 @@ from oc8.chat.modes import WRITING_CONTROL_TOOLS
 from oc8.modelrouter import ToolCall
 from tests.agents.test_control_tools_run_shell import _agent, _dept_agent_task_run
 from tests.agents.test_view_images import png
+from tests.guardrails.runtime_helpers import guardrails_for
 
 
 def _offered(agent: m.Agent, **kw: Any) -> list[str]:
@@ -54,7 +55,9 @@ def test_it_is_a_read_that_needs_no_connection() -> None:
         _agent(),
         ToolCall(id="1", name="view_images", arguments={"paths": ["/workspace/a.png"]}),
         frame={},
-        tool_policies={},
+        guardrails=guardrails_for({}),
+        tier="write",
+        input_schema=None,
         connection_key=None,
         tool_scopes=None,
     )

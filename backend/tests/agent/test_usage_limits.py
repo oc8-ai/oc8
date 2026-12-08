@@ -25,7 +25,7 @@ from oc8.agent.usage_limits import (
     take,
     window_start,
 )
-from oc8.authz.pdp import ToolPolicy, UsageLimit
+from oc8.authz.pdp import ToolPolicy, UsageLimit, usage_limits_for
 
 SENDING = UsageLimit(tools=("mail_send", "mail_reply", "mail_forward"), max=50, per="day")
 NOON = dt.datetime(2026, 11, 22, 12, 30, tzinfo=dt.UTC)
@@ -48,8 +48,15 @@ async def _take(
 
 
 async def _reserve(tenant: uuid.UUID, agent: uuid.UUID, tool: str, policy: ToolPolicy) -> UsageHold:
+    """The call's limits, as a runtime hands them over
+    (`oc8.guardrails.runtime.usage_limits`)."""
     return await reserve_usage(
-        tenant_id=tenant, agent_id=agent, tool_key="email", tool=tool, policy=policy, now=NOON
+        tenant_id=tenant,
+        agent_id=agent,
+        tool_key="email",
+        tool=tool,
+        limits=usage_limits_for(policy, tool),
+        now=NOON,
     )
 
 

@@ -1,0 +1,473 @@
+"""The guardrail layer every runtime asks: the in-process engine, the
+isolated runtime and the tool gateway decide, offer and count a connection
+call only through this module, so they cannot drift apart.
+
+A `GuardrailContext` is built once per run (or per held-call resolution)
+by `load_guardrail_context`: the agent's rules from the run's pinned
+payload (`guardrails_of`, which turns a payload from before rules into the
+rules its old settings mean), the check status of each rule's published
+version, the admin floor and the assignment.
+
+Three layers, outermost first:
+
+1. **Assignment** (`assigned_policies`): which connections the agent has.
+   A closed (personal) frame is the old intersection. An open department
+   frame is dormant for guardrails -- its restrictions were copied into the
+   agent's rules -- except that a connection it switched off stays off for
+   every agent. A connection the frame grants and the agent never overrode
+   stays assigned, as the old intersection had it. Denied with the old
+   reason codes (`connection_not_in_frame`, ...).
+2. **The rules** (`evaluate.evaluate_rules`), the basic setting included.
+3. **The floor** (`evaluate.floor_verdict`): a closed admin frame and the
+   active skills' thresholds. No rule loosens it; `combine` takes the
+   stricter. A closed frame's usage limits are counted as a floor too
+   (`usage_limits`), even where the person deleted the migrated rule that
+   copied them.
+
+Dates are compared in the tenant's timezone (Europe/Berlin when the tenant
+has none), read when the call is decided, so a run that crosses midnight
+sees the new day.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+import zoneinfo
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
+from oc8.authz import pdp
+from oc8.authz.pdp import Decision, Effect, ToolPolicy, UsageLimit
+from oc8.guardrails.evaluate import (
+    Verdict,
+    basic_state,
+    combine,
+    evaluate_rules,
+    floor_verdict,
+    kinds_of,
+    limits_for,
+    static_state,
+)
+from oc8.guardrails.facts import CallFacts, field_key
+from oc8.guardrails.legacy import guardrails_of
+from oc8.guardrails.model import BasicSetting, GuardrailSet, RuleStatus, rule_hash
+
+#: The zone dates are read in when the tenant has none.
+DEFAULT_TZ = zoneinfo.ZoneInfo("Europe/Berlin")
+
+#: The reason codes a rule verdict carries. An admin floor passes the PDP's
+#: own codes through unchanged (`connection_not_in_frame`,
+#: `right_not_granted`, `condition_matched`, `value_threshold_exceeded`, ...).
+GUARDRAIL_CODES: frozenset[str] = frozenset(
+    {
+        "guardrail_never",
+        "guardrail_approval",
+        "guardrail_condition",
+        "guardrail_strict",
+        "guardrail_doubt",
+    }
+)
+
+_SOURCE_CODES: dict[str, str] = {
+    "condition": "guardrail_condition",
+    "strict": "guardrail_strict",
+    "broken": "guardrail_strict",
+    "doubt": "guardrail_doubt",
+}
+
+#: The approval card's operator vocabulary (`authz.pdp.ConditionOperator`).
+_CARD_OPERATORS: dict[str, str] = {
+    "gt": ">",
+    "gte": ">=",
+    "lt": "<",
+    "lte": "<=",
+    "eq": "==",
+    "neq": "!=",
+    "one_of": "in",
+    "not_one_of": "not_in",
+}
+
+#: Every (tier, right) a connection's tools can be called with.
+_EVERY_CALL: tuple[tuple[RiskTier, str], ...] = (
+    ("read", "read"),
+    ("write", "modify"),
+    ("outward", "modify"),
+    ("destructive", "modify"),
+    ("irreversible", "modify"),
+)
+
+_CHANGE_TIERS: tuple[RiskTier, ...] = ("write", "outward", "destructive", "irreversible")
+
+_OPEN_ENTRY: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
+
+
+@dataclass(frozen=True)
+class GuardrailContext:
+    rules: GuardrailSet
+    #: rule id -> the status of the rule's published version (absent: not
+    #: yet in effect).
+    statuses: Mapping[str, RuleStatus]
+    #: The closed admin (personal) frame, or None.
+    admin_frame: Mapping[str, Any] | None
+    #: The connections the agent has (`assigned_policies`).
+    assigned: Mapping[str, ToolPolicy]
+    #: The tenant's timezone, for date conditions.
+    tz: dt.tzinfo = field(default=DEFAULT_TZ)
+
+
+def _tools(raw: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    tools = (raw or {}).get("tools")
+    return tools if isinstance(tools, Mapping) else {}
+
+
+def assigned_policies(
+    frame: Mapping[str, Any], narrowing: Mapping[str, Any]
+) -> dict[str, ToolPolicy]:
+    """The connections the agent has; see the module docstring. A closed
+    frame gives the old intersection. An open frame's rights, thresholds and
+    conditions stay dormant: only its `enabled: false` holds, for every
+    agent, including one whose narrowing switched the connection back on."""
+    frame = frame or {}
+    narrowing = narrowing or {}
+    if pdp.frame_is_closed(dict(frame)):
+        return pdp.effective_tool_policies(dict(frame), dict(narrowing))
+    frame_tools = _tools(frame)
+    off = {
+        key
+        for key, raw in frame_tools.items()
+        if not ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled
+    }
+    merged: dict[str, Any] = dict(_tools(narrowing))
+    for key in frame_tools:
+        if key not in merged and key not in off:
+            merged[key] = dict(_OPEN_ENTRY)
+    out = pdp.effective_tool_policies({}, {"tools": merged})
+    return {key: policy for key, policy in out.items() if key not in off}
+
+
+def _stored(payload: Mapping[str, Any]) -> bool:
+    return bool(payload.get("guardrails"))
+
+
+def _published(gs: GuardrailSet, rows: Iterable[tuple[str, RuleStatus]]) -> dict[str, RuleStatus]:
+    """Per rule id, the status row of the version `gs` holds; a rule without
+    one is not in effect."""
+    wanted = {rule.id: rule_hash(rule) for rule in gs.rules}
+    out: dict[str, RuleStatus] = {}
+    for rule_id, status in rows:
+        if wanted.get(rule_id) == status.rule_hash:
+            out[rule_id] = status
+    return out
+
+
+def _legacy_statuses(gs: GuardrailSet) -> dict[str, RuleStatus]:
+    """A payload from before rules: its rules are exactly what the old
+    settings decided (`rules_from_legacy`, never looser), so they count as
+    checked, as migration 0162 marks them."""
+    return {
+        rule.id: RuleStatus(rule_hash=rule_hash(rule), check="checkable", detail={"legacy": True})
+        for rule in gs.rules
+    }
+
+
+def context_from(
+    *,
+    payload: Mapping[str, Any],
+    frame: Mapping[str, Any],
+    statuses: Mapping[str, RuleStatus],
+    agent_threshold_eur: float | None,
+    tz: dt.tzinfo | None = None,
+) -> GuardrailContext:
+    """The context for `payload` under `frame` (pure). `statuses` is keyed by
+    rule id; a status for another version than the payload's is dropped."""
+    frame = frame or {}
+    closed = pdp.frame_is_closed(dict(frame))
+    gs = guardrails_of(payload, frame, admin_frame=closed, agent_threshold_eur=agent_threshold_eur)
+    narrowing = payload.get("narrowing")
+    return GuardrailContext(
+        rules=gs,
+        statuses=(_published(gs, statuses.items()) if _stored(payload) else _legacy_statuses(gs)),
+        admin_frame=frame if closed else None,
+        assigned=assigned_policies(frame, narrowing if isinstance(narrowing, Mapping) else {}),
+        tz=tz or DEFAULT_TZ,
+    )
+
+
+async def _tenant_tz(db: AsyncSession, agent_id: uuid.UUID) -> dt.tzinfo:
+    tenant_id = (
+        await db.execute(select(m.Agent.tenant_id).where(m.Agent.id == agent_id))
+    ).scalar_one_or_none()
+    if tenant_id is None:
+        return DEFAULT_TZ
+    name = (
+        await db.execute(select(m.Organization.timezone).where(m.Organization.id == tenant_id))
+    ).scalar_one_or_none()
+    if not name:
+        return DEFAULT_TZ
+    try:
+        return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return DEFAULT_TZ
+
+
+async def load_guardrail_context(
+    db: AsyncSession,
+    *,
+    agent_id: uuid.UUID,
+    payload: Mapping[str, Any],
+    frame: Mapping[str, Any],
+    agent_threshold_eur: float | None,
+) -> GuardrailContext:
+    """The context for one run of `agent_id` on `payload` (its pinned
+    version): statuses from the row of each rule's published version, never
+    the newest row (a draft save writes a row for another version)."""
+    ctx = context_from(
+        payload=payload,
+        frame=frame,
+        statuses={},
+        agent_threshold_eur=agent_threshold_eur,
+        tz=await _tenant_tz(db, agent_id),
+    )
+    if not _stored(payload) or not ctx.rules.rules:
+        return ctx
+    ids = [rule.id for rule in ctx.rules.rules]
+    rows = (
+        await db.execute(
+            select(m.AgentGuardrailRuleStatus).where(
+                m.AgentGuardrailRuleStatus.agent_id == agent_id,
+                m.AgentGuardrailRuleStatus.rule_id.in_(ids),
+            )
+        )
+    ).scalars()
+    statuses = _published(
+        ctx.rules,
+        (
+            (
+                row.rule_id,
+                RuleStatus(
+                    rule_hash=row.rule_hash,
+                    check=row.check,  # type: ignore[arg-type]
+                    detail=dict(row.detail or {}),
+                ),
+            )
+            for row in rows
+        ),
+    )
+    return GuardrailContext(
+        rules=ctx.rules,
+        statuses=statuses,
+        admin_frame=ctx.admin_frame,
+        assigned=ctx.assigned,
+        tz=ctx.tz,
+    )
+
+
+def _admin_policies(ctx: GuardrailContext) -> dict[str, ToolPolicy] | None:
+    if ctx.admin_frame is None:
+        return None
+    return pdp.effective_tool_policies(dict(ctx.admin_frame), {})
+
+
+def _condition_context(ctx: GuardrailContext, v: Verdict, facts: CallFacts) -> dict[str, Any]:
+    """What the approval card shows for a matched condition: the field, the
+    comparison and the call's value."""
+    rule = next((r for r in ctx.rules.rules if r.id == v.rule_id), None)
+    if rule is None:
+        return {}
+    cond = next((c for c in rule.conditions if c.then == v.state), None)
+    if cond is None:
+        return {}
+    ref = cond.field
+    fv = facts.values.get(field_key(ref))
+    return {
+        "attribute": ref.key or ref.path or "",
+        "operator": _CARD_OPERATORS.get(cond.op, cond.op),
+        "threshold": cond.value,
+        "actual": fv.value if fv is not None and fv.present else None,
+    }
+
+
+def _reason(v: Verdict, facts: CallFacts) -> str:
+    what = f"{facts.tool!r} on {facts.connection!r}"
+    by = f"rule {v.rule_id}" if v.rule_id else f"the {v.source} setting"
+    if v.source == "admin":
+        by = "the administrator's limits"
+    elif v.source == "skill":
+        by = "an active skill's threshold"
+    if v.state == "never":
+        return f"{what} is never allowed ({by})"
+    if v.state == "approval":
+        return f"{what} needs approval ({by})"
+    return f"{what} is allowed ({by})"
+
+
+def _code(v: Verdict) -> str | None:
+    if v.source in ("admin", "skill"):
+        return v.reason_code or None
+    if v.state == "never":
+        return "guardrail_never"
+    if v.state == "approval":
+        return _SOURCE_CODES.get(v.source, "guardrail_approval")
+    return None
+
+
+def decide_connection_call(
+    ctx: GuardrailContext,
+    *,
+    facts: CallFacts,
+    skill_thresholds: Sequence[float | None],
+    value_eur: float | None,
+    attributes: Mapping[str, Any],
+) -> Decision:
+    """The verdict on one connection call: assignment, then the rules
+    against the floor; see the module docstring."""
+    denied = pdp.frame_denial(
+        ctx.assigned, connection_key=facts.connection, right=facts.right, tool=None
+    )
+    if denied is not None:
+        return denied
+    today = dt.datetime.now(ctx.tz).date()
+    verdict = combine(
+        evaluate_rules(ctx.rules, ctx.statuses, facts, today=today, tz=ctx.tz),
+        floor_verdict(
+            admin_frame=ctx.admin_frame,
+            skill_thresholds=skill_thresholds,
+            facts=facts,
+            value_eur=value_eur,
+            attributes=attributes,
+        ),
+    )
+    context: dict[str, Any] = {
+        "guardrail": {"source": verdict.source, "rule_id": verdict.rule_id, "state": verdict.state},
+        **verdict.context,
+    }
+    if verdict.source == "condition":
+        context.update(_condition_context(ctx, verdict, facts))
+    effect = {
+        "never": Effect.DENY,
+        "approval": Effect.REQUIRE_APPROVAL,
+        "auto": Effect.ALLOW,
+    }[verdict.state]
+    return Decision(effect, _reason(verdict, facts), reason_code=_code(verdict), context=context)
+
+
+def rules_decided(decision: Decision) -> bool:
+    """Whether the rules decided this call (`decide_connection_call`), so the
+    gate's basic posture must not ask again."""
+    return isinstance(decision.context.get("guardrail"), Mapping)
+
+
+def offers(
+    ctx: GuardrailContext, *, connection: str | None, tool: str, tier: RiskTier, right: str
+) -> bool:
+    """Whether a connection's tool is offered at all: assigned, not withheld
+    by the admin floor, and not set to `never` unconditionally (a `never`
+    that depends on the call's arguments does not hide it)."""
+    if connection is None:
+        return False
+    if pdp.frame_denial(ctx.assigned, connection_key=connection, right=right, tool=None):
+        return False
+    admin = _admin_policies(ctx)
+    if admin is not None and pdp.frame_denial(
+        admin, connection_key=connection, right=right, tool=tool
+    ):
+        return False
+    verdict = static_state(
+        ctx.rules, ctx.statuses, connection=connection, tool=tool, tier=tier, right=right
+    )
+    return verdict.state != "never"
+
+
+def offers_listed(
+    ctx: GuardrailContext,
+    *,
+    connection: str | None,
+    tool: str,
+    scopes: Mapping[str, Any] | None,
+    config: Mapping[str, Any] | None,
+    annotations: Mapping[str, Any] | None,
+) -> bool:
+    """`offers` for a tool as a server lists it: tiered and classified the
+    way the gate tiers a call of it without arguments."""
+    tier = classify_tier(
+        tool,
+        scopes=dict(scopes) if scopes is not None else None,
+        config=dict(config or {}),
+        annotations=dict(annotations) if annotations is not None else None,
+        arguments={},
+        core=False,
+    )
+    return offers(
+        ctx,
+        connection=connection,
+        tool=tool,
+        tier=tier,
+        right=pdp.required_right(tool, scopes),
+    )
+
+
+def _never_everywhere(ctx: GuardrailContext, connection: str) -> bool:
+    """Whether every call of every tool of `connection` is `never`. A rule
+    that leaves tools out (`except_tools`) never hides the connection."""
+    if any(
+        rule.scope.connection == connection and rule.scope.except_tools for rule in ctx.rules.rules
+    ):
+        return False
+    # No tool of this name exists; only scopes wider than one tool apply.
+    probe = "\x00"
+    return all(
+        static_state(
+            ctx.rules, ctx.statuses, connection=connection, tool=probe, tier=tier, right=right
+        ).state
+        == "never"
+        for tier, right in _EVERY_CALL
+    )
+
+
+def reachable(ctx: GuardrailContext) -> list[str]:
+    """The connections whose tools can be offered at all, sorted -- the run
+    context's "Systems you can reach"."""
+    keys = pdp.reachable_connections(ctx.assigned)
+    admin = _admin_policies(ctx)
+    if admin is not None:
+        allowed = set(pdp.reachable_connections(admin))
+        keys = [key for key in keys if key in allowed]
+    return [key for key in keys if not _never_everywhere(ctx, key)]
+
+
+def usage_limits(
+    ctx: GuardrailContext, *, connection: str | None, tool: str, tier: RiskTier, right: str
+) -> tuple[UsageLimit, ...]:
+    """The usage limits a call of `tool` counts against: the rules' and, as a
+    floor, a closed admin frame's. Two limits on the same tools and window
+    share one counter (the tighter `max`)."""
+    if connection is None:
+        return ()
+    own = limits_for(ctx.rules, connection=connection, tool=tool, kinds=kinds_of(tier, right))
+    admin = _admin_policies(ctx)
+    floor = pdp.usage_limits_for(admin.get(connection), tool) if admin is not None else ()
+    return tuple(lim for lim in pdp.merge_limits(own, floor) if lim.covers(tool))
+
+
+def basic_posture(
+    basic: BasicSetting, tier: str, *, always_ask_writes: bool = False
+) -> Literal["allow", "ask"]:
+    """The gate's posture for a call no rule decides (a control tool):
+    `allow` where the basic setting lets the tier run on its own.
+    `always_ask_writes`: every non-read tier asks (the Copilot's direct
+    access, §1: every write approved individually)."""
+    if tier == "read":
+        return "allow"
+    if always_ask_writes:
+        return "ask"
+    for known in _CHANGE_TIERS:
+        if tier == known:
+            return "allow" if basic_state(basic, known) == "auto" else "ask"
+    return "ask"

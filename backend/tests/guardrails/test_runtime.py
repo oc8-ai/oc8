@@ -1,0 +1,510 @@
+"""`oc8.guardrails.runtime`: the one place every runtime asks how a
+connection call is decided, offered and counted."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from typing import Any
+
+import pytest
+
+from oc8 import models as m
+from oc8.agent.harness.stages.b_risk_tier import RiskTier
+from oc8.authz.pdp import Effect, UsageLimit
+from oc8.guardrails.compare import FieldValue
+from oc8.guardrails.facts import CallFacts
+from oc8.guardrails.model import (
+    BasicSetting,
+    GuardrailRule,
+    RuleStatus,
+    rule_hash,
+)
+from oc8.guardrails.runtime import (
+    GUARDRAIL_CODES,
+    GuardrailContext,
+    assigned_policies,
+    basic_posture,
+    context_from,
+    decide_connection_call,
+    load_guardrail_context,
+    offers,
+    reachable,
+    usage_limits,
+)
+from tests.conftest import AppSessionFactory
+
+OPEN = {"enabled": True, "read": True, "modify": True}
+VALUE = ("capa", "value_eur")
+
+
+def rule(rid: str, scope: dict[str, Any], state: str | None, **extra: Any) -> dict[str, Any]:
+    return {"id": rid, "scope": scope, "state": state, "accepted": True, **extra}
+
+
+def value_cond(op: str, value: Any, then: str | None) -> dict[str, Any]:
+    return {
+        "field": {"source": "capa", "key": "value_eur"},
+        "type": "number",
+        "op": op,
+        "value": value,
+        "then": then,
+    }
+
+
+def payload(*rules: dict[str, Any], basic: BasicSetting = "ausgewogen", **tools: Any) -> dict:
+    return {
+        "guardrails": {"schema_version": 1, "basic": basic, "rules": list(rules)},
+        "narrowing": {"tools": {k: v for k, v in tools.items()} or {"mail": OPEN}},
+        "definition": {},
+    }
+
+
+def checked(p: dict[str, Any]) -> dict[str, RuleStatus]:
+    """Every rule of the payload checked for its exact version."""
+    return {
+        r["id"]: RuleStatus(
+            rule_hash=rule_hash(GuardrailRule.model_validate(r)), check="checkable", detail={}
+        )
+        for r in p["guardrails"]["rules"]
+    }
+
+
+def ctx_of(p: dict[str, Any], frame: dict[str, Any] | None = None) -> GuardrailContext:
+    return context_from(payload=p, frame=frame or {}, statuses=checked(p), agent_threshold_eur=None)
+
+
+def facts(
+    tier: RiskTier = "outward",
+    *,
+    connection: str = "mail",
+    tool: str = "mail_send",
+    right: str = "modify",
+    value: float | None = None,
+) -> CallFacts:
+    return CallFacts(
+        connection=connection,
+        tool=tool,
+        tier=tier,
+        right="read" if right == "read" else "modify",
+        values={VALUE: FieldValue(True, value is not None, value)},
+    )
+
+
+def decide(ctx: GuardrailContext, f: CallFacts | None = None, **kw: Any) -> Any:
+    f = f or facts()
+    return decide_connection_call(
+        ctx,
+        facts=f,
+        skill_thresholds=kw.get("skill_thresholds", ()),
+        value_eur=kw.get("value_eur"),
+        attributes=kw.get("attributes", {}),
+    )
+
+
+# --- assignment ---------------------------------------------------------------
+
+
+def test_unassigned_connection_denied_with_legacy_code() -> None:
+    d = decide(ctx_of(payload()), facts(connection="odoo", tool="create"))
+    assert d.effect is Effect.DENY
+    assert d.reason_code == "connection_not_in_frame"
+
+
+def test_disabled_narrowing_denies_with_legacy_code() -> None:
+    d = decide(ctx_of(payload(mail={**OPEN, "enabled": False})))
+    assert d.effect is Effect.DENY and d.reason_code == "connection_disabled"
+
+
+def test_frame_only_connection_stays_assigned() -> None:
+    """A department connection the agent never overrode is the agent's,
+    as before: the old intersection granted it (`assignment_only`)."""
+    frame = {"tools": {"odoo": {**OPEN, "approval_eur": 5}}}
+    ctx = ctx_of(payload(), frame)
+    assert set(ctx.assigned) == {"mail", "odoo"}
+    d = decide(ctx, facts("write", connection="odoo", tool="write"))
+    assert d.effect is Effect.ALLOW
+
+
+def test_closed_frame_is_admin_floor_open_frame_is_dormant() -> None:
+    restrictive = {"mail": {**OPEN, "approval_actions": ["mail_send"]}}
+    p = payload(basic="selbststaendig")
+    open_ctx = ctx_of(p, {"tools": restrictive})
+    assert open_ctx.admin_frame is None
+    assert decide(open_ctx).effect is Effect.ALLOW
+
+    closed = {"closed": True, "tools": restrictive}
+    closed_ctx = ctx_of(p, closed)
+    assert closed_ctx.admin_frame == closed
+    d = decide(closed_ctx)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.reason_code == "always_requires_approval"
+    assert d.context["guardrail"]["source"] == "admin"
+
+
+def test_closed_frame_denies_tool_it_does_not_list() -> None:
+    closed = {"closed": True, "tools": {"mail": {**OPEN, "only": ["mail_read"]}}}
+    p = payload(rule("r1", {"connection": "mail", "tool": "mail_send"}, "auto"))
+    d = decide(ctx_of(p, closed))
+    assert d.effect is Effect.DENY and d.reason_code == "tool_not_in_frame"
+
+
+def test_open_frame_disabled_connection_denies_even_overriding_agent() -> None:
+    frame = {"tools": {"mail": {**OPEN, "enabled": False}, "odoo": {**OPEN, "read": False}}}
+    p = payload(mail=OPEN, odoo=OPEN)
+    ctx = ctx_of(p, frame)
+    d = decide(ctx)
+    assert d.effect is Effect.DENY and d.reason_code == "connection_not_in_frame"
+    # The open frame's rights stay dormant: they live in the rules now.
+    read = decide(ctx, facts("read", connection="odoo", tool="search", right="read"))
+    assert read.effect is Effect.ALLOW
+
+
+def test_assigned_policies_closed_frame_is_the_intersection() -> None:
+    closed = {"closed": True, "tools": {"mail": OPEN}}
+    out = assigned_policies(closed, {"tools": {"mail": {**OPEN, "modify": False}, "x": OPEN}})
+    assert set(out) == {"mail"} and out["mail"].modify is False
+
+
+# --- statuses -----------------------------------------------------------------
+
+
+def test_payload_without_rules_reads_legacy_settings_as_in_effect() -> None:
+    """A `{}` set plus an unreduced narrowing never runs open: the legacy
+    settings become rules, and those count as checked (they are exactly the
+    old decision)."""
+    p = {
+        "guardrails": {},
+        "narrowing": {"tools": {"mail": {**OPEN, "approval_eur": 500}}},
+        "definition": {"autonomy": "autonomous", "b5_grants": ["outward"]},
+    }
+    ctx = context_from(payload=p, frame={}, statuses={}, agent_threshold_eur=None)
+    assert decide(ctx, facts(value=100.0)).effect is Effect.ALLOW
+    held = decide(ctx, facts(value=900.0))
+    assert held.effect is Effect.REQUIRE_APPROVAL
+
+
+def test_unchecked_rule_counts_strictly() -> None:
+    p = payload(rule("r1", {"connection": "mail"}, "auto"), basic="selbststaendig")
+    ctx = context_from(payload=p, frame={}, statuses={}, agent_threshold_eur=None)
+    d = decide(ctx)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.reason_code == "guardrail_strict"
+
+
+@pytest.mark.asyncio
+async def test_context_uses_status_row_of_published_hash(app_session: AppSessionFactory) -> None:
+    tenant_id, agent_id = uuid.uuid4(), uuid.uuid4()
+    published = rule("r1", {"connection": "mail"}, "auto")
+    draft = rule("r1", {"connection": "mail"}, "approval")
+    p = payload(published, basic="vorsichtig")
+    async with app_session(tenant_id) as db:
+        db.add_all(
+            [
+                m.AgentGuardrailRuleStatus(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    rule_id="r1",
+                    rule_hash=rule_hash(GuardrailRule.model_validate(published)),
+                    check="checkable",
+                ),
+                # A draft save after it: a newer row for another version.
+                m.AgentGuardrailRuleStatus(
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    rule_id="r1",
+                    rule_hash=rule_hash(GuardrailRule.model_validate(draft)),
+                    check="pending",
+                ),
+            ]
+        )
+        await db.flush()
+        ctx = await load_guardrail_context(
+            db, agent_id=agent_id, payload=p, frame={}, agent_threshold_eur=None
+        )
+    assert ctx.statuses["r1"].check == "checkable"
+    assert decide(ctx).effect is Effect.ALLOW
+
+
+@pytest.mark.asyncio
+async def test_context_reads_dates_in_the_tenant_timezone(app_session: AppSessionFactory) -> None:
+    tenant_id = uuid.uuid4()
+    async with app_session(tenant_id) as db:
+        db.add(
+            m.Organization(
+                id=tenant_id, slug=f"t-{tenant_id.hex[:8]}", name="Acme", timezone="Asia/Tokyo"
+            )
+        )
+        department = m.Department(tenant_id=tenant_id, name="D", frame={})
+        db.add(department)
+        await db.flush()
+        agent = m.Agent(
+            tenant_id=tenant_id,
+            department_id=department.id,
+            name="A",
+            mission="m",
+            narrowing={},
+            definition={},
+        )
+        db.add(agent)
+        await db.flush()
+        ctx = await load_guardrail_context(
+            db, agent_id=agent.id, payload=payload(), frame={}, agent_threshold_eur=None
+        )
+    assert str(ctx.tz) == "Asia/Tokyo"
+
+
+def test_context_without_tenant_reads_dates_in_berlin() -> None:
+    assert str(ctx_of(payload()).tz) == "Europe/Berlin"
+
+
+# --- the decision -------------------------------------------------------------
+
+
+def test_decision_context_names_source_and_rule() -> None:
+    p = payload(
+        rule("r1", {"connection": "mail"}, None, conditions=[value_cond("gt", 5, "approval")])
+    )
+    d = decide(ctx_of(p), facts(value=12.0))
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.reason_code == "guardrail_condition"
+    assert d.context["guardrail"] == {"source": "condition", "rule_id": "r1", "state": "approval"}
+    # What the approval card shows: the condition and the call's value.
+    assert d.context["attribute"] == "value_eur"
+    assert d.context["operator"] == ">"
+    assert d.context["threshold"] == 5
+    assert d.context["actual"] == 12.0
+
+
+def test_never_rule_denies_with_its_code() -> None:
+    p = payload(rule("r1", {"connection": "mail", "tool": "mail_send"}, "never"))
+    d = decide(ctx_of(p))
+    assert d.effect is Effect.DENY and d.reason_code == "guardrail_never"
+    assert d.context["guardrail"]["rule_id"] == "r1"
+
+
+def test_basic_setting_decides_without_rules() -> None:
+    d = decide(ctx_of(payload(basic="vorsichtig")), facts("write"))
+    assert d.effect is Effect.REQUIRE_APPROVAL and d.reason_code == "guardrail_approval"
+    assert d.context["guardrail"] == {"source": "basic", "rule_id": None, "state": "approval"}
+    ok = decide(ctx_of(payload(basic="ausgewogen")), facts("write"))
+    assert ok.effect is Effect.ALLOW
+    assert ok.context["guardrail"]["state"] == "auto"
+
+
+def test_skill_threshold_is_a_floor() -> None:
+    p = payload(basic="selbststaendig")
+    d = decide(ctx_of(p), skill_thresholds=(100.0,), value_eur=500.0)
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.reason_code == "value_threshold_exceeded"
+
+
+def test_broken_set_asks_even_for_reads() -> None:
+    p = payload(basic="selbststaendig")
+    p["guardrails"]["rules"] = [{"id": "bad", "scope": {"connection": "mail"}, "state": "maybe"}]
+    ctx = context_from(payload=p, frame={}, statuses={}, agent_threshold_eur=None)
+    assert ctx.rules.broken
+    d = decide(ctx, facts("read", tool="mail_read", right="read"))
+    assert d.effect is Effect.REQUIRE_APPROVAL
+
+
+def test_guardrail_codes() -> None:
+    assert GUARDRAIL_CODES == frozenset(
+        {
+            "guardrail_never",
+            "guardrail_approval",
+            "guardrail_condition",
+            "guardrail_strict",
+            "guardrail_doubt",
+        }
+    )
+
+
+# --- the offer ----------------------------------------------------------------
+
+
+def test_offers_hides_unconditional_never_only() -> None:
+    p = payload(
+        rule("r1", {"connection": "mail", "tool": "mail_delete"}, "never"),
+        rule(
+            "r2",
+            {"connection": "mail", "tool": "mail_send"},
+            None,
+            conditions=[value_cond("gt", 5, "never")],
+        ),
+        rule("r3", {"connection": "mail", "tool": "mail_move"}, "approval"),
+    )
+    ctx = ctx_of(p)
+    assert not offers(
+        ctx, connection="mail", tool="mail_delete", tier="destructive", right="modify"
+    )
+    assert offers(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+    assert offers(ctx, connection="mail", tool="mail_move", tier="write", right="modify")
+    assert not offers(ctx, connection="odoo", tool="x", tier="read", right="read")
+    assert not offers(ctx, connection=None, tool="x", tier="read", right="read")
+
+
+def test_offers_hides_admin_denied_tool() -> None:
+    closed = {"closed": True, "tools": {"mail": {**OPEN, "only": ["mail_read"]}}}
+    p = payload(rule("r1", {"connection": "mail", "tool": "mail_send"}, "auto"))
+    ctx = ctx_of(p, closed)
+    assert not offers(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+    assert offers(ctx, connection="mail", tool="mail_read", tier="read", right="read")
+
+
+def test_reachable_drops_a_connection_set_to_never() -> None:
+    p = payload(
+        rule("r1", {"connection": "odoo"}, "never"),
+        rule("r2", {"connection": "files", "except_tools": ["file_read"]}, "never"),
+        mail=OPEN,
+        odoo=OPEN,
+        files=OPEN,
+        off={**OPEN, "enabled": False},
+    )
+    assert reachable(ctx_of(p)) == ["files", "mail"]
+
+
+# --- usage limits -------------------------------------------------------------
+
+
+def test_usage_limits_follow_rules() -> None:
+    p = payload(
+        rule("r1", {"connection": "mail"}, None, limit={"max": 10, "per": "day"}),
+        rule(
+            "r2", {"connection": "mail", "tool": "mail_send"}, None, limit={"max": 2, "per": "hour"}
+        ),
+    )
+    ctx = ctx_of(p)
+    assert set(
+        usage_limits(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+    ) == {
+        UsageLimit(tools=("*",), max=10, per="day"),
+        UsageLimit(tools=("mail_send",), max=2, per="hour"),
+    }
+    assert usage_limits(ctx, connection="mail", tool="mail_read", tier="read", right="read") == (
+        UsageLimit(tools=("*",), max=10, per="day"),
+    )
+    assert usage_limits(ctx, connection=None, tool="x", tier="read", right="read") == ()
+
+
+def test_except_tools_are_not_counted_against_the_connection_limit() -> None:
+    p = payload(
+        rule(
+            "r1",
+            {"connection": "mail", "except_tools": ["mail_read"]},
+            None,
+            limit={"max": 10, "per": "day"},
+        )
+    )
+    ctx = ctx_of(p)
+    assert usage_limits(ctx, connection="mail", tool="mail_read", tier="read", right="read") == ()
+    assert usage_limits(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+
+
+def test_limit_naming_other_tools_does_not_count_this_one() -> None:
+    p = payload(
+        rule(
+            "r1",
+            {"connection": "mail"},
+            None,
+            limit={"max": 5, "per": "day", "tools": ["mail_send"]},
+        )
+    )
+    ctx = ctx_of(p)
+    assert usage_limits(ctx, connection="mail", tool="mail_read", tier="read", right="read") == ()
+
+
+def test_admin_frame_limits_hold_as_a_floor() -> None:
+    """A closed personal frame's limits are counted even after the person
+    deleted the migrated rule that copied them."""
+    closed = {
+        "closed": True,
+        "tools": {"mail": {**OPEN, "limits": [{"tools": ["mail_send"], "max": 3, "per": "day"}]}},
+    }
+    ctx = ctx_of(payload(), closed)
+    assert usage_limits(
+        ctx, connection="mail", tool="mail_send", tier="outward", right="modify"
+    ) == (UsageLimit(tools=("mail_send",), max=3, per="day"),)
+
+
+def test_admin_and_migrated_limit_share_one_counter() -> None:
+    closed = {
+        "closed": True,
+        "tools": {"mail": {**OPEN, "limits": [{"tools": ["mail_send"], "max": 3, "per": "day"}]}},
+    }
+    p = payload(
+        rule(
+            "m-1",
+            {"connection": "mail"},
+            None,
+            limit={"max": 3, "per": "day", "tools": ["mail_send"]},
+            origin="migrated",
+        )
+    )
+    ctx = ctx_of(p, closed)
+    assert usage_limits(
+        ctx, connection="mail", tool="mail_send", tier="outward", right="modify"
+    ) == (UsageLimit(tools=("mail_send",), max=3, per="day"),)
+
+
+# --- the basic posture --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "basic,tier,posture",
+    [
+        ("vorsichtig", "read", "allow"),
+        ("vorsichtig", "write", "ask"),
+        ("vorsichtig", "outward", "ask"),
+        ("vorsichtig", "destructive", "ask"),
+        ("vorsichtig", "irreversible", "ask"),
+        ("ausgewogen", "read", "allow"),
+        ("ausgewogen", "write", "allow"),
+        ("ausgewogen", "outward", "ask"),
+        ("ausgewogen", "destructive", "ask"),
+        ("ausgewogen", "irreversible", "ask"),
+        ("selbststaendig", "read", "allow"),
+        ("selbststaendig", "write", "allow"),
+        ("selbststaendig", "outward", "allow"),
+        ("selbststaendig", "destructive", "ask"),
+        ("selbststaendig", "irreversible", "ask"),
+    ],
+)
+def test_basic_posture(basic: BasicSetting, tier: str, posture: str) -> None:
+    assert basic_posture(basic, tier) == posture
+
+
+def test_basic_posture_always_ask_writes() -> None:
+    assert basic_posture("selbststaendig", "read", always_ask_writes=True) == "allow"
+    for tier in ("write", "outward", "destructive", "irreversible"):
+        assert basic_posture("selbststaendig", tier, always_ask_writes=True) == "ask"
+
+
+def test_today_is_read_at_decision_time() -> None:
+    """A run that crosses midnight compares dates against the new day."""
+    p = payload(
+        rule(
+            "r1",
+            {"connection": "mail"},
+            None,
+            conditions=[
+                {
+                    "field": {"source": "arg", "path": "due"},
+                    "type": "date",
+                    "op": "before",
+                    "value": "2000-01-01",
+                    "then": "never",
+                }
+            ],
+        )
+    )
+    ctx = ctx_of(p)
+    f = CallFacts(
+        connection="mail",
+        tool="mail_send",
+        tier="write",
+        right="modify",
+        values={("arg", "due"): FieldValue(True, True, "1999-01-01")},
+    )
+    assert decide(ctx, f).effect is Effect.DENY
+    assert isinstance(ctx.tz, dt.tzinfo)

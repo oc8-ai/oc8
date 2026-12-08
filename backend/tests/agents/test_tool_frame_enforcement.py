@@ -7,6 +7,7 @@ from oc8 import models as m
 from oc8.agent.engine import _authorize
 from oc8.authz.pdp import Decision, Effect
 from oc8.modelrouter import ToolCall
+from tests.guardrails.runtime_helpers import guardrails_for
 
 
 def _agent(threshold: float | None = None) -> m.Agent:
@@ -50,7 +51,9 @@ def _authz(tc: ToolCall, *, key: str | None = "odoo", scopes: dict[str, Any] | N
         agent or _agent(),
         tc,
         frame=FRAME,
-        tool_policies=effective_tool_policies(FRAME, {}),
+        guardrails=guardrails_for(effective_tool_policies(FRAME, {})),
+        tier="write",
+        input_schema=None,
         connection_key=key,
         tool_scopes=scopes,
         skill_thresholds=skill_thresholds,
@@ -105,7 +108,9 @@ def test_memory_write_is_unaffected_by_the_frame_tool_check() -> None:
         _agent(),
         _call("memory_write", content="hello", tier="department"),
         frame=frame,
-        tool_policies=effective_tool_policies(frame, {}),
+        guardrails=guardrails_for(effective_tool_policies(frame, {})),
+        tier="write",
+        input_schema=None,
         connection_key="odoo",
         tool_scopes=None,
     )
