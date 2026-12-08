@@ -101,6 +101,19 @@ def test_the_refusal_says_which_limit_and_when_it_resets() -> None:
 # ------------------------------------------------------------------ the count
 
 
+def test_a_connection_wide_limit_reads_as_a_sentence_not_its_counter_key() -> None:
+    """A rule's connection limit counts on `*` (and `except <tool>` for the
+    tools it leaves out); the model and the person read words, not the key."""
+    everything = UsageLimit(tools=("*",), max=3, per="day")
+    assert "Daily limit of 3 reached for every tool of this connection;" in limit_refusal(
+        everything, NOON
+    )
+    but_send = UsageLimit(tools=("*", "except mail_send"), max=3, per="day")
+    text = limit_refusal(but_send, NOON)
+    assert "for every tool of this connection except mail_send;" in text
+    assert "*" not in text and "/" not in text
+
+
 async def test_take_counts_up_to_max_and_then_refuses(app_session: AppSessionFactory) -> None:
     tenant, agent = uuid.uuid4(), uuid.uuid4()
     small = UsageLimit(tools=("mail_send",), max=2)

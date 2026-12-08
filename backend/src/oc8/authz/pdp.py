@@ -168,6 +168,17 @@ class UsageLimit:
     def key(self) -> str:
         return "/".join(sorted(self.tools))
 
+    def describe(self) -> str:
+        """The counted tools in words, never the counter key: a
+        connection-wide limit (`*`, with `except <tool>` for the tools it
+        leaves out, `guardrails.evaluate.limits_for`) reads as such."""
+        if "*" not in self.tools:
+            return "/".join(self.tools)
+        left_out = [t.removeprefix("except ") for t in self.tools if t.startswith("except ")]
+        if not left_out:
+            return "every tool of this connection"
+        return "every tool of this connection except " + ", ".join(left_out)
+
     def covers(self, tool: str) -> bool:
         # `*` counts every tool of the connection (a connection-wide rule limit).
         return "*" in self.tools or tool in self.tools
@@ -721,7 +732,7 @@ def narrowing_within_frame(
                     SubsetViolation(
                         key,
                         f"The department allows at most {ceiling.max} per {ceiling.per} "
-                        f"for {'/'.join(ceiling.tools)}",
+                        f"for {ceiling.describe()}",
                     )
                 )
     return violations
