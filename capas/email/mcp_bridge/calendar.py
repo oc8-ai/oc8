@@ -554,6 +554,13 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _same_resources(event: Event, given: Sequence[str]) -> bool:
+    """Whether `given` names exactly the event's rooms and resources, each
+    as often as the event has it (spacing and case aside)."""
+    named = sorted(_norm(r) for r in given if isinstance(r, str))
+    return named == sorted(_norm(r) for r in event.resources)
+
+
 def check_binding(
     event: Event,
     own: set[str],
@@ -563,12 +570,14 @@ def check_binding(
     start: str,
     attendees: Sequence[str] | None = None,
     organizer: str | None = None,
+    resources: Sequence[str] | None = None,
 ) -> None:
     """Refuse unless the event on the server is the one that was approved:
     the same title (spacing and case aside), the same start instant, the
-    same attendees (the organizer and this mailbox aside) and, for an
-    answer, the same organizer. The refusal names the server's values, so
-    a new call (and its approval) can show them."""
+    same attendees (the organizer and this mailbox aside), for a change the
+    same rooms and resources and, for an answer, the same organizer. The
+    refusal names the server's values, so a new call (and its approval) can
+    show them."""
     differs: list[str] = []
     if _norm(subject) != _norm(event.subject):
         differs.append("subject")
@@ -580,6 +589,8 @@ def check_binding(
         given = {a.strip().lower() for a in attendees if isinstance(a, str)} - skip
         if given != current:
             differs.append("attendees")
+    if resources is not None and not _same_resources(event, resources):
+        differs.append("resources")
     if organizer is not None and organizer.strip().lower() != event.organizer:
         differs.append("organizer")
     if not differs:
@@ -588,6 +599,8 @@ def check_binding(
     values = [f'subject "{event.subject}"', f"start {shown['start']}"]
     if attendees is not None:
         values.append("attendees [" + ", ".join(sorted(current)) + "]")
+    if resources is not None:
+        values.append("resources [" + ", ".join(event.resources) + "]")
     if organizer is not None:
         values.append(f"organizer {event.organizer or '(none)'}")
     raise MailError(
@@ -691,6 +704,7 @@ def update_event(
     current_subject: str,
     current_start: str,
     remove_attendees: Sequence[str] = (),
+    resources: Sequence[str] = (),
     location: str | None = None,
     body: str | None = None,
     comment: str = "",
@@ -699,8 +713,9 @@ def update_event(
     """Set the event to the state given (title, times, attendees; place and
     description only when given). Only the organizer may; a recurring event
     is refused. Bound to what was approved: the event must still have
-    `current_subject` and `current_start`, and `remove_attendees` must name
-    exactly who the new `attendees` leave out."""
+    `current_subject`, `current_start` and exactly the rooms and resources
+    `resources` names (they keep their place and take the new time), and
+    `remove_attendees` must name exactly who the new `attendees` leave out."""
     backend = backend_for(account, guard)
     zone = login_zone(account)
     _refuse_recurring(None, event_id)
@@ -722,7 +737,9 @@ def update_event(
     _refuse_recurring(event, event_id)
     _require_organizer(event, own)
     _refuse_hidden(event, "change")
-    check_binding(event, own, zone, subject=current_subject, start=current_start)
+    check_binding(
+        event, own, zone, subject=current_subject, start=current_start, resources=resources
+    )
     _check_removed(event, own, change, remove_attendees)
     return backend.update(event_id, version, change)
 
@@ -734,11 +751,13 @@ def cancel_event(
     subject: str,
     start: str,
     attendees: Sequence[str],
+    resources: Sequence[str] = (),
     comment: str = "",
     guard: Guard | None = None,
 ) -> dict[str, Any]:
     """Mark the event cancelled (never delete it), after checking it is the
-    one approved: same title, start and attendees."""
+    one approved: same title, start, attendees, and rooms and resources
+    (which are told of the cancellation too)."""
     backend = backend_for(account, guard)
     zone = login_zone(account)
     comment = _written(comment, "comment", MAX_COMMENT_CHARS)
@@ -748,14 +767,9 @@ def cancel_event(
     _refuse_recurring(event, event_id)
     _require_organizer(event, own)
     _refuse_hidden(event, "cancel")
-    if event.resources:
-        raise MailError(
-            "This event also invites rooms or resources ("
-            + ", ".join(event.resources)
-            + ") that would be told of the cancellation without being shown for "
-            "approval; cancel it in your calendar app."
-        )
-    check_binding(event, own, zone, subject=subject, start=start, attendees=attendees)
+    check_binding(
+        event, own, zone, subject=subject, start=start, attendees=attendees, resources=resources
+    )
     return backend.cancel(event_id, version, comment)
 
 

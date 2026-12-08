@@ -158,8 +158,9 @@ The **Personal mail assistant** asks its owner before every calendar change
 and every mail that leaves the mailbox.
 
 Every calendar change is bound to what the approval card shows. The card
-shows the event's title, start and attendees (and the organizer, for an
-answer to an invitation). The tool checks them against the event on the
+shows the event's title, start and attendees, its rooms and other resources
+when it changes or cancels an event, and the organizer when it answers an
+invitation. The tool checks them against the event on the
 server, and refuses the change with the current values when they differ. The
 event is then written only if nothing changed since that check.
 
@@ -176,8 +177,11 @@ event is then written only if nothing changed since that check.
   recurring, with a note.
 - **Moving an event asks everyone again.** A new time resets the attendees'
   answers, so they accept or decline again.
-- **Rooms keep the new time.** When an event with a room or another resource
-  is updated, the resource stays on the event, at the new time.
+- **Rooms move with the event, and the approval names them.** When an event
+  with a room or another resource is changed or cancelled, the approval card
+  lists the resources, and they stay on the event at the new time (or are
+  told of the cancellation). If a room was added, removed or can no longer be
+  shown since the approval, the change is refused.
 - **Invitations come from the server.** With attendees, the calendar server
   sends the invitations and updates. A CalDAV server without automatic
   scheduling sends none; the result says so (`invitations_sent: false`), and
