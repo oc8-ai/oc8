@@ -1159,48 +1159,47 @@ async def test_a_background_recording_failure_is_logged_and_dropped(
     assert any("could not record" in r.getMessage() for r in caplog.records)
 
 
-async def test_background_writes_past_the_soft_cap_are_skipped_with_ids_only(
-    app_session: AppSessionFactory,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+async def test_a_full_backlog_writes_inline_and_never_drops_the_record(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A backlog of writes waiting for the pool must not grow without bound:
-    past the cap a write is skipped, and the warning names ids, never the
-    context or the questions."""
+    """The provider was called: its usage and audit are always written.
+    With the background backlog at its cap the write happens inline, before
+    `decide()` returns (backpressure), never skipped."""
+    from oc8.models.ops import TokenUsageRecord
+
     assert service.MAX_BACKGROUND_RECORDINGS == 2 * (5 + 10)
     monkeypatch.setattr(service, "MAX_BACKGROUND_RECORDINGS", 1)
     tenant, _ = await _tenant(app_session, decision={})
-    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.97)}), _FakeLlm({}))
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.97)}, tokens_in=33), _FakeLlm({}))
     gate = asyncio.Event()
-    calls: list[str] = []
-
-    async def blocked(*_a: Any, purpose: str, **_k: Any) -> None:
-        calls.append(purpose)
-        await gate.wait()
-
-    monkeypatch.setattr(service, "_record", blocked)
-    with caplog.at_level("WARNING", logger="oc8.decide.service"):
+    blocker = asyncio.create_task(gate.wait())
+    service._RECORDING.add(blocker)  # type: ignore[arg-type]
+    blocker.add_done_callback(service._recorded)  # type: ignore[arg-type]
+    try:
         async with app_session(tenant) as db:
-            for _ in range(2):
-                await decide(
-                    db,
-                    tenant_id=tenant,
-                    purpose="router.complexity",
-                    context=CONTEXT,
-                    questions=QUESTIONS,
-                    llm_fallback=False,
-                    record_in_background=True,
-                    subject={"run_id": "run-1"},
+            await decide(
+                db,
+                tenant_id=tenant,
+                purpose="router.complexity",
+                context=CONTEXT,
+                questions=QUESTIONS,
+                llm_fallback=False,
+                record_in_background=True,
+            )
+        # Written already: no new background task, nothing pending for it.
+        assert service._RECORDING == {blocker}
+        [audit] = await _audits(app_session, tenant)
+        assert audit.action == "router.complexity"
+        async with app_session(tenant) as db:
+            [row] = (
+                await db.scalars(
+                    select(TokenUsageRecord).where(TokenUsageRecord.tenant_id == tenant)
                 )
-            await asyncio.sleep(0)
-    assert len(service._RECORDING) == 1
-    assert calls == ["router.complexity"]
-    [line] = [r.getMessage() for r in caplog.records if "skipped" in r.getMessage()]
-    assert str(tenant) in line and "router.complexity" in line
-    assert "SECRET-CONTEXT" not in line and "INSTR-ONE" not in line
-    gate.set()
-    await service.wait_for_recordings()
-    assert not service._RECORDING
+            ).all()
+        assert row.tokens_in == 33
+    finally:
+        gate.set()
+        await service.wait_for_recordings()
 
 
 async def test_waiting_for_recordings_gives_up_after_its_timeout(

@@ -855,3 +855,31 @@ async def test_auto_never_waits_for_the_usage_and_audit_write(
         ).all()
     assert audit.action == COMPLEXITY_PURPOSE and audit.decision == "answered"
     assert (row.provider, row.tokens_in) == ("typesafe", 12)
+
+
+async def test_a_full_write_backlog_means_the_regex_and_no_provider_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the background write backlog at its cap Auto does not ask the
+    decision model at all (as with no free slot): no call, nothing to meter."""
+    adapter = _FakeDecisionAdapter(5)
+    _real_decide(monkeypatch, adapter)
+    monkeypatch.setattr(decide_service, "MAX_BACKGROUND_RECORDINGS", 1)
+    tenant = await _tenant(app_session, decision=True)
+    gate = asyncio.Event()
+    blocker = asyncio.create_task(gate.wait())
+    decide_service._RECORDING.add(blocker)  # type: ignore[arg-type]
+    blocker.add_done_callback(decide_service._recorded)  # type: ignore[arg-type]
+    try:
+        async with app_session(tenant) as db:
+            got = await estimate_complexity_decided(
+                db, tenant_id=tenant, turn_text=_HARD, needs_vision=False, attached_chars=0
+            )
+    finally:
+        gate.set()
+        await decide_service.wait_for_recordings()
+    assert got == (estimate_complexity(turn_text=_HARD), "regex")
+    assert adapter.calls == 0
+    from oc8.decide.slots import decision_slots
+
+    assert decision_slots()._value == config.get_settings().decision_max_concurrency  # type: ignore[attr-defined]

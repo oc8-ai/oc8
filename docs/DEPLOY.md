@@ -934,7 +934,9 @@ database work is not counted.
 - Auto writes a decision's usage and audit event in the background. On
   shutdown oc8 waits up to 5 s for those writes; what has not committed by
   then is lost. At most 30 such writes wait at once (twice the database
-  pool); past that a write is skipped and logged with its ids.
+  pool). While that many wait, Auto does not ask the decision model and its
+  keyword rules decide, so no provider call goes unrecorded; a write that
+  still finds the backlog full is done before the turn goes on.
 
 ## Letting people connect their Microsoft or Google account
 

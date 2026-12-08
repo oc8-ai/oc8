@@ -405,6 +405,11 @@ async def _decided_tier(
 
     from oc8.decide.slots import decision_slots, take_free_decision_slot
 
+    if decide_service.background_backlog_full():
+        # Decisions' usage and audit writes are backed up (a drained pool):
+        # ask nothing, so no provider call goes unrecorded or waits inline.
+        logger.info("auto router: decision write backlog full, the regex answers")
+        return None
     if not await take_free_decision_slot():
         logger.info("auto router: no free decision slot, the regex answers")
         return None

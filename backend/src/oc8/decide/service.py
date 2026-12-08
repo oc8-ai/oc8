@@ -99,6 +99,7 @@ __all__ = [
     "PURPOSES",
     "THRESHOLDS_KEY",
     "TOTAL_TIMEOUT_S",
+    "background_backlog_full",
     "configured_decision_model",
     "decide",
     "decision_context_cap",
@@ -506,11 +507,20 @@ async def _record(
 #: reference until each ends, so none is collected half-way.
 _RECORDING: set[asyncio.Task[None]] = set()
 #: Background writes allowed to wait at once: twice the database pool
-#: (`oc8.db.engine` keeps SQLAlchemy's 5 + 10). Past it, a write is skipped
-#: and logged: a backlog waiting for a drained pool must not grow unbounded.
+#: (`oc8.db.engine` keeps SQLAlchemy's 5 + 10). A backlog waiting for a
+#: drained pool must not grow unbounded, and a provider call that happened is
+#: never left unmetered: a caller checks `background_backlog_full()` before it
+#: dispatches (Auto then asks nothing), and a write that finds the backlog
+#: full anyway runs inline (backpressure), never skipped.
 MAX_BACKGROUND_RECORDINGS: int = 2 * (5 + 10)
 #: How long the app's shutdown waits for background writes (`oc8.main`).
 SHUTDOWN_RECORDING_TIMEOUT_S: Final = 5.0
+
+
+def background_backlog_full() -> bool:
+    """Whether background writes are at their cap: a caller that would
+    record in the background should not dispatch now."""
+    return len(_RECORDING) >= MAX_BACKGROUND_RECORDINGS
 
 
 def _recorded(task: asyncio.Task[None]) -> None:
@@ -710,19 +720,9 @@ async def decide(
         contains_restricted=contains_restricted,
         subject=dict(subject) if subject else None,
     )
-    if record_in_background and len(_RECORDING) >= MAX_BACKGROUND_RECORDINGS:
-        record.close()
-        # Ids only: never the context, the questions or the answers.
-        logger.warning(
-            "decide %s: background usage and audit write skipped, %d pending "
-            "(tenant %s, decision request %s, llm request %s)",
-            purpose,
-            len(_RECORDING),
-            tenant_id,
-            run.decision_request_id,
-            run.llm_request_id,
-        )
-    elif record_in_background:
+    # Backlog full: written inline, so the caller waits (backpressure); a
+    # call that happened is never left unmetered or unaudited.
+    if record_in_background and not background_backlog_full():
         task = asyncio.create_task(record)
         _RECORDING.add(task)
         task.add_done_callback(_recorded)
