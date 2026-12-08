@@ -476,6 +476,12 @@ class ApprovalDecisionRequest(CamelModel):
     #: write-tier card, also let this tool run for them without asking again
     #: (`approvals.allow_rules`). Refused (400) on any other card.
     always_allow: bool = False
+    #: With `always_allow`: add it as a rule on the agent, visible in its
+    #: list (`guardrails.card_rule`), when the caller may edit the agent.
+    #: Only a client that shows that wording sends it (the inbox pane, from
+    #: `alwaysAllowAsRule`); without it "always allow" stays the caller's own
+    #: standing approval.
+    as_rule: bool = False
     #: A held call's arguments as the person edited them before approving it
     #: ("edit, then send"): only the text of a message may differ
     #: (`checked_edit`). Only `decision="approve"` reads it.

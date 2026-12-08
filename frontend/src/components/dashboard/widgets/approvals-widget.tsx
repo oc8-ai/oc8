@@ -306,6 +306,8 @@ export function ApprovalsWidgetBody({
         reason,
         option,
         ...(alwaysAllow ? { alwaysAllow: true } : {}),
+        // The pane said it adds a rule to the agent: ask for exactly that.
+        ...(alwaysAllow && a.alwaysAllowAsRule ? { asRule: true } : {}),
       });
       if (result?.resumed === false) {
         toast.warning(

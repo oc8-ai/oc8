@@ -1,8 +1,8 @@
 """ "Immer erlauben" with an approval decision, shared by the approvals inbox
 and the chat's direct-access door.
 
-Whoever may edit the agent (`api.deps.authorize_agent_write`) gets one of the
-agent's rules (`guardrails.card_rule`), published when they may also publish
+Whoever may edit the agent (`api.deps.authorize_agent_write`) and asks for it
+(`asRule`, sent only by a client that says so) gets one of the agent's rules (`guardrails.card_rule`), published when they may also publish
 (`agent_version:publish` for its department) and nothing else waits in the
 working copy. Everybody else gets today's personal standing approval
 (`approvals.allow_rules`), on their own card only. Asked before the decision:
@@ -59,11 +59,18 @@ def _token_role(actor: HumanActor) -> str | None:
 
 
 async def plan_always_allow(
-    request: Request, db: AsyncSession, actor: HumanActor, approval: m.ApprovalRequest
+    request: Request,
+    db: AsyncSession,
+    actor: HumanActor,
+    approval: m.ApprovalRequest,
+    *,
+    as_rule: bool,
 ) -> AlwaysAllow | None:
     """What "Immer erlauben" makes of this card for `actor`; None when it
-    makes nothing (the routes answer 400)."""
-    if rule_offered(approval) and approval.agent_id is not None:
+    makes nothing (the routes answer 400). An agent rule only when the
+    client asked for one (`as_rule`, the request's `asRule`): every other
+    client keeps the personal "for me" approval."""
+    if as_rule and rule_offered(approval) and approval.agent_id is not None:
         agent = await db.get(m.Agent, approval.agent_id)
         if (
             agent is not None

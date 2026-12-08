@@ -55,3 +55,62 @@ describe('"Immer erlauben" as a rule on the agent', () => {
     expect(screen.queryByRole("button", { name: /always allow/i })).toBeNull();
   });
 });
+
+describe("the inbox asks for the agent rule explicitly", () => {
+  async function decideWith(approval: Approval) {
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    const { ApprovalsWidget } = await import("@/components/dashboard/widgets/approvals-widget");
+    const hooks = await import("@/lib/hooks");
+    const mutateAsync = vi.fn().mockResolvedValue({ resumed: true });
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [{ ...approval, departmentId: "d1", createdAt: new Date().toISOString() }],
+      isPending: false,
+    } as never);
+    vi.spyOn(hooks, "useClarifications").mockReturnValue({ data: [], isPending: false } as never);
+    vi.spyOn(hooks, "useStanding").mockReturnValue({
+      seats: [{ departmentId: "d1", seatRole: "dept_approver" }],
+      decidesEverywhere: true,
+      unrestricted: true,
+      unassigned: false,
+      pending: false,
+    } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({
+      isPending: false,
+      mutateAsync,
+    } as never);
+    vi.spyOn(hooks, "useAnswerClarification").mockReturnValue({ isPending: false } as never);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <ApprovalsWidget config={{}} onConfigChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByText(approval.title));
+    fireEvent.click(await screen.findByRole("button", { name: /always allow/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^approve$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /yes, approve/i }));
+    await vi.waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+    view.unmount();
+    vi.restoreAllMocks();
+    return mutateAsync.mock.calls[0][0] as Record<string, unknown>;
+  }
+
+  it("sends asRule only when the server offered the rule", async () => {
+    const asRule = await decideWith({
+      ...HELD,
+      alwaysAllowOffered: true,
+      alwaysAllowAsRule: true,
+    });
+    expect(asRule).toMatchObject({ alwaysAllow: true, asRule: true });
+
+    const web = await decideWith({
+      ...HELD,
+      id: "a2",
+      alwaysAllowOffered: true,
+      alwaysAllowAsRule: false,
+      scope: "example.com",
+    });
+    expect(web).toMatchObject({ alwaysAllow: true });
+    expect(web).not.toHaveProperty("asRule");
+  });
+});

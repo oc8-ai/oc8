@@ -57,7 +57,9 @@ async def decide(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)
     # "Immer erlauben": the agent's rule for whoever may edit the agent, the
     # person's own standing approval otherwise (`_always_allow`).
-    always = await plan_always_allow(request, db, actor, ar) if allow else None
+    always = (
+        await plan_always_allow(request, db, actor, ar, as_rule=body.as_rule) if allow else None
+    )
     if allow and always is None:
         # Before deciding: a refused rule must not leave a decision behind.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _NOT_ELIGIBLE)

@@ -100,9 +100,10 @@ async def decide_direct_access(
     if approval is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found")
     allow = body.always_allow and body.decision == "approve"
-    # The agent's rule or the person's own standing approval (`_always_allow`).
+    # The person's own standing approval: the chat card never adds a rule to
+    # the agent (`_always_allow`).
     always = (
-        await plan_always_allow(request, db, actor, approval)
+        await plan_always_allow(request, db, actor, approval, as_rule=False)
         if allow and body.agent_id is None
         else None
     )

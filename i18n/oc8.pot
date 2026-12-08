@@ -440,6 +440,9 @@ msgstr ""
 msgid "Additional trigger"
 msgstr ""
 
+msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
+msgstr ""
+
 msgid "Admin"
 msgstr ""
 

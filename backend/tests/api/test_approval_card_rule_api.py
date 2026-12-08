@@ -121,13 +121,14 @@ async def _card(
         return row.id
 
 
-async def _decide(c: AsyncClient, card: uuid.UUID, headers: dict[str, str]) -> Any:
+async def _decide(
+    c: AsyncClient, card: uuid.UUID, headers: dict[str, str], *, as_rule: bool = True
+) -> Any:
+    body: dict[str, Any] = {"decision": "approve", "alwaysAllow": True}
+    if as_rule:
+        body["asRule"] = True
     with patch("oc8.runtime.intake.publish_run"):
-        return await c.post(
-            f"/api/v1/approvals/{card}/decision",
-            json={"decision": "approve", "alwaysAllow": True},
-            headers=headers,
-        )
+        return await c.post(f"/api/v1/approvals/{card}/decision", json=body, headers=headers)
 
 
 async def _offer(c: AsyncClient, card: uuid.UUID, headers: dict[str, str]) -> dict[str, Any]:
@@ -194,3 +195,63 @@ async def test_no_rule_from_a_card_a_condition_raised(app_session: AppSessionFac
         }
         r = await _decide(c, card, admin)
     assert r.status_code == 400
+
+
+async def test_without_the_flag_an_editor_gets_no_agent_rule(
+    app_session: AppSessionFactory,
+) -> None:
+    """The rule path is explicit (`asRule`): a client that does not ask for
+    it never adds a rule to the agent. On a department's card there is no
+    personal approval either, so it is refused before deciding."""
+    tenant, dept, agent_id = await _seed(app_session)
+    card = await _card(app_session, tenant, dept, agent_id)
+    admin = _h(tenant, "admin", "org_admin")
+    async with _http() as c:
+        r = await _decide(c, card, admin, as_rule=False)
+    assert r.status_code == 400 and r.json()["detail"] == NOT_ELIGIBLE
+    async with app_session(tenant) as db:
+        row = await db.get(m.ApprovalRequest, card)
+        assert row is not None and row.status == "pending"
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None and agent.guardrails["rules"] == []
+
+
+async def test_an_editor_on_their_own_card_gets_a_personal_approval_without_the_flag(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, dept, agent_id = await _seed(app_session)
+    card = await _card(app_session, tenant, dept, agent_id)
+    admin = _h(tenant, "admin", "org_admin")
+    async with _http() as c:
+        # Mints the admin's member row.
+        assert (await c.get("/api/v1/approvals", headers=admin)).status_code == 200
+    async with app_session(tenant) as db:
+        member_id = (
+            await db.execute(select(m.OrgMember.id).where(m.OrgMember.subject == "admin"))
+        ).scalar_one()
+        row = await db.get(m.ApprovalRequest, card)
+        assert row is not None
+        row.department_id = None
+        row.payload = {
+            **row.payload,
+            "direct_access": {"member_id": str(member_id), "decider": "member"},
+        }
+    async with _http() as c:
+        r = await _decide(c, card, admin, as_rule=False)
+        assert r.status_code == 200, r.text
+        assert r.json()["rulePending"] is None
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None and agent.guardrails["rules"] == []
+        (personal,) = (await db.execute(select(m.ToolAllowRule))).scalars().all()
+        assert personal.member_id == member_id and personal.tool_key == "mail_draft"
+    # The same editor with the flag gets the visible rule.
+    card2 = await _card(app_session, tenant, dept, agent_id)
+    async with _http() as c:
+        r = await _decide(c, card2, admin)
+    assert r.status_code == 200, r.text
+    assert r.json()["rulePending"] is False
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        assert [x["origin"] for x in agent.guardrails["rules"]] == ["approval_card"]

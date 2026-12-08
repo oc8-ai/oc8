@@ -44,9 +44,9 @@ export function alwaysAllowChoice(
     return {
       label: t("Always allow", "Immer erlauben"),
       help: t(
-        `Adds a rule to ${agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and "Never" still hold.`,
-        `Fügt ${agent} eine Regel hinzu: Diese Aktion läuft ab jetzt selbstständig, für alle. Nur ändernde Aktionen – nie nach außen senden oder löschen. Bedingungen und „Nie“ gelten weiter.`,
-      ),
+        'Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and "Never" still hold.',
+        "Fügt {agent} eine Regel hinzu: Diese Aktion läuft ab jetzt selbstständig, für alle. Nur ändernde Aktionen – nie nach außen senden oder löschen. Bedingungen und „Nie“ gelten weiter.",
+      ).replace("{agent}", agent),
     };
   }
   return scopedAlwaysAllow(approval, t);

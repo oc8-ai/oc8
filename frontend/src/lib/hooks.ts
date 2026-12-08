@@ -2585,11 +2585,15 @@ export function useDecideApproval() {
       option,
       arguments: args,
       alwaysAllow,
+      asRule,
     }: {
       approvalId: string;
       decision: string;
       // Also make an "always allow" rule from this approval (own write cards only).
       alwaysAllow?: boolean;
+      // With alwaysAllow: add it as a visible rule on the agent, where the
+      // card offered that (`alwaysAllowAsRule`); otherwise it stays personal.
+      asRule?: boolean;
       reason?: string;
       // Which of the agent's proposed options was picked. Free text travels
       // either way, so an operator can choose one, write an instruction, or both.
@@ -2604,6 +2608,7 @@ export function useDecideApproval() {
         option,
         ...(args ? { arguments: args } : {}),
         ...(alwaysAllow ? { alwaysAllow: true } : {}),
+        ...(alwaysAllow && asRule ? { asRule: true } : {}),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["approvals"] }),
   });
