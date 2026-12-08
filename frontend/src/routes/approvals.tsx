@@ -24,13 +24,19 @@ export const Route = createFileRoute("/approvals")({
 
 function ApprovalsRoute() {
   const { approval, question } = Route.useSearch();
-  return <ApprovalsPage approval={approval ?? question} />;
+  return <ApprovalsPage approval={approval ?? question} isQuestion={!approval && !!question} />;
 }
 
 const NO_CONFIG: Record<string, unknown> = {};
 const ignore = () => {};
 
-export function ApprovalsPage({ approval }: { approval?: string }) {
+export function ApprovalsPage({
+  approval,
+  isQuestion = false,
+}: {
+  approval?: string;
+  isQuestion?: boolean;
+}) {
   return (
     // The shell gives this page a bounded column (`fillsHeight` in
     // app-shell.tsx): the list and an opened item scroll inside it, and an
@@ -42,6 +48,7 @@ export function ApprovalsPage({ approval }: { approval?: string }) {
         key={approval ?? ""}
         inline
         initialSelectedId={approval}
+        initialIsQuestion={isQuestion}
         config={NO_CONFIG}
         onConfigChange={ignore}
       />

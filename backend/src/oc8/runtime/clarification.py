@@ -167,6 +167,9 @@ async def resolve_clarification(
         .all()
     )
     entries = list(run.context.get("clarifications", []))
+    from oc8.notifications.events import on_clarifications_answered
+
+    await on_clarifications_answered(db, run.tenant_id, [c.id for c in rows])
     for clar in rows:
         clar.answer = answer
         clar.status = "answered"

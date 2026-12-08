@@ -467,8 +467,9 @@ async def raise_approval(
             and await _member_present(db, tenant_id, owner_member_id)
         ):
             owner_too = owner_member_id
-    # The push, the bell row and the messenger line: to the members who may
-    # decide this card, by their own settings, and to nobody else.
+    # `notifications.events.on_approval_created`: the push and the bell row, to
+    # the members who may decide this card, by their own settings, and to
+    # nobody else. Its messenger side is the announcement below.
     from oc8.notifications.events import on_approval_created
 
     await on_approval_created(db, approval)
@@ -719,13 +720,17 @@ async def _announce(db: AsyncSession, approval: m.ApprovalRequest) -> None:
 
 
 async def _close_out(db: AsyncSession, approval: m.ApprovalRequest) -> None:
-    """Withdraw the question from every chat it is still standing in.
+    """Withdraw the question from every chat it is still standing in, and mark
+    its bell rows read.
 
     Without this it keeps sitting there looking open, and the next person to tap
     it is told they were too late by a system that could have said so an hour
     earlier. Best-effort for the same reason announcing is: the decision is
     already recorded and must not be undone by a messenger.
     """
+    from oc8.notifications.events import on_approval_closed
+
+    await on_approval_closed(db, approval)
     try:
         from oc8.channels.dispatch import close_out
         from oc8.channels.registry import channels_for_tenant

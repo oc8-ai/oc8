@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 from urllib.parse import quote
 
-from sqlalchemy import desc, select
+from sqlalchemy import ColumnElement, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -315,16 +315,42 @@ def _short(text: str | None) -> str:
     return text if len(text) <= _BODY_CHARS else text[: _BODY_CHARS - 1] + "\u2026"
 
 
-async def _live_members(db: AsyncSession, tenant_id: uuid.UUID) -> list[m.OrgMember]:
-    return list(
-        (
-            await db.execute(
-                select(m.OrgMember)
-                .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
-                .order_by(m.OrgMember.id)
+async def _candidates(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    department_id: uuid.UUID | None,
+    only: uuid.UUID | None = None,
+) -> list[m.OrgMember]:
+    """Live members who could possibly act on something filed in
+    `department_id`: `only` alone when the card is one person's; otherwise
+    those who decide everywhere (`all_departments`) or may through a role (an
+    assigned role, or a token role seen), or who hold a live seat there. A
+    coarse pre-filter so the full predicate runs on a few, never on a whole
+    tenant: it only ever leaves people out who could not pass that predicate."""
+    member = m.OrgMember
+    stmt = select(member).where(member.tenant_id == tenant_id, member.deleted_at.is_(None))
+    if only is not None:
+        stmt = stmt.where(member.id == only)
+    else:
+        seat = m.OrgMemberDepartment
+        reach: list[ColumnElement[bool]] = [
+            member.all_departments.is_(True),
+            member.role_id.is_not(None),
+            member.last_token_role.is_not(None),
+        ]
+        if department_id is not None:
+            reach.append(
+                select(seat.id)
+                .where(
+                    seat.member_id == member.id,
+                    seat.department_id == department_id,
+                    seat.revoked_at.is_(None),
+                )
+                .exists()
             )
-        ).scalars()
-    )
+        stmt = stmt.where(or_(*reach))
+    return list((await db.execute(stmt.order_by(member.id))).scalars())
 
 
 async def approval_deciders(db: AsyncSession, approval: m.ApprovalRequest) -> list[uuid.UUID]:
@@ -337,7 +363,14 @@ async def approval_deciders(db: AsyncSession, approval: m.ApprovalRequest) -> li
     from oc8.authz.scope import HumanActor, scope_for_member
 
     found: list[uuid.UUID] = []
-    for member in await _live_members(db, approval.tenant_id):
+    from oc8.approvals.repo import direct_access_owner, is_member_owned
+
+    only = direct_access_owner(approval) if is_member_owned(approval) else None
+    if is_member_owned(approval) and only is None:
+        return []  # nobody decides it: nobody is told
+    for member in await _candidates(
+        db, approval.tenant_id, department_id=approval.department_id, only=only
+    ):
         role = member.last_token_role
         scope = await scope_for_member(db, member, token_role=role)
         actor = HumanActor(
@@ -377,6 +410,9 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
             classification=_classification_of(approval),
             neutral_text=_NEUTRAL_APPROVAL,
+            # `channels.dispatch.announce` already tells each decider's
+            # messenger, with buttons, and reads this kind's messenger setting.
+            messenger=False,
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
@@ -393,8 +429,9 @@ async def clarification_addressees(
     from oc8.workspace.queue import may_answer_clarification
 
     person = (await resolve_acting_person(db, run)).member_id
+    department_id = await db.scalar(select(m.Agent.department_id).where(m.Agent.id == agent_id))
     answerers: list[uuid.UUID] = []
-    for member in await _live_members(db, run.tenant_id):
+    for member in await _candidates(db, run.tenant_id, department_id=department_id):
         scope = await scope_for_member(db, member, token_role=member.last_token_role)
         if await may_answer_clarification(db, agent_id=agent_id, scope=scope):
             answerers.append(member.id)
@@ -432,3 +469,35 @@ async def on_clarification_created(
         )
 
     await _guarded(db, f"question {clarification.id}", _hook)
+
+
+async def _mark_read(db: AsyncSession, kind: str, subject_ids: list[uuid.UUID]) -> None:
+    """Whoever was told about these is no longer waiting on them: their unread
+    rows of `kind` about them are read, for every member."""
+    n = m.MemberNotification
+    await db.execute(
+        update(n)
+        .where(n.kind == kind, n.subject_id.in_(subject_ids), n.read_at.is_(None))
+        .values(read_at=func.now())
+    )
+
+
+async def on_approval_closed(db: AsyncSession, approval: m.ApprovalRequest) -> None:
+    """Decided, expired or withdrawn: the "new approval" rows are stale."""
+
+    async def _hook() -> None:
+        await _mark_read(db, "approval.created", [approval.id])
+
+    await _guarded(db, f"closing approval {approval.id}", _hook)
+
+
+async def on_clarifications_answered(
+    db: AsyncSession, tenant_id: uuid.UUID, clarification_ids: list[uuid.UUID]
+) -> None:
+    if not clarification_ids:
+        return
+
+    async def _hook() -> None:
+        await _mark_read(db, "clarification.created", clarification_ids)
+
+    await _guarded(db, "answered questions", _hook)

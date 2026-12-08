@@ -412,3 +412,209 @@ async def test_a_new_approval_sends_one_messenger_message_and_the_toggle_governs
     # Exactly the one who kept messenger on, once -- and no generic line.
     assert chan.told == ["ext-approver"]
     assert generic == []
+
+
+# --- private cards: only their owner is ever told ------------------------------
+
+
+async def _private_world(
+    app_session: AppSessionFactory,
+) -> tuple[_World, uuid.UUID, uuid.UUID, m.Agent]:
+    """The shared world plus a personal department with its owner (a seat, and
+    a device), an administrator who holds `approval:decide_any` through a token
+    role, and a personal agent. Returns (world, owner, admin, personal agent)."""
+    from oc8.authz.permissions import ORG_ADMIN
+
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        owner = await _member(db, w.tenant)
+        admin = await _member(db, w.tenant)
+        (await db.get(m.OrgMember, admin)).last_token_role = ORG_ADMIN  # type: ignore[union-attr]
+        personal = m.Department(
+            tenant_id=w.tenant,
+            name="Privat",
+            frame={"closed": True},
+            kind="personal",
+            owner_member_id=owner,
+        )
+        db.add(personal)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=w.tenant,
+                member_id=owner,
+                department_id=personal.id,
+                seat_role=SEAT_APPROVER,
+                agent_manage=True,
+            )
+        )
+        agent = m.Agent(
+            tenant_id=w.tenant,
+            department_id=personal.id,
+            name="Pia",
+            status="idle",
+            definition={},
+            presentation={},
+        )
+        db.add(agent)
+        await db.flush()
+    return w, owner, admin, agent
+
+
+async def _raise_for(
+    app_session: AppSessionFactory, w: _World, agent: m.Agent, action_type: str = "tool_send"
+) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        approval = await raise_approval(
+            db,
+            tenant_id=w.tenant,
+            agent_id=agent.id,
+            action_type=action_type,
+            title="Mail an die Bank senden",
+            detail="Kontostand",
+        )
+        approval_id = approval.id
+    await _drain()
+    return approval_id
+
+
+async def test_a_personal_agents_card_is_pushed_to_its_owner_alone(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w, owner, admin, pia = await _private_world(app_session)
+    await _raise_for(app_session, w, pia)
+    # Not boss (decides everywhere), not the administrator, not the approver.
+    assert [mid for mid, _ in pushes] == [owner]
+    assert [r.member_id for r in await _rows(app_session, w, "approval.created")] == [owner]
+    assert admin not in {mid for mid, _ in pushes}
+
+
+async def test_nobody_hears_of_a_personal_card_once_its_owner_is_offboarded(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    import datetime as dt
+
+    w, owner, _admin, pia = await _private_world(app_session)
+    async with app_session(w.tenant) as db:
+        (await db.get(m.OrgMember, owner)).deleted_at = dt.datetime.now(dt.UTC)  # type: ignore[union-attr]
+    await _raise_for(app_session, w, pia)
+    assert pushes == []
+    assert await _rows(app_session, w, "approval.created") == []
+
+
+async def test_a_member_owned_card_is_pushed_to_that_member_alone(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w, owner, _admin, _pia = await _private_world(app_session)
+    async with app_session(w.tenant) as db:
+        await raise_approval(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            action_type="tool_send",
+            title="Copilot on behalf of Anna wants to call update_record",
+            detail="privater Zweck",
+            payload={"direct_access": {"member_id": str(owner), "decider": "member"}},
+            department_id=None,
+            announce_to_member=owner,
+        )
+    await _drain()
+    assert [mid for mid, _ in pushes] == [owner]
+    assert [r.member_id for r in await _rows(app_session, w, "approval.created")] == [owner]
+
+
+async def test_a_blast_radius_alarm_goes_to_the_owner_and_exactly_those_who_may_decide_it(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    """`OWNER_DECIDES_TOO`: filed in a personal department it is not private
+    (`is_personal_card` is False for it), the owner applies it there, and so
+    does anybody holding `approval:decide_any`. Nobody else."""
+    from oc8.approvals.service import decision_refusal
+    from oc8.authz.scope import HumanActor, scope_for_member
+
+    w, owner, admin, pia = await _private_world(app_session)
+    approval_id = await _raise_for(app_session, w, pia, action_type="blast_radius")
+    told = {mid for mid, _ in pushes}
+    async with app_session(w.tenant) as db:
+        approval = await db.get(m.ApprovalRequest, approval_id)
+        assert approval is not None
+        from oc8.auth.principal import Principal
+
+        may: set[uuid.UUID] = set()
+        for mid in (w.approver, w.viewer, w.outsider, w.boss, w.seatless, owner, admin):
+            member = await db.get(m.OrgMember, mid)
+            assert member is not None
+            actor = HumanActor(
+                principal=Principal(
+                    subject=member.subject,
+                    tenant_id=w.tenant,
+                    role=member.last_token_role or "",
+                ),
+                member=member,
+                scope=await scope_for_member(db, member, token_role=member.last_token_role),
+            )
+            if await decision_refusal(db, approval, actor=actor) is None:
+                may.add(mid)
+    assert owner in told and w.approver not in told and w.viewer not in told
+    assert told == may
+
+
+# --- settled rows ---------------------------------------------------------------
+
+
+async def test_deciding_an_approval_marks_its_bell_rows_read_for_everyone(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    from oc8.approvals import decide_approval
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_principal
+
+    w = await _world(app_session)
+    approval_id = await _raise(app_session, w)
+    assert all(r.read_at is None for r in await _rows(app_session, w, "approval.created"))
+    async with app_session(w.tenant) as db:
+        member = await db.get(m.OrgMember, w.approver)
+        assert member is not None
+        principal = Principal(subject=member.subject, tenant_id=w.tenant, role="member")
+        resolved, scope = await scope_for_principal(db, principal)
+        assert resolved is not None
+        approval = await db.get(m.ApprovalRequest, approval_id)
+        assert approval is not None
+        await decide_approval(
+            db,
+            approval,
+            decision="reject",
+            tenant_id=w.tenant,
+            actor=HumanActor(principal=principal, member=resolved, scope=scope),
+        )
+    rows = await _rows(app_session, w, "approval.created")
+    assert len(rows) == 2 and all(r.read_at is not None for r in rows)
+
+
+async def test_answering_a_question_marks_its_bell_rows_read(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    from oc8.runtime.clarification import resolve_clarification
+
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        run = m.AgentRun(
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            state=RunState.RUNNING.value,
+            context={},
+            source="manual",
+        )
+        db.add(run)
+        await db.flush()
+        await request_clarification(db, run=run, question="Welche Preisliste?")
+        run_id = run.id
+    await _drain()
+    rows = await _rows(app_session, w, "clarification.created")
+    assert rows and all(r.read_at is None for r in rows)
+    async with app_session(w.tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        await resolve_clarification(db, run=run, answer="Liste A")
+    rows = await _rows(app_session, w, "clarification.created")
+    assert rows and all(r.read_at is not None for r in rows)

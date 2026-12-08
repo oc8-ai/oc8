@@ -7781,6 +7781,9 @@ msgstr ""
 msgid "This provider needs an API key."
 msgstr ""
 
+msgid "This question has already been handled."
+msgstr ""
+
 msgid "This question needs an answer."
 msgstr ""
 

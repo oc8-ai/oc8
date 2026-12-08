@@ -28,7 +28,6 @@ logger = logging.getLogger(__name__)
 #: above this, push gets a neutral title and no body.
 PUSH_CEILING = "internal"
 _NEUTRAL_PUSH = "Neue Benachrichtigung in oc8"
-APPROVAL_CREATED_KIND = "approval.created"
 
 
 async def deliver(
@@ -43,6 +42,7 @@ async def deliver(
     messenger_text: str | None = None,
     neutral_text: str | None = None,
     push_body: str | None = None,
+    messenger: bool = True,
 ) -> None:
     members = list(member_ids)
     title_de, body_de = title[1], body[1]
@@ -80,10 +80,7 @@ async def deliver(
         message_to = [
             mid for mid in members if mid not in settings or settings[mid].messenger_enabled
         ]
-        if kind == APPROVAL_CREATED_KIND:
-            # A new approval is already announced on each decider's messenger
-            # by `channels.dispatch.announce` (with its buttons), which reads
-            # this kind's messenger setting itself: no second line here.
+        if not messenger:
             message_to = []
     except Exception:
         logger.warning("could not read notification settings (kind=%s)", kind, exc_info=True)

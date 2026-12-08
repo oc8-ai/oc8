@@ -175,11 +175,15 @@ export function ApprovalsWidget(props: ComponentProps<typeof ApprovalsWidgetBody
 
 export function ApprovalsWidgetBody({
   initialSelectedId,
+  initialIsQuestion = false,
   inline = false,
 }: {
   config: Record<string, unknown>;
   onConfigChange: (config: Record<string, unknown>) => void;
   initialSelectedId?: string;
+  /** The linked item is a question (`?question=`): the note about it already
+   *  being handled says so. */
+  initialIsQuestion?: boolean;
   /** Show an opened item in place of the list, with a way back, instead of
    *  in a dialog: for a side panel (`MyWorkSheet`), where a dialog over it
    *  would cover what the person is working on. */
@@ -469,7 +473,9 @@ export function ApprovalsWidgetBody({
         <div role="status" className="flex items-start gap-2 px-3 py-2 text-xs">
           <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[color:var(--status-running)]" />
           <div>
-            {t("This approval has already been handled.", "Diese Freigabe ist schon erledigt.")}
+            {initialIsQuestion
+              ? t("This question has already been handled.", "Diese Rückfrage ist schon erledigt.")
+              : t("This approval has already been handled.", "Diese Freigabe ist schon erledigt.")}
           </div>
         </div>
       )}

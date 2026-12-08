@@ -82,6 +82,16 @@ describe("/approvals", () => {
     expect(screen.getByText("Refund a customer")).toBeInTheDocument();
   });
 
+  it("says the question was handled when a linked question is already gone", async () => {
+    mockQueue();
+    const { ApprovalsPage } = await import("./approvals");
+    render(<ApprovalsPage approval="0a0a0a0a-0000-4000-8000-000000000000" isQuestion />, {
+      wrapper,
+    });
+    expect(screen.getByText(/this question has already been handled/i)).toBeInTheDocument();
+    expect(screen.queryByText(HANDLED)).not.toBeInTheDocument();
+  });
+
   it("says nothing about the linked approval while the queue is loading", async () => {
     mockQueue({ pending: true });
     const { ApprovalsPage } = await import("./approvals");
