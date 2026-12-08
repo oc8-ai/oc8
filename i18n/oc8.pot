@@ -1076,6 +1076,9 @@ msgstr ""
 msgid "Back to office"
 msgstr ""
 
+msgid "Back to runs"
+msgstr ""
+
 msgid "Back to the list"
 msgstr ""
 
@@ -3587,6 +3590,12 @@ msgstr ""
 msgid "Install"
 msgstr ""
 
+msgid "Install oc8"
+msgstr ""
+
+msgid "Install oc8 on your phone to get notifications."
+msgstr ""
+
 msgid "Installation failed."
 msgstr ""
 
@@ -4071,6 +4080,9 @@ msgid "Memory"
 msgstr ""
 
 msgid "Memory deleted"
+msgstr ""
+
+msgid "Menu"
 msgstr ""
 
 msgid "Message"
@@ -5061,6 +5073,9 @@ msgid "Open guardrails →"
 msgstr ""
 
 msgid "Open in a larger editor"
+msgstr ""
+
+msgid "Open menu"
 msgstr ""
 
 msgid "Open my personal department"
@@ -6896,6 +6911,9 @@ msgstr ""
 msgid "Table"
 msgstr ""
 
+msgid "Tabs"
+msgstr ""
+
 msgid "Take care of what just arrived."
 msgstr ""
 
@@ -6906,6 +6924,9 @@ msgid "Tamper-evident record of every decision."
 msgstr ""
 
 msgid "Tap again to play."
+msgstr ""
+
+msgid "Tap Share → Add to Home Screen to get notifications."
 msgstr ""
 
 msgid "Target"
@@ -7524,6 +7545,9 @@ msgid "This agent was already created."
 msgstr ""
 
 msgid "This app is not installed."
+msgstr ""
+
+msgid "This approval has already been handled."
 msgstr ""
 
 msgid "This archive cannot be restored:"
