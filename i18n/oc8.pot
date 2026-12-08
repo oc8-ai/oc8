@@ -3650,6 +3650,9 @@ msgstr ""
 msgid "In the user's context"
 msgstr ""
 
+msgid "In use: local transcription (Whisper)"
+msgstr ""
+
 msgid "Included automatically: modifying requires read access."
 msgstr ""
 
@@ -5465,7 +5468,7 @@ msgstr ""
 msgid "per hour"
 msgstr ""
 
-msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
+msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
 
 msgid "per-agent, optional"
@@ -7001,6 +7004,9 @@ msgstr ""
 msgid "Still in use"
 msgstr ""
 
+msgid "Still transcribing — reload later."
+msgstr ""
+
 msgid "Stop"
 msgstr ""
 
@@ -7982,7 +7988,7 @@ msgstr ""
 msgid "This question needs an answer."
 msgstr ""
 
-msgid "This recording contains a secret and was not stored."
+msgid "This recording contains a secret, so its transcript was not kept."
 msgstr ""
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
