@@ -2684,6 +2684,10 @@ msgid "Could not set password."
 msgstr "Impossible de définir le mot de passe."
 
 #, fuzzy
+msgid "Could not sign you out on all devices."
+msgstr "Impossible d'attribuer le rôle."
+
+#, fuzzy
 msgid "Could not skip setup"
 msgstr "Impossible d'ignorer la configuration"
 
@@ -3488,6 +3492,9 @@ msgstr "Développement uniquement. Les instances de production sont configurées
 #, fuzzy
 msgid "Deviations"
 msgstr "Écarts"
+
+msgid "Devices you stay signed in on remember you. Signing out on all devices ends this one now and every other one within an hour at most."
+msgstr ""
 
 msgid "Diagram"
 msgstr ""
@@ -4438,6 +4445,10 @@ msgstr "Donne un nom à cet outil."
 #, fuzzy
 msgid "Go to my work"
 msgstr "Aller à mon travail"
+
+#, fuzzy
+msgid "Go to sign-in"
+msgstr "de sa connexion"
 
 #, fuzzy
 msgid "Goal"
@@ -5927,6 +5938,10 @@ msgstr "Votre entreprise"
 #, fuzzy
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr "Aucune source de données connectée pour l'instant : créez-en d'abord une depuis l'onglet Sources, ou ignorez cette étape."
+
+#, fuzzy
+msgid "No connection – try again"
+msgstr "Aucune connexion ne correspond."
 
 #, fuzzy
 msgid "No connection matches your search."
@@ -8718,6 +8733,15 @@ msgstr "Se connecter avec ChatGPT"
 msgid "Sign out"
 msgstr "Se déconnecter"
 
+msgid "Sign out everywhere"
+msgstr ""
+
+msgid "Sign out on all devices"
+msgstr ""
+
+msgid "Sign out on all devices?"
+msgstr ""
+
 #, fuzzy
 msgid "Sign-in email"
 msgstr "E-mail de connexion"
@@ -8729,6 +8753,10 @@ msgstr "Échec de la connexion. Réessayez."
 #, fuzzy
 msgid "Sign-in identity updated"
 msgstr "Identité de connexion mise à jour"
+
+#, fuzzy
+msgid "Signed-in devices"
+msgstr "E-mail de connexion"
 
 #, fuzzy
 msgid "Signing in…"
@@ -11172,6 +11200,9 @@ msgstr "avertissement"
 msgid "We could not tell which account you signed in with. Please try again."
 msgstr "Nous n'avons pas pu déterminer avec quel compte vous vous êtes connecté. Veuillez réessayer."
 
+msgid "We couldn't confirm the sign-out with the server – you're signed out on this device."
+msgstr ""
+
 #, fuzzy
 msgid "We recommend an API key instead of a password."
 msgstr "Nous recommandons une clé API plutôt qu'un mot de passe."
@@ -11612,6 +11643,9 @@ msgstr "Vous n'êtes pas autorisé à écrire à cet agent."
 #, fuzzy
 msgid "You need access to knowledge to browse sources."
 msgstr "Vous avez besoin d'un accès aux connaissances pour parcourir les sources."
+
+msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."
+msgstr ""
 
 msgid "You're all caught up."
 msgstr ""

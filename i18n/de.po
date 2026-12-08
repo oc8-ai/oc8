@@ -2327,6 +2327,11 @@ msgstr "Antwort konnte nicht gesendet werden"
 msgid "Could not set password."
 msgstr "Passwort konnte nicht gesetzt werden."
 
+#, fuzzy
+#| msgid "Could not assign role."
+msgid "Could not sign you out on all devices."
+msgstr "Rolle konnte nicht zugewiesen werden."
+
 msgid "Could not skip setup"
 msgstr "Einrichtung konnte nicht übersprungen werden"
 
@@ -3028,6 +3033,9 @@ msgstr "Nur für die Entwicklung. Produktivinstanzen werden einmalig über POST 
 
 msgid "Deviations"
 msgstr "Abweichungen"
+
+msgid "Devices you stay signed in on remember you. Signing out on all devices ends this one now and every other one within an hour at most."
+msgstr ""
 
 msgid "Diagram"
 msgstr ""
@@ -3853,6 +3861,11 @@ msgstr "Gib diesem Tool einen Namen."
 
 msgid "Go to my work"
 msgstr "Zu meiner Arbeit"
+
+#, fuzzy
+#| msgid "from their sign-in"
+msgid "Go to sign-in"
+msgstr "aus ihrer Anmeldung"
 
 msgid "Goal"
 msgstr "Ziel"
@@ -5122,6 +5135,11 @@ msgstr "Dein Unternehmen"
 
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr "Noch keine verbundenen Datenquellen — lege zuerst eine im Sources-Tab an, oder überspringe diesen Schritt."
+
+#, fuzzy
+#| msgid "No connection matches."
+msgid "No connection – try again"
+msgstr "Keine Verbindung passt zur Suche."
 
 #, fuzzy
 #| msgid "No tools match your search."
@@ -7608,6 +7626,15 @@ msgstr "Mit ChatGPT anmelden"
 msgid "Sign out"
 msgstr "Abmelden"
 
+msgid "Sign out everywhere"
+msgstr ""
+
+msgid "Sign out on all devices"
+msgstr ""
+
+msgid "Sign out on all devices?"
+msgstr ""
+
 msgid "Sign-in email"
 msgstr "Anmelde-E-Mail"
 
@@ -7616,6 +7643,11 @@ msgstr "Anmeldung fehlgeschlagen. Bitte erneut versuchen."
 
 msgid "Sign-in identity updated"
 msgstr "Anmelde-Identität aktualisiert"
+
+#, fuzzy
+#| msgid "Sign-in email"
+msgid "Signed-in devices"
+msgstr "Anmelde-E-Mail"
 
 msgid "Signing in…"
 msgstr "Melde mich an…"
@@ -9834,6 +9866,9 @@ msgstr "Warnung"
 msgid "We could not tell which account you signed in with. Please try again."
 msgstr "Wir konnten nicht erkennen, mit welchem Konto du dich angemeldet hast. Bitte versuch es erneut."
 
+msgid "We couldn't confirm the sign-out with the server – you're signed out on this device."
+msgstr ""
+
 msgid "We recommend an API key instead of a password."
 msgstr "Wir empfehlen einen API-Schlüssel statt eines Passworts."
 
@@ -10222,6 +10257,9 @@ msgstr "Du darfst diesem Agenten nicht schreiben."
 
 msgid "You need access to knowledge to browse sources."
 msgstr "Du brauchst Zugriff auf Wissen, um Quellen zu durchsuchen."
+
+msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."
+msgstr ""
 
 msgid "You're all caught up."
 msgstr ""

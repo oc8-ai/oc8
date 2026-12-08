@@ -2483,6 +2483,11 @@ msgstr "Kunne ikke sende svaret"
 msgid "Could not set password."
 msgstr "Kunne ikke sætte adgangskode."
 
+#, fuzzy
+#| msgid "Could not assign role."
+msgid "Could not sign you out on all devices."
+msgstr "Kunne ikke tildele rolle."
+
 msgid "Could not skip setup"
 msgstr "Kunne ikke springe opsætning over"
 
@@ -3228,6 +3233,9 @@ msgstr "Kun til udvikling. Produktionsinstanser opsættes én gang via POST /aut
 
 msgid "Deviations"
 msgstr "Afvigelser"
+
+msgid "Devices you stay signed in on remember you. Signing out on all devices ends this one now and every other one within an hour at most."
+msgstr ""
 
 msgid "Diagram"
 msgstr ""
@@ -4083,6 +4091,11 @@ msgstr "Filen er for stor"
 
 msgid "Go to my work"
 msgstr "Gå til mit arbejde"
+
+#, fuzzy
+#| msgid "from their sign-in"
+msgid "Go to sign-in"
+msgstr "fra deres login"
 
 msgid "Goal"
 msgstr "Mål"
@@ -5412,6 +5425,11 @@ msgstr "Din virksomhed"
 
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
 msgstr "Endnu ingen forbundne datakilder — opret først en under fanen Kilder, eller spring dette trin over."
+
+#, fuzzy
+#| msgid "No MCP connections yet."
+msgid "No connection – try again"
+msgstr "Endnu ingen MCP-forbindelser."
 
 #, fuzzy
 #| msgid "No tools match your search."
@@ -8034,6 +8052,15 @@ msgstr "Log ind med ChatGPT"
 msgid "Sign out"
 msgstr "Log ud"
 
+msgid "Sign out everywhere"
+msgstr ""
+
+msgid "Sign out on all devices"
+msgstr ""
+
+msgid "Sign out on all devices?"
+msgstr ""
+
 msgid "Sign-in email"
 msgstr "Login-e-mail"
 
@@ -8042,6 +8069,11 @@ msgstr "Login mislykkedes. Prøv igen."
 
 msgid "Sign-in identity updated"
 msgstr "Login-identitet opdateret"
+
+#, fuzzy
+#| msgid "Sign-in email"
+msgid "Signed-in devices"
+msgstr "Login-e-mail"
 
 msgid "Signing in…"
 msgstr "Logger ind…"
@@ -10342,6 +10374,9 @@ msgstr "advarsel"
 msgid "We could not tell which account you signed in with. Please try again."
 msgstr ""
 
+msgid "We couldn't confirm the sign-out with the server – you're signed out on this device."
+msgstr ""
+
 msgid "We recommend an API key instead of a password."
 msgstr ""
 
@@ -10751,6 +10786,9 @@ msgid "You may not write to this agent."
 msgstr "Kunne ikke gendanne agenten."
 
 msgid "You need access to knowledge to browse sources."
+msgstr ""
+
+msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."
 msgstr ""
 
 msgid "You're all caught up."
