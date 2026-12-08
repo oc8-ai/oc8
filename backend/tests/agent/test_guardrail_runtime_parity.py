@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from tests.conftest import AppSessionFactory
 
 from oc8 import models as m
@@ -284,8 +285,20 @@ def _turn(*calls: ToolCall) -> CompletionResult:
     )
 
 
+async def _cards(app_session: AppSessionFactory, tenant: uuid.UUID) -> list[dict[str, Any]]:
+    """The payloads of the cards a run raised."""
+    async with app_session(tenant) as db:
+        rows = (
+            await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.tenant_id == tenant))
+        ).scalars()
+        return [dict(row.payload or {}) for row in rows]
+
+
 async def _engine(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case: Case
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    case: Case,
+    cards: list[dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
     name, arguments = case.call
     model = _Model(
@@ -298,6 +311,8 @@ async def _engine(
     async with app_session(tenant) as db:
         agent, conn = await _seed(db, tenant, case)
         result = await run_agent(db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn)
+    if cards is not None:
+        cards += await _cards(app_session, tenant)
     reached = _Server.calls.count(name)
     if case.says:
         assert case.says in str(result.tool_calls[-1].get("result")), result.tool_calls
@@ -367,7 +382,9 @@ async def _post(token: str, path: str, body: dict[str, Any]) -> tuple[int, Any]:
             return r.status_code, (r.json() if r.content else None)
 
 
-async def _isolated(app_session: AppSessionFactory, case: Case) -> tuple[str, str, bool]:
+async def _isolated(
+    app_session: AppSessionFactory, case: Case, cards: list[dict[str, Any]] | None = None
+) -> tuple[str, str, bool]:
     from oc8.api.v1 import internal_agent
 
     name, arguments = case.call
@@ -388,6 +405,8 @@ async def _isolated(app_session: AppSessionFactory, case: Case) -> tuple[str, st
         status = body["status"]
         if case.says:
             assert case.says in body["output"], body
+    if cards is not None:
+        cards += await _cards(app_session, tenant)
     reached = _Server.calls.count(name)
     if status == "waiting_for_approval":
         tool_effect = "park"
@@ -442,6 +461,39 @@ async def test_runtime_parity(
     if case.times == 1:
         # The held re-run decides a fresh call; a limit counts calls already made.
         assert held_effect == case.effect
+
+
+_PARKED = [c for c in CASES if c.effect == "park"]
+
+
+@pytest.mark.parametrize("case", _PARKED, ids=[c.id for c in _PARKED])
+async def test_cards_offer_always_allow_alike(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, case: Case
+) -> None:
+    """Both runtimes store the same reason on a held call's card, so "Immer
+    erlauben" is offered (or not) alike: only a plain write hold offers it."""
+    from oc8.guardrails.card_rule import rule_offered
+
+    engine_cards: list[dict[str, Any]] = []
+    isolated_cards: list[dict[str, Any]] = []
+    await _engine(app_session, monkeypatch, case, engine_cards)
+    await _isolated(app_session, case, isolated_cards)
+    (engine_card,) = engine_cards
+    (isolated_card,) = isolated_cards
+
+    def terms(payload: dict[str, Any]) -> tuple[Any, ...]:
+        row = m.ApprovalRequest(
+            tenant_id=uuid.uuid4(), agent_id=uuid.uuid4(), action_type="tool_send", payload=payload
+        )
+        return (
+            payload.get("guardrail"),
+            payload.get("risk_tier"),
+            "connection_id" in payload,
+            rule_offered(row),
+        )
+
+    assert terms(engine_card) == terms(isolated_card)
+    assert terms(engine_card)[3] is (case.id == "vorsichtig_write")
 
 
 async def _gateway(app_session: AppSessionFactory, case: Case) -> str:

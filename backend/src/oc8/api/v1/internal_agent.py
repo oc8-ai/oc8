@@ -4161,7 +4161,19 @@ async def _dispatch_one_tool(
                         ),
                     }
                     if gate_verdict is not None and gate_verdict.scope is not None
-                    else {}
+                    else {
+                        # Any other held call: its tier and connection, as the
+                        # engine stores them (`engine._card_connection`), so
+                        # "Immer erlauben" is offered alike in both runtimes.
+                        "risk_tier": call_tier,
+                        **(
+                            {"connection_id": None}
+                            if is_control_call and not is_edition_call
+                            else {"connection_id": str(conn.id)}
+                            if conn is not None and not is_control_call
+                            else {}
+                        ),
+                    }
                 ),
                 # Why the call is held, for "Immer erlauben"
                 # (`guardrails.card_rule`), as the in-process engine stores it.
