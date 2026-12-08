@@ -5,10 +5,11 @@ Shared by `PUT /agents/{id}/guardrails` and the Copilot. Two steps:
 1. `parse_for_save` -- the strict parse, rule by rule, so a refusal names
    the rule (`invalid_rule`, `stage_not_available`). A rule that would fail
    only the strict value check but is unchanged from the stored working
-   copy (same `rule_hash`) is accepted: migration 0162 wrote some old
+   copy (same id and `rule_hash`) is accepted: migration 0162 wrote some old
    conditions as always doubt, and those must not block an unrelated save.
    Such a rule "needs re-confirm" (`needs_reconfirm`); a new or changed
-   rule is parsed strictly.
+   rule is parsed strictly, and may not claim the origin `migrated` or
+   `approval_card`, which only the migration and the approval card write.
 2. `validate_for_agent` -- against the agent: every connection a rule
    names is assigned to it (`unknown_connection`), every tool is one the
    catalog lists when it knows the connection (`unknown_tool`), an action
@@ -35,6 +36,10 @@ from oc8.guardrails.model import (
     rule_misfits,
 )
 from oc8.guardrails.runtime import assigned_policies
+
+#: Origins only migration 0162 (`migrated`) and the approval card
+#: (`approval_card`) write; a save keeps such a rule unchanged or not at all.
+_RESERVED_ORIGINS: frozenset[str] = frozenset({"migrated", "approval_card"})
 
 
 class RuleRefused(ValueError):
@@ -75,7 +80,8 @@ def parse_for_save(raw: Any, *, stored: GuardrailSet) -> GuardrailSet:
     items = raw.get("rules", [])
     if not isinstance(items, list):
         raise RuleRefused("invalid_rule", None, "rules is a list")
-    unchanged = {rule_hash(r) for r in stored.rules}
+    unchanged = {(r.id, rule_hash(r)) for r in stored.rules}
+    stored_by_id = {r.id: r for r in stored.rules}
     rules: list[GuardrailRule] = []
     seen: set[str] = set()
     for index, item in enumerate(items):
@@ -86,8 +92,12 @@ def parse_for_save(raw: Any, *, stored: GuardrailSet) -> GuardrailSet:
         if _stage2(rule):
             raise RuleRefused("stage_not_available", index, "not available yet")
         problems = rule_misfits(rule)
-        if problems and rule_hash(rule) not in unchanged:
+        if problems and (rule.id, rule_hash(rule)) not in unchanged:
             raise RuleRefused("invalid_rule", index, "; ".join(problems))
+        if rule.origin in _RESERVED_ORIGINS and stored_by_id.get(rule.id) != rule:
+            raise RuleRefused(
+                "invalid_rule", index, f"origin {rule.origin!r} is not written by a save"
+            )
         if rule.id in seen:
             raise RuleRefused("invalid_rule", index, f"duplicate rule id {rule.id!r}")
         seen.add(rule.id)

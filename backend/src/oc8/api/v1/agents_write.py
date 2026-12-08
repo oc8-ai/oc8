@@ -605,7 +605,16 @@ async def create_agent(
         actor_id=None,
         category="admin",
         action="agent.hire_requested" if gated else "agent.created",
-        resource={"agent_id": str(agent.id), "name": agent.name, "by": principal.subject},
+        resource={
+            "agent_id": str(agent.id),
+            "name": agent.name,
+            "by": principal.subject,
+            # The rules it starts with (ids; the set itself is in v1).
+            "guardrails": {
+                "basic": agent.guardrails.get("basic"),
+                "rules": [r.get("id") for r in agent.guardrails.get("rules", [])],
+            },
+        },
         principal=principal,
     )
     return await _agent_detail_dto(db, agent, reader_scope=None)

@@ -256,3 +256,45 @@ def test_stage2_slots_and_duplicate_ids_are_refused() -> None:
     with pytest.raises(RuleRefused) as exc:
         parse_for_save({"rules": [dup, dup]}, stored=GuardrailSet())
     assert (exc.value.code, exc.value.index) == ("invalid_rule", 1)
+
+
+def test_migrated_and_card_origins_only_on_unchanged_rules() -> None:
+    """Review M2: `migrated` comes from the migration, `approval_card` from
+    the card; a save may keep such a rule but not write a new or changed one."""
+    stored_rule = GuardrailRule(
+        id="m-1", scope=RuleScope(connection="mail"), state="never", origin="migrated"
+    )
+    stored = GuardrailSet(rules=[stored_rule])
+    kept = stored_rule.model_dump(mode="json")
+    assert parse_for_save({"rules": [kept]}, stored=stored).rules == [stored_rule]
+    for origin in ("migrated", "approval_card"):
+        new = {"id": "n", "scope": {"connection": "mail"}, "state": "never", "origin": origin}
+        with pytest.raises(RuleRefused) as exc:
+            parse_for_save({"rules": [new]}, stored=stored)
+        assert (exc.value.code, exc.value.index) == ("invalid_rule", 0)
+    changed = {**kept, "state": "approval"}
+    with pytest.raises(RuleRefused):
+        parse_for_save({"rules": [changed]}, stored=stored)
+    assert parse_for_save({"rules": [{**changed, "origin": "user"}]}, stored=stored).rules
+
+
+def test_a_misfit_is_exempt_only_under_its_own_id() -> None:
+    """Review M4: the same rule content under another id is a new rule."""
+    doubt = {
+        "id": "m-x",
+        "scope": {"connection": "mail"},
+        "state": None,
+        "conditions": [
+            {
+                "field": {"source": "capa", "key": "recipients"},
+                "type": "number",
+                "op": "eq",
+                "value": [10],
+                "then": "never",
+            }
+        ],
+        "accepted": True,
+    }
+    stored = GuardrailSet(rules=[GuardrailRule.model_validate(doubt)])
+    with pytest.raises(RuleRefused):
+        parse_for_save({"rules": [{**doubt, "id": "copy"}]}, stored=stored)

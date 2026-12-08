@@ -354,17 +354,65 @@ async def put_agent_guardrails(
     return await guardrails_dto(db, agent, may_edit=True)
 
 
+async def _writable_connections(
+    db: DbSession, request: Request, actor: HumanActor, body: GuardrailCatalogRequest
+) -> list[str]:
+    """The requested connections the caller may see for the agent or the
+    department the request names, after `authorize_agent_write` for its
+    department (a refusal reads like a missing resource): an agent's
+    assigned ones; under a closed (personal) frame only those it lists;
+    otherwise every one (an agent may hold a connection its shared
+    department does not list). 422 when neither is named."""
+    if (body.agent_id is None) == (body.department_id is None):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, {"error": "agent_or_department_required"}
+        )
+    allowed: set[str] | None = None
+    if body.agent_id is not None:
+        agent = await db.get(m.Agent, body.agent_id)
+        if (
+            agent is None
+            or agent.deleted_at is not None
+            or agent.is_tenant_assistant
+            or agent.tenant_id != actor.principal.tenant_id
+        ):
+            raise _not_found()
+        await authorize_agent_write(request, db, actor, agent.department_id, not_found=_not_found())
+        dept = await db.get(m.Department, agent.department_id)
+        frame = dict(dept.frame or {}) if dept is not None else {}
+        narrowing = agent.narrowing if isinstance(agent.narrowing, dict) else {}
+        allowed = {k for k, p in assigned_policies(frame, narrowing).items() if p.enabled}
+    else:
+        assert body.department_id is not None
+        missing = HTTPException(status.HTTP_404_NOT_FOUND, "department not found")
+        dept = await db.get(m.Department, body.department_id)
+        if (
+            dept is None
+            or dept.deleted_at is not None
+            or dept.tenant_id != actor.principal.tenant_id
+        ):
+            raise missing
+        await authorize_agent_write(request, db, actor, dept.id, not_found=missing)
+        frame = dict(dept.frame or {})
+        if pdp.frame_is_closed(frame):
+            tools = frame.get("tools")
+            allowed = set(tools) if isinstance(tools, dict) else set()
+    return [c for c in body.connections if allowed is None or c in allowed]
+
+
 @router.post("/guardrails/catalog", response_model=GuardrailCatalogDTO)
 async def guardrail_catalog(
     body: GuardrailCatalogRequest,
     db: DbSession,
+    request: Request,
     actor: Annotated[HumanActor, Depends(require_agent_write())],
 ) -> GuardrailCatalogDTO:
-    """The actions of the named connections, for a new agent's rules: the
+    """The actions of the named connections, for an agent's rules: the
     hire wizard has no agent yet, so each action shows its state under the
-    default set."""
+    default set. Scoped like every agent write (`_writable_connections`)."""
     tenant_id = actor.principal.tenant_id
-    catalog = await action_catalog(db, tenant_id=tenant_id, connections=body.connections)
+    connections = await _writable_connections(db, request, actor, body)
+    catalog = await action_catalog(db, tenant_id=tenant_id, connections=connections)
     default = GuardrailSet()
     return GuardrailCatalogDTO(
         actions=[_connection_dto(c, default, {}, None) for c in catalog],
@@ -397,12 +445,13 @@ def _checked(index: int, raw: Any, catalog: Sequence[ConnectionActions]) -> Rule
 async def guardrail_check(
     body: GuardrailCheckRequest,
     db: DbSession,
+    request: Request,
     actor: Annotated[HumanActor, Depends(require_agent_write())],
 ) -> list[RuleStatusDTO]:
     """Each rule's check status against the named connections; stateless,
-    for the hire wizard. An invalid rule is `uncheckable`."""
-    catalog = await action_catalog(
-        db, tenant_id=actor.principal.tenant_id, connections=body.connections
-    )
+    for the hire wizard. An invalid rule is `uncheckable`. Scoped like the
+    catalog (`_writable_connections`)."""
+    connections = await _writable_connections(db, request, actor, body)
+    catalog = await action_catalog(db, tenant_id=actor.principal.tenant_id, connections=connections)
     raws = [r.model_dump(by_alias=False, exclude_unset=True) for r in body.rules]
     return [_checked(i, raw, catalog) for i, raw in enumerate(raws)]

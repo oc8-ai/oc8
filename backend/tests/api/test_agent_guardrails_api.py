@@ -489,10 +489,12 @@ async def test_hire_without_guardrails_stores_default_set(
 async def test_catalog_and_get_return_internal_domains(
     app_session: AppSessionFactory, _capas: None
 ) -> None:
-    tenant, _dept, agent_id = await _seed(app_session)
+    tenant, dept_id, agent_id = await _seed(app_session)
     async with _http() as c:
         cat = await c.post(
-            "/api/v1/guardrails/catalog", json={"connections": ["email"]}, headers=_h(tenant)
+            "/api/v1/guardrails/catalog",
+            json={"connections": ["email"], "departmentId": str(dept_id)},
+            headers=_h(tenant),
         )
         got = await c.get(f"/api/v1/agents/{agent_id}/guardrails", headers=_h(tenant))
     assert cat.status_code == 200, cat.text
@@ -503,7 +505,7 @@ async def test_catalog_and_get_return_internal_domains(
 
 
 async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) -> None:
-    tenant, _dept, _agent = await _seed(app_session)
+    tenant, dept_id, _agent = await _seed(app_session)
     rules = [
         _rule("plain", {"connection": "email"}, "approval"),
         _rule("limit", {"connection": "email"}, None, limit={"max": 3, "per": "day"}),
@@ -512,7 +514,7 @@ async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) 
     async with _http() as c:
         r = await c.post(
             "/api/v1/guardrails/check",
-            json={"connections": ["email"], "rules": rules},
+            json={"connections": ["email"], "rules": rules, "departmentId": str(dept_id)},
             headers=_h(tenant),
         )
     assert r.status_code == 200, r.text
@@ -521,6 +523,74 @@ async def test_check_is_stateless(app_session: AppSessionFactory, _capas: None) 
         ("limit", "pending"),
         ("bad", "uncheckable"),
     ]
+
+
+async def test_catalog_and_check_are_scoped_to_a_department_the_writer_may_edit(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    """Review M6: like every agent write, the wizard's reads name the
+    department (or the agent) and are refused outside what the writer may
+    edit, as a missing resource. A closed (personal) frame offers only the
+    connections it lists."""
+    tenant, dept_id, agent_id = await _seed(app_session)
+    async with app_session(tenant) as db:
+        other = m.Department(tenant_id=tenant, name="Other", frame={})
+        db.add(other)
+        member = m.OrgMember(
+            tenant_id=tenant, subject="toggle", subject_uuid=subject_uuid_for("toggle")
+        )
+        db.add(member)
+        await db.flush()
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=other.id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=True,
+            )
+        )
+        other_id = other.id
+    toggle = _h(tenant, "toggle", "member")
+    async with _http() as c:
+        for path, extra in (("catalog", {}), ("check", {"rules": []})):
+            url = f"/api/v1/guardrails/{path}"
+            unscoped = await c.post(url, json={"connections": ["email"], **extra}, headers=toggle)
+            assert unscoped.status_code == 422
+            for scope in ({"departmentId": str(dept_id)}, {"agentId": str(agent_id)}):
+                foreign = await c.post(
+                    url, json={"connections": ["email"], **extra, **scope}, headers=toggle
+                )
+                assert foreign.status_code == 404, foreign.text
+            own = await c.post(
+                url,
+                json={"connections": ["email"], **extra, "departmentId": str(other_id)},
+                headers=toggle,
+            )
+            assert own.status_code == 200, own.text
+        by_agent = await c.post(
+            "/api/v1/guardrails/catalog",
+            json={"connections": ["email", "odoo"], "agentId": str(agent_id)},
+            headers=_h(tenant),
+        )
+    # An agent's catalog offers the connections it has.
+    assert [a["connection"] for a in by_agent.json()["actions"]] == ["email"]
+
+
+async def test_hire_audit_names_the_initial_rules(
+    app_session: AppSessionFactory, _capas: None
+) -> None:
+    """Review M5: the created event says which rules the agent started with."""
+    tenant, dept_id, _agent = await _seed(app_session)
+    rule = _rule("r1", {"connection": "email", "tool": "mail_get"}, "never")
+    async with _http() as c:
+        r = await _hire(
+            c, tenant, dept_id, narrowing={"tools": {"email": MAIL}}, guardrails=_set(rule)
+        )
+        assert r.status_code == 201, r.text
+    events = await _events(app_session, tenant, "agent.created")
+    [event] = [e for e in events if e.resource["agent_id"] == r.json()["id"]]
+    assert event.resource["guardrails"] == {"basic": "ausgewogen", "rules": ["r1"]}
 
 
 # -- retired routes -----------------------------------------------------------------

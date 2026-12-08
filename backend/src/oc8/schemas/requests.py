@@ -1363,9 +1363,14 @@ class GuardrailSetRequest(_StrictCamel):
 
 
 class GuardrailCatalogRequest(CamelModel):
+    """The connections to list, for the agent being edited (`agent_id`) or
+    the department a new one is hired into (`department_id`): one of the
+    two, which the caller must be allowed to write an agent in."""
+
     connections: list[str] = Field(default_factory=list, max_length=100)
+    department_id: uuid.UUID | None = None
+    agent_id: uuid.UUID | None = None
 
 
-class GuardrailCheckRequest(CamelModel):
-    connections: list[str] = Field(default_factory=list, max_length=100)
+class GuardrailCheckRequest(GuardrailCatalogRequest):
     rules: list[GuardrailRuleIn] = []
