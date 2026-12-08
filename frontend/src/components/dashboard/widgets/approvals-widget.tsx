@@ -791,6 +791,43 @@ function formatReasonContext(
         `Dies überschreitet das eigenständige Limit von ${threshold} -- dieser Wert liegt bei ${actual}.`,
       );
     }
+    // An agent's own guardrail rule (`oc8.guardrails.runtime`). The rule's
+    // id rides along in `guardrail.rule_id` for the audit, never for people.
+    case "guardrail_approval":
+    case "guardrail_condition": {
+      const source = (reasonContext.guardrail as { source?: unknown } | undefined)?.source;
+      if (source === "basic") {
+        return t(
+          "The agent's basic setting asks for approval for this kind of action.",
+          "Die Grundeinstellung des Agenten verlangt für diese Art von Aktion eine Freigabe.",
+        );
+      }
+      if (source === "risk_floor") {
+        return t(
+          "Deleting or irreversible actions always need approval.",
+          "Löschende oder unumkehrbare Aktionen brauchen immer eine Freigabe.",
+        );
+      }
+      return t(
+        "The agent's guardrails require approval for this action.",
+        "Die Guardrails des Agenten verlangen für diese Aktion eine Freigabe.",
+      );
+    }
+    case "guardrail_strict":
+      return t(
+        "A guardrail for this action has not been checked yet, so it needs approval.",
+        "Eine Guardrail für diese Aktion ist noch nicht geprüft – deshalb ist eine Freigabe nötig.",
+      );
+    case "guardrail_doubt":
+      return t(
+        "A guardrail could not be checked for this call (a value is missing or unclear), so it needs approval.",
+        "Eine Guardrail ließ sich für diesen Aufruf nicht prüfen (ein Wert fehlt oder ist unklar) – deshalb ist eine Freigabe nötig.",
+      );
+    case "guardrail_never":
+      return t(
+        "The agent's guardrails never allow this action.",
+        "Die Guardrails des Agenten erlauben diese Aktion nie.",
+      );
     default:
       return null;
   }

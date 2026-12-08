@@ -279,17 +279,27 @@ def test_context_without_tenant_reads_dates_in_berlin() -> None:
 
 def test_decision_context_names_source_and_rule() -> None:
     p = payload(
-        rule("r1", {"connection": "mail"}, None, conditions=[value_cond("gt", 5, "approval")])
+        rule("r1", {"connection": "mail"}, None, conditions=[value_cond("lt", 50, "approval")])
     )
     d = decide(ctx_of(p), facts(value=12.0))
     assert d.effect is Effect.REQUIRE_APPROVAL
-    assert d.reason_code == "guardrail_condition"
+    # The approval card's own code, so its translated sentence still shows.
+    assert d.reason_code == "condition_matched"
     assert d.context["guardrail"] == {"source": "condition", "rule_id": "r1", "state": "approval"}
     # What the approval card shows: the condition and the call's value.
     assert d.context["attribute"] == "value_eur"
-    assert d.context["operator"] == ">"
-    assert d.context["threshold"] == 5
+    assert d.context["operator"] == "<"
+    assert d.context["threshold"] == 50
     assert d.context["actual"] == 12.0
+
+
+def test_a_rule_threshold_speaks_the_cards_threshold_sentence() -> None:
+    p = payload(
+        rule("r1", {"connection": "mail"}, None, conditions=[value_cond("gt", 5, "approval")])
+    )
+    d = decide(ctx_of(p), facts(value=12.0))
+    assert d.reason_code == "value_threshold_exceeded"
+    assert (d.context["threshold"], d.context["actual"]) == (5, 12.0)
 
 
 def test_never_rule_denies_with_its_code() -> None:
@@ -322,6 +332,38 @@ def test_broken_set_asks_even_for_reads() -> None:
     assert ctx.rules.broken
     d = decide(ctx, facts("read", tool="mail_read", right="read"))
     assert d.effect is Effect.REQUIRE_APPROVAL
+
+
+def test_a_migrated_threshold_keeps_the_cards_threshold_code() -> None:
+    """A euro threshold from before rules (`value_eur gte X`) is shown as
+    the old "exceeds the limit of X" sentence."""
+    p = {
+        "guardrails": {},
+        "narrowing": {"tools": {"mail": {**OPEN, "approval_eur": 500}}},
+        "definition": {"autonomy": "autonomous", "b5_grants": ["outward"]},
+    }
+    ctx = context_from(payload=p, frame={}, statuses={}, agent_threshold_eur=None)
+    d = decide(ctx, facts(value=900.0))
+    assert d.effect is Effect.REQUIRE_APPROVAL
+    assert d.reason_code == "value_threshold_exceeded"
+    assert d.context["threshold"] == 500
+    assert d.context["actual"] == 900.0
+
+
+@pytest.mark.parametrize(
+    "rules,basic,tier",
+    [
+        ([rule("m-abc123", {"connection": "mail"}, "approval")], "ausgewogen", "write"),
+        ([rule("m-abc123", {"connection": "mail"}, "never")], "ausgewogen", "write"),
+        ([], "vorsichtig", "write"),
+    ],
+)
+def test_no_rule_id_reaches_people_or_the_model(rules: Any, basic: Any, tier: Any) -> None:
+    d = decide(ctx_of(payload(*rules, basic=basic)), facts(tier))
+    assert "m-abc123" not in d.reason and "rule " not in d.reason
+    # Kept for the audit.
+    if rules:
+        assert d.context["guardrail"]["rule_id"] == "m-abc123"
 
 
 def test_guardrail_codes() -> None:

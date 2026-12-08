@@ -53,6 +53,7 @@ from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import RiskTier, classify_tier
 from oc8.authz import pdp
 from oc8.authz.pdp import Decision, Effect, ToolPolicy, UsageLimit
+from oc8.guardrails.compare import condition_outcome
 from oc8.guardrails.evaluate import (
     Verdict,
     basic_state,
@@ -63,9 +64,15 @@ from oc8.guardrails.evaluate import (
     limits_for,
     static_state,
 )
-from oc8.guardrails.facts import CallFacts, field_key
+from oc8.guardrails.facts import VALUE_EUR, CallFacts, field_key
 from oc8.guardrails.legacy import guardrails_of
-from oc8.guardrails.model import BasicSetting, GuardrailSet, RuleStatus, rule_hash
+from oc8.guardrails.model import (
+    BasicSetting,
+    GuardrailSet,
+    RuleCondition,
+    RuleStatus,
+    rule_hash,
+)
 
 #: The zone dates are read in when the tenant has none.
 DEFAULT_TZ = zoneinfo.ZoneInfo("Europe/Berlin")
@@ -73,6 +80,9 @@ DEFAULT_TZ = zoneinfo.ZoneInfo("Europe/Berlin")
 #: The reason codes a rule verdict carries. An admin floor passes the PDP's
 #: own codes through unchanged (`connection_not_in_frame`,
 #: `right_not_granted`, `condition_matched`, `value_threshold_exceeded`, ...).
+#: A matched rule condition speaks the approval card's existing codes too
+#: (`condition_matched`, or `value_threshold_exceeded` for a euro threshold);
+#: `guardrail_condition` is left for a condition the card cannot name.
 GUARDRAIL_CODES: frozenset[str] = frozenset(
     {
         "guardrail_never",
@@ -296,31 +306,73 @@ def _admin_policies(ctx: GuardrailContext) -> dict[str, ToolPolicy] | None:
     return pdp.effective_tool_policies(dict(ctx.admin_frame), {})
 
 
-def _condition_context(ctx: GuardrailContext, v: Verdict, facts: CallFacts) -> dict[str, Any]:
-    """What the approval card shows for a matched condition: the field, the
-    comparison and the call's value."""
+def _matched_condition(
+    ctx: GuardrailContext, v: Verdict, facts: CallFacts, today: dt.date
+) -> RuleCondition | None:
+    """The condition of the verdict's rule that matched with its state."""
     rule = next((r for r in ctx.rules.rules if r.id == v.rule_id), None)
     if rule is None:
-        return {}
-    cond = next((c for c in rule.conditions if c.then == v.state), None)
-    if cond is None:
-        return {}
-    ref = cond.field
-    fv = facts.values.get(field_key(ref))
-    return {
-        "attribute": ref.key or ref.path or "",
+        return None
+    for cond in rule.conditions:
+        if cond.then != v.state:
+            continue
+        fv = facts.values.get(field_key(cond.field))
+        if fv is None:
+            continue
+        outcome = condition_outcome(cond, fv, today=today, loosens=False, tz=ctx.tz)
+        if outcome == "match":
+            return cond
+    return None
+
+
+def _is_threshold(cond: RuleCondition) -> bool:
+    """A euro threshold (`value_eur` at or over an amount): the approval
+    card's "exceeds the limit" sentence, as before rules."""
+    return (
+        cond.field.source == "capa"
+        and cond.field.key == VALUE_EUR
+        and cond.type == "number"
+        and cond.op in ("gte", "gt")
+    )
+
+
+def _condition_terms(
+    cond: RuleCondition, facts: CallFacts
+) -> tuple[str, dict[str, Any]]:
+    """The approval card's code and terms for a matched condition. The card
+    translates `condition_matched` and `value_threshold_exceeded`
+    (`approvals-widget.tsx`), so a rule condition speaks those."""
+    fv = facts.values.get(field_key(cond.field))
+    actual = fv.value if fv is not None and fv.present else None
+    if _is_threshold(cond):
+        return "value_threshold_exceeded", {"threshold": cond.value, "actual": actual}
+    return "condition_matched", {
+        "attribute": cond.field.key or cond.field.path or "",
         "operator": _CARD_OPERATORS.get(cond.op, cond.op),
         "threshold": cond.value,
-        "actual": fv.value if fv is not None and fv.present else None,
+        "actual": actual,
     }
+
+
+#: Why a verdict was reached, in words for a person and the model -- never
+#: a rule id (that stays in `context["guardrail"]`, for the audit).
+_BECAUSE: dict[str, str] = {
+    "basic": "the agent's basic setting",
+    "row": "the agent's guardrails",
+    "rule": "the agent's guardrails",
+    "condition": "a condition in the agent's guardrails",
+    "strict": "a guardrail that is not in effect yet",
+    "doubt": "a guardrail that could not be checked for this call",
+    "broken": "the agent's guardrails could not be read",
+    "risk_floor": "a delete or irreversible action always needs approval",
+    "admin": "the administrator's limits",
+}
 
 
 def _reason(v: Verdict, facts: CallFacts) -> str:
     what = f"{facts.tool!r} on {facts.connection!r}"
-    by = f"rule {v.rule_id}" if v.rule_id else f"the {v.source} setting"
-    if v.source == "admin":
-        by = "the administrator's limits"
-    elif v.source == "skill":
+    by = _BECAUSE.get(v.source, "the agent's guardrails")
+    if v.source == "skill":
         threshold, actual = v.context.get("threshold"), v.context.get("actual")
         by = f"value €{actual:g} meets an active skill's threshold €{threshold:g}"
     if v.state == "never":
@@ -370,8 +422,12 @@ def decide_connection_call(
         "guardrail": {"source": verdict.source, "rule_id": verdict.rule_id, "state": verdict.state},
         **verdict.context,
     }
-    if verdict.source == "condition":
-        context.update(_condition_context(ctx, verdict, facts))
+    code = _code(verdict)
+    if verdict.source == "condition" and verdict.state == "approval":
+        cond = _matched_condition(ctx, verdict, facts, today)
+        if cond is not None:
+            code, terms = _condition_terms(cond, facts)
+            context.update(terms)
     if verdict.state == "never":
         # The denial's terms, as the PDP names its own: which tool on which
         # connection, for the person (`oc8.connections.tool_denied`).
@@ -386,7 +442,7 @@ def decide_connection_call(
         "approval": Effect.REQUIRE_APPROVAL,
         "auto": Effect.ALLOW,
     }[verdict.state]
-    return Decision(effect, _reason(verdict, facts), reason_code=_code(verdict), context=context)
+    return Decision(effect, _reason(verdict, facts), reason_code=code, context=context)
 
 
 def withheld_by_department(

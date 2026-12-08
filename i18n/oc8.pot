@@ -206,6 +206,12 @@ msgstr ""
 msgid "a former member"
 msgstr ""
 
+msgid "A guardrail could not be checked for this call (a value is missing or unclear), so it needs approval."
+msgstr ""
+
+msgid "A guardrail for this action has not been checked yet, so it needs approval."
+msgstr ""
+
 msgid "A knowledge base can't be searched with this model – it needs a local embedding model."
 msgstr ""
 
@@ -2604,6 +2610,9 @@ msgid "Deleted when you leave it, at the latest after 24 hours."
 msgstr ""
 
 msgid "Deleting and other irreversible actions also run without asking, unless a guardrail requires approval. Reaching people outside still asks unless you allow it below."
+msgstr ""
+
+msgid "Deleting or irreversible actions always need approval."
 msgstr ""
 
 msgid "Deleting…"
@@ -7356,6 +7365,15 @@ msgid "The agent was created without its email trigger: pick its mailbox in the 
 msgstr ""
 
 msgid "The agent was not created. Try again."
+msgstr ""
+
+msgid "The agent's basic setting asks for approval for this kind of action."
+msgstr ""
+
+msgid "The agent's guardrails never allow this action."
+msgstr ""
+
+msgid "The agent's guardrails require approval for this action."
 msgstr ""
 
 msgid "The agent's runtime cannot run skills."
