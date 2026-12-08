@@ -5,8 +5,8 @@ msgstr "Content-Type: text/plain; charset=UTF-8\n"
 msgid "Link Telegram"
 msgstr "Telegram verbinden"
 
-msgid "Receive approvals on Telegram and decide right there"
-msgstr "Freigaben auf Telegram erhalten und dort entscheiden"
+msgid "Receive approvals on Telegram and chat with the Assistant by text and voice"
+msgstr "Freigaben auf Telegram erhalten und mit dem Assistenten schreiben oder sprechen"
 
 msgid "Connect Telegram"
 msgstr "Telegram verbinden"

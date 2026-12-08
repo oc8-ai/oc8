@@ -72,10 +72,12 @@ arguments.
 | Action | Written when | Holds |
 |--------|--------------|-------|
 | `chat.feedback` | Someone rates an answer | `rating` (`up`/`down`), `note` (a rating sent through the API can carry one), the `model` that wrote the answer, the chat, message, run, agent and department |
-| `chat.audio.transcribed` | A dictation was turned into text | provider, model, `seconds`, `bytes` — never the audio or the text |
+| `chat.audio.transcribed` | A dictation was turned into text | provider, model, `seconds`, `reserved_seconds`, `bytes`, `no_speech` — never the audio or the text |
+| `attachment.audio.transcribed` | An audio file attached to a chat was transcribed | the same as `chat.audio.transcribed` |
+| `channel.audio.transcribed` | A voice message from Telegram or WhatsApp was transcribed | the same as `chat.audio.transcribed` |
 | `chat.audio.spoken` | An answer was read aloud | provider, model, `characters` |
 | `chat.audio.speech_failed` | Reading aloud failed at the provider | the error's kind |
-| `chat.audio.allowance_overshoot` | The speech service reported a dictation more than ten times longer than its upload size suggested | `reserved_seconds`, `reported_seconds` |
+| `<origin>.audio.allowance_overshoot` (`chat`, `attachment`, `channel`) | The speech service reported a recording more than ten times longer than was reserved for it | `reserved_seconds`, `reported_seconds` |
 
 All of them name the chat's agent, so the rule for personal agents applies:
 for a personal agent's chat, content such as a rating's `note` or a search

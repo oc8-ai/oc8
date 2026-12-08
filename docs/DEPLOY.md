@@ -257,8 +257,28 @@ Every organisation is then offered **Local transcription (Whisper)** under
 Settings → Speech, without an API key. Leave `OC8_SPEECH_LOCAL_URL` empty when
 the profile is not running, or dictation with it fails. `OC8_WHISPER_MODEL`
 picks the model (default `Systran/faster-whisper-small`); the first start
-downloads it into the `oc8-whisper` volume. On Helm, `whisper.enabled=true`
-sets the URL for you.
+downloads it into the `oc8-whisper` volume before it serves anything (the
+health check allows 15 minutes), later starts reuse it. On Helm,
+`whisper.enabled=true` sets the URL for you; `whisper.model`,
+`whisper.storage` and `whisper.resources` size it.
+
+The server is [speaches](https://github.com/speaches-ai/speaches)
+(OpenAI-compatible faster-whisper). It has no published port: only the
+backend and the worker reach it. It is metered like any other transcriber
+(the member's daily dictation minutes, see *Dictation and reading answers
+aloud*).
+
+**CPU or GPU.** The bundled image (`ghcr.io/speaches-ai/speaches:0.8.3-cpu`)
+runs on a CPU with int8 weights: `small` (the default, multilingual) is fast
+enough on a CPU; `Systran/faster-whisper-medium` is more accurate (German too)
+at about three times the CPU time and memory. Give the service the cores and
+memory the model needs (`whisper.resources` on Helm). For a GPU use the
+`-cuda` tag of the same version: in Compose override the `whisper` service's
+`image` and reserve the device (`deploy.resources.reservations.devices` with
+`driver: nvidia`, `capabilities: [gpu]`); on Helm set
+`images.whisper.tag=0.8.3-cuda` and
+`whisper.resources.limits."nvidia.com/gpu"=1` on a cluster with the NVIDIA
+device plugin. A GPU makes the larger models (`medium`, `large-v3`) fast.
 
 ## Prebuilt agent runtime images
 
@@ -806,7 +826,11 @@ OpenAI and OpenAI-compatible providers can serve speech
 (`/audio/transcriptions`, `/audio/speech`). Reading an answer with
 restricted content aloud requires a read-aloud model whose locality is
 *local* (a speech server you run yourself); dictation is the person's own
-words and goes to the dictation model in any chat. Audio is not stored.
+words and goes to the dictation model in any chat. The self-hosted Whisper
+(see *Local transcription (Whisper)*) is a dictation model that needs no key.
+Recorded dictation and messenger voice messages are not stored; an audio file
+attached to a chat is stored like any attachment, and its transcript becomes
+the file's text.
 
 Speech cost shows 0 (usage is recorded in platform units -- seconds and
 characters -- not tokens). Spend is bounded per member per day: dictation
@@ -1025,6 +1049,50 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.60.0:** voice input everywhere. Migration 0161; the
+  Helm chart gains an optional Whisper deployment (chart 0.16.0,
+  `appVersion` 0.60.0, off by default). Rebuild the backend and the worker.
+  - **Self-hosted transcription (optional):** the `whisper` service runs
+    behind the Compose profile `speech`. Set `COMPOSE_PROFILES=speech` **and**
+    `OC8_SPEECH_LOCAL_URL=http://whisper:8000/v1` by hand in `.env` (Compose
+    cannot tell the backend that a profile runs), and optionally
+    `OC8_WHISPER_MODEL` (default `Systran/faster-whisper-small`). On Helm set
+    `whisper.enabled=true`; the URL is set for you. The first start downloads
+    the model, so it can take minutes before the service is healthy. It runs
+    on a CPU by default; see *Local transcription (Whisper)* for the GPU
+    image. Organisations then pick **Local transcription (Whisper)** under
+    Settings → Speech. Without it, nothing changes.
+  - **Migration 0161:** `file_attachment.index_status` also allows
+    `transcribing` (an audio chat file's transcription is running) and `done`
+    (its transcript is the file's text); no new column. A downgrade hands a
+    transcribed file over as inline text. Audio files (mp3,
+    m4a/mp4, wav, flac, ogg/opus, webm, aac, amr; at most 25 MB) are now
+    accepted as chat attachments and transcribed in the background by the
+    worker.
+  - **Messenger voice:** a linked member's voice message on Telegram or
+    WhatsApp is transcribed by the `worker` service and echoed back as
+    "🎤 <text>" before the Assistant answers; WhatsApp also takes typed
+    messages to the Assistant now. Strangers' voice messages are never
+    downloaded. `OC8_VOICE_WORKER_CONCURRENCY` (default 1) sets how many voice
+    messages one worker process transcribes at once.
+  - **Metering by real duration:** every transcription -- dictation, audio
+    files, voice messages -- counts against the member's daily dictation
+    minutes by the duration the transcriber reports (the recording cap rises
+    from 12 MB to 25 MB). A reservation taken before the call is settled
+    afterwards, so the usage export now has **credit rows**: a negative
+    `platformUnits`, booked back-dated at the reservation's timestamp (up to a
+    few minutes in the past) so it lands on the day it was reserved. Daily
+    totals stay non-negative; a script that sums usage rows must not assume
+    every row is positive.
+  - **Accepted residual:** a recording whose header claims less than it holds
+    can overshoot a member's daily minutes once -- by at most one recording,
+    since one transcription per member runs at a time -- and is audited as
+    `<origin>.audio.allowance_overshoot`.
+  - **New audit actions:** `attachment.audio.transcribed`,
+    `channel.audio.transcribed`, and `attachment.`/`channel.` variants of
+    `audio.allowance_overshoot`; `chat.audio.transcribed` stays.
+  - **Capas:** `telegram_approvals` 1.3.0 and `whatsapp_approvals` 1.2.0
+    (voice; WhatsApp chat); the new first-party `local_whisper_provider`.
 - **Upgrading to 0.59.0:** a calmer phone composer. No migration, and the
   Helm chart's values are unchanged (chart 0.15.0, `appVersion` 0.59.0). Web
   is on by default in the Copilot's composer for people who never chose; the
