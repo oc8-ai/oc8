@@ -124,7 +124,7 @@ describe("SpeechSetting", () => {
     ).toEqual(["None", "tts-1 · openai"]);
     expect(
       screen.getByText(
-        "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it.",
+        "Per member per day. 0 switches it off. Dictation is counted by each recording's real length.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Speech usage shows as 0 in Costs for now.")).toBeInTheDocument();
@@ -194,6 +194,40 @@ describe("SpeechSetting local transcription", () => {
       name: "Dictation model",
     }) as HTMLSelectElement;
     await waitFor(() => expect(dictation.value).toBe("local-stt"));
+    expect(
+      await screen.findByRole("button", { name: "In use: local transcription (Whisper)" }),
+    ).toBeDisabled();
+  });
+
+  it("shows it is in use once local Whisper is the dictation model", async () => {
+    local.available = true;
+    modelsMock.mockReturnValue({
+      data: [
+        ...MODELS,
+        model({
+          id: "local-stt",
+          provider: "local_whisper",
+          capability: "speech_to_text",
+          chatEnabled: false,
+        }),
+      ],
+    });
+    api.get.mockImplementation(async (path: string) => {
+      if (path === "/settings/speech/local-whisper") return { available: true };
+      return {
+        speechToTextModelId: "local-stt",
+        textToSpeechModelId: null,
+        dailyTranscriptionMinutes: 60,
+        dailyReadAloudCharacters: 200000,
+      };
+    });
+    wrap(<SpeechSetting />);
+    expect(
+      await screen.findByRole("button", { name: "In use: local transcription (Whisper)" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Use local transcription (Whisper)" }),
+    ).not.toBeInTheDocument();
   });
 
   it("is not offered without settings:manage", async () => {

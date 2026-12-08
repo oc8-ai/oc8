@@ -3,7 +3,7 @@
 // the button without one), and the per-member daily allowance for each.
 // When the platform runs its own Whisper server, it is offered for dictation.
 import { useState } from "react";
-import { AudioLines, Loader2, Mic, Save } from "lucide-react";
+import { AudioLines, Check, Loader2, Mic, Save } from "lucide-react";
 import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
@@ -49,6 +49,9 @@ function limitOf(raw: string, max: number): number | null {
   const value = Number(raw.trim());
   return raw.trim() !== "" && Number.isInteger(value) && value >= 0 && value <= max ? value : null;
 }
+
+/** The keyless provider of the platform's own Whisper server. */
+const LOCAL_WHISPER = "local_whisper";
 
 const FIELD =
   "mt-1 w-full rounded-md border border-border bg-background/30 px-3 py-2 text-sm text-foreground disabled:opacity-60";
@@ -140,6 +143,10 @@ export function SpeechSetting() {
     );
   }
   const disabled = !canManage || !data;
+  // The saved dictation model is the platform's Whisper: nothing to switch to.
+  const localInUse =
+    !!seen?.speechToTextModelId &&
+    models.some((m) => m.id === seen.speechToTextModelId && m.provider === LOCAL_WHISPER);
   const picker = (
     label: string,
     value: string,
@@ -196,15 +203,22 @@ export function SpeechSetting() {
             <button
               type="button"
               onClick={() => void pickLocal()}
-              disabled={disabled || chooseLocal.isPending}
+              disabled={disabled || localInUse || chooseLocal.isPending}
               className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground disabled:opacity-40"
             >
               {chooseLocal.isPending ? (
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+              ) : localInUse ? (
+                <Check className="h-3 w-3" aria-hidden />
               ) : (
                 <Mic className="h-3 w-3" aria-hidden />
               )}
-              {t("Use local transcription (Whisper)", "Lokale Transkription (Whisper) nutzen")}
+              {localInUse
+                ? t(
+                    "In use: local transcription (Whisper)",
+                    "In Verwendung: lokale Transkription (Whisper)",
+                  )
+                : t("Use local transcription (Whisper)", "Lokale Transkription (Whisper) nutzen")}
             </button>
             <span className="text-xs text-muted-foreground">
               {t(
@@ -250,8 +264,8 @@ export function SpeechSetting() {
         </div>
         <p className="text-xs text-muted-foreground">
           {t(
-            "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it.",
-            "Pro Mitglied und Tag. 0 schaltet es aus. Diktat wird nach Upload-Größe gezählt, sehr stille Aufnahmen können darüber liegen.",
+            "Per member per day. 0 switches it off. Dictation is counted by each recording's real length.",
+            "Pro Mitglied und Tag. 0 schaltet es aus. Diktat wird nach der tatsächlichen Länge jeder Aufnahme gezählt.",
           )}
         </p>
         <p className="text-xs text-muted-foreground">
