@@ -82,8 +82,8 @@ IN_PROGRESS: Final = (
     "Send this one again when it is done."
 )
 NO_SPEECH: Final = "I couldn't hear any speech in that voice message."
-_MAX_MB: Final = MAX_AUDIO_BYTES // (1024 * 1024)
-TOO_LARGE: Final = f"That voice message is too large to transcribe (at most {_MAX_MB} MB)."
+#: No size named: a channel's own cap (Telegram's 20 MB) can be below core's.
+TOO_LARGE: Final = "This voice message is too long to transcribe. Please send a shorter one."
 NOT_AUDIO: Final = "That voice message is not in an audio format I can transcribe."
 NOT_FETCHED: Final = "I couldn't download that voice message. Please send it again."
 NOT_QUEUED: Final = "I couldn't take that voice message right now. Please send it again."
@@ -285,15 +285,21 @@ async def _transcribe_and_continue(
     from oc8.copilot.redaction import carries_secret_value
     from oc8.runtime.clarification import SECRET_REFUSAL
 
-    fetch = getattr(impl, "fetch_audio", None) if impl is not None else None
-    if fetch is None:
-        logger.info("voice job dropped: channel %s cannot fetch audio any more", channel)
+    if impl is None:
+        logger.info("voice job dropped: channel %s is gone", channel)
         return
+    fetch = getattr(impl, "fetch_audio", None)
     async with tenant_session(tenant_id) as db:
         member = await authorized_member(
             db, impl, tenant_id=tenant_id, channel=channel, external_id=external_id
         )
         if member is None:
+            return
+        if fetch is None:
+            # The capa lost voice support since the webhook (a downgrade): the
+            # sender, authorized again above, is told instead of left waiting.
+            logger.info("voice job: channel %s cannot fetch audio any more", channel)
+            await tell_sender(impl, external_id, UNAVAILABLE)
             return
         member_id = member.id
         assistant = await get_or_create_assistant(db, tenant_id=tenant_id)

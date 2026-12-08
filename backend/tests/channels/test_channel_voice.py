@@ -880,3 +880,34 @@ async def test_a_failure_before_the_transcription_is_told(
 
     impl.fetch_audio.assert_not_awaited()
     assert _said(impl) == [FAILED]
+
+
+async def test_a_channel_that_lost_fetch_audio_tells_the_sender(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    """The capa was downgraded (or swapped for one without voice) between the
+    webhook and the job: the sender hears that voice is unavailable instead of
+    waiting on an answer that never comes."""
+    from oc8.channels.voice_job import UNAVAILABLE
+
+    server = _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    channel_of(VoiceChannel())
+    await _inbound(app_session, tenant, VoiceChannel(), _voice(1))
+    deaf = DeafChannel()
+    channel_of(deaf)
+
+    assert await _run_jobs() == 1
+
+    assert server.requests == []
+    assert _said(deaf) == [UNAVAILABLE]
+    assert await _runs(app_session, tenant) == []
+
+
+def test_the_too_large_reply_names_no_fixed_size() -> None:
+    """The channel's own limit (Telegram's 20 MB) is below core's 25 MB: a
+    fixed "at most 25 MB" would be wrong there, and senders think in length."""
+    from oc8.channels.voice_job import TOO_LARGE
+
+    assert TOO_LARGE == "This voice message is too long to transcribe. Please send a shorter one."
