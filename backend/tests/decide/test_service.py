@@ -1075,3 +1075,49 @@ async def test_a_caller_that_rolls_back_keeps_the_usage_and_the_audit(
             await db.scalars(select(TokenUsageRecord).where(TokenUsageRecord.tenant_id == tenant))
         ).all()
     assert (row.provider, row.tokens_in) == ("typesafe", 41)
+
+
+async def test_an_llm_answer_without_the_tool_call_is_counted_in_the_audit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session)
+
+    async def no_call(db: Any, **kwargs: Any) -> LlmOutcome:
+        return LlmOutcome(
+            answers=dict.fromkeys(kwargs["questions"]),
+            usage=Usage(tokens_in=10, tokens_out=3),
+            provider="ollama",
+            model="mistral:latest",
+            no_tool_call=True,
+        )
+
+    _install(monkeypatch, None, _FakeLlm({}))
+    monkeypatch.setattr(service, "answer_with_llm", no_call)
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["llm_no_tool_call"] is True
+    assert audit.decision == "no_answer"
+
+
+async def test_the_audit_says_nothing_of_a_tool_call_when_the_llm_made_one(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session)
+    _install(monkeypatch, None, _FakeLlm({"q1": _yes(0.9, "llm")}))
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+    [audit] = await _audits(app_session, tenant)
+    assert "llm_no_tool_call" not in audit.resource

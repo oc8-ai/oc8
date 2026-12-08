@@ -882,7 +882,14 @@ text on your network. oc8 keeps none of that text in its audit log: every
 call writes one audit event (`decision`) with the purpose, the question ids
 and kinds, the answers with their confidence, which model answered and
 whether the LLM stepped in. Usage is metered and budgeted like any model
-(input tokens only; decision providers do not bill output).
+(input tokens only; decision providers do not bill output). The LLM step
+answers through one tool call, forced (`tool_choice`) on OpenAI, OpenAI-style
+servers, Anthropic (unless thinking is on) and the ChatGPT subscription, and
+asked for by the prompt on Ollama. An LLM answer without that call counts as
+no answer; it is marked `llm_no_tool_call` in the `decision` audit event and
+logged as one `decision_llm_no_tool_call` line with the provider and model,
+so its rate can be counted. A server that refuses `tool_choice` is asked
+again without it.
 
 | Variable | Meaning |
 | --- | --- |

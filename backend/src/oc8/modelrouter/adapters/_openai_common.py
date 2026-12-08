@@ -33,6 +33,7 @@ from oc8.modelrouter.types import (
     TextPart,
     ToolCall,
     Usage,
+    forced_tool,
 )
 
 # Stands in for the answer the model never got to give: a tool result followed
@@ -244,11 +245,17 @@ def build_payload(req: CompletionRequest, *, openai_api: bool = False) -> dict[s
             }
             for t in req.tools
         ]
+    if (forced := forced_tool(req)) is not None:
+        payload["tool_choice"] = {"type": "function", "function": {"name": forced}}
     # Applied last so an operator-typed key can never clobber a field this
     # adapter relies on -- see ModelParams.extra.
     if req.params.extra:
         for key, value in req.params.extra.items():
             if key in _RESERVED_PAYLOAD_KEYS:
+                continue
+            # oc8's own forced tool wins; without one the operator's key
+            # passes as before.
+            if key == "tool_choice" and "tool_choice" in payload:
                 continue
             # api.openai.com gets its budget under this name from the adapter;
             # on a gateway it stays the operator's own key, as before.
@@ -322,6 +329,10 @@ _MAX_TOKENS_REFUSED = re.compile(
     re.IGNORECASE,
 )
 _TEMPERATURE_REFUSED = re.compile(r"temperature", re.IGNORECASE)
+#: A server that does not take a named `tool_choice` (some gateways, older
+#: vLLM without guided decoding): asked again without it, so the forced tool
+#: is only ever a hint where it is not supported.
+_TOOL_CHOICE_REFUSED = re.compile(r"tool_choice", re.IGNORECASE)
 #: A model that reasons by default and takes function tools on Chat Completions
 #: only with reasoning switched off (gpt-6.2-sol, gpt-6-astra: "set
 #: reasoning_effort to 'none'"). Sending no effort at all is refused as well,
@@ -371,6 +382,8 @@ def adapt_refused_payload(
         and _REASONING_NONE_ASKED.search(text)
     ):
         return {**payload, "reasoning_effort": "none"}
+    if "tool_choice" in payload and _TOOL_CHOICE_REFUSED.search(text):
+        return {k: v for k, v in payload.items() if k != "tool_choice"}
     if "max_tokens" in payload and _MAX_TOKENS_REFUSED.search(text):
         adapted = {k: v for k, v in payload.items() if k != "max_tokens"}
         adapted["max_completion_tokens"] = payload["max_tokens"]

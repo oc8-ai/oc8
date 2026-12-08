@@ -436,6 +436,10 @@ async def _audit(
         resource["decision_refused"] = run.decision_refused
     if run.llm_skipped:
         resource["llm_skipped"] = run.llm_skipped
+    if llm is not None and llm.no_tool_call:
+        # Counted per call, so the rate of LLM answers without the forced
+        # tool call shows in the audit log.
+        resource["llm_no_tool_call"] = True
     if subject:
         resource["subject"] = {str(k): str(v) for k, v in subject.items()}
     answered = any(a is not None for a in run.answers.values())

@@ -1,0 +1,166 @@
+"""`ModelParams.tool_choice`: the one tool the model must call, in each
+adapter's own words. Adapters without an equivalent leave it out, and a
+choice naming a tool the request does not carry is never sent."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+import pytest
+
+from oc8.modelrouter.adapters._openai_common import adapt_refused_payload, build_payload
+from oc8.modelrouter.adapters.anthropic import AnthropicAdapter, _build_payload
+from oc8.modelrouter.adapters.chatgpt_subscription import build_responses_payload
+from oc8.modelrouter.adapters.ollama import _build_payload as ollama_payload
+from oc8.modelrouter.adapters.openai import OpenAIAdapter, _responses_payload
+from oc8.modelrouter.adapters.openai_compatible import OpenAICompatibleAdapter
+from oc8.modelrouter.types import CompletionRequest, ModelParams, NeutralMessage, NeutralTool
+
+_TOOL = NeutralTool(
+    name="submit_decisions",
+    description="Submit the answers.",
+    parameters={"type": "object", "properties": {}},
+)
+
+
+def _req(
+    provider: str,
+    model: str,
+    *,
+    tool_choice: str | None = "submit_decisions",
+    tools: list[NeutralTool] | None = None,
+    extra: dict[str, Any] | None = None,
+    reasoning: Any = None,
+) -> CompletionRequest:
+    return CompletionRequest(
+        provider=provider,
+        model=model,
+        messages=[NeutralMessage(role="user", content="hi")],
+        tools=[_TOOL] if tools is None else tools,
+        params=ModelParams(
+            temperature=0.0,
+            max_tokens=256,
+            tool_choice=tool_choice,
+            extra=extra,
+            reasoning=reasoning,
+        ),
+    )
+
+
+def _capture(monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+
+    async def fake_post(
+        self: httpx.AsyncClient, url: str, json: Any = None, **kw: Any
+    ) -> httpx.Response:
+        sent.append(json)
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    return sent
+
+
+_OPENAI_BODY = {
+    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+    "usage": {},
+}
+_ANTHROPIC_BODY = {
+    "content": [{"type": "text", "text": "ok"}],
+    "stop_reason": "end_turn",
+    "usage": {},
+}
+
+
+async def test_openai_puts_the_named_tool_choice_in_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _capture(monkeypatch, _OPENAI_BODY)
+    await OpenAIAdapter(api_key="sk-test").complete(_req("openai", "gpt-5"))
+    assert sent[0]["tool_choice"] == {
+        "type": "function",
+        "function": {"name": "submit_decisions"},
+    }
+
+
+async def test_openai_compatible_puts_the_named_tool_choice_in_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _capture(monkeypatch, _OPENAI_BODY)
+    adapter = OpenAICompatibleAdapter(base_url="http://gateway.test/v1", api_key="k")
+    await adapter.complete(_req("openai_compatible", "mistral-large"))
+    assert sent[0]["tool_choice"] == {
+        "type": "function",
+        "function": {"name": "submit_decisions"},
+    }
+
+
+async def test_anthropic_puts_the_named_tool_choice_in_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _capture(monkeypatch, _ANTHROPIC_BODY)
+    await AnthropicAdapter(api_key="sk-ant-test").complete(_req("anthropic", "claude-sonnet-5"))
+    assert sent[0]["tool_choice"] == {"type": "tool", "name": "submit_decisions"}
+
+
+def test_anthropic_never_forces_a_tool_while_thinking() -> None:
+    # Anthropic refuses a forced tool next to extended thinking.
+    payload = _build_payload(
+        _req("anthropic", "claude-sonnet-5", extra={"thinking": {"type": "adaptive"}})
+    )
+    assert "thinking" in payload
+    assert "tool_choice" not in payload
+
+
+def test_the_responses_payloads_name_the_tool() -> None:
+    expected = {"type": "function", "name": "submit_decisions"}
+    assert _responses_payload(_req("openai", "gpt-6.2-sol"))["tool_choice"] == expected
+    req = _req("chatgpt_subscription", "gpt-5")
+    assert build_responses_payload(req)["tool_choice"] == expected
+    # Without a choice the subscription keeps its "auto".
+    plain = _req("chatgpt_subscription", "gpt-5", tool_choice=None)
+    assert build_responses_payload(plain)["tool_choice"] == "auto"
+
+
+def test_ollama_has_no_equivalent_and_ignores_it() -> None:
+    payload = ollama_payload(_req("ollama", "mistral:latest"), stream=False)
+    assert "tool_choice" not in payload
+    assert payload["tools"]
+
+
+@pytest.mark.parametrize(
+    "req",
+    [
+        _req("openai", "gpt-5", tool_choice=None),
+        _req("openai", "gpt-5", tools=[]),
+        _req("openai", "gpt-5", tool_choice="not_a_tool_of_this_request"),
+    ],
+    ids=["none", "no_tools", "unknown_tool"],
+)
+def test_no_choice_without_a_matching_tool(req: CompletionRequest) -> None:
+    assert "tool_choice" not in build_payload(req)
+    assert "tool_choice" not in _build_payload(req)
+    # The Responses API keeps its "auto" where it had one.
+    assert _responses_payload(req).get("tool_choice") in (None, "auto")
+
+
+def test_the_named_choice_wins_over_an_operators_extra() -> None:
+    req = _req("openai_compatible", "m", extra={"tool_choice": "none"})
+    assert build_payload(req)["tool_choice"]["function"]["name"] == "submit_decisions"
+    assert _build_payload(req)["tool_choice"]["name"] == "submit_decisions"
+    # Without a choice of oc8's own, the operator's key still passes as before.
+    plain = _req("openai_compatible", "m", tool_choice=None, extra={"tool_choice": "none"})
+    assert build_payload(plain)["tool_choice"] == "none"
+
+
+def test_a_gateway_that_refuses_tool_choice_is_asked_again_without_it() -> None:
+    payload = build_payload(_req("openai_compatible", "m"))
+    request = httpx.Request("POST", "http://gateway.test/v1/chat/completions")
+    response = httpx.Response(
+        400, json={"error": {"message": "tool_choice is not supported"}}, request=request
+    )
+    exc = httpx.HTTPStatusError("400", request=request, response=response)
+    adapted = adapt_refused_payload(payload, exc)
+    assert adapted is not None
+    assert "tool_choice" not in adapted
+    assert adapted["tools"] == payload["tools"]

@@ -141,6 +141,7 @@ from oc8.modelrouter.types import (
     ToolCall,
     ToolCallDelta,
     Usage,
+    forced_tool,
 )
 
 logger = logging.getLogger(__name__)
@@ -269,7 +270,10 @@ def build_responses_payload(req: CompletionRequest) -> dict[str, Any]:
         payload["instructions"] = instructions
     if req.tools:
         payload["tools"] = to_responses_tools(req.tools)
-        payload["tool_choice"] = "auto"
+        forced = forced_tool(req)
+        payload["tool_choice"] = (
+            {"type": "function", "name": forced} if forced is not None else "auto"
+        )
     # The one `ModelParams` field forwarded (see point 4 in the module
     # docstring): it tunes the reasoning models this backend serves instead of
     # breaking them (spec 2026-11-11 §6).
