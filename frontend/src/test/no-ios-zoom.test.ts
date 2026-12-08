@@ -30,3 +30,38 @@ describe("fields stay at 16px on phones", () => {
     expect(classes).not.toContain("text-sm");
   });
 });
+
+describe("global phone rule", () => {
+  const css = readFileSync(`${process.cwd()}/src/styles.css`, "utf8");
+
+  it("lifts text-entry fields to 16px on phones, outside any layer", () => {
+    const start = css.indexOf("@media (max-width: 767.98px) {\n  input:not(");
+    expect(start).toBeGreaterThan(-1);
+    // Unlayered: the media block sits at the top level, after the last @layer block closes.
+    expect(
+      css
+        .slice(0, start)
+        .split("\n")
+        .filter((l) => l === "}").length,
+    ).toBeGreaterThan(0);
+    const block = css.slice(start, css.indexOf("\n}\n", start));
+    for (const type of [
+      "checkbox",
+      "radio",
+      "range",
+      "color",
+      "file",
+      "button",
+      "submit",
+      "reset",
+      "image",
+      "hidden",
+    ]) {
+      expect(block).toContain(`[type="${type}"]`);
+    }
+    for (const sel of ["textarea", "select", '[contenteditable="true"]']) {
+      expect(block).toContain(sel);
+    }
+    expect(block).toContain("font-size: max(16px, 1em)");
+  });
+});

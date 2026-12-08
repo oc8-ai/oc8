@@ -281,6 +281,17 @@ for (const [path, title] of PAGES) {
   });
 }
 
+test("a plain text-sm field on another page is 16px, so iOS does not zoom", async ({
+  page: tab,
+}) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto("/audit");
+  const field = tab.getByPlaceholder("Category");
+  await expect(field).toBeVisible();
+  const size = await field.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(size).toBeGreaterThanOrEqual(16);
+});
+
 test("an approval holding a mail wraps its tool name and body", async ({ page: tab }) => {
   await signedInWithMockApi(tab, pageFixtures());
   await tab.goto(`/approvals?approval=${APPROVAL_ID}`);

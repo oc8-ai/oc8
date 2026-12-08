@@ -866,3 +866,28 @@
 .dark .shiki span {
   color: var(--shiki-dark);
 }
+
+/* iOS Safari zooms the whole page into a focused field whose font-size is
+   under 16px. Fields carry `text-sm` all over the app, so on a phone lift
+   every text-entry control to 16px (never smaller than it already is).
+   Unlayered on purpose: it must beat the Tailwind `text-sm` utilities, which
+   live in `@layer utilities`. Desktop (>= 768px) is untouched. */
+@media (max-width: 767.98px) {
+  input:not(
+    [type="checkbox"],
+    [type="radio"],
+    [type="range"],
+    [type="color"],
+    [type="file"],
+    [type="button"],
+    [type="submit"],
+    [type="reset"],
+    [type="image"],
+    [type="hidden"]
+  ),
+  textarea,
+  select,
+  [contenteditable="true"] {
+    font-size: max(16px, 1em);
+  }
+}
