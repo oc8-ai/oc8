@@ -4187,9 +4187,6 @@ msgstr ""
 msgid "Memory deleted"
 msgstr ""
 
-msgid "Menu"
-msgstr ""
-
 msgid "Message"
 msgstr ""
 
