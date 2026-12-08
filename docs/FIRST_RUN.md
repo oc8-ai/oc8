@@ -26,13 +26,14 @@ cd backend
 docker compose up -d                      # Postgres (:5433) + Redis (:6381)
 # migrate the dev DB to head (idempotent):
 OC8_MIGRATION_URL="postgresql+psycopg://oc8_migrate:oc8@localhost:5433/oc8" uv run alembic upgrade head
-uv run oc8 seed --reset                   # ACME + GLOBEX tenants, agents, a demo MCP connection
+uv run oc8 seed --reset                   # ACME + GLOBEX tenants, departments, agents, model configs
 ```
 
-The seed creates a tenant (`ACME Industries`), departments, ~16 agents, model
-configs, and — importantly — a **demo MCP connection** ("Filesystem (demo)")
-that launches `mcp_servers/demo_fs.py` over stdio with `read_file`/`write_file`/
-`list_files` tools, sandboxed to `/tmp/oc8-workspace`.
+The seed creates a tenant (`ACME Industries`) with departments, ~16 agents,
+model configs and data sources, plus a minimal second tenant (Globex) for
+isolation tests. It seeds **no MCP connections**: the department frames name
+tool keys (`hubspot`, `odoo`, `microsoft365`, …) without a connection behind
+them. You add the connection this run uses yourself in §4.
 
 ## 2. Start the LLM (Ollama path)
 
@@ -75,9 +76,25 @@ T=$(curl -s -X POST localhost:8099/api/v1/auth/dev-login -d '{}' -H 'content-typ
 
 # a department to put the agent in:
 curl -s localhost:8099/api/v1/departments -H "authorization: Bearer $T" | python3 -c 'import sys,json;[print(d["id"],d["name"]) for d in json.load(sys.stdin)]'
-# the Ollama model config id + the demo MCP connection id:
+# the Ollama model config id:
 docker exec oc8-postgres psql -U oc8_migrate -d oc8 -tA -c "SELECT id,model FROM model_config WHERE provider='ollama';"
-docker exec oc8-postgres psql -U oc8_migrate -d oc8 -tA -c "SELECT id,name FROM mcp_connection;"
+```
+
+Then add a stdio MCP connection to a filesystem server of your choice that
+offers a `write_file` tool and is sandboxed to `/tmp/oc8-workspace` (for
+example the reference `@modelcontextprotocol/server-filesystem`, run through
+`npx`), and note the returned `id`:
+
+```bash
+mkdir -p /tmp/oc8-workspace
+curl -s -X POST localhost:8099/api/v1/mcp/connections -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{
+  "name": "Filesystem",
+  "transport": "stdio",
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/oc8-workspace"]
+}'
+# optional: check it starts and lists its tools
+curl -s -X POST localhost:8099/api/v1/mcp/connections/<CONNECTION_ID>/test -H "authorization: Bearer $T"
 ```
 
 ## 5. Create the agent (POST /agents)
@@ -97,7 +114,7 @@ curl -s -X POST localhost:8099/api/v1/agents/<AGENT_ID>/lifecycle -H "authorizat
 ```
 
 Note: MCP tools are authorized by the **MCP connection's scopes**, not the
-agent's department frame — so a Sales-department agent can still use the demo
+agent's department frame — so a Sales-department agent can still use the
 filesystem tools. (The department frame gates the built-in tool categories like
 email/hubspot.)
 
@@ -106,7 +123,7 @@ email/hubspot.)
 ```bash
 curl -s -X POST localhost:8099/api/v1/agents/<AGENT_ID>/run -H "authorization: Bearer $T" -H 'content-type: application/json' -d '{
   "task": "Use the write_file tool to create hello.txt with content: Hello from oc8 first end-to-end run.",
-  "mcpConnectionId": "<the demo MCP connection id>"
+  "mcpConnectionId": "<the connection id from step 4>"
 }'
 # poll the run (the first Ollama inference is slow — the model loads into RAM):
 curl -s localhost:8099/api/v1/runs/<RUN_ID> -H "authorization: Bearer $T"
