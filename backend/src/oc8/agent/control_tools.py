@@ -98,6 +98,7 @@ from oc8.storage import s3
 from oc8.storage.attachments import (
     AttachmentTooLarge,
     UnsupportedContentType,
+    is_audio,
     store_attachment_bytes,
 )
 
@@ -2973,7 +2974,8 @@ async def _execute_search_chat_files(
     ] + [
         f"{_chat_file_name(f)} could not be indexed; read it with read_chat_file."
         for f in files
-        if f.index_status == "failed"
+        # A failed audio file was never meant to be indexed: it has no text.
+        if f.index_status == "failed" and not is_audio(f)
     ]
     kb = await chat_kb_for(db, session=session, create=False)
     context, contains_restricted, skipped_local = "", False, []

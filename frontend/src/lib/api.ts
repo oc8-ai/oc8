@@ -674,6 +674,13 @@ export interface FileAttachmentDTO {
   sizeBytes: number;
   isImage: boolean;
   createdAt: string;
+  /** An audio chat file's transcription (null/absent for any other file):
+   *  it runs in the background after the upload. */
+  transcription?: "transcribing" | "done" | "failed" | null;
+  /** Why a failed one has no transcript: a code the chip words itself, and
+   *  the server's own sentence as the fallback. */
+  transcriptionNoteCode?: string | null;
+  transcriptionNote?: string | null;
 }
 
 /** Mirrors `_MAX_BYTES` in `backend/src/oc8/api/v1/files.py`. The server's
@@ -699,6 +706,22 @@ export const ATTACHMENT_CONTENT_TYPES = [
   "image/jpeg",
   "image/gif",
   "image/webp",
+  // Audio, transcribed after the upload (`AUDIO_CONTENT_TYPES`). No video:
+  // an .mp4 or .webm a browser calls video/* is refused.
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/m4a",
+  "audio/ogg",
+  "audio/webm",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/wave",
+  "audio/flac",
+  "audio/x-flac",
+  "audio/aac",
+  "audio/amr",
 ] as const;
 
 export const ATTACHMENT_EXTENSIONS = [
@@ -714,6 +737,15 @@ export const ATTACHMENT_EXTENSIONS = [
   ".jpeg",
   ".gif",
   ".webp",
+  ".mp3",
+  ".m4a",
+  ".ogg",
+  ".oga",
+  ".opus",
+  ".wav",
+  ".flac",
+  ".aac",
+  ".amr",
 ] as const;
 
 /** For `<input type="file" accept>`. */
@@ -745,6 +777,12 @@ export async function uploadChatAttachment(
   });
   if (!res.ok) throw await toError(res);
   return (await res.json()) as FileAttachmentDTO;
+}
+
+/** A file's metadata without its bytes (GET /files/{id}/status): what an
+ *  audio file's chip polls while it is transcribed. */
+export function fetchAttachmentStatus(id: string): Promise<FileAttachmentDTO> {
+  return api.get<FileAttachmentDTO>(`/files/${id}/status`);
 }
 
 /** One dictation (POST /chat/audio/transcribe): the text is for the composer,

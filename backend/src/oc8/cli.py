@@ -185,6 +185,7 @@ def main() -> None:
         asyncio.run(run_seed(reset=args.reset))
     elif args.command == "worker":
         from oc8.channels.voice_job import get_voice_queue, run_channel_voice
+        from oc8.chat.audio_files import get_audio_queue, run_audio_transcription
         from oc8.knowledge.worker import get_ingestion_queue, ingest_job, recover_ingestion
         from oc8.runtime.queue import get_run_queue
         from oc8.runtime.worker import run_worker
@@ -207,6 +208,15 @@ def main() -> None:
                 *(
                     run_worker(
                         get_voice_queue(), handler=run_channel_voice, recovery=run_channel_voice
+                    )
+                    for _ in range(max(1, get_settings().voice_worker_concurrency))
+                ),
+                # A chat's audio files (`oc8.chat.audio_files`), the same way.
+                *(
+                    run_worker(
+                        get_audio_queue(),
+                        handler=run_audio_transcription,
+                        recovery=run_audio_transcription,
                     )
                     for _ in range(max(1, get_settings().voice_worker_concurrency))
                 ),

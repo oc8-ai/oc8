@@ -1,0 +1,480 @@
+"""Audio files in the chat (spec 2026-12-08 voice input, goal 5, settled call 6).
+
+An audio file uploaded to a chat is stored like any attachment and comes back
+at once (`index_status = 'transcribing'`); a background job
+(`oc8.chat.audio_files`) transcribes it through the one seam
+(`speech.transcribe_incoming`, origin "attachment", charged to the uploader)
+and stores the transcript as the file's `extracted_text` (`'done'`), or a
+status note when transcription is refused (`'failed'`). The agent's turn reads
+a transcript the way it reads a document's text; a refusal reaches it only as
+a plainly marked system note, never as the file's content. Only chat uploads
+take audio: agent instructions refuse it, and a run's audio output is skipped
+as before.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.chat.files_kb import attachment_turn_text, load_chat_file_text
+from oc8.runtime.queue import RunMessage
+from oc8.storage.attachments import (
+    STATUS_NOTE_PREFIX,
+    UnsupportedContentType,
+    attachment_text,
+    copy_attachment,
+    store_attachment_bytes,
+)
+from tests.chat.test_edit_and_switch import _client, _new_chat, _post, _seed_agent, _task, _token
+from tests.conftest import AppSessionFactory
+from tests.modelrouter.test_audio_duration import mp4
+from tests.modelrouter.test_speech import (  # noqa: F401  (autouse key and Redis fixtures)
+    _kek,
+    _limited_tenant,
+    _redis,
+)
+
+pytestmark = pytest.mark.asyncio
+
+_WORDS = "Bitte den Termin auf Montag legen"
+_M4A = mp4(3.0, pad=4_000)
+
+
+class _Provider:
+    """The tenant's OpenAI-compatible speech endpoint (`tenant-llm.example`,
+    from `_limited_tenant`); every other request -- the ASGI test client's --
+    goes through untouched."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, text: str = _WORDS) -> None:
+        self.requests: list[httpx.Request] = []
+        self.text = text
+        real_send = httpx.AsyncClient.send
+
+        async def send(client: Any, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+            if request.url.host != "tenant-llm.example":
+                return await real_send(client, request, **kwargs)
+            await request.aread()
+            self.requests.append(request)
+            return httpx.Response(200, json={"text": self.text, "duration": 3.0}, request=request)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
+    return _Provider(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+async def _empty_stream(redis_url: str) -> None:
+    """The stream is shared by every test on this Redis: start with it empty."""
+    await _queued()
+
+
+async def _speech_chat(
+    app_session: AppSessionFactory, c: Any, **limits: int
+) -> tuple[uuid.UUID, str]:
+    tenant = uuid.uuid4()
+    await _limited_tenant(app_session, tenant, **limits)
+    agent_id = await _seed_agent(app_session, tenant)
+    return tenant, await _new_chat(c, tenant, agent_id)
+
+
+async def _upload_audio(
+    c: Any,
+    tenant: uuid.UUID,
+    sid: str,
+    *,
+    name: str = "memo.m4a",
+    body: bytes = _M4A,
+    content_type: str = "audio/x-m4a",
+) -> dict[str, Any]:
+    r = await c.post(
+        f"/api/v1/chat/sessions/{sid}/attachments",
+        files={"file": (name, io.BytesIO(body), content_type)},
+        headers=_token(tenant),
+    )
+    assert r.status_code == 201, r.text
+    return dict(r.json())
+
+
+async def _queued() -> list[RunMessage]:
+    from oc8.chat.audio_files import get_audio_queue
+
+    queue = get_audio_queue()
+    taken: list[RunMessage] = []
+    while (message := await queue.dequeue(timeout=0.05)) is not None:
+        await queue.ack(message["entry_id"])
+        taken.append(message)
+    return taken
+
+
+async def _run_jobs() -> int:
+    from oc8.chat.audio_files import run_audio_transcription
+
+    messages = await _queued()
+    for message in messages:
+        await run_audio_transcription(message)
+    return len(messages)
+
+
+async def _row(app_session: AppSessionFactory, tenant: uuid.UUID, aid: str) -> m.FileAttachment:
+    async with app_session(tenant) as db:
+        row = await db.get(m.FileAttachment, uuid.UUID(aid))
+        assert row is not None
+        return row
+
+
+async def _status(c: Any, tenant: uuid.UUID, aid: str) -> dict[str, Any]:
+    r = await c.get(f"/api/v1/files/{aid}/status", headers=_token(tenant))
+    assert r.status_code == 200, r.text
+    return dict(r.json())
+
+
+async def _member_id(app_session: AppSessionFactory, tenant: uuid.UUID, subject: str = "op") -> Any:
+    async with app_session(tenant) as db:
+        return (
+            await db.execute(select(m.OrgMember.id).where(m.OrgMember.subject == subject))
+        ).scalar_one()
+
+
+async def _audit(app_session: AppSessionFactory, tenant: uuid.UUID, action: str) -> list[Any]:
+    async with app_session(tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.tenant_id == tenant, m.AuditEvent.action == action
+                    )
+                )
+            ).scalars()
+        )
+
+
+# ------------------------------------------------------------------ upload
+
+
+async def test_m4a_upload_returns_at_once_and_the_job_transcribes(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        # Answered before any transcription: nothing was sent to the provider.
+        assert provider.requests == []
+        assert uploaded["transcription"] == "transcribing"
+        assert uploaded["transcriptionNote"] is None
+        assert (await _row(app_session, tenant, uploaded["id"])).index_status == "transcribing"
+
+        assert await _run_jobs() == 1
+        assert len(provider.requests) == 1
+        row = await _row(app_session, tenant, uploaded["id"])
+        assert row.index_status == "done"
+        assert row.extracted_text == _WORDS
+        status = await _status(c, tenant, uploaded["id"])
+        assert status["transcription"] == "done"
+        assert status["transcriptionNote"] is None
+        # The file itself is stored like any attachment.
+        r = await c.get(f"/api/v1/files/{uploaded['id']}", headers=_token(tenant))
+        assert r.status_code == 200 and r.content == _M4A
+
+    events = await _audit(app_session, tenant, "attachment.audio.transcribed")
+    assert len(events) == 1
+    # Charged to and audited for the uploader; never the words.
+    assert events[0].actor_id == await _member_id(app_session, tenant)
+    assert events[0].resource["attachment_id"] == uploaded["id"]
+    assert _WORDS not in str(events[0].resource)
+
+
+async def test_a_document_upload_has_no_transcription(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        r = await c.post(
+            f"/api/v1/chat/sessions/{sid}/attachments",
+            files={"file": ("n.txt", io.BytesIO(b"plain notes"), "text/plain")},
+            headers=_token(tenant),
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["transcription"] is None
+    assert await _run_jobs() == 0
+
+
+async def test_an_audio_file_sent_as_octet_stream_is_known_by_its_extension(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(
+            c, tenant, sid, name="call.mp3", content_type="application/octet-stream"
+        )
+    assert uploaded["contentType"] == "audio/mpeg"
+    assert uploaded["transcription"] == "transcribing"
+
+
+async def test_agent_instruction_uploads_refuse_audio(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    """An instruction file is text the agent reads; an audio file there would
+    never be transcribed, so it is refused rather than stored unreadable."""
+    async with _client() as c:
+        tenant, _sid = await _speech_chat(app_session, c)
+        async with app_session(tenant) as db:
+            agent_id = (await db.execute(select(m.Agent.id))).scalars().first()
+        r = await c.post(
+            f"/api/v1/agents/{agent_id}/instruction-files",
+            files={"file": ("memo.m4a", io.BytesIO(_M4A), "audio/x-m4a")},
+            headers=_token(tenant),
+        )
+    assert r.status_code == 422, r.text
+    assert "chat" in r.json()["detail"]
+    assert await _run_jobs() == 0
+    assert provider.requests == []
+
+
+async def test_a_runs_audio_output_is_not_stored(
+    app_session: AppSessionFactory, minio_url: str
+) -> None:
+    """A run's output files keep their old rule: audio is not among them."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        with pytest.raises(UnsupportedContentType):
+            await store_attachment_bytes(
+                db,
+                tenant_id=tenant,
+                owner_type="agent_run",
+                owner_id=uuid.uuid4(),
+                filename="speech.mp3",
+                raw=b"ID3" + b"\0" * 100,
+                content_type="audio/mpeg",
+            )
+
+
+async def test_upload_succeeds_when_the_job_cannot_be_queued(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider, monkeypatch: Any
+) -> None:
+    class _Down:
+        async def enqueue(self, **_kw: Any) -> None:
+            raise ConnectionError("redis is down")
+
+    monkeypatch.setattr("oc8.chat.audio_files.get_audio_queue", lambda: _Down())
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        assert uploaded["transcription"] == "failed"
+        assert uploaded["transcriptionNoteCode"] == "not_queued"
+        assert (await _status(c, tenant, uploaded["id"]))["transcription"] == "failed"
+
+
+# ----------------------------------------------------------------- refusals
+
+
+async def test_a_refusal_leaves_the_file_with_a_status_note(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        # The member's daily minutes are switched off.
+        tenant, sid = await _speech_chat(app_session, c, daily_transcription_minutes=0)
+        uploaded = await _upload_audio(c, tenant, sid)
+        await _run_jobs()
+        status = await _status(c, tenant, uploaded["id"])
+        assert status["transcription"] == "failed"
+        assert status["transcriptionNoteCode"] == "quota"
+        assert "minutes" in status["transcriptionNote"]
+        # The file stays: downloadable, attachable.
+        r = await c.get(f"/api/v1/files/{uploaded['id']}", headers=_token(tenant))
+        assert r.status_code == 200
+        sent = await _post(c, tenant, sid, "what does it say?", attachmentIds=[uploaded["id"]])
+    assert provider.requests == []
+    row = await _row(app_session, tenant, uploaded["id"])
+    assert row.index_status == "failed"
+    assert row.extracted_text is not None and row.extracted_text.startswith(STATUS_NOTE_PREFIX)
+    # No reader takes the note for the file's words.
+    assert attachment_text(row) is None
+    assert await load_chat_file_text(row) is None
+    task = await _task(app_session, tenant, sent["runId"])
+    assert "[Attached audio file: memo.m4a]" in task
+    assert "[System note, not part of the file:" in task
+    assert "could not be transcribed" in task
+    assert STATUS_NOTE_PREFIX not in task
+    assert "Transcript of" not in task
+
+
+async def test_silence_is_refused_and_still_audited(
+    app_session: AppSessionFactory, minio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _Provider(monkeypatch, text="")
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        await _run_jobs()
+        status = await _status(c, tenant, uploaded["id"])
+    assert status["transcription"] == "failed"
+    assert status["transcriptionNoteCode"] == "no_speech"
+    # Charged and audited like any transcription: the job commits its event.
+    assert len(await _audit(app_session, tenant, "attachment.audio.transcribed")) == 1
+
+
+async def test_no_speech_model_is_a_status_note(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant = uuid.uuid4()
+        agent_id = await _seed_agent(app_session, tenant)
+        sid = await _new_chat(c, tenant, agent_id)
+        uploaded = await _upload_audio(c, tenant, sid)
+        await _run_jobs()
+        status = await _status(c, tenant, uploaded["id"])
+    assert status["transcription"] == "failed"
+    assert status["transcriptionNoteCode"] == "no_model"
+
+
+async def test_a_claimed_job_whose_worker_died_is_failed_once(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    """At most once: a redelivered entry never transcribes again; the file is
+    marked failed instead of spinning for ever."""
+    from oc8.chat.audio_files import _job_key, run_audio_transcription
+    from oc8.runtime.job_record import claim
+
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        [message] = await _queued()
+        # A worker claimed it and died.
+        assert await claim(_job_key(message["run_id"])) is not None
+        redelivered = RunMessage(**{**message, "redelivered": True})
+        await run_audio_transcription(redelivered)
+        await run_audio_transcription(redelivered)
+        status = await _status(c, tenant, uploaded["id"])
+    assert provider.requests == []
+    assert status["transcription"] == "failed"
+    assert status["transcriptionNoteCode"] == "failed"
+
+
+# --------------------------------------------------------------- the turn
+
+
+async def test_the_agent_turn_reads_the_transcript(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        await _run_jobs()
+        sent = await _post(c, tenant, sid, "summarise the memo", attachmentIds=[uploaded["id"]])
+    task = await _task(app_session, tenant, sent["runId"])
+    assert f"[Transcript of the attached audio file: memo.m4a]\n{_WORDS}" in task
+    assert "System note" not in task
+
+
+async def test_send_waits_for_a_running_transcription(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+
+        async def later() -> None:
+            await asyncio.sleep(0.5)
+            await _run_jobs()
+
+        sent, _ = await asyncio.gather(
+            _post(c, tenant, sid, "what does it say?", attachmentIds=[uploaded["id"]]), later()
+        )
+    task = await _task(app_session, tenant, sent["runId"])
+    assert f"[Transcript of the attached audio file: memo.m4a]\n{_WORDS}" in task
+
+
+async def test_send_goes_with_a_note_when_the_transcript_is_not_ready(
+    app_session: AppSessionFactory,
+    minio_url: str,
+    provider: _Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oc8.chat.audio_files.TRANSCRIPT_WAIT_S", 0.3)
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+        sent = await _post(c, tenant, sid, "what does it say?", attachmentIds=[uploaded["id"]])
+    task = await _task(app_session, tenant, sent["runId"])
+    assert "[Attached audio file: memo.m4a]" in task
+    assert "[System note, not part of the file: the transcript of this audio file is not ready" in (
+        task
+    )
+    assert _WORDS not in task
+
+
+async def test_the_wait_is_twenty_seconds() -> None:
+    from oc8.chat.audio_files import TRANSCRIPT_WAIT_S
+
+    assert TRANSCRIPT_WAIT_S == 20.0
+
+
+async def test_an_edit_copy_of_a_transcribing_file_gets_the_transcript(
+    app_session: AppSessionFactory, minio_url: str, provider: _Provider
+) -> None:
+    async with _client() as c:
+        tenant, sid = await _speech_chat(app_session, c)
+        uploaded = await _upload_audio(c, tenant, sid)
+    async with app_session(tenant) as db:
+        original = await db.get(m.FileAttachment, uuid.UUID(uploaded["id"]))
+        assert original is not None
+        copy = await copy_attachment(db, original, owner_id=uuid.uuid4())
+        copy_id = copy.id
+        assert copy.index_status == "transcribing"
+    await _run_jobs()
+    copied = await _row(app_session, tenant, str(copy_id))
+    assert copied.index_status == "done"
+    assert copied.extracted_text == _WORDS
+    # And a copy made afterwards takes the finished transcript.
+    async with app_session(tenant) as db:
+        original = await db.get(m.FileAttachment, uuid.UUID(uploaded["id"]))
+        assert original is not None
+        later = await copy_attachment(db, original, owner_id=uuid.uuid4())
+        assert (later.index_status, later.extracted_text, later.indexed_from_id) == (
+            "done",
+            _WORDS,
+            None,
+        )
+
+
+def _audio_row(status: str | None, text: str | None) -> m.FileAttachment:
+    return m.FileAttachment(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        owner_type="chat_message",
+        owner_id=uuid.uuid4(),
+        bucket_key="k",
+        filename="memo.m4a",
+        content_type="audio/x-m4a",
+        size_bytes=10,
+        extracted_text=text,
+        is_image=False,
+        index_status=status,
+    )
+
+
+async def test_a_transcript_that_looks_like_a_status_note_is_still_the_words() -> None:
+    """The status decides, not the text: a person may well say the prefix."""
+    words = f"{STATUS_NOTE_PREFIX}quota] spoken aloud"
+    row = _audio_row("done", words)
+    assert attachment_text(row) == words
+    assert words in attachment_turn_text(row)
+
+
+async def test_a_failed_audio_files_note_never_reads_as_content() -> None:
+    row = _audio_row("failed", f"{STATUS_NOTE_PREFIX}no_speech] No speech was recognised.")
+    turn = attachment_turn_text(row)
+    assert attachment_text(row) is None
+    assert "[System note, not part of the file:" in turn
+    assert "Transcript of" not in turn

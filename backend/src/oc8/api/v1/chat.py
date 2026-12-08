@@ -88,6 +88,7 @@ from oc8.schemas.requests import (
     SetChatModeRequest,
     SetLeafRequest,
 )
+from oc8.storage.attachments import transcription_state
 
 router = APIRouter()
 
@@ -99,6 +100,16 @@ _ChatActor = Annotated[
 
 #: What a reader sees in place of an attachment's file name.
 _READER_ATTACHMENT_NAME = "Anhang"
+
+
+def _transcription_fields(row: m.FileAttachment) -> dict[str, str | None]:
+    """An audio file's transcription for its chip (`files._attachment_dto`)."""
+    status, code, note = transcription_state(row)
+    return {
+        "transcription": status,
+        "transcription_note_code": code,
+        "transcription_note": note,
+    }
 
 
 async def _message_dto(
@@ -126,6 +137,7 @@ async def _message_dto(
             size_bytes=row.size_bytes if reader is None else 0,
             is_image=row.is_image if reader is None else False,
             created_at=row.created_at.isoformat(),
+            **(_transcription_fields(row) if reader is None else {}),
         )
         for row in result.scalars().all()
     ]

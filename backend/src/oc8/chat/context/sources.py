@@ -35,6 +35,7 @@ from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.embedding_policy import strictest
 from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR, KB_KIND_SHARED
 from oc8.storage.attachment_access import member_may_open_attachment, passes_files_door
+from oc8.storage.attachments import attachment_text
 
 #: What an object with no classification of its own is treated as: the
 #: column default of `KnowledgeBase.classification` and `DataSource.classification`.
@@ -287,7 +288,8 @@ class FileResolver:
         return None
 
     async def read(self, db: AsyncSession, obj: Any, page: int) -> ContextPage | None:
-        return paginate(obj.extracted_text or "", page)
+        # Never a failed audio file's status note as the file's words.
+        return paginate(attachment_text(obj) or "", page)
 
     async def search(self, db: AsyncSession, viewer: Viewer, query: str, limit: int) -> list[Any]:
         """Files from the viewer's own kept chats, newest first: never a

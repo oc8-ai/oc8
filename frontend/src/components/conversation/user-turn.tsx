@@ -8,6 +8,7 @@ import { useT } from "@/lib/i18n";
 
 import { kindIcon } from "./context-icons";
 import { QuestionSummary } from "./question-card";
+import { TranscriptionStatus } from "./transcription-status";
 import type { UserTurnModel } from "./types";
 import { useObjectNavigation } from "./use-object-navigation";
 
@@ -186,6 +187,7 @@ export function UserTurn({
                   >
                     <Paperclip className="size-3.5" aria-hidden />
                     {a.filename}
+                    <TranscriptionStatus attachment={a} />
                   </li>
                 ),
               )}

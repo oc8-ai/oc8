@@ -37,6 +37,7 @@ from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.chat import tree
 from oc8.chat.audience import session_audience_or_nobody
+from oc8.chat.audio_files import wait_for_transcripts
 from oc8.chat.context.base import viewer_for_member
 from oc8.chat.context.manifest import (
     FENCE_TAG,
@@ -834,6 +835,12 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
+    if attachment_ids and edit_of is None:
+        # An audio file still being transcribed: waited for here, before this
+        # turn writes or locks anything the transcription job must write.
+        await wait_for_transcripts(
+            db, tenant_id=tenant_id, owner_id=session.id, attachment_ids=attachment_ids
+        )
     # Read without the session lock, taken only at placement below (see
     # `chat.tree` on lock order): a reply landing in between is missing from
     # this turn's transcript, though the turn itself is placed after it.
@@ -955,12 +962,15 @@ async def send_message(
         attachments = list(
             (
                 await db.execute(
-                    select(m.FileAttachment).where(
+                    select(m.FileAttachment)
+                    .where(
                         m.FileAttachment.tenant_id == tenant_id,
                         m.FileAttachment.id.in_(attachment_ids),
                         m.FileAttachment.owner_type == "chat_message",
                         m.FileAttachment.owner_id == session.id,
                     )
+                    # A transcript may have come since the row was last read.
+                    .execution_options(populate_existing=True)
                 )
             ).scalars()
         )

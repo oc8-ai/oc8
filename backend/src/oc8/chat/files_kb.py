@@ -60,7 +60,16 @@ from oc8.knowledge.tombstone import (
 )
 from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR, KB_KIND_CHAT
 from oc8.storage import s3
-from oc8.storage.attachments import INDEXED_STATUSES, INLINE_ATTACHMENT_CHARS, full_text_key
+from oc8.storage.attachments import (
+    INDEXED_STATUSES,
+    INLINE_ATTACHMENT_CHARS,
+    TRANSCRIBED,
+    TRANSCRIBING,
+    attachment_text,
+    full_text_key,
+    is_audio,
+    transcription_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +231,7 @@ def attachment_chars(attachments: Sequence[m.FileAttachment]) -> int:
     """How much text the (non-image) files of one turn hold, whole -- also of
     a large file the turn only previews. The size of what the person handed
     over, for the Auto router's estimate (`context["attached_chars"]`)."""
-    return sum(len(att.extracted_text or "") for att in attachments if not att.is_image)
+    return sum(len(attachment_text(att) or "") for att in attachments if not att.is_image)
 
 
 def attachment_turn_text(att: m.FileAttachment) -> str:
@@ -233,7 +242,11 @@ def attachment_turn_text(att: m.FileAttachment) -> str:
     file of exactly that length gets the note too; the row does not say
     whether anything was cut). Queued or indexed: name, size, the first
     `PREVIEW_CHARS` characters and how to reach the rest -- the turn never
-    waits for indexing; the tools say "still indexing" until it is done."""
+    waits for indexing; the tools say "still indexing" until it is done.
+
+    An audio file: its transcript, labelled as one (`audio_turn_text`)."""
+    if is_audio(att) and att.index_status is not None:
+        return audio_turn_text(att)
     label = f"\n\n[Attached file: {att.filename}]\n"
     content = att.extracted_text
     if not content:
@@ -247,6 +260,28 @@ def attachment_turn_text(att: m.FileAttachment) -> str:
         "The full file is searchable with search_chat_files and readable page by page "
         f"with read_chat_file (file id {att.id})."
     )
+
+
+#: What a turn says, in place of the file's words, about an audio file whose
+#: transcript it does not have. Marked as oc8's own note, so the model never
+#: reads it as something the person said.
+_SYSTEM_NOTE = "[System note, not part of the file: {}]"
+_NOT_READY = "the transcript of this audio file is not ready yet, so what it says is unknown."
+_NOT_TRANSCRIBED = "this audio file could not be transcribed. {}"
+
+
+def audio_turn_text(att: m.FileAttachment) -> str:
+    """What a turn says about an audio file: its transcript like a document's
+    text, labelled as the transcript of the file; else a system note."""
+    status, _code, note = transcription_state(att)
+    if status == TRANSCRIBED:
+        content = att.extracted_text or ""
+        cut = TRUNCATION_NOTE if len(content) >= MAX_DOCUMENT_LENGTH else ""
+        return f"\n\n[Transcript of the attached audio file: {att.filename}]\n{content}{cut}"
+    label = f"\n\n[Attached audio file: {att.filename}]\n"
+    if status == TRANSCRIBING:
+        return label + _SYSTEM_NOTE.format(_NOT_READY)
+    return label + _SYSTEM_NOTE.format(_NOT_TRANSCRIBED.format(note or "").strip())
 
 
 async def chat_has_files(db: AsyncSession, context: Mapping[str, Any] | None) -> bool:
@@ -308,7 +343,7 @@ async def load_chat_file_text(attachment: m.FileAttachment) -> str | None:
     stored beside it (not the capped `extracted_text`), else `extracted_text`.
     None when there is none to read."""
     if attachment.index_status not in INDEXED_STATUSES:
-        return attachment.extracted_text
+        return attachment_text(attachment)
     try:
         raw = await s3.get_object(full_text_key(attachment))
     except s3.ObjectNotFound:
@@ -415,7 +450,7 @@ def chat_file_uri(attachment_id: uuid.UUID) -> str:
     return f"chat-file://{attachment_id}"
 
 
-async def _chat_of(db: AsyncSession, attachment: m.FileAttachment) -> m.ChatSession | None:
+async def chat_of_file(db: AsyncSession, attachment: m.FileAttachment) -> m.ChatSession | None:
     """The chat a chat file belongs to: `owner_id` is the session until the
     turn is sent, the message after (see `api/v1/files.py`)."""
     session = await db.get(m.ChatSession, attachment.owner_id)
@@ -448,7 +483,7 @@ async def forget_chat_file(
     root_id = attachment.indexed_from_id or attachment.id
     shared = attachment.index_status in INDEXED_STATUSES
     if shared:
-        chat = await _chat_of(db, attachment)
+        chat = await chat_of_file(db, attachment)
         kb = await chat_kb_for(db, session=chat, create=False) if chat is not None else None
         source = await chat_kb_source(db, kb=kb) if kb is not None else None
         source = await lock_chat_source(db, source_id=source.id) if source is not None else None

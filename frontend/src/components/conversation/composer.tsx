@@ -53,6 +53,7 @@ import { ModelPicker } from "./model-picker";
 import { EffortPicker } from "./effort-picker";
 import { PlusMenu, type PlusMenuItem } from "./plus-menu";
 import { WebToggle } from "./web-toggle";
+import { TranscriptionStatus } from "./transcription-status";
 import { DictationButton } from "./voice/dictation-button";
 
 export type { PlusMenuItem } from "./plus-menu";
@@ -576,6 +577,7 @@ export function Composer(props: ComposerProps) {
               >
                 <Paperclip className="size-3.5" aria-hidden />
                 {a.filename}
+                <TranscriptionStatus attachment={a} />
                 <button
                   type="button"
                   aria-label={t(`Remove ${a.filename}`, `${a.filename} entfernen`)}

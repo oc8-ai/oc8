@@ -6,6 +6,7 @@ import {
   api,
   getToken,
   hasCommunitySession,
+  ATTACHMENT_ACCEPT,
   isAllowedAttachment,
   logoutCommunity,
   setCommunityToken,
@@ -473,5 +474,18 @@ describe("chat attachment types", () => {
     expect(isAllowedAttachment({ name: "Q3.pptx", type: pptx })).toBe(true);
     expect(isAllowedAttachment({ name: "Q3.pptx", type: "" })).toBe(true);
     expect(isAllowedAttachment({ name: "Q3.pptx", type: "application/octet-stream" })).toBe(true);
+  });
+
+  it("accepts audio files, by their type or by their name", () => {
+    expect(isAllowedAttachment({ name: "memo.m4a", type: "audio/x-m4a" })).toBe(true);
+    expect(isAllowedAttachment({ name: "call.mp3", type: "audio/mpeg" })).toBe(true);
+    expect(isAllowedAttachment({ name: "note.ogg", type: "audio/ogg" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.wav", type: "audio/wav" })).toBe(true);
+    expect(isAllowedAttachment({ name: "take.flac", type: "" })).toBe(true);
+    expect(isAllowedAttachment({ name: "memo.m4a", type: "application/octet-stream" })).toBe(true);
+    // A video is not an audio file, whatever its container.
+    expect(isAllowedAttachment({ name: "clip.mp4", type: "video/mp4" })).toBe(false);
+    expect(ATTACHMENT_ACCEPT).toContain(".m4a");
+    expect(ATTACHMENT_ACCEPT).toContain("audio/mpeg");
   });
 });

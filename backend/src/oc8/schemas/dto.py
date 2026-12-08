@@ -1939,6 +1939,13 @@ class FileAttachmentDTO(CamelModel):
     size_bytes: int
     is_image: bool
     created_at: str
+    #: An audio chat file's transcription: 'transcribing', 'done' or
+    #: 'failed'; None for any other file.
+    transcription: str | None = None
+    #: Why a failed one has no transcript: a code the UI words itself, and
+    #: oc8's own sentence as the fallback.
+    transcription_note_code: str | None = None
+    transcription_note: str | None = None
 
 
 class ChatContextRefDTO(CamelModel):

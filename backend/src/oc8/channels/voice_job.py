@@ -41,8 +41,6 @@ import logging
 import uuid
 from typing import Any, Final
 
-import redis.asyncio as redis
-
 from oc8.channels.dispatch import authorized_member, continue_free_text, tell_sender
 from oc8.channels.notice import ChannelAudioRef, ChannelAudioTooLarge, ChannelFreeText
 from oc8.channels.registry import channels_for_tenant
@@ -58,6 +56,7 @@ from oc8.modelrouter.speech import (
     TranscriptionInProgress,
     transcribe_incoming,
 )
+from oc8.runtime import job_record
 from oc8.runtime.queue import RunMessage, RunQueue
 from oc8.tenants.activity import tenant_may_run
 
@@ -68,7 +67,6 @@ _VOICE_GROUP: Final = "voice"
 #: How long a voice message's key and job record live: far beyond any
 #: platform's retries, short enough to clean up after itself.
 _KEEP_S: Final = 24 * 60 * 60
-_REDIS_TIMEOUT_S: Final = 5.0
 
 #: What the sender is told. Fixed sentences: nothing from the provider or the
 #: platform is passed on.
@@ -118,15 +116,6 @@ def _job_key(job_id: str) -> str:
     return f"oc8:channel-voice:job:{job_id}"
 
 
-def _redis() -> redis.Redis:
-    return redis.from_url(
-        get_settings().redis_url,
-        decode_responses=True,
-        socket_timeout=_REDIS_TIMEOUT_S,
-        socket_connect_timeout=_REDIS_TIMEOUT_S,
-    )
-
-
 async def enqueue_channel_voice(
     *,
     tenant_id: uuid.UUID,
@@ -150,7 +139,7 @@ async def enqueue_channel_voice(
     message_id = external_message_id or ref.file_id
     job_id = str(uuid.uuid4())
     dedupe = _dedupe_key(tenant_id, channel, message_id)
-    client = _redis()
+    client = job_record.redis_client()
     try:
         if not await client.set(dedupe, job_id, nx=True, ex=_KEEP_S):
             logger.info("voice message on %s already queued; a retry is ignored", channel)
@@ -182,18 +171,7 @@ async def enqueue_channel_voice(
 
 async def _claim(job_id: str) -> dict[str, str] | None:
     """The job's record, if this worker is the first to claim it."""
-    client = _redis()
-    try:
-        job = _job_key(job_id)
-        claimed = await client.hsetnx(job, "claimed", "1")
-        record = {str(k): str(v) for k, v in (await client.hgetall(job)).items()}
-        if "tenant_id" not in record:
-            # Expired: the claim just made a record of its own; drop it.
-            await client.delete(job)
-            return None
-        return record if claimed else None
-    finally:
-        await client.aclose()
+    return await job_record.claim(_job_key(job_id))
 
 
 def _ref(record: dict[str, str]) -> ChannelAudioRef:
@@ -209,19 +187,11 @@ def _ref(record: dict[str, str]) -> ChannelAudioRef:
 
 async def _mark(job_id: str, field: str) -> bool:
     """Set a flag on the job's record once; True if this call set it."""
-    client = _redis()
-    try:
-        return bool(await client.hsetnx(_job_key(job_id), field, "1"))
-    finally:
-        await client.aclose()
+    return await job_record.mark(_job_key(job_id), field)
 
 
 async def _record(job_id: str) -> dict[str, str]:
-    client = _redis()
-    try:
-        return {str(k): str(v) for k, v in (await client.hgetall(_job_key(job_id))).items()}
-    finally:
-        await client.aclose()
+    return await job_record.read(_job_key(job_id))
 
 
 async def _channel(tenant_id: uuid.UUID, channel: str) -> Any:

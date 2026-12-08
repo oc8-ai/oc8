@@ -4,7 +4,7 @@
 // themselves are `transcribeChatAudio` / `fetchAnswerSpeech` in lib/api.ts.
 import { useQuery } from "@tanstack/react-query";
 
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, fetchAttachmentStatus, type FileAttachmentDTO } from "@/lib/api";
 
 export interface ChatAudioCapabilitiesDTO {
   speechToText: boolean;
@@ -37,4 +37,86 @@ export const MAX_DICTATION_BYTES = 12 * 1024 * 1024;
  *  (too long, too large, allowance used up); null for anything else. */
 export function speechRefusal(error: unknown): string | null {
   return error instanceof ApiError && [409, 413, 429].includes(error.status) ? error.message : null;
+}
+
+/** How often an audio file's chip asks whether its transcript is done. */
+export const TRANSCRIPTION_POLL_MS = 2_000;
+
+/** The attachment as it is now: while its audio is being transcribed, its
+ *  status is polled (the ingest pushes nothing over the realtime bus) until
+ *  it is done or failed. Any other file is returned as it is. */
+export function useAttachmentTranscription(attachment: FileAttachmentDTO): FileAttachmentDTO {
+  const { data } = useQuery({
+    queryKey: ["files", attachment.id, "status"] as const,
+    queryFn: () => fetchAttachmentStatus(attachment.id),
+    enabled: attachment.transcription === "transcribing",
+    refetchInterval: (query) =>
+      !query.state.data || query.state.data.transcription === "transcribing"
+        ? TRANSCRIPTION_POLL_MS
+        : false,
+  });
+  return data ?? attachment;
+}
+
+type Translate = (en: string, de?: string) => string;
+
+/** Why an audio file has no transcript, in the person's language; the
+ *  server's own sentence for a reason this build does not know. */
+export function transcriptionNoteText(
+  t: Translate,
+  code: string | null | undefined,
+  fallback: string | null | undefined,
+): string {
+  switch (code) {
+    case "no_speech":
+      return t(
+        "No speech was recognised in this file.",
+        "In dieser Datei wurde keine Sprache erkannt.",
+      );
+    case "no_model":
+      return t(
+        "No speech model is set up, so audio files can't be transcribed.",
+        "Es ist kein Sprachmodell eingerichtet, darum können Audiodateien nicht transkribiert werden.",
+      );
+    case "unavailable":
+      return t(
+        "Transcription isn't available right now.",
+        "Die Transkription ist gerade nicht verfügbar.",
+      );
+    case "quota":
+      return t(
+        "This file is longer than the transcription minutes left for today; they renew at midnight.",
+        "Diese Datei ist länger als deine restlichen Transkriptionsminuten für heute; sie erneuern sich um Mitternacht.",
+      );
+    case "in_progress":
+      return t(
+        "Another transcription of yours was still running. Upload the file again.",
+        "Eine andere Transkription von dir lief noch. Lade die Datei noch einmal hoch.",
+      );
+    case "too_large":
+      return t(
+        "This file is too large to transcribe.",
+        "Diese Datei ist zu groß zum Transkribieren.",
+      );
+    case "not_audio":
+      return t(
+        "This file isn't in an audio format that can be transcribed.",
+        "Diese Datei hat kein Audioformat, das transkribiert werden kann.",
+      );
+    case "not_queued":
+      return t(
+        "This file couldn't be queued for transcription.",
+        "Diese Datei konnte nicht zur Transkription eingereiht werden.",
+      );
+    case "failed":
+      return t(
+        "Transcribing this file failed.",
+        "Das Transkribieren dieser Datei ist fehlgeschlagen.",
+      );
+    default:
+      return (
+        fallback ||
+        t("Transcribing this file failed.", "Das Transkribieren dieser Datei ist fehlgeschlagen.")
+      );
+  }
 }
