@@ -1,4 +1,4 @@
-"""0161: remember sessions -- the table, its RLS, one row per token hash, and
+"""0162: remember sessions -- the table, its RLS, one row per token hash, and
 no place in a backup."""
 
 from __future__ import annotations

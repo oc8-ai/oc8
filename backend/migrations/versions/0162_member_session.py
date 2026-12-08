@@ -5,8 +5,8 @@ token (only its SHA-256 is stored), tenant-isolated by RLS like
 `passkey_challenge`, and `org_member.sessions_revoked_at`, the member's
 revocation epoch ("sign out on every device"). See `oc8.auth.remember`.
 
-Revision ID: 0161
-Revises: 0160
+Revision ID: 0162
+Revises: 0161
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0161"
-down_revision: str | None = "0160"
+revision: str = "0162"
+down_revision: str | None = "0161"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -121,7 +121,7 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: was never mandatory, or has never held org_admin.
     totp_grace_started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
-    #: The member's revocation epoch (migration 0161): a Community password
+    #: The member's revocation epoch (migration 0162): a Community password
     #: session whose `auth_time` is not later than this is refused by
     #: `POST /auth/session/renew` and by a remembered-device refresh. Set by
     #: `oc8.auth.remember.revoke_all` (sign out everywhere, a new password, a
