@@ -379,11 +379,12 @@ async def _decided_tier(
     `cache` that there is no decision model.
 
     `decide()` runs on `db`, the turn's session, with `timeout_s` as its
-    network deadline: no second connection while the call runs, only a
-    short one afterwards that writes its usage and audit. The call takes one of the
+    network deadline: no second connection while the call runs. Its usage
+    and audit are written afterwards by a background task of `decide()`'s,
+    which the turn does not wait for. The call takes one of the
     process's decision slots (`oc8.decide.slots`, shared with trigger
     preconditions) without waiting: with none free the regex answers. The
-    slot is held until `decide()` returns."""
+    slot is held until `decide()` returns, so not during that write."""
     try:
         from oc8.decide import service as decide_service
 
@@ -422,6 +423,9 @@ async def _decided_tier(
             llm_fallback=False,
             subject={"run_id": str(run_id)} if run_id is not None else None,
             network_timeout_s=timeout_s,
+            # The usage and audit write needs a pooled connection; the turn
+            # never waits for it, and the slot is released before it runs.
+            record_in_background=True,
         )
     except Exception:
         logger.warning("auto router: complexity decision failed", exc_info=True)

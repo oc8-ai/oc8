@@ -105,6 +105,7 @@ __all__ = [
     "purpose_threshold",
     "stored_thresholds",
     "trim_middle",
+    "wait_for_recordings",
 ]
 
 
@@ -190,6 +191,19 @@ async def configured_decision_model(
     if decision_provider_entry(cfg.provider.strip()) is None:
         return None
     return cfg
+
+
+@dataclass(frozen=True)
+class _Who:
+    """The ids `_record` writes about the agent: read before a background
+    write, which must not touch the caller's session or its objects."""
+
+    id: uuid.UUID
+    department_id: uuid.UUID | None
+
+    @classmethod
+    def of(cls, agent: m.Agent | None) -> _Who | None:
+        return cls(agent.id, agent.department_id) if agent is not None else None
 
 
 @dataclass
@@ -357,9 +371,7 @@ async def _within(deadline: float, coro: Any) -> Any:
     raise TimeoutError
 
 
-async def _meter(
-    db: AsyncSession, run: _Run, *, tenant_id: uuid.UUID, agent: m.Agent | None
-) -> None:
+async def _meter(db: AsyncSession, run: _Run, *, tenant_id: uuid.UUID, agent: _Who | None) -> None:
     """Never fails `decide()`: each row in its own savepoint."""
     who: dict[str, Any] = {
         "agent_id": agent.id if agent is not None else None,
@@ -413,7 +425,7 @@ async def _audit(
     tenant_id: uuid.UUID,
     purpose: str,
     questions: dict[str, Question],
-    agent: m.Agent | None,
+    agent: _Who | None,
     contains_restricted: bool,
     subject: Mapping[str, str] | None,
 ) -> None:
@@ -465,7 +477,7 @@ async def _record(
     tenant_id: uuid.UUID,
     purpose: str,
     questions: dict[str, Question],
-    agent: m.Agent | None,
+    agent: _Who | None,
     contains_restricted: bool,
     subject: Mapping[str, str] | None,
 ) -> None:
@@ -490,6 +502,29 @@ async def _record(
         logger.warning("decide %s: could not record the call", purpose, exc_info=True)
 
 
+#: Background writes (`decide(record_in_background=True)`): a strong
+#: reference until each ends, so none is collected half-way.
+_RECORDING: set[asyncio.Task[None]] = set()
+
+
+def _recorded(task: asyncio.Task[None]) -> None:
+    _RECORDING.discard(task)
+    if task.cancelled():
+        logger.warning("decide: a background usage and audit write was cancelled")
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning(
+            "decide: could not record the call in the background: %s", type(exc).__name__
+        )
+
+
+async def wait_for_recordings() -> None:
+    """Until every background write has ended (tests, a graceful shutdown)."""
+    while _RECORDING:
+        await asyncio.wait(set(_RECORDING))
+
+
 async def decide(
     db: AsyncSession,
     *,
@@ -503,6 +538,7 @@ async def decide(
     llm_fallback: bool = True,
     subject: Mapping[str, str] | None = None,
     network_timeout_s: float | None = None,
+    record_in_background: bool = False,
 ) -> dict[str, Answer | None]:
     """Each question's answer, ``None`` where there is none.
 
@@ -525,7 +561,13 @@ async def decide(
     touches `db` (the guard and the adapter use no database).
 
     Raises `ValueError` only for an invalid purpose, context, question set or
-    timeout."""
+    timeout.
+
+    `record_in_background`: the usage and audit write runs as a task of its
+    own, and `decide()` returns as soon as the answers are in. For a caller
+    on a hot path (Auto) that must not wait for a pooled connection after
+    the network call. A write lost because the process stops first is not
+    recovered."""
     if not isinstance(purpose, str) or not PURPOSE_RE.match(purpose):
         raise ValueError(f"purpose {purpose!r} must match {PURPOSE_RE.pattern}")
     if not isinstance(context, str):
@@ -643,13 +685,19 @@ async def decide(
                 for qid, answer in outcome.answers.items():
                     if answer is not None:
                         run.answers[qid] = answer
-    await _record(
+    record = _record(
         run,
         tenant_id=tenant_id,
         purpose=purpose,
         questions=questions,
-        agent=agent,
+        agent=_Who.of(agent),
         contains_restricted=contains_restricted,
-        subject=subject,
+        subject=dict(subject) if subject else None,
     )
+    if record_in_background:
+        task = asyncio.create_task(record)
+        _RECORDING.add(task)
+        task.add_done_callback(_recorded)
+    else:
+        await record
     return dict(run.answers)

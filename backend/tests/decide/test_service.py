@@ -1121,3 +1121,32 @@ async def test_the_audit_says_nothing_of_a_tool_call_when_the_llm_made_one(
         )
     [audit] = await _audits(app_session, tenant)
     assert "llm_no_tool_call" not in audit.resource
+
+
+async def test_a_background_recording_failure_is_logged_and_dropped(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.97)}), _FakeLlm({}))
+
+    async def broken(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("pool exhausted")
+
+    monkeypatch.setattr(service, "_record", broken)
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            record_in_background=True,
+        )
+    assert answers["q1"] is not None
+    with caplog.at_level("WARNING", logger="oc8.decide.service"):
+        await service.wait_for_recordings()
+    assert not service._RECORDING
+    assert any("could not record" in r.getMessage() for r in caplog.records)

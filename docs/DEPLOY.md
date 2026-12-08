@@ -894,7 +894,7 @@ again without it.
 | Variable | Meaning |
 | --- | --- |
 | `OC8_DECISION_LOCAL_ENDPOINTS` | Self-hosted decision servers approved as local: comma-separated CIDRs and/or exact host names, as in `OC8_OUTBOUND_ALLOWED_PRIVATE`. Default empty: no decision model is local. |
-| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). A trigger-condition check can hold up to two database connections while it runs (its own and, when the LLM steps in, the LLM's); Auto's estimate runs on the turn's own connection, and takes a second one only briefly afterwards to write its usage and audit event. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
+| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). A trigger-condition check can hold up to two database connections while it runs (its own and, when the LLM steps in, the LLM's); Auto's estimate runs on the turn's own connection; its usage and audit event are written afterwards by a background task with a short connection of its own, which the turn does not wait for and which holds no slot. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
 | `OC8_DECISION_POLL_BUDGET_S` | Seconds one poll of an event source may spend checking its events' conditions. Default `30` (up to 300). |
 | `OC8_DECISION_PUSH_BUDGET_S` | The same for one pushed delivery (a capa webhook such as Teams), kept short because the sender waits. Default `5` (up to 60). |
 
@@ -904,7 +904,8 @@ Helm: `oc8.decision.localEndpoints`, `oc8.decision.maxConcurrency`,
 
 What is not checked when a budget runs out starts its run unchecked: a
 condition only ever filters, it never holds an event back or drops it. One
-decision call waits at most 20 s, the LLM included.
+decision call waits at most 20 s for the network, the LLM included; its
+database work is not counted.
 
 **Known gaps.**
 
@@ -924,9 +925,13 @@ decision call waits at most 20 s, the LLM included.
 - A pushed trigger updates its last-message time on every trigger that is
   ready for the event, also on one whose condition skipped it.
 - A decision-model call that Auto cuts off at its cap (4 s, 1.5 s while
-  comparing) is audited as timed out but not metered. The cap counts the
-  network call only; the database work before it runs on the turn's own
-  connection.
+  comparing) is audited as timed out but not metered.
+- Auto's cap (4 s, 1.5 s while comparing) bounds the network call only. The
+  database reads before it (the decision model, its key, address and
+  budget) run on the turn's own connection and are not counted, so a slow
+  database still slows the turn.
+- Auto writes a decision's usage and audit event in the background. If the
+  process stops before that write commits, they are lost.
 
 ## Letting people connect their Microsoft or Google account
 
@@ -984,7 +989,8 @@ connections themselves.
     the decision model on the turn's own connection, and its 4 s / 1.5 s cap
     now bounds only the network call. The usage and audit event of every
     decision are written in a short session of their own that commits at
-    once, so a turn that fails afterwards no longer loses them. A call Auto
+    once, so a turn that fails afterwards no longer loses them; for Auto
+    that write runs in the background, and the turn does not wait for it. A call Auto
     cuts off is now audited as timed out (still not metered).
   - **The decision LLM step forces its tool call** (`tool_choice`) where the
     provider supports it. Answers without it are counted as
