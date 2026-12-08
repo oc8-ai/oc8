@@ -351,6 +351,19 @@ def _refused_param(text: str) -> str | None:
     return param if isinstance(param, str) and param else None
 
 
+def tool_choice_refused(exc: Exception) -> bool:
+    """`exc` is a provider's refusal of `tool_choice` itself (any API)."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    if exc.response.status_code not in _PARAM_REFUSAL_STATUSES:
+        return False
+    try:
+        text = exc.response.text
+    except Exception:
+        text = str(exc).split(": ", 1)[-1]
+    return _tool_choice_refused(text)
+
+
 def _tool_choice_refused(text: str) -> bool:
     """The provider refused `tool_choice` itself: its error names it as the
     parameter, or (without one) says so in so many words."""

@@ -112,14 +112,56 @@ def test_anthropic_never_forces_a_tool_while_thinking() -> None:
     assert "tool_choice" not in payload
 
 
-def test_the_responses_payloads_name_the_tool() -> None:
+def test_openais_responses_payload_names_the_tool() -> None:
     expected = {"type": "function", "name": "submit_decisions"}
     assert _responses_payload(_req("openai", "gpt-6.2-sol"))["tool_choice"] == expected
-    req = _req("chatgpt_subscription", "gpt-5")
-    assert build_responses_payload(req)["tool_choice"] == expected
-    # Without a choice the subscription keeps its "auto".
-    plain = _req("chatgpt_subscription", "gpt-5", tool_choice=None)
-    assert build_responses_payload(plain)["tool_choice"] == "auto"
+
+
+def test_the_chatgpt_subscription_keeps_auto() -> None:
+    # Never tried live with a named choice: it stays on "auto".
+    assert build_responses_payload(_req("chatgpt_subscription", "gpt-5"))["tool_choice"] == "auto"
+
+
+async def test_openais_responses_call_is_asked_again_with_auto_when_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+    ok = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "x"}]}]}
+
+    async def fake_post(
+        self: httpx.AsyncClient, url: str, json: Any = None, **kw: Any
+    ) -> httpx.Response:
+        sent.append(json)
+        request = httpx.Request("POST", url)
+        if len(sent) == 1:
+            body = {"error": {"message": "Invalid value.", "param": "tool_choice"}}
+            return httpx.Response(400, json=body, request=request)
+        return httpx.Response(200, json=ok, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    adapter = OpenAIAdapter(api_key="sk-test")
+    result = await adapter._complete_responses(_req("openai", "gpt-6.2-sol"))
+    assert result.text == "x"
+    assert sent[0]["tool_choice"] == {"type": "function", "name": "submit_decisions"}
+    assert sent[1]["tool_choice"] == "auto"
+
+
+async def test_openais_responses_call_is_not_retried_for_an_unrelated_400(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def fake_post(
+        self: httpx.AsyncClient, url: str, json: Any = None, **kw: Any
+    ) -> httpx.Response:
+        sent.append(json)
+        body = {"error": {"message": "input is empty", "param": "input"}}
+        return httpx.Response(400, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    with pytest.raises(httpx.HTTPStatusError):
+        await OpenAIAdapter(api_key="sk-test")._complete_responses(_req("openai", "gpt-6.2-sol"))
+    assert len(sent) == 1
 
 
 def test_ollama_has_no_equivalent_and_ignores_it() -> None:
