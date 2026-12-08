@@ -299,9 +299,13 @@ def test_ends_with_on_an_address_needs_a_label_boundary() -> None:
     assert outcome(firma("auto", value="firma.de"), present("x@evil.com")) == "no_match"
 
 
-def test_contains_on_an_address_does_not_loosen_without_an_at() -> None:
+def test_contains_on_an_address_never_loosens() -> None:
     assert outcome(firma("auto", "contains", "firma"), present("x@firma.evil.com")) == "doubt"
-    assert outcome(firma("auto", "contains", "@firma.de"), present("x@firma.de")) == "match"
+    assert outcome(firma("auto", "contains", "@firma"), present("x@firma.evil.com")) == "doubt"
+    assert outcome(firma("auto", "contains", "@firma"), present("a@firma.de")) == "doubt"
+    assert outcome(firma("auto", "contains", "@firma.de"), present("x@firma.de")) == "doubt"
+    assert outcome(firma("never", "contains", "evil"), present("x@evil.com")) == "match"
+    assert outcome(firma("never", "contains", "evil"), present("x@firma.de")) == "no_match"
     tight = firma("never", "contains", "gmail")
     assert outcome(tight, present("x@gmail.com")) == "match"
 

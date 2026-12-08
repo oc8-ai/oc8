@@ -13,8 +13,8 @@ means for the rule. A field that does not apply to the call is `no_match`.
   addresses, compared ASCII-lowercased in the form the mailer delivers.
   Anything that does not parse as plain addresses is doubt. On an address,
   `ends_with` matches on a label boundary only (a value starting with `@`
-  or `.`, or the label before it ends there), and a loosening `contains`
-  needs a value starting with `@`; otherwise it is doubt.
+  or `.`, or the label before it ends there; otherwise doubt), and a
+  loosening `contains` is always doubt: a partial match never loosens.
 - A choice compares numbers with numbers (`1.0` is `1`) and text with text;
   a mix is doubt.
 - A date accepts ISO strings. An aware datetime is read in the tenant's
@@ -238,8 +238,8 @@ def _address_compare(cond: RuleCondition, x: _Address, loosens: bool) -> bool:
             return True
         raise _Doubt  # ends inside a label: "evilfirma.de" for "firma.de"
     if op == "contains":
-        if loosens and not v.startswith("@"):
-            raise _Doubt
+        if loosens:
+            raise _Doubt  # a partial address match never loosens
         return v in x
     raise _Doubt
 
