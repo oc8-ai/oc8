@@ -1390,10 +1390,11 @@ function ConversationBody(props: ConversationProps) {
         ref={composerArea}
         className={cn(
           "relative mx-auto w-full max-w-[47.5rem]",
-          // Clear of the home indicator and, on iOS, the keyboard.
+          // Clear of the home indicator and, on iOS, the keyboard. With a phone's
+          // keyboard open the shell zeroes --composer-pad (lib/mobile-shell.ts).
           full
-            ? "px-4 pb-[calc(1rem+var(--bottom-inset,0px))] md:px-6"
-            : "px-3 pb-[calc(0.75rem+var(--bottom-inset,0px))]",
+            ? "px-4 pb-[calc(var(--composer-pad,1rem)+var(--bottom-inset,0px))] md:px-6"
+            : "px-3 pb-[calc(var(--composer-pad,0.75rem)+var(--bottom-inset,0px))]",
         )}
       >
         {!atBottom && (

@@ -53,6 +53,7 @@ import { InstallHint } from "@/components/install-hint";
 import { PushEnableCard } from "@/components/push-enable-card";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
 import {
+  MOBILE_KEYBOARD_BOTTOM_INSET,
   MOBILE_TAB_BAR_BOTTOM_INSET,
   MOBILE_TAB_BAR_PADDING,
   useMobileTabBarVisible,
@@ -1152,6 +1153,8 @@ export function AppShell() {
               // fills the height ends above it, and its composer counts only the
               // keyboard beyond that.
               tabBarVisible && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
+              // The bar stepped aside for the keyboard: the composer rests on it.
+              showsTabBar && !tabBarVisible && MOBILE_KEYBOARD_BOTTOM_INSET,
             )}
           >
             <header

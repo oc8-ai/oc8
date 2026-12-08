@@ -343,13 +343,19 @@ describe("AppShell tab bar on phones", () => {
     await waitFor(() => expect(tabBar()).not.toBeInTheDocument());
     const column = screen.getByRole("main").parentElement!;
     expect(column).not.toHaveClass(room);
-    expect(column.className).not.toContain("--bottom-inset");
+    // Not the bar's inset: only the keyboard's, without the safe area it covers.
+    expect(column.className).not.toContain("-3.5rem");
+    expect(column).toHaveClass(
+      "[--bottom-inset:var(--keyboard-inset,0px)]",
+      "[--composer-pad:0px]",
+    );
     // The floating Copilot does not come back for the keyboard's sake.
     expect(dock()).not.toBeInTheDocument();
     vv.height = 844;
     act(() => listeners.forEach((fn) => fn()));
     await waitFor(() => expect(tabBar()).toBeInTheDocument());
     expect(screen.getByRole("main").parentElement).toHaveClass(room);
+    expect(screen.getByRole("main").parentElement).not.toHaveClass("[--composer-pad:0px]");
     Reflect.deleteProperty(window, "visualViewport");
   });
 
