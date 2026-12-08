@@ -274,7 +274,7 @@ export function CopilotPage({
   const mobile = useIsMobile();
   // Agent ideas for this tenant's systems first (Copilot Agent Builder §3.6),
   // then the Copilot's own ways in.
-  const { data: me } = useAuth();
+  const { data: me, isPending: authPending } = useAuth();
   const { lang } = useLang();
   const { data: ideas = [] } = useAgentIdeas(may("copilot:use"));
   if (!may("copilot:use")) return null; // nav is the main gate; defense in depth
@@ -299,6 +299,7 @@ export function CopilotPage({
       emptyState={
         <CopilotGreeting
           displayName={me?.displayName}
+          ready={!authPending}
           avatarState={mascotState(profile?.status ?? "ready")}
         />
       }

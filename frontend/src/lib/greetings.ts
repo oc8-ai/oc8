@@ -66,7 +66,7 @@ const TITLES: Record<Window | Special, readonly Pair[]> = {
     ["One more push before the weekend", "Noch ein Endspurt vor dem Wochenende"],
   ],
   weekend: [
-    ["Enjoying the weekend, {name}?", "Schönes Wochenende, {name}"],
+    ["Enjoying the weekend, {name}?", "Genießt du das Wochenende, {name}?"],
     ["Weekend mode, {name}", "Wochenend-Modus, {name}"],
     ["A relaxed weekend", "Ein entspanntes Wochenende"],
     ["Working on a weekend? I'm here", "Auch am Wochenende dabei? Ich bin da"],
@@ -125,7 +125,7 @@ export function pickGreeting(
   if (day === 5 && window === "afternoon") pairs.push(...TITLES.fridayAfternoon);
   if (day === 0 || day === 6) pairs.push(...TITLES.weekend);
 
-  const render = (text: string) => (name ? text.replace("{name}", name) : text);
+  const render = (text: string) => (name ? text.replace("{name}", () => name) : text);
   // A title that needs a name is never picked without one.
   let titles = pairs.map((p) => p[index]).filter((text) => name || !text.includes("{name}"));
   const fresh = titles.filter((text) => render(text) !== opts.previous);

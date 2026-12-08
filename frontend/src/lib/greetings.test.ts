@@ -105,6 +105,13 @@ describe("pickGreeting", () => {
   });
 });
 
+describe("name substitution", () => {
+  it("inserts the name literally, even with replacement patterns in it", () => {
+    const en = pickGreeting(at(WED, 8), { lang: "en", firstName: "A$&B", random: () => 0 });
+    expect(en.title).toBe("Good morning, A$&B");
+  });
+});
+
 describe("firstNameOf", () => {
   it("takes the first word and refuses email addresses", () => {
     expect(firstNameOf("Justin Mester")).toBe("Justin");

@@ -15,9 +15,13 @@ const LAST_KEY = "oc8-last-greeting";
  */
 export function CopilotGreeting({
   displayName,
+  ready = true,
   avatarState,
 }: {
   displayName?: string | null;
+  /** False while the signed-in user is still loading: the pick waits, so it
+   *  is made once and does not fade twice when the name arrives. */
+  ready?: boolean;
   avatarState: React.ComponentProps<typeof CopilotAvatar>["state"];
 }) {
   const { lang } = useLang();
@@ -25,6 +29,7 @@ export function CopilotGreeting({
   const [greeting, setGreeting] = useState<{ title: string; line: string } | null>(null);
 
   useEffect(() => {
+    if (!ready) return;
     let previous: string | undefined;
     try {
       previous = window.sessionStorage.getItem(LAST_KEY) ?? undefined;
@@ -42,7 +47,7 @@ export function CopilotGreeting({
     } catch {
       /* ignore */
     }
-  }, [firstName, lang]);
+  }, [ready, firstName, lang]);
 
   return (
     <div className="flex min-h-[45dvh] flex-col items-center justify-center gap-4 px-2 py-6 text-center md:min-h-0 md:pt-12">
