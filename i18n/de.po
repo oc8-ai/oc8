@@ -1122,6 +1122,9 @@ msgstr "Auto"
 msgid "Auto (department lead)"
 msgstr "Automatisch (Abteilungsleiter)"
 
+msgid "Auto mode: how demanding a message is"
+msgstr ""
+
 msgid "Auto router"
 msgstr "Auto-Router"
 
@@ -2218,6 +2221,11 @@ msgid "Could not save speech."
 msgstr "Konnte nicht gespeichert werden."
 
 #, fuzzy
+#| msgid "Could not save the endpoints."
+msgid "Could not save the decision thresholds."
+msgstr "Die Endpunkte konnten nicht gespeichert werden."
+
+#, fuzzy
 #| msgid "Could not save the preset."
 msgid "Could not save the default budget."
 msgstr "Preset konnte nicht gespeichert werden."
@@ -2695,6 +2703,16 @@ msgstr "Entscheidung"
 
 msgid "Decision"
 msgstr "Entscheidung"
+
+#, fuzzy
+#| msgid "Action on threshold"
+msgid "Decision thresholds"
+msgstr "Aktion bei Schwelle"
+
+#, fuzzy
+#| msgid "Action on threshold"
+msgid "Decision thresholds saved"
+msgstr "Aktion bei Schwelle"
 
 msgid "Decisions and questions waiting on you."
 msgstr "Entscheidungen und Rückfragen, die auf dich warten."
@@ -3872,6 +3890,9 @@ msgstr "Wie soll ich bei Chats in diesem Projekt vorgehen?"
 
 msgid "How should this base get content?"
 msgstr "Wie soll diese Basis Inhalt bekommen?"
+
+msgid "How sure a decision must be to count. Below it, a trigger condition is asked again of the agent's model, and Auto uses its keyword rules. Leave a field empty for the default."
+msgstr ""
 
 msgid "How this connection is listed. Empty: the app's name."
 msgstr ""
@@ -6586,6 +6607,11 @@ msgstr ""
 msgid "Reset to shipped version?"
 msgstr ""
 
+#, fuzzy
+#| msgid "Runtime reset to the built-in default"
+msgid "Reset to the default"
+msgstr "Runtime auf Standard zurückgesetzt"
+
 msgid "Reset to the shipped version"
 msgstr ""
 
@@ -8954,6 +8980,11 @@ msgid "Trigger & review"
 msgstr "Quelle entfernt"
 
 #, fuzzy
+#| msgid "Connections"
+msgid "Trigger conditions"
+msgstr "Verbindungen"
+
+#, fuzzy
 #| msgid "Source removed"
 msgid "Trigger removed"
 msgstr "Quelle entfernt"
@@ -9157,6 +9188,9 @@ msgstr "USD pro 1 Mio. Token — vom Plattformbetreiber gepflegt"
 #| msgid "Save your backup codes"
 msgid "Use a backup code"
 msgstr "Speicher deine Backup-Codes"
+
+msgid "Use a value from 0.5 to 0.99."
+msgstr ""
 
 msgid "Use as test case"
 msgstr ""

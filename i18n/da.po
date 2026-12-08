@@ -1168,6 +1168,9 @@ msgstr ""
 msgid "Auto (department lead)"
 msgstr "Auto (afdelingsleder)"
 
+msgid "Auto mode: how demanding a message is"
+msgstr ""
+
 msgid "Auto router"
 msgstr ""
 
@@ -2373,6 +2376,11 @@ msgstr "Kunne ikke gemme."
 
 #, fuzzy
 #| msgid "Could not save the preset."
+msgid "Could not save the decision thresholds."
+msgstr "Kunne ikke gemme preset."
+
+#, fuzzy
+#| msgid "Could not save the preset."
 msgid "Could not save the default budget."
 msgstr "Kunne ikke gemme preset."
 
@@ -2877,6 +2885,16 @@ msgstr "Beslutning"
 
 msgid "Decision"
 msgstr "Beslutning"
+
+#, fuzzy
+#| msgid "Action on threshold"
+msgid "Decision thresholds"
+msgstr "Handling ved tærskel"
+
+#, fuzzy
+#| msgid "Action on threshold"
+msgid "Decision thresholds saved"
+msgstr "Handling ved tærskel"
 
 msgid "Decisions and questions waiting on you."
 msgstr "Beslutninger og spørgsmål, der venter på dig."
@@ -4123,6 +4141,9 @@ msgid "How should I work on chats in this project?"
 msgstr ""
 
 msgid "How should this base get content?"
+msgstr ""
+
+msgid "How sure a decision must be to count. Below it, a trigger condition is asked again of the agent's model, and Auto uses its keyword rules. Leave a field empty for the default."
 msgstr ""
 
 msgid "How this connection is listed. Empty: the app's name."
@@ -6964,6 +6985,11 @@ msgstr ""
 msgid "Reset to shipped version?"
 msgstr ""
 
+#, fuzzy
+#| msgid "Runtime reset to the built-in default"
+msgid "Reset to the default"
+msgstr "Runtime nulstillet til den indbyggede standard"
+
 msgid "Reset to the shipped version"
 msgstr ""
 
@@ -9452,6 +9478,11 @@ msgid "Trigger & review"
 msgstr "Kilde fjernet"
 
 #, fuzzy
+#| msgid "Connection"
+msgid "Trigger conditions"
+msgstr "Forbindelse"
+
+#, fuzzy
 #| msgid "Source removed"
 msgid "Trigger removed"
 msgstr "Kilde fjernet"
@@ -9663,6 +9694,9 @@ msgstr "USD pr. 1 mio. tokens — redigerbar"
 #| msgid "Save your backup codes"
 msgid "Use a backup code"
 msgstr "Gem Deres backupkoder"
+
+msgid "Use a value from 0.5 to 0.99."
+msgstr ""
 
 msgid "Use as test case"
 msgstr ""
