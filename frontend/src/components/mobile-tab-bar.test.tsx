@@ -1,6 +1,7 @@
-// On phones a bottom tab bar reaches the four things done on the go: the
-// Copilot, the approvals waiting, the runs, and the full menu (the drawer).
-import { fireEvent, render, screen, within } from "@testing-library/react";
+// On phones a bottom tab bar reaches the three things done on the go: the
+// Copilot, the approvals waiting and the runs. The full menu (the drawer) is
+// the header's button, so the bar has no tab for it.
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -83,7 +84,7 @@ describe("MobileTabBar", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows the four tabs", () => {
+  it("shows the three tabs and no Menu tab", () => {
     renderBar(0);
     const bar = screen.getByRole("navigation");
     expect(within(bar).getByRole("link", { name: "Copilot" })).toHaveAttribute("href", "/copilot");
@@ -92,8 +93,9 @@ describe("MobileTabBar", () => {
       "/approvals",
     );
     expect(within(bar).getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/activity");
-    expect(within(bar).getByRole("button", { name: "Menu" })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-4");
+    expect(within(bar).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(bar).getAllByRole("link")).toHaveLength(3);
+    expect(bar).toHaveClass("grid-cols-3");
   });
 
   it("leaves out the Copilot tab when the caller may not use it", () => {
@@ -101,7 +103,7 @@ describe("MobileTabBar", () => {
     const bar = screen.getByRole("navigation");
     expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-3");
+    expect(bar).toHaveClass("grid-cols-2");
   });
 
   it("leaves out the Runs tab when the caller may not see runs", () => {
@@ -109,22 +111,14 @@ describe("MobileTabBar", () => {
     const bar = screen.getByRole("navigation");
     expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-3");
-  });
-
-  it("always keeps Approvals and Menu", () => {
-    renderBar(0, vi.fn(), { showsCopilot: false, showsRuns: false });
-    const bar = screen.getByRole("navigation");
-    expect(within(bar).getByRole("link", { name: "Approvals" })).toBeInTheDocument();
-    expect(within(bar).getByRole("button", { name: "Menu" })).toBeInTheDocument();
     expect(bar).toHaveClass("grid-cols-2");
   });
 
-  it("says the menu tab opens a dialog and whether it is open", () => {
-    renderBar(0, vi.fn(), { navOpen: true });
-    const menu = screen.getByRole("button", { name: "Menu" });
-    expect(menu).toHaveAttribute("aria-haspopup", "dialog");
-    expect(menu).toHaveAttribute("aria-expanded", "true");
+  it("always keeps Approvals", () => {
+    renderBar(0, vi.fn(), { showsCopilot: false, showsRuns: false });
+    const bar = screen.getByRole("navigation");
+    expect(within(bar).getByRole("link", { name: "Approvals" })).toBeInTheDocument();
+    expect(bar).toHaveClass("grid-cols-1");
   });
 
   it("marks the current tab and no other", () => {
@@ -225,10 +219,27 @@ describe("MobileTabBar", () => {
     expect(within(tab).queryByText("0")).not.toBeInTheDocument();
   });
 
-  it("opens the navigation drawer from the menu tab", () => {
-    const openNav = renderBar(0);
-    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    expect(openNav).toHaveBeenCalledTimes(1);
+  it("is not shown while the on-screen keyboard is open, and returns after", async () => {
+    const listeners = new Map<string, () => void>();
+    const vv = {
+      width: 390,
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: (t: string, fn: () => void) => listeners.set(t, fn),
+      removeEventListener: (t: string) => listeners.delete(t),
+    };
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(844);
+    Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
+    renderBar(2);
+    expect(screen.getByRole("navigation")).toBeInTheDocument();
+    vv.height = 508;
+    listeners.get("resize")?.();
+    await waitFor(() => expect(screen.queryByRole("navigation")).not.toBeInTheDocument());
+    vv.height = 844;
+    listeners.get("resize")?.();
+    await waitFor(() => expect(screen.getByRole("navigation")).toBeInTheDocument());
+    Reflect.deleteProperty(window, "visualViewport");
   });
 
   it("is not shown when oc8 runs inside a frame", () => {
@@ -267,6 +278,6 @@ describe("MobileTabBar in German", () => {
     expect(await screen.findByRole("link", { name: "Freigaben" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Copilot" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Läufe" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Menü" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Menü" })).not.toBeInTheDocument();
   });
 });

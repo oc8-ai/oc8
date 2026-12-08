@@ -39,6 +39,52 @@ test("the composer ends on screen, above the tab bar", async ({ page }) => {
   ).toBe(true);
 });
 
+test("the composer is one calm line until it is used, with three tabs below", async ({ page }) => {
+  await page.goto("/copilot");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await expect(message).toBeVisible();
+  const plus = page.getByRole("button", { name: /Add files or context/ });
+  await expect(plus).toHaveCount(0);
+  // The whole composer card: one line, send beside it.
+  const card = message.locator("xpath=..");
+  await expect.poll(async () => (await card.boundingBox())!.height).toBeLessThanOrEqual(64);
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+
+  const tabs = page.getByRole("navigation", { name: "Tabs" });
+  await expect(tabs.getByRole("link")).toHaveCount(3);
+  await expect(tabs.getByRole("button")).toHaveCount(0);
+
+  // A tap on the line opens it: every control is one focus away.
+  await message.click();
+  await expect(plus).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Model:/ })).toBeVisible();
+  // Using a control does not close it again.
+  await plus.click();
+  await page.keyboard.press("Escape");
+  await expect(plus).toBeVisible();
+  // Leaving with nothing written folds it back.
+  await page.getByRole("banner").click({ position: { x: 200, y: 30 } });
+  await expect(plus).toHaveCount(0);
+});
+
+test("the tab bar steps aside while the keyboard is open", async ({ page }) => {
+  await page.goto("/copilot");
+  const message = page.getByRole("textbox", { name: "Message" });
+  const tabs = page.getByRole("navigation", { name: "Tabs" });
+  await expect(tabs).toBeVisible();
+  await message.click();
+  // Android-style keyboard: the layout viewport shrinks (interactive-widget
+  // resizes-content) while a field has focus.
+  await page.setViewportSize({ width: 390, height: 480 });
+  await expect(tabs).toHaveCount(0);
+  const send = page.getByRole("button", { name: "Send" });
+  const box = (await send.boundingBox())!;
+  // The composer sits on the bottom edge, not above an empty bar's room.
+  expect(480 - (box.y + box.height)).toBeLessThan(40);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(tabs).toBeVisible();
+});
+
 test("typing does not zoom: the composer is at least 16px", async ({ page }) => {
   await page.goto("/copilot");
   const message = page.getByRole("textbox", { name: "Message" });

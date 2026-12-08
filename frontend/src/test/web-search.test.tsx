@@ -178,21 +178,11 @@ describe("the composer's Web switch", () => {
     expect(send.mock.calls[0][0]).not.toHaveProperty("web");
   });
 
-  it("is off by default and sends no web flag", async () => {
+  it("is on by default and sends web: true", async () => {
     mountChat();
     const toggle = await screen.findByRole("button", { name: "Web" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect(toggle).toHaveAttribute("title", "Search the web for this message");
-    type("hello");
-    await waitFor(() => expect(send).toHaveBeenCalled());
-    expect(send.mock.calls[0][0]).not.toHaveProperty("web");
-  });
-
-  it("sends web: true once switched on, and remembers the choice", async () => {
-    const first = mountChat();
-    fireEvent.click(await screen.findByRole("button", { name: "Web" }));
-    expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute("aria-pressed", "true");
-    expect(window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY)).toBe("1");
     type("what's new today?");
     await waitFor(() => expect(send).toHaveBeenCalled());
     expect(send.mock.calls[0][0]).toEqual({
@@ -201,12 +191,21 @@ describe("the composer's Web switch", () => {
       contextRefs: [],
       web: true,
     });
+  });
+
+  it("sends no web flag once switched off, and remembers the choice", async () => {
+    const first = mountChat();
+    fireEvent.click(await screen.findByRole("button", { name: "Web" }));
+    expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute("aria-pressed", "false");
+    expect(window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY)).toBe("0");
+    type("hello");
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(send.mock.calls[0][0]).not.toHaveProperty("web");
     first.unmount();
-    // A new visit in the same browser starts with it on.
+    // A new visit in the same browser starts with it off.
     mountChat();
-    expect(await screen.findByRole("button", { name: "Web" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Web" })).toHaveAttribute("aria-pressed", "false"),
     );
   });
 
@@ -241,6 +240,7 @@ describe("the composer's Web switch", () => {
   });
 
   it("sends nothing about the web when switched off for a regenerate", async () => {
+    window.localStorage.setItem(WEB_CHOICE_STORAGE_KEY, "0");
     const post = vi
       .spyOn(api, "post")
       .mockResolvedValue({ runId: "r2", replyToId: "u1", state: "queued" });
@@ -263,9 +263,9 @@ describe("the composer's Web switch", () => {
     });
     mountChat();
     const toggle = await screen.findByRole("button", { name: "Web" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
 });
 

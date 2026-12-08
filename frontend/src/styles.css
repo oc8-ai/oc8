@@ -1055,3 +1055,20 @@
     font-size: max(16px, 1em);
   }
 }
+
+/* The phone composer's controls when it opens from its one idle line. */
+@keyframes oc8-composer-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@utility composer-reveal {
+  animation: oc8-composer-reveal 200ms ease-out both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}

@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
-import { Activity, Menu, ShieldCheck, Sparkles } from "lucide-react";
-import { useMobileNav } from "@/components/mobile-nav-context";
+import { Activity, ShieldCheck, Sparkles } from "lucide-react";
 import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
-import { activeMobileTab, useShowsMobileTabBar, type MobileTab } from "@/lib/mobile-shell";
+import { activeMobileTab, useMobileTabBarVisible, type MobileTab } from "@/lib/mobile-shell";
 import { cn } from "@/lib/utils";
 
 const tabClass =
   "group flex h-14 min-w-0 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors";
 
-// Literal classes, so Tailwind sees them. Approvals and Menu always show.
-const columns: Record<number, string> = { 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4" };
+// Literal classes, so Tailwind sees them. Approvals always shows.
+const columns: Record<number, string> = { 1: "grid-cols-1", 2: "grid-cols-2", 3: "grid-cols-3" };
 
 const iconClass =
   "inline-flex transition-transform duration-100 group-active:scale-90 motion-reduce:group-active:scale-100";
@@ -51,7 +50,8 @@ function TabIcon({ springing, children }: { springing: boolean; children: ReactN
   return <span className={cn(iconClass, springing && "tab-spring")}>{children}</span>;
 }
 
-/** The phone's bottom tab bar: Copilot · Approvals · Runs · Menu. A tab whose
+/** The phone's bottom tab bar: Copilot · Approvals · Runs (the menu is the header's
+ *  button). A tab whose
  *  sidebar entry the caller is not shown is left out (`showsCopilot`,
  *  `showsRuns`), so no tab leads to a page the caller cannot use. */
 export function MobileTabBar({
@@ -68,9 +68,9 @@ export function MobileTabBar({
   showsRuns: boolean;
 }) {
   const t = useT();
-  const { openNav, navOpen } = useMobileNav();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const shows = useShowsMobileTabBar();
+  // Out of the way while the on-screen keyboard is open.
+  const shows = useMobileTabBarVisible();
   const active = activeMobileTab(pathname);
   // The tab that became current since the bar mounted: its icon springs.
   const previousActive = useRef(active);
@@ -88,7 +88,7 @@ export function MobileTabBar({
   // Set here rather than left to the router, so the lit tab and `aria-current`
   // follow the one rule `activeMobileTab` states.
   const current = (tab: MobileTab) => (active === tab ? ("page" as const) : undefined);
-  const count = 2 + Number(showsCopilot) + Number(showsRuns);
+  const count = 1 + Number(showsCopilot) + Number(showsRuns);
 
   return (
     <nav
@@ -138,21 +138,6 @@ export function MobileTabBar({
           <span>{t("Runs", "Läufe")}</span>
         </Link>
       )}
-      <button
-        type="button"
-        onClick={() => {
-          tapHaptic();
-          openNav();
-        }}
-        aria-haspopup="dialog"
-        aria-expanded={navOpen}
-        className={cn(tabClass, "text-muted-foreground hover:text-foreground")}
-      >
-        <TabIcon springing={false}>
-          <Menu className="h-5 w-5" />
-        </TabIcon>
-        <span>{t("Menu", "Menü")}</span>
-      </button>
     </nav>
   );
 }

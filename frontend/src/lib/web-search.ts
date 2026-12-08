@@ -3,7 +3,7 @@
 // browser), and the tenant's provider setting (GET/PUT /settings/web-search).
 // The switch is the Copilot's chat alone: any other agent searches by its own
 // setting (agent-web-search-panel.tsx), on every run.
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
@@ -55,18 +55,24 @@ export function useWebSearchAvailable(enabled = true): boolean {
   return useWebSearchAvailability(enabled).available;
 }
 
-function readChoice(): boolean {
+/** The stored choice: on unless the person switched it off ("0"). */
+function readStoredChoice(): boolean {
   try {
-    return window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY) === "1";
+    return window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY) !== "0";
   } catch {
-    return false; // private window, blocked storage: off, as by default
+    return true; // private window, blocked storage: on, as by default
   }
 }
 
-/** The composer's "Web" switch: off by default, and the person's last
- *  choice in this browser after that. */
+/** The composer's "Web" switch: on by default, and the person's last choice in
+ *  this browser after that. The server and the first client render both show
+ *  the default; the stored choice is applied right after mount, so hydration
+ *  never differs. */
 export function useWebChoice(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(readChoice);
+  const [on, setOn] = useState(true);
+  useEffect(() => {
+    setOn(readStoredChoice());
+  }, []);
   const set = useCallback((next: boolean) => {
     setOn(next);
     try {

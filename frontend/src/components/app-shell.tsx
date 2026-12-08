@@ -55,6 +55,7 @@ import { MobileTabBar } from "@/components/mobile-tab-bar";
 import {
   MOBILE_TAB_BAR_BOTTOM_INSET,
   MOBILE_TAB_BAR_PADDING,
+  useMobileTabBarVisible,
   useShowsMobileTabBar,
 } from "@/lib/mobile-shell";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -970,6 +971,8 @@ export function AppShell() {
   // Phones get a bottom tab bar (not inside a frame); its Copilot tab replaces
   // the floating Copilot there.
   const showsTabBar = useShowsMobileTabBar();
+  // Not while the keyboard is open: the bar is gone then, and so is its room.
+  const tabBarVisible = useMobileTabBarVisible();
   // The floating Copilot: not where the page is a chat already, and only for
   // members who may use it (the dock itself checks the same permission).
   const showsDock =
@@ -1148,7 +1151,7 @@ export function AppShell() {
               // Room for the fixed tab bar, so no page ends under it; a page that
               // fills the height ends above it, and its composer counts only the
               // keyboard beyond that.
-              showsTabBar && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
+              tabBarVisible && [MOBILE_TAB_BAR_PADDING, MOBILE_TAB_BAR_BOTTOM_INSET],
             )}
           >
             <header
