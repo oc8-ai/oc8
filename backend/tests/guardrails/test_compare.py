@@ -49,6 +49,7 @@ def present(value: Any) -> FieldValue:
 
 
 def outcome(c: RuleCondition, fv: FieldValue, **kw: Any) -> str:
+    kw.setdefault("loosens", c.then == "auto")
     return condition_outcome(c, fv, today=TODAY, **kw)
 
 
@@ -88,9 +89,11 @@ def test_more_ops(op: Op, value: Any, actual: Any, expected: str) -> None:
     assert outcome(cond(op, value), present(actual)) == expected
 
 
-def test_today_comes_from_the_caller() -> None:
+def test_today_and_loosens_come_from_the_caller() -> None:
     with pytest.raises(TypeError):
-        condition_outcome(cond("within_days", 2), present("2026-12-09"))  # type: ignore[call-arg]
+        condition_outcome(cond("within_days", 2), present("2026-12-09"), loosens=False)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        condition_outcome(cond("within_days", 2), present("2026-12-09"), today=TODAY)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize(
@@ -271,3 +274,62 @@ def test_euro_amounts_compare_to_the_cent() -> None:
     assert outcome(eur("lt", 5000), present(4999.996)) == "no_match"
     assert outcome(eur("eq", 19.99), present(0.1 * 199.9)) == "match"
     assert outcome(eur("between", [10, 20]), present(20.001)) == "match"
+
+
+# --- loosening comes from the evaluator ---------------------------------------
+
+
+def test_loosens_decides_all_or_any_whatever_then_says() -> None:
+    # "approval" under a "never" base loosens: every element must match.
+    c = cond("ends_with", "@firma.de", type="text", then="approval")
+    for actual in ("a@firma.de, x@evil.com", ["a@firma.de", "x@evil.com"]):
+        assert outcome(c, present(actual), loosens=True) == "no_match"
+        assert outcome(c, present(actual), loosens=False) == "match"
+
+
+# --- label boundaries and contains on addresses -------------------------------
+
+
+def test_ends_with_on_an_address_needs_a_label_boundary() -> None:
+    assert outcome(firma("auto", value="firma.de"), present("x@evilfirma.de")) == "doubt"
+    assert outcome(firma("auto", value="firma.de"), present("x@firma.de")) == "match"
+    assert outcome(firma("auto", value="firma.de"), present("x@sub.firma.de")) == "match"
+    assert outcome(firma("auto", value=".firma.de"), present("x@sub.firma.de")) == "match"
+    assert outcome(firma("auto", value=".firma.de"), present("x@firma.de")) == "no_match"
+    assert outcome(firma("auto", value="firma.de"), present("x@evil.com")) == "no_match"
+
+
+def test_contains_on_an_address_does_not_loosen_without_an_at() -> None:
+    assert outcome(firma("auto", "contains", "firma"), present("x@firma.evil.com")) == "doubt"
+    assert outcome(firma("auto", "contains", "@firma.de"), present("x@firma.de")) == "match"
+    tight = firma("never", "contains", "gmail")
+    assert outcome(tight, present("x@gmail.com")) == "match"
+
+
+# --- addresses compare as the mailer delivers them ----------------------------
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        "x@evil.com\uff20firma.de",
+        "x@evil.com @firma.de",
+        "\u0430@firma.de",
+        "x@firm\u00e4.de",
+        "x@fi_rma.de",
+        "Stra\u00dfe@firma.de",
+    ],
+)
+def test_non_ascii_or_odd_addresses_are_doubt(actual: str) -> None:
+    assert outcome(firma("auto"), present(actual)) == "doubt", actual
+
+
+def test_an_idn_rule_never_loosens() -> None:
+    assert outcome(firma("auto", value="@firm\u00e4.de"), present("x@firm\u00e4.de")) == "doubt"
+    assert (
+        outcome(firma("auto", value="@firm\u00e4.de"), present("x@xn--firm-loa.de")) == "no_match"
+    )
+
+
+def test_euro_condition_value_rounds_to_the_cent() -> None:
+    assert outcome(eur("gte", 5000.004), present(4999.998)) == "match"

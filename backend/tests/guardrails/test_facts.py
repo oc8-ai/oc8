@@ -132,9 +132,9 @@ def test_capa_attribute_not_applicable_to_other_tool() -> None:
     assert got == FieldValue(True, True, "prod")
 
 
-def test_unknown_capa_key_is_not_applicable() -> None:
+def test_unknown_capa_key_is_doubt() -> None:
     ref = FieldRef(source="capa", key="nope")
-    assert value(facts([ref], {"nope": 1}), ref) == FieldValue(False, False, None)
+    assert value(facts([ref], {"nope": 1}), ref) == FieldValue(True, False, None)
 
 
 def test_list_mapping_keeps_unreadable_elements() -> None:
@@ -147,7 +147,7 @@ def test_unreadable_recipient_never_loosens() -> None:
     ref = FieldRef(source="arg", path="to.email")
     cond = RuleCondition(field=ref, type="text", op="ends_with", value="@firma.de", then="auto")
     got = value(facts([ref], {"to": [{"email": "a@firma.de"}, {"partner_id": 7}]}), ref)
-    assert condition_outcome(cond, got, today=dt.date(2026, 12, 8)) != "match"
+    assert condition_outcome(cond, got, today=dt.date(2026, 12, 8), loosens=True) != "match"
 
 
 def test_value_eur_is_rounded_to_cents() -> None:

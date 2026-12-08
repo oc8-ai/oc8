@@ -151,8 +151,9 @@ class _Candidate:
         return Verdict(self.state, self.source, rule_id=self.rule.id)
 
 
-#: How a condition reads the call; None ignores the condition (static view).
-_Judge = Callable[[RuleCondition], Outcome | None]
+#: How a condition reads the call, given whether a match would loosen its
+#: rule; None ignores the condition (static view).
+_Judge = Callable[[RuleCondition, bool], Outcome | None]
 
 
 def _base_source(rule: GuardrailRule) -> Source:
@@ -186,7 +187,9 @@ def _own(rule: GuardrailRule, effective: bool, judge: _Judge, *, risky: bool) ->
     if rule.scope.own_action is not None:
         state = stricter("approval", rule.state or "approval")
         return _Candidate(spec, False, state, rule, "doubt", floor=True)
-    outcomes = [(c, judge(c)) for c in rule.conditions]
+    outcomes = [
+        (c, judge(c, c.then is not None and _loosens(c.then, rule))) for c in rule.conditions
+    ]
     if not effective:
         if not _can_tighten(rule):
             return _Candidate(spec, False, "approval", rule, "strict")
@@ -313,9 +316,9 @@ def evaluate_rules(
     """The rules' verdict on one call; see the module docstring. `today` and
     `tz` are the tenant's date and timezone, for date conditions."""
 
-    def judge(cond: RuleCondition) -> Outcome:
+    def judge(cond: RuleCondition, loosens: bool) -> Outcome:
         fv = facts.values.get(field_key(cond.field), _DOUBT)
-        return condition_outcome(cond, fv, today=today, tz=tz)
+        return condition_outcome(cond, fv, today=today, loosens=loosens, tz=tz)
 
     return _resolve(
         gs,
@@ -347,7 +350,7 @@ def static_state(
         tool=tool,
         tier=tier,
         right=right,
-        judge=lambda _cond: None,
+        judge=lambda _cond, _loosens: None,
     )
 
 

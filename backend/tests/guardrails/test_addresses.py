@@ -1,0 +1,39 @@
+"""`oc8.guardrails.addresses`: addresses in the form the mailer delivers."""
+
+from __future__ import annotations
+
+import pytest
+
+from oc8.guardrails.addresses import ascii_lower, normalised_address, parse_addresses
+
+
+def test_ascii_lower_leaves_non_ascii_alone() -> None:
+    assert ascii_lower("ABCÄ") == "abcÄ"
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (" A@Firma.DE. ", "a@firma.de"),
+        ("a+tag@sub.firma.de", "a+tag@sub.firma.de"),
+        ("a@b@firma.de", None),
+        ("x@evil.com\uff20firma.de", None),
+        ("\u0430@firma.de", None),
+        ("x@fi_rma.de", None),
+        ("x@localhost", None),
+        ("@firma.de", None),
+        ("a b@firma.de", None),
+    ],
+)
+def test_normalised_address(raw: str, expected: str | None) -> None:
+    assert normalised_address(raw) == expected
+
+
+def test_parse_addresses() -> None:
+    assert parse_addresses("Jürgen <J@Firma.de>, b@firma.de; c@x.de") == [
+        "j@firma.de",
+        "b@firma.de",
+        "c@x.de",
+    ]
+    assert parse_addresses("Evil <x@evil.com> a@firma.de") is None
+    assert parse_addresses("") is None

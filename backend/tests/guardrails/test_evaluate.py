@@ -407,6 +407,15 @@ def test_doubt_on_a_negated_op_is_not_a_match() -> None:
     assert (v.state, v.source) == ("approval", "row")
 
 
+@pytest.mark.parametrize("to", ["a@firma.de, x@evil.com", ["a@firma.de", "x@evil.com"]])
+def test_a_loosening_approval_needs_every_recipient(to: Any) -> None:
+    gs = gset(
+        rule("a", ACTION, "never", conditions=[to_cond("ends_with", "@firma.de", "approval")])
+    )
+    assert run(gs, call(values={TO: FieldValue(True, True, to)})).state == "never"
+    assert run(gs, call(values={TO: FieldValue(True, True, ["a@firma.de"])})).state == "approval"
+
+
 def test_doubt_never_loosens_a_condition() -> None:
     # Loosening in doubt: no match.
     gs = gset(rule("a", ACTION, "approval", conditions=[value_cond("lte", 5000, "auto")]))
@@ -720,16 +729,26 @@ _SCOPES: list[dict[str, Any]] = [
 ]
 _COND_THEN: list[State] = ["auto", "approval", "never"]
 _BASICS: list[BasicSetting] = ["vorsichtig", "ausgewogen", "selbststaendig"]
-_VALUES: list[float | None] = [500, 50, None]
+_FIRMA = ["a@firma.de", "b@firma.de"]
+_EVIL = ["x@evil.com"]
+_MIXED = ["a@firma.de", "x@evil.com"]
+#: name -> (value_eur, recipients)
+_SCENARIOS: dict[str, tuple[float | None, list[str]]] = {
+    "hi": (500, _FIRMA),
+    "lo": (50, _FIRMA),
+    "none": (None, _FIRMA),
+    "evil": (500, _EVIL),
+    "mixed": (500, _MIXED),
+}
 
 
 def _variants() -> list[tuple[GuardrailRule, bool]]:
     out: list[tuple[GuardrailRule, bool]] = []
     n = 0
 
-    def add(r: dict[str, Any], state: State | None, **kw: Any) -> None:
+    def add(r: dict[str, Any], state: State | None, *, both: bool = True, **kw: Any) -> None:
         nonlocal n
-        for effective in (True, False):
+        for effective in (True, False) if both else (True,):
             n += 1
             out.append((rule(f"r{n}", r, state, **kw), effective))
 
@@ -741,6 +760,12 @@ def _variants() -> list[tuple[GuardrailRule, bool]]:
         # Inherit: a condition without `then`.
         add(scope, "approval", conditions=[value_cond("gt", 100, None)])
         add(scope, None, conditions=[value_cond("gt", 100, None)])
+    # A base state with a different `then`, on a number and on recipients.
+    for state, then in itertools.permutations(STATES, 2):
+        for scope in (ACTION, CONNECTION, OUTWARD):
+            add(scope, state, both=False, conditions=[value_cond("gt", 100, then)])
+        for scope in (ACTION, CONNECTION):
+            add(scope, state, both=False, conditions=[to_cond("ends_with", "@firma.de", then)])
     add(ACTION, "auto", risk_acknowledged=True)
     return out
 
@@ -753,11 +778,32 @@ def _can_tighten(r: GuardrailRule) -> bool:
     )
 
 
-def _own_never(r: GuardrailRule, value: float | None) -> bool:
-    # A `never` condition holds on a match and on doubt, in effect or not.
-    if r.state == "never":
-        return True
-    return any(c.then == "never" and (value is None or value > 100) for c in r.conditions)
+def _loosens(then: State, r: GuardrailRule) -> bool:
+    return then == "auto" or (r.state is not None and STATE_RANK[then] < STATE_RANK[r.state])
+
+
+def _outcome(c: Any, r: GuardrailRule, scenario: str) -> str:
+    value, to = _SCENARIOS[scenario]
+    if c.field.source == "capa":
+        return "doubt" if value is None else ("match" if value > 100 else "no_match")
+    hits = [a.endswith("@firma.de") for a in to]
+    loosening = c.then is not None and _loosens(c.then, r)
+    return "match" if (all(hits) if loosening else any(hits)) else "no_match"
+
+
+def _own_never(r: GuardrailRule, e: bool, scenario: str) -> bool:
+    """Whether the rule on its own says never, per the spec."""
+    outcomes = [(c, _outcome(c, r, scenario)) for c in r.conditions]
+    if not e:
+        return r.state == "never" or any(
+            c.then == "never" and o in ("match", "doubt") for c, o in outcomes
+        )
+    hits = [
+        c.then
+        for c, o in outcomes
+        if c.then is not None and (o == "match" or (o == "doubt" and not _loosens(c.then, r)))
+    ]
+    return "never" in hits if hits else r.state == "never"
 
 
 @pytest.mark.parametrize("basic", _BASICS)
@@ -766,6 +812,10 @@ def test_exhaustive_never_dominates(tier: RiskTier, basic: BasicSetting) -> None
     variants = _variants()
     right = "read" if tier == "read" else "modify"
     kinds = kinds_of(tier, right)
+    calls = {
+        name: call(tier, right=right, values={**money(value), TO: FieldValue(True, True, list(to))})
+        for name, (value, to) in _SCENARIOS.items()
+    }
     for (r1, e1), (r2, e2) in itertools.combinations(variants, 2):
         gs = gset(r1, r2, basic=basic)
         statuses = {r.id: ok(r) for r, e in ((r1, e1), (r2, e2)) if e}
@@ -774,13 +824,12 @@ def test_exhaustive_never_dominates(tier: RiskTier, basic: BasicSetting) -> None
             for r, e in ((r1, e1), (r2, e2))
             if rule_applies(r, connection="mail", tool="mail_send", kinds=kinds)
         ]
-        ranks: dict[float | None, int] = {}
-        for value in _VALUES:
-            facts = call(tier, right=right, values=money(value))
+        ranks: dict[str, int] = {}
+        for name, facts in calls.items():
             v = evaluate_rules(gs, statuses, facts, today=TODAY)
-            ranks[value] = STATE_RANK[v.state]
-            ctx = (r1, e1, r2, e2, value, v)
-            if any(_own_never(r, value) for r, _ in applicable):
+            ranks[name] = STATE_RANK[v.state]
+            ctx = (r1, e1, r2, e2, name, v)
+            if any(_own_never(r, e, name) for r, e in applicable):
                 assert v.state == "never", ctx
             for r, e in applicable:
                 if not e and _can_tighten(r):
@@ -794,5 +843,7 @@ def test_exhaustive_never_dominates(tier: RiskTier, basic: BasicSetting) -> None
                 r.risk_acknowledged and r.scope.tool and e for r, e in applicable
             ):
                 assert v.state != "auto", ctx
-        # Doubt is never looser than any value it could stand for.
-        assert ranks[None] >= max(ranks[500], ranks[50]), (r1, e1, r2, e2, ranks)
+        # Doubt is never looser than any value it could stand for, and a
+        # mixed recipient list never looser than either pure one.
+        assert ranks["none"] >= max(ranks["hi"], ranks["lo"]), (r1, e1, r2, e2, ranks)
+        assert ranks["mixed"] >= max(ranks["hi"], ranks["evil"]), (r1, e1, r2, e2, ranks)

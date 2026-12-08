@@ -8,10 +8,13 @@ means for the rule. A field that does not apply to the call is `no_match`.
 - An amount stays a number (a numeric string is read as one); a euro amount
   (`capa` `value_eur`) compares to the cent.
 - Text compares trimmed and case-insensitively. Text with an `@` is read as
-  addresses, the way the outward guard reads them (`oc8.agent.outward`):
-  display names dropped, trailing dots dropped, a comma- or
-  semicolon-separated string split into its addresses. Anything that does
-  not parse as addresses is doubt.
+  addresses (`oc8.guardrails.addresses`): display names and trailing dots
+  dropped, a comma- or semicolon-separated string split into its
+  addresses, compared ASCII-lowercased in the form the mailer delivers.
+  Anything that does not parse as plain addresses is doubt. On an address,
+  `ends_with` matches on a label boundary only (a value starting with `@`
+  or `.`, or the label before it ends there), and a loosening `contains`
+  needs a value starting with `@`; otherwise it is doubt.
 - A choice compares numbers with numbers (`1.0` is `1`) and text with text;
   a mix is doubt.
 - A date accepts ISO strings. An aware datetime is read in the tenant's
@@ -19,8 +22,8 @@ means for the rule. A field that does not apply to the call is `no_match`.
   `today` up to and including `today + N`; the caller passes `today` in the
   tenant's timezone.
 - Several values (a recipient list, or several addresses in one string): a
-  loosening condition (`then == "auto"`) matches only when every element
-  does; any other condition matches when one element does. An element
+  loosening condition (`loosens`, the evaluator's call) matches only when
+  every element does; a tightening one when one element does. An element
   without a value is doubt.
 """
 
@@ -32,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from oc8.agent.outward import _parsed_item
+from oc8.guardrails.addresses import ascii_lower, parse_addresses
 from oc8.guardrails.model import RuleCondition
 
 Outcome = Literal["match", "no_match", "doubt"]
@@ -72,21 +75,25 @@ def _number(raw: Any) -> float:
     return n
 
 
+class _Address(str):
+    """A parsed, normalised address (`addresses.normalised_address`)."""
+
+
 def _text(raw: Any) -> str:
-    """Trimmed and casefolded; an address-like comparison value also loses a
-    trailing dot and gets its domain in IDNA form, like a parsed address."""
     if not isinstance(raw, str):
         raise _Doubt
-    text = raw.strip().casefold()
-    if "@" in text:
-        local, _, domain = text.rpartition("@")
-        domain = domain.rstrip(".")
-        try:
-            domain = domain.encode("idna").decode("ascii") if domain else domain
-        except UnicodeError:
-            raise _Doubt from None
-        text = f"{local}@{domain}"
-    return text
+    return raw.strip().casefold()
+
+
+def _address_value(raw: Any) -> str:
+    """A comparison value as an address compares: trimmed, ASCII-lowercased,
+    a trailing dot dropped. Empty is doubt."""
+    if not isinstance(raw, str):
+        raise _Doubt
+    value = ascii_lower(raw.strip()).rstrip(".")
+    if not value:
+        raise _Doubt
+    return value
 
 
 def _choice(raw: Any) -> tuple[str, str]:
@@ -152,8 +159,12 @@ def _numeric(cond: RuleCondition, actual: Any) -> bool:
     op = cond.op
     if op == "between":
         lo, hi = _bounds(cond.value, _number)
+        if eps:
+            lo, hi = round(lo, 2), round(hi, 2)
         return bool(lo - eps <= x <= hi + eps)
     v = _number(cond.value)
+    if eps:
+        v = round(v, 2)
     if op == "gt":
         return x > v + eps
     if op == "gte":
@@ -211,9 +222,35 @@ def _equality(cond: RuleCondition, actual: Any, read: Callable[[Any], Any]) -> b
     raise _Doubt
 
 
-def _scalar(cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None) -> bool:
+def _address_compare(cond: RuleCondition, x: _Address, loosens: bool) -> bool:
+    op = cond.op
+    if op in ("one_of", "not_one_of"):
+        return (x in _many(cond.value, _address_value)) == (op == "one_of")
+    v = _address_value(cond.value)
+    if op == "eq":
+        return x == v
+    if op == "neq":
+        return x != v
+    if op == "ends_with":
+        if v.startswith(("@", ".")) or not x.endswith(v):
+            return x.endswith(v)
+        if x == v or x[-len(v) - 1] in "@.":
+            return True
+        raise _Doubt  # ends inside a label: "evilfirma.de" for "firma.de"
+    if op == "contains":
+        if loosens and not v.startswith("@"):
+            raise _Doubt
+        return v in x
+    raise _Doubt
+
+
+def _scalar(
+    cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None, loosens: bool
+) -> bool:
     if actual is None:
         raise _Doubt
+    if isinstance(actual, _Address):
+        return _address_compare(cond, actual, loosens)
     if cond.type == "number":
         return _numeric(cond, actual)
     if cond.type == "date":
@@ -225,16 +262,13 @@ def _scalar(cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | No
     return _equality(cond, actual, _boolean)
 
 
-def _addresses(text: str) -> list[str | None]:
+def _addresses(text: str) -> list[_Address | None]:
     """The addresses an address-like string names, or one unreadable
     element (None) when any part of it does not parse."""
-    found: list[str | None] = []
-    for part in text.split(";"):
-        parsed = _parsed_item(part)
-        if not parsed:
-            return [None]
-        found.extend(parsed)
-    return found
+    parsed = parse_addresses(text)
+    if parsed is None:
+        return [None]
+    return [_Address(a) for a in parsed]
 
 
 def _elements(cond: RuleCondition, value: Any) -> list[Any]:
@@ -250,17 +284,26 @@ def _elements(cond: RuleCondition, value: Any) -> list[Any]:
     return out
 
 
-def _one(cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None) -> Outcome:
+def _one(
+    cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None, loosens: bool
+) -> Outcome:
     try:
-        return "match" if _scalar(cond, actual, today, tz) else "no_match"
+        return "match" if _scalar(cond, actual, today, tz, loosens) else "no_match"
     except _Doubt:
         return "doubt"
 
 
 def condition_outcome(
-    cond: RuleCondition, fv: FieldValue, *, today: dt.date, tz: dt.tzinfo | None = None
+    cond: RuleCondition,
+    fv: FieldValue,
+    *,
+    today: dt.date,
+    loosens: bool,
+    tz: dt.tzinfo | None = None,
 ) -> Outcome:
-    """Whether `cond` matches the call value `fv`; see the module docstring."""
+    """Whether `cond` matches the call value `fv`; see the module docstring.
+    `loosens` is whether a match would loosen the rule (the evaluator's
+    `_loosens`): then every element must match, otherwise any one."""
     if not fv.applicable:
         return "no_match"
     if not fv.present or fv.value is None:
@@ -268,8 +311,8 @@ def condition_outcome(
     elements = _elements(cond, fv.value)
     if not elements:
         return "doubt"
-    outcomes = [_one(cond, item, today, tz) for item in elements]
-    if cond.then == "auto":
+    outcomes = [_one(cond, item, today, tz, loosens) for item in elements]
+    if loosens:
         # Loosening: every element must match; any doubt stays doubt.
         if "doubt" in outcomes:
             return "doubt"

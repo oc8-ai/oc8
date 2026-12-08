@@ -10,9 +10,10 @@ anyway -- a threshold must still hold for a value the schema forgot to
 declare. A capa attribute applies only to the tools it names (all of the
 connection's tools when it names none). `value_eur` applies only where the
 connection declares a value spec, and is rounded to the cent. A capa key
-the connection's capa does not declare is not applicable (a rule naming one
-is `uncheckable`, so it counts strict); a Stage 2 record field is
-applicable without a value: doubt.
+the connection's capa does not declare, and a Stage 2 record field, are
+applicable without a value: doubt, which never loosens (a loosening
+condition in doubt does not match, a tightening one does), so a key a capa
+drops later cannot open anything.
 
 A path through a list maps over its elements and keeps a None for every
 element without a value, so one unreadable recipient is doubt, never a
@@ -152,7 +153,7 @@ def _attribute(
 ) -> FieldValue:
     spec = next((s for s in attribute_specs if s.get("key") == key), None)
     if spec is None:
-        return FieldValue(applicable=False, present=False, value=None)
+        return FieldValue(applicable=True, present=False, value=None)
     tools = spec.get("tools") or []
     if tools and tool not in tools:
         return FieldValue(applicable=False, present=False, value=None)
