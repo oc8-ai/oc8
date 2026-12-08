@@ -758,8 +758,20 @@ async def test_the_audio_types_cover_what_phones_and_whisper_use() -> None:
         "audio/x-wav",
         "audio/flac",
         "audio/x-flac",
+        # WhatsApp's audio files besides its ogg voice notes.
+        "audio/aac",
+        "audio/amr",
     }
     assert expected <= AUDIO_TYPES
+
+
+@pytest.mark.parametrize("mime", ["audio/aac", "audio/amr"])
+async def test_a_format_without_a_header_reader_is_estimated_at_16_kbit(mime: str) -> None:
+    """No stated-duration reader and no bitrate ceiling: the conservative
+    2,000 B/s, whatever the bytes claim."""
+    assert estimate_seconds(2_000 * 30, mime, None, data=b"\xff\xf1" + b"\0" * 100) == (
+        pytest.approx(30.0)
+    )
 
 
 @pytest.mark.parametrize(
@@ -773,6 +785,8 @@ async def test_the_audio_types_cover_what_phones_and_whisper_use() -> None:
         ("audio/x-wav", b'filename="audio.wav"'),
         ("audio/mpeg", b'filename="audio.mp3"'),
         ("audio/ogg", b'filename="audio.ogg"'),
+        ("audio/aac", b'filename="audio.aac"'),
+        ("audio/amr", b'filename="audio.amr"'),
     ],
 )
 async def test_the_file_name_tells_whisper_the_format(

@@ -41,6 +41,10 @@ AUDIO_EXTENSIONS: dict[str, str] = {
     "audio/wave": "wav",
     "audio/flac": "flac",
     "audio/x-flac": "flac",
+    # WhatsApp's audio files besides its ogg voice notes. No header reader:
+    # estimated at the conservative 2,000 B/s (`speech.estimate_seconds`).
+    "audio/aac": "aac",
+    "audio/amr": "amr",
 }
 
 
