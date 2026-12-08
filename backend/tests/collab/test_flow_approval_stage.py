@@ -453,3 +453,34 @@ async def test_unparseable_spec_on_decision_withdraws_the_other_open_cards(
     assert (await _card(app_session, run, "other")).status == "expired"
     assert other.status == "pending"
 
+
+def _listeners(db: AsyncSession) -> tuple[int, int]:
+    dispatch = db.sync_session.dispatch
+    return len(dispatch.after_commit), len(dispatch.after_soft_rollback)
+
+
+async def test_recording_listeners_are_removed_once_they_fired(
+    app_session: AppSessionFactory,
+) -> None:
+    """A long-lived session deciding many cards must not collect one pair of
+    listeners per card."""
+    import asyncio
+
+    tenant, dept_id = await _department(app_session)
+    run = await _start(app_session, tenant, _spec(dept_id, _approval_stage("ok", dept_id)))
+    card = await _card(app_session, run, "ok")
+
+    async with app_session(tenant) as db:
+        before = _listeners(db)
+        flow_approval_stage.after_commit_record(db, card)
+        assert _listeners(db) == (before[0] + 1, before[1] + 1)
+        await db.commit()
+        await asyncio.sleep(0)
+        assert _listeners(db) == before
+
+        await db.execute(select(1))  # a transaction to roll back
+        flow_approval_stage.after_commit_record(db, card)
+        await db.rollback()
+        await asyncio.sleep(0)
+        assert _listeners(db) == before
+    await flow_approval_stage.wait_idle()

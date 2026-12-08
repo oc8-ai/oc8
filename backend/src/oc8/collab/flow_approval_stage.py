@@ -168,15 +168,32 @@ def after_commit_record(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Record `approval`'s answer on its stage once `db`'s transaction
     commits, in a session of its own (`schedule_decided`): the deciding
     transaction must not take the flow run's lock, nor settle a flow it may
-    still roll back. A released savepoint is not the commit."""
+    still roll back. A released savepoint is not the commit.
+
+    Both listeners are removed once one of them settled it, so a long-lived
+    session does not collect a pair per card it decided."""
     tenant_id, approval_id = approval.tenant_id, approval.id
+    sync = db.sync_session
     done = False
 
-    def _after_commit(session: Any) -> None:
+    def _detach() -> None:
+        event.remove(sync, "after_commit", _after_commit)
+        event.remove(sync, "after_soft_rollback", _after_rollback)
+
+    def _finish() -> None:
         nonlocal done
+        done = True
+        try:
+            # Not now: a listener removed while its event is being dispatched
+            # breaks the dispatch ("deque mutated during iteration").
+            asyncio.get_running_loop().call_soon(_detach)
+        except RuntimeError:
+            pass  # no running event loop: they stay, as no-ops
+
+    def _after_commit(session: Any) -> None:
         if done or session.in_nested_transaction():
             return
-        done = True
+        _finish()
         try:
             schedule_decided(tenant_id, approval_id)
         except RuntimeError:
@@ -184,12 +201,11 @@ def after_commit_record(db: AsyncSession, approval: m.ApprovalRequest) -> None:
             logger.warning("flow approval %s: could not schedule its recording", approval_id)
 
     def _after_rollback(_session: Any, previous: Any) -> None:
-        nonlocal done
-        if previous.parent is None:
-            done = True  # the decision never happened
+        if not done and previous.parent is None:
+            _finish()  # the decision never happened
 
-    event.listen(db.sync_session, "after_commit", _after_commit)
-    event.listen(db.sync_session, "after_soft_rollback", _after_rollback)
+    event.listen(sync, "after_commit", _after_commit)
+    event.listen(sync, "after_soft_rollback", _after_rollback)
 
 
 # ------------------------------------------------------------- background
