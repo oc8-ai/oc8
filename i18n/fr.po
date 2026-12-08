@@ -313,6 +313,9 @@ msgstr "Il faut d'abord choisir une connexion pour cet agent dans un système. C
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Un simple modèle : il coche les cases maintenant et n'est pas enregistré. Il n'y a pas d'héritage."
 
+msgid "A transcription is already running. Try again in a moment."
+msgstr ""
+
 msgid "A trigger is switched off until its settings are complete"
 msgstr ""
 
@@ -879,6 +882,9 @@ msgstr "un autre agent"
 #, fuzzy
 msgid "Another tool already has this name."
 msgstr "Un autre outil porte déjà ce nom."
+
+msgid "Another transcription of yours was still running. Upload the file again."
+msgstr ""
 
 #, fuzzy
 msgid "Answer"
@@ -1575,6 +1581,10 @@ msgstr "Annuler"
 #, fuzzy
 msgid "Cancel flow run?"
 msgstr "Annuler l'exécution du flux ?"
+
+#, fuzzy
+msgid "Cancel recording"
+msgstr "Annuler l'exécution"
 
 #, fuzzy
 msgid "Cancel requested"
@@ -2690,6 +2700,10 @@ msgid "Could not start the test"
 msgstr "Impossible de démarrer le test"
 
 #, fuzzy
+msgid "Could not switch to local transcription."
+msgstr "Authentification à deux facteurs"
+
+#, fuzzy
 msgid "Could not sync a source"
 msgstr "Impossible de synchroniser une source"
 
@@ -3491,6 +3505,9 @@ msgstr ""
 #, fuzzy
 msgid "Dictation model"
 msgstr "Choisissez au moins un modèle"
+
+msgid "Dictation uses local transcription"
+msgstr ""
 
 #, fuzzy
 msgid "Did something"
@@ -4698,6 +4715,9 @@ msgstr "En cours"
 msgid "In the user's context"
 msgstr "Dans le contexte de l'utilisateur"
 
+msgid "In use: local transcription (Whisper)"
+msgstr ""
+
 #, fuzzy
 msgid "Included automatically: modifying requires read access."
 msgstr "Inclus automatiquement : la modification requiert l'accès en lecture."
@@ -5427,6 +5447,9 @@ msgid "Method"
 msgstr ""
 
 msgid "Microphone access was denied."
+msgstr ""
+
+msgid "Microphone level"
 msgstr ""
 
 #, fuzzy
@@ -6200,6 +6223,13 @@ msgstr "Aucune compétence ne correspond à la recherche."
 #, fuzzy
 msgid "No sources linked yet."
 msgstr "Aucune source liée pour l'instant."
+
+msgid "No speech model is set up, so audio files can't be transcribed."
+msgstr ""
+
+#, fuzzy
+msgid "No speech was recognised in this file."
+msgstr "Aucun motif enregistré."
 
 #, fuzzy
 msgid "No speech was recognized."
@@ -7008,7 +7038,7 @@ msgstr "Employé"
 msgid "per hour"
 msgstr "Toutes les heures"
 
-msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
+msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
 
 #, fuzzy
@@ -8016,6 +8046,9 @@ msgstr "Exécution…"
 msgid "Runs"
 msgstr "Exécutions"
 
+msgid "Runs on this server, no API key needed."
+msgstr ""
+
 #, fuzzy
 msgid "Runs, durations, and waiting time across the tenant."
 msgstr "Exécutions, durées et temps d'attente dans toute l'organisation."
@@ -8985,9 +9018,20 @@ msgstr "Étapes"
 msgid "Still in use"
 msgstr "Compétence attribuée"
 
+msgid "Still transcribing — reload later."
+msgstr ""
+
 #, fuzzy
 msgid "Stop"
 msgstr "Arrêter"
+
+#, fuzzy
+msgid "Stop and insert the text"
+msgstr "Charger dans l'éditeur"
+
+#, fuzzy
+msgid "Stop and send"
+msgstr "Modifier et renvoyer"
 
 #, fuzzy
 msgid "Stop counting"
@@ -10095,6 +10139,20 @@ msgid "This feature is not available for your organisation."
 msgstr "Cette fonctionnalité n'est pas disponible pour votre organisation."
 
 #, fuzzy
+msgid "This file couldn't be queued for transcription."
+msgstr "Le dossier n'a pas pu être chargé. Réessayez."
+
+msgid "This file is longer than the transcription minutes left for today; they renew at midnight."
+msgstr ""
+
+#, fuzzy
+msgid "This file is too large to transcribe."
+msgstr "Ce runtime n'est plus disponible."
+
+msgid "This file isn't in an audio format that can be transcribed."
+msgstr ""
+
+#, fuzzy
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
 msgstr "Ce filtre produit trop de résultats. Réduisez la période, choisissez un regroupement plus large ou filtrez par agent ou département."
 
@@ -10216,7 +10274,7 @@ msgstr "Cet agent est déjà créé."
 msgid "This question needs an answer."
 msgstr "Cette question attend une réponse."
 
-msgid "This recording is larger than 12 MB. Try a shorter one."
+msgid "This recording contains a secret, so its transcript was not kept."
 msgstr ""
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
@@ -10527,6 +10585,25 @@ msgstr "Dépenses totales"
 msgid "Total tokens"
 msgstr "Total des jetons"
 
+#, fuzzy
+msgid "Transcribing …"
+msgstr "Réfléchit …"
+
+msgid "Transcribing this file failed."
+msgstr ""
+
+#, fuzzy
+msgid "Transcribing…"
+msgstr "Annulation…"
+
+#, fuzzy
+msgid "Transcription isn't available right now."
+msgstr "Aucun runtime n'est disponible pour le moment."
+
+#, fuzzy
+msgid "Transcription isn't available right now. Try again in a moment."
+msgstr "L'agent est actuellement injoignable. Votre message n'a pas été envoyé : réessayez dans un instant."
+
 msgid "Transport"
 msgstr ""
 
@@ -10781,6 +10858,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use local transcription (Whisper)"
 msgstr ""
 
 msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."

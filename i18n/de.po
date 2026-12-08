@@ -292,6 +292,9 @@ msgstr "Für ein System muss erst ein Login für diesen Agenten gewählt werden.
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Nur eine Vorlage — sie setzt jetzt Häkchen und wird nicht gespeichert. Es gibt keine Vererbung."
 
+msgid "A transcription is already running. Try again in a moment."
+msgstr ""
+
 msgid "A trigger is switched off until its settings are complete"
 msgstr ""
 
@@ -785,6 +788,9 @@ msgstr "einem anderen Agenten"
 
 msgid "Another tool already has this name."
 msgstr "Ein anderes Tool hat schon diesen Namen."
+
+msgid "Another transcription of yours was still running. Upload the file again."
+msgstr ""
 
 msgid "Answer"
 msgstr "Antwort"
@@ -1384,6 +1390,11 @@ msgstr "Abbrechen"
 
 msgid "Cancel flow run?"
 msgstr "Flow-Run abbrechen?"
+
+#, fuzzy
+#| msgid "Cancel run"
+msgid "Cancel recording"
+msgstr "Run abbrechen"
 
 msgid "Cancel requested"
 msgstr "Abbruch angefordert"
@@ -2328,6 +2339,11 @@ msgstr "Anmeldung konnte nicht gestartet werden."
 msgid "Could not start the test"
 msgstr "Konnte den Test nicht starten"
 
+#, fuzzy
+#| msgid "Two-factor authentication"
+msgid "Could not switch to local transcription."
+msgstr "Zwei-Faktor-Authentifizierung"
+
 msgid "Could not sync a source"
 msgstr "Quelle konnte nicht synct werden"
 
@@ -3031,6 +3047,9 @@ msgstr ""
 #| msgid "Pick at least one model"
 msgid "Dictation model"
 msgstr "Wähle mindestens ein Modell aus"
+
+msgid "Dictation uses local transcription"
+msgstr ""
 
 msgid "Did something"
 msgstr "Hat etwas getan"
@@ -4063,6 +4082,9 @@ msgstr "In Bearbeitung"
 msgid "In the user's context"
 msgstr "Im Kontext des Nutzers"
 
+msgid "In use: local transcription (Whisper)"
+msgstr ""
+
 msgid "Included automatically: modifying requires read access."
 msgstr "Automatisch inbegriffen: Verändern setzt Lesezugriff voraus."
 
@@ -4687,6 +4709,9 @@ msgid "Method"
 msgstr ""
 
 msgid "Microphone access was denied."
+msgstr ""
+
+msgid "Microphone level"
 msgstr ""
 
 msgid "Mine"
@@ -5362,6 +5387,14 @@ msgstr "Keine Skills passen zur Suche."
 
 msgid "No sources linked yet."
 msgstr "Noch keine Datenquellen verknüpft."
+
+msgid "No speech model is set up, so audio files can't be transcribed."
+msgstr ""
+
+#, fuzzy
+#| msgid "No reason was recorded."
+msgid "No speech was recognised in this file."
+msgstr "Es wurde kein Grund festgehalten."
 
 #, fuzzy
 #| msgid "No reason was recorded."
@@ -6119,7 +6152,7 @@ msgstr "Mitarbeiter"
 msgid "per hour"
 msgstr "Jede Stunde"
 
-msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
+msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
 
 msgid "per-agent, optional"
@@ -6994,6 +7027,9 @@ msgstr "Läuft…"
 msgid "Runs"
 msgstr "Runs"
 
+msgid "Runs on this server, no API key needed."
+msgstr ""
+
 msgid "Runs, durations, and waiting time across the tenant."
 msgstr "Runs, Dauern und Wartezeiten über die gesamte Organisation."
 
@@ -7848,8 +7884,21 @@ msgstr "Schritte"
 msgid "Still in use"
 msgstr "Skill zugewiesen"
 
+msgid "Still transcribing — reload later."
+msgstr ""
+
 msgid "Stop"
 msgstr "Stoppen"
+
+#, fuzzy
+#| msgid "Load into the editor"
+msgid "Stop and insert the text"
+msgstr "In den Editor laden"
+
+#, fuzzy
+#| msgid "Edit and resend"
+msgid "Stop and send"
+msgstr "Bearbeiten und erneut senden"
 
 #, fuzzy
 #| msgid "Stop run"
@@ -8839,6 +8888,22 @@ msgstr "Diese Abteilung hat keine Teamleitung, die die Aufgabe annehmen kann."
 msgid "This feature is not available for your organisation."
 msgstr "Diese Funktion ist für deine Organisation nicht verfügbar."
 
+#, fuzzy
+#| msgid "The folder could not be loaded. Try again."
+msgid "This file couldn't be queued for transcription."
+msgstr "Der Ordner konnte nicht geladen werden. Versuch es noch einmal."
+
+msgid "This file is longer than the transcription minutes left for today; they renew at midnight."
+msgstr ""
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This file is too large to transcribe."
+msgstr "Diese Runtime ist nicht mehr verfügbar."
+
+msgid "This file isn't in an audio format that can be transcribed."
+msgstr ""
+
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
 msgstr "Dieser Filter liefert zu viele Ergebnisse. Grenze den Zeitraum ein, wähle eine gröbere Gruppierung oder filtere nach Agent oder Abteilung."
 
@@ -8947,7 +9012,7 @@ msgstr "Dieser Agent wurde schon angelegt."
 msgid "This question needs an answer."
 msgstr "Diese Frage braucht eine Antwort."
 
-msgid "This recording is larger than 12 MB. Try a shorter one."
+msgid "This recording contains a secret, so its transcript was not kept."
 msgstr ""
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
@@ -9208,6 +9273,29 @@ msgstr "Gesamtausgaben"
 msgid "Total tokens"
 msgstr "Token gesamt"
 
+#, fuzzy
+#| msgid "Thinking …"
+msgid "Transcribing …"
+msgstr "Denkt nach …"
+
+msgid "Transcribing this file failed."
+msgstr ""
+
+#, fuzzy
+#| msgid "Cancelling…"
+msgid "Transcribing…"
+msgstr "Wird abgebrochen…"
+
+#, fuzzy
+#| msgid "No runtimes are available right now."
+msgid "Transcription isn't available right now."
+msgstr "Derzeit sind keine Runtimes verfügbar."
+
+#, fuzzy
+#| msgid "The agent isn't reachable right now. Your message wasn't sent – try again in a moment."
+msgid "Transcription isn't available right now. Try again in a moment."
+msgstr "Der Agent ist gerade nicht erreichbar. Deine Nachricht wurde nicht gesendet – versuch es gleich noch einmal."
+
 msgid "Transport"
 msgstr ""
 
@@ -9453,6 +9541,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use local transcription (Whisper)"
 msgstr ""
 
 msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
