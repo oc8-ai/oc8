@@ -921,6 +921,7 @@ async def run_agent(
         # through them (oc8.guardrails.runtime), as in the isolated runtime.
         guardrail_ctx = await guardrail_runtime.load_guardrail_context(
             db,
+            tenant_id=tenant_id,
             agent_id=agent.id,
             payload=pinned,
             frame=frame,
@@ -2252,7 +2253,6 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 agent_id=agent.id,
                                 tool_key=held_route[0],
-                                tool=held_route[6],
                                 limits=(
                                     usage_limits_for(
                                         direct_limits(
@@ -3595,7 +3595,7 @@ async def run_agent(
                         if decided_verdict == "approve" and await _reserve(tc.id, _call_sig(tc)):
                             # Set aside; claimed just before it runs: one
                             # approval, one call.
-                            decision = Decision(Effect.ALLOW, "operator approved")
+                            decision = guardrail_runtime.approved(decision)
                         elif decided_verdict == "reject":
                             decision = Decision(
                                 Effect.DENY, rejection_text(decided.entry(_call_sig(tc)))
@@ -3760,7 +3760,7 @@ async def run_agent(
                                     decided_verdict == "approve"
                                     and await _reserve(tc.id, _call_sig(tc))
                                 ):
-                                    decision = Decision(Effect.ALLOW, "operator approved")
+                                    decision = guardrail_runtime.approved(decision)
                                 elif decided_verdict == "reject":
                                     decision = Decision(
                                         Effect.DENY,
@@ -3787,7 +3787,7 @@ async def run_agent(
                                 # a held write passed this very gate (the read
                                 # happened) before it was parked, and a person
                                 # then approved exactly this call.
-                                decision = Decision(Effect.ALLOW, "operator approved")
+                                decision = guardrail_runtime.approved(decision)
                             elif gate_verdict.effect == "deny":
                                 decision = Decision(Effect.DENY, gate_verdict.reason)
                             tool_span.set_attribute("decision", decision.effect.value)
@@ -3818,7 +3818,6 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 agent_id=agent.id,
                                 tool_key=call_key,
-                                tool=auth_tc.name,
                                 limits=(
                                     usage_limits_for(
                                         direct_limits(
@@ -4111,7 +4110,8 @@ async def run_agent(
                             and gate_verdict is not None
                             and should_clarify(
                                 gate_verdict.tier,
-                                allowed_unasked=gate_verdict.effect == "allow",
+                                allowed_unasked=gate_verdict.effect == "allow"
+                                and not guardrail_runtime.approved_by_person(decision),
                                 clarify_enabled=definition.get("clarify_before_irreversible")
                                 is not False,
                                 already_done=harness.state.clarification_done,
@@ -4435,6 +4435,7 @@ async def run_agent(
                                 decision,
                                 frame=frame,
                                 agent=agent,
+                                narrowing=pinned["narrowing"] or {},
                                 conn=owner
                                 or (
                                     mcp_conn
@@ -4519,7 +4520,6 @@ async def run_agent(
                                 tenant_id=tenant_id,
                                 agent_id=agent.id,
                                 tool_key=call_key,
-                                tool=auth_tc.name,
                                 # Through a grant, the departments' policies
                                 # decide the call, so theirs count it too. A
                                 # replay is not a new call: it gets its first

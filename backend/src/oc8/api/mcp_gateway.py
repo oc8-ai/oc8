@@ -265,8 +265,9 @@ async def _guardrails(
     """The agent's guardrail rules for this request (`oc8.guardrails.runtime`):
     the run's pinned payload under the department frame as it is now -- the
     same context the in-process engine and the isolated runtime build."""
-    return await guardrail_runtime.load_guardrail_context(
+    return await guardrail_runtime.request_guardrail_context(
         db,
+        tenant_id=agent.tenant_id,
         agent_id=agent.id,
         payload=pinned,
         frame=dept.frame if dept is not None else {},
@@ -1399,7 +1400,7 @@ async def _call_tool(
         verdict = decisions.get(_call_sig(tc))
         if verdict == "approve" and decisions.available(_call_sig(tc)):
             approved_call = True
-            decision = Decision(Effect.ALLOW, "operator approved")
+            decision = guardrail_runtime.approved(decision)
         elif verdict == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
     if (
@@ -1410,7 +1411,6 @@ async def _call_tool(
                 tenant_id=run.tenant_id,
                 agent_id=agent.id,
                 tool_key=conn.name,
-                tool=tc.name,
                 limits=guardrail_runtime.usage_limits(
                     guardrails,
                     connection=conn.name,
@@ -1527,7 +1527,7 @@ async def _call_tool(
         return await _ask(decision)
 
     if decision.effect is Effect.DENY:
-        denied = tool_denied(decision, frame=frame, agent=agent, conn=conn)
+        denied = tool_denied(decision, frame=frame, agent=agent, conn=conn, narrowing=narrowing)
         if denied is not None:
             await record_tool_denied(db, run, denied)
             return _tool_result(denied.model_message(), is_error=True)
@@ -1659,7 +1659,6 @@ async def _call_tool(
         tenant_id=run.tenant_id,
         agent_id=agent.id,
         tool_key=conn.name,
-        tool=tc.name,
         limits=guardrail_runtime.usage_limits(
             guardrails,
             connection=conn.name,

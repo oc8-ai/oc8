@@ -540,8 +540,9 @@ async def _guardrails(
     """The agent's guardrail rules for this request (`oc8.guardrails.runtime`),
     on the run's pinned payload under the department frame as it is now --
     the same context the in-process engine builds once per run."""
-    return await guardrail_runtime.load_guardrail_context(
+    return await guardrail_runtime.request_guardrail_context(
         db,
+        tenant_id=agent.tenant_id,
         agent_id=agent.id,
         payload=pinned,
         frame=dept.frame if dept is not None else {},
@@ -863,8 +864,9 @@ async def _prepare_connection_tools(
         # The agent's rules decide what is offered (`_guardrails`); a caller
         # that holds them already passes them.
         agent = await db.get(m.Agent, run.agent_id)
-        guardrails = await guardrail_runtime.load_guardrail_context(
+        guardrails = await guardrail_runtime.request_guardrail_context(
             db,
+            tenant_id=run.tenant_id,
             agent_id=run.agent_id,
             payload=pinned,
             frame=dept.frame if dept is not None else {},
@@ -1530,7 +1532,6 @@ async def _finish_elicitation(
                 tenant_id=run.tenant_id,
                 agent_id=agent.id,
                 tool_key=conn.name,
-                tool=tool,
                 limits=guardrail_runtime.usage_limits(
                     guardrails,
                     connection=conn.name,
@@ -3903,7 +3904,7 @@ async def _dispatch_one_tool(
     if decision.effect is Effect.REQUIRE_APPROVAL:
         if await _approve():
             approved_call = True
-            decision = Decision(Effect.ALLOW, "operator approved")
+            decision = guardrail_runtime.approved(decision)
         elif decisions.get(_call_sig(tc)) == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
 
@@ -3965,7 +3966,7 @@ async def _dispatch_one_tool(
                 decision = Decision(Effect.DENY, unknown_files)
             elif approved_call or await _approve():
                 approved_call = True
-                decision = Decision(Effect.ALLOW, "operator approved")
+                decision = guardrail_runtime.approved(decision)
             elif decisions.get(_call_sig(tc)) == "reject":
                 decision = Decision(Effect.DENY, rejection_text(decisions.entry(_call_sig(tc))))
             else:
@@ -4000,7 +4001,6 @@ async def _dispatch_one_tool(
                 tenant_id=run.tenant_id,
                 agent_id=agent.id,
                 tool_key=conn.name,
-                tool=tc.name,
                 limits=guardrail_runtime.usage_limits(
                     guardrails,
                     connection=conn.name,
@@ -4228,7 +4228,7 @@ async def _dispatch_one_tool(
         and gate_verdict is not None
         and should_clarify(
             gate_verdict.tier,
-            allowed_unasked=gate_verdict.effect == "allow",
+            allowed_unasked=gate_verdict.effect == "allow" and not approved_call,
             clarify_enabled=definition.get("clarify_before_irreversible") is not False,
             already_done=harness.state.clarification_done,
         )
@@ -4490,7 +4490,13 @@ async def _dispatch_one_tool(
     elif decision.effect is Effect.DENY:
         reason = decision.reason or "denied"
         output = f"ERROR: {reason}"
-        denied = tool_denied(decision, frame=frame, agent=agent, conn=conn)
+        denied = tool_denied(
+            decision,
+            frame=frame,
+            agent=agent,
+            conn=conn,
+            narrowing=pinned["narrowing"] or {},
+        )
         if denied is not None:
             # The PDP's reason stays on the call record; the model reads the
             # sentence it can pass on.
@@ -4566,7 +4572,6 @@ async def _dispatch_one_tool(
             tenant_id=run.tenant_id,
             agent_id=agent.id,
             tool_key=conn.name,
-            tool=tc.name,
             # A replay is not a new call: it gets its first result back, even
             # at the limit, and counts nothing.
             limits=()

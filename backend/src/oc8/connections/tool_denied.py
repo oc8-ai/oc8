@@ -107,6 +107,7 @@ def tool_denied(
     frame: Mapping[str, Any] | None,
     agent: m.Agent,
     conn: m.McpConnection | None = None,
+    narrowing: Mapping[str, Any] | None = None,
 ) -> ToolDenied | None:
     """The description of a frame or rule denial; None for any other
     decision.
@@ -114,7 +115,8 @@ def tool_denied(
     `frame` is the department frame the call was decided against: whether
     the department itself withholds it
     (`oc8.guardrails.runtime.withheld_by_department`) tells whose guardrails
-    to send the person to."""
+    to send the person to. `narrowing` is the run's (pinned); without it
+    the agent's live row is read."""
     from oc8.guardrails.runtime import withheld_by_department
 
     if decision.effect is not Effect.DENY or decision.reason_code not in DESCRIBED_DENIALS:
@@ -127,7 +129,11 @@ def tool_denied(
     tool = terms.get("tool")
     right = terms.get("right")
     by_department = withheld_by_department(
-        frame, connection=connection, right=str(right or "read"), tool=str(tool) if tool else None
+        frame,
+        narrowing=narrowing if narrowing is not None else (agent.narrowing or {}),
+        connection=connection,
+        right=str(right or "read"),
+        tool=str(tool) if tool else None,
     )
     # An agent without a department has no department guardrails to send
     # anyone to: only its own.

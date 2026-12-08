@@ -236,7 +236,12 @@ async def test_context_uses_status_row_of_published_hash(app_session: AppSession
         )
         await db.flush()
         ctx = await load_guardrail_context(
-            db, agent_id=agent_id, payload=p, frame={}, agent_threshold_eur=None
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            payload=p,
+            frame={},
+            agent_threshold_eur=None,
         )
     assert ctx.statuses["r1"].check == "checkable"
     assert decide(ctx).effect is Effect.ALLOW
@@ -265,9 +270,45 @@ async def test_context_reads_dates_in_the_tenant_timezone(app_session: AppSessio
         db.add(agent)
         await db.flush()
         ctx = await load_guardrail_context(
-            db, agent_id=agent.id, payload=payload(), frame={}, agent_threshold_eur=None
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent.id,
+            payload=payload(),
+            frame={},
+            agent_threshold_eur=None,
         )
     assert str(ctx.tz) == "Asia/Tokyo"
+
+
+@pytest.mark.asyncio
+async def test_the_context_is_loaded_once_per_request(app_session: AppSessionFactory) -> None:
+    """Every part of one request (the listing, the call, a relisting) asks
+    `request_guardrail_context` and shares one load: same session, agent,
+    payload and frame."""
+    from unittest import mock
+
+    from oc8.guardrails import runtime
+
+    tenant_id, agent_id = uuid.uuid4(), uuid.uuid4()
+    p = payload()
+    async with app_session(tenant_id) as db:
+        with mock.patch.object(
+            runtime, "load_guardrail_context", wraps=runtime.load_guardrail_context
+        ) as load:
+            kw: dict[str, Any] = {
+                "tenant_id": tenant_id,
+                "agent_id": agent_id,
+                "payload": p,
+                "frame": {},
+                "agent_threshold_eur": None,
+            }
+            first = await runtime.request_guardrail_context(db, **kw)
+            again = await runtime.request_guardrail_context(db, **{**kw, "payload": dict(p)})
+            other = await runtime.request_guardrail_context(
+                db, **{**kw, "frame": {"tools": {"x": OPEN}}}
+            )
+    assert first is again and other is not first
+    assert load.call_count == 2
 
 
 def test_context_without_tenant_reads_dates_in_berlin() -> None:
@@ -457,6 +498,31 @@ def test_except_tools_are_not_counted_against_the_connection_limit() -> None:
     ctx = ctx_of(p)
     assert usage_limits(ctx, connection="mail", tool="mail_read", tier="read", right="read") == ()
     assert usage_limits(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+
+
+def test_an_except_tools_limit_never_shares_the_floors_counter() -> None:
+    """The admin's `*` limit counts every tool; the agent's connection limit
+    that leaves `mail_read` out must count on its own -- one shared counter
+    would let `mail_read` calls use up the agent's limit."""
+    closed = {
+        "closed": True,
+        "tools": {"mail": {**OPEN, "limits": [{"tools": ["*"], "max": 20, "per": "day"}]}},
+    }
+    p = payload(
+        rule(
+            "r1",
+            {"connection": "mail", "except_tools": ["mail_read"]},
+            None,
+            limit={"max": 10, "per": "day"},
+        )
+    )
+    ctx = ctx_of(p, closed)
+    send = usage_limits(ctx, connection="mail", tool="mail_send", tier="outward", right="modify")
+    assert len(send) == 2
+    assert len({(lim.key, lim.per) for lim in send}) == 2
+    assert {lim.max for lim in send} == {10, 20}
+    read = usage_limits(ctx, connection="mail", tool="mail_read", tier="read", right="read")
+    assert [lim.max for lim in read] == [20]
 
 
 def test_limit_naming_other_tools_does_not_count_this_one() -> None:

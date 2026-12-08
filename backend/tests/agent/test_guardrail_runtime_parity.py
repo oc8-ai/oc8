@@ -504,3 +504,101 @@ async def test_personal_agent_admin_limit_holds_in_both_runtimes(
     assert engine_effect == tool_effect == held_effect == "deny"
     assert not engine_offered and not isolated_offered
     assert await _gateway(app_session, PERSONAL) == "deny"
+
+
+async def test_the_gateway_loads_the_rules_once_per_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolving the run's connections, listing again and the call itself
+    share one context per `tools/call`."""
+    from oc8.guardrails import runtime
+
+    loads: list[uuid.UUID] = []
+    real = runtime.load_guardrail_context
+
+    async def _counting(*a: Any, **kw: Any) -> Any:
+        loads.append(kw["agent_id"])
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(runtime, "load_guardrail_context", _counting)
+    case = next(c for c in CASES if c.id == "value_under")
+    assert await _gateway(app_session, case) == "run"
+    assert len(loads) == 1, loads
+
+
+#: Held by the rules' euro condition, under a basic setting that would send it.
+APPROVED_CASE = Case(
+    "approved_over_value",
+    [VALUE_RULE],
+    ("mail_send", {"amount": 6000}),
+    "run",
+    offered=True,
+    basic="selbststaendig",
+)
+
+
+def _clarify_spy(monkeypatch: pytest.MonkeyPatch, target: str) -> list[dict[str, Any]]:
+    from oc8.agent.harness.stages import b_clarify
+
+    seen: list[dict[str, Any]] = []
+
+    def _spy(tier: str, **kw: Any) -> bool:
+        seen.append({"tier": tier, **kw})
+        return b_clarify.should_clarify(tier, **kw)
+
+    monkeypatch.setattr(target, _spy)
+    return seen
+
+
+def _approval(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    from oc8.agent.harness.calls import call_sig
+
+    sig = call_sig(ToolCall(id="x", name=name, arguments=arguments))
+    return {"sig": sig, "tool": name, "arguments": arguments, "decision": "approve"}
+
+
+async def test_a_person_approved_call_is_not_clarified_again(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person approved exactly this call, which the agent's rules held:
+    the missing-facts check before an outward call is for calls nobody was
+    asked about, in both runtimes."""
+    from oc8.runtime.approval_resume import Decisions
+
+    name, arguments = APPROVED_CASE.call
+    approval = _approval(name, arguments)
+
+    engine_seen = _clarify_spy(monkeypatch, "oc8.agent.engine.should_clarify")
+    model = _Model([_turn(ToolCall(id="c0", name=name, arguments=arguments)), _turn()])
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", model)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, conn = await _seed(db, tenant, APPROVED_CASE)
+        agent.definition = {}
+        result = await run_agent(
+            db,
+            agent=agent,
+            task_text="go",
+            tenant_id=tenant,
+            mcp_conn=conn,
+            pre_decided=Decisions({"resolved_tool_approvals": [approval]}),
+        )
+    assert result.status != "waiting_for_approval", result
+    assert _Server.calls.count(name) == 1
+    assert engine_seen and not any(s["allowed_unasked"] for s in engine_seen), engine_seen
+
+    isolated_seen = _clarify_spy(monkeypatch, "oc8.api.v1.internal_agent.should_clarify")
+    _Server.calls = []
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _conn, run = await _isolated_run(db, tenant, APPROVED_CASE)
+        agent.definition = {}
+        run.context = {**run.context, "resolved_tool_approvals": [approval]}
+        agent_id, run_id = agent.id, run.id
+    code, body = await _post(
+        _agent_token(tenant, agent_id, run_id),
+        f"/api/v1/internal/agent/{run_id}/tool",
+        {"id": "c0", "name": name, "arguments": arguments},
+    )
+    assert code == 200 and body["status"] == "ok", body
+    assert isolated_seen and not any(s["allowed_unasked"] for s in isolated_seen), isolated_seen

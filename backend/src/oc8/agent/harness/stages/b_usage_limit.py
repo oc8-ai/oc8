@@ -73,16 +73,13 @@ async def reserve_usage(
     tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
     tool_key: str | None,
-    tool: str,
     limits: tuple[UsageLimit, ...],
     now: dt.datetime | None = None,
 ) -> UsageHold:
     """Take one count from every limit in `limits` (the call's, from
-    `oc8.guardrails.runtime.usage_limits`), all or none. `tool` names the
-    call for the caller; the limits already say what counts it.
+    `oc8.guardrails.runtime.usage_limits`), all or none.
 
     A call with no limit on it costs nothing: no transaction is opened."""
-    del tool
     now = now or dt.datetime.now(dt.UTC)
     hold = UsageHold(tenant_id=tenant_id, agent_id=agent_id, tool_key=tool_key or "", now=now)
     limits = limits if tool_key else ()
@@ -142,7 +139,6 @@ async def usage_full(
     tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
     tool_key: str | None,
-    tool: str,
     limits: tuple[UsageLimit, ...],
     now: dt.datetime | None = None,
 ) -> str | None:
@@ -151,7 +147,6 @@ async def usage_full(
     Asked before a call is parked for approval: a person should not be asked
     to approve a call the limit would refuse anyway. Takes nothing -- the call
     is counted (and may still be refused) when it actually runs."""
-    del tool
     now = now or dt.datetime.now(dt.UTC)
     limits = limits if tool_key else ()
     if not limits:

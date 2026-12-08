@@ -54,7 +54,6 @@ async def _reserve(tenant: uuid.UUID, agent: uuid.UUID, tool: str, policy: ToolP
         tenant_id=tenant,
         agent_id=agent,
         tool_key="email",
-        tool=tool,
         limits=usage_limits_for(policy, tool),
         now=NOON,
     )
@@ -237,3 +236,15 @@ async def test_old_windows_are_pruned(app_session: AppSessionFactory) -> None:
         await _take(db, tenant, agent, SENDING)
         assert await prune_usage_counters(db, tenant_id=tenant, now=NOON) == 1
         assert await _count(db, tenant, agent) == 1
+
+
+def test_the_stage_takes_the_limits_not_the_tool() -> None:
+    """The limits already say which tools they count
+    (`oc8.guardrails.runtime.usage_limits`): no dead `tool` argument."""
+    import inspect
+
+    from oc8.agent.harness.stages.b_usage_limit import usage_full
+
+    for fn in (reserve_usage, usage_full):
+        params = inspect.signature(fn).parameters
+        assert "tool" not in params and "limits" in params

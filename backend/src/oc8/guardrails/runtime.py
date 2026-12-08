@@ -40,6 +40,7 @@ sees the new day.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 import zoneinfo
 from collections.abc import Iterable, Mapping, Sequence
@@ -218,12 +219,7 @@ def context_from(
     )
 
 
-async def _tenant_tz(db: AsyncSession, agent_id: uuid.UUID) -> dt.tzinfo:
-    tenant_id = (
-        await db.execute(select(m.Agent.tenant_id).where(m.Agent.id == agent_id))
-    ).scalar_one_or_none()
-    if tenant_id is None:
-        return DEFAULT_TZ
+async def _tenant_tz(db: AsyncSession, tenant_id: uuid.UUID) -> dt.tzinfo:
     name = (
         await db.execute(select(m.Organization.timezone).where(m.Organization.id == tenant_id))
     ).scalar_one_or_none()
@@ -238,6 +234,7 @@ async def _tenant_tz(db: AsyncSession, agent_id: uuid.UUID) -> dt.tzinfo:
 async def load_guardrail_context(
     db: AsyncSession,
     *,
+    tenant_id: uuid.UUID,
     agent_id: uuid.UUID,
     payload: Mapping[str, Any],
     frame: Mapping[str, Any],
@@ -251,7 +248,7 @@ async def load_guardrail_context(
         frame=frame,
         statuses={},
         agent_threshold_eur=agent_threshold_eur,
-        tz=await _tenant_tz(db, agent_id),
+        tz=await _tenant_tz(db, tenant_id),
     )
     if not _stored(payload) or not ctx.rules.rules:
         return ctx
@@ -300,6 +297,57 @@ def threshold_of(presentation: Mapping[str, Any] | None) -> float | None:
         return None
 
 
+#: Where `request_guardrail_context` keeps its contexts: the session's own
+#: `info`, so a context never outlives the request that loaded it.
+_REQUEST_CACHE = "oc8.guardrails.contexts"
+
+
+def _request_key(
+    agent_id: uuid.UUID,
+    payload: Mapping[str, Any],
+    frame: Mapping[str, Any],
+    agent_threshold_eur: float | None,
+) -> str:
+    parts = {
+        "agent": str(agent_id),
+        "guardrails": payload.get("guardrails"),
+        "narrowing": payload.get("narrowing"),
+        "definition": payload.get("definition"),
+        "frame": frame,
+        "threshold": agent_threshold_eur,
+    }
+    return json.dumps(parts, sort_keys=True, default=str)
+
+
+async def request_guardrail_context(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    payload: Mapping[str, Any],
+    frame: Mapping[str, Any],
+    agent_threshold_eur: float | None,
+) -> GuardrailContext:
+    """`load_guardrail_context`, loaded once per request: every part of one
+    request (the tool gateway's listing, its call and a relisting) that asks
+    for the same agent, payload and frame shares one context."""
+    cache = db.info.setdefault(_REQUEST_CACHE, {})
+    key = _request_key(agent_id, payload, frame, agent_threshold_eur)
+    found = cache.get(key)
+    if isinstance(found, GuardrailContext):
+        return found
+    ctx = await load_guardrail_context(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        payload=payload,
+        frame=frame,
+        agent_threshold_eur=agent_threshold_eur,
+    )
+    cache[key] = ctx
+    return ctx
+
+
 def _admin_policies(ctx: GuardrailContext) -> dict[str, ToolPolicy] | None:
     if ctx.admin_frame is None:
         return None
@@ -336,9 +384,7 @@ def _is_threshold(cond: RuleCondition) -> bool:
     )
 
 
-def _condition_terms(
-    cond: RuleCondition, facts: CallFacts
-) -> tuple[str, dict[str, Any]]:
+def _condition_terms(cond: RuleCondition, facts: CallFacts) -> tuple[str, dict[str, Any]]:
     """The approval card's code and terms for a matched condition. The card
     translates `condition_matched` and `value_threshold_exceeded`
     (`approvals-widget.tsx`), so a rule condition speaks those."""
@@ -446,13 +492,19 @@ def decide_connection_call(
 
 
 def withheld_by_department(
-    frame: Mapping[str, Any] | None, *, connection: str, right: str, tool: str | None
+    frame: Mapping[str, Any] | None,
+    *,
+    narrowing: Mapping[str, Any] | None = None,
+    connection: str,
+    right: str,
+    tool: str | None,
 ) -> bool:
     """Whether the department itself withholds a connection call, so only an
     administrator can allow it: a closed (personal) frame that does not
     grant it, or a shared frame that does not list the connection or
     switched it off. Every other restriction is the agent's own -- a shared
-    frame's rights and `only` are dormant, copied into the agent's rules."""
+    frame's rights and `only` are dormant, copied into the agent's rules --
+    and so is a connection only the agent's own `narrowing` brings in."""
     frame = frame or {}
     if pdp.frame_is_closed(dict(frame)):
         return (
@@ -465,7 +517,28 @@ def withheld_by_department(
             is not None
         )
     raw = _tools(frame).get(connection)
-    return raw is None or not ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled
+    if raw is None:
+        return connection not in _tools(narrowing)
+    return not ToolPolicy.from_json(raw if isinstance(raw, dict) else None).enabled
+
+
+#: Marks a decision a person approved (`approved`).
+_APPROVED = "approved_by_person"
+
+
+def approved(decision: Decision) -> Decision:
+    """`decision`, approved by a person for exactly this call: an ALLOW that
+    keeps the rules' context (so the gate does not ask the person again)
+    and says it was approved (`approved_by_person`)."""
+    return Decision(
+        Effect.ALLOW, "operator approved", context={**decision.context, _APPROVED: True}
+    )
+
+
+def approved_by_person(decision: Decision) -> bool:
+    """Whether a person approved this call (`approved`): nothing about it
+    runs unasked any more, so the missing-facts check is not for it."""
+    return decision.context.get(_APPROVED) is True
 
 
 def rules_decided(decision: Decision) -> bool:

@@ -123,6 +123,22 @@ def test_a_never_rule_is_described_for_the_person() -> None:
     assert denied.reason == "guardrail_never" and denied.scope == "agent"
 
 
+def test_a_connection_only_the_agents_narrowing_grants_is_the_agents_to_fix() -> None:
+    """The department never listed it: the agent's own narrowing brought it
+    in, so the agent's guardrails are where a `never` on it is lifted."""
+    decision = Decision(
+        Effect.DENY,
+        "never",
+        reason_code="guardrail_never",
+        context={"connection": "microsoft365", "tool": "mail_send", "right": "modify"},
+    )
+    narrowing = {"tools": {"microsoft365": {"enabled": True, "read": True, "modify": True}}}
+    denied = tool_denied(
+        decision, frame={"tools": {}}, agent=_agent(), conn=None, narrowing=narrowing
+    )
+    assert denied is not None and denied.scope == "agent"
+
+
 def test_a_connection_the_department_does_not_grant_at_all() -> None:
     decision = authorize_tool_call(
         policies=effective_tool_policies({"tools": {}}, {}),

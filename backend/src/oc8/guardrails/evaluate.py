@@ -359,7 +359,8 @@ def limits_for(
 ) -> tuple[pdp.UsageLimit, ...]:
     """Every applicable rule's usage limit, in effect or not (a limit only
     ever tightens). A tool row's limit counts that tool, a connection's limit
-    every tool of it (`*`). Limits on a kind or all scope are not counted
+    every tool of it (`*`; one that leaves tools out keeps them in its
+    counter's key). Limits on a kind or all scope are not counted
     here: such a rule is `uncheckable`, so it already counts strict."""
     out: list[pdp.UsageLimit] = []
     for rule in gs.rules:
@@ -372,8 +373,13 @@ def limits_for(
             continue
         if rule.limit.tools:
             tools = tuple(dict.fromkeys(rule.limit.tools))
+        elif scope.tool is not None:
+            tools = (scope.tool,)
         else:
-            tools = (scope.tool,) if scope.tool is not None else ("*",)
+            # A connection limit that leaves tools out counts on a counter of
+            # its own: sharing `*`'s with another level's limit would count
+            # the left-out tools' calls against it.
+            tools = ("*", *(f"except {t}" for t in sorted(set(scope.except_tools))))
         out.append(pdp.UsageLimit(tools=tools, max=rule.limit.max, per=rule.limit.per))
     return tuple(out)
 
