@@ -29,6 +29,16 @@ def test_ascii_lower_leaves_non_ascii_alone() -> None:
         (".a@firma.de", None),
         ("a.@firma.de", None),
         ("first.last+tag@firma.de", "first.last+tag@firma.de"),
+        ("a@.firma.de", None),
+        ("a@firma..de", None),
+        ("a@-firma.de", None),
+        ("a@firma-.de", None),
+        ("a@firma.de-", None),
+        ("a@firma.de..", None),
+        ("a@" + "x" * 64 + ".de", None),
+        ("a@" + "x" * 63 + ".de", "a@" + "x" * 63 + ".de"),
+        ("a@my-firma.de", "a@my-firma.de"),
+        ("a@1.firma.de", "a@1.firma.de"),
     ],
 )
 def test_normalised_address(raw: str, expected: str | None) -> None:

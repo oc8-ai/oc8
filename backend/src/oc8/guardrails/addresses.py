@@ -4,8 +4,11 @@ Pure and strict. An address compares in the bytes the mailer sends to:
 trimmed, ASCII-lowercased, a trailing dot of the domain dropped. No Unicode
 case folding, NFKC or IDNA -- those can make two different mailboxes look
 equal (a fullwidth at sign, a Cyrillic letter a). Anything that is not a
-plain ASCII address with one `@` and a `[a-z0-9.-]` domain does not parse,
-and the comparison treats it as doubt.
+plain ASCII address with one `@`, a dot-atom local part and a dotted domain
+of LDH labels does not parse, and the comparison treats it as doubt.
+
+`base_address` drops a `+tag` subaddress: the mailer delivers
+`ceo+x@firma.de` to `ceo@firma.de`.
 """
 
 from __future__ import annotations
@@ -14,7 +17,10 @@ import re
 import unicodedata
 from email.utils import getaddresses
 
-_DOMAIN = re.compile(r"[a-z0-9.-]+")
+#: LDH labels of 1-63 characters, no leading or trailing hyphen, at least
+#: two labels, no empty label.
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DOMAIN = re.compile(rf"{_LABEL}(?:\.{_LABEL})+")
 #: A dot-atom local part (RFC 5322 atext): no quotes, no backslash, no empty,
 #: leading, trailing or double dots.
 _ATOM = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
@@ -41,8 +47,8 @@ def ascii_lower(text: str) -> str:
 
 def normalised_address(raw: str) -> str | None:
     """One address, comparably, or None when it is not a plain ASCII
-    address with one `@`, a dot-atom local part and a dotted `[a-z0-9.-]`
-    domain."""
+    address with one `@`, a dot-atom local part and a dotted domain of LDH
+    labels (one trailing dot is dropped)."""
     text = raw.strip()
     if not text or not text.isascii() or any(c.isspace() for c in text):
         return None
@@ -50,12 +56,18 @@ def normalised_address(raw: str) -> str | None:
     if address.count("@") != 1:
         return None
     local, _, domain = address.partition("@")
-    domain = domain.rstrip(".")
-    if not _LOCAL.fullmatch(local):
-        return None
-    if not domain or "." not in domain or not _DOMAIN.fullmatch(domain):
+    domain = domain.removesuffix(".")
+    if not _LOCAL.fullmatch(local) or not _DOMAIN.fullmatch(domain):
         return None
     return f"{local}@{domain}"
+
+
+def base_address(address: str) -> str:
+    """A normalised address without its `+tag` subaddress: the mailbox the
+    mailer delivers it to. An address without a tag is returned as is."""
+    local, _, domain = address.partition("@")
+    base = local.partition("+")[0]
+    return f"{base or local}@{domain}"
 
 
 def parse_addresses(text: str) -> list[str] | None:

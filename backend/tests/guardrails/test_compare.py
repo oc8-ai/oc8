@@ -375,3 +375,59 @@ def test_a_choice_on_addresses_uses_the_address_rules() -> None:
     assert outcome(never_evil, present("x\uff20evil.com")) == "doubt"
     only_firma = cond("one_of", ["a@firma.de"], type="choice", then="auto")
     assert outcome(only_firma, present("a@firma.de, x@evil.com")) == "no_match"
+
+
+# --- subaddresses, comparison values, subdomains -----------------------------
+
+
+@pytest.mark.parametrize(
+    "c,actual",
+    [
+        (firma("never", "eq", "ceo@firma.de"), "ceo+x@firma.de"),
+        (cond("one_of", ["ceo@firma.de"], type="text", then="never"), "ceo+x@firma.de"),
+        (firma("never", value="bob@firma.de"), "bob+x@firma.de"),
+        (firma("never", value="bob@firma.de"), "evil.bob+x@firma.de"),
+        (cond("one_of", ["x@evil.com"], type="choice", then="never"), "x+y@evil.com"),
+        (firma("never", "contains", "ceo@firma.de"), "ceo+x@firma.de"),
+    ],
+)
+def test_a_subaddress_of_the_value_is_doubt(c: RuleCondition, actual: str) -> None:
+    assert outcome(c, present(actual)) == "doubt"
+
+
+def test_a_subaddress_never_loosens() -> None:
+    assert outcome(firma("auto", "neq", "ceo@firma.de"), present("ceo+x@firma.de")) == "doubt"
+    not_ceo = cond("not_one_of", ["ceo@firma.de"], type="text", then="auto")
+    assert outcome(not_ceo, present("ceo+x@firma.de")) == "doubt"
+    # Exact address and other mailboxes are unaffected.
+    assert outcome(firma("auto", "eq", "ceo+x@firma.de"), present("ceo+x@firma.de")) == "match"
+    assert outcome(firma("auto", "neq", "ceo@firma.de"), present("cfo+x@firma.de")) == "match"
+    assert outcome(firma("auto"), present("a+x@firma.de")) == "match"
+
+
+@pytest.mark.parametrize(
+    "op,value",
+    [
+        ("eq", "CEO <ceo@firma.de>"),
+        ("neq", "CEO <ceo@firma.de>"),
+        ("one_of", ["ceo@firma.de; cfo@firma.de"]),
+        ("not_one_of", ["ceo@firma.de; cfo@firma.de"]),
+        ("not_one_of", ["x@y.de", "ceo@firma.de, cfo@firma.de"]),
+        ("neq", "ce\u043e@firma.de"),
+        ("neq", "@firma.de"),
+        ("neq", "ceo@firma..de"),
+    ],
+)
+def test_a_non_address_comparison_value_is_doubt(op: Op, value: Any) -> None:
+    for then in ("auto", "never"):
+        c = cond(op, value, type="text", then=then)
+        assert outcome(c, present("ceo@firma.de")) == "doubt"
+
+
+def test_a_tightening_domain_suffix_covers_subdomains() -> None:
+    evil = firma("never", value="@evil.com")
+    assert outcome(evil, present("x@mail.evil.com")) == "match"
+    assert outcome(evil, present("x@evil.com")) == "match"
+    assert outcome(evil, present("x@notevil.com")) == "no_match"
+    assert outcome(firma("auto"), present("x@mail.firma.de")) == "no_match"
+    assert outcome(firma("auto", value=".firma.de"), present("x@mail.firma.de")) == "match"

@@ -859,3 +859,76 @@ def test_exhaustive_never_dominates(tier: RiskTier, basic: BasicSetting) -> None
         # mixed recipient list never looser than either pure one.
         assert ranks["none"] >= max(ranks["hi"], ranks["lo"]), (r1, e1, r2, e2, ranks)
         assert ranks["mixed"] >= max(ranks["hi"], ranks["evil"]), (r1, e1, r2, e2, ranks)
+
+
+# --- subaddresses, comparison values, subdomains -----------------------------
+
+
+def _to(to: Any) -> CallFacts:
+    return call(values={TO: FieldValue(True, True, to)})
+
+
+def _choice_cond(op: str, value: Any, then: State | None) -> dict[str, Any]:
+    return {**to_cond(op, value, then), "type": "choice"}
+
+
+@pytest.mark.parametrize(
+    "cond,to",
+    [
+        (to_cond("eq", "ceo@firma.de", "never"), "ceo+x@firma.de"),
+        (to_cond("one_of", ["ceo@firma.de"], "never"), "ceo+x@firma.de"),
+        (to_cond("ends_with", "bob@firma.de", "never"), "bob+x@firma.de"),
+        (_choice_cond("one_of", ["x@evil.com"], "never"), "x+y@evil.com"),
+    ],
+)
+def test_a_subaddress_does_not_evade_a_tightening_rule(cond: dict[str, Any], to: str) -> None:
+    gs = gset(rule("a", ACTION, "auto", conditions=[cond]))
+    assert run(gs, _to(to)).state != "auto"
+
+
+@pytest.mark.parametrize(
+    "cond",
+    [
+        to_cond("neq", "ceo@firma.de", "auto"),
+        to_cond("not_one_of", ["ceo@firma.de"], "auto"),
+    ],
+)
+def test_a_subaddress_does_not_loosen_a_negated_rule(cond: dict[str, Any]) -> None:
+    gs = gset(rule("a", ACTION, "approval", conditions=[cond]))
+    assert run(gs, _to("ceo+x@firma.de")).state == "approval"
+
+
+def test_a_subaddress_still_matches_its_domain() -> None:
+    gs = gset(rule("a", ACTION, "approval", conditions=[to_cond("ends_with", "@firma.de", "auto")]))
+    assert run(gs, _to("a+x@firma.de")).state == "auto"
+
+
+@pytest.mark.parametrize(
+    "op,value",
+    [
+        ("neq", "CEO <ceo@firma.de>"),
+        ("not_one_of", ["ceo@firma.de; cfo@firma.de"]),
+        ("neq", "ce\u043e@firma.de"),
+        ("eq", "a@.firma.de"),
+    ],
+)
+def test_a_non_address_comparison_value_never_loosens(op: str, value: Any) -> None:
+    gs = gset(rule("a", ACTION, "approval", conditions=[to_cond(op, value, "auto")]))
+    assert run(gs, _to("ceo@firma.de")).state == "approval"
+
+
+def test_a_tightening_domain_rule_covers_its_subdomains() -> None:
+    gs = gset(rule("a", ACTION, "auto", conditions=[to_cond("ends_with", "@evil.com", "never")]))
+    assert run(gs, _to("x@mail.evil.com")).state == "never"
+    assert run(gs, _to("x@notevil.com")).state == "auto"
+
+
+def test_a_loosening_domain_rule_pins_the_exact_domain() -> None:
+    exact = gset(
+        rule("a", ACTION, "approval", conditions=[to_cond("ends_with", "@firma.de", "auto")])
+    )
+    assert run(exact, _to("x@mail.firma.de")).state == "approval"
+    dotted = gset(
+        rule("a", ACTION, "approval", conditions=[to_cond("ends_with", ".firma.de", "auto")])
+    )
+    assert run(dotted, _to("x@mail.firma.de")).state == "auto"

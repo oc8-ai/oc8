@@ -13,11 +13,16 @@ means for the rule. A field that does not apply to the call is `no_match`.
   addresses, compared ASCII-lowercased in the form the mailer delivers.
   Anything that does not parse as plain addresses (a quoted local part, an
   `@` lookalike such as the fullwidth one) is doubt; text holding an `@`
-  lookalike never compares as plain text. On an address, `ends_with` with
-  `@...` pins the domain, a whole address matches only itself, and a
-  domain suffix matches on a label boundary only (otherwise doubt); a
-  loosening `contains` is always doubt: a partial match never loosens. A
-  `choice` on an address-like value follows the same address rules.
+  lookalike never compares as plain text. On an address, the value of
+  `eq`, `neq`, `one_of` and `not_one_of` must itself be one plain address
+  (no display name, no list in one string), otherwise doubt. A `+tag`
+  subaddress of the value (`ceo+x@` for `ceo@`) is doubt for every op: the
+  mailer delivers it to the same mailbox. `ends_with` with `@...` pins the
+  domain (a tightening condition also covers its subdomains), a whole
+  address matches only itself, and a domain suffix matches on a label
+  boundary only (otherwise doubt); a loosening `contains` is always doubt:
+  a partial match never loosens. A `choice` on an address-like value
+  follows the same address rules.
 - A choice compares numbers with numbers (`1.0` is `1`) and text with text;
   a mix is doubt.
 - A date accepts ISO strings. An aware datetime is read in the tenant's
@@ -40,8 +45,10 @@ from typing import Any, Literal
 
 from oc8.guardrails.addresses import (
     ascii_lower,
+    base_address,
     has_at_lookalike,
     looks_like_address,
+    normalised_address,
     parse_addresses,
 )
 from oc8.guardrails.model import RuleCondition
@@ -230,26 +237,49 @@ def _equality(cond: RuleCondition, actual: Any, read: Callable[[Any], Any]) -> b
     raise _Doubt
 
 
+def _exact_address(raw: Any) -> str:
+    """An `eq`/`neq`/`one_of`/`not_one_of` value on an address: exactly one
+    plain address (`addresses.normalised_address`). A display-name form, a
+    list in one string, non-ASCII or anything malformed is doubt."""
+    if not isinstance(raw, str):
+        raise _Doubt
+    address = normalised_address(raw)
+    if address is None:
+        raise _Doubt
+    return address
+
+
+def _is_mailbox(x: str, values: list[str]) -> bool:
+    """Whether `x` is one of `values`. Doubt when it is not, but its `+tag`
+    subaddress is the only difference (the mailer delivers both alike)."""
+    if x in values:
+        return True
+    if base_address(x) in {base_address(v) for v in values}:
+        raise _Doubt
+    return False
+
+
 def _address_compare(cond: RuleCondition, x: _Address, loosens: bool) -> bool:
     op = cond.op
     if op in ("one_of", "not_one_of"):
-        return (x in _many(cond.value, _address_value)) == (op == "one_of")
+        return _is_mailbox(x, _many(cond.value, _exact_address)) == (op == "one_of")
+    if op in ("eq", "neq"):
+        return _is_mailbox(x, [_exact_address(cond.value)]) == (op == "eq")
     v = _address_value(cond.value)
-    if op == "eq":
-        return x == v
-    if op == "neq":
-        return x != v
     if op == "ends_with":
         if v.startswith("@"):
-            return x.endswith(v)  # pinned to the domain
+            # Pinned to the domain. A tightening rule covers its subdomains
+            # too; a loosening one only the exact domain.
+            return x.endswith(v) or (not loosens and x.endswith("." + v[1:]))
         if "@" in v:
             if v.startswith("."):
                 raise _Doubt
             # A whole address: only itself. A longer address ending in it
-            # ("evil.bob@" for "bob@") is doubt, so it tightens, never loosens.
+            # ("evil.bob@" for "bob@") or a subaddress of it ("bob+x@") is
+            # doubt, so it tightens, never loosens.
             if x == v:
                 return True
-            if x.endswith(v):
+            if x.endswith(v) or base_address(x).endswith(base_address(v)):
                 raise _Doubt
             return False
         if v.startswith(".") or not x.endswith(v):
@@ -260,7 +290,11 @@ def _address_compare(cond: RuleCondition, x: _Address, loosens: bool) -> bool:
     if op == "contains":
         if loosens:
             raise _Doubt  # a partial address match never loosens
-        return v in x
+        if v in x:
+            return True
+        if v in base_address(x):
+            raise _Doubt  # "ceo@firma.de" in "ceo+x@firma.de"
+        return False
     raise _Doubt
 
 
