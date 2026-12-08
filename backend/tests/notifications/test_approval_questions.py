@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.approvals.service import publish_created, raise_approval
@@ -278,14 +278,20 @@ async def test_the_push_text_follows_the_classification(
         assert "Max" not in str(payload)
 
 
-async def _park(app_session: AppSessionFactory, w: _World, context: dict[str, Any]) -> uuid.UUID:
+async def _park(
+    app_session: AppSessionFactory,
+    w: _World,
+    context: dict[str, Any],
+    *,
+    source: str = "manual",
+) -> uuid.UUID:
     async with app_session(w.tenant) as db:
         run = m.AgentRun(
             tenant_id=w.tenant,
             agent_id=w.agent.id,
             state=RunState.RUNNING.value,
             context=context,
-            source="manual",
+            source=source,
         )
         db.add(run)
         await db.flush()
@@ -330,6 +336,59 @@ async def test_a_question_with_no_person_goes_to_those_who_may_answer_it(
     w = await _world(app_session)
     await _park(app_session, w, {})
     assert sorted(mid for mid, _ in pushes) == sorted([w.approver, w.boss])
+
+
+async def _chat_of(app_session: AppSessionFactory, w: _World, member: uuid.UUID) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        session = m.ChatSession(tenant_id=w.tenant, agent_id=w.agent.id, member_id=member)
+        db.add(session)
+        await db.flush()
+        return session.id
+
+
+async def test_a_question_asked_in_a_chat_goes_to_that_chats_member_alone_and_links_to_it(
+    app_session: AppSessionFactory, pushes: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[Any] = []
+
+    async def _messenger(*args: Any, **kwargs: Any) -> None:
+        told.append(kwargs.get("member_ids"))
+
+    monkeypatch.setattr(delivery, "_send_messenger", _messenger)
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        subject = (await db.get(m.OrgMember, w.seatless)).subject  # type: ignore[union-attr]
+    session_id = await _chat_of(app_session, w, w.seatless)
+    clar_id = await _park(
+        app_session,
+        w,
+        {"chat_session_id": str(session_id), "originating_operator": subject},
+        source="chat",
+    )
+    # The asker, with no seat to decide anything, is told -- and only them:
+    # their chat's question never reaches the department's approvers or admins.
+    assert [mid for mid, _ in pushes] == [w.seatless]
+    assert pushes[0][1]["url"] == f"/copilot?session={session_id}"
+    rows = await _rows(app_session, w, "clarification.created")
+    assert [(r.member_id, r.subject_id, r.link) for r in rows] == [
+        (w.seatless, clar_id, f"/copilot?session={session_id}")
+    ]
+    # The chat's own door carries the question; no generic messenger line.
+    assert told == []
+
+
+async def test_nobody_hears_of_a_chat_question_once_its_member_is_offboarded(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    session_id = await _chat_of(app_session, w, w.seatless)
+    async with app_session(w.tenant) as db:
+        member = await db.get(m.OrgMember, w.seatless)
+        assert member is not None
+        member.deleted_at = func.now()
+    await _park(app_session, w, {"chat_session_id": str(session_id)}, source="chat")
+    assert pushes == []
+    assert await _rows(app_session, w, "clarification.created") == []
 
 
 async def test_a_question_push_follows_the_members_setting(

@@ -478,13 +478,52 @@ async def clarification_addressees(
     return [person] if person in answerers else answerers
 
 
+async def _chat_asker(db: AsyncSession, run: m.AgentRun) -> tuple[str, list[uuid.UUID]] | None:
+    """For a chat turn (`source="chat"` with a `chat_session_id`, the test
+    `chat.service.record_answer_turn` applies): the chat's link and the one
+    member it belongs to -- nobody when that member, or the chat, is gone.
+    None for any other run."""
+    raw = (run.context or {}).get("chat_session_id")
+    if run.source != "chat" or not raw:
+        return None
+    try:
+        session_id = uuid.UUID(str(raw))
+    except ValueError:
+        return None
+    # A chat lives in the Copilot page (`frontend/src/routes/copilot.tsx`).
+    link = f"/copilot?session={quote(str(session_id), safe='')}"
+    member_id = await db.scalar(
+        select(m.ChatSession.member_id)
+        .join(
+            m.OrgMember,
+            (m.OrgMember.id == m.ChatSession.member_id)
+            & (m.OrgMember.tenant_id == m.ChatSession.tenant_id),
+        )
+        .where(
+            m.ChatSession.id == session_id,
+            m.ChatSession.tenant_id == run.tenant_id,
+            m.OrgMember.deleted_at.is_(None),
+        )
+    )
+    return link, ([member_id] if member_id is not None else [])
+
+
 async def on_clarification_created(
     db: AsyncSession, run: m.AgentRun, clarification: m.Clarification
 ) -> None:
-    """Tell the people an agent's new question is addressed to."""
+    """Tell the people an agent's new question is addressed to. A question the
+    Copilot asks inside a chat is that chat's member's alone: it is answered
+    there (`chat.service.answer_parked_question`), so it is never offered to
+    anyone else, links to the chat, and skips the messenger -- the chat's own
+    door (the app, or the executor's reply on Telegram) already carries it."""
 
     async def _hook() -> None:
-        members = await clarification_addressees(db, run, clarification.agent_id)
+        chat = await _chat_asker(db, run)
+        if chat is not None:
+            link, members = chat
+        else:
+            members = await clarification_addressees(db, run, clarification.agent_id)
+            link = f"/approvals?question={quote(str(clarification.id), safe='')}"
         agent = await db.get(m.Agent, clarification.agent_id)
         name = agent.name if agent is not None else ""
         question = _short(clarification.question)
@@ -499,11 +538,12 @@ async def on_clarification_created(
                 f"Rückfrage von ‚{name}‘" if name else "Rückfrage an dich",  # noqa: RUF001
             ),
             body=(question, question),
-            link=f"/approvals?question={quote(str(clarification.id), safe='')}",
+            link=link,
             # What an agent asks can quote anything it has read; the push
             # carries neutral words only, like a restricted notice.
             classification="confidential",
             neutral_text=_NEUTRAL_QUESTION,
+            messenger=chat is None,
         )
 
     await _guarded(db, f"question {clarification.id}", _hook)
