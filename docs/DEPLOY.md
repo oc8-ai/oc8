@@ -1058,6 +1058,24 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.61.0:** people stay signed in on a device. **Migration
+  0162** adds the `member_session` table (a rotating, hashed record per
+  device). The Helm chart's values are unchanged (chart 0.17.0, `appVersion`
+  0.61.0).
+  - **Behaviour:** after a sign-in the browser keeps an httpOnly cookie
+    (`oc8_remember`, path `/api/v1/auth/session`), and a person stays signed
+    in on that device for 30 days of inactivity. Signing out, a password
+    change, removing a member and a second-factor reset revoke it, and
+    "Sign out on all devices" in the profile ends every device at once.
+  - **`OC8_REMEMBER_SESSION_DAYS`** (default `30`; `0` turns the feature off
+    and people sign in as before). Helm: pass it through `oc8.extraEnv`.
+  - **Use HTTPS:** the cookie is `Secure` on https, so serve oc8 over TLS.
+  - **Behind a TLS-terminating proxy the backend does not trust,** set
+    `OC8_TRUSTED_PROXIES` **or** `OC8_FRONTEND_BASE_URL` to the public https
+    origin. Otherwise the refresh's same-origin check refuses with 403 and
+    people sign in as before.
+  - The frontend must call the API same-origin (`VITE_API_URL=/api/v1`, the
+    default in the shipped images). See [Profile](user/ui/profile.md).
 - **Upgrading to 0.60.0:** voice input everywhere. Migration 0161; the
   Helm chart gains an optional Whisper deployment (chart 0.16.0,
   `appVersion` 0.60.0, off by default). Rebuild the backend and the worker.

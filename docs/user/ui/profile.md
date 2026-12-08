@@ -24,6 +24,18 @@ You are an operator → ★ Profile (notify me) → My work when something waits
 2. Enable notifications for approvals if offered.
 3. Return to [My work](my-work.md) / [Office](office.md).
 
+## Staying signed in
+
+- After you sign in, oc8 keeps you signed in on that device for **30 days of
+  inactivity**; each visit renews it. Your administrator can change or turn
+  this off.
+- **Sign out** in the avatar menu ends the session on this device only.
+- **Auf allen Geräten abmelden** (sign out on all devices) in your profile
+  ends every device at once. Use it if you lost a phone or used a shared
+  computer.
+- You are also signed out everywhere when your password changes, when your
+  second factor is reset, or when an admin removes you from the organisation.
+
 ## Related
 
 - [My work](my-work.md)
