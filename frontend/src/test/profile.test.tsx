@@ -655,7 +655,7 @@ describe("Profile page — sign out on all devices", () => {
   });
 
   it("revokes every session after a confirmation, then signs out locally", async () => {
-    config({ mode: "community", memberInvites: "local" });
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
     revokeAllSessionsMock.mockResolvedValue(undefined);
     renderPage();
 
@@ -672,7 +672,7 @@ describe("Profile page — sign out on all devices", () => {
   });
 
   it("does nothing when the dialog is cancelled", async () => {
-    config({ mode: "community", memberInvites: "local" });
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /sign out on all devices/i }));
     const dialog = await screen.findByRole("alertdialog");
@@ -682,7 +682,7 @@ describe("Profile page — sign out on all devices", () => {
   });
 
   it("stays signed in and hides the button when the endpoint answers 404", async () => {
-    config({ mode: "community", memberInvites: "local" });
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
     const { ApiError } = await import("@/lib/api");
     revokeAllSessionsMock.mockRejectedValue(new ApiError("kept elsewhere", 404));
     renderPage();
@@ -694,6 +694,22 @@ describe("Profile page — sign out on all devices", () => {
       expect(screen.queryByRole("button", { name: /sign out on all devices/i })).toBeNull(),
     );
     expect(logoutCommunityMock).not.toHaveBeenCalled();
+  });
+
+  it("is not offered when this instance does not remember sessions", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: false });
+    renderPage();
+    await waitFor(() => expect(apiGetMock).toHaveBeenCalledWith("/auth/config"));
+    expect(screen.queryByRole("button", { name: /sign out on all devices/i })).toBeNull();
+    expect(screen.queryByText(/signed-in devices/i)).toBeNull();
+  });
+
+  it("says other devices end within an hour at most", async () => {
+    config({ mode: "community", memberInvites: "local", rememberSessions: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /sign out on all devices/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/within an hour at most/i)).toBeInTheDocument();
   });
 
   it("is not offered when another identity provider owns sign-in", async () => {

@@ -375,7 +375,12 @@ function SignOutEverywherePanel() {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
-  if (authConfig?.mode !== "community" || authConfig.memberInvites === "external" || unavailable) {
+  if (
+    authConfig?.mode !== "community" ||
+    authConfig.memberInvites === "external" ||
+    authConfig.rememberSessions !== true ||
+    unavailable
+  ) {
     return null;
   }
 
@@ -408,8 +413,8 @@ function SignOutEverywherePanel() {
       </h2>
       <p className="mb-3 text-xs text-muted-foreground">
         {t(
-          "Devices you stay signed in on remember you. Sign out everywhere to end all of them, including this one.",
-          "Geräte, auf denen du angemeldet bleibst, erkennen dich wieder. Melde dich überall ab, um alle zu beenden, auch dieses.",
+          "Devices you stay signed in on remember you. Signing out on all devices ends this one now and every other one within an hour at most.",
+          "Geräte, auf denen du angemeldet bleibst, erkennen dich wieder. Wenn du dich auf allen Geräten abmeldest, endet dieses sofort und jedes andere spätestens nach einer Stunde.",
         )}
       </p>
       <button
@@ -428,8 +433,8 @@ function SignOutEverywherePanel() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t(
-                "You will be signed out here and everywhere else, and have to sign in again on each device.",
-                "Du wirst hier und überall sonst abgemeldet und musst dich auf jedem Gerät neu anmelden.",
+                "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again.",
+                "Du wirst hier sofort abgemeldet. Jedes andere Gerät wird spätestens nach einer Stunde abgemeldet und muss sich neu anmelden.",
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -228,7 +228,7 @@ export function setSessionRenewer(fn: SessionRenewer | null): void {
 }
 
 // The core default renewer, used only while no edition registered its own: the
-// httpOnly remember cookie (path `/api/v1/auth/session`, never readable here)
+// httpOnly remember cookie (path `/api/v1/auth`, never readable here)
 // is swapped for a fresh access token. A 404 means the feature is off or
 // another identity provider keeps the sessions; it is not asked again.
 let cookieRefreshUnsupported = false;
@@ -473,8 +473,16 @@ async function request<T>(
     // still refuses cannot loop. A truly revoked token therefore costs one
     // renewal before the sign-out.
     let current = await getToken().catch(() => null);
-    if (current === token && (await renewSession())) {
-      current = await getToken().catch(() => null);
+    let renewalFailed = false;
+    if (current === token) {
+      if (await renewSession()) current = await getToken().catch(() => null);
+      else renewalFailed = true;
+    }
+    // The renewal could not ASK (a network error or a 5xx on the refresh): that
+    // is no answer, so the person is not signed out for it. The request fails
+    // like any other and works again when the server does.
+    if (renewalFailed && !sessionRenewer && lastCookieOutcome === "unreachable") {
+      throw await toError(res);
     }
     if (current === null || current === token) return signOutExpired();
     res = await send(current);

@@ -227,6 +227,31 @@ describe("request() on a 401 with no edition renewer", () => {
     expect(reloadMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not sign out when the refresh could not be reached (5xx)", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
+    stubFetch((url) => (url.endsWith("/auth/session/refresh") ? json(503, {}) : json(401, {})));
+    const failure = await api.get("/me").then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).not.toContain("session expired");
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBe("old");
+    expect(window.localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+    expect(reloadMock).not.toHaveBeenCalled();
+  });
+
+  it("does not sign out when the refresh hits a network error", async () => {
+    window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
+    stubFetch((url) => {
+      if (url.endsWith("/auth/session/refresh")) throw new TypeError("network down");
+      return json(401, {});
+    });
+    await expect(api.get("/me")).rejects.not.toThrow("session expired");
+    expect(window.localStorage.getItem(COMMUNITY_TOKEN_KEY)).toBe("old");
+    expect(reloadMock).not.toHaveBeenCalled();
+  });
+
   it("signs out without looping when the retry also gets a 401", async () => {
     window.localStorage.setItem(COMMUNITY_TOKEN_KEY, "old");
     const fetchMock = stubFetch((url) =>

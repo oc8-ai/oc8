@@ -2702,7 +2702,7 @@ msgstr ""
 msgid "Deviations"
 msgstr ""
 
-msgid "Devices you stay signed in on remember you. Sign out everywhere to end all of them, including this one."
+msgid "Devices you stay signed in on remember you. Signing out on all devices ends this one now and every other one within an hour at most."
 msgstr ""
 
 msgid "Diagram"
@@ -9074,7 +9074,7 @@ msgstr ""
 msgid "You need access to knowledge to browse sources."
 msgstr ""
 
-msgid "You will be signed out here and everywhere else, and have to sign in again on each device."
+msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."
 msgstr ""
 
 msgid "You're all caught up."
