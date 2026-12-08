@@ -57,6 +57,13 @@ is a loosening.
   holds the binding's mode and the setup it falls back to). A tool added or a
   new or different login loosens: removal may tighten, a login in its place
   never.
+- `rules` (absent = none): the agent's rules as the confirmed version held
+  them, `{"set", "in_effect"}`. Only tightening keeps it
+  (`guardrails.tightening.rules_loosenings`): no call gets a milder state
+  without its arguments, no condition, limit or yielding rule is gone,
+  changed or newly in effect, and no new one loosens. A grant stamped
+  before rules counted has none, and holds only while the current one has
+  none either.
 - any other grant part: equal.
 
 Missing fields read as `ToolPolicy.from_json` reads them, so a stored policy
@@ -96,7 +103,7 @@ ENTRY_FIELDS: tuple[str, ...] = (
 )
 
 #: The parts of a grant snapshot with a rule of their own.
-GRANT_PARTS: tuple[str, ...] = ("tools", "frame", "skills", "logins")
+GRANT_PARTS: tuple[str, ...] = ("tools", "frame", "skills", "logins", "rules")
 
 #: A fixed binding's ids, as a grant's `logins` stores them, once its login
 #: is gone (`str(None)` for each).
@@ -369,6 +376,10 @@ def grant_loosenings(confirmed: Mapping[str, Any], current: Mapping[str, Any]) -
             out.append(f"grant:{part}")
     for part, check in _PART_CHECKS.items():
         conf, cur = _mapping(confirmed.get(part)), _mapping(current.get(part))
+        if part == "rules" and conf is not None and cur is not None:
+            # Judged for the connections the agent has now.
+            out += _rules_loosenings(conf, cur, _mapping(current.get("tools")))
+            continue
         if conf is None or cur is None:
             # Not a mapping: unreadable, so only "unchanged" keeps it.
             if not _same(confirmed.get(part), current.get(part)):
@@ -413,11 +424,22 @@ def _logins_loosenings(conf: Mapping[str, Any], cur: Mapping[str, Any]) -> list[
     ]
 
 
+def _rules_loosenings(
+    conf: Mapping[str, Any], cur: Mapping[str, Any], tools: Mapping[str, Any] | None = None
+) -> list[str]:
+    # Deferred: the evaluator reaches the risk tiers, which import the
+    # agent runtime.
+    from oc8.guardrails.tightening import rules_loosenings
+
+    return rules_loosenings(conf, cur, connections=None if tools is None else list(tools))
+
+
 _PART_CHECKS: dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], list[str]]] = {
     "tools": _tools_loosenings,
     "frame": _frame_loosenings,
     "skills": _skills_loosenings,
     "logins": _logins_loosenings,
+    "rules": _rules_loosenings,
 }
 
 

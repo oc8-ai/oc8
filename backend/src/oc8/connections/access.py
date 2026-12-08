@@ -442,9 +442,13 @@ async def _confirmed_snapshot(db: AsyncSession, agent: m.Agent) -> dict[str, Any
     """The working copy as the digest has always hashed it: without
     `guardrails`, which joined the snapshot later (0161) and is filled by
     migration 0162 -- with it, every stored digest would break."""
+    from oc8.guardrails.legacy_view import legacy_view
+
     snapshot = await snapshot_agent(db, agent)
     snapshot.pop("guardrails", None)
-    return snapshot
+    # And as it read before migration 0163 took the old guardrail settings
+    # out of the narrowing and definition (`guardrails.legacy_view`).
+    return await legacy_view(db, agent, snapshot, None)
 
 
 async def _setup_parts(

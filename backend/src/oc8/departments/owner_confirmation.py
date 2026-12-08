@@ -376,6 +376,9 @@ async def _changes(
         if isinstance(then, Mapping) and isinstance(now, Mapping):
             found = await _tool_changes(db, agent, then, now)
         out |= found or {"tools"}
+    if any(item.startswith("rules") for item in loosened):
+        # The agent's rules: what it may do with its tools.
+        out.add("tools")
     return out
 
 

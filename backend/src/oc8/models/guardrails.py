@@ -13,7 +13,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, Text, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, DateTime, LargeBinary, Text, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -47,3 +47,30 @@ class AgentGuardrailRuleStatus(Base, PkMixin, TenantMixin, TimestampMixin):
             "agent_id", "rule_id", "rule_hash", name="uq_agent_guardrail_rule_status_rule"
         ),
     )
+
+
+class AgentGuardrailLegacy(Base, PkMixin, TenantMixin, TimestampMixin):
+    """What migration 0163 took out of an agent's narrowing and definition
+    once the runtimes read rules (`read`, `modify`, `only`, thresholds,
+    conditions, limits; `autonomy`, `b5_grants`), per row it changed: the
+    agent's working copy (`source` `agent`), a version (`agent_version`) or
+    a test suite's payload (`agent_test_suite_run`).
+
+    Kept so the downgrade restores every row byte for byte (its old
+    `payload_hash` included), and so a person's confirmation stamped before
+    the strip keeps holding: its fingerprint is taken over the row as it
+    was (`guardrails.legacy_view`). Nothing enforces these values."""
+
+    __tablename__ = "agent_guardrail_legacy"
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    row_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    narrowing: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    stripped_narrowing: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    stripped_definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    #: The row's `payload_hash` before the strip (versions and suites).
+    payload_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
+
+    __table_args__ = (UniqueConstraint("source", "row_id", name="uq_agent_guardrail_legacy_row"),)

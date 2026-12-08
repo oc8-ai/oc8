@@ -1,0 +1,244 @@
+"""When an agent's rules only tighten what a person confirmed.
+
+A confirmation (`connections.confirmation`) stores the rules it was given
+on, as the grant's `rules` part: `{"set": <the published set>,
+"in_effect": [rule ids in effect then]}`. It keeps holding while the rules
+now are at least as strict; anyone but the confirming person making them
+looser breaks it.
+
+Sound, not complete: anything it cannot prove counts as looser.
+
+- **Unconditional states.** For every connection a rule names (and one no
+  rule names, which stands for every other), every tool a rule names (and
+  one none names), and every tier and right a call can have, the state the
+  rules give without looking at a call's arguments (`evaluate.static_state`:
+  basic setting, rows, scopes, risk floor, statuses) is not milder now.
+- **Conditions, limits, yielding.** Every rule that has conditions or a
+  limit, or yields to conditions, and was confirmed is still there exactly
+  (same `rule_hash`) -- or only its thresholds moved to hold more calls --
+  and not in effect now where it was not then (a pending rule counts
+  strictly). A rule of that kind that is new must not
+  have a condition that loosens (`then` milder than its own state, or
+  `auto`).
+- Only the connections the agent has now are judged: a rule on one it
+  lost grants nothing (the grant's `tools` judges losing and gaining one).
+- An unreadable part counts as looser unless it is unchanged.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Any
+
+from oc8.guardrails.model import (
+    STATE_RANK,
+    GuardrailRule,
+    GuardrailSet,
+    RuleStatus,
+    parse_guardrails,
+    rule_hash,
+)
+
+if TYPE_CHECKING:
+    from oc8.agent.harness.stages.b_risk_tier import RiskTier
+
+#: A connection and a tool no rule names: every other one.
+_PROBE = "\x00"
+
+#: Every (tier, right) a call can have.
+_EVERY_CALL: tuple[tuple[RiskTier, str], ...] = (
+    ("read", "read"),
+    ("read", "modify"),
+    ("write", "modify"),
+    ("outward", "modify"),
+    ("destructive", "modify"),
+    ("irreversible", "modify"),
+)
+
+
+def snapshot(gs: GuardrailSet, statuses: Mapping[str, RuleStatus]) -> dict[str, Any]:
+    """The grant's `rules` part for a set and its statuses."""
+    from oc8.guardrails.evaluate import in_effect
+    from oc8.guardrails.legacy import guardrails_json
+
+    stored = guardrails_json(gs)
+    if gs.broken:
+        stored["broken"] = True
+    return {
+        "set": stored,
+        "in_effect": sorted(r.id for r in gs.rules if in_effect(r, statuses.get(r.id))),
+    }
+
+
+def _read(part: Mapping[str, Any]) -> tuple[GuardrailSet, dict[str, RuleStatus]] | None:
+    raw, ids = part.get("set"), part.get("in_effect")
+    if not isinstance(raw, Mapping) or not isinstance(ids, list):
+        return None
+    broken = raw.get("broken") is True
+    gs = parse_guardrails({k: v for k, v in raw.items() if k != "broken"}, strict=False)
+    if broken:
+        gs = gs.model_copy(update={"broken": True})
+    wanted = {str(i) for i in ids}
+    statuses = {
+        r.id: RuleStatus(rule_hash=rule_hash(r), check="checkable", detail={})
+        for r in gs.rules
+        if r.id in wanted
+    }
+    return gs, statuses
+
+
+def _conditional(rule: GuardrailRule) -> bool:
+    return bool(rule.conditions) or rule.limit is not None or rule.yields_to_conditions
+
+
+def _loosening_condition(rule: GuardrailRule) -> bool:
+    for cond in rule.conditions:
+        if cond.then is None:
+            continue
+        if cond.then == "auto":
+            return True
+        if rule.state is not None and STATE_RANK[cond.then] < STATE_RANK[rule.state]:
+            return True
+    return False
+
+
+def _names(gs: GuardrailSet) -> tuple[set[str], set[str]]:
+    connections: set[str] = set()
+    tools: set[str] = set()
+    for rule in gs.rules:
+        if rule.scope.connection:
+            connections.add(rule.scope.connection)
+        if rule.scope.tool:
+            tools.add(rule.scope.tool)
+        tools.update(rule.scope.except_tools)
+        if rule.limit is not None and rule.limit.tools:
+            tools.update(rule.limit.tools)
+    return connections, tools
+
+
+def _static_looser(
+    conf: tuple[GuardrailSet, dict[str, RuleStatus]],
+    cur: tuple[GuardrailSet, dict[str, RuleStatus]],
+    connections: Iterable[str],
+    tools: Iterable[str],
+) -> list[str]:
+    from oc8.guardrails.evaluate import static_state
+
+    looser: set[str] = set()
+    for connection in connections:
+        for tool in tools:
+            for tier, right in _EVERY_CALL:
+                was = static_state(
+                    conf[0],
+                    conf[1],
+                    connection=connection,
+                    tool=tool,
+                    tier=tier,
+                    right=right,
+                ).state
+                now = static_state(
+                    cur[0],
+                    cur[1],
+                    connection=connection,
+                    tool=tool,
+                    tier=tier,
+                    right=right,
+                ).state
+                if STATE_RANK[now] < STATE_RANK[was]:
+                    looser.add(connection)
+    return sorted(looser)
+
+
+#: A threshold that holds more calls when its bound moves this way.
+_STRICTER_BOUND: dict[str, int] = {"gt": -1, "gte": -1, "lt": 1, "lte": 1}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _condition_tightened(rule: GuardrailRule, was: Any, now: Any) -> bool:
+    """`now` is `was` or the same tightening threshold with a stricter bound
+    (a lower `over`, a higher `under`)."""
+    if was == now:
+        return True
+    direction = _STRICTER_BOUND.get(was.op)
+    if (
+        direction is None
+        or was.model_dump(exclude={"value"}) != now.model_dump(exclude={"value"})
+        or not (_is_number(was.value) and _is_number(now.value))
+        or was.then not in ("approval", "never")
+        or _loosening_condition(rule)
+    ):
+        return False
+    return bool((now.value - was.value) * direction >= 0)
+
+
+def _rule_tightened(was: GuardrailRule, now: GuardrailRule) -> bool:
+    """`now` is `was` with thresholds only made stricter."""
+    keep = {"conditions", "text", "understood_as", "accepted", "origin"}
+    if was.model_dump(exclude=keep) != now.model_dump(exclude=keep):
+        return False
+    if not now.accepted and was.accepted:
+        return True  # not accepted counts strictly
+    if len(was.conditions) != len(now.conditions):
+        return False
+    return all(
+        _condition_tightened(now, a, b) for a, b in zip(was.conditions, now.conditions, strict=True)
+    )
+
+
+def rules_loosenings(
+    confirmed: Mapping[str, Any],
+    current: Mapping[str, Any],
+    *,
+    connections: Iterable[str] | None = None,
+) -> list[str]:
+    """Everything the current rules allow beyond the confirmed ones, as
+    `rules:<connection>` (`rules:*` for a rule of no connection, `rules`
+    for an unreadable part); empty when they only tighten. See the module
+    docstring. `connections`: the ones the agent has now (the grant's
+    `tools`); a rule on any other grants nothing and is not judged. None
+    judges every connection a rule names."""
+    conf, cur = _read(confirmed), _read(current)
+    if conf is None or cur is None:
+        return [] if dict(confirmed) == dict(current) else ["rules"]
+    conf_conns, conf_tools = _names(conf[0])
+    cur_conns, cur_tools = _names(cur[0])
+    named = conf_conns | cur_conns
+    if connections is not None:
+        named &= set(connections)
+    judged = named | {_PROBE}
+    connections = sorted(judged)
+    tools = sorted(conf_tools | cur_tools | {_PROBE})
+    out = {
+        f"rules:{c}" if c != _PROBE else "rules:*"
+        for c in _static_looser(conf, cur, connections, tools)
+    }
+
+    def where(rule: GuardrailRule) -> str:
+        return f"rules:{rule.scope.connection or '*'}"
+
+    def judged_rule(rule: GuardrailRule) -> bool:
+        return rule.scope.connection is None or rule.scope.connection in judged
+
+    now = {(r.id, rule_hash(r)): r for r in cur[0].rules}
+    by_id = {r.id: r for r in cur[0].rules}
+    for rule in conf[0].rules:
+        if not _conditional(rule) or not judged_rule(rule):
+            continue
+        key = (rule.id, rule_hash(rule))
+        if key not in now:
+            successor = by_id.get(rule.id)
+            if successor is None or not _rule_tightened(rule, successor):
+                out.add(where(rule))
+            elif successor.id in cur[1] and rule.id not in conf[1]:
+                out.add(where(rule))
+        elif rule.id in cur[1] and rule.id not in conf[1]:
+            out.add(where(rule))
+    was = {(r.id, rule_hash(r)) for r in conf[0].rules}
+    for rule in cur[0].rules:
+        if _conditional(rule) and (rule.id, rule_hash(rule)) not in was and judged_rule(rule):
+            if _loosening_condition(rule):
+                out.add(where(rule))
+    return sorted(out)

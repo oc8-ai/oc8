@@ -22,7 +22,11 @@ Next to it a stamp now stores a split (`agent_tool_access.binding_split`,
   model reads them in the catalogue (`[..., name, description]`), and
   `logins` (only when there is one) `{tool key: [credential id, oauth
   connection id]}` for each fixed binding in `shared`: a login deleted since
-  only takes away, a new or different one never holds (Ruling T12-N2).
+  only takes away, a new or different one never holds (Ruling T12-N2),
+  and `rules`: the agent's rules as the confirmed version runs them, which
+  may only tighten (`guardrails.tightening`). `guardrails` stays out of
+  `core` (a rule change must not break a confirmation that it tightens),
+  so this part is what judges it.
 
 The agent's own approval threshold (`presentation["approval_value_eur"]`,
 which the live gate adds as an extra threshold) is folded into each tool
@@ -62,6 +66,7 @@ from oc8.agents.versioning import META_KEY, payload_hash, resolved_payload, snap
 from oc8.authz.pdp import ToolPolicy, effective_tool_policies
 from oc8.authz.tightening import grant_loosenings, grant_tool_entry
 from oc8.connections.access import _setup_parts, binding_fingerprint
+from oc8.guardrails.legacy_view import legacy_view
 
 SPLIT_VERSION: Final = 1
 
@@ -110,14 +115,17 @@ async def _version_view(
     """The payload a run of `version_id` executes (`resolved_payload`, as
     `resolve_version` reads it) and the parts of `core` that say which one
     it is."""
+    # As the payload read before migration 0163 took the old guardrail
+    # settings out (`guardrails.legacy_view`): the rules hold them now.
     if version_id is not None:
         payload = await resolved_payload(db, agent, version_id)
         if payload is not None:
-            return payload, {}
+            return await legacy_view(db, agent, payload, version_id), {}
         # The runtime falls back to the live row; the id stays in `core`, so
         # a version that cannot be read is confirmed for itself only.
-        return await snapshot_agent(db, agent), {"unresolved_version": str(version_id)}
-    return await snapshot_agent(db, agent), {}
+        live = await legacy_view(db, agent, await snapshot_agent(db, agent), None)
+        return live, {"unresolved_version": str(version_id)}
+    return await legacy_view(db, agent, await snapshot_agent(db, agent), None), {}
 
 
 def _is_number(value: Any) -> bool:
@@ -397,12 +405,34 @@ async def split_fingerprint(
         "tools": _grant_tools(frame, narrowing, agent_threshold(agent)),
         "frame": {k: v for k, v in frame.items() if k != "tools"},
         "skills": skills,
+        "rules": await _grant_rules(db, agent, payload, frame),
     }
     if logins:
         grant["logins"] = logins
     # Stored as JSONB: round-trip now, so a stored grant and a fresh one
     # compare in the same shape.
     return SplitFingerprint(core, json.loads(json.dumps(grant, default=str)))
+
+
+async def _grant_rules(
+    db: AsyncSession, agent: m.Agent, payload: Mapping[str, Any], frame: dict[str, Any]
+) -> dict[str, Any]:
+    """The rules the confirmed version runs with and which of them are in
+    effect, as the runtime loads them (`guardrails.runtime.
+    load_guardrail_context`): the grant's `rules` part, which may only
+    tighten (`guardrails.tightening`)."""
+    from oc8.guardrails.runtime import load_guardrail_context, threshold_of
+    from oc8.guardrails.tightening import snapshot
+
+    ctx = await load_guardrail_context(
+        db,
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        payload=payload,
+        frame=frame,
+        agent_threshold_eur=threshold_of(agent.presentation),
+    )
+    return snapshot(ctx.rules, ctx.statuses)
 
 
 async def _fixed_logins(
