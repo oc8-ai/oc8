@@ -451,10 +451,6 @@ msgid "Add Auto router"
 msgstr "Ajouter un routeur Auto"
 
 #, fuzzy
-msgid "Add column"
-msgstr "Ajouter du contexte"
-
-#, fuzzy
 msgid "Add connection"
 msgstr "Ajouter une connexion"
 
@@ -473,6 +469,10 @@ msgstr "Ajoute chaque endpoint toi-même : méthode, chemin et paramètres."
 #, fuzzy
 msgid "Add existing source…"
 msgstr "Ajouter une source existante…"
+
+#, fuzzy
+msgid "Add field"
+msgstr "Ajouter un modèle"
 
 #, fuzzy
 msgid "Add files or context"
@@ -496,6 +496,10 @@ msgstr "Ajouter un paramètre"
 
 #, fuzzy
 msgid "Add seat"
+msgstr "Ajouter un poste"
+
+#, fuzzy
+msgid "Add stage"
 msgstr "Ajouter un poste"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -712,6 +716,10 @@ msgid "All knowledge bases are already linked."
 msgstr "Toutes les bases de connaissances sont déjà associées."
 
 #, fuzzy
+msgid "All of them"
+msgstr "Rien ne correspond."
+
+#, fuzzy
 msgid "All runs"
 msgstr "Toutes les exécutions"
 
@@ -840,6 +848,9 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr "Une réponse est encore en cours de rédaction. Réessayez une fois qu'elle est terminée."
 
+msgid "An approval stage asks a department that cannot decide"
+msgstr ""
+
 #, fuzzy
 msgid "an earlier configuration"
 msgstr "Ajouter une configuration de modèle"
@@ -911,6 +922,9 @@ msgid "Answers to the questions"
 msgstr "Réponses aux questions"
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
+msgid "Any of them"
 msgstr ""
 
 #, fuzzy
@@ -1299,6 +1313,10 @@ msgstr "Routeur Auto ajouté"
 #, fuzzy
 msgid "Auto router updated"
 msgstr "Routeur Auto mis à jour"
+
+#, fuzzy
+msgid "Automatic"
+msgstr "Auto"
 
 #, fuzzy
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
@@ -2003,6 +2021,10 @@ msgstr "Condenser la conversation en un compte rendu de décision."
 #, fuzzy
 msgid "Condition"
 msgstr "Connexions"
+
+#, fuzzy
+msgid "Condition (optional)"
+msgstr "Note (facultatif)"
 
 #, fuzzy
 msgid "Condition not met"
@@ -2900,6 +2922,10 @@ msgid "Create company"
 msgstr "Créer l'entreprise"
 
 #, fuzzy
+msgid "Create flow"
+msgstr "Créer"
+
+#, fuzzy
 msgid "Create limit"
 msgstr "Créer la limite"
 
@@ -3033,6 +3059,10 @@ msgstr "Réglage personnalisé"
 
 #, fuzzy
 msgid "Custom value"
+msgstr "Valeur personnalisée"
+
+#, fuzzy
+msgid "Customer onboarding"
 msgstr "Valeur personnalisée"
 
 #, fuzzy
@@ -3377,6 +3407,10 @@ msgid "Department seats"
 msgstr "Postes du département"
 
 #, fuzzy
+msgid "Department that decides"
+msgstr "Postes du département"
+
+#, fuzzy
 msgid "departments"
 msgstr "départements"
 
@@ -3414,6 +3448,10 @@ msgstr "Décris-les à la main"
 #, fuzzy
 msgid "Description"
 msgstr "Description"
+
+#, fuzzy
+msgid "Detail"
+msgstr "Détails"
 
 #, fuzzy
 msgid "Details"
@@ -3983,6 +4021,9 @@ msgstr "Exécution"
 msgid "Expired"
 msgstr "Expiré"
 
+msgid "Expired: nobody decided in time"
+msgstr ""
+
 #, fuzzy
 msgid "Expires"
 msgstr "Expire"
@@ -3990,6 +4031,9 @@ msgstr "Expire"
 #, fuzzy
 msgid "Expires (optional)"
 msgstr "Expire (facultatif)"
+
+msgid "Expires after (hours)"
+msgstr ""
 
 #, fuzzy
 msgid "explicit"
@@ -4147,6 +4191,10 @@ msgid "Finished batches"
 msgstr "Modifications non publiées"
 
 #, fuzzy
+msgid "Finished flows"
+msgstr "Modifications non publiées"
+
+#, fuzzy
 msgid "Finishing the connection …"
 msgstr "Finalisation de la connexion …"
 
@@ -4163,11 +4211,27 @@ msgid "Floor 1 · Live operations"
 msgstr "Étage 1 · Opérations en direct"
 
 #, fuzzy
+msgid "Flow"
+msgstr "Flux"
+
+#, fuzzy
 msgid "Flow archived"
 msgstr "Flux archivé"
 
 #, fuzzy
+msgid "Flow name"
+msgstr "Votre nom"
+
+#, fuzzy
+msgid "Flow published"
+msgstr "Publié"
+
+#, fuzzy
 msgid "Flow run cancelled"
+msgstr "Exécution du flux annulée"
+
+#, fuzzy
+msgid "Flow run started"
 msgstr "Exécution du flux annulée"
 
 #, fuzzy
@@ -4241,6 +4305,10 @@ msgid "From a chat"
 msgstr "Depuis un chat"
 
 #, fuzzy
+msgid "From department"
+msgstr "Aucun département"
+
+#, fuzzy
 msgid "from extra parameters"
 msgstr "issu des paramètres supplémentaires"
 
@@ -4303,6 +4371,9 @@ msgstr "Fonction"
 msgid "Further credentials"
 msgstr "Autres identifiants"
 
+msgid "Gate"
+msgstr ""
+
 #, fuzzy
 msgid "General"
 msgstr "Général"
@@ -4333,6 +4404,9 @@ msgstr "Indiquez d'abord un motif : un refus sans motif est une impasse pour l'
 #, fuzzy
 msgid "Give each endpoint a name first."
 msgstr "Donne d'abord un nom à chaque endpoint."
+
+msgid "Give the flow a name with letters or digits."
+msgstr ""
 
 #, fuzzy
 msgid "Give this tool a name."
@@ -4417,6 +4491,14 @@ msgstr "Confie du travail à un collègue"
 #, fuzzy
 msgid "handoff"
 msgstr "transfert"
+
+#, fuzzy
+msgid "Handoff"
+msgstr "Transferts"
+
+#, fuzzy
+msgid "Handoff type"
+msgstr "Types de transfert"
 
 #, fuzzy
 msgid "Handoff type deleted"
@@ -4565,6 +4647,9 @@ msgstr "Je les ai enregistrés"
 msgid "Icon"
 msgstr "Icône"
 
+msgid "If nobody decides in time, the approval counts as rejected."
+msgstr ""
+
 #, fuzzy
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr "Si l'e-mail existe et qu'un serveur de messagerie est configuré, un lien de réinitialisation a été envoyé."
@@ -4656,6 +4741,13 @@ msgstr ""
 #, fuzzy
 msgid "Input tokens"
 msgstr "Jetons en entrée"
+
+msgid "Insert"
+msgstr ""
+
+#, fuzzy
+msgid "Insert into condition"
+msgstr "Insérer dans l'éditeur"
 
 #, fuzzy
 msgid "Insert into editor"
@@ -4757,7 +4849,7 @@ msgid "its model configuration"
 msgstr "sa configuration de modèle"
 
 #, fuzzy
-msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr "Ses transferts ouverts sont refusés et les exécutions d'agents qui y travaillent doivent s'arrêter. Une exécution en attente d'une réponse ou d'une approbation s'arrête dès qu'elle reprend. Les étapes terminées restent telles quelles. Cette action est irréversible."
 
 #, fuzzy
@@ -4805,6 +4897,9 @@ msgstr "clé"
 #, fuzzy
 msgid "Key name"
 msgstr "Nom de la clé"
+
+msgid "Kind"
+msgstr ""
 
 #, fuzzy
 msgid "Knowledge"
@@ -5478,6 +5573,9 @@ msgstr ""
 #, fuzzy
 msgid "name + rights"
 msgstr "nom + droits"
+
+msgid "Name the flow and pick its department and trigger event."
+msgstr ""
 
 msgid "Name this passkey"
 msgstr ""
@@ -6240,6 +6338,10 @@ msgid "Not part of any backup:"
 msgstr "Ne fait partie d'aucune sauvegarde :"
 
 #, fuzzy
+msgid "Not reached"
+msgstr "Non activé"
+
+#, fuzzy
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr "Pas encore actualisé : cliquez sur Actualiser pour récupérer le coût déclaré par le fournisseur."
 
@@ -6337,6 +6439,9 @@ msgstr "Rien de nouveau sur le disque. Déposez le dossier contenant plugin.toml
 #, fuzzy
 msgid "Nothing on either side."
 msgstr "Rien d'un côté comme de l'autre."
+
+msgid "Nothing ticked: the stage starts with the run."
+msgstr ""
 
 #, fuzzy
 msgid "Nothing under this filter. Your other departments still have work."
@@ -6504,6 +6609,9 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Seuls les modèles sur site sont proposés : le déploiement fait passer tous les embeddings par l'instance Ollama locale, un modèle cloud échouerait donc dès l'ingestion d'un document."
 
+msgid "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search."
+msgstr ""
+
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
@@ -6573,6 +6681,10 @@ msgstr "Ouvrir les garde-fous →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+msgid "Open in My work"
+msgstr "Ouvrir mon travail"
 
 #, fuzzy
 msgid "Open menu"
@@ -6842,6 +6954,10 @@ msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
+
+#, fuzzy
+msgid "Pending"
+msgstr "Envoi…"
 
 #, fuzzy
 msgid "People"
@@ -7158,6 +7274,10 @@ msgid "Publish"
 msgstr "Publier"
 
 #, fuzzy
+msgid "Publish flow"
+msgstr "Publier"
+
+#, fuzzy
 msgid "Publish gate"
 msgstr "Publié"
 
@@ -7174,6 +7294,10 @@ msgstr "Configuration publiée · du plus récent au plus ancien"
 
 msgid "Publishing is blocked until all tests pass"
 msgstr ""
+
+#, fuzzy
+msgid "Publishing…"
+msgstr "Publier"
 
 msgid "Push"
 msgstr ""
@@ -7249,6 +7373,9 @@ msgstr "A exécuté une commande"
 #, fuzzy
 msgid "Ran a program"
 msgstr "A exécuté un programme"
+
+msgid "Rate the lead {{company}} for a budget of {{budget_eur}} EUR."
+msgstr ""
 
 #, fuzzy
 msgid "Re-checking alone will not clear this. If tamper-proofing was only just switched on for this deployment, an administrator has to run the one-off `oc8 audit-adopt-checkpoints` command to seal the existing logs, and then a full check here. If it was already switched on, the seal was removed or the entries were rewritten — treat this as a security event and escalate."
@@ -7496,10 +7623,6 @@ msgid "Remove {name}"
 msgstr "Retirer le paramètre"
 
 #, fuzzy
-msgid "Remove column"
-msgstr "Retirer le poste"
-
-#, fuzzy
 msgid "Remove contract binding?"
 msgstr "Supprimer la liaison de contrat ?"
 
@@ -7612,6 +7735,10 @@ msgstr "Rapports"
 #, fuzzy
 msgid "Required by your organisation"
 msgstr "Gérez les rôles des utilisateurs de votre organisation."
+
+#, fuzzy
+msgid "Requires approval"
+msgstr "Ouvrir les approbations"
 
 msgid "Research {{Company}} and summarise what it does."
 msgstr ""
@@ -8020,6 +8147,10 @@ msgstr ""
 #, fuzzy
 msgid "Search"
 msgstr "Rechercher"
+
+#, fuzzy
+msgid "Search agents"
+msgstr "Rechercher des agents…"
 
 #, fuzzy
 msgid "Search agents, departments, runs…"
@@ -8733,6 +8864,17 @@ msgid "staff"
 msgstr "personnel"
 
 #, fuzzy
+msgid "Stage id"
+msgstr "Page "
+
+#, fuzzy
+msgid "Stages"
+msgstr "Page "
+
+msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgstr ""
+
+#, fuzzy
 msgid "Standalone agents"
 msgstr "Agents autonomes"
 
@@ -8747,8 +8889,15 @@ msgstr "prompt système permanent"
 msgid "Start"
 msgstr "Partir de"
 
+msgid "start data field, e.g. budget_eur"
+msgstr ""
+
 #, fuzzy
 msgid "Start from"
+msgstr "Partir de"
+
+#, fuzzy
+msgid "Start run"
 msgstr "Partir de"
 
 #, fuzzy
@@ -8761,6 +8910,14 @@ msgstr ""
 #, fuzzy
 msgid "Started by hand"
 msgstr "Lancé manuellement"
+
+#, fuzzy
+msgid "Starting…"
+msgstr "Définition…"
+
+#, fuzzy
+msgid "Starts after"
+msgstr "Partir de"
 
 #, fuzzy
 msgid "Statistics"
@@ -9589,6 +9746,9 @@ msgstr "La compétence a besoin d'un système que cet agent n'a pas. Ajoute le s
 msgid "The source did not answer. Try again."
 msgstr "La source n'a pas répondu. Réessayez."
 
+msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
 #, fuzzy
 msgid "The status of an agent handoff changed."
 msgstr "Le statut du transfert à l'agent a changé."
@@ -10193,6 +10353,10 @@ msgstr "À (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr "Pour l'ajuster, continuez simplement à écrire ce qui doit être différent."
 
+#, fuzzy
+msgid "To department"
+msgstr "Aucun département"
+
 msgid "to hire an assistant, like any agent."
 msgstr ""
 
@@ -10345,6 +10509,10 @@ msgstr "Source retirée"
 #, fuzzy
 msgid "Trigger conditions"
 msgstr "Connexions"
+
+#, fuzzy
+msgid "Trigger event"
+msgstr "Source retirée"
 
 #, fuzzy
 msgid "Trigger removed"
@@ -10721,6 +10889,10 @@ msgid "value"
 msgstr "valeur"
 
 #, fuzzy
+msgid "Value"
+msgstr "valeur"
+
+#, fuzzy
 msgid "Values couldn't be loaded"
 msgstr "Votre file n'a pas pu être chargée"
 
@@ -10802,6 +10974,10 @@ msgstr "en attente d'approbation"
 
 #, fuzzy
 msgid "Waiting for approval"
+msgstr "En attente d'approbation"
+
+#, fuzzy
+msgid "Waiting for approval →"
 msgstr "En attente d'approbation"
 
 #, fuzzy
@@ -11003,9 +11179,8 @@ msgstr "Que doit faire cet agent ? Envoyé à chaque exécution."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Que doit faire cet agent ? Cela devient ses instructions permanentes : vous pourrez les affiner plus tard sur la page de l'agent."
 
-#, fuzzy
-msgid "What should this column hold?"
-msgstr "Que doit faire le responsable d'équipe ?"
+msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
+msgstr ""
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
@@ -11017,6 +11192,9 @@ msgstr "Qu'est-ce qui fait fonctionner cet agent ?"
 #, fuzzy
 msgid "What this role is for"
 msgstr "À quoi sert ce rôle"
+
+msgid "When it is false the stage is skipped, and so is what waits only for it."
+msgstr ""
 
 #, fuzzy
 msgid "When it works"
@@ -11289,6 +11467,10 @@ msgstr "Vous n'avez pas l'autorisation de voir cette page, ou le serveur est inj
 #, fuzzy
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
 msgstr "Vous ne pouvez pas voir toutes les exécutions de cet agent. Désactivez Toutes les exécutions pour voir les vôtres."
+
+#, fuzzy
+msgid "You may not start every agent this flow runs"
+msgstr "Vous n'êtes pas autorisé à lancer des exécutions d'un autre agent."
 
 #, fuzzy
 msgid "You may not start runs for another agent."

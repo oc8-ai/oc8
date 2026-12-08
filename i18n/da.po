@@ -412,11 +412,6 @@ msgstr ""
 msgid "Add Auto router"
 msgstr "Tilføj egen MCP-server"
 
-#, fuzzy
-#| msgid "Add connection"
-msgid "Add column"
-msgstr "Tilføj forbindelse"
-
 msgid "Add connection"
 msgstr "Tilføj forbindelse"
 
@@ -434,6 +429,11 @@ msgstr ""
 msgid "Add existing source…"
 msgstr "Tilføj eksisterende kilde…"
 
+#, fuzzy
+#| msgid "Add model"
+msgid "Add field"
+msgstr "Tilføj model"
+
 msgid "Add files or context"
 msgstr ""
 
@@ -450,6 +450,11 @@ msgid "Add parameter"
 msgstr "Tilføj parameter"
 
 msgid "Add seat"
+msgstr "Tilføj plads"
+
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add stage"
 msgstr "Tilføj plads"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -647,6 +652,11 @@ msgstr "Alle vidensbaser er allerede knyttet."
 
 #, fuzzy
 #| msgid "All agents"
+msgid "All of them"
+msgstr "Alle agenter"
+
+#, fuzzy
+#| msgid "All agents"
 msgid "All runs"
 msgstr "Alle agenter"
 
@@ -773,6 +783,9 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr ""
 
+msgid "An approval stage asks a department that cannot decide"
+msgstr ""
+
 #, fuzzy
 #| msgid "Add a model configuration"
 msgid "an earlier configuration"
@@ -838,6 +851,9 @@ msgid "Answers to the questions"
 msgstr ""
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
+msgid "Any of them"
 msgstr ""
 
 msgid "Any origin"
@@ -1181,6 +1197,9 @@ msgstr ""
 #| msgid "Data source updated"
 msgid "Auto router updated"
 msgstr "Datakilde opdateret"
+
+msgid "Automatic"
+msgstr ""
 
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
 msgstr "Automatisk opslag er ikke tilgængeligt for denne udbyder — indtast model-tagget manuelt."
@@ -1837,6 +1856,11 @@ msgstr ""
 #| msgid "Connection"
 msgid "Condition"
 msgstr "Forbindelse"
+
+#, fuzzy
+#| msgid "Effort (optional)"
+msgid "Condition (optional)"
+msgstr "Effort (valgfrit)"
 
 #, fuzzy
 #| msgid "Choose a department."
@@ -2678,6 +2702,11 @@ msgstr "Opret agent"
 msgid "Create company"
 msgstr "Opret virksomhed"
 
+#, fuzzy
+#| msgid "Create new"
+msgid "Create flow"
+msgstr "Opret ny"
+
 msgid "Create limit"
 msgstr "Opret limit"
 
@@ -2797,6 +2826,11 @@ msgstr ""
 
 msgid "Custom value"
 msgstr ""
+
+#, fuzzy
+#| msgid "Could not finish onboarding"
+msgid "Customer onboarding"
+msgstr "Kunne ikke afslutte opsætningen"
 
 msgid "Customised"
 msgstr ""
@@ -3119,6 +3153,11 @@ msgstr "Afdeling gendannet"
 msgid "Department seats"
 msgstr "Afdelingspladser"
 
+#, fuzzy
+#| msgid "Department seats"
+msgid "Department that decides"
+msgstr "Afdelingspladser"
+
 msgid "departments"
 msgstr "afdelinger"
 
@@ -3152,6 +3191,9 @@ msgstr ""
 
 msgid "Description"
 msgstr "Beskrivelse"
+
+msgid "Detail"
+msgstr ""
 
 msgid "Details"
 msgstr ""
@@ -3648,11 +3690,17 @@ msgstr "Udførelse"
 msgid "Expired"
 msgstr "Udløbet"
 
+msgid "Expired: nobody decided in time"
+msgstr ""
+
 msgid "Expires"
 msgstr "Udløber"
 
 msgid "Expires (optional)"
 msgstr "Udløber (valgfrit)"
+
+msgid "Expires after (hours)"
+msgstr ""
 
 msgid "explicit"
 msgstr "eksplicit"
@@ -3797,6 +3845,9 @@ msgstr "Find lignende"
 msgid "Finished batches"
 msgstr ""
 
+msgid "Finished flows"
+msgstr ""
+
 #, fuzzy
 #| msgid "Test connection"
 msgid "Finishing the connection …"
@@ -3812,12 +3863,32 @@ msgid "Floor 1 · Live operations"
 msgstr "Etage 1 · Live-drift"
 
 #, fuzzy
+#| msgid "Flows"
+msgid "Flow"
+msgstr "Flows"
+
+#, fuzzy
 #| msgid "Show archived"
 msgid "Flow archived"
 msgstr "Vis arkiverede"
 
+#, fuzzy
+#| msgid "Your name"
+msgid "Flow name"
+msgstr "Deres navn"
+
+#, fuzzy
+#| msgid "Never used"
+msgid "Flow published"
+msgstr "Aldrig brugt"
+
 msgid "Flow run cancelled"
 msgstr ""
+
+#, fuzzy
+#| msgid "Sync started"
+msgid "Flow run started"
+msgstr "Synkronisering startet"
 
 msgid "Flows"
 msgstr "Flows"
@@ -3878,6 +3949,11 @@ msgstr "Fra (UTC)"
 
 msgid "From a chat"
 msgstr ""
+
+#, fuzzy
+#| msgid "No department"
+msgid "From department"
+msgstr "Ingen afdeling"
 
 #, fuzzy
 #| msgid "from the department"
@@ -3943,6 +4019,9 @@ msgstr "Funktion"
 msgid "Further credentials"
 msgstr "Nye adgangsoplysninger"
 
+msgid "Gate"
+msgstr ""
+
 msgid "General"
 msgstr "Generelt"
 
@@ -3965,6 +4044,9 @@ msgid "Give a reason first — a rejection with none is a dead end for the agent
 msgstr "Giv først en begrundelse — en afvisning uden begrundelse er en blindgyde for agenten, der skal handle på den"
 
 msgid "Give each endpoint a name first."
+msgstr ""
+
+msgid "Give the flow a name with letters or digits."
 msgstr ""
 
 #, fuzzy
@@ -4039,6 +4121,16 @@ msgstr ""
 #, fuzzy
 #| msgid "Handoffs"
 msgid "handoff"
+msgstr "Overdragelser"
+
+#, fuzzy
+#| msgid "Handoffs"
+msgid "Handoff"
+msgstr "Overdragelser"
+
+#, fuzzy
+#| msgid "Handoffs"
+msgid "Handoff type"
 msgstr "Overdragelser"
 
 #, fuzzy
@@ -4173,6 +4265,9 @@ msgstr "Jeg har gemt dem"
 msgid "Icon"
 msgstr "Ikon"
 
+msgid "If nobody decides in time, the approval counts as rejected."
+msgstr ""
+
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr "Hvis den e-mail findes, og der er konfigureret en mailserver, er der sendt et nulstillingslink."
 
@@ -4248,6 +4343,14 @@ msgstr ""
 
 msgid "Input tokens"
 msgstr "Input-tokens"
+
+msgid "Insert"
+msgstr ""
+
+#, fuzzy
+#| msgid "Insert into editor"
+msgid "Insert into condition"
+msgstr "Indsæt i editoren"
 
 msgid "Insert into editor"
 msgstr "Indsæt i editoren"
@@ -4340,7 +4443,7 @@ msgstr ""
 msgid "its model configuration"
 msgstr "Tilføj en modelkonfiguration"
 
-msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr ""
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -4384,6 +4487,9 @@ msgstr "nøgle"
 #| msgid "Rename"
 msgid "Key name"
 msgstr "Omdøb"
+
+msgid "Kind"
+msgstr ""
 
 msgid "Knowledge"
 msgstr "Viden"
@@ -4962,6 +5068,9 @@ msgstr ""
 
 msgid "name + rights"
 msgstr "navn + rettigheder"
+
+msgid "Name the flow and pick its department and trigger event."
+msgstr ""
 
 msgid "Name this passkey"
 msgstr ""
@@ -5677,6 +5786,11 @@ msgstr ""
 msgid "Not part of any backup:"
 msgstr "Ikke en del af nogen backup:"
 
+#, fuzzy
+#| msgid "Not enabled"
+msgid "Not reached"
+msgstr "Ikke aktiveret"
+
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr "Ikke opdateret endnu — klik på Opdatér for at hente udbyder-rapporterede omkostninger."
 
@@ -5773,6 +5887,9 @@ msgstr "Intet nyt på disken. Læg en mappe med en plugin.toml i plugin-mappen, 
 
 msgid "Nothing on either side."
 msgstr "Intet på nogen af siderne."
+
+msgid "Nothing ticked: the stage starts with the run."
+msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Intet under dette filter. Dine andre afdelinger har stadig arbejde."
@@ -5928,6 +6045,9 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Kun on-prem-modeller tilbydes: denne installation leder hvert embedding gennem den lokale Ollama-instans, så en cloud-model ville fejle i det øjeblik, et dokument indlæses."
 
+msgid "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search."
+msgstr ""
+
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
@@ -5995,6 +6115,11 @@ msgstr "Ny guardrail"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open my work"
+msgid "Open in My work"
+msgstr "Åbn mit arbejde"
 
 #, fuzzy
 #| msgid "Agent"
@@ -6258,6 +6383,11 @@ msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
+
+#, fuzzy
+#| msgid "Sending…"
+msgid "Pending"
+msgstr "Sender…"
 
 msgid "People"
 msgstr "Personer"
@@ -6544,6 +6674,9 @@ msgstr ""
 msgid "Publish"
 msgstr ""
 
+msgid "Publish flow"
+msgstr ""
+
 msgid "Publish gate"
 msgstr ""
 
@@ -6558,6 +6691,11 @@ msgstr ""
 
 msgid "Publishing is blocked until all tests pass"
 msgstr ""
+
+#, fuzzy
+#| msgid "Enabling…"
+msgid "Publishing…"
+msgstr "Aktiverer…"
 
 msgid "Push"
 msgstr ""
@@ -6625,6 +6763,9 @@ msgid "Ran a command"
 msgstr ""
 
 msgid "Ran a program"
+msgstr ""
+
+msgid "Rate the lead {{company}} for a budget of {{budget_eur}} EUR."
 msgstr ""
 
 msgid "Re-checking alone will not clear this. If tamper-proofing was only just switched on for this deployment, an administrator has to run the one-off `oc8 audit-adopt-checkpoints` command to seal the existing logs, and then a full check here. If it was already switched on, the seal was removed or the entries were rewritten — treat this as a security event and escalate."
@@ -6861,11 +7002,6 @@ msgid "Remove {name}"
 msgstr "Fjern parameter"
 
 #, fuzzy
-#| msgid "Remove seat"
-msgid "Remove column"
-msgstr "Fjern plads"
-
-#, fuzzy
 #| msgid "Remove pricing?"
 msgid "Remove contract binding?"
 msgstr "Fjern pris?"
@@ -6967,6 +7103,11 @@ msgstr "Rapporter"
 #| msgid "Manage user roles for your organization."
 msgid "Required by your organisation"
 msgstr "Administrér brugerroller for Deres organisation."
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Requires approval"
+msgstr "Åbne godkendelser"
 
 msgid "Research {{Company}} and summarise what it does."
 msgstr ""
@@ -7339,6 +7480,11 @@ msgstr ""
 
 msgid "Search"
 msgstr "Søg"
+
+#, fuzzy
+#| msgid "Search agents…"
+msgid "Search agents"
+msgstr "Søg efter agenter…"
 
 msgid "Search agents, departments, runs…"
 msgstr "Søg efter agenter, afdelinger, kørsler…"
@@ -7993,6 +8139,19 @@ msgstr "Forbrugsfordeling"
 msgid "staff"
 msgstr "medarbejdere"
 
+#, fuzzy
+#| msgid "Page "
+msgid "Stage id"
+msgstr "Side "
+
+#, fuzzy
+#| msgid "Page "
+msgid "Stages"
+msgstr "Side "
+
+msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgstr ""
+
 msgid "Standalone agents"
 msgstr "Enkeltstående agenter"
 
@@ -8007,7 +8166,15 @@ msgstr "fast systemprompt"
 msgid "Start"
 msgstr "Skabelon"
 
+msgid "start data field, e.g. budget_eur"
+msgstr ""
+
 msgid "Start from"
+msgstr "Skabelon"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start run"
 msgstr "Skabelon"
 
 #, fuzzy
@@ -8022,6 +8189,16 @@ msgstr ""
 #| msgid "Start chat"
 msgid "Started by hand"
 msgstr "Start chat"
+
+#, fuzzy
+#| msgid "Setting…"
+msgid "Starting…"
+msgstr "Indstiller…"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Starts after"
+msgstr "Skabelon"
 
 msgid "Statistics"
 msgstr "Statistik"
@@ -8781,6 +8958,9 @@ msgstr ""
 msgid "The source did not answer. Try again."
 msgstr "Kunne ikke oprette bruger. Prøv igen."
 
+msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
 msgid "The status of an agent handoff changed."
 msgstr ""
 
@@ -9340,6 +9520,11 @@ msgstr "Til (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr ""
 
+#, fuzzy
+#| msgid "No department"
+msgid "To department"
+msgstr "Ingen afdeling"
+
 msgid "to hire an assistant, like any agent."
 msgstr ""
 
@@ -9481,6 +9666,11 @@ msgstr "Kilde fjernet"
 #| msgid "Connection"
 msgid "Trigger conditions"
 msgstr "Forbindelse"
+
+#, fuzzy
+#| msgid "Source removed"
+msgid "Trigger event"
+msgstr "Kilde fjernet"
 
 #, fuzzy
 #| msgid "Source removed"
@@ -9846,6 +10036,11 @@ msgid "value"
 msgstr "værdi"
 
 #, fuzzy
+#| msgid "value"
+msgid "Value"
+msgstr "værdi"
+
+#, fuzzy
 #| msgid "Your queue could not be loaded"
 msgid "Values couldn't be loaded"
 msgstr "Din kø kunne ikke indlæses"
@@ -9923,6 +10118,11 @@ msgstr "Afventer godkendelse"
 #, fuzzy
 #| msgid "Awaiting Approval"
 msgid "Waiting for approval"
+msgstr "Afventer godkendelse"
+
+#, fuzzy
+#| msgid "Awaiting Approval"
+msgid "Waiting for approval →"
 msgstr "Afventer godkendelse"
 
 msgid "Waiting for confirmation…"
@@ -10113,10 +10313,8 @@ msgstr "Hvad skal denne agent gøre? Sendes med hver kørsel."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Hvad skal denne agent gøre? Dette bliver dens faste instruktioner — du kan forfine dem senere på agentens egen side."
 
-#, fuzzy
-#| msgid "What should the team lead do?"
-msgid "What should this column hold?"
-msgstr "Hvad skal teamlederen gøre?"
+msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
+msgstr ""
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
@@ -10128,6 +10326,9 @@ msgstr "Hvad driver denne agent?"
 
 msgid "What this role is for"
 msgstr "Hvad denne rolle er til"
+
+msgid "When it is false the stage is skipped, and so is what waits only for it."
+msgstr ""
 
 #, fuzzy
 #| msgid "Open my work"
@@ -10378,6 +10579,11 @@ msgstr "De har muligvis ikke tilladelse til at se denne side, eller serveren kun
 
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
 msgstr ""
+
+#, fuzzy
+#| msgid "Could not restore the agent."
+msgid "You may not start every agent this flow runs"
+msgstr "Kunne ikke gendanne agenten."
 
 #, fuzzy
 #| msgid "Could not restore the agent."
