@@ -23,8 +23,17 @@ written before the stream entry, claimed before any work, flagged `done` once
 the job ended; a reclaimed entry of a claimed job that never finished (its
 worker died) marks the file failed (`told`) and does nothing else. When the
 member's other transcription is still running (`TranscriptionInProgress`)
-the job is released and queued again after `RETRY_DELAY_S`, up to
-`MAX_TRIES` tries, before the file is failed.
+the job is released -- its claim dropped, its tries counted, `not_before`
+set `RETRY_DELAY_S` ahead -- and queued again at once; up to `MAX_TRIES`
+tries, then the file is failed. No worker sleeps the delay: a consumer that
+takes the job before `not_before` queues it again after a short back-off
+(`_BOUNCE_S`) and takes the next one, so other files go on meanwhile.
+
+**Secrets.** The tenant Assistant is secret-blind, as for typed text: a
+transcript in its chat that carries a credential value is never stored
+(`finish_transcription` stores the `SECRET` note instead), so no later reader
+-- a regenerated turn, `read_chat_file`, a pinned file -- can find it. The
+send keeps its own refusal too.
 
 **The turn.** A message sent while a file is still transcribing waits for it
 up to `TRANSCRIPT_WAIT_S` (`wait_for_transcripts`, before the turn takes any
@@ -39,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Sequence
 from typing import Final
@@ -49,6 +59,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from oc8 import models as m
 from oc8.config import get_settings
+from oc8.copilot.redaction import carries_secret_value
 from oc8.db.session import tenant_session
 from oc8.knowledge.ingest import MAX_DOCUMENT_LENGTH
 from oc8.modelrouter.speech import (
@@ -72,6 +83,7 @@ from oc8.storage.attachments import (
     NOT_AUDIO,
     NOT_QUEUED,
     QUOTA,
+    SECRET,
     TOO_LARGE,
     TRANSCRIBED,
     TRANSCRIBING,
@@ -95,6 +107,9 @@ _POLL_S: Final = 0.5
 #: up to `MAX_TRIES` tries in all, before the file is failed.
 RETRY_DELAY_S: float = 30.0
 MAX_TRIES: Final = 3
+#: The most a consumer waits before queuing a job that is not due yet again:
+#: keeps a lone retried job from spinning, never holds a worker for long.
+_BOUNCE_S: float = 1.0
 
 _queue: RunQueue | None = None
 
@@ -116,10 +131,21 @@ async def finish_transcription(
     """Set the result on a file still transcribing and on every copy sharing
     it (`storage.attachments.copy_attachment`). The original's row is locked
     first, the lock a copy reads its status under, so a copy made meanwhile is
-    either updated here or sees the result. Flush-only."""
+    either updated here or sees the result. Flush-only.
+
+    A transcript in the tenant Assistant's chat that carries a credential
+    value is stored as the `SECRET` note instead, on the original and every
+    copy: the gate typed text meets at send (`chat.service.send_message`),
+    applied before anything is persisted."""
     await db.execute(
         select(m.FileAttachment.id).where(m.FileAttachment.id == attachment_id).with_for_update()
     )
+    if (
+        status == TRANSCRIBED
+        and carries_secret_value(text)
+        and await _in_assistant_chat(db, attachment_id)
+    ):
+        status, text = TRANSCRIPTION_FAILED, status_note(*SECRET)
     await db.execute(
         update(m.FileAttachment)
         .where(
@@ -133,6 +159,30 @@ async def finish_transcription(
         .execution_options(synchronize_session=False)
     )
     await db.flush()
+
+
+async def _in_assistant_chat(db: AsyncSession, attachment_id: uuid.UUID) -> bool:
+    """Whether the file (or, with the original gone, a copy sharing it)
+    belongs to the tenant Assistant's chat -- the scope of the typed-text
+    secret gate."""
+    from oc8.chat.files_kb import chat_of_file
+
+    row = (
+        await db.execute(
+            select(m.FileAttachment)
+            .where(
+                or_(
+                    m.FileAttachment.id == attachment_id,
+                    m.FileAttachment.indexed_from_id == attachment_id,
+                )
+            )
+            .order_by((m.FileAttachment.id == attachment_id).desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    session = await chat_of_file(db, row) if row is not None else None
+    agent = await db.get(m.Agent, session.agent_id) if session is not None else None
+    return agent is not None and agent.is_tenant_assistant
 
 
 def _note(reason: tuple[str, str]) -> str:
@@ -186,6 +236,8 @@ async def run_audio_transcription(message: RunMessage) -> None:
     whatever fails after the claim marks the file failed. A cancelled job
     (a deploy) stays undone, so its reclaim marks the file failed."""
     job_id = message["run_id"]
+    if await _bounced(job_id):
+        return
     record = await job_record.claim(_job_key(job_id))
     if record is None:
         if message.get("redelivered"):
@@ -219,17 +271,17 @@ async def _sleep(seconds: float) -> None:
 async def _try_again(
     job_id: str, tenant_id: uuid.UUID, attachment_id: uuid.UUID, tries: int
 ) -> None:
-    """The member's other transcription is still running: after
-    `RETRY_DELAY_S` the job is released (its claim dropped, its tries
-    counted) and queued again. Its entry is acknowledged once this returns;
-    a worker that dies while waiting leaves it to be redelivered, and the
-    released claim lets that redelivery run it."""
-    await _sleep(RETRY_DELAY_S)
+    """The member's other transcription is still running: the job is
+    released (its claim dropped, its tries counted, `not_before` set
+    `RETRY_DELAY_S` ahead) and queued again at once. Nothing waits here."""
     key = _job_key(job_id)
     try:
         client = job_record.redis_client()
         try:
-            await client.hset(key, "tries", str(tries))
+            await client.hset(
+                key,
+                mapping={"tries": str(tries), "not_before": str(time.time() + RETRY_DELAY_S)},
+            )
             await client.hdel(key, "claimed")
         finally:
             await client.aclose()
@@ -238,6 +290,27 @@ async def _try_again(
         logger.warning("could not queue audio file job %s again: %s", job_id, type(exc).__name__)
         await _fail(tenant_id, attachment_id, NOT_QUEUED)
         await _mark_done(job_id)
+
+
+async def _bounced(job_id: str) -> bool:
+    """A released job taken before its `not_before`: queued again after a
+    short back-off, and True. The entry in hand is acknowledged when this
+    returns; a worker that dies meanwhile leaves it to be redelivered, and
+    the job is unclaimed, so that redelivery bounces or runs it."""
+    record = await job_record.read(_job_key(job_id))
+    due = float(record.get("not_before") or 0)
+    remaining = due - time.time()
+    if "claimed" in record or remaining <= 0:
+        return False
+    await _sleep(min(_BOUNCE_S, remaining))
+    tenant_id = uuid.UUID(record["tenant_id"])
+    try:
+        await get_audio_queue().enqueue(run_id=uuid.UUID(job_id), tenant_id=tenant_id)
+    except Exception as exc:
+        logger.warning("could not queue audio file job %s again: %s", job_id, type(exc).__name__)
+        await _fail(tenant_id, uuid.UUID(record["attachment_id"]), NOT_QUEUED)
+        await _mark_done(job_id)
+    return True
 
 
 async def _mark_done(job_id: str) -> None:
