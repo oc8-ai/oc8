@@ -38,6 +38,9 @@ _SECRETS: Final = (
     (re.compile(r"Bearer\s+\S+"), "Bearer ***"),
 )
 
+#: uvicorn's loggers keep their own handlers and do not propagate to root.
+_UVICORN = ("uvicorn.access", "uvicorn.error")
+
 
 def redact(text: str) -> str:
     for pattern, mask in _SECRETS:
@@ -51,16 +54,23 @@ class RedactingFilter(logging.Filter):
     would not see records that propagate up from other loggers)."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        masked = redact(message)
-        if masked != message:
-            record.msg, record.args = masked, None
-        if record.exc_info and not record.exc_text:
-            record.exc_text = logging.Formatter().formatException(record.exc_info)
-        if record.exc_text:
-            record.exc_text = redact(record.exc_text)
-        if record.stack_info:
-            record.stack_info = redact(record.stack_info)
+        # A filter runs outside `Handler.handleError`: anything raised here
+        # would raise in the code that logged. A record that cannot be
+        # formatted (mismatched args) passes untouched, for the handler to
+        # report as it always has.
+        try:
+            message = record.getMessage()
+            masked = redact(message)
+            if masked != message:
+                record.msg, record.args = masked, None
+            if record.exc_info and not record.exc_text:
+                record.exc_text = logging.Formatter().formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = redact(record.exc_text)
+            if record.stack_info:
+                record.stack_info = redact(record.stack_info)
+        except Exception:
+            pass
         return True
 
 
@@ -92,7 +102,12 @@ def setup_logging(settings: Settings, *, root: logging.Logger | None = None) -> 
         handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(logging.Formatter(_FORMAT))
         root.addHandler(handler)
-    # A host's own handler is kept, but it must not print a token either.
-    for handler in root.handlers:
+    # A host's own handler is kept, but it must not print a token either --
+    # nor may uvicorn's, whose loggers do not propagate to root.
+    handlers = [
+        *root.handlers,
+        *(h for name in _UVICORN for h in logging.getLogger(name).handlers),
+    ]
+    for handler in handlers:
         if not any(isinstance(f, RedactingFilter) for f in handler.filters):
             handler.addFilter(RedactingFilter())

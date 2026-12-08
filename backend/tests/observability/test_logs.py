@@ -174,3 +174,43 @@ def test_an_existing_handler_gets_the_redaction_once() -> None:
     assert root.handlers == [theirs]
     assert len(theirs.filters) == 1
     assert "SECRET" not in stream.getvalue()
+
+
+class _Keeping(logging.Handler):
+    """Keeps every record it is asked to emit."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def test_a_log_call_with_mismatched_args_still_does_not_raise() -> None:
+    """A filter runs outside `Handler.handleError`: if redaction raised on a
+    record whose message cannot be formatted, the CALLER's `logger.warning`
+    would raise -- a logging slip must never break the code that logs."""
+    root = _target()
+    keeping = _Keeping()
+    root.addHandler(keeping)
+    setup_logging(Settings(), root=root)
+
+    logging.getLogger(f"{root.name}.x").warning("%d items", "x")
+
+    [record] = keeping.records
+    assert (record.msg, record.args) == ("%d items", ("x",))
+
+
+def test_uvicorns_own_handlers_are_redacted_too() -> None:
+    """uvicorn's access and error loggers do not propagate to root: their own
+    handlers get the filter as well."""
+    access = logging.getLogger("uvicorn.access")
+    theirs = logging.StreamHandler(io.StringIO())
+    access.addHandler(theirs)
+    try:
+        setup_logging(Settings(), root=_target())
+        access.info("GET /bot123:SECRET/x")
+        assert "SECRET" not in theirs.stream.getvalue()
+    finally:
+        access.removeHandler(theirs)
