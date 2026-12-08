@@ -24,6 +24,7 @@ from oc8 import models as m
 from oc8.credentials.service import create_credential
 from tests.api.test_personal_agent_content import _headers, _http, _subject_uuid, _world
 from tests.conftest import AppSessionFactory
+from tests.modelrouter.test_audio_duration import mp4
 
 pytestmark = pytest.mark.asyncio
 
@@ -540,8 +541,8 @@ async def test_dictation_takes_a_voice_memo_over_12_mb(
             "/api/v1/chat/audio/transcribe",
             headers=_headers(w.tenant, "owner", "member"),
             **_upload(
-                # An m4a by its bytes too, so it is estimated at 128 kbit/s.
-                audio=b"\0\0\0\x20ftypM4A " + b"\0" * (13 * 1024 * 1024),
+                # Reserved by the ten minutes its header states.
+                audio=mp4(600, pad=13 * 1024 * 1024),
                 content_type="audio/x-m4a",
                 session_id=str(session_id),
             ),
@@ -1196,8 +1197,9 @@ async def test_the_gateway_refuses_an_agent_pinned_to_a_speech_model(
 async def test_parallel_dictations_are_reserved_not_raced(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Five recordings at once against a day that fits two: two are
-    transcribed, three refused, and the day is not overshot."""
+    """Five recordings at once against a day that fits two: at most two are
+    transcribed (one at a time per member), the rest refused, and the day is
+    not overshot."""
     import asyncio
 
     provider: list[httpx.Request] = []
@@ -1238,8 +1240,12 @@ async def test_parallel_dictations_are_reserved_not_raced(
                 for _ in range(5)
             )
         )
-    assert sorted(r.status_code for r in results) == [200, 200, 429, 429, 429]
-    assert len(provider) == 2
+    # The day fits two; one member runs one at a time, so the rest are
+    # refused (429) for the allowance or the transcription already running.
+    passed = [r.status_code for r in results].count(200)
+    assert 1 <= passed <= 2
+    assert sorted(r.status_code for r in results) == [200] * passed + [429] * (5 - passed)
+    assert len(provider) == passed
     async with app_session(w.tenant) as db:
         units = await db.scalar(
             select(func.sum(m.TokenUsageRecord.platform_units)).where(

@@ -866,8 +866,9 @@ async def test_a_zero_allowance_switches_the_feature_off(
 async def test_parallel_dictations_cannot_overshoot_the_allowance(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reserve-then-call under a per-member lock: five at once against an
-    allowance that fits two -- two pass, three are refused."""
+    """Reserve-then-call under a per-member lock, one call at a time: five at
+    once against an allowance that fits two -- at most two pass, the rest are
+    refused."""
     import asyncio
 
     from oc8.modelrouter.speech import SpeechAllowanceUsedUp
@@ -894,8 +895,11 @@ async def test_parallel_dictations_cannot_overshoot_the_allowance(
             return "ok"
 
     outcomes = await asyncio.gather(*(one() for _ in range(5)))
-    assert sorted(outcomes) == ["ok", "ok", "refused", "refused", "refused"]
-    assert len(server.requests) == 2
+    # The day fits two; one member runs one at a time, so the rest are
+    # refused for the allowance or for the transcription already running.
+    passed = outcomes.count("ok")
+    assert 1 <= passed <= 2
+    assert len(server.requests) == passed
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
     assert sum(r.platform_units for r in rows) <= 60

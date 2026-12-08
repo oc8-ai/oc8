@@ -24,14 +24,15 @@ Audio is never stored.
 
 Every audio source -- chat dictation, a channel's voice message, an uploaded
 audio file -- goes through `transcribe_incoming`. The reservation is the
-platform's reported duration when there is one, else the size at the format's
-typical bitrate (`estimate_seconds`), but only when the bytes are that format;
-a declared type the content does not match, or an unknown one, counts at
-16 kbit/s. The charge is the duration Whisper reports (`verbose_json`); a
-provider that reports none is charged the platform's duration (measured by
-the messaging platform's server, not the client), else the size at 16 kbit/s,
-so a wrong declared format never lowers what is charged. A reported duration far above
-the reservation is audited (`<origin>.audio.allowance_overshoot`,
+duration the recording's own header states (`audio_duration`) when it holds
+together, else the size at 16 kbit/s, and never less than a duration the
+platform reports. The charge is the duration Whisper reports
+(`verbose_json`); a provider that reports none is charged the largest of the
+size at 16 kbit/s, the header's and the platform's duration, so no claim made
+with the audio can lower what is charged. One transcription per member runs
+at a time (`TranscriptionInProgress`), so a header claiming too little can
+overshoot the day by at most one recording -- charged when Whisper reports
+it, and audited (`<origin>.audio.allowance_overshoot`,
 `OVERSHOOT_FACTOR`).
 
 Speech costs show 0 until pricing reads platform units, so the budgets that
@@ -43,13 +44,14 @@ speech settings (0 switches the feature off for members).
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import io
 import logging
 import math
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from zoneinfo import ZoneInfo
@@ -60,6 +62,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.config import get_settings
 from oc8.modelrouter.adapters._openai_audio import AUDIO_EXTENSIONS, Transcript
+from oc8.modelrouter.audio_duration import stated_seconds
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import resolve_provider
 from oc8.modelrouter.router import ClassificationViolation
@@ -103,29 +106,11 @@ DEFAULT_DAILY_LIMIT: Final = {SPEECH_TO_TEXT: 60, TEXT_TO_SPEECH: 200_000}
 #: The setting's unit -> the platform units a usage row holds (seconds, characters).
 _UNITS_PER: Final = {SPEECH_TO_TEXT: 60, TEXT_TO_SPEECH: 1}
 
-#: Bytes per second of audio by format, for a reservation when the platform
-#: reports no duration and the bytes are that format (`_is_format`): Opus in
-#: ogg at 32 kbit/s, webm at the 16 kbit/s the chat records at (recorder.ts
-#: `RECORDING_BITS_PER_SECOND`), AAC/MP3 at 128 kbit/s, FLAC at 700 kbit/s,
-#: WAV by its header's byte rate. Anything else counts at 16 kbit/s.
-_BYTES_PER_SECOND: Final = {
-    "audio/webm": 2_000,
-    "audio/ogg": 4_000,
-    "audio/mpeg": 16_000,
-    "audio/mp3": 16_000,
-    "audio/mp4": 16_000,
-    "audio/x-m4a": 16_000,
-    "audio/m4a": 16_000,
-    "audio/flac": 87_500,
-    "audio/x-flac": 87_500,
-}
-#: 16 kbit/s: the rate for anything the bytes do not prove, and the charge
-#: when the provider reports no duration. Low, so it counts long.
+#: 16 kbit/s (the rate the chat records at, recorder.ts
+#: `RECORDING_BITS_PER_SECOND`): a recording whose header states no usable
+#: duration is reserved at it, and no charge is ever below it. Low, so it
+#: counts long.
 CONSERVATIVE_BYTES_PER_SECOND: Final = 2_000
-_WAV_TYPES: Final = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
-#: A WAV header's byte rate outside this range is not believed.
-_WAV_MIN_BYTE_RATE: Final = 2_000
-_WAV_MAX_BYTE_RATE: Final = 200_000
 #: A reported duration this many times the reservation is audited.
 OVERSHOOT_FACTOR: Final = 10
 
@@ -134,6 +119,9 @@ AUDIO_TYPES: Final = frozenset(AUDIO_EXTENSIONS)
 #: The most audio one transcription takes: the attachment cap
 #: (`oc8.storage.attachments.MAX_ATTACHMENT_BYTES`) and Whisper's own 25 MB.
 MAX_AUDIO_BYTES: Final = 25 * 1024 * 1024
+#: The longest duration a provider may report for one call: the largest
+#: upload at 16 kbit/s. Anything above it is capped; not a finite number, ignored.
+MAX_REPORTED_SECONDS: Final = MAX_AUDIO_BYTES / CONSERVATIVE_BYTES_PER_SECOND
 #: Where a transcription comes from; names its audit events
 #: (`<origin>.audio.transcribed`).
 Origin = Literal["chat", "channel", "attachment"]
@@ -202,6 +190,11 @@ class SpeechNotConfigured(SpeechUnavailable):
 class SpeechAllowanceUsedUp(RuntimeError):
     """The member's daily allowance for this kind of speech is used up (or
     the tenant switched it off for members)."""
+
+
+class TranscriptionInProgress(SpeechAllowanceUsedUp):
+    """The member already has a transcription running; one at a time, so a
+    recording that claims less than it holds overshoots the day at most once."""
 
 
 class NoSpeech(RuntimeError):
@@ -462,20 +455,34 @@ async def _settle(
     agent_id: uuid.UUID | None,
     department_id: uuid.UUID | None,
 ) -> None:
-    """Settle a dictation's reservation to what it really took: one usage row
-    of `units` (the charged seconds minus the reserved ones; negative is a
-    credit for a recording shorter than its estimate) and the provider's
-    tokens. Committed on a session of its own under the same per-member lock
-    as `_reserve`, so it is ordered with every reservation, and stands even
-    when the caller's transaction is rolled back. A credit never exceeds this
-    call's own reservation (the charge is at least 1 second), and the row is
-    booked at the reservation's timestamp (`reserved_at`), so it counts on
-    the reservation's day: a call reserved before midnight and settled after
-    it cannot lower the next day's use, and no day's use can go negative. A
-    failed write never fails the person's dictation (as for embeddings)."""
+    """Settle a dictation's reservation to what it really took (`units`: the
+    charged seconds minus the reserved ones).
+
+    A credit (negative units, a recording shorter than its estimate) is booked
+    at the reservation's timestamp, so it counts on the reservation's day: a
+    call reserved before midnight and settled after it cannot lower the next
+    day's use, and since the charge is at least 1 second a credit never
+    exceeds its own reservation, so no day goes negative. A positive charge
+    and the provider's tokens are booked now, never back-dated into a day or
+    month already closed; a credit with tokens is therefore two rows.
+
+    Committed on a session of its own under the same per-member lock as
+    `_reserve`, so it is ordered with every reservation and stands even when
+    the caller's transaction is rolled back. A failed write never fails the
+    person's dictation, but is logged as an error: the reservation stands,
+    the rest of the charge is lost."""
     from oc8.db.session import tenant_session
     from oc8.metering.usage import record_usage
 
+    rows: list[tuple[int, Usage | None, dt.datetime | None]] = []
+    if units < 0:
+        rows.append((units, None, reserved_at))
+        if usage is not None:
+            rows.append((0, usage, None))
+    elif units > 0 or usage is not None:
+        rows.append((units, usage, None))
+    if not rows:
+        return
     try:
         async with tenant_session(tenant_id) as own:
             if member_id is not None:
@@ -488,26 +495,30 @@ async def _settle(
                         )
                     )
                 )
-            await record_usage(
-                own,
-                tenant_id=tenant_id,
-                request_id=uuid.uuid4(),
-                model=model,
-                provider=provider,
-                tokens_in=usage.tokens_in if usage else 0,
-                tokens_out=usage.tokens_out if usage else 0,
-                # Always: the daily allowance counts these, tokens or not.
-                platform_units=units,
-                agent_id=agent_id,
-                department_id=department_id,
-                member_id=member_id,
-                ts=reserved_at,
-            )
+            for row_units, row_usage, ts in rows:
+                await record_usage(
+                    own,
+                    tenant_id=tenant_id,
+                    request_id=uuid.uuid4(),
+                    model=model,
+                    provider=provider,
+                    tokens_in=row_usage.tokens_in if row_usage else 0,
+                    tokens_out=row_usage.tokens_out if row_usage else 0,
+                    # Always: the daily allowance counts these, tokens or not.
+                    platform_units=row_units,
+                    agent_id=agent_id,
+                    department_id=department_id,
+                    member_id=member_id,
+                    ts=ts,
+                )
     except Exception:
-        logger.warning(
-            "could not settle speech usage for provider %s model %s",
+        logger.error(
+            "could not settle speech usage for provider %s model %s "
+            "(%s seconds against the reservation, tokens: %s); the reservation stands",
             provider,
             model,
+            units,
+            "yes" if usage is not None else "no",
             exc_info=True,
         )
 
@@ -521,68 +532,76 @@ def _media_type(mime: str) -> str:
     return mime.split(";", 1)[0].strip().lower()
 
 
-def _wav_byte_rate(header: bytes) -> int | None:
-    """The byte rate a RIFF/WAVE header's `fmt ` chunk states, if readable
-    and within `_WAV_MIN_BYTE_RATE`..`_WAV_MAX_BYTE_RATE`."""
-    if not _is_format("audio/wav", header):
-        return None
-    at = 12
-    while at + 8 <= len(header):
-        chunk, size = header[at : at + 4], int.from_bytes(header[at + 4 : at + 8], "little")
-        if chunk == b"fmt ":
-            if at + 20 > len(header):
-                return None
-            rate = int.from_bytes(header[at + 16 : at + 20], "little")
-            return rate if _WAV_MIN_BYTE_RATE <= rate <= _WAV_MAX_BYTE_RATE else None
-        at += 8 + size + (size & 1)
-    return None
-
-
-def _is_format(kind: str, head: bytes) -> bool:
-    """Whether the bytes start the way `kind` does: a declared type is only
-    believed when the content agrees, so it cannot buy a cheaper estimate."""
-    if kind in ("audio/mpeg", "audio/mp3"):
-        return head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
-    if kind in ("audio/mp4", "audio/x-m4a", "audio/m4a"):
-        return head[4:8] == b"ftyp"
-    if kind == "audio/ogg":
-        return head[:4] == b"OggS"
-    if kind == "audio/webm":
-        return head[:4] == b"\x1aE\xdf\xa3"
-    if kind in _WAV_TYPES:
-        return head[:4] == b"RIFF" and head[8:12] == b"WAVE"
-    if kind in ("audio/flac", "audio/x-flac"):
-        return head[:4] == b"fLaC"
-    return False
-
-
 def conservative_seconds(size: int) -> int:
-    """The size at 16 kbit/s, rounded up (at least 1): what a call is charged
-    when the provider reports no duration."""
+    """The size at 16 kbit/s, rounded up (at least 1): the floor of every
+    charge when the provider reports no duration."""
     return max(1, math.ceil(size / CONSERVATIVE_BYTES_PER_SECOND))
 
 
+def _valid_seconds(value: float | None) -> float | None:
+    """A duration worth believing: finite and positive, capped at
+    `MAX_REPORTED_SECONDS`; None otherwise."""
+    if value is None or not math.isfinite(value) or value <= 0:
+        return None
+    return min(float(value), MAX_REPORTED_SECONDS)
+
+
 def estimate_seconds(
-    size: int, mime: str, duration_s: float | None, *, header: bytes | None = None
+    size: int, mime: str, duration_s: float | None, *, data: bytes | memoryview | None = None
 ) -> float:
     """How long a recording is before Whisper says, for the reservation: the
-    platform's duration when it reports one, else the size at the format's
-    typical bitrate when the bytes (`header`, the first few KB) are that
-    format -- a WAV by its header's byte rate -- else at 16 kbit/s."""
-    if duration_s is not None and duration_s > 0:
-        return float(duration_s)
-    kind = _media_type(mime)
-    head = header or b""
-    rate: int | None = None
-    if kind in _WAV_TYPES:
-        rate = _wav_byte_rate(head)
-    elif _is_format(kind, head):
-        rate = _BYTES_PER_SECOND.get(kind)
-    return size / (rate or CONSERVATIVE_BYTES_PER_SECOND)
+    duration its header states when that holds together
+    (`audio_duration.stated_seconds`), else the size at 16 kbit/s -- and never
+    less than a duration the platform reports (which the sender may set)."""
+    stated = stated_seconds(_media_type(mime), data) if data is not None else None
+    base = stated if stated is not None else size / CONSERVATIVE_BYTES_PER_SECOND
+    platform = _valid_seconds(duration_s)
+    return max(base, platform) if platform is not None else base
 
 
-def _head(audio: bytes | io.BytesIO, n: int = 4096) -> bytes:
-    return audio[:n] if isinstance(audio, bytes) else bytes(audio.getbuffer()[:n])
+def unreported_charge(
+    size: int, mime: str, duration_s: float | None, *, data: bytes | memoryview | None = None
+) -> int:
+    """The charge when the provider reports no duration: the largest of the
+    size at 16 kbit/s, the header's and the platform's duration, so nothing
+    claimed with the audio can lower it."""
+    stated = stated_seconds(_media_type(mime), data) if data is not None else None
+    claims = [math.ceil(c) for c in (stated, _valid_seconds(duration_s)) if c is not None]
+    return max([conservative_seconds(size), *claims])
+
+
+@contextlib.contextmanager
+def _view(audio: bytes | io.BytesIO) -> Iterator[bytes | memoryview]:
+    """The audio's bytes without a copy; a BytesIO's view is released after."""
+    if isinstance(audio, bytes):
+        yield audio
+        return
+    with audio.getbuffer() as view:
+        yield view
+
+
+@contextlib.asynccontextmanager
+async def _one_at_a_time(tenant_id: uuid.UUID, member_id: uuid.UUID | None) -> AsyncIterator[None]:
+    """Hold the member's transcription slot for the reservation, the call and
+    the settlement: a transaction-scoped advisory lock on a session of its
+    own, released when it ends. A second request meanwhile is refused."""
+    if member_id is None:
+        yield
+        return
+    from oc8.db.session import tenant_session
+
+    key = f"speech-inflight:{tenant_id}:{member_id}"
+    async with tenant_session(tenant_id) as guard:
+        got = (
+            await guard.execute(
+                select(func.pg_try_advisory_xact_lock(func.hashtextextended(key, 0)))
+            )
+        ).scalar_one()
+        if not got:
+            raise TranscriptionInProgress(
+                "a transcription is already running for you; try again when it is done"
+            )
+        yield
 
 
 async def transcribe(
@@ -602,38 +621,35 @@ async def transcribe(
     through `transcribe_incoming`, which also refuses what is not audio,
     audits and refuses silence.
 
-    Reserved before the call: `estimate_seconds` (the platform's duration,
-    else the size at the format's bitrate when the bytes are that format).
-    Settled after it to the charge: the duration the provider reports,
-    rounded up; without one, the platform's duration; without that, the size
-    at 16 kbit/s."""
+    Reserved before the call: `estimate_seconds` (the header's stated
+    duration, else the size at 16 kbit/s; never below the platform's). Settled
+    after it to the charge: the duration the provider reports (finite, capped
+    at `MAX_REPORTED_SECONDS`), rounded up; without one, `unreported_charge`.
+    One call per member at a time (`TranscriptionInProgress`)."""
     cfg = await _model_for(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT)
     provider, adapter = await _admit(db, tenant_id=tenant_id, cfg=cfg, department_id=department_id)
     size = _size(audio)
-    estimate = estimate_seconds(size, content_type, duration_s, header=_head(audio))
+    with _view(audio) as data:
+        estimate = estimate_seconds(size, content_type, duration_s, data=data)
+        fallback = unreported_charge(size, content_type, duration_s, data=data)
     reserved = max(1, math.ceil(estimate))
-    reserved_at = await _reserve(
-        tenant_id=tenant_id,
-        member_id=member_id,
-        capability=SPEECH_TO_TEXT,
-        limit=await _limit(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT),
-        units=reserved,
-        provider=provider,
-        model=cfg.model,
-        agent_id=agent_id,
-        department_id=department_id,
-    )
-    result = await adapter.transcribe(
-        audio, model=cfg.model, content_type=content_type, language=language
-    )
-    if result.seconds > 0:
-        charged = max(1, math.ceil(result.seconds))
-    elif duration_s is not None and duration_s > 0:
-        # The messaging platform's server measured it, not the client.
-        charged = max(1, math.ceil(duration_s))
-    else:
-        charged = conservative_seconds(size)
-    if result.usage is not None or charged != reserved:
+    async with _one_at_a_time(tenant_id, member_id):
+        reserved_at = await _reserve(
+            tenant_id=tenant_id,
+            member_id=member_id,
+            capability=SPEECH_TO_TEXT,
+            limit=await _limit(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT),
+            units=reserved,
+            provider=provider,
+            model=cfg.model,
+            agent_id=agent_id,
+            department_id=department_id,
+        )
+        result = await adapter.transcribe(
+            audio, model=cfg.model, content_type=content_type, language=language
+        )
+        reported = _valid_seconds(result.seconds) or 0.0
+        charged = max(1, math.ceil(reported)) if reported else fallback
         await _settle(
             tenant_id=tenant_id,
             provider=provider,
@@ -647,7 +663,7 @@ async def transcribe(
         )
     return SpeechText(
         text=result.text,
-        seconds=result.seconds,
+        seconds=reported,
         provider=provider,
         model=cfg.model,
         usage=result.usage,

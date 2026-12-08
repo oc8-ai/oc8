@@ -812,17 +812,26 @@ Speech cost shows 0 (usage is recorded in platform units -- seconds and
 characters -- not tokens). Spend is bounded per member per day: dictation
 minutes and read-aloud characters, set in Settings → Speech (defaults 60
 minutes and 200 000 characters; 0 switches the feature off for members).
-Dictation minutes are charged by the duration the transcriber reports. Before
-the call the platform's reported duration (a messenger's voice note) or the
-upload's size at its format's typical bitrate is reserved (Opus in ogg
-32 kbit/s, webm 16 kbit/s, MP3/M4A 128 kbit/s, FLAC 700 kbit/s, WAV from its
-header); the format rate is used only when the file's bytes are that format,
-otherwise 16 kbit/s. After the call the reservation is settled to the reported
-duration: a shorter recording gets the difference back, a longer one is
-charged the rest. A transcriber that reports no duration is charged the
-platform's reported duration, else the size at 16 kbit/s. A transcription whose reported duration is more than 10x its
-reservation is audited as `<origin>.audio.allowance_overshoot` (origin `chat`,
-`channel` or `attachment`). One recording is at most 25 MB.
+Dictation minutes are charged by the duration the transcriber reports.
+Before the call a reservation is taken: the duration the recording's own
+header states (WAV, MP4/M4A, FLAC, MP3, Ogg Opus, WebM) when it holds
+together, else the size at 16 kbit/s, and never less than a duration the
+messaging platform reports. After the call the reservation is settled to the
+reported duration: a shorter recording gets the difference back, a longer one
+is charged the rest. A transcriber that reports no duration is charged the
+largest of the size at 16 kbit/s, the header's and the platform's duration.
+One transcription per member runs at a time (a second is refused until the
+first is done), so a recording whose header claims less than it holds
+overshoots the day by at most one recording; a transcription whose reported
+duration is more than 10x its reservation is audited as
+`<origin>.audio.allowance_overshoot` (origin `chat`, `channel` or
+`attachment`).
+
+A credit is booked at its reservation's timestamp -- up to a few minutes in
+the past -- so it counts on the day it was reserved; charges and tokens are
+booked when they are made. In the usage export a credit is a row with a
+negative `platformUnits`; totals per day stay non-negative. One recording is
+at most 25 MB.
 
 ## Decision models
 
