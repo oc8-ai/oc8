@@ -1,0 +1,32 @@
+// iOS Safari zooms into a focused field whose font-size is below 16px. Every
+// raw field a phone user types into carries `text-base md:text-sm` (the
+// ui/input convention): 16px on phones, unchanged on desktop. Reading the
+// source keeps this cheap; these components are heavy to render.
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const FIELDS: Array<[file: string, tag: string]> = [
+  ["components/conversation/composer.tsx", 'aria-label={t("Message", "Nachricht")}'],
+  ["components/conversation/copilot-sidebar.tsx", 'aria-label={t("Chat name", "Chat-Name")}'],
+  ["components/conversation/context-search.tsx", 'aria-label={t("Search", "Suchen")}'],
+  ["components/conversation/data-source-browser.tsx", 'aria-label={t("Search sources"'],
+  ["components/conversation/run-steering.tsx", 'aria-label={t("Edit queued message"'],
+  ["components/conversation/question-card.tsx", "aria-label={label}"],
+  ["components/conversation/user-turn.tsx", 'aria-label={t("Edit message"'],
+  ["components/ui/command.tsx", "<CommandPrimitive.Input"],
+];
+
+describe("fields stay at 16px on phones", () => {
+  it.each(FIELDS)("%s", (file, marker) => {
+    const source = readFileSync(`${process.cwd()}/src/${file}`, "utf8");
+    const start = source.indexOf(marker);
+    expect(start, `${marker} not found`).toBeGreaterThan(-1);
+    // The field's own className sits within its opening tag.
+    const className = source.slice(start).match(/className=(?:\{cn\(\s*)?"([^"]*)"/);
+    expect(className, "no className after the field").not.toBeNull();
+    const classes = className![1].split(/\s+/);
+    expect(classes).toContain("text-base");
+    expect(classes).toContain("md:text-sm");
+    expect(classes).not.toContain("text-sm");
+  });
+});

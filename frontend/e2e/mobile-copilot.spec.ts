@@ -29,6 +29,15 @@ test("the composer ends on screen, above the tab bar", async ({ page }) => {
   ).toBe(true);
 });
 
+test("typing does not zoom: the composer is at least 16px", async ({ page }) => {
+  await page.goto("/copilot");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await expect(message).toBeVisible();
+  // iOS Safari zooms into a focused field under 16px.
+  const size = await message.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(size).toBeGreaterThanOrEqual(16);
+});
+
 test("with the keyboard open, the composer sits right above it", async ({ page }) => {
   await page.goto("/copilot");
   const send = page.getByRole("button", { name: "Send" });

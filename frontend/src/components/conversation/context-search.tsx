@@ -106,7 +106,7 @@ function SearchPanel({
         }}
         onKeyDown={onKeyDown}
         placeholder={t("Search knowledge, files, agents …", "Wissen, Dateien, Agenten suchen …")}
-        className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="h-9 w-full rounded-md border border-border bg-background px-3 text-base md:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <p className="sr-only" aria-live="polite">
         {isLoading ? "" : t(`${pickable.length} results`, `${pickable.length} Treffer`)}
