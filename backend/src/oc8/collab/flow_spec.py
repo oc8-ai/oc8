@@ -11,7 +11,14 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    model_validator,
+)
 
 from oc8.batches.template import PLACEHOLDER, ResultColumnsInvalid, parse_result_columns
 
@@ -136,7 +143,7 @@ class FlowSpec(BaseModel):
     stages: list[Stage]
 
     @model_validator(mode="after")
-    def _check_graph(self) -> FlowSpec:
+    def _check_graph(self, info: ValidationInfo) -> FlowSpec:
         by_id: dict[str, Stage] = {}
         for stage in self.stages:
             if stage.id in by_id:
@@ -171,7 +178,10 @@ class FlowSpec(BaseModel):
             for text in _stage_texts(stage):
                 for path in template_paths(text):
                     _check_template_path(stage.id, path, by_id, fields)
-            if stage.condition is not None:
+            # Conditions are checked when a flow is published, not when a
+            # stored version loads: one stored before the check must still
+            # run (the engine fails a stage whose condition it cannot read).
+            if stage.condition is not None and (info.context or {}).get("publishing"):
                 _check_condition(stage.id, stage.condition, by_id, fields)
         return self
 
@@ -279,8 +289,10 @@ def template_paths(template: str) -> list[str]:
     return [match.group(1).strip() for match in PLACEHOLDER.finditer(template)]
 
 
-def parse_flow_spec(data: dict[str, object]) -> FlowSpec:
+def parse_flow_spec(data: dict[str, object], *, publishing: bool = False) -> FlowSpec:
+    """Validate a flow spec. `publishing` adds the checks only a new version
+    must pass (its conditions); a stored version is loaded without them."""
     try:
-        return FlowSpec.model_validate(data)
+        return FlowSpec.model_validate(data, context={"publishing": publishing})
     except ValidationError as exc:
         raise FlowSpecError(str(exc)) from exc

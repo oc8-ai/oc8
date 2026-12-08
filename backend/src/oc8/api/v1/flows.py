@@ -199,7 +199,7 @@ async def publish(
     body: PublishFlowRequest, db: DbSession, principal: CurrentPrincipal
 ) -> FlowVersionDTO:
     try:
-        spec = parse_flow_spec(body.spec)
+        spec = parse_flow_spec(body.spec, publishing=True)
     except FlowSpecError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     await _refuse_unusable_departments(db, spec, principal.tenant_id)

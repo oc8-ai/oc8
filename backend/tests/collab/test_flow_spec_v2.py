@@ -211,7 +211,10 @@ def test_stage_id_may_be_non_ascii_word() -> None:
     ],
 )
 def test_well_formed_conditions_parse(condition: str) -> None:
-    parse_flow_spec(_spec(_agent("a"), _agent("b", after="a.completed", condition=condition)))
+    parse_flow_spec(
+        _spec(_agent("a"), _agent("b", after="a.completed", condition=condition)),
+        publishing=True,
+    )
 
 
 @pytest.mark.parametrize(
@@ -232,12 +235,14 @@ def test_well_formed_conditions_parse(condition: str) -> None:
     ],
 )
 def test_malformed_condition_is_refused_at_publish(condition: str, message: str) -> None:
+    spec = _spec(
+        _agent("a"),
+        _handoff("h"),
+        _agent("b", after="a.completed", condition=condition),
+    )
     with pytest.raises(FlowSpecError, match="condition") as info:
-        parse_flow_spec(
-            _spec(
-                _agent("a"),
-                _handoff("h"),
-                _agent("b", after="a.completed", condition=condition),
-            )
-        )
+        parse_flow_spec(spec, publishing=True)
     assert message in str(info.value)
+    # A version stored before conditions were checked still loads: the
+    # engine fails the stage readably when the run reaches it.
+    parse_flow_spec(spec)

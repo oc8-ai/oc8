@@ -522,15 +522,12 @@ async def test_condition_error_follows_a_failed_listener(
 
 
 async def test_unparseable_stored_condition_fails_the_stage(
-    app_session: AppSessionFactory, fired: list[str], monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory, fired: list[str]
 ) -> None:
-    def broken(condition: str | None, context: dict[str, Any]) -> bool:
-        raise FlowError(f"unsupported condition: {condition!r}")
-
-    spec = _spec(_agent("a"), _agent("b", after="a.completed", condition="$.budget > 1"))
+    # stored before publish checked conditions
+    spec = _spec(_agent("a"), _agent("b", after="a.completed", condition="$.budget ~ 1"))
     async with app_session(TENANT) as db:
         run = await _start(db, spec, budget=5)
-        monkeypatch.setattr(flow_engine, "condition_ok", broken)
         await record_outcome(db, flow_run_id=run.id, stage_id="a", outcome="completed")
         assert _status(run, "b") == "failed"
         assert "unsupported condition" in stage_state(run, "b")["error"]
