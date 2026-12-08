@@ -63,8 +63,10 @@ class SpeechSettings(CamelModel):
     )
 
 
-async def _organization(db: DbSession, principal: CurrentPrincipal) -> m.Organization:
-    organization = await db.get(m.Organization, principal.tenant_id)
+async def _organization(
+    db: DbSession, principal: CurrentPrincipal, *, lock: bool = False
+) -> m.Organization:
+    organization = await db.get(m.Organization, principal.tenant_id, with_for_update=lock)
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
     return organization
@@ -179,21 +181,28 @@ async def choose_local_transcription(db: DbSession, principal: CurrentPrincipal)
     dictation model. The other speech settings stay as they are."""
     if not await _local_whisper_offered(db, principal.tenant_id):
         raise HTTPException(status.HTTP_409_CONFLICT, "local transcription is not available")
-    organization = await _organization(db, principal)
+    # Locked first: concurrent choices queue here, so only the first creates
+    # the config and the others find it.
+    organization = await _organization(db, principal, lock=True)
     model = get_settings().speech_local_model
+    # Any local speech-to-text config of this tenant, whatever model it names:
+    # after the operator changes OC8_WHISPER_MODEL it is moved to the new one,
+    # not left behind next to a second config.
     cfg = (
         await db.execute(
             select(m.ModelConfig)
             .where(
                 m.ModelConfig.tenant_id == principal.tenant_id,
                 m.ModelConfig.provider == LOCAL_WHISPER,
-                m.ModelConfig.model == model,
                 m.ModelConfig.params[CAPABILITY_KEY].astext == SPEECH_TO_TEXT,
             )
             .order_by(m.ModelConfig.created_at)
             .limit(1)
         )
     ).scalar_one_or_none()
+    if cfg is not None and cfg.model != model:
+        cfg.model = model
+        await db.flush()
     if cfg is None:
         cfg = m.ModelConfig(
             tenant_id=principal.tenant_id,

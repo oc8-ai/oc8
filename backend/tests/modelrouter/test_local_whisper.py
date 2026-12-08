@@ -23,7 +23,7 @@ from oc8.capas import contributions, loader
 from oc8.capas.discovery import discover_plugins, invalidate_discovery_cache
 from oc8.config import get_settings
 from oc8.modelrouter.registry import resolve_provider
-from oc8.modelrouter.router import ModelRouter
+from oc8.modelrouter.router import ModelRouter, TenantKeyRequired
 from oc8.modelrouter.speech import transcribe
 from oc8.modelrouter.types import CompletionRequest, ModelParams
 from tests.conftest import AppSessionFactory
@@ -133,7 +133,9 @@ async def test_strict_byok_admits_it_without_a_tenant_key(
     assert rows and {r.provider for r in rows} == {"local_whisper"}
 
 
-async def test_the_router_asks_it_for_no_tenant_key() -> None:
+async def test_a_chat_request_on_it_still_needs_a_tenant_key() -> None:
+    """The exemption is for transcription (`speech._admit`) only: a chat
+    completion on a platform-hosted provider is refused under strict BYOK."""
     router = ModelRouter(get_settings())
     req = CompletionRequest(
         provider="local_whisper",
@@ -142,8 +144,16 @@ async def test_the_router_asks_it_for_no_tenant_key() -> None:
         params=ModelParams(),
         tenant_id=uuid.uuid4(),
     )
-    _adapter, resolved, canonical, _model = router._guard_and_resolve(req)
-    assert canonical == "local_whisper" and resolved.provider == "local_whisper"
+    with pytest.raises(TenantKeyRequired):
+        router._guard_and_resolve(req)
+
+
+async def test_the_transcribe_timeout_waits_for_a_slow_cpu_server() -> None:
+    from oc8.modelrouter.adapters import _openai_audio
+
+    timeout = _openai_audio._TRANSCRIBE_TIMEOUT_S
+    assert isinstance(timeout, httpx.Timeout)
+    assert timeout.read == 300 and timeout.connect == 10
 
 
 async def test_only_a_first_party_capa_may_offer_a_platform_hosted_provider(

@@ -242,6 +242,24 @@ whatever serves the LLM gateway (`/llm`) -- or the calls a process without
 them makes count once. They apply to calls booked from then on; usage records
 are never rewritten.
 
+## Local transcription (Whisper)
+
+The optional `whisper` service (profile `speech`) runs a self-hosted
+speech-to-text server. Compose cannot tell the backend that a profile is
+running, so set **both** lines in `.env`, then re-up:
+
+```bash
+COMPOSE_PROFILES=speech
+OC8_SPEECH_LOCAL_URL=http://whisper:8000/v1
+```
+
+Every organisation is then offered **Local transcription (Whisper)** under
+Settings → Speech, without an API key. Leave `OC8_SPEECH_LOCAL_URL` empty when
+the profile is not running, or dictation with it fails. `OC8_WHISPER_MODEL`
+picks the model (default `Systran/faster-whisper-small`); the first start
+downloads it into the `oc8-whisper` volume. On Helm, `whisper.enabled=true`
+sets the URL for you.
+
 ## Prebuilt agent runtime images
 
 The sandbox images for oc8's agent runtimes are published to GitHub Container

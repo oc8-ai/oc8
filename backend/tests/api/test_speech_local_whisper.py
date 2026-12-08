@@ -5,6 +5,7 @@ speech-to-text model for it, once, and picks it for dictation.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import sys
 import uuid
@@ -94,6 +95,36 @@ async def test_choosing_it_creates_one_model_and_picks_it(
 
         r = await http.get("/api/v1/settings/speech", headers=h)
         assert r.json()["speechToTextModelId"] == picked
+
+
+async def test_a_changed_server_model_updates_the_one_config(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the operator changes OC8_WHISPER_MODEL, choosing local Whisper
+    again moves the tenant's one config to the new model, no second one."""
+    w = await _world(app_session)
+    await _organization(app_session, w.tenant)
+    async with _http() as http:
+        h = _admin(w.tenant)
+        first = (await http.post(_PATH, headers=h)).json()["speechToTextModelId"]
+        monkeypatch.setenv("OC8_SPEECH_LOCAL_MODEL", "Systran/faster-whisper-medium")
+        get_settings.cache_clear()
+        r = await http.post(_PATH, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["speechToTextModelId"] == first
+    [cfg] = await _whisper_models(app_session, w.tenant)
+    assert cfg.model == "Systran/faster-whisper-medium"
+
+
+async def test_concurrent_choices_create_one_config(app_session: AppSessionFactory) -> None:
+    w = await _world(app_session)
+    await _organization(app_session, w.tenant)
+    async with _http() as http:
+        h = _admin(w.tenant)
+        results = await asyncio.gather(*(http.post(_PATH, headers=h) for _ in range(4)))
+    assert all(r.status_code == 200 for r in results), [r.text for r in results]
+    assert len(await _whisper_models(app_session, w.tenant)) == 1
+    assert len({r.json()["speechToTextModelId"] for r in results}) == 1
 
 
 async def test_it_keeps_the_other_speech_settings(app_session: AppSessionFactory) -> None:

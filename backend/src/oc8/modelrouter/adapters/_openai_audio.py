@@ -19,7 +19,9 @@ import httpx
 from oc8.modelrouter.http_errors import araise_for_status_with_body, raise_for_status_with_body
 from oc8.modelrouter.types import Usage
 
-_TRANSCRIBE_TIMEOUT_S = 300.0
+#: Up to five minutes for the answer: a CPU Whisper server takes a while on a
+#: long recording. Connecting stays short, so an absent server fails fast.
+_TRANSCRIBE_TIMEOUT_S = httpx.Timeout(300.0, connect=10.0)
 _SPEECH_TIMEOUT_S = httpx.Timeout(120.0, connect=15.0)
 
 #: The file name sent with the audio, by content type. The client's own name

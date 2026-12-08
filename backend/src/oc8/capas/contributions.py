@@ -141,9 +141,11 @@ class PluginContributions:
         `req.params.reasoning` should declare it (spec 2026-11-11 §6).
 
         `platform_hosted` marks a service the platform runs for everyone: every
-        tenant may use it while `available`, without installing the capa or
-        bringing a key. Only a first-party capa may declare it; the loader
-        refuses any other."""
+        tenant may use it while `available`, without installing the capa, and
+        may transcribe with it without a key. The trust boundary is the
+        operator's capas folder (whoever writes there writes the manifest
+        too); within it the loader honours this only for a capa marked
+        `first_party`, so a third-party capa cannot reach every tenant."""
         from oc8.modelrouter.registry import ProviderEntry
 
         if not canonical:

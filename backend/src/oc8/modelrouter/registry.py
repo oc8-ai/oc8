@@ -64,8 +64,11 @@ class ProviderEntry:
     supports_reasoning: bool | Callable[[str], bool] = False
     #: A service the platform operator runs for everyone (the bundled Whisper
     #: server): offered to every tenant while `available` without a capa
-    #: install, and needing no tenant key even under strict BYOK, like ollama.
-    #: Only a first-party capa may declare it (`oc8.capas.loader`).
+    #: install, and transcribing without a tenant key even under strict BYOK
+    #: (`speech._admit`; a completion still needs one). Only a capa the
+    #: operator put in the capas folder as `first_party` is honoured
+    #: (`oc8.capas.loader`): the folder is the trust boundary, since whoever
+    #: writes there also writes the manifest's label.
     platform_hosted: bool = False
 
 
@@ -357,21 +360,14 @@ async def available_provider_entries(
 
 def _platform_hosted_entries() -> list[ProviderEntry]:
     """The platform's own services, offered to every tenant while available.
-    The loader refuses a `platform_hosted` provider from any capa but a
-    first-party one, so no tenant's install can widen this list."""
+    What may appear here is decided by the operator, who alone writes the
+    capas folder; the loader additionally refuses `platform_hosted` from a
+    capa not marked `first_party`, so a third-party capa dropped in as
+    `verified` cannot reach every tenant by declaring it."""
     settings = get_settings()
     return [
         e for e in _plugin_entries().values() if e.platform_hosted and e.available(settings, None)
     ]
-
-
-def needs_tenant_key(canonical: str) -> bool:
-    """Whether strict BYOK asks this provider for a tenant key: not ollama,
-    not a platform-hosted service."""
-    if canonical == "ollama":
-        return False
-    entry = _BY_CANONICAL.get(canonical) or _plugin_entries().get(canonical)
-    return not (entry is not None and entry.platform_hosted)
 
 
 #: The smallest context window a model may be recorded with. A chat
