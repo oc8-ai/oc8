@@ -25,7 +25,10 @@ describe("AgentIdentityFields", () => {
       <AgentIdentityFields
         value={baseValue()}
         onChange={vi.fn()}
-        departments={[{ id: "dept-1", name: "Sales" }, { id: "dept-2", name: "Support" }]}
+        departments={[
+          { id: "dept-1", name: "Sales" },
+          { id: "dept-2", name: "Support" },
+        ]}
       />,
     );
     expect(screen.getByRole("option", { name: "Sales" })).toBeInTheDocument();

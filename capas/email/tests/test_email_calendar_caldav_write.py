@@ -627,23 +627,101 @@ def test_an_update_without_a_new_time_keeps_the_answers(
 ROOM = "ATTENDEE;CUTYPE=ROOM;CN=Room 7;PARTSTAT=ACCEPTED:urn:uuid:5a1c-room-7"
 
 
-def test_rooms_survive_an_update_and_are_shown_as_resources(
+def test_rooms_survive_an_update_and_are_shown_with_their_name(
     calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     caldav.add(PERSONAL + "m.ics", meeting(ROOM))
     got = calendar.get_event(cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback)
-    assert got["resources"] == ["urn:uuid:5a1c-room-7"]
+    assert got["resources"] == [ROOM_7]
     assert "urn:uuid:5a1c-room-7" not in {a["email"] for a in got["attendees"]}
-    update(calendar, cal_account, caldav)
+    update(calendar, cal_account, caldav, resources=[ROOM_7])
     assert ROOM in stored(caldav, "m.ics")
 
 
-def test_cancel_refuses_unseen_resources_and_hidden_attendees(
-    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+#: How calendar_get_event shows `ROOM`: its name, then its address.
+ROOM_7 = "Room 7 <urn:uuid:5a1c-room-7>"
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_write_must_name_the_rooms_it_reaches(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, write: str
 ) -> None:
     caldav.add(PERSONAL + "m.ics", meeting(ROOM))
-    with pytest.raises(mailbox.MailError, match="calendar app"):
-        cancel(calendar, cal_account, caldav)
+    call = update if write == "update" else cancel
+    # Without them, the approval would not show the room that takes the change.
+    with pytest.raises(mailbox.MailError, match=r"resources differ") as caught:
+        call(calendar, cal_account, caldav)
+    assert f'resources ["{ROOM_7}"]' in str(caught.value)
+    # Spacing aside, the name must be as shown: the card shows it exactly.
+    with pytest.raises(mailbox.MailError, match=r"resources differ"):
+        call(calendar, cal_account, caldav, resources=["Room 7 <URN:uuid:5a1c-room-7>"])
+    assert puts(caldav) == []
+    result = call(calendar, cal_account, caldav, resources=["  Room 7   <urn:uuid:5a1c-room-7> "])
+    assert result["event"]["resources"] == [ROOM_7]
+    assert len(puts(caldav)) == 1
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_caldav_room_is_bound_by_its_name_and_its_address(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, write: str
+) -> None:
+    # The card shows what the call gives: a name the server does not have
+    # must not pass for the room at that address.
+    renamed = ROOM.replace("CN=Room 7", "CN=CEO office")
+    caldav.add(PERSONAL + "m.ics", meeting(renamed))
+    call = update if write == "update" else cancel
+    for given in (ROOM_7, "urn:uuid:5a1c-room-7", "Small room <urn:uuid:5a1c-room-7>"):
+        with pytest.raises(mailbox.MailError, match="resources differ") as caught:
+            call(calendar, cal_account, caldav, resources=[given])
+    assert 'resources ["CEO office <urn:uuid:5a1c-room-7>"]' in str(caught.value)
+    assert puts(caldav) == []
+    call(calendar, cal_account, caldav, resources=["CEO office <urn:uuid:5a1c-room-7>"])
+    assert len(puts(caldav)) == 1
+
+
+ROOM_8 = "ATTENDEE;CUTYPE=ROOM;CN=Room 8:urn:uuid:5a1c-room-8"
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+@pytest.mark.parametrize(
+    "now",
+    [
+        pytest.param((ROOM, ROOM_8), id="added"),
+        pytest.param((), id="removed"),
+        pytest.param((ROOM_8,), id="swapped"),
+        pytest.param((ROOM, ROOM), id="repeated"),
+    ],
+)
+def test_a_changed_room_set_refuses_the_write(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    cal_account: Any,
+    caldav: FakeCalDav,
+    write: str,
+    now: tuple[str, ...],
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting(*now))
+    call = update if write == "update" else cancel
+    with pytest.raises(mailbox.MailError, match="resources differ"):
+        call(calendar, cal_account, caldav, resources=[ROOM_7])
+    assert puts(caldav) == []
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_room_that_cannot_be_shown_refuses_the_write(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav, write: str
+) -> None:
+    rooms = [f"ATTENDEE;CUTYPE=ROOM:urn:uuid:room-{i}" for i in range(201)]
+    caldav.add(PERSONAL + "m.ics", meeting(*rooms))
+    call = update if write == "update" else cancel
+    with pytest.raises(mailbox.MailError, match="cannot be shown"):
+        call(calendar, cal_account, caldav, resources=[f"urn:uuid:room-{i}" for i in range(200)])
+    assert puts(caldav) == []
+
+
+def test_cancel_refuses_hidden_attendees(
+    calendar: ModuleType, mailbox: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
     many = [f"ATTENDEE:mailto:p{i}@example.test" for i in range(201)]
     caldav.add(PERSONAL + "big.ics", meeting(*many))
     with pytest.raises(mailbox.MailError, match="200"):
@@ -750,6 +828,92 @@ def test_an_own_address_that_only_lower_cases_to_ascii_is_not_ours(
     with pytest.raises(mailbox.MailError, match="not the organizer"):
         cancel(calendar, cal_account, caldav)
     assert puts(caldav) == []
+
+
+# --- one attendee, however often it is listed -----------------------------------------
+
+
+def shown(calendar: ModuleType, cal_account: Any, caldav: FakeCalDav) -> dict[str, Any]:
+    got: dict[str, Any] = calendar.get_event(
+        cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback
+    )
+    return got
+
+
+def test_attendees_differing_only_by_case_or_mailto_spelling_are_one(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting(
+            "ATTENDEE;CN=Bobby;PARTSTAT=ACCEPTED:MAILTO:Bob@Example.TEST",
+            "ATTENDEE;PARTSTAT=ACCEPTED:Mailto: bob@example.test",
+        ),
+    )
+    got = shown(calendar, cal_account, caldav)
+    assert [(a["email"], a["name"], a["status"]) for a in got["attendees"]] == [
+        (ADDRESS, "", "accepted"),
+        ("bob@example.test", "Bob", "accepted"),
+        ("carol@example.test", "", "needs-action"),
+    ]
+    assert "more_attendees" not in got
+    # The approval names bob once, and that binds.
+    cancel(calendar, cal_account, caldav)
+    assert len(puts(caldav)) == 1
+
+
+def test_a_repeated_attendee_line_is_shown_once_and_written_once(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics", meeting("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.test")
+    )
+    got = shown(calendar, cal_account, caldav)
+    emails = [a["email"] for a in got["attendees"]]
+    assert emails.count("carol@example.test") == 1 and "more_attendees" not in got
+    update(calendar, cal_account, caldav, attendees=["bob@example.test", "carol@example.test"],
+           remove_attendees=[])  # fmt: skip
+    carols = [line for line in stored(caldav, "m.ics") if "carol@example.test" in line]
+    assert len(carols) == 1
+
+
+def test_repeated_attendees_never_push_others_out_of_the_approval(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    # 200 different attendees (this mailbox, bob, carol and 197 more) fill
+    # what an event shows; bob's repeats must not hide anyone.
+    others = [f"ATTENDEE:mailto:p{i}@example.test" for i in range(197)]
+    repeats = ["ATTENDEE;PARTSTAT=ACCEPTED:mailto:BOB@example.test"] * 3
+    caldav.add(PERSONAL + "m.ics", meeting(*repeats, *others))
+    got = shown(calendar, cal_account, caldav)
+    assert len(got["attendees"]) == 200 and "more_attendees" not in got
+    assert "p196@example.test" in {a["email"] for a in got["attendees"]}
+
+
+def test_conflicting_answers_of_one_attendee_read_as_not_answered(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting(
+            "ATTENDEE;PARTSTAT=DECLINED;ROLE=NON-PARTICIPANT:mailto:bob@example.test",
+            f"ATTENDEE;PARTSTAT=DECLINED:mailto:{ADDRESS.upper()}",
+        ),
+    )
+    got = shown(calendar, cal_account, caldav)
+    statuses = {a["email"]: a["status"] for a in got["attendees"]}
+    # Accepted and declined at once: neither is claimed, and bob stays an
+    # attendee whatever role the other line gives him.
+    assert statuses["bob@example.test"] == "needs-action"
+    assert got["my_status"] == "needs-action"
+    assert len(got["attendees"]) == 3 and "more_attendees" not in got
+    # Not taken as declined, so the time still counts as busy.
+    busy = calendar.check_free_busy(
+        cal_account, start="2026-12-10T08:00", end="2026-12-10T12:00", guard=loopback
+    )
+    assert busy["busy"] == [
+        {"start": "2026-12-10T10:00:00+01:00", "end": "2026-12-10T11:00:00+01:00"}
+    ]
 
 
 def test_an_own_address_with_a_hidden_character_is_not_ours(
@@ -880,6 +1044,7 @@ async def test_the_tools_write_the_calendar(
             "start": "2026-12-10T12:00",
             "end": "2026-12-10T13:00",
             "attendees": ["bob@example.test"],
+            "resources": [],
             "current_subject": "Tool meeting",
             "current_start": "2026-12-10T10:00",
         }
@@ -891,8 +1056,56 @@ async def test_the_tools_write_the_calendar(
             "subject": "Tool meeting",
             "start": "2026-12-10T12:00",
             "attendees": ["bob@example.test"],
+            "resources": [],
         }
     )
+    assert cancelled["event"]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("name", ["calendar_update_event", "calendar_cancel_event"])
+def test_the_approval_of_a_change_shows_the_rooms(tools: ModuleType, name: str) -> None:
+    tool = next(t for t in tools.TOOLS if t.name == name)
+    assert tool.input_schema["properties"]["resources"]["type"] == "array"
+    # Required, so the call (and the card) always names the rooms; [] for none.
+    assert "resources" in tool.input_schema["required"]
+    assert "rooms" in tool.description
+
+
+@pytest.mark.parametrize("name", ["calendar_update_event", "calendar_cancel_event"])
+async def test_the_tools_need_the_rooms_as_a_list(
+    tools: ModuleType, mailbox: ModuleType, caldav: FakeCalDav, cal_env: None, name: str
+) -> None:
+    args: dict[str, Any] = {
+        "eventId": caldav.url(PERSONAL + "m.ics"),
+        "subject": "X",
+        "start": "2026-12-10T12:00",
+        "end": "2026-12-10T13:00",
+        "attendees": [],
+        "current_subject": "X",
+        "current_start": "2026-12-10T12:00",
+    }
+    with pytest.raises(mailbox.MailError, match="`resources` is required"):
+        await tools.CALL_HANDLERS[name](args)
+    with pytest.raises(mailbox.MailError, match="`resources` must be a list of rooms"):
+        await tools.CALL_HANDLERS[name]({**args, "resources": [1]})
+    assert puts(caldav) == []
+
+
+async def test_the_tools_bind_the_rooms_they_were_given(
+    tools: ModuleType, mailbox: ModuleType, caldav: FakeCalDav, cal_env: None
+) -> None:
+    caldav.add(PERSONAL + "m.ics", meeting(ROOM))
+    args = {
+        "eventId": caldav.url(PERSONAL + "m.ics"),
+        "subject": "Kickoff",
+        "start": "2026-12-10T10:00",
+        "attendees": ["bob@example.test", "carol@example.test"],
+        "resources": [],
+    }
+    with pytest.raises(mailbox.MailError, match="resources differ"):
+        await tools.CALL_HANDLERS["calendar_cancel_event"](args)
+    assert puts(caldav) == []
+    cancelled = await tools.CALL_HANDLERS["calendar_cancel_event"]({**args, "resources": [ROOM_7]})
     assert cancelled["event"]["status"] == "cancelled"
 
 

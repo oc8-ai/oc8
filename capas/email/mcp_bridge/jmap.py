@@ -34,7 +34,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import quote, urljoin, urlsplit
 
 from . import dav
@@ -59,6 +59,8 @@ _JSON = {"Accept": "application/json"}
 _REDIRECTS = {301, 302, 303, 307, 308}
 #: A JMAP error `type` as we pass it on; anything else is "unknown".
 _ERROR_TYPE = re.compile(r"[A-Za-z0-9:._-]{1,100}")
+#: A JMAP `Id` (RFC 8620 §1.2): letters, digits, `-` and `_`.
+ID = re.compile(r"[A-Za-z0-9_-]{1,255}")
 _REQUEST_ERROR = "urn:ietf:params:jmap:error:"
 _MIME_TYPE = re.compile(r"[A-Za-z0-9!#$&^_.+-]{1,127}/[A-Za-z0-9!#$&^_.+-]{1,127}")
 #: Session limits we use and the RFC's floor when a server leaves one out.
@@ -306,8 +308,14 @@ def _json(response: Response, what: str) -> Any:
 # --- method calls -----------------------------------------------------------
 
 
-def _error_type(value: Any) -> str:
+def error_type(value: Any) -> str:
+    """A server's error type as it may be shown; "unknown" for anything else."""
     return value if isinstance(value, str) and _ERROR_TYPE.fullmatch(value) else "unknown"
+
+
+def is_id(value: Any) -> TypeGuard[str]:
+    """Whether `value` is a JMAP `Id` (`ID`)."""
+    return isinstance(value, str) and ID.fullmatch(value) is not None
 
 
 def _references(arguments: Mapping[str, Any]) -> bool:
@@ -418,7 +426,7 @@ def call(
             if call_id not in names:
                 continue
             if name == "error":
-                raise MethodError(names[call_id], _error_type(arguments.get("type")))
+                raise MethodError(names[call_id], error_type(arguments.get("type")))
             answers.setdefault(origin[call_id], []).append((name, arguments))
     out: list[tuple[str, dict[str, Any]]] = []
     for index in range(len(calls)):
@@ -492,7 +500,7 @@ def _responses(client: WebClient, response: Response) -> list[tuple[str, str, di
             problem = None
         kind = problem.get("type") if isinstance(problem, dict) else None
         if isinstance(kind, str) and kind.startswith(_REQUEST_ERROR):
-            raise MailError(f"The JMAP server refused the request: {_error_type(kind)}.")
+            raise MailError(f"The JMAP server refused the request: {error_type(kind)}.")
         raise client.server_error(response, "The JMAP request")
     data = _json(response, "method")
     found = data.get("methodResponses") if isinstance(data, dict) else None

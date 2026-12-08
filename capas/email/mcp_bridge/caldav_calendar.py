@@ -31,23 +31,30 @@ from zoneinfo import ZoneInfo
 
 from . import calendar as model
 from . import dav, ical, text_clean
-from .calendar_shared import CHANGED, NOT_AN_EVENT, READ_ONLY, parse_duration
+from .calendar_shared import (
+    CHANGED,
+    NOT_AN_EVENT,
+    ONE_LINE,
+    PARTSTAT,
+    READ_ONLY,
+    STATUS,
+    one_line,
+    organizer_name,
+    parse_duration,
+    same_time,
+)
 from .dav import CALDAV, Collection, DavHome, DavResponse, canonical
-from .mailbox import Account, Guard, MailError, is_plain_address
+from .mailbox import Account, Guard, MailError, bad_mailto, mailto_address
 from .webclient import WebClient
 
 _CALENDAR_DATA = f"{{{CALDAV}}}calendar-data"
 _ETAG = "{DAV:}getetag"
 #: The part of an occurrence id after `#`: a UTC date-time or a date.
 _RECURRENCE = re.compile(r"[0-9]{8}(?:T[0-9]{6}Z)?")
-_PARTSTAT = {"accepted", "declined", "tentative", "delegated", "needs-action"}
-_STATUS = {"confirmed", "tentative", "cancelled"}
-_ONE_LINE = 500
 PRODID = "-//oc8//email capa//EN"
-_NAME_BAD = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029"]')
 
 
-def _text(prop: ical.Prop | None, limit: int | None = _ONE_LINE) -> str:
+def _text(prop: ical.Prop | None, limit: int | None = ONE_LINE) -> str:
     """A TEXT property cleaned (`text_clean`): one line cut at `limit`, or
     with its line breaks when `limit` is None."""
     if prop is None:
@@ -55,28 +62,22 @@ def _text(prop: ical.Prop | None, limit: int | None = _ONE_LINE) -> str:
     value = ical.text_value(prop)
     if limit is None:
         return text_clean.block(value)[0]
-    return text_clean.line(value, limit)
-
-
-def _mailto(value: str) -> str:
-    """The address of a `mailto:` calendar user, lower-cased, when it is a
-    plain mail address (`mailbox.is_plain_address`); "" otherwise."""
-    if value[:7].lower() != "mailto:":
-        return ""
-    # Checked before lower-casing: some non-ASCII letters (the Kelvin sign)
-    # lower-case to ASCII ones.
-    address = value[7:].strip()
-    return address.lower() if is_plain_address(address) else ""
-
-
-def _bad_mailto(value: str) -> bool:
-    """Whether `value` is a `mailto:` URI whose address is not a plain one."""
-    return value[:7].lower() == "mailto:" and not _mailto(value)
+    return one_line(value, limit)
 
 
 def _plain_href(href: str) -> bool:
     """Whether `href`, decoded, has only printable characters."""
     return unquote(href).isprintable()
+
+
+def _resource(prop: ical.Prop) -> str:
+    """How a room or other non-mail attendee is shown: `name <address>`,
+    both cleaned, or its address alone without a name. A write binds the
+    whole of it, name and address (`calendar._resource_key`)."""
+    address = one_line(prop.value)
+    name = one_line((prop.params.get("CN") or [""])[0], 200).replace("<", "").replace(">", "")
+    name = " ".join(name.split())
+    return f"{name} <{address}>" if name and address else address
 
 
 def recurrence_key(prop: ical.Prop, zone: ZoneInfo, notes: list[str]) -> str:
@@ -313,23 +314,41 @@ class CalDavCalendar:
         my_status: str | None = None
         resources: list[str] = []
         hidden = 0
+        # One attendee per address, however often (and in whichever case or
+        # `mailto:` spelling) it is listed; first seen first. Repeated lines
+        # are one person written once, so they are merged and shown. (JMAP
+        # differs: two participants with one address are two entries a
+        # write would keep apart, so they are hidden and refuse the write.)
+        merged: dict[str, tuple[str, set[str]]] = {}
         for prop in component.find("ATTENDEE"):
-            email = _mailto(prop.value)
-            if not email and _bad_mailto(prop.value):
+            email = mailto_address(prop.value)
+            if not email and bad_mailto(prop.value):
                 hidden += 1  # an address that cannot be shown as it is
                 continue
             if not email:
                 if len(resources) < model.MAX_ATTENDEES_SHOWN:
-                    resources.append(text_clean.line(prop.value, _ONE_LINE))
+                    resources.append(_resource(prop))
                 else:
                     hidden += 1
                 continue
             status = (prop.params.get("PARTSTAT") or ["needs-action"])[0].lower()
-            status = status if status in _PARTSTAT else "needs-action"
+            status = status if status in PARTSTAT else "needs-action"
+            name = one_line((prop.params.get("CN") or [""])[0], 200)
+            known, statuses = merged.setdefault(email, (name, set()))
+            if not known and name:
+                merged[email] = (name, statuses)
+            statuses.add(status)
+        for email, (name, statuses) in merged.items():
+            # Repeated lines that disagree on the answer count as no answer
+            # (needs-action): neither an acceptance nor a refusal is claimed,
+            # and this mailbox's own time stays busy. ROLE is not read, so a
+            # repeat in another role (NON-PARTICIPANT, say) never hides the
+            # attendee: whoever is listed at all is shown, once, and counts
+            # once towards `MAX_ATTENDEES_SHOWN`.
+            status = next(iter(statuses)) if len(statuses) == 1 else "needs-action"
             if email in own and my_status is None:
                 my_status = status
             if len(attendees) < model.MAX_ATTENDEES_SHOWN:
-                name = text_clean.line((prop.params.get("CN") or [""])[0], 200)
                 attendees.append(model.Attendee(email, name, status))
             else:
                 hidden += 1
@@ -344,11 +363,11 @@ class CalDavCalendar:
             all_day=all_day,
             location=_text(component.first("LOCATION")),
             body=_text(component.first("DESCRIPTION"), None),
-            organizer=_mailto(organizer.value) if organizer is not None else "",
-            organizer_unclear=organizer is not None and _bad_mailto(organizer.value),
+            organizer=mailto_address(organizer.value) if organizer is not None else "",
+            organizer_unclear=organizer is not None and bad_mailto(organizer.value),
             attendees=tuple(attendees),
             my_status=my_status,
-            status=status if status in _STATUS else "confirmed",
+            status=status if status in STATUS else "confirmed",
             recurring=recurrence is not None or _repeats(component),
             transparent=transp == "TRANSPARENT",
             resources=tuple(resources),
@@ -386,7 +405,7 @@ class CalDavCalendar:
                 + "), so it cannot invite people from it. Use one of those as the "
                 "sender address of the login."
             )
-        name = _NAME_BAD.sub("", self.account.from_name).strip()[:200]
+        name = organizer_name(self.account.from_name)
         return ical.address_prop("ORGANIZER", address, name)
 
     def _result(
@@ -498,7 +517,7 @@ class CalDavCalendar:
         _require_organizer(event, own)
         before = self._event(event, url, collection, own, [])
         moved = before is None or not (
-            _same_time(before.start, change.start) and _same_time(before.end, change.end)
+            same_time(before.start, change.start) and same_time(before.end, change.end)
         )
         _set(event, "SUMMARY", ical.text_prop("SUMMARY", change.subject))
         start, end = _times(change.start, change.end)
@@ -519,7 +538,7 @@ class CalDavCalendar:
         present: set[str] = set()
         removed = False
         for prop in event.find("ATTENDEE"):
-            address = _mailto(prop.value)
+            address = mailto_address(prop.value)
             if not address or address in own:
                 attendees.append(prop)
             elif address in wanted and address not in present:
@@ -551,7 +570,9 @@ class CalDavCalendar:
         # Never a DELETE: the cancelled event stays, and the server tells
         # the attendees (RFC 6638).
         etag = dav.put(client, url, ical.serialize(root), etag=version, create=False)
-        reaches = any(_mailto(p.value) not in self._own(home) for p in event.find("ATTENDEE"))
+        reaches = any(
+            mailto_address(p.value) not in self._own(home) for p in event.find("ATTENDEE")
+        )
         return self._result(url, etag, root, collection, home, "cancelled", [], reaches=reaches)
 
     def respond(self, event_id: str, version: str, response: str, comment: str) -> dict[str, Any]:
@@ -563,7 +584,7 @@ class CalDavCalendar:
         answered = False
         for event in _vevents(root):
             for prop in event.find("ATTENDEE"):
-                if _mailto(prop.value) in own:
+                if mailto_address(prop.value) in own:
                     prop.params["PARTSTAT"] = [partstat]
                     answered = True
         if not answered:
@@ -584,16 +605,9 @@ class CalDavCalendar:
 # --- helpers ---------------------------------------------------------------------------
 
 
-def _same_time(a: datetime | date, b: datetime | date) -> bool:
-    """The same instant (aware times) or the same date; a date is never a time."""
-    if isinstance(a, datetime) != isinstance(b, datetime):
-        return False
-    return a == b
-
-
 def _require_organizer(event: ical.Component, own: set[str]) -> None:
     organizer = event.first("ORGANIZER")
-    if organizer is not None and _mailto(organizer.value) not in own:
+    if organizer is not None and mailto_address(organizer.value) not in own:
         raise MailError(model.NOT_ORGANIZER)
 
 

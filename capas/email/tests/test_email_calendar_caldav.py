@@ -258,7 +258,7 @@ def test_the_servers_text_is_cleaned_of_hidden_and_control_characters(
     assert got["subject"] == "Kick off"
     assert got["body"] == "Line one\nLine two"
     assert got["attendees"][0]["name"] == "Ca rol"
-    assert got["resources"] == ["urn:uuid:hall -1"]
+    assert got["resources"] == ["Hall <urn:uuid:hall -1>"]
     assert listed[0]["name"] == "Per sonal"
 
 
@@ -470,12 +470,14 @@ CALENDAR_CALLS: dict[str, dict[str, Any]] = {
         "attendees": [],
         "current_subject": "X",
         "current_start": "2026-12-10T08:00",
+        "resources": [],
     },
     "calendar_cancel_event": {
         "eventId": "https://dav.example.test/a.ics",
         "subject": "X",
         "start": "2026-12-10T08:00",
         "attendees": [],
+        "resources": [],
     },
     "calendar_respond_to_invite": {
         "eventId": "https://dav.example.test/a.ics",

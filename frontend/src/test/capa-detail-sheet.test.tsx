@@ -32,12 +32,7 @@ const plugin: DiscoveredCapa = {
 function renderSheet() {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <CapaDetailSheet
-        plugin={plugin}
-        connections={[]}
-        onConfigure={vi.fn()}
-        onClose={vi.fn()}
-      />
+      <CapaDetailSheet plugin={plugin} connections={[]} onConfigure={vi.fn()} onClose={vi.fn()} />
     </QueryClientProvider>,
   );
 }

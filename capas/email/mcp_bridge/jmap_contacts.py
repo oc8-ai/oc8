@@ -18,19 +18,16 @@ One backend serves one tool call, with the call's `WebClient` and session.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
 from . import jmap
 from .contacts_shared import NOT_A_CONTACT, NOT_FOUND, Contact, contact, more_note
-from .jmap import CONTACTS, CORE, MethodError, Session
+from .jmap import CONTACTS, CORE, MethodError, Session, is_id
 from .mailbox import Account, Guard, MailError
 from .webclient import WebClient
 
 USING = [CORE, CONTACTS]
-#: A JMAP `Id` (RFC 8620 §1.2).
-_ID = re.compile(r"[A-Za-z0-9_-]{1,255}")
 #: What is read of a card; not `media` (photos, logos, sounds).
 PROPERTIES = [
     "id",
@@ -101,7 +98,7 @@ class JmapContacts:
                 raise
             condition = {"operator": "OR", "conditions": [{key: query} for key in FALLBACK]}
             found, got = self._query_and_get(condition, limit)
-        ids = [i for i in found.get("ids") or [] if isinstance(i, str) and _ID.fullmatch(i)]
+        ids = [i for i in found.get("ids") or [] if is_id(i)]
         cards = {c["id"]: c for c in _cards(got)}
         out = [_contact(cards[i]) for i in ids[:limit] if i in cards]
         notes: list[str] = []
@@ -111,7 +108,7 @@ class JmapContacts:
         return out, notes
 
     def contact(self, contact_id: str) -> Contact:
-        if not isinstance(contact_id, str) or not _ID.fullmatch(contact_id):
+        if not is_id(contact_id):
             raise MailError(NOT_A_CONTACT)
         arguments = {"accountId": self.account_id, "ids": [contact_id], "properties": PROPERTIES}
         for name, answer in jmap.call(
@@ -126,7 +123,7 @@ class JmapContacts:
 
 def _cards(answer: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     for card in answer.get("list") or []:
-        if isinstance(card, dict) and isinstance(card.get("id"), str) and _ID.fullmatch(card["id"]):
+        if isinstance(card, dict) and is_id(card.get("id")):
             yield card
 
 

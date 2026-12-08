@@ -773,6 +773,9 @@ async def test_outward_call_breaks_the_batch(
                     ToolCall(id="c3", name="send_reply", arguments={}),
                     ToolCall(id="c4", name="read_c", arguments={}),
                 ),
+                # B4: an autonomous outward call first asks the model, once,
+                # for missing facts; NONE lets send_reply go ahead.
+                _turn("NONE"),
                 _turn("All done."),
             ]
         ),

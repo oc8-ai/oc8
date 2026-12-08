@@ -14,7 +14,9 @@ def test_posix_quickstart_creates_missing_secrets_without_resetting_data() -> No
     assert "OC8_JWT_SECRET" in script
     assert "OC8_SECRET_KEK" in script
     assert "OC8_SANDBOX_PROVISIONER_TOKEN" in script
-    assert "docker compose up -d --build" in script
+    # The compose files depend on the chosen mode, so they sit between
+    # `docker compose` and `up` (see COMPOSE_FILES).
+    assert 'docker compose "${COMPOSE_FILES[@]}" up -d --build' in script
     assert "down --volumes" not in script
     assert "rm -rf" not in script
 
@@ -32,7 +34,7 @@ def test_windows_quickstart_checks_docker_and_preserves_existing_env() -> None:
     assert "docker compose version" in script
     assert "docker info" in script
     assert "Set-EnvValueIfMissing" in script
-    assert "docker compose up -d --build" in script
+    assert "docker compose @ComposeFiles up -d --build" in script
     assert "down --volumes" not in script
 
 

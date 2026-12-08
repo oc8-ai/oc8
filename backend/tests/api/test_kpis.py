@@ -334,26 +334,31 @@ async def test_tenant_kpis_handles_a_naive_date_from_without_500(
     offset-aware `dt.datetime.now(dt.UTC)`, raising `TypeError: can't compare
     offset-naive and offset-aware datetimes` at `while cursor < range_end`.
     A naive bound must be anchored to UTC instead, the same fix `audit.py`'s
-    `_parse_bound` already applies to `GET /audit`."""
+    `_parse_bound` already applies to `GET /audit`.
+
+    `dateTo` is left out on purpose (that default is the bug), so `dateFrom`
+    is taken a week back from today: a fixed date would drift past the
+    `MAX_BUCKETS` day cap and turn this into a 422."""
+    day = dt.datetime.now(dt.UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    since = day - dt.timedelta(days=7)
+    naive_from = since.replace(tzinfo=None).isoformat()
     tenant, agent_id = await _bare_tenant_with_agent(app_session)
     async with app_session(tenant) as db:
-        db.add(_run(tenant, agent_id, created_at=T0))
+        db.add(_run(tenant, agent_id, created_at=since + dt.timedelta(hours=12)))
         await db.flush()
 
     async with _http() as http:
         h = _headers(tenant, "the-admin", role="org_admin")
         resp = await http.get(
             "/api/v1/kpis",
-            params={"groupBy": "day", "dateFrom": "2026-08-01T00:00:00"},
+            params={"groupBy": "day", "dateFrom": naive_from},
             headers=h,
         )
         assert resp.status_code == 200, resp.text
 
         # The naive bound must also reach the UNGROUPED endpoints and the two
         # scoped ones the same way -- not just the bucketing path.
-        ungrouped = await http.get(
-            "/api/v1/kpis", params={"dateFrom": "2026-08-01T00:00:00"}, headers=h
-        )
+        ungrouped = await http.get("/api/v1/kpis", params={"dateFrom": naive_from}, headers=h)
         assert ungrouped.status_code == 200, ungrouped.text
         assert ungrouped.json()["runCount"] == 1
 

@@ -31,11 +31,46 @@ function renderView() {
 }
 
 describe("KbContentView", () => {
-  const docA = { sourceUri: "doc-a", dataSourceId: null, kbId: "kb-1", chunks: 2, createdAt: null, deletedAt: null, deletedReason: null, reducedAt: null };
-  const docB = { sourceUri: "doc-b", dataSourceId: null, kbId: "kb-1", chunks: 1, createdAt: null, deletedAt: null, deletedReason: null, reducedAt: null };
-  const chunkFromA = { id: "c1", kbId: "kb-1", sourceUri: "doc-a", content: "content from doc a", classification: "internal", chunkMetadata: {}, createdAt: "2026-01-01" };
+  const docA = {
+    sourceUri: "doc-a",
+    dataSourceId: null,
+    kbId: "kb-1",
+    chunks: 2,
+    createdAt: null,
+    deletedAt: null,
+    deletedReason: null,
+    reducedAt: null,
+  };
+  const docB = {
+    sourceUri: "doc-b",
+    dataSourceId: null,
+    kbId: "kb-1",
+    chunks: 1,
+    createdAt: null,
+    deletedAt: null,
+    deletedReason: null,
+    reducedAt: null,
+  };
+  const chunkFromA = {
+    id: "c1",
+    kbId: "kb-1",
+    sourceUri: "doc-a",
+    content: "content from doc a",
+    classification: "internal",
+    chunkMetadata: {},
+    createdAt: "2026-01-01",
+  };
   const similar = [
-    { id: "c2", kbId: "kb-1", sourceUri: "doc-b", content: "a related chunk", classification: "internal", chunkMetadata: {}, createdAt: "2026-01-02", similarity: 0.87 },
+    {
+      id: "c2",
+      kbId: "kb-1",
+      sourceUri: "doc-b",
+      content: "a related chunk",
+      classification: "internal",
+      chunkMetadata: {},
+      createdAt: "2026-01-02",
+      similarity: 0.87,
+    },
   ];
 
   // Stable references across renders/tests -- `mockReturnValue`, not a fresh

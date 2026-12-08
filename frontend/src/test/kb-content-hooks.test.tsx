@@ -22,11 +22,24 @@ beforeEach(() => {
 
 describe("useKbDocuments", () => {
   it("fetches the bare document array for a KB", async () => {
-    const docs = [{ sourceUri: "doc-a", dataSourceId: null, kbId: "kb-1", chunks: 3, createdAt: null, deletedAt: null, deletedReason: null, reducedAt: null }];
+    const docs = [
+      {
+        sourceUri: "doc-a",
+        dataSourceId: null,
+        kbId: "kb-1",
+        chunks: 3,
+        createdAt: null,
+        deletedAt: null,
+        deletedReason: null,
+        reducedAt: null,
+      },
+    ];
     vi.mocked(api.get).mockResolvedValue(docs);
     const { result } = renderHook(() => useKbDocuments("kb-1"), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(api.get).toHaveBeenCalledWith(expect.stringContaining("/knowledge/bases/kb-1/documents"));
+    expect(api.get).toHaveBeenCalledWith(
+      expect.stringContaining("/knowledge/bases/kb-1/documents"),
+    );
     expect(result.current.data).toEqual(docs);
   });
 });

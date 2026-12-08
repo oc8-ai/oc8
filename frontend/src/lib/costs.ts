@@ -5,20 +5,38 @@ import type { UsageRange } from "./hooks";
 // USD price per 1,000,000 tokens. Prices are mock, roughly aligned with
 // publicly known list prices — editable in the UI to demonstrate the flow.
 export interface ModelPricing {
-  id: string;           // matches Agent.llm (display name) for lookup
+  id: string; // matches Agent.llm (display name) for lookup
   provider: Agent["provider"];
-  inputPer1M: number;   // USD per 1M input tokens
-  outputPer1M: number;  // USD per 1M output tokens
+  inputPer1M: number; // USD per 1M input tokens
+  outputPer1M: number; // USD per 1M output tokens
   currency: "USD";
 }
 
 export const defaultPricing: ModelPricing[] = [
-  { id: "Claude 3.5 Sonnet", provider: "Claude", inputPer1M: 3.0,  outputPer1M: 15.0, currency: "USD" },
-  { id: "Claude 3.5 Haiku",  provider: "Claude", inputPer1M: 0.8,  outputPer1M: 4.0,  currency: "USD" },
-  { id: "GPT-4o",            provider: "GPT",    inputPer1M: 2.5,  outputPer1M: 10.0, currency: "USD" },
-  { id: "GPT-4o mini",       provider: "GPT",    inputPer1M: 0.15, outputPer1M: 0.60, currency: "USD" },
-  { id: "Mistral Large",     provider: "Mistral",inputPer1M: 2.0,  outputPer1M: 6.0,  currency: "USD" },
-  { id: "Llama 3.1 (local)", provider: "Ollama", inputPer1M: 0.0,  outputPer1M: 0.0,  currency: "USD" },
+  {
+    id: "Claude 3.5 Sonnet",
+    provider: "Claude",
+    inputPer1M: 3.0,
+    outputPer1M: 15.0,
+    currency: "USD",
+  },
+  {
+    id: "Claude 3.5 Haiku",
+    provider: "Claude",
+    inputPer1M: 0.8,
+    outputPer1M: 4.0,
+    currency: "USD",
+  },
+  { id: "GPT-4o", provider: "GPT", inputPer1M: 2.5, outputPer1M: 10.0, currency: "USD" },
+  { id: "GPT-4o mini", provider: "GPT", inputPer1M: 0.15, outputPer1M: 0.6, currency: "USD" },
+  { id: "Mistral Large", provider: "Mistral", inputPer1M: 2.0, outputPer1M: 6.0, currency: "USD" },
+  {
+    id: "Llama 3.1 (local)",
+    provider: "Ollama",
+    inputPer1M: 0.0,
+    outputPer1M: 0.0,
+    currency: "USD",
+  },
 ];
 
 // ============= Cost limits =============
@@ -30,20 +48,68 @@ export type LimitAction = "notify" | "throttle" | "block";
 export interface CostLimit {
   id: string;
   scope: LimitScope;
-  targetId: string;        // agent.id | department.id | model.id (llm name)
-  amountUSD: number;       // stored in USD
+  targetId: string; // agent.id | department.id | model.id (llm name)
+  amountUSD: number; // stored in USD
   period: LimitPeriod;
   action: LimitAction;
   enabled: boolean;
 }
 
 export const defaultLimits: CostLimit[] = [
-  { id: "l1", scope: "agent",      targetId: "vera",         amountUSD: 50,   period: "daily",   action: "notify",  enabled: true },
-  { id: "l2", scope: "agent",      targetId: "data",         amountUSD: 200,  period: "monthly", action: "throttle", enabled: true },
-  { id: "l3", scope: "department", targetId: "vertrieb",     amountUSD: 800,  period: "monthly", action: "notify",  enabled: true },
-  { id: "l4", scope: "department", targetId: "entwicklung",  amountUSD: 1500, period: "monthly", action: "block",   enabled: true },
-  { id: "l5", scope: "model",      targetId: "GPT-4o",       amountUSD: 500,  period: "monthly", action: "notify",  enabled: true },
-  { id: "l6", scope: "model",      targetId: "Claude 3.5 Sonnet", amountUSD: 1000, period: "monthly", action: "throttle", enabled: false },
+  {
+    id: "l1",
+    scope: "agent",
+    targetId: "vera",
+    amountUSD: 50,
+    period: "daily",
+    action: "notify",
+    enabled: true,
+  },
+  {
+    id: "l2",
+    scope: "agent",
+    targetId: "data",
+    amountUSD: 200,
+    period: "monthly",
+    action: "throttle",
+    enabled: true,
+  },
+  {
+    id: "l3",
+    scope: "department",
+    targetId: "vertrieb",
+    amountUSD: 800,
+    period: "monthly",
+    action: "notify",
+    enabled: true,
+  },
+  {
+    id: "l4",
+    scope: "department",
+    targetId: "entwicklung",
+    amountUSD: 1500,
+    period: "monthly",
+    action: "block",
+    enabled: true,
+  },
+  {
+    id: "l5",
+    scope: "model",
+    targetId: "GPT-4o",
+    amountUSD: 500,
+    period: "monthly",
+    action: "notify",
+    enabled: true,
+  },
+  {
+    id: "l6",
+    scope: "model",
+    targetId: "Claude 3.5 Sonnet",
+    amountUSD: 1000,
+    period: "monthly",
+    action: "throttle",
+    enabled: false,
+  },
 ];
 
 // Deterministic pseudo-random so numbers look real but stay stable.
@@ -54,14 +120,16 @@ function seeded(seed: string) {
     h = Math.imul(h, 16777619);
   }
   return () => {
-    h ^= h << 13; h ^= h >>> 17; h ^= h << 5;
+    h ^= h << 13;
+    h ^= h >>> 17;
+    h ^= h << 5;
     return ((h >>> 0) % 1_000_000) / 1_000_000;
   };
 }
 
 export interface AgentUsage {
   agentId: string;
-  inputTokens: number;   // last 30 days
+  inputTokens: number; // last 30 days
   outputTokens: number;
   requests: number;
 }
@@ -97,8 +165,13 @@ export function formatTokens(n: number) {
 export function pricingFor(agent: Agent, pricing: ModelPricing[]) {
   return (
     pricing.find((p) => p.id === agent.llm) ??
-    pricing.find((p) => p.provider === agent.provider) ??
-    { id: agent.llm, provider: agent.provider, inputPer1M: 1, outputPer1M: 3, currency: "USD" as const }
+    pricing.find((p) => p.provider === agent.provider) ?? {
+      id: agent.llm,
+      provider: agent.provider,
+      inputPer1M: 1,
+      outputPer1M: 3,
+      currency: "USD" as const,
+    }
   );
 }
 
@@ -159,20 +232,12 @@ const pricingStore = createStore<ModelPricing[]>(defaultPricing);
 const limitsStore = createStore<CostLimit[]>(defaultLimits);
 
 export function usePricing(): [ModelPricing[], (next: ModelPricing[]) => void] {
-  const value = useSyncExternalStore(
-    pricingStore.subscribe,
-    pricingStore.get,
-    pricingStore.get,
-  );
+  const value = useSyncExternalStore(pricingStore.subscribe, pricingStore.get, pricingStore.get);
   return [value, pricingStore.set];
 }
 
 export function useLimits(): [CostLimit[], (next: CostLimit[]) => void] {
-  const value = useSyncExternalStore(
-    limitsStore.subscribe,
-    limitsStore.get,
-    limitsStore.get,
-  );
+  const value = useSyncExternalStore(limitsStore.subscribe, limitsStore.get, limitsStore.get);
   return [value, limitsStore.set];
 }
 
@@ -188,9 +253,7 @@ export function currentSpendForLimit(limit: CostLimit, pricing: ModelPricing[]):
       .filter((r) => r.agent.departmentId === limit.targetId)
       .reduce((s, r) => s + r.total, 0);
   } else if (limit.scope === "model") {
-    monthly = rows
-      .filter((r) => r.agent.llm === limit.targetId)
-      .reduce((s, r) => s + r.total, 0);
+    monthly = rows.filter((r) => r.agent.llm === limit.targetId).reduce((s, r) => s + r.total, 0);
   }
   return limit.period === "daily" ? monthly / 30 : monthly;
 }

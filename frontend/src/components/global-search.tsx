@@ -62,9 +62,7 @@ export function GlobalSearch() {
     const q = search.toLowerCase();
     return activities
       .filter(
-        (item) =>
-          item.message.toLowerCase().includes(q) ||
-          item.detail?.toLowerCase().includes(q),
+        (item) => item.message.toLowerCase().includes(q) || item.detail?.toLowerCase().includes(q),
       )
       .slice(0, 5);
   })();
@@ -106,7 +104,10 @@ export function GlobalSearch() {
 
       <CommandDialog open={open} onOpenChange={setOpen}>
         <CommandInput
-          placeholder={t("Search agents, departments, runs…", "Nach Agenten, Abteilungen, Läufen suchen…")}
+          placeholder={t(
+            "Search agents, departments, runs…",
+            "Nach Agenten, Abteilungen, Läufen suchen…",
+          )}
           value={search}
           onValueChange={setSearch}
         />

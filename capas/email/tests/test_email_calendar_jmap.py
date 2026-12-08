@@ -46,7 +46,7 @@ def g() -> Callable[[str], list[str]]:
 
 
 def plain_meeting(**overrides: Any) -> dict[str, Any]:
-    """`meeting()` without its room: cancel refuses unseen resources."""
+    """`meeting()` without its room, so a write names no `resources`."""
     event = meeting(**overrides)
     event["participants"] = {k: v for k, v in event["participants"].items() if k != "room"}
     return event
@@ -489,6 +489,7 @@ def test_update_rewrites_the_participants_and_keeps_rooms(
         remove_attendees=["carol@example.test"],
         current_subject="Kickoff",
         current_start="2026-12-10T10:00",
+        resources=["Room 1"],
         location="",
         guard=g,
     )
@@ -516,6 +517,124 @@ def test_update_rewrites_the_participants_and_keeps_rooms(
     assert dave["sendTo"] == {"imip": "mailto:dave@example.test"}
     assert result["invitations_sent"] is True
     assert result["event"]["resources"] == ["Room 1"]
+
+
+def _write(calendar: ModuleType, acct: Any, g: Any, write: str, resources: list[str]) -> Any:
+    if write == "cancel":
+        return calendar.cancel_event(
+            acct, event_id="E1", subject="Kickoff", start="2026-12-10T10:00",
+            attendees=["bob@example.test", "carol@example.test"], resources=resources, guard=g,
+        )  # fmt: skip
+    return calendar.update_event(
+        acct, event_id="E1", subject="Kickoff", start="2026-12-10T14:00",
+        end="2026-12-10T15:00", attendees=["bob@example.test", "carol@example.test"],
+        current_subject="Kickoff", current_start="2026-12-10T10:00", resources=resources,
+        guard=g,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_write_must_name_the_rooms_it_reaches(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    write: str,
+) -> None:
+    fake.put("E1", meeting())
+    # Without them, the approval would not show the room that takes the change.
+    with pytest.raises(mailbox.MailError, match="resources differ") as caught:
+        _write(calendar, acct, g, write, [])
+    assert 'resources ["Room 1"]' in str(caught.value)
+    assert fake.sets() == []
+    # Spacing aside, the name must be as shown: the card shows it exactly.
+    with pytest.raises(mailbox.MailError, match="resources differ"):
+        _write(calendar, acct, g, write, ["room 1"])
+    assert fake.sets() == []
+    result = _write(calendar, acct, g, write, [" Room   1 "])
+    assert result["event"]["resources"] == ["Room 1"]
+    assert len(fake.sets()) == 1
+
+
+def _room(name: str, uri: str) -> dict[str, Any]:
+    return {
+        "@type": "Participant",
+        "kind": "location",
+        "name": name,
+        "roles": {"attendee": True},
+        "sendTo": {"other": uri},
+    }
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+@pytest.mark.parametrize(
+    "rooms",
+    [
+        pytest.param(
+            {
+                "room": _room("Room 1", "urn:uuid:room-1"),
+                "room2": _room("Room 2", "urn:uuid:room-2"),
+            },
+            id="added",
+        ),
+        pytest.param({}, id="removed"),
+        pytest.param({"room": _room("Room 2", "urn:uuid:room-2")}, id="swapped"),
+    ],
+)
+def test_a_changed_room_set_refuses_the_write(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    write: str,
+    rooms: dict[str, Any],
+) -> None:
+    event = plain_meeting()
+    event["participants"].update(rooms)
+    fake.put("E1", event)
+    with pytest.raises(mailbox.MailError, match="resources differ"):
+        _write(calendar, acct, g, write, ["Room 1"])
+    assert fake.sets() == []
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_jmap_room_is_bound_by_its_whole_label(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    write: str,
+) -> None:
+    event = plain_meeting()
+    event["participants"]["room"] = _room("CEO office <urn:uuid:x>", "urn:uuid:x")
+    fake.put("E1", event)
+    for given in ("Small room <urn:uuid:x>", "urn:uuid:x"):
+        with pytest.raises(mailbox.MailError, match="resources differ"):
+            _write(calendar, acct, g, write, [given])
+    assert fake.sets() == []
+    _write(calendar, acct, g, write, ["CEO office <urn:uuid:x>"])
+    assert len(fake.sets()) == 1
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_room_that_cannot_be_shown_refuses_the_write(
+    calendar: ModuleType,
+    mailbox: ModuleType,
+    fake: FakeJmapCalendar,
+    acct: Any,
+    g: Any,
+    write: str,
+) -> None:
+    event = meeting()
+    # The room's address has a hidden character: it cannot be shown.
+    event["participants"]["room"]["calendarAddress"] = "mailto:room\u202e1@example.test"
+    fake.put("E1", event)
+    with pytest.raises(mailbox.MailError, match="cannot be shown"):
+        _write(calendar, acct, g, write, ["Room 1"])
+    assert fake.sets() == []
 
 
 def test_recurring_events_and_occurrences_are_read_only(
@@ -626,7 +745,7 @@ async def test_the_tools_use_jmap_calendars(
     assert [e["id"] for e in listed["events"]] == [created["id"]]
     cancelled = await handlers["calendar_cancel_event"](
         {"eventId": created["id"], "subject": "Tool meeting", "start": "2026-12-10T10:00",
-         "attendees": ["bob@example.test"]}
+         "attendees": ["bob@example.test"], "resources": []}
     )  # fmt: skip
     assert cancelled["event"]["status"] == "cancelled"
     assert not any("destroy" in args for args in fake.sets())

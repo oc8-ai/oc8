@@ -343,7 +343,16 @@ async def test_browse_lists_reports_truncation_and_scrubs_failures(
     assert ok.status_code == 200
     assert ok.json() == {
         "entries": [
-            {"id": "f1", "name": "Q3.xlsx", "isFolder": False, "size": 10, "contentType": None}
+            {
+                "id": "f1",
+                "name": "Q3.xlsx",
+                "isFolder": False,
+                "size": 10,
+                "contentType": None,
+                "kind": None,
+                "note": None,
+                "nameTranslations": {},
+            }
         ],
         "truncated": False,
     }
