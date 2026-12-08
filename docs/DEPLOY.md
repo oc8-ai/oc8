@@ -961,10 +961,10 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
-- **Upgrading to 0.54.0:** flows run agent and approval stages and pass
-  results on. Migration 0159 changes the schema, and the backend and worker
+- **Upgrading to 0.56.0:** flows run agent and approval stages and pass
+  results on. Migration 0160 changes the schema, and the backend and worker
   must both be rebuilt. See [Flows](user/ui/flows.md).
-  - **Migration 0159:** the run source `flow` is allowed on `agent_run`;
+  - **Migration 0160:** the run source `flow` is allowed on `agent_run`;
     `flow_run.started_by` records the member who started a run (agent stages
     act as that member; runs started before stay without one, and their agent
     stages fail readably); `approval_request.agent_id` becomes nullable,

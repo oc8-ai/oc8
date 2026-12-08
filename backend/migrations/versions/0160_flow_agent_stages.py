@@ -12,8 +12,8 @@ No new table, so no new row-level security. Downgrading removes the flow runs
 and agentless approvals the old schema cannot hold and maps `rejected` flow
 runs to `completed`.
 
-Revision ID: 0159
-Revises: 0158
+Revision ID: 0160
+Revises: 0159
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0159"
-down_revision: str | None = "0158"
+revision: str = "0160"
+down_revision: str | None = "0159"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

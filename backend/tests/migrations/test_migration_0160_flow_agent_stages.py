@@ -1,4 +1,4 @@
-"""Migration 0159: flow runs record who started them and may end `rejected`;
+"""Migration 0160: flow runs record who started them and may end `rejected`;
 agent runs may have source `flow`; a `flow_approval` approval may have no
 agent. Downgrading removes what the old checks forbid. Runs inside a
 transaction and rolls back."""
@@ -17,14 +17,14 @@ from alembic.runtime.migration import MigrationContext
 from sqlalchemy.exc import IntegrityError
 
 _PATH = (
-    Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0159_flow_agent_stages.py"
+    Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0160_flow_agent_stages.py"
 )
 
 _TENANT = uuid.uuid4()
 
 
 def _module() -> Any:
-    spec = importlib.util.spec_from_file_location("oc8_migration_0159", _PATH)
+    spec = importlib.util.spec_from_file_location("oc8_migration_0160", _PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
