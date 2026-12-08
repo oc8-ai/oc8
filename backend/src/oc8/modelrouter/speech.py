@@ -28,8 +28,9 @@ platform's reported duration when there is one, else the size at the format's
 typical bitrate (`estimate_seconds`), but only when the bytes are that format;
 a declared type the content does not match, or an unknown one, counts at
 16 kbit/s. The charge is the duration Whisper reports (`verbose_json`); a
-provider that reports none is charged the size at 16 kbit/s, so a wrong
-declared format never lowers what is charged. A reported duration far above
+provider that reports none is charged the platform's duration (measured by
+the messaging platform's server, not the client), else the size at 16 kbit/s,
+so a wrong declared format never lowers what is charged. A reported duration far above
 the reservation is audited (`<origin>.audio.allowance_overshoot`,
 `OVERSHOOT_FACTOR`).
 
@@ -596,7 +597,8 @@ async def transcribe(
     Reserved before the call: `estimate_seconds` (the platform's duration,
     else the size at the format's bitrate when the bytes are that format).
     Settled after it to the charge: the duration the provider reports,
-    rounded up; without one, the size at 16 kbit/s."""
+    rounded up; without one, the platform's duration; without that, the size
+    at 16 kbit/s."""
     cfg = await _model_for(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT)
     provider, adapter = await _admit(db, tenant_id=tenant_id, cfg=cfg, department_id=department_id)
     size = _size(audio)
@@ -618,6 +620,9 @@ async def transcribe(
     )
     if result.seconds > 0:
         charged = max(1, math.ceil(result.seconds))
+    elif duration_s is not None and duration_s > 0:
+        # The messaging platform's server measured it, not the client.
+        charged = max(1, math.ceil(duration_s))
     else:
         charged = conservative_seconds(size)
     if result.usage is not None or charged != reserved:

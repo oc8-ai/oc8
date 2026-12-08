@@ -819,8 +819,8 @@ upload's size at its format's typical bitrate is reserved (Opus in ogg
 header); the format rate is used only when the file's bytes are that format,
 otherwise 16 kbit/s. After the call the reservation is settled to the reported
 duration: a shorter recording gets the difference back, a longer one is
-charged the rest. A transcriber that reports no duration is charged the size
-at 16 kbit/s. A transcription whose reported duration is more than 10x its
+charged the rest. A transcriber that reports no duration is charged the
+platform's reported duration, else the size at 16 kbit/s. A transcription whose reported duration is more than 10x its
 reservation is audited as `<origin>.audio.allowance_overshoot` (origin `chat`,
 `channel` or `attachment`). One recording is at most 25 MB.
 

@@ -224,6 +224,29 @@ async def test_without_a_reported_duration_the_charge_is_the_size_at_16_kbit(
     assert sorted(by_member.values()) == [30, 240]
 
 
+async def test_without_a_reported_duration_a_platform_duration_is_the_charge(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The platform's duration comes from its server, not the client: when the
+    provider reports none, it is the charge, not the size at 16 kbit/s."""
+    _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = uuid.uuid4()
+    await _limited_tenant(app_session, tenant, daily_transcription_minutes=60)
+    async with app_session(tenant) as db:
+        await transcribe_incoming(
+            db,
+            tenant_id=tenant,
+            member_id=uuid.uuid4(),
+            audio=_audio(_OGG, 4_000 * 30),
+            mime="audio/ogg",
+            origin="channel",
+            duration_s=30.0,
+        )
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+    assert [r.platform_units for r in rows] == [30]
+
+
 async def test_a_longer_reported_duration_is_charged_beyond_the_reservation(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
