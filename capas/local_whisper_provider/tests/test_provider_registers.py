@@ -83,3 +83,5 @@ def test_the_adapter_always_calls_the_platform_url_without_a_key(
     assert adapter.base_url == "http://whisper:8000/v1"  # type: ignore[attr-defined]
     assert adapter.api_key == ""  # type: ignore[attr-defined]
     assert callable(getattr(adapter, "transcribe", None))
+    # Only the platform's Whisper (speaches) is asked for its VAD filter.
+    assert adapter._transcription_fields == {"vad_filter": "true"}  # type: ignore[attr-defined]

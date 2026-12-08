@@ -20,12 +20,14 @@ counts them. Rows are append-only: a call first reserves its estimate as a
 usage row (`_reserve`), and dictation appends what the provider reports beyond
 it (and its tokens); nothing is refunded. Audio is never stored.
 
-Residual risk, accepted: for dictation the allowance bounds upload BYTES per
-day (cap minutes x 16 kbit/s); real audio time can exceed it by the ratio
-16 kbit/s : actual bitrate -- about 2.7x for constant low-bitrate Opus, up to
-~50x for mostly silent VBR/DTX audio. Admins can lower the daily cap or switch
-dictation off (0). A provider-reported duration far above the reservation is
-audited (`chat.audio.allowance_overshoot`, `OVERSHOOT_FACTOR`).
+Every audio source -- chat dictation, a channel's voice message, an uploaded
+audio file -- goes through `transcribe_incoming`: the reservation is the
+platform's reported duration when there is one, else the size at the format's
+typical bitrate (`estimate_seconds`), and the charge is the duration Whisper
+reports (`verbose_json`) when it is longer. A provider that reports no
+duration is charged the estimate. A reported duration far above the
+reservation is audited (`<origin>.audio.allowance_overshoot`,
+`OVERSHOOT_FACTOR`).
 
 Speech costs show 0 until pricing reads platform units, so the budgets that
 sum tokens do not see it; what bounds the spend is the per-member daily
@@ -42,9 +44,9 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, func, select
@@ -52,11 +54,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.modelrouter.adapters._openai_audio import Transcript
+from oc8.modelrouter.adapters._openai_audio import AUDIO_EXTENSIONS, Transcript
 from oc8.modelrouter.keys import resolve_model_base_url, resolve_model_key
 from oc8.modelrouter.registry import resolve_provider
 from oc8.modelrouter.router import ClassificationViolation
 from oc8.modelrouter.types import Usage
+
+if TYPE_CHECKING:
+    from oc8.auth.principal import Principal
 
 logger = logging.getLogger(__name__)
 
@@ -93,15 +98,46 @@ DEFAULT_DAILY_LIMIT: Final = {SPEECH_TO_TEXT: 60, TEXT_TO_SPEECH: 200_000}
 #: The setting's unit -> the platform units a usage row holds (seconds, characters).
 _UNITS_PER: Final = {SPEECH_TO_TEXT: 60, TEXT_TO_SPEECH: 1}
 
-#: A recording's length by its size, at 16 kbit/s (a 12 MB upload counts as
-#: about 100 minutes). The chat records at this rate, so for it the estimate
-#: is about the truth; a higher-bitrate upload counts longer than it is. It
-#: is not a bound on real audio time: a lower bitrate -- constant low-bitrate
-#: Opus (~2.7x) or mostly silent VBR/DTX audio (up to ~50x) -- holds more
-#: seconds per byte, so the allowance bounds upload bytes, not minutes.
-_ESTIMATED_BYTES_PER_SECOND: Final = 2_000
+#: Bytes per second of audio by format, for a reservation when the platform
+#: reports no duration: Opus (ogg/webm) at 32 kbit/s, AAC/MP3 at 128 kbit/s,
+#: FLAC at 700 kbit/s, WAV at 16 kHz 16-bit mono unless its header says
+#: otherwise. An unknown format counts at 16 kbit/s, so it reserves long.
+_BYTES_PER_SECOND: Final = {
+    "audio/webm": 4_000,
+    "audio/ogg": 4_000,
+    "audio/opus": 4_000,
+    "audio/mpeg": 16_000,
+    "audio/mp3": 16_000,
+    "audio/mp4": 16_000,
+    "audio/x-m4a": 16_000,
+    "audio/m4a": 16_000,
+    "audio/aac": 16_000,
+    "audio/flac": 87_500,
+    "audio/x-flac": 87_500,
+    "audio/wav": 32_000,
+    "audio/x-wav": 32_000,
+    "audio/wave": 32_000,
+}
+_UNKNOWN_BYTES_PER_SECOND: Final = 2_000
+_WAV_TYPES: Final = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
+_WAV_MIN_BYTE_RATE: Final = 8_000
+_WAV_MAX_BYTE_RATE: Final = 1_536_000
 #: A reported duration this many times the reservation is audited.
 OVERSHOOT_FACTOR: Final = 10
+
+#: The audio types a transcription takes (media type without parameters).
+AUDIO_TYPES: Final = frozenset(AUDIO_EXTENSIONS)
+#: The most audio one transcription takes: the attachment cap
+#: (`oc8.storage.attachments.MAX_ATTACHMENT_BYTES`) and Whisper's own 25 MB.
+MAX_AUDIO_BYTES: Final = 25 * 1024 * 1024
+#: Where a transcription comes from; names its audit events
+#: (`<origin>.audio.transcribed`).
+Origin = Literal["chat", "channel", "attachment"]
+ORIGINS: Final = frozenset({"chat", "channel", "attachment"})
+#: A transcript shorter than this from audio longer than `_SHORT_CLIP_SECONDS`
+#: is Whisper hearing words in noise, not speech.
+_MIN_SPEECH_CHARS: Final = 2
+_SHORT_CLIP_SECONDS: Final = 3.0
 
 
 def capability_of(cfg: m.ModelConfig | None) -> str:
@@ -164,6 +200,15 @@ class SpeechAllowanceUsedUp(RuntimeError):
     the tenant switched it off for members)."""
 
 
+class NoSpeech(RuntimeError):
+    """Whisper heard no words: silence or noise. The call still counts."""
+
+
+class AudioRefused(ValueError):
+    """Not audio a transcription takes: an unknown type, or over
+    `MAX_AUDIO_BYTES`. Refused before any reservation or call."""
+
+
 class NotAChatModel(RuntimeError):
     """A completion was asked of a speech or decision model. Raised by the
     router's fallback layer before any call, whatever path pinned the model."""
@@ -184,7 +229,7 @@ class SpeechText:
     provider: str
     model: str
     usage: Usage | None
-    #: The seconds reserved for the call (the upload at 16 kbit/s).
+    #: The seconds reserved for the call (`estimate_seconds`, rounded up).
     reserved_seconds: int = 0
 
     @property
@@ -396,7 +441,6 @@ async def _admit(
 
 
 async def _record(
-    db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     provider: str,
@@ -407,14 +451,17 @@ async def _record(
     agent_id: uuid.UUID | None,
     department_id: uuid.UUID | None,
 ) -> None:
-    """One usage row, in a SAVEPOINT: a failed metering write never fails the
-    person's dictation or reading (as for embeddings)."""
+    """One usage row, committed on a session of its own like the reservation:
+    the charge stands even when the caller's transaction is rolled back (a
+    refused transcript, a failed request). A failed metering write never
+    fails the person's dictation (as for embeddings)."""
+    from oc8.db.session import tenant_session
     from oc8.metering.usage import record_usage
 
     try:
-        async with db.begin_nested():
+        async with tenant_session(tenant_id) as own:
             await record_usage(
-                db,
+                own,
                 tenant_id=tenant_id,
                 request_id=uuid.uuid4(),
                 model=model,
@@ -440,9 +487,46 @@ def _size(audio: bytes | io.BytesIO) -> int:
     return len(audio) if isinstance(audio, bytes) else audio.getbuffer().nbytes
 
 
-def estimated_seconds(size: int) -> int:
-    """A recording's length by its size at 16 kbit/s, rounded up (at least 1)."""
-    return max(1, math.ceil(size / _ESTIMATED_BYTES_PER_SECOND))
+def _media_type(mime: str) -> str:
+    """`Audio/OGG; codecs=opus` -> `audio/ogg`."""
+    return mime.split(";", 1)[0].strip().lower()
+
+
+def _wav_byte_rate(header: bytes) -> int | None:
+    """The byte rate a RIFF/WAVE header's `fmt ` chunk states, if readable
+    and plausible (8 kHz 8-bit mono up to 192 kHz 32-bit stereo)."""
+    if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+        return None
+    at = 12
+    while at + 8 <= len(header):
+        chunk, size = header[at : at + 4], int.from_bytes(header[at + 4 : at + 8], "little")
+        if chunk == b"fmt ":
+            if at + 20 > len(header):
+                return None
+            rate = int.from_bytes(header[at + 16 : at + 20], "little")
+            return rate if _WAV_MIN_BYTE_RATE <= rate <= _WAV_MAX_BYTE_RATE else None
+        at += 8 + size + (size & 1)
+    return None
+
+
+def estimate_seconds(
+    size: int, mime: str, duration_s: float | None, *, header: bytes | None = None
+) -> float:
+    """How long a recording is before Whisper says: the platform's duration
+    when it reports one, else the size at the format's typical bitrate (a WAV
+    by the byte rate its header states). Only the reservation uses it; the
+    charge is the duration Whisper reports when that is longer."""
+    if duration_s is not None and duration_s > 0:
+        return float(duration_s)
+    kind = _media_type(mime)
+    rate = _wav_byte_rate(header or b"") if kind in _WAV_TYPES else None
+    if rate is None:
+        rate = _BYTES_PER_SECOND.get(kind, _UNKNOWN_BYTES_PER_SECOND)
+    return size / rate
+
+
+def _head(audio: bytes | io.BytesIO, n: int = 4096) -> bytes:
+    return audio[:n] if isinstance(audio, bytes) else bytes(audio.getbuffer()[:n])
 
 
 async def transcribe(
@@ -455,22 +539,21 @@ async def transcribe(
     member_id: uuid.UUID | None = None,
     agent_id: uuid.UUID | None = None,
     department_id: uuid.UUID | None = None,
+    duration_s: float | None = None,
 ) -> SpeechText:
     """The person's own words, as text. Dictation is like typing, so it is
-    allowed whatever the chat holds; only the text comes back.
+    allowed whatever the chat holds; only the text comes back. Callers go
+    through `transcribe_incoming`, which also refuses what is not audio,
+    audits and refuses silence.
 
-    Counted so it never undercounts: the upload's size at 16 kbit/s is
-    reserved before the call; when the provider reports more seconds, the
-    difference is appended after it. A provider reporting fewer seconds
-    refunds nothing, so a recording above 16 kbit/s counts by its size.
-    Residual risk: the allowance bounds upload BYTES per day (cap minutes x
-    16 kbit/s); real audio time can exceed it by the ratio 16 kbit/s : actual
-    bitrate -- about 2.7x for constant low-bitrate Opus, up to ~50x for mostly
-    silent VBR/DTX audio. Admins can lower the daily cap or switch dictation
-    off (0)."""
+    Counted so it never undercounts: `estimate_seconds` (the platform's
+    duration, else the size at the format's bitrate) is reserved before the
+    call; when the provider reports more seconds, the difference is appended
+    after it. A provider reporting fewer seconds refunds nothing."""
     cfg = await _model_for(db, tenant_id=tenant_id, capability=SPEECH_TO_TEXT)
     provider, adapter = await _admit(db, tenant_id=tenant_id, cfg=cfg, department_id=department_id)
-    reserved = estimated_seconds(_size(audio))
+    estimate = estimate_seconds(_size(audio), content_type, duration_s, header=_head(audio))
+    reserved = max(1, math.ceil(estimate))
     await _reserve(
         tenant_id=tenant_id,
         member_id=member_id,
@@ -488,7 +571,6 @@ async def transcribe(
     beyond = max(0, math.ceil(result.seconds) - reserved)
     if result.usage is not None or beyond:
         await _record(
-            db,
             tenant_id=tenant_id,
             provider=provider,
             model=cfg.model,
@@ -506,6 +588,113 @@ async def transcribe(
         usage=result.usage,
         reserved_seconds=reserved,
     )
+
+
+def _is_silence(result: SpeechText) -> bool:
+    words = result.text.strip()
+    length = result.seconds or float(result.reserved_seconds)
+    return not words or (len(words) < _MIN_SPEECH_CHARS and length > _SHORT_CLIP_SECONDS)
+
+
+async def transcribe_incoming(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID | None,
+    audio: bytes | io.BytesIO,
+    mime: str,
+    origin: Origin,
+    duration_s: float | None = None,
+    agent_id: uuid.UUID | None = None,
+    department_id: uuid.UUID | None = None,
+    language: str | None = None,
+    audit_resource: Mapping[str, Any] | None = None,
+    principal: Principal | None = None,
+) -> SpeechText:
+    """The one way audio becomes text, whatever it came from: chat dictation,
+    a channel's voice message, an uploaded audio file. Core knows only the
+    bytes, their type, who and where from.
+
+    Refuses what is not audio or is over `MAX_AUDIO_BYTES` (`AudioRefused`)
+    before anything is reserved; then `transcribe` (admission, the member's
+    daily minutes, the reservation, the call, the charge beyond it). Stages
+    `<origin>.audio.transcribed` -- duration, model and size, never the words
+    -- on `db`, plus `<origin>.audio.allowance_overshoot` when the reported
+    duration is far above the reservation; the caller commits. A transcript
+    with no words (`NoSpeech`) is audited and charged too; the caller should
+    still commit `db` for its event. `audit_resource` adds the caller's own
+    keys (a chat session, a channel) to both events."""
+    if origin not in ORIGINS:
+        raise ValueError(f"unknown transcription origin {origin!r}")
+    content_type = _media_type(mime)
+    if content_type not in AUDIO_TYPES:
+        raise AudioRefused(f"expected audio ({', '.join(sorted(AUDIO_TYPES))})")
+    size = _size(audio)
+    if size > MAX_AUDIO_BYTES:
+        raise AudioRefused(f"audio may be at most {MAX_AUDIO_BYTES // (1024 * 1024)} MB")
+    if isinstance(audio, io.BytesIO):
+        audio.seek(0)
+    result = await transcribe(
+        db,
+        tenant_id=tenant_id,
+        audio=audio,
+        content_type=content_type,
+        language=language,
+        member_id=member_id,
+        agent_id=agent_id,
+        department_id=department_id,
+        duration_s=duration_s,
+    )
+    silence = _is_silence(result)
+    from oc8.audit import append_event
+
+    common: dict[str, Any] = {
+        **(audit_resource or {}),
+        # Names the subject, so the audit read treats a personal agent's
+        # event as personal (PR #187).
+        "agent_id": str(agent_id) if agent_id else None,
+        "department_id": str(department_id) if department_id else None,
+        "model": result.model,
+    }
+    actor_type = "operator" if member_id is not None else "system"
+    await append_event(
+        db,
+        tenant_id=tenant_id,
+        actor_type=actor_type,
+        actor_id=member_id,
+        category=origin,
+        action=f"{origin}.audio.transcribed",
+        resource={
+            **common,
+            "provider": result.provider,
+            "seconds": result.seconds,
+            "reserved_seconds": result.reserved_seconds,
+            "bytes": size,
+            "no_speech": silence,
+        },
+        principal=principal,
+    )
+    if result.overshoots:
+        # Very low-bitrate or mostly silent audio held far more time than it
+        # reserved. Charged (the reported seconds beyond the reservation), and
+        # shown to an admin.
+        await append_event(
+            db,
+            tenant_id=tenant_id,
+            actor_type=actor_type,
+            actor_id=member_id,
+            category=origin,
+            action=f"{origin}.audio.allowance_overshoot",
+            resource={
+                **common,
+                "reserved_seconds": result.reserved_seconds,
+                "reported_seconds": result.seconds,
+            },
+            principal=principal,
+        )
+    if silence:
+        raise NoSpeech("no speech was recognised")
+    return result
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+|\n+")

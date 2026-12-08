@@ -682,15 +682,15 @@ async def test_a_failing_later_piece_ends_the_stream_cleanly(
     assert [type(f).__name__ for f in failures] == ["HTTPStatusError"]
 
 
-async def test_without_a_reported_duration_the_upload_size_counts_conservatively(
+async def test_without_a_reported_duration_the_upload_size_counts_at_its_format_bitrate(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """16 kbit/s: a low-bitrate recording cannot pass for a short one."""
+    """A webm (Opus) recording counts at 32 kbit/s when no duration is reported."""
     _FakeAudioServer(
         transcript={"text": "ok", "usage": {"type": "tokens", "input_tokens": 5}}
     ).install(monkeypatch)
     tenant = uuid.uuid4()
-    audio = b"x" * (2_000 * 24)
+    audio = b"x" * (4_000 * 24)
     async with app_session(tenant) as db:
         await _tenant(db, tenant)
         await transcribe(
@@ -708,7 +708,7 @@ async def test_a_longer_reported_duration_is_added_to_the_reservation(
     seconds, the difference is appended -- never less, never refunded."""
     _FakeAudioServer(transcript={"text": "ok", "duration": 40.2}).install(monkeypatch)
     tenant = uuid.uuid4()
-    audio = b"x" * (2_000 * 10)
+    audio = b"x" * (4_000 * 10)
     async with app_session(tenant) as db:
         await _tenant(db, tenant)
         await transcribe(
@@ -724,7 +724,7 @@ async def test_a_shorter_reported_duration_refunds_nothing(
 ) -> None:
     _FakeAudioServer(transcript={"text": "ok", "duration": 2.0}).install(monkeypatch)
     tenant = uuid.uuid4()
-    audio = b"x" * (2_000 * 10)
+    audio = b"x" * (4_000 * 10)
     async with app_session(tenant) as db:
         await _tenant(db, tenant)
         await transcribe(
@@ -872,7 +872,7 @@ async def test_parallel_dictations_cannot_overshoot_the_allowance(
     server = _FakeAudioServer(transcript={"text": "ok", "duration": 1.0}).install(monkeypatch)
     tenant, member = uuid.uuid4(), uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=1)
-    audio = b"x" * (2_000 * 30)
+    audio = b"x" * (4_000 * 30)
 
     async def one() -> str:
         async with app_session(tenant) as db:
