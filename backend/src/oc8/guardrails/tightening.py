@@ -2,7 +2,7 @@
 
 A confirmation (`connections.confirmation`) stores the rules it was given
 on, as the grant's `rules` part: `{"set": <the published set>,
-"in_effect": [rule ids in effect then]}`. It keeps holding while the rules
+"in_effect": [its accepted rule ids]}`. It keeps holding while the rules
 now are at least as strict; anyone but the confirming person making them
 looser breaks it.
 
@@ -12,14 +12,16 @@ Sound, not complete: anything it cannot prove counts as looser.
   rule names, which stands for every other), every tool a rule names (and
   one none names), and every tier and right a call can have, the state the
   rules give without looking at a call's arguments (`evaluate.static_state`:
-  basic setting, rows, scopes, risk floor, statuses) is not milder now.
+  basic setting, rows, scopes, risk floor) is not milder now.
 - **Conditions, limits, yielding.** Every rule that has conditions or a
   limit, or yields to conditions, and was confirmed is still there exactly
-  (same `rule_hash`) -- or only its thresholds moved to hold more calls --
-  and not in effect now where it was not then (a pending rule counts
-  strictly). A rule of that kind that is new must not
-  have a condition that loosens (`then` milder than its own state, or
-  `auto`).
+  (same `rule_hash`) -- or only its thresholds moved to hold more calls,
+  whether or not it is still accepted. A rule of that kind that is new, or
+  accepted since, must not have a condition that loosens (`then` milder
+  than its own state, or `auto`).
+- **Status is not content** (ruling I2). Both sides are judged with every
+  accepted rule in effect: a check that passes later never breaks a
+  confirmation, and a pending rule is never milder at run time.
 - Only the connections the agent has now are judged: a rule on one it
   lost grants nothing (the grant's `tools` judges losing and gaining one).
 - An unreadable part counts as looser unless it is unchanged.
@@ -56,33 +58,35 @@ _EVERY_CALL: tuple[tuple[RiskTier, str], ...] = (
 )
 
 
-def snapshot(gs: GuardrailSet, statuses: Mapping[str, RuleStatus]) -> dict[str, Any]:
-    """The grant's `rules` part for a set and its statuses."""
-    from oc8.guardrails.evaluate import in_effect
+def snapshot(gs: GuardrailSet, statuses: Mapping[str, RuleStatus] | None = None) -> dict[str, Any]:
+    """The grant's `rules` part for a set: its content only. A rule's check
+    status is not part of what a person confirms (ruling I2): `in_effect`
+    names every accepted rule, as if each were checked -- the runtime never
+    gives a milder state while one is still pending
+    (`test_no_status_is_milder_than_every_accepted_rule_in_effect`).
+    `statuses` is accepted and ignored, so callers need not know."""
+    del statuses
     from oc8.guardrails.legacy import guardrails_json
 
     stored = guardrails_json(gs)
     if gs.broken:
         stored["broken"] = True
-    return {
-        "set": stored,
-        "in_effect": sorted(r.id for r in gs.rules if in_effect(r, statuses.get(r.id))),
-    }
+    return {"set": stored, "in_effect": sorted(r.id for r in gs.rules if r.accepted)}
 
 
 def _read(part: Mapping[str, Any]) -> tuple[GuardrailSet, dict[str, RuleStatus]] | None:
-    raw, ids = part.get("set"), part.get("in_effect")
-    if not isinstance(raw, Mapping) or not isinstance(ids, list):
+    """A stored part, with every accepted rule in effect (`snapshot`)."""
+    raw = part.get("set")
+    if not isinstance(raw, Mapping) or not isinstance(part.get("in_effect"), list):
         return None
     broken = raw.get("broken") is True
     gs = parse_guardrails({k: v for k, v in raw.items() if k != "broken"}, strict=False)
     if broken:
         gs = gs.model_copy(update={"broken": True})
-    wanted = {str(i) for i in ids}
     statuses = {
         r.id: RuleStatus(rule_hash=rule_hash(r), check="checkable", detail={})
         for r in gs.rules
-        if r.id in wanted
+        if r.accepted
     }
     return gs, statuses
 
@@ -175,12 +179,13 @@ def _condition_tightened(rule: GuardrailRule, was: Any, now: Any) -> bool:
 
 
 def _rule_tightened(was: GuardrailRule, now: GuardrailRule) -> bool:
-    """`now` is `was` with thresholds only made stricter."""
+    """`now` is `was` with thresholds only made stricter. Acceptance does not
+    excuse a change: an unaccepted rule's content is still compared."""
     keep = {"conditions", "text", "understood_as", "accepted", "origin"}
     if was.model_dump(exclude=keep) != now.model_dump(exclude=keep):
         return False
-    if not now.accepted and was.accepted:
-        return True  # not accepted counts strictly
+    if now.accepted and not was.accepted and _loosening_condition(now):
+        return False
     if len(was.conditions) != len(now.conditions):
         return False
     return all(
@@ -227,18 +232,15 @@ def rules_loosenings(
     for rule in conf[0].rules:
         if not _conditional(rule) or not judged_rule(rule):
             continue
-        key = (rule.id, rule_hash(rule))
-        if key not in now:
-            successor = by_id.get(rule.id)
-            if successor is None or not _rule_tightened(rule, successor):
-                out.add(where(rule))
-            elif successor.id in cur[1] and rule.id not in conf[1]:
-                out.add(where(rule))
-        elif rule.id in cur[1] and rule.id not in conf[1]:
+        successor = now.get((rule.id, rule_hash(rule))) or by_id.get(rule.id)
+        if successor is None or not _rule_tightened(rule, successor):
             out.add(where(rule))
-    was = {(r.id, rule_hash(r)) for r in conf[0].rules}
+    # A new conditional rule, or one accepted since, judged on its own.
+    was = {(r.id, rule_hash(r)): r for r in conf[0].rules}
     for rule in cur[0].rules:
-        if _conditional(rule) and (rule.id, rule_hash(rule)) not in was and judged_rule(rule):
-            if _loosening_condition(rule):
-                out.add(where(rule))
+        if not _conditional(rule) or not judged_rule(rule) or not rule.accepted:
+            continue
+        before = was.get((rule.id, rule_hash(rule)))
+        if (before is None or not before.accepted) and _loosening_condition(rule):
+            out.add(where(rule))
     return sorted(out)

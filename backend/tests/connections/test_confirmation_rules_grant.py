@@ -99,15 +99,40 @@ def test_loosening_breaks(looser: dict[str, Any]) -> None:
     assert "rules:mail" in rules_loosenings(_part(_set(THRESHOLD)), _part(looser))
 
 
-def test_a_rule_coming_into_effect_counts_as_looser() -> None:
-    never_pending = _set(THRESHOLD, _rule("go", {"connection": "mail", "tool": "send"}, "auto"))
-    assert rules_loosenings(_part(never_pending, in_effect=("amount",)), _part(never_pending)) == [
+def test_status_is_not_part_of_the_grant() -> None:
+    """Ruling I2: only content counts. A rule's check status (pending,
+    checkable) moving does not change the grant; every accepted rule is
+    judged as in effect."""
+    rules = _set(THRESHOLD, _rule("go", {"connection": "mail", "tool": "send"}, "approval"))
+    assert _part(rules, in_effect=()) == _part(rules)
+    assert rules_loosenings(_part(rules, in_effect=()), _part(rules)) == []
+
+
+def test_accepting_a_loosening_rule_counts_as_looser() -> None:
+    small = _rule(
+        "small",
+        {"connection": "mail"},
+        "approval",
+        conditions=[{**THRESHOLD["conditions"][0], "op": "lt", "then": "auto"}],
+    )
+    assert rules_loosenings(_part(_set({**small, "accepted": False})), _part(_set(small))) == [
         "rules:mail"
     ]
-    # A pending condition rule counted strictly; in effect, it only asks above 500.
-    assert rules_loosenings(_part(_set(THRESHOLD), in_effect=()), _part(_set(THRESHOLD))) == [
-        "rules:mail"
-    ]
+
+
+def test_dropping_a_condition_of_an_unaccepted_rule_counts_as_looser() -> None:
+    """Probe I1: un-accepting a rule must not let an edit of its conditions
+    skip the comparison."""
+    cond = {
+        "field": {"source": "arg", "path": "to"},
+        "type": "text",
+        "op": "ends_with",
+        "value": "@firma.de",
+        "then": "never",
+    }
+    was = _rule("send", {"connection": "mail", "tool": "send"}, "approval", conditions=[cond])
+    now = {**was, "conditions": [], "accepted": False}
+    assert rules_loosenings(_part(_set(was)), _part(_set(now))) == ["rules:mail"]
 
 
 def test_an_unreadable_part_counts_as_looser() -> None:
@@ -215,6 +240,8 @@ def test_a_grant_rule_model_round_trips() -> None:
         GuardrailSet(rules=[rule]), {"amount": RuleStatus(rule_hash(rule), "checkable", {})}
     )
     assert part["in_effect"] == ["amount"]
+    unaccepted = GuardrailRule.model_validate({**THRESHOLD, "accepted": False})
+    assert snapshot(GuardrailSet(rules=[unaccepted]), {})["in_effect"] == []
 
 
 def test_a_lower_threshold_is_tighter_a_higher_one_looser() -> None:
@@ -240,3 +267,105 @@ def test_an_unreadable_tools_part_judges_every_connection(tools: Any) -> None:
     # A readable part without the connection: it is gone, nothing to judge.
     gone = {"tools": {"odoo": {"enabled": True}}, "rules": _part(_set())}
     assert "rules:mail" not in grant_loosenings({**confirmed, "tools": gone["tools"]}, gone)
+
+
+def _states(gs: GuardrailSet, statuses: dict[str, RuleStatus]) -> list[str]:
+    from oc8.guardrails.evaluate import static_state
+
+    out = []
+    for tool in ("send", "read", "\x00"):
+        for tier, right in (
+            ("read", "read"),
+            ("write", "modify"),
+            ("outward", "modify"),
+            ("destructive", "modify"),
+        ):
+            out.append(
+                static_state(
+                    gs, statuses, connection="mail", tool=tool, tier=tier, right=right
+                ).state
+            )
+    return out
+
+
+def test_no_status_is_milder_than_every_accepted_rule_in_effect() -> None:
+    """Why the grant may ignore status: under any status assignment the
+    static state is never milder than with every accepted rule in effect."""
+    import itertools
+    import random
+
+    from oc8.guardrails.model import STATE_RANK
+
+    rng = random.Random(6)
+    scopes = [
+        {"connection": "mail"},
+        {"connection": "mail", "tool": "send"},
+        {"connection": "mail", "kind": "change"},
+        {"kind": "outward"},
+        {},
+    ]
+    conds = [None, {**THRESHOLD["conditions"][0], "then": "auto"}, THRESHOLD["conditions"][0]]
+    for _ in range(300):
+        rules = []
+        for i in range(rng.randint(1, 4)):
+            cond = rng.choice(conds)
+            state = rng.choice(
+                ["auto", "approval", "never", None] if cond else ["auto", "approval", "never"]
+            )
+            raw = _rule(
+                f"r{i}",
+                rng.choice(scopes),
+                state,
+                conditions=[cond] if cond else [],
+                accepted=rng.random() < 0.8,
+            )
+            raw["risk_acknowledged"] = rng.random() < 0.3 and "tool" in raw["scope"]
+            rules.append(GuardrailRule.model_validate(raw))
+        gs = GuardrailSet(
+            basic=rng.choice(["vorsichtig", "ausgewogen", "selbststaendig"]), rules=rules
+        )
+        all_in = {r.id: RuleStatus(rule_hash(r), "checkable", {}) for r in rules if r.accepted}
+        reference = _states(gs, all_in)
+        for checks in itertools.product(
+            ["none", "pending", "checkable", "stale"], repeat=len(rules)
+        ):
+            statuses = {}
+            for rule, check in zip(rules, checks, strict=True):
+                if check == "pending":
+                    statuses[rule.id] = RuleStatus(rule_hash(rule), "pending", {})
+                elif check == "checkable":
+                    statuses[rule.id] = RuleStatus(rule_hash(rule), "checkable", {})
+                elif check == "stale":
+                    statuses[rule.id] = RuleStatus("old", "checkable", {})
+            for got, ref in zip(_states(gs, statuses), reference, strict=True):
+                assert STATE_RANK[got] >= STATE_RANK[ref], (gs, statuses)
+
+
+async def test_a_status_flip_keeps_the_confirmation(app_session: AppSessionFactory) -> None:
+    """A rule checked after the stamp (pending -> checkable) keeps it."""
+    from sqlalchemy import update
+
+    tenant, agent_id, digest, split = await _agent(app_session, _set(THRESHOLD))
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.AgentGuardrailRuleStatus)
+            .where(m.AgentGuardrailRuleStatus.agent_id == agent_id)
+            .values(check="pending")
+        )
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, agent_id)
+        assert agent is not None
+        pending = (
+            await split_fingerprint(db, agent, "mail", version_id=agent.current_version_id)
+        ).to_json()
+        assert await confirmation_holds(
+            db, agent, "mail", version_id=agent.current_version_id, digest=digest, split=split
+        )
+        await db.execute(
+            update(m.AgentGuardrailRuleStatus)
+            .where(m.AgentGuardrailRuleStatus.agent_id == agent_id)
+            .values(check="checkable")
+        )
+        assert await confirmation_holds(
+            db, agent, "mail", version_id=agent.current_version_id, digest=digest, split=pending
+        )

@@ -109,6 +109,18 @@ def _dict(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+async def _actual_payload(
+    db: AsyncSession, agent: m.Agent, version_id: uuid.UUID | None
+) -> dict[str, Any]:
+    """The payload a run of `version_id` executes, as it is (no legacy view):
+    what the grant's `rules` part reads."""
+    if version_id is not None:
+        payload = await resolved_payload(db, agent, version_id)
+        if payload is not None:
+            return payload
+    return await snapshot_agent(db, agent)
+
+
 async def _version_view(
     db: AsyncSession, agent: m.Agent, version_id: uuid.UUID | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -405,7 +417,8 @@ async def split_fingerprint(
         "tools": _grant_tools(frame, narrowing, agent_threshold(agent)),
         "frame": {k: v for k, v in frame.items() if k != "tools"},
         "skills": skills,
-        "rules": await _grant_rules(db, agent, payload, frame),
+        # Read from the payload as it runs, never the legacy view.
+        "rules": _grant_rules(await _actual_payload(db, agent, version_id), frame),
     }
     if logins:
         grant["logins"] = logins
@@ -414,27 +427,24 @@ async def split_fingerprint(
     return SplitFingerprint(core, json.loads(json.dumps(grant, default=str)))
 
 
-async def _grant_rules(
-    db: AsyncSession, agent: m.Agent, payload: Mapping[str, Any], frame: dict[str, Any]
-) -> dict[str, Any]:
-    """The rules the confirmed version runs with and which of them are in
-    effect, as the runtime loads them (`guardrails.runtime.
-    load_guardrail_context`): the grant's `rules` part, which may only
-    tighten (`guardrails.tightening`)."""
-    from oc8.guardrails.runtime import load_guardrail_context
+def _grant_rules(payload: Mapping[str, Any], frame: dict[str, Any]) -> dict[str, Any]:
+    """The rules the confirmed version runs with, as the runtime reads them
+    (`guardrails.legacy.guardrails_of`): the grant's `rules` part, content
+    only -- no check status (ruling I2) -- which may only tighten
+    (`guardrails.tightening`)."""
+    from oc8.authz.pdp import frame_is_closed
+    from oc8.guardrails.legacy import guardrails_of
     from oc8.guardrails.tightening import snapshot
 
-    ctx = await load_guardrail_context(
-        db,
-        tenant_id=agent.tenant_id,
-        agent_id=agent.id,
-        payload=payload,
-        frame=frame,
+    gs = guardrails_of(
+        payload,
+        frame,
+        admin_frame=frame_is_closed(frame),
         # The agent's own threshold is judged in `tools` (folded into each
         # entry's `approval_eur`); here it would report the same change twice.
         agent_threshold_eur=None,
     )
-    return snapshot(ctx.rules, ctx.statuses)
+    return snapshot(gs)
 
 
 async def _fixed_logins(
