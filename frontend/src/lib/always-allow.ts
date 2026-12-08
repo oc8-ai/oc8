@@ -32,6 +32,26 @@ export function scopedAlwaysAllow(
   };
 }
 
+/** What "always allow" reads on a card: the agent's rule when the server
+ *  says the choice adds one (`alwaysAllowAsRule`: the caller may edit the
+ *  agent), else the scoped web choice. null when neither applies. */
+export function alwaysAllowChoice(
+  approval: Pick<Approval, "scope" | "alwaysAllowAsRule" | "agentName">,
+  t: Translate,
+): { label: string; help: string } | null {
+  if (approval.alwaysAllowAsRule) {
+    const agent = approval.agentName || t("the agent", "den Agenten");
+    return {
+      label: t("Always allow", "Immer erlauben"),
+      help: t(
+        `Adds a rule to ${agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and "Never" still hold.`,
+        `Fügt ${agent} eine Regel hinzu: Diese Aktion läuft ab jetzt selbstständig, für alle. Nur ändernde Aktionen – nie nach außen senden oder löschen. Bedingungen und „Nie“ gelten weiter.`,
+      ),
+    };
+  }
+  return scopedAlwaysAllow(approval, t);
+}
+
 /** A rule as the profile lists it: the tool, and for a web rule what it is
  *  limited to -- "fetch_url · example.com", "web_search · web search". */
 export function allowRuleLabel(

@@ -41,7 +41,7 @@ import {
   type Clarification,
 } from "@/lib/hooks";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
-import { scopedAlwaysAllow } from "@/lib/always-allow";
+import { alwaysAllowChoice } from "@/lib/always-allow";
 import { haptic } from "@/lib/haptics";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -881,10 +881,10 @@ export function ApprovalPane({
   const [confirming, setConfirming] = useState(false);
   const [always, setAlways] = useState(false);
   // A held web call the person may always allow for this one host (or for web
-  // search): the server says so, and names the scope.
-  const alwaysLabel = approval.alwaysAllowOffered
-    ? (scopedAlwaysAllow(approval, t)?.label ?? null)
-    : null;
+  // search), or a held write that becomes a rule on the agent: the server
+  // says so, and names the scope.
+  const alwaysChoice = approval.alwaysAllowOffered ? alwaysAllowChoice(approval, t) : null;
+  const alwaysLabel = alwaysChoice?.label ?? null;
 
   const toolArguments = Object.entries(approval.toolArguments ?? {});
   // Truthiness, not `!= null`: `amount_text` is a free-text column and an empty
@@ -1127,6 +1127,7 @@ export function ApprovalPane({
               <button
                 type="button"
                 aria-pressed={always}
+                title={alwaysChoice?.help}
                 onClick={() => setAlways((v) => !v)}
                 disabled={busy}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-sm transition disabled:opacity-40 ${

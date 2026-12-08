@@ -656,6 +656,9 @@ msgstr ""
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
 
+msgid "Always allow"
+msgstr ""
+
 msgid "Always allow for me"
 msgstr ""
 
