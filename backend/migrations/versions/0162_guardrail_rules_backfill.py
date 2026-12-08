@@ -25,10 +25,13 @@ its current version still agree, and no agent shows an unpublished change.
 
 What a payload was before is kept in its `_meta` (`guardrails_backfill`:
 whether `guardrails` was absent or `{}`, the old hash, the old `_meta`),
-which no hash covers. Downgrade puts every payload and hash back exactly,
-resets the rules of agents whose rules are all migrated to `{}`, and drops
-the migrated status rows (`rule_id` `m-...`). An agent or payload that
-already has rules is left alone, so the upgrade can run twice.
+which no hash covers. The status rows it inserts carry `detail`
+`{"backfill": "0162"}`. Downgrade puts every payload and hash back exactly,
+resets to `{}` only an agent whose rules are non-empty and exactly what its
+settings convert to (rules changed since stay, and so does a rule-less set
+that may be the agent's own), and deletes only the status rows it inserted.
+An agent or payload that already has rules is left alone, so the upgrade
+can run twice.
 
 The migration role owns the tables and bypasses row-level security; the
 writes still set `app.tenant_id` per tenant.
@@ -61,6 +64,9 @@ logger = logging.getLogger("alembic.runtime.migration")
 
 _META_KEY = "_meta"
 _MARKER = "guardrails_backfill"
+#: The `detail` of every status row this revision inserts, so the downgrade
+#: removes those and no other.
+_STATUS_DETAIL = {"backfill": "0162"}
 
 _TENANTS = sa.text("SELECT DISTINCT tenant_id FROM agent ORDER BY tenant_id")
 _AGENTS = sa.text("""
@@ -90,7 +96,7 @@ _UPDATE = {
 _INSERT_STATUS = sa.text("""
     INSERT INTO agent_guardrail_rule_status
         (id, tenant_id, agent_id, rule_id, rule_hash, "check", detail, effective_since)
-    VALUES (:id, :t, :a, :r, :h, 'checkable', '{}'::jsonb, now())
+    VALUES (:id, :t, :a, :r, :h, 'checkable', CAST(:d AS jsonb), now())
     ON CONFLICT (agent_id, rule_id, rule_hash) DO NOTHING
 """)
 
@@ -181,7 +187,14 @@ def _backfill_agent(conn: sa.Connection, tenant: uuid.UUID, agent: _Agent) -> No
     for rule_id, hashed_rule in migrated:
         conn.execute(
             _INSERT_STATUS,
-            {"id": uuid.uuid4(), "t": tenant, "a": agent.id, "r": rule_id, "h": hashed_rule},
+            {
+                "id": uuid.uuid4(),
+                "t": tenant,
+                "a": agent.id,
+                "r": rule_id,
+                "h": hashed_rule,
+                "d": json.dumps(_STATUS_DETAIL),
+            },
         )
 
 
@@ -218,11 +231,15 @@ def _restore(conn: sa.Connection, table: str, tenant: uuid.UUID) -> None:
         )
 
 
-def _only_migrated(guardrails: Any) -> bool:
-    rules = _mapping(guardrails).get("rules")
-    return isinstance(rules, list) and all(
-        isinstance(r, Mapping) and r.get("origin") == "migrated" for r in rules
-    )
+def _written_by_upgrade(row: Any) -> bool:
+    """Whether the agent's rules are what the upgrade wrote: at least one
+    rule (a rule-less set may be the agent's own) and exactly what its
+    settings convert to now. Rules changed since -- the basic setting
+    included -- stay."""
+    rules = _mapping(row.guardrails).get("rules")
+    if not isinstance(rules, list) or not rules:
+        return False
+    return bool(row.guardrails == guardrails_json(_Agent(row).rules(row.narrowing, row.definition)))
 
 
 def downgrade() -> None:
@@ -231,12 +248,8 @@ def downgrade() -> None:
         _set_tenant(conn, tenant)
         _restore(conn, "agent_version", tenant)
         _restore(conn, "agent_test_suite_run", tenant)
-        agents = conn.execute(
-            sa.text("SELECT id, guardrails FROM agent WHERE tenant_id = :t AND guardrails <> '{}'"),
-            {"t": tenant},
-        ).all()
-        for row in agents:
-            if _only_migrated(row.guardrails):
+        for row in conn.execute(_AGENTS, {"t": tenant}).all():
+            if _written_by_upgrade(row):
                 conn.execute(
                     sa.text("UPDATE agent SET guardrails = '{}'::jsonb WHERE id = :i"),
                     {"i": row.id},
@@ -244,8 +257,8 @@ def downgrade() -> None:
         conn.execute(
             sa.text(
                 "DELETE FROM agent_guardrail_rule_status "
-                "WHERE tenant_id = :t AND rule_id LIKE 'm-%'"
+                "WHERE tenant_id = :t AND detail = CAST(:d AS jsonb)"
             ),
-            {"t": tenant},
+            {"t": tenant, "d": json.dumps(_STATUS_DETAIL)},
         )
     logger.info("0162 downgrade: migrated guardrail rules removed, payloads restored")

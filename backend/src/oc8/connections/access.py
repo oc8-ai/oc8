@@ -426,7 +426,7 @@ async def binding_fingerprint(
     dept = await db.get(m.Department, agent.department_id)
     setup, shared = await _setup_parts(db, agent, dept, tool_key, with_shared=not legacy)
     payload: dict[str, Any] = {
-        "version": str(version_id) if version_id else await snapshot_agent(db, agent),
+        "version": str(version_id) if version_id else await _confirmed_snapshot(db, agent),
         "skills": skills,
         "department": None if dept is None else [dept.goal, dept.frame, dept.frame_capa_defaults],
         "setup": setup,
@@ -436,6 +436,15 @@ async def binding_fingerprint(
         # stays exactly what it was.
         payload["shared"] = shared
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _confirmed_snapshot(db: AsyncSession, agent: m.Agent) -> dict[str, Any]:
+    """The working copy as the digest has always hashed it: without
+    `guardrails`, which joined the snapshot later (0161) and is filled by
+    migration 0162 -- with it, every stored digest would break."""
+    snapshot = await snapshot_agent(db, agent)
+    snapshot.pop("guardrails", None)
+    return snapshot
 
 
 async def _setup_parts(

@@ -421,3 +421,81 @@ async def test_rollback_to_a_version_with_rules_keeps_them(
         await apply_payload(db, agent, payload)
         assert agent.guardrails == {}
         assert agent.narrowing == NARROWING
+
+
+async def test_downgrade_keeps_rules_it_did_not_write(conn: AsyncConnection) -> None:
+    """Only what the upgrade wrote goes: an agent whose rules changed after
+    it, an agent with a rule-less set of its own, and a status row that was
+    there before all stay."""
+    tenant = uuid.uuid4()
+    db = AsyncSession(bind=conn, expire_on_commit=False)
+    changed, _v1 = await _seed(db, tenant)
+    own, _v2 = await _seed(db, tenant)
+    own.guardrails = {"basic": "ausgewogen", "rules": []}
+    await db.flush()
+    await conn.execute(
+        sa.text(
+            "INSERT INTO agent_guardrail_rule_status "
+            '(id, tenant_id, agent_id, rule_id, rule_hash, "check") '
+            "VALUES (:i, :t, :a, 'm-000000000000', 'h', 'pending')"
+        ),
+        {"i": uuid.uuid4(), "t": tenant, "a": changed.id},
+    )
+
+    await conn.run_sync(_upgrade)
+    await db.refresh(changed)
+    changed.guardrails = {**changed.guardrails, "basic": "selbststaendig"}
+    await db.flush()
+    await conn.run_sync(_downgrade)
+    for row in (changed, own):
+        await db.refresh(row)
+
+    assert changed.guardrails["basic"] == "selbststaendig"
+    assert changed.guardrails["rules"]
+    assert own.guardrails == {"basic": "ausgewogen", "rules": []}
+    left = await _rows(
+        conn,
+        "SELECT rule_id FROM agent_guardrail_rule_status WHERE agent_id = :a",
+        a=changed.id,
+    )
+    assert [r.rule_id for r in left] == ["m-000000000000"]
+
+
+# -- connection confirmations ------------------------------------------------------
+
+
+async def _fingerprints(db: AsyncSession, agent: m.Agent, version_id: Any) -> tuple[Any, ...]:
+    from oc8.connections.access import binding_fingerprint
+    from oc8.connections.confirmation import split_fingerprint
+
+    split = await split_fingerprint(db, agent, "mail", version_id=version_id)
+    return (
+        split.core,
+        split.grant,
+        await binding_fingerprint(db, agent, "mail", version_id=version_id),
+        await binding_fingerprint(db, agent, "mail", version_id=version_id, legacy=True),
+    )
+
+
+async def test_confirmations_stamped_before_hold_after_backfill_and_rollback(
+    conn: AsyncConnection,
+) -> None:
+    """A confirmation stamped on a pre-rules payload (`guardrails` absent
+    from the version, `{}` on the row) still holds once 0162 added rules and
+    once a rollback converted a pre-rules payload: both the split
+    fingerprint and the legacy digest, for the pinned version and for the
+    working copy."""
+    tenant = uuid.uuid4()
+    db = AsyncSession(bind=conn, expire_on_commit=False)
+    agent, version = await _seed(db, tenant)
+    before = {v: await _fingerprints(db, agent, v) for v in (version.id, None)}
+
+    await conn.run_sync(_upgrade)
+    await db.refresh(agent)
+    await db.refresh(version)
+    assert agent.guardrails != {}
+    assert {v: await _fingerprints(db, agent, v) for v in (version.id, None)} == before
+
+    await apply_payload(db, agent, _legacy_payload(agent))
+    await db.flush()
+    assert {v: await _fingerprints(db, agent, v) for v in (version.id, None)} == before

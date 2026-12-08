@@ -83,7 +83,12 @@ _POLICY_KEYS: Final = frozenset(
 )
 
 #: Version payload keys judged in `grant` (or not consent at all), not `core`.
-_OUT_OF_CORE: Final = frozenset({"narrowing_overridden_keys", "skill_assignments", META_KEY})
+#: `guardrails` joined the payload after confirmations were stamped (0161),
+#: and migration 0162 fills it from the narrowing the grant already judges:
+#: in `core` it would break every existing confirmation.
+_OUT_OF_CORE: Final = frozenset(
+    {"narrowing_overridden_keys", "skill_assignments", "guardrails", META_KEY}
+)
 
 
 @dataclass(frozen=True)
