@@ -139,6 +139,21 @@ describe("audio attachment chip", () => {
     expect(status).not.toHaveBeenCalled();
   });
 
+  it("says a recording with a secret was not stored", () => {
+    render(
+      wrap(
+        <TranscriptionStatus
+          attachment={audio({
+            transcription: "failed",
+            transcriptionNoteCode: "secret",
+            transcriptionNote: "server sentence",
+          })}
+        />,
+      ),
+    );
+    expect(screen.getByText(/contains a secret and was not stored/)).toBeVisible();
+  });
+
   it("falls back to the server's sentence for a reason it does not know", () => {
     render(
       wrap(

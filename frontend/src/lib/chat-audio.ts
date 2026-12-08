@@ -116,6 +116,11 @@ export function transcriptionNoteText(
         "This file couldn't be queued for transcription.",
         "Diese Datei konnte nicht zur Transkription eingereiht werden.",
       );
+    case "secret":
+      return t(
+        "This recording contains a secret and was not stored.",
+        "Diese Aufnahme enthält ein Geheimnis und wurde nicht gespeichert.",
+      );
     case "failed":
       return t(
         "Transcribing this file failed.",
