@@ -1365,6 +1365,10 @@ msgid "Back to office"
 msgstr "Retour au bureau"
 
 #, fuzzy
+msgid "Back to runs"
+msgstr "Retour aux utilisateurs"
+
+#, fuzzy
 msgid "Back to the list"
 msgstr "Retour aux utilisateurs"
 
@@ -4644,6 +4648,13 @@ msgid "Install"
 msgstr "Installer"
 
 #, fuzzy
+msgid "Install oc8"
+msgstr "Installer"
+
+msgid "Install oc8 on your phone to get notifications."
+msgstr ""
+
+#, fuzzy
 msgid "Installation failed."
 msgstr "Échec de l'installation."
 
@@ -5263,6 +5274,9 @@ msgstr "Mémoire"
 #, fuzzy
 msgid "Memory deleted"
 msgstr "Mémoire supprimée"
+
+msgid "Menu"
+msgstr ""
 
 #, fuzzy
 msgid "Message"
@@ -6541,6 +6555,10 @@ msgstr "Ouvrir les garde-fous →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+msgid "Open menu"
+msgstr "Exécution de l'agent"
 
 #, fuzzy
 msgid "Open my personal department"
@@ -8903,6 +8921,9 @@ msgstr "Système"
 msgid "Table"
 msgstr "Tableau"
 
+msgid "Tabs"
+msgstr ""
+
 msgid "Take care of what just arrived."
 msgstr ""
 
@@ -8915,6 +8936,9 @@ msgid "Tamper-evident record of every decision."
 msgstr "Registre infalsifiable de chaque décision."
 
 msgid "Tap again to play."
+msgstr ""
+
+msgid "Tap Share → Add to Home Screen to get notifications."
 msgstr ""
 
 #, fuzzy
@@ -9705,6 +9729,10 @@ msgstr "Cet agent est déjà créé."
 #, fuzzy
 msgid "This app is not installed."
 msgstr "Cette app n'est pas installée."
+
+#, fuzzy
+msgid "This approval has already been handled."
+msgstr "Cet agent est déjà créé."
 
 #, fuzzy
 msgid "This archive cannot be restored:"
