@@ -973,6 +973,23 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.56.0:** decision-model follow-ups. No migration, no new
+  settings, and the Helm chart's values are unchanged (chart 0.15.0,
+  `appVersion` 0.56.0). See [Decision models](#decision-models).
+  - **Decision thresholds** can now be set per purpose by an org admin under
+    **Models → Decision thresholds** (`GET`/`PUT
+    /api/v1/settings/decision-thresholds`, `model:manage`). Values stored
+    earlier under `decision_thresholds` keep working.
+  - **Auto's estimate takes no second connection while it runs**: it calls
+    the decision model on the turn's own connection, and its 4 s / 1.5 s cap
+    now bounds only the network call. The usage and audit event of every
+    decision are written in a short session of their own that commits at
+    once, so a turn that fails afterwards no longer loses them. A call Auto
+    cuts off is now audited as timed out (still not metered).
+  - **The decision LLM step forces its tool call** (`tool_choice`) where the
+    provider supports it. Answers without it are counted as
+    `llm_no_tool_call` in the `decision` audit event and in a
+    `decision_llm_no_tool_call` log line.
 - **Upgrading to 0.55.0:** oc8 on the phone. No migration. Phones get a
   navigation drawer and a bottom tab bar, `/approvals` is a full-screen page,
   and an approval push notification opens that approval. iPhone web push needs
