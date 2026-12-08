@@ -1,0 +1,16 @@
+{
+  "update_id": 912345678,
+  "message": {
+    "message_id": 4711,
+    "from": {"id": 123456789, "is_bot": false, "first_name": "Nora", "language_code": "de"},
+    "chat": {"id": 123456789, "first_name": "Nora", "type": "private"},
+    "date": 1765190400,
+    "voice": {
+      "duration": 4,
+      "mime_type": "audio/ogg",
+      "file_id": "AwACAgIAAxkBAAIBZ2dVb2ljZU5vdGU",
+      "file_unique_id": "AgADVm9pY2U",
+      "file_size": 17213
+    }
+  }
+}
