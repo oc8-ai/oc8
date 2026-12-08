@@ -311,16 +311,17 @@ async def test_a_question_goes_to_the_person_it_is_addressed_to_with_a_link_that
     assert [(r.member_id, r.subject_id) for r in rows] == [(w.approver, clar_id)]
 
 
-async def test_a_question_addressed_to_someone_who_may_not_answer_notifies_nobody(
+async def test_a_question_addressed_to_someone_who_may_not_answer_falls_back_to_who_may(
     app_session: AppSessionFactory, pushes: list[Any]
 ) -> None:
     w = await _world(app_session)
     for who in (w.viewer, w.outsider, w.seatless):
+        pushes.clear()
         async with app_session(w.tenant) as db:
             subject = (await db.get(m.OrgMember, who)).subject  # type: ignore[union-attr]
         await _park(app_session, w, {"originating_operator": subject})
-    assert pushes == []
-    assert await _rows(app_session, w, "clarification.created") == []
+        # Never to the one who may not answer; never undelivered.
+        assert sorted(mid for mid, _ in pushes) == sorted([w.approver, w.boss])
 
 
 async def test_a_question_with_no_person_goes_to_those_who_may_answer_it(
@@ -346,3 +347,68 @@ async def test_a_question_push_follows_the_members_setting(
         )
     await _park(app_session, w, {})
     assert [mid for mid, _ in pushes] == [w.boss]
+
+
+class _Messenger:
+    channel_id = "telegram"
+
+    def __init__(self) -> None:
+        self.told: list[str] = []
+
+    def capabilities(self) -> Any:
+        from oc8.channels.notice import ChannelCapabilities
+
+        return ChannelCapabilities(max_classification="internal")
+
+    async def deliver(self, notice: Any, *, external_id: str) -> str | None:
+        self.told.append(external_id)
+        return None
+
+
+async def test_a_new_approval_sends_one_messenger_message_and_the_toggle_governs_it(
+    app_session: AppSessionFactory, pushes: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.channels import dispatch
+
+    w = await _world(app_session)
+    chan = _Messenger()
+    generic: list[Any] = []
+
+    async def _say(*args: Any, **kwargs: Any) -> None:
+        generic.append(args)
+
+    monkeypatch.setattr(dispatch, "tell_sender_gated", _say)
+    async with app_session(w.tenant) as db:
+        for mid, ext in ((w.approver, "ext-approver"), (w.boss, "ext-boss")):
+            db.add(
+                m.ApprovalChannelBinding(
+                    tenant_id=w.tenant,
+                    channel="telegram",
+                    user_id=uuid.uuid4(),
+                    member_id=mid,
+                    external_id=ext,
+                )
+            )
+        db.add(
+            m.MemberNotificationSetting(
+                tenant_id=w.tenant,
+                member_id=w.boss,
+                kind="approval.created",
+                messenger_enabled=False,
+            )
+        )
+    async with app_session(w.tenant) as db:
+        approval = await raise_approval(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            action_type="tool_send",
+            title="Angebot",
+            detail="x",
+        )
+        # The interactive announcement, as `_announce` sends it.
+        await dispatch.announce(db, approval, channels={"telegram": chan})
+    await _drain()
+    # Exactly the one who kept messenger on, once -- and no generic line.
+    assert chan.told == ["ext-approver"]
+    assert generic == []

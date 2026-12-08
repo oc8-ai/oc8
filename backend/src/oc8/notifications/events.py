@@ -393,14 +393,14 @@ async def clarification_addressees(
     from oc8.workspace.queue import may_answer_clarification
 
     person = (await resolve_acting_person(db, run)).member_id
-    found: list[uuid.UUID] = []
+    answerers: list[uuid.UUID] = []
     for member in await _live_members(db, run.tenant_id):
-        if person is not None and member.id != person:
-            continue
         scope = await scope_for_member(db, member, token_role=member.last_token_role)
         if await may_answer_clarification(db, agent_id=agent_id, scope=scope):
-            found.append(member.id)
-    return found
+            answerers.append(member.id)
+    # The person the run acts for, when they may answer; otherwise everybody
+    # who may, so a question is never left undelivered.
+    return [person] if person in answerers else answerers
 
 
 async def on_clarification_created(
