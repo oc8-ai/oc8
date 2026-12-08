@@ -1,7 +1,16 @@
 // The Copilot as a phone chat (390 x 844): the composer stays on screen above
 // the tab bar, the chat list opens from the chat header and closes on a pick,
 // and nothing makes the page scroll sideways.
-import { CHATS, expect, scrollsSideways, signedInWithMockApi, test } from "./mobile-harness";
+import type { Page } from "@playwright/test";
+
+import {
+  CHATS,
+  defaultFixtures,
+  expect,
+  scrollsSideways,
+  signedInWithMockApi,
+  test,
+} from "./mobile-harness";
 
 test.beforeEach(async ({ page }) => {
   await signedInWithMockApi(page);
@@ -90,5 +99,61 @@ test("nothing scrolls sideways", async ({ page }) => {
   // A chat with a long link, a long code line and a wide table.
   await page.goto(`/copilot?session=${CHATS[0].id}`);
   await expect(page.getByText("INV/2026/00042")).toBeVisible();
+  expect(await scrollsSideways(page)).toBe(false);
+});
+
+// An answer that is being written: the chat's session lists an active run, and
+// the run takes messages, so the composer offers Steer now / Send after. (The
+// answer itself streams over a WebSocket the harness does not serve; the busy
+// composer needs only the run being active.)
+const RUN_ID = "00000000-0000-4000-8000-0000000000d1";
+async function openBusyChat(page: Page) {
+  const session = defaultFixtures()["/chat/sessions/*"] as (u: URL) => object;
+  await signedInWithMockApi(page, {
+    "/chat/sessions/*": (url: URL) => ({
+      ...session(url),
+      activeRuns: [{ runId: RUN_ID, replyToId: null, state: "running" }],
+    }),
+    "/chat/audio/capabilities": { speechToText: true },
+    "/runs/*/steering": { mayWrite: true, acceptsInputs: true, inputs: [] },
+  });
+  await page.goto(`/copilot?session=${CHATS[1].id}`);
+}
+
+test("the dictation and send controls keep their place while the Copilot answers", async ({
+  page,
+}) => {
+  await signedInWithMockApi(page, { "/chat/audio/capabilities": { speechToText: true } });
+  await page.goto(`/copilot?session=${CHATS[1].id}`);
+  const dictate = page.getByRole("button", { name: "Dictate a message" });
+  const slot = page.getByTestId("composer-send-slot");
+  await expect(dictate).toBeVisible();
+  const idle = { dictate: (await dictate.boundingBox())!, slot: (await slot.boundingBox())! };
+  expect(idle.slot.width).toBeGreaterThanOrEqual(43.5);
+
+  // The same chat with an answer running.
+  await openBusyChat(page);
+  await expect(page.getByRole("button", { name: "Stop the answer" })).toBeVisible();
+  const row = slot.locator("..");
+  const sameSpot = async () => {
+    const d = (await dictate.boundingBox())!;
+    const sl = (await slot.boundingBox())!;
+    expect(Math.abs(d.x - idle.dictate.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(sl.x - idle.slot.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(sl.width - idle.slot.width)).toBeLessThanOrEqual(1);
+    expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  };
+  await sameSpot(); // Stop
+
+  // Text typed: the one icon with the menu, in the same place.
+  await page.getByRole("textbox", { name: "Message" }).fill("and then April");
+  const menu = page.getByRole("button", { name: "Send while it answers" });
+  await expect(menu).toBeVisible();
+  await sameSpot();
+  await menu.click();
+  await expect(page.getByRole("menuitem", { name: /Steer now/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Send after/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Stop the answer" })).toBeVisible();
+  await sameSpot();
   expect(await scrollsSideways(page)).toBe(false);
 });

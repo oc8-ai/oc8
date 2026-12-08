@@ -6509,6 +6509,9 @@ msgstr ""
 msgid "Send this message?"
 msgstr ""
 
+msgid "Send while it answers"
+msgstr ""
+
 msgid "Sending…"
 msgstr ""
 

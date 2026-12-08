@@ -49,6 +49,8 @@ import type { ReasoningLevel } from "@/lib/reasoning-levels";
 import { cn } from "@/lib/utils";
 
 import { kindIcon, kindLabel } from "./context-icons";
+import { sendSlotControl } from "./composer-send-slot";
+import { SendMenu } from "./send-menu";
 import { ModelPicker } from "./model-picker";
 import { EffortPicker } from "./effort-picker";
 import { PlusMenu, type PlusMenuItem } from "./plus-menu";
@@ -139,9 +141,17 @@ function maxMb(): number {
 const ICON_BUTTON =
   "grid size-11 place-items-center sm:size-9 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
-// The two labelled sends while an answer runs: 44 px tall on touch screens.
-const TEXT_BUTTON =
-  "inline-flex h-11 shrink-0 items-center rounded-md px-3 text-xs font-medium sm:h-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+// One control of the send/stop slot: all sit on the same spot, the active one
+// is shown and the rest fade out (no fade for people who ask for none).
+function slotLayer(active: boolean): string {
+  return cn(
+    "absolute inset-0 transition-opacity duration-150 motion-reduce:transition-none",
+    active ? "opacity-100" : "pointer-events-none opacity-0",
+  );
+}
+function layerState(active: boolean) {
+  return { inert: !active, "aria-hidden": !active || undefined };
+}
 
 export function Composer(props: ComposerProps) {
   const t = useT();
@@ -537,6 +547,13 @@ export function Composer(props: ComposerProps) {
   }
 
   const canSend = !!props.draft.trim() && !props.disabled && uploading === 0;
+  const slot = sendSlotControl({
+    busy: props.busy,
+    disabled: readOnly,
+    canSend,
+    canQueue: !!props.onSendAfter,
+    sendWhileBusy: !!props.sendWhileBusy,
+  });
   const chips = attachments.length > 0 || refs.length > 0 || uploading > 0;
 
   return (
@@ -688,74 +705,86 @@ export function Composer(props: ComposerProps) {
                 <Action {...slotProps} />
               </SlotBoundary>
             ))}
-          {props.busy && !props.disabled && (
-            // Never the default action: Enter sends (or does nothing), and
-            // only a click or Esc stops.
-            <button
-              type="button"
-              onClick={props.onStop}
-              aria-label={t("Stop the answer", "Antwort stoppen")}
-              className={cn(ICON_BUTTON, "bg-foreground text-background")}
-            >
-              <Square className="size-3.5" aria-hidden />
-            </button>
-          )}
-          {props.busy && props.onSendAfter && !props.disabled ? (
-            // Two sends while the answer runs (spec §5.5): never a plain one.
-            <>
-              {props.sendWhileBusy && (
-                <button
-                  type="button"
-                  onClick={() => submit(false)}
-                  disabled={!canSend}
-                  title={t(
-                    "Goes to the running answer before its next step",
-                    "Geht vor dem nächsten Schritt an die laufende Antwort",
-                  )}
-                  className={cn(
-                    TEXT_BUTTON,
-                    canSend
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-muted text-muted-foreground",
-                  )}
-                >
-                  {t("Steer now", "Jetzt einlenken")}
-                </button>
-              )}
+          {/* One fixed-size slot for Stop and the send, so the buttons before
+              it never move when an answer starts or ends; what is not
+              offered fades out in place (inert: no focus, no taps). */}
+          <div className="relative size-11 shrink-0 sm:size-9" data-testid="composer-send-slot">
+            <div className={slotLayer(slot === "stop")} {...layerState(slot === "stop")}>
+              {/* Never the default action: Enter sends (or does nothing), and
+                  only a click or Esc stops. */}
               <button
                 type="button"
-                onClick={() => submit(true)}
+                onClick={props.onStop}
+                aria-label={t("Stop the answer", "Antwort stoppen")}
+                className={cn(ICON_BUTTON, "bg-foreground text-background")}
+              >
+                <Square className="size-3.5" aria-hidden />
+              </button>
+            </div>
+            <div
+              className={slotLayer(slot === "send" || slot === "after")}
+              {...layerState(slot === "send" || slot === "after")}
+            >
+              <button
+                type="button"
+                onClick={() => submit(slot === "after")}
                 disabled={!canSend}
-                title={t(
-                  "Becomes the next message when the answer is done",
-                  "Wird die nächste Nachricht, wenn die Antwort fertig ist",
-                )}
+                aria-label={
+                  slot === "after"
+                    ? t("Send after", "Danach senden")
+                    : (props.sendLabel ?? t("Send", "Senden"))
+                }
+                title={
+                  slot === "after"
+                    ? t(
+                        "Becomes the next message when the answer is done",
+                        "Wird die nächste Nachricht, wenn die Antwort fertig ist",
+                      )
+                    : undefined
+                }
                 className={cn(
-                  TEXT_BUTTON,
-                  !canSend
-                    ? "bg-muted text-muted-foreground"
-                    : props.sendWhileBusy
-                      ? "border border-border text-foreground hover:bg-muted"
-                      : "bg-primary text-primary-foreground",
+                  ICON_BUTTON,
+                  canSend ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
                 )}
               >
-                {t("Send after", "Danach senden")}
+                <ArrowUp className="size-4" aria-hidden />
               </button>
-            </>
-          ) : props.busy && !props.sendWhileBusy ? null : (
-            <button
-              type="button"
-              onClick={() => submit()}
-              disabled={!canSend}
-              aria-label={props.sendLabel ?? t("Send", "Senden")}
-              className={cn(
-                ICON_BUTTON,
-                canSend ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
-              )}
-            >
-              <ArrowUp className="size-4" aria-hidden />
-            </button>
-          )}
+            </div>
+            <div className={slotLayer(slot === "menu")} {...layerState(slot === "menu")}>
+              <SendMenu
+                label={t("Send while it answers", "Senden, während es antwortet")}
+                menuLabel={t("Send", "Senden")}
+                className={cn(ICON_BUTTON, "bg-primary text-primary-foreground")}
+                items={[
+                  {
+                    id: "steer",
+                    label: t("Steer now", "Jetzt einlenken"),
+                    hint: t(
+                      "Goes to the running answer before its next step",
+                      "Geht vor dem nächsten Schritt an die laufende Antwort",
+                    ),
+                    onSelect: () => submit(false),
+                  },
+                  {
+                    id: "after",
+                    label: t("Send after", "Danach senden"),
+                    hint: t(
+                      "Becomes the next message when the answer is done",
+                      "Wird die nächste Nachricht, wenn die Antwort fertig ist",
+                    ),
+                    onSelect: () => submit(true),
+                  },
+                  {
+                    id: "stop",
+                    label: t("Stop the answer", "Antwort stoppen"),
+                    onSelect: props.onStop,
+                  },
+                ]}
+              >
+                <ArrowUp className="size-4" aria-hidden />
+              </SendMenu>
+            </div>
+          </div>
         </div>
       </div>
       {props.textOnlyHint && (

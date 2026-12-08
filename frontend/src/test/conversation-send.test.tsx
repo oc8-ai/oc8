@@ -360,15 +360,32 @@ describe("writing to the own running answer (Ruling 52)", () => {
     };
   }
 
-  it('while an answer runs the composer shows "Steer now" and "Send after" and no plain send', () => {
+  /** The send while an answer runs is one icon with a menu (Steer now, Send
+   *  after, Stop); opens it and picks `name`. */
+  function chooseSend(name: RegExp) {
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+  }
+
+  it('while an answer runs the composer offers Stop, and "Steer now" and "Send after" once there is text', () => {
     steering.value = { mayWrite: true, acceptsInputs: true, inputs: [] };
     mount("s");
-    const steer = screen.getByRole("button", { name: "Steer now" });
-    const after = screen.getByRole("button", { name: "Send after" });
-    expect(steer).toHaveAttribute("title", "Goes to the running answer before its next step");
-    expect(after).toHaveAttribute("title", "Becomes the next message when the answer is done");
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    // One slot: Stop while nothing is typed ...
     expect(screen.getByRole("button", { name: "Stop the answer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    // ... the menu with both sends once there is.
+    fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
+      target: { value: "then April" },
+    });
+    expect(screen.queryByRole("button", { name: "Stop the answer" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    const steer = screen.getByRole("menuitem", { name: /Steer now/ });
+    const after = screen.getByRole("menuitem", { name: /Send after/ });
+    expect(steer).toHaveTextContent("Goes to the running answer before its next step");
+    expect(after).toHaveTextContent("Becomes the next message when the answer is done");
+    expect(screen.getByRole("menuitem", { name: "Stop the answer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     // Only the run being steered is asked for its steering state.
     expect(new Set(steering.asked.filter(Boolean))).toEqual(new Set(["r1"]));
   });
@@ -379,7 +396,7 @@ describe("writing to the own running answer (Ruling 52)", () => {
     mount("s");
     const box = screen.getByRole("textbox", { name: /Message/ });
     fireEvent.change(box, { target: { value: "only March" } });
-    fireEvent.click(screen.getByRole("button", { name: "Steer now" }));
+    chooseSend(/Steer now/);
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith("/runs/r1/inputs", {
         text: "only March",
@@ -407,7 +424,7 @@ describe("writing to the own running answer (Ruling 52)", () => {
     mount("s");
     const box = screen.getByRole("textbox", { name: /Message/ });
     fireEvent.change(box, { target: { value: "then April" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send after" }));
+    chooseSend(/Send after/);
     await waitFor(() =>
       expect(post).toHaveBeenCalledWith("/runs/r1/inputs", {
         text: "then April",
@@ -428,7 +445,7 @@ describe("writing to the own running answer (Ruling 52)", () => {
     mount("s");
     const box = screen.getByRole("textbox", { name: /Message/ });
     fireEvent.change(box, { target: { value: "then April" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send after" }));
+    chooseSend(/Send after/);
     await waitFor(() =>
       expect(send).toHaveBeenCalledWith({
         message: "then April",
@@ -443,10 +460,17 @@ describe("writing to the own running answer (Ruling 52)", () => {
     steering.value = { mayWrite: true, acceptsInputs: false, inputs: [] };
     const post = vi.spyOn(api, "post").mockResolvedValue(input({ delivery: "next_turn" }));
     mount("s");
-    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop the answer" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
+      target: { value: "then" },
+    });
+    // The one choice needs no menu.
+    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByRole("button", { name: "Send after" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop the answer" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
+      target: { value: "" },
+    });
     // Enter takes "Send after" when there is no "Steer now".
     type("then April");
     await waitFor(() =>
@@ -593,8 +617,12 @@ describe("writing to the own running answer (Ruling 52)", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByText("Goes to the running answer")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop the answer" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: /Message/ }), {
+      target: { value: "x" },
+    });
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send while it answers" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send after" })).toBeNull();
     const box = type("only March");
     await waitFor(() =>

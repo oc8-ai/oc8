@@ -25,6 +25,7 @@ import { useAgent } from "@/lib/hooks-agent-detail";
 import { useGovernance, useMayManageAgent } from "@/lib/governance-hooks";
 import { sourcesOf, useChatMessages, type RunActivityDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 import { ActionButton } from "./action-button";
 import { liveArtifactsId } from "./artifacts/context";
@@ -284,9 +285,18 @@ export function AssistantTurn({
       {message && <MessageParts message={message} renderers={partRenderers} />}
       {!editionSources && <Sources sources={sources} highlighted={highlighted} />}
       {footer}
-      {!live && (message || total > 1) && (
-        <div className="flex items-center gap-1">
-          {total > 1 && (
+      {/* Here from the first word, at its final height and unseen, so the
+          buttons fading in when the answer ends move nothing under it. */}
+      {(showingLive || message || total > 1) && (
+        <div
+          data-testid="turn-actions"
+          aria-hidden={live || undefined}
+          className={cn(
+            "flex min-h-9 flex-wrap items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
+            live ? "pointer-events-none opacity-0" : "opacity-100",
+          )}
+        >
+          {!live && total > 1 && (
             <span className="inline-flex items-center gap-0.5 text-xs text-muted-foreground">
               <ActionButton
                 label={t("Previous answer", "Vorherige Antwort")}
@@ -305,7 +315,7 @@ export function AssistantTurn({
               </ActionButton>
             </span>
           )}
-          {message && (
+          {!live && message && (
             <>
               <ActionButton
                 label={copied ? t("Copied", "Kopiert") : t("Copy answer", "Antwort kopieren")}
@@ -357,7 +367,7 @@ export function AssistantTurn({
               )}
             </>
           )}
-          {message && (
+          {!live && message && (
             <MessageActions message={message} sessionId={sessionId} readOnly={readOnly} />
           )}
         </div>

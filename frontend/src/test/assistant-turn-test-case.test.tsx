@@ -166,3 +166,42 @@ describe("Use as test case", () => {
     expect(document.body.contains(dialog)).toBe(true);
   });
 });
+
+describe("The row of buttons under an answer", () => {
+  it("is there while the answer is written, unseen and at its final height, and shown after", () => {
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurn
+          sessionId="s"
+          turn={{ kind: "assistant", key: "a", replyToId: "u1", variants: [], liveRunId: "r2" }}
+          run={{ id: "r2", agentId: "ag-1", state: "running", steps: 0, toolCalls: [] } as never}
+        />
+      </QueryClientProvider>,
+    );
+    const live = screen.getByTestId("turn-actions");
+    expect(live).toHaveAttribute("aria-hidden", "true");
+    expect(live.className).toMatch(/\bopacity-0\b/);
+    expect(live.className).toMatch(/\bmin-h-9\b/);
+    expect(live.className).toMatch(/\bflex-wrap\b/);
+    expect(screen.queryByRole("button", { name: "Copy answer" })).toBeNull();
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurn
+          sessionId="s"
+          turn={{
+            kind: "assistant",
+            key: "a",
+            replyToId: "u1",
+            variants: [message],
+            liveRunId: null,
+          }}
+        />
+      </QueryClientProvider>,
+    );
+    const done = screen.getByTestId("turn-actions");
+    expect(done).not.toHaveAttribute("aria-hidden");
+    expect(done.className).toMatch(/\bopacity-100\b/);
+    expect(done.className).toMatch(/motion-reduce:transition-none/);
+    expect(screen.getByRole("button", { name: "Copy answer" })).toBeInTheDocument();
+  });
+});
