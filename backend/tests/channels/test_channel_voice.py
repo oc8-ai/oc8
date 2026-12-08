@@ -825,3 +825,58 @@ async def test_a_voice_message_without_a_message_id_is_warned_about(
         )
     assert "no external_message_id" in caplog.text
     await _queued()
+
+
+async def test_a_cancelled_job_is_told_on_recovery_once(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    """A deploy or SIGTERM cancels the job mid-way: it is not marked done,
+    so the reclaim tells the sender FAILED, exactly once, without fetching
+    or transcribing again."""
+    import asyncio
+
+    from oc8.channels.voice_job import FAILED, run_channel_voice
+
+    server = _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    impl.fetch_audio.side_effect = asyncio.CancelledError()
+    channel_of(impl)
+
+    await _inbound(app_session, tenant, impl, _voice(1))
+    (message,) = await _queued()
+    with pytest.raises(asyncio.CancelledError):
+        await run_channel_voice(message)
+    assert _said(impl) == []
+
+    reclaimed = {**message, "redelivered": True}
+    await run_channel_voice(reclaimed)
+    await run_channel_voice(reclaimed)
+
+    impl.fetch_audio.assert_awaited_once()
+    assert server.requests == []
+    assert _said(impl) == [FAILED]
+
+
+async def test_a_failure_before_the_transcription_is_told(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
+) -> None:
+    """The channel is resolved first, so even a failing activity check is
+    told."""
+    from oc8.channels.voice_job import FAILED
+
+    tenant = await _speech_tenant(app_session)
+    await _bound_member(app_session, tenant)
+    impl = VoiceChannel()
+    channel_of(impl)
+    await _inbound(app_session, tenant, impl, _voice(1))
+
+    async def broken(_tenant: uuid.UUID) -> bool:
+        raise RuntimeError("gate down")
+
+    monkeypatch.setattr("oc8.channels.voice_job.tenant_may_run", broken)
+    assert await _run_jobs() == 1
+
+    impl.fetch_audio.assert_not_awaited()
+    assert _said(impl) == [FAILED]

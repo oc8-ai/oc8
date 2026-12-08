@@ -36,6 +36,7 @@ and the transcription's is released for the call (`release_db`).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import uuid
 from typing import Any, Final
@@ -233,8 +234,9 @@ async def run_channel_voice(message: RunMessage) -> None:
 
     At most once: a job already claimed never transcribes again. Never in
     silence either: whatever fails after the claim is told (`FAILED`), and
-    the record is marked `done` however the job ends. A reclaimed entry whose
-    job was claimed but never done (its worker died) tells the sender
+    the record is marked `done` once the job ended or its failure was told.
+    Not on cancellation (a deploy, SIGTERM): that job stays undone, and the
+    reclaimed entry, like that of a worker that died, tells the sender
     `FAILED` once (`told`) and does nothing else."""
     job_id = message["run_id"]
     record = await _claim(job_id)
@@ -248,27 +250,32 @@ async def run_channel_voice(message: RunMessage) -> None:
     channel, external_id = record["channel"], record["external_id"]
     seen: dict[str, Any] = {}
     try:
+        seen["impl"] = await _channel(tenant_id, channel)
         if not await tenant_may_run(tenant_id):
             logger.info("voice job skipped: organisation %s is not active", tenant_id)
-            impl = await _channel(tenant_id, channel)
-            if impl is not None:
-                await tell_sender(impl, external_id, UNAVAILABLE)
-            return
-        await _transcribe_and_continue(
-            tenant_id=tenant_id,
-            channel=channel,
-            external_id=external_id,
-            external_message_id=record["external_message_id"],
-            ref=_ref(record),
-            seen=seen,
-        )
+            if seen["impl"] is not None:
+                await tell_sender(seen["impl"], external_id, UNAVAILABLE)
+        else:
+            await _transcribe_and_continue(
+                tenant_id=tenant_id,
+                channel=channel,
+                external_id=external_id,
+                external_message_id=record["external_message_id"],
+                ref=_ref(record),
+                impl=seen["impl"],
+            )
     except Exception as exc:
         # Only the type: an exception's text can carry the transcript or a URL.
         logger.warning("voice job on %s failed: %s", channel, type(exc).__name__)
-        if seen.get("impl") is not None:
-            await tell_sender(seen["impl"], external_id, FAILED)
-    finally:
-        await _mark_done(job_id)
+        impl = seen.get("impl")
+        if impl is None:
+            with contextlib.suppress(Exception):
+                impl = await _channel(tenant_id, channel)
+        if impl is not None:
+            await tell_sender(impl, external_id, FAILED)
+    # After the job or its told failure only -- never in a `finally`: a
+    # cancelled job must stay undone, so its reclaim tells the sender.
+    await _mark_done(job_id)
 
 
 async def _mark_done(job_id: str) -> None:
@@ -302,19 +309,17 @@ async def _transcribe_and_continue(
     external_id: str,
     external_message_id: str,
     ref: ChannelAudioRef,
-    seen: dict[str, Any],
+    impl: Any,
 ) -> None:
     from oc8.agent.assistant import get_or_create_assistant
     from oc8.copilot.redaction import carries_secret_value
     from oc8.runtime.clarification import SECRET_REFUSAL
 
+    fetch = getattr(impl, "fetch_audio", None) if impl is not None else None
+    if fetch is None:
+        logger.info("voice job dropped: channel %s cannot fetch audio any more", channel)
+        return
     async with tenant_session(tenant_id) as db:
-        impl: Any = (await channels_for_tenant(db, tenant_id=tenant_id)).get(channel)
-        fetch = getattr(impl, "fetch_audio", None) if impl is not None else None
-        if fetch is None:
-            logger.info("voice job dropped: channel %s cannot fetch audio any more", channel)
-            return
-        seen["impl"] = impl
         member = await authorized_member(
             db, impl, tenant_id=tenant_id, channel=channel, external_id=external_id
         )
