@@ -82,10 +82,12 @@ vi.mock("@/components/copilot-dock", () => ({
   CopilotDock: () => <div data-testid="copilot-dock" />,
 }));
 vi.mock("@/components/inbox-sheets", () => ({
-  NotificationsSheet: () => null,
+  NotificationsSheet: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="notifications-sheet" /> : null,
   OPEN_NOTIFICATIONS_EVENT: "oc8:open-notifications",
 }));
 
+import { api } from "@/lib/api";
 import { AppShell } from "@/components/app-shell";
 import { EditionCompositionProvider } from "@/edition/composition";
 import { LanguageProvider } from "@/lib/i18n";
@@ -408,6 +410,38 @@ describe("AppShell header on phones", () => {
     expect(footer.getByRole("button", { name: /light mode|dark mode/i })).toBeInTheDocument();
     expect(footer.getByRole("button", { name: "Change language" })).toBeInTheDocument();
     expect(footer.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  });
+
+  it("opens the notifications sheet from the drawer footer, with the unread count", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (path: string) =>
+      path.startsWith("/notifications/unread-count")
+        ? ({ count: 4 } as never)
+        : ({ items: [] } as never),
+    );
+    m.pathname = "/copilot";
+    renderShell();
+    expect(screen.queryByTestId("notifications-sheet")).not.toBeInTheDocument();
+    fireEvent.click(menuButton()!);
+    const drawer = await screen.findByRole("dialog");
+    const entry = within(within(drawer).getByTestId("drawer-footer")).getByRole("button", {
+      name: /Notifications/,
+    });
+    await waitFor(() => expect(entry).toHaveTextContent("4"));
+    fireEvent.click(entry);
+    expect(await screen.findByTestId("notifications-sheet")).toBeInTheDocument();
+  });
+
+  it("opens the same sheet from the one header bell, badged with the unread count", async () => {
+    vi.spyOn(api, "get").mockImplementation(async (path: string) =>
+      path.startsWith("/notifications/unread-count")
+        ? ({ count: 3 } as never)
+        : ({ items: [] } as never),
+    );
+    renderShell();
+    const [bell] = bells();
+    await waitFor(() => expect(bell).toHaveTextContent("3"));
+    fireEvent.click(bell);
+    expect(await screen.findByTestId("notifications-sheet")).toBeInTheDocument();
   });
 
   it("toggles the theme from the drawer footer", async () => {

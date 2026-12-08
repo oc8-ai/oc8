@@ -1,4 +1,5 @@
 import { NotificationBell } from "@/components/notification-bell";
+import { useUnreadCount } from "@/lib/notifications-api";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
@@ -976,6 +977,7 @@ export function AppShell() {
   const fillsHeight = pathname === "/copilot" || pathname === "/approvals";
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const { data: unreadNotifications = 0 } = useUnreadCount();
   const [workOpen, setWorkOpen] = useState(false);
 
   // The phone header on /copilot is this header (see CopilotPhoneHeader).
@@ -1214,13 +1216,13 @@ export function AppShell() {
                       <button
                         type="button"
                         onClick={() => setNotifOpen(true)}
-                        aria-label={t("Alerts", "Benachrichtigungen")}
+                        aria-label={t("Notifications", "Benachrichtigungen")}
                         className="relative grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border bg-panel text-muted-foreground transition hover:text-foreground"
                       >
                         <Bell className="h-4 w-4" />
-                        {notifCount > 0 && (
-                          <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[color:var(--status-warning)] px-1 text-[10px] font-semibold text-black">
-                            {notifCount}
+                        {unreadNotifications > 0 && (
+                          <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                            {unreadNotifications > 9 ? "9+" : unreadNotifications}
                           </span>
                         )}
                       </button>
@@ -1417,6 +1419,24 @@ export function AppShell() {
                       </span>
                     </span>
                   </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNavOpen(false);
+                      setNotifOpen(true);
+                    }}
+                    className="flex h-10 items-center gap-2 rounded-md border border-border bg-panel px-3 text-sm text-muted-foreground transition hover:text-foreground"
+                  >
+                    <Bell className="h-4 w-4 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {t("Notifications", "Benachrichtigungen")}
+                    </span>
+                    {unreadNotifications > 0 && (
+                      <span className="grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                        {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                      </span>
+                    )}
+                  </button>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
