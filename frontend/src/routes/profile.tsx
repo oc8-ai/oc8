@@ -2,7 +2,17 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Check, Copy, Link2, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Panel } from "@/components/app-shell";
+import { Panel, revokePushOnSignOut } from "@/components/app-shell";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { NotificationSettings } from "@/components/notification-settings";
 import { ApiKeysPanel } from "@/components/api-keys-panel";
 import { PersonalAssistantsPanel } from "@/components/personal-assistants-panel";
@@ -18,7 +28,16 @@ import { allowRuleLabel } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
 import { removePasskey, removeSecondFactor, renamePasskey, type TwoFactorMethod } from "@/lib/totp";
 import { methodLabel } from "@/lib/two-factor";
-import { API_URL, api, getToken, hasCommunitySession, logoutCommunity, logoutDev } from "@/lib/api";
+import {
+  API_URL,
+  ApiError,
+  api,
+  getToken,
+  hasCommunitySession,
+  logoutCommunity,
+  logoutDev,
+  revokeAllSessions,
+} from "@/lib/api";
 import {
   useAuth,
   useAuthConfig,
@@ -351,12 +370,104 @@ export function ProfilePage() {
         </div>
       </Panel>
       <TwoFactorPanel />
+      <SignOutEverywherePanel />
       <ApiKeysPanel />
       <PersonalAssistantsPanel />
       <ApprovalChannelsPanel />
       <ToolAllowRulesPanel />
       <EditionProfileSections />
     </div>
+  );
+}
+
+/** "Sign out on all devices": ends every remembered session of the caller,
+ *  then this one. Only where the instance keeps sessions itself; an identity
+ *  provider that does (Keycloak) answers 404 and the panel goes away. */
+function SignOutEverywherePanel() {
+  const t = useT();
+  const { data: authConfig } = useAuthConfig();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  if (authConfig?.mode !== "community" || authConfig.memberInvites === "external" || unavailable) {
+    return null;
+  }
+
+  async function signOutEverywhere() {
+    setBusy(true);
+    try {
+      await revokeAllSessions();
+    } catch (err) {
+      setBusy(false);
+      if (err instanceof ApiError && err.status === 404) {
+        setUnavailable(true);
+        return;
+      }
+      toast.error(
+        t(
+          "Could not sign you out on all devices.",
+          "Abmelden auf allen Geräten hat nicht geklappt.",
+        ),
+        { description: err instanceof Error ? err.message : String(err) },
+      );
+      return;
+    }
+    await revokePushOnSignOut();
+    if (hasCommunitySession()) {
+      // Owns its own reload/SSO-redirect -- see its doc comment in api.ts.
+      await logoutCommunity();
+    } else {
+      logoutDev();
+      window.location.reload();
+    }
+  }
+
+  return (
+    <Panel className="p-4">
+      <h2 className="mb-1 text-sm font-semibold text-foreground">
+        {t("Signed-in devices", "Angemeldete Geräte")}
+      </h2>
+      <p className="mb-3 text-xs text-muted-foreground">
+        {t(
+          "Devices you stay signed in on remember you. Sign out everywhere to end all of them, including this one.",
+          "Geräte, auf denen du angemeldet bleibst, erkennen dich wieder. Melde dich überall ab, um alle zu beenden, auch dieses.",
+        )}
+      </p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setConfirming(true)}
+        className="h-8 rounded-md border border-destructive/40 px-3 text-xs font-medium text-destructive transition hover:bg-destructive/10 disabled:opacity-50"
+      >
+        {t("Sign out on all devices", "Auf allen Geräten abmelden")}
+      </button>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("Sign out on all devices?", "Auf allen Geräten abmelden?")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                "You will be signed out here and everywhere else, and have to sign in again on each device.",
+                "Du wirst hier und überall sonst abgemeldet und musst dich auf jedem Gerät neu anmelden.",
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("Cancel", "Abbrechen")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirming(false);
+                void signOutEverywhere();
+              }}
+            >
+              {t("Sign out everywhere", "Überall abmelden")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Panel>
   );
 }
 

@@ -16,7 +16,12 @@ import { AppShell } from "../components/app-shell";
 import { Toaster } from "../components/ui/sonner";
 import { LanguageProvider, useT } from "../lib/i18n";
 import { LiveUpdatesProvider } from "../lib/live/provider";
-import { hasDevSession, hasCommunitySession } from "../lib/api";
+import {
+  hasDevSession,
+  hasCommunitySession,
+  needsSessionRestore,
+  restoreSession,
+} from "../lib/api";
 import { DevSignIn } from "../components/dev-sign-in";
 import { listenForWorkerNavigation, registerAppWorker } from "../lib/app-worker";
 import { THEME_COLORS } from "../lib/theme-color";
@@ -82,7 +87,7 @@ function isEditionBareRoute(pathname: string): boolean {
   return editionBareRoutes.has(pathname);
 }
 
-function AuthGate({ children }: { children: ReactNode }) {
+export function AuthGate({ children }: { children: ReactNode }) {
   const t = useT();
   // `hydrated` starts false on BOTH the server and the first client render, so the
   // first paint always renders children -> no hydration mismatch. Only after mount
@@ -95,9 +100,21 @@ function AuthGate({ children }: { children: ReactNode }) {
   // so `/login` can never flash the application shell while auth state resolves.
   const [hydrated, setHydrated] = useState(false);
   const [authMode, setAuthMode] = useState<"dev" | "community" | null>(null);
+  // True while the remember cookie is being swapped for an access token, so
+  // the sign-in is not shown (or redirected to) before that has been tried.
+  const [restoring, setRestoring] = useState(false);
 
   useEffect(() => {
     setHydrated(true);
+
+    // No usable access token at start (an installed app that was closed for a
+    // while): ask the remember cookie for one before showing the sign-in. After
+    // mount only -- the server renders no storage and makes no request. The
+    // public routes need no session, so they do not ask.
+    if (!GATE_PUBLIC_ROUTES.has(window.location.pathname) && needsSessionRestore()) {
+      setRestoring(true);
+      void restoreSession().finally(() => setRestoring(false));
+    }
 
     // Detect auth mode for Community routing
     if (typeof window !== "undefined") {
@@ -115,6 +132,14 @@ function AuthGate({ children }: { children: ReactNode }) {
   // `hasDevSession()`/`hasCommunitySession()` decide that second case,
   // replacing what used to be a silent auto-mint into org_admin on the first
   // API call.
+  if (hydrated && restoring) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+        {t("Signing in…", "Anmeldung…")}
+      </div>
+    );
+  }
+
   if (hydrated && !hasDevSession() && !hasCommunitySession()) {
     // `authMode` resolves asynchronously (a `/auth/config` fetch) -- while
     // it's still null, we don't yet know whether this is community or dev

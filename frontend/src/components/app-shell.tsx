@@ -74,7 +74,7 @@ import { useAgents, useApprovals, useClarifications, useStanding } from "@/lib/h
 import { useAssignedRoleName, useCallerCapabilities, useCan, useMay } from "@/lib/governance-hooks";
 import { syncThemeColor } from "@/lib/theme-color";
 import { useLang, useT } from "@/lib/i18n";
-import { hasCommunitySession, logoutCommunity, logoutDev } from "@/lib/api";
+import { hasCommunitySession, logoutCommunity, logoutDev, signOutOnServer } from "@/lib/api";
 import {
   getPushSubscriptionStatus,
   listenForPushSubscriptionChanges,
@@ -94,7 +94,7 @@ import { EditionSidebarFooter, EditionSidebarHeader } from "@/edition/slots";
  *  Never allowed to fail loudly, and awaited only via `.finally()` at the call
  *  site: an offline device, a stopped server, or a browser that refuses must
  *  not be able to trap someone in a session they asked to leave. */
-async function revokePushOnSignOut(): Promise<void> {
+export async function revokePushOnSignOut(): Promise<void> {
   try {
     const subscription = await getPushSubscriptionStatus();
     if (subscription) await unsubscribeFromPush(subscription);
@@ -1010,6 +1010,10 @@ export function AppShell() {
       // reloaded straight back into the same authenticated
       // session instead of actually signing out.
       if (hasCommunitySession()) {
+        // End this device's remembered session first: `/auth/logout` is a
+        // no-op, and with the cookie left behind the next start would just
+        // sign in again.
+        await signOutOnServer();
         // Owns its own reload/SSO-redirect -- see its doc
         // comment in api.ts. A reload here would race a pending
         // SSO redirect and silently cancel it.

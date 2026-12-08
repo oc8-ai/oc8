@@ -2087,6 +2087,9 @@ msgstr ""
 msgid "Could not set password."
 msgstr ""
 
+msgid "Could not sign you out on all devices."
+msgstr ""
+
 msgid "Could not skip setup"
 msgstr ""
 
@@ -2697,6 +2700,9 @@ msgid "Development only. Production instances are set up once through POST /auth
 msgstr ""
 
 msgid "Deviations"
+msgstr ""
+
+msgid "Devices you stay signed in on remember you. Sign out everywhere to end all of them, including this one."
 msgstr ""
 
 msgid "Diagram"
@@ -6770,6 +6776,15 @@ msgstr ""
 msgid "Sign out"
 msgstr ""
 
+msgid "Sign out everywhere"
+msgstr ""
+
+msgid "Sign out on all devices"
+msgstr ""
+
+msgid "Sign out on all devices?"
+msgstr ""
+
 msgid "Sign-in email"
 msgstr ""
 
@@ -6777,6 +6792,9 @@ msgid "Sign-in failed. Try again."
 msgstr ""
 
 msgid "Sign-in identity updated"
+msgstr ""
+
+msgid "Signed-in devices"
 msgstr ""
 
 msgid "Signing in…"
@@ -9045,6 +9063,9 @@ msgid "You may not write to this agent."
 msgstr ""
 
 msgid "You need access to knowledge to browse sources."
+msgstr ""
+
+msgid "You will be signed out here and everywhere else, and have to sign in again on each device."
 msgstr ""
 
 msgid "You're all caught up."
