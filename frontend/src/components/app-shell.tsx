@@ -640,8 +640,8 @@ export function AppShell() {
     else setUserCollapsed(false);
   }, [onWorkspace, setUserCollapsed]);
 
-  const { data: approvals = [] } = useApprovals("pending");
-  const { data: clarifications = [] } = useClarifications();
+  const { data: approvals = [], isSuccess: approvalsLoaded } = useApprovals("pending");
+  const { data: clarifications = [], isSuccess: clarificationsLoaded } = useClarifications();
   // Sidebar notification badge over every agent, not a paginated list view.
   const { data: agentsPage } = useAgents({ pageSize: 200 });
   const agents = agentsPage?.items ?? [];
@@ -649,6 +649,7 @@ export function AppShell() {
   // a count that only knew about approvals would send somebody past a question
   // an agent has been parked on for two hours.
   const workCount = approvals.length + clarifications.length;
+  const workCountReady = approvalsLoaded && clarificationsLoaded;
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
@@ -1372,6 +1373,7 @@ export function AppShell() {
           {showsTabBar && (
             <MobileTabBar
               workCount={workCount}
+              workCountReady={workCountReady}
               showsCopilot={showsNavTo("/copilot")}
               showsRuns={showsNavTo("/activity")}
             />

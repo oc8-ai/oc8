@@ -186,6 +186,19 @@ describe("MobileTabBar", () => {
     expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
   });
 
+  it("takes the badge baseline from the first loaded count", () => {
+    const bar = (n: number, ready: boolean) => (
+      <MobileNavContext.Provider value={{ openNav: vi.fn(), navOpen: false }}>
+        <MobileTabBar workCount={n} workCountReady={ready} showsCopilot showsRuns />
+      </MobileNavContext.Provider>
+    );
+    const view = render(bar(0, false));
+    view.rerender(bar(4, true));
+    expect(screen.getByTestId("tab-badge")).not.toHaveClass("badge-pop");
+    view.rerender(bar(5, true));
+    expect(screen.getByTestId("tab-badge")).toHaveClass("badge-pop");
+  });
+
   it("buzzes on a press of a tab, not when the current tab changes by itself", () => {
     const vibrate = vi.fn(() => true);
     vi.stubGlobal("navigator", { vibrate });

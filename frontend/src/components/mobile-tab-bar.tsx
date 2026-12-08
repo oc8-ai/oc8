@@ -19,15 +19,17 @@ const iconClass =
 const tapHaptic = () => haptic("tap");
 
 /** The Approvals count. It pops when the count rises, and only then. */
-function CountBadge({ count }: { count: number }) {
-  // Starts unset: the first value after load is not news.
+function CountBadge({ count, ready }: { count: number; ready: boolean }) {
+  // Starts unset and takes its baseline from the first value that is loaded:
+  // the count arriving after a cold start is not news.
   const previous = useRef<number | null>(null);
   const [pop, setPop] = useState({ key: 0, on: false });
   useEffect(() => {
+    if (!ready) return;
     const rose = previous.current !== null && count > previous.current;
     previous.current = count;
     setPop((p) => ({ key: rose ? p.key + 1 : p.key, on: rose }));
-  }, [count]);
+  }, [count, ready]);
   if (count <= 0) return null;
   return (
     <span
@@ -54,10 +56,14 @@ function TabIcon({ springing, children }: { springing: boolean; children: ReactN
  *  `showsRuns`), so no tab leads to a page the caller cannot use. */
 export function MobileTabBar({
   workCount,
+  workCountReady = true,
   showsCopilot,
   showsRuns,
 }: {
   workCount: number;
+  /** False until the approvals and questions have loaded: the count is not
+   *  yet real, so it sets no baseline for the badge pop. */
+  workCountReady?: boolean;
   showsCopilot: boolean;
   showsRuns: boolean;
 }) {
@@ -115,7 +121,7 @@ export function MobileTabBar({
           <TabIcon springing={sprung === "approvals" && active === "approvals"}>
             <ShieldCheck className="h-5 w-5" />
           </TabIcon>
-          <CountBadge count={workCount} />
+          <CountBadge count={workCount} ready={workCountReady} />
         </span>
         <span>{t("Approvals", "Freigaben")}</span>
       </Link>
