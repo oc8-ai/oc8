@@ -41,6 +41,16 @@ describe("useWebChoice", () => {
     expect(window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY)).toBe("1");
   });
 
+  it("shows a stored off on the very first client render", () => {
+    window.localStorage.setItem(WEB_CHOICE_STORAGE_KEY, "0");
+    const seen: boolean[] = [];
+    renderHook(() => {
+      const [on] = useWebChoice();
+      seen.push(on);
+    });
+    expect(seen[0]).toBe(false);
+  });
+
   it("renders the default on the server and never touches storage while rendering", () => {
     window.localStorage.setItem(WEB_CHOICE_STORAGE_KEY, "0");
     const read = vi.spyOn(Storage.prototype, "getItem");

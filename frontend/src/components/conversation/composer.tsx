@@ -564,10 +564,14 @@ export function Composer(props: ComposerProps) {
   useEffect(() => {
     if (!active) return;
     const onDown = (e: Event) => {
-      if (e !== pressEvent.current) {
-        clearTimeout(leaving.current);
-        setActive(false);
-      }
+      if (e === pressEvent.current) return;
+      // An earlier press inside must not shield the blur this one causes.
+      pressing.current = false;
+      // A scroll or a tap on something that takes no focus leaves the field
+      // focused, keyboard up: still in use.
+      if (card.current?.contains(document.activeElement)) return;
+      clearTimeout(leaving.current);
+      setActive(false);
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
@@ -638,6 +642,8 @@ export function Composer(props: ComposerProps) {
         onClick={(e) => {
           // The idle line is one big field: a tap anywhere on it types.
           if (expanded || (e.target as HTMLElement).closest("button")) return;
+          // Also where the field is focused already but the line folded.
+          setActive(true);
           textarea.current?.focus();
         }}
       >
@@ -726,13 +732,15 @@ export function Composer(props: ComposerProps) {
           className={cn(
             "edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-base outline-none md:text-sm placeholder:text-muted-foreground",
             // Room for the dictation and send buttons beside the line.
-            !expanded && "py-2 pr-24",
+            // The same line height in both states, so the text stays put.
+            isMobile && "py-2",
+            !expanded && "pr-24",
           )}
         />
         <div
           className={cn(
             "flex min-w-0 items-center gap-1",
-            !expanded && "absolute bottom-2 right-2",
+            !expanded && "composer-reveal absolute bottom-2 right-2",
           )}
         >
           {expanded && (

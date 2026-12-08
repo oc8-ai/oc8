@@ -172,6 +172,23 @@ describe("Composer on a phone", () => {
     expectControls(false);
   });
 
+  it("stays expanded on a press outside while the field keeps focus (scroll, iOS tap)", () => {
+    render(<Harness showModelPicker web={web} />);
+    box().focus();
+    fireEvent.focus(box());
+    fireEvent.pointerDown(document.body);
+    settle();
+    expectControls(true);
+  });
+
+  it("expands again on a click on the field when it is focused but folded", () => {
+    render(<Harness showModelPicker web={web} />);
+    box().focus(); // no synthetic focus event: the state never saw it
+    expectControls(false);
+    fireEvent.click(box());
+    expectControls(true);
+  });
+
   it("is expanded while a file waits to be sent", async () => {
     upload.mockResolvedValue({ id: "f1", filename: "a.pdf" });
     render(<Harness showModelPicker web={web} />);
