@@ -204,4 +204,45 @@ describe("The row of buttons under an answer", () => {
     expect(done.className).toMatch(/motion-reduce:transition-none/);
     expect(screen.getByRole("button", { name: "Copy answer" })).toBeInTheDocument();
   });
+
+  const runOf = (state: string) =>
+    ({ id: "r2", agentId: "ag-1", state, steps: 0, toolCalls: [] }) as never;
+  function turnAt(state: string, answered: boolean) {
+    return (
+      <QueryClientProvider client={new QueryClient()}>
+        <AssistantTurn
+          sessionId="s"
+          turn={{
+            kind: "assistant",
+            key: "a",
+            replyToId: "u1",
+            variants: answered ? [message] : [],
+            liveRunId: answered ? null : "r2",
+          }}
+          run={answered ? undefined : runOf(state)}
+        />
+      </QueryClientProvider>
+    );
+  }
+
+  it("is visible only once its buttons are there: the run ends before the answer arrives", () => {
+    const { rerender } = render(turnAt("running", false));
+    expect(screen.getByTestId("turn-actions").className).toMatch(/\bopacity-0\b/);
+    // The run is over, the message list has not been refetched yet: no empty,
+    // visible row (and none held open as a gap).
+    rerender(turnAt("done", false));
+    expect(screen.queryByTestId("turn-actions")).toBeNull();
+    // The answer lands: the row comes with its buttons.
+    rerender(turnAt("done", true));
+    const row = screen.getByTestId("turn-actions");
+    expect(row.className).toMatch(/\bopacity-100\b/);
+    expect(row).toContainElement(screen.getByRole("button", { name: "Copy answer" }));
+  });
+
+  it("gives its height back when the run ends without an answer", () => {
+    const { rerender } = render(turnAt("running", false));
+    expect(screen.getByTestId("turn-actions")).toBeInTheDocument();
+    rerender(turnAt("failed", false));
+    expect(screen.queryByTestId("turn-actions")).toBeNull();
+  });
 });

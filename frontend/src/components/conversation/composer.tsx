@@ -737,6 +737,8 @@ export function Composer(props: ComposerProps) {
             </div>
             <div className={slotLayer(slot === "menu")} {...layerState(slot === "menu")}>
               <SendMenu
+                shown={slot === "menu"}
+                returnFocus={() => textarea.current?.focus()}
                 label={t("Send while it answers", "Senden, während es antwortet")}
                 menuLabel={t("Send", "Senden")}
                 className={cn(ICON_BUTTON, "bg-primary text-primary-foreground")}

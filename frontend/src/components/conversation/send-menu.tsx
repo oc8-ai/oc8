@@ -19,6 +19,8 @@ export function SendMenu({
   menuLabel,
   className,
   children,
+  shown = true,
+  returnFocus,
 }: {
   items: SendMenuItem[];
   /** The trigger's accessible name. */
@@ -26,16 +28,34 @@ export function SendMenu({
   menuLabel: string;
   className: string;
   children: ReactNode;
+  /** Whether the menu's layer is shown; going inactive closes the menu. */
+  shown?: boolean;
+  /** Where focus goes when the menu closes with focus inside it. */
+  returnFocus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const root = useRef<HTMLDivElement>(null);
+  const openRef = useRef(false);
+  openRef.current = open;
   const trigger = useRef<HTMLButtonElement>(null);
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (open) refs.current[active]?.focus();
   }, [open, active]);
+
+  // The layer went inert (the answer ended, the draft was cleared): close,
+  // and keep focus from falling to the page if it was in the menu.
+  useEffect(() => {
+    if (shown) return;
+    const focus = document.activeElement;
+    // An element that goes inert may already have lost focus to the page.
+    if (openRef.current && (root.current?.contains(focus) || focus === document.body)) {
+      returnFocus?.();
+    }
+    setOpen(false);
+  }, [shown, returnFocus]);
 
   // A tap outside closes it.
   useEffect(() => {

@@ -132,4 +132,23 @@ describe("Composer send slot", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Stop the answer" }));
     expect(onStop).toHaveBeenCalledTimes(1);
   });
+
+  it("closes the menu when its layer goes inert, and does not reopen it later", () => {
+    const props = { sendWhileBusy: true, onSendAfter: vi.fn() };
+    const { rerender } = render(<Harness busy draft="more" {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send while it answers" }));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    screen.getAllByRole("menuitem")[0].focus();
+    // The draft is cleared: Stop takes the slot.
+    rerender(<Harness busy draft="" {...props} />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("textbox", { name: /Message/ })).toHaveFocus();
+    // Typing again shows the menu icon closed.
+    rerender(<Harness busy draft="again" {...props} />);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("button", { name: "Send while it answers" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
 });

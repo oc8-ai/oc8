@@ -153,6 +153,9 @@ export function AssistantTurn({
   const { data: fetchedRun } = useTurnRun(suppliedRun ? null : sessionId, runId);
   const run = suppliedRun ?? fetchedRun;
   const live = showingLive && !!run && !TERMINAL.has(run.state);
+  // The buttons under the answer exist once the run is over and there is an
+  // answer (or other answers to page to); the row fades in with them.
+  const hasActions = !live && (!!message || total > 1);
   // A run that is not a chat turn (a timeline run) has no answer message:
   // once it has ended, its output is the answer.
   const answer = message
@@ -287,13 +290,13 @@ export function AssistantTurn({
       {footer}
       {/* Here from the first word, at its final height and unseen, so the
           buttons fading in when the answer ends move nothing under it. */}
-      {(showingLive || message || total > 1) && (
+      {(hasActions || (showingLive && !(run && TERMINAL.has(run.state)))) && (
         <div
           data-testid="turn-actions"
-          aria-hidden={live || undefined}
+          aria-hidden={!hasActions || undefined}
           className={cn(
             "flex min-h-9 flex-wrap items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
-            live ? "pointer-events-none opacity-0" : "opacity-100",
+            hasActions ? "opacity-100" : "pointer-events-none opacity-0",
           )}
         >
           {!live && total > 1 && (
