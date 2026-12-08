@@ -1781,6 +1781,7 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
     for their own call sites. Driven against a real FastMCP server, not a
     mock."""
     from oc8 import models as m
+    from oc8.agent.provenance import fence
     from oc8.modelrouter.types import CompletionResult, Usage
 
     tenant = uuid.uuid4()
@@ -1865,7 +1866,9 @@ async def test_step_and_tool_reach_a_real_remote_mcp_server_over_http(
     code, body = await _post_tool(tenant, agent_id, run_id, "echo", {"text": "hi"})
     assert code == 200, body
     assert body["status"] == "ok", body
-    assert body["output"] == "hi", body
+    # The remote server's answer, fenced as external material from its
+    # connection and tool.
+    assert _unstamped(body["output"]) == fence("hi", source="echo:echo"), body
 
 
 # ------------------------------------------------- department prompt caching
