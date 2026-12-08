@@ -66,7 +66,13 @@ failed, a readable error.
   braces: `{{budget_eur}}` for start data, `{{stages.assess.result.amount}}` for
   an earlier result. A missing value renders as empty.
 - **Conditions** use `$.`: `$.budget_eur > 0`, or
-  `$.stages.assess.result.amount > 5000` to look at a result.
+  `$.stages.assess.result.amount > 5000` to look at a result. A condition is
+  always `<path> <operator> <value>`: the operator is one of `>`, `<`, `>=`,
+  `<=`, `==`, `!=`, and the value is a number, a quoted text (`'won'`) or a
+  single word, never another path. Publishing refuses a condition that does
+  not fit, or that reads a stage or result field that does not exist. If a
+  condition cannot be checked when the run gets there (for example it
+  compares a number with a text), its stage fails with the reason.
 
 ## Example: enquiry to offer
 
@@ -128,13 +134,19 @@ draft    agent     after: [finance.approved, finance.skipped]
 A run ends in one of three ways:
 
 - **completed:** no stage is running or waiting any more.
-- **failed:** an agent stage failed (or could not start, for example because
-  its agent was archived) and no stage listens to `<stage>.failed`.
+- **failed:** a stage failed and no stage listens to `<stage>.failed`: an
+  agent stage failed or could not start (for example because its agent was
+  archived), a condition could not be checked, or a handoff could not be
+  created (for example its data does not fit the handoff type).
 - **rejected:** a handoff or approval was rejected and no stage listens to
   `<stage>.rejected`.
 
-Stages still open when a run fails or is rejected are stopped. The person who
-started the run gets one notification (`flow.finished`) with the outcome.
+A run fails or is rejected as soon as that happens: it does not wait for
+other branches. Stages still open then are stopped (their agent runs are
+cancelled, approval cards closed and handoffs rejected), and stages not yet
+reached never start. The person who started the run gets one notification
+(`flow.finished`) with the outcome, naming the stage that failed or was
+rejected.
 Agent stages never send the usual run-failed notification on top of it.
 
 ## Where work goes next

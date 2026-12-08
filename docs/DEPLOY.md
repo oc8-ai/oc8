@@ -845,7 +845,7 @@ connections themselves.
 - **Upgrading to 0.54.0:** flows run agent and approval stages and pass
   results on. Migration 0159 changes the schema, and the backend and worker
   must both be rebuilt. See [Flows](user/ui/flows.md).
-  - **Migration 0159:** the run source `flow` is allowed on `run`;
+  - **Migration 0159:** the run source `flow` is allowed on `agent_run`;
     `flow_run.started_by` records the member who started a run (agent stages
     act as that member; runs started before stay without one, and their agent
     stages fail readably); `approval_request.agent_id` becomes nullable,
