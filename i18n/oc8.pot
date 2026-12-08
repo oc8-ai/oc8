@@ -734,10 +734,10 @@ msgstr ""
 msgid "Answers to the questions"
 msgstr ""
 
-msgid "Any of them"
+msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
 msgstr ""
 
-msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgid "Any of them"
 msgstr ""
 
 msgid "Any origin"
@@ -1577,10 +1577,10 @@ msgstr ""
 msgid "Condense this conversation into a decision record."
 msgstr ""
 
-msgid "Condition (optional)"
+msgid "Condition"
 msgstr ""
 
-msgid "Condition"
+msgid "Condition (optional)"
 msgstr ""
 
 msgid "Condition not met"
@@ -3737,7 +3737,7 @@ msgstr ""
 msgid "its model configuration"
 msgstr ""
 
-msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr ""
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -4884,6 +4884,9 @@ msgid "Not helpful"
 msgstr ""
 
 msgid "Not part of any backup:"
+msgstr ""
+
+msgid "Not reached"
 msgstr ""
 
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
