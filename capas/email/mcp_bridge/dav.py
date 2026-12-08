@@ -45,7 +45,7 @@ import defusedxml
 import defusedxml.ElementTree as SafeET
 
 from . import text_clean
-from .mailbox import Account, Guard, MailError, is_plain_address
+from .mailbox import Account, Guard, MailError, plain_address
 from .webclient import MAX_REDIRECTS, Response, TooLarge, WebClient, https_url, scope_host
 
 DAV = "DAV:"
@@ -572,11 +572,9 @@ def _addresses(prop: ET.Element | None) -> frozenset[str]:
         text = (href.text or "").strip()
         if text[:7].lower() != "mailto:":
             continue
-        # Checked before lower-casing: some non-ASCII letters (the Kelvin
-        # sign) lower-case to ASCII ones.
-        address = unquote(text[7:]).strip()
-        if is_plain_address(address):
-            found.add(address.lower())
+        address = plain_address(unquote(text[7:]).strip())
+        if address:
+            found.add(address)
     return frozenset(found)
 
 
