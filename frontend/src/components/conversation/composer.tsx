@@ -56,6 +56,7 @@ import { ModelPicker } from "./model-picker";
 import { EffortPicker } from "./effort-picker";
 import { PlusMenu, type PlusMenuItem } from "./plus-menu";
 import { WebToggle } from "./web-toggle";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { DictationButton } from "./voice/dictation-button";
 
 export type { PlusMenuItem } from "./plus-menu";
@@ -175,6 +176,16 @@ export function Composer(props: ComposerProps) {
   const pickers = readOnly ? [] : editionPickers;
   const pickerCommands = pickers.filter((p) => p.command);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
+  // Phones keep the composer to one calm line until it is used: "active" is
+  // focus anywhere in it, in the menus its pickers open included (React
+  // events bubble out of portals), or a press on it.
+  const [active, setActive] = useState(false);
+  const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pressing = useRef(false);
+  const pressTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pressEvent = useRef<Event | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [caret, setCaret] = useState(0);
   const [pickerIndex, setPickerIndex] = useState(0);
@@ -548,6 +559,31 @@ export function Composer(props: ComposerProps) {
     }, 0);
   }
 
+  // A press outside the composer and its menus (the page, a bar) ends "active"
+  // even where nothing takes focus (iOS buttons do not).
+  useEffect(() => {
+    if (!active) return;
+    const onDown = (e: Event) => {
+      if (e === pressEvent.current) return;
+      // An earlier press inside must not shield the blur this one causes.
+      pressing.current = false;
+      // A scroll or a tap on something that takes no focus leaves the field
+      // focused, keyboard up: still in use.
+      if (card.current?.contains(document.activeElement)) return;
+      clearTimeout(leaving.current);
+      setActive(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [active]);
+  useEffect(
+    () => () => {
+      clearTimeout(leaving.current);
+      clearTimeout(pressTimer.current);
+    },
+    [],
+  );
+
   const canSend = !!props.draft.trim() && !props.disabled && uploading === 0;
   const slot = sendSlotControl({
     busy: props.busy,
@@ -557,6 +593,9 @@ export function Composer(props: ComposerProps) {
     sendWhileBusy: !!props.sendWhileBusy,
   });
   const chips = attachments.length > 0 || refs.length > 0 || uploading > 0;
+  // Everything shows on desktop, while used, and while there is anything to
+  // see in it; a phone's idle, empty composer is the one line.
+  const expanded = !isMobile || active || !!props.draft || chips || !!props.target;
 
   return (
     <div className="space-y-2" onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
@@ -578,10 +617,35 @@ export function Composer(props: ComposerProps) {
         />
       )}
       <div
+        ref={card}
         className={cn(
-          "rounded-lg border border-border bg-card p-2 focus-within:ring-2 focus-within:ring-ring",
+          "relative rounded-lg border border-border bg-card p-2 focus-within:ring-2 focus-within:ring-ring",
           dragging && "ring-2 ring-ring",
         )}
+        onPointerDownCapture={(e) => {
+          // A press inside (its menus too) is not leaving, whatever it blurs.
+          pressEvent.current = e.nativeEvent;
+          pressing.current = true;
+          clearTimeout(pressTimer.current);
+          pressTimer.current = setTimeout(() => (pressing.current = false), 500);
+        }}
+        onFocus={() => {
+          clearTimeout(leaving.current);
+          setActive(true);
+        }}
+        onBlur={(e) => {
+          if (pressing.current) return;
+          if (e.relatedTarget instanceof Node && card.current?.contains(e.relatedTarget)) return;
+          // Focus may land in a menu a moment later (onFocus cancels this).
+          leaving.current = setTimeout(() => setActive(false), 0);
+        }}
+        onClick={(e) => {
+          // The idle line is one big field: a tap anywhere on it types.
+          if (expanded || (e.target as HTMLElement).closest("button")) return;
+          // Also where the field is focused already but the line folded.
+          setActive(true);
+          textarea.current?.focus();
+        }}
       >
         {props.target && (
           <div className="px-1 pb-1 text-xs text-muted-foreground">{props.target}</div>
@@ -665,33 +729,56 @@ export function Composer(props: ComposerProps) {
           onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
-          className="edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-base outline-none md:text-sm placeholder:text-muted-foreground"
+          className={cn(
+            "edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-base outline-none md:text-sm placeholder:text-muted-foreground",
+            // Room for the dictation and send buttons beside the line.
+            // The same line height in both states, so the text stays put.
+            isMobile && "py-2",
+            !expanded && "pr-24",
+          )}
         />
-        <div className="flex min-w-0 items-center gap-1">
-          <PlusMenu items={plusItems} disabled={props.disabled || textOnly} />
-          {props.showModelPicker && (
-            <>
-              <ModelPicker
-                sessionId={props.sessionId}
-                value={props.modelValue}
-                disabled={props.disabled}
-                agentId={props.agentId}
-                onPick={props.onModelPick}
-              />
-              <EffortPicker
-                sessionId={props.sessionId}
-                agentId={props.agentId}
-                modelValue={props.modelValue}
-                value={props.effortValue ?? null}
-                disabled={props.disabled}
-                onPick={props.onEffortPick}
-              />
-            </>
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-1",
+            !expanded && "composer-reveal absolute bottom-2 right-2",
           )}
-          {props.web && (
-            <WebToggle on={props.web.on} onChange={props.web.onChange} disabled={props.disabled} />
+        >
+          {expanded && (
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-1",
+                isMobile && "composer-reveal",
+              )}
+            >
+              <PlusMenu items={plusItems} disabled={props.disabled || textOnly} />
+              {props.showModelPicker && (
+                <>
+                  <ModelPicker
+                    sessionId={props.sessionId}
+                    value={props.modelValue}
+                    disabled={props.disabled}
+                    agentId={props.agentId}
+                    onPick={props.onModelPick}
+                  />
+                  <EffortPicker
+                    sessionId={props.sessionId}
+                    agentId={props.agentId}
+                    modelValue={props.modelValue}
+                    value={props.effortValue ?? null}
+                    disabled={props.disabled}
+                    onPick={props.onEffortPick}
+                  />
+                </>
+              )}
+              {props.web && (
+                <WebToggle
+                  on={props.web.on}
+                  onChange={props.web.onChange}
+                  disabled={props.disabled}
+                />
+              )}
+            </div>
           )}
-          <div className="flex-1" />
           {!readOnly && (
             <DictationButton
               sessionId={props.sessionId}
@@ -700,8 +787,9 @@ export function Composer(props: ComposerProps) {
               className={ICON_BUTTON}
             />
           )}
-          {props.trailing}
-          {!readOnly &&
+          {expanded && props.trailing}
+          {expanded &&
+            !readOnly &&
             composerActions.map(({ id, component: Action }) => (
               <SlotBoundary key={id} id={id} resetKey={props.sessionId}>
                 <Action {...slotProps} />

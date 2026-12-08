@@ -2,7 +2,7 @@
 // as a drawer from a menu button in the header. The drawer and the desktop
 // `<aside>` render the same `SidebarNavigation`, edition slots included.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Puzzle } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -294,9 +294,12 @@ describe("AppShell tab bar on phones", () => {
     expect(within(tab).getByText("3")).toBeInTheDocument();
   });
 
-  it("opens the navigation drawer from the Menu tab", async () => {
+  it("has three tabs and no Menu tab; the drawer opens from the header button", async () => {
     renderShell();
-    fireEvent.click(within(tabBar()!).getByRole("button", { name: "Menu" }));
+    const bar = within(tabBar()!);
+    expect(bar.getAllByRole("link")).toHaveLength(3);
+    expect(bar.queryByRole("button", { name: "Menu" })).not.toBeInTheDocument();
+    fireEvent.click(menuButton()!);
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
@@ -306,7 +309,7 @@ describe("AppShell tab bar on phones", () => {
     const bar = tabBar()!;
     expect(within(bar).queryByRole("link", { name: "Copilot" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Runs" })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-3");
+    expect(bar).toHaveClass("grid-cols-2");
   });
 
   it("has no Runs tab for a member without run:view", () => {
@@ -316,21 +319,38 @@ describe("AppShell tab bar on phones", () => {
     expect(within(bar).queryByRole("link", { name: "Runs" })).not.toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: "Copilot" })).toBeInTheDocument();
     expect(within(bar).getByRole("link", { name: /Approvals/ })).toBeInTheDocument();
-    expect(bar).toHaveClass("grid-cols-3");
+    expect(bar).toHaveClass("grid-cols-2");
   });
 
-  it("marks the Menu tab expanded while the drawer is open", async () => {
+  it("drops the tab bar and its room while the keyboard is open, then restores them", async () => {
+    const listeners = new Set<() => void>();
+    const vv = {
+      width: 390,
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: (_t: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_t: string, fn: () => void) => listeners.delete(fn),
+    };
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(844);
+    Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
+    m.pathname = "/copilot";
     renderShell();
-    const menuTab = within(tabBar()!).getByRole("button", { name: "Menu" });
-    expect(menuTab).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(menuTab);
-    await screen.findByRole("dialog");
-    expect(
-      within(screen.getByRole("navigation", { name: "Tabs", hidden: true })).getByRole("button", {
-        name: "Menu",
-        hidden: true,
-      }),
-    ).toHaveAttribute("aria-expanded", "true");
+    const room = "pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]";
+    expect(screen.getByRole("main").parentElement).toHaveClass(room);
+    vv.height = 508;
+    act(() => listeners.forEach((fn) => fn()));
+    await waitFor(() => expect(tabBar()).not.toBeInTheDocument());
+    const column = screen.getByRole("main").parentElement!;
+    expect(column).not.toHaveClass(room);
+    expect(column.className).not.toContain("--bottom-inset");
+    // The floating Copilot does not come back for the keyboard's sake.
+    expect(dock()).not.toBeInTheDocument();
+    vv.height = 844;
+    act(() => listeners.forEach((fn) => fn()));
+    await waitFor(() => expect(tabBar()).toBeInTheDocument());
+    expect(screen.getByRole("main").parentElement).toHaveClass(room);
+    Reflect.deleteProperty(window, "visualViewport");
   });
 
   it("has no tab bar inside a frame, where the floating Copilot stays", () => {

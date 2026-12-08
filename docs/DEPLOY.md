@@ -983,6 +983,10 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.59.0:** a calmer phone composer. No migration, and the
+  Helm chart's values are unchanged (chart 0.15.0, `appVersion` 0.59.0). Web
+  is on by default in the Copilot's composer for people who never chose; the
+  phone's bottom bar has three tabs (the menu is the header's button).
 - **Upgrading to 0.58.0:** calmer phone chrome and push that arrives. No
   migration, and the Helm chart's values are unchanged (chart 0.15.0,
   `appVersion` 0.58.0). See [Install oc8 as an app](user/install-as-app.md).

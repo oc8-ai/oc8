@@ -3,7 +3,7 @@
 // browser), and the tenant's provider setting (GET/PUT /settings/web-search).
 // The switch is the Copilot's chat alone: any other agent searches by its own
 // setting (agent-web-search-panel.tsx), on every run.
-import { useCallback, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
@@ -55,25 +55,41 @@ export function useWebSearchAvailable(enabled = true): boolean {
   return useWebSearchAvailability(enabled).available;
 }
 
-function readChoice(): boolean {
+// Where storage is blocked the choice still holds for this visit.
+let visitChoice: boolean | null = null;
+const choiceListeners = new Set<() => void>();
+
+/** The stored choice: on unless the person switched it off ("0"). */
+function readStoredChoice(): boolean {
   try {
-    return window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY) === "1";
+    return window.localStorage.getItem(WEB_CHOICE_STORAGE_KEY) !== "0";
   } catch {
-    return false; // private window, blocked storage: off, as by default
+    return visitChoice ?? true; // private window, blocked storage
   }
 }
 
-/** The composer's "Web" switch: off by default, and the person's last
- *  choice in this browser after that. */
+function subscribeChoice(onChange: () => void): () => void {
+  choiceListeners.add(onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    choiceListeners.delete(onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+/** The composer's "Web" switch: on by default, and the person's last choice in
+ *  this browser after that. The server renders the default; on the client the
+ *  stored choice is read from the first render on, and hydration corrects it
+ *  before paint, so a stored "off" never flashes "on". */
 export function useWebChoice(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(readChoice);
+  const on = useSyncExternalStore(subscribeChoice, readStoredChoice, () => true);
   const set = useCallback((next: boolean) => {
-    setOn(next);
     try {
       window.localStorage.setItem(WEB_CHOICE_STORAGE_KEY, next ? "1" : "0");
     } catch {
-      /* the choice still holds for this visit */
+      visitChoice = next;
     }
+    choiceListeners.forEach((fn) => fn());
   }, []);
   return [on, set];
 }
