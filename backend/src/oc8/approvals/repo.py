@@ -313,7 +313,12 @@ async def decided_flow_cards(
     """How each of these closed cards was decided, for a flow run's view:
     `(id, status, decided_at, reason, decider's display name)`, in one query,
     only for the cards this actor may see (`visible_to`). Nothing else of a
-    card is read out."""
+    card is read out.
+
+    `visible_to`'s `mine` branch applies here as in the inbox: the owner of a
+    member-owned card sees its decision even without `approval:view`, which
+    is intended -- it is their own card. The tenant is written out as well as
+    left to RLS, as defence in depth."""
     if not approval_ids:
         return []
     rows = await db.execute(
@@ -326,6 +331,7 @@ async def decided_flow_cards(
         )
         .outerjoin(OrgMember, OrgMember.id == ApprovalRequest.decided_by)
         .where(
+            ApprovalRequest.tenant_id == actor.member.tenant_id,
             ApprovalRequest.id.in_(approval_ids),
             ApprovalRequest.status.in_(DECIDED_FLOW_STATUSES),
             visible_to(actor),
