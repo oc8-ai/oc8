@@ -278,3 +278,119 @@ test("an empty chat greets with a serif title under the octopus", async ({ page 
   );
   expect(await scrollsSideways(page)).toBe(false);
 });
+
+// The installed app on an iPhone: a 34 px home indicator under the page. The
+// on-screen keyboard covers that area, so with the keyboard open nothing may
+// still keep clear of it: the composer rests 8 px above the keyboard, like
+// ChatGPT's, and only the closed state keeps the safe area.
+const HOME_INDICATOR = 34;
+const KEYBOARD_GAP = 8;
+
+async function onInstalledIPhone(page: Page) {
+  // Installed, the page has the whole 390 x 844 screen, no browser bars.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 47, bottom: HOME_INDICATOR },
+  });
+  // A visual viewport the test can shrink, as iOS's keyboard does while the
+  // layout viewport keeps its height.
+  await page.addInitScript(() => {
+    const listeners = new Set<() => void>();
+    const vv = {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      offsetTop: 0,
+      offsetLeft: 0,
+      pageTop: 0,
+      pageLeft: 0,
+      scale: 1,
+      addEventListener: (_type: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: () => void) => listeners.delete(fn),
+    };
+    Object.defineProperty(window, "visualViewport", { value: vv, configurable: true });
+    let covered = 0;
+    const update = () => {
+      vv.width = window.innerWidth;
+      vv.height = window.innerHeight - covered;
+      listeners.forEach((fn) => fn());
+    };
+    (window as unknown as { __keyboard: (px: number) => void }).__keyboard = (px) => {
+      covered = px;
+      update();
+    };
+    // A resized layout viewport resizes the visual one with it.
+    window.addEventListener("resize", update);
+  });
+}
+
+function composerCard(page: Page) {
+  return page
+    .getByRole("textbox", { name: "Message" })
+    .locator("xpath=ancestor::div[contains(@class,'rounded-lg')][1]");
+}
+
+async function cardBottom(page: Page): Promise<number> {
+  const box = (await composerCard(page).boundingBox())!;
+  return box.y + box.height;
+}
+
+test("installed iPhone: the keyboard covering the page leaves 8 px under the composer", async ({
+  page,
+}) => {
+  await onInstalledIPhone(page);
+  await page.goto("/copilot");
+  const message = page.getByRole("textbox", { name: "Message" });
+  const tabs = page.getByRole("navigation", { name: "Tabs" });
+  await expect(tabs).toBeVisible();
+  await message.click();
+  // A 336 px keyboard and its 44 px accessory bar over the bottom of the page.
+  const keyboard = 380;
+  await page.evaluate(
+    (px) => (window as unknown as { __keyboard: (px: number) => void }).__keyboard(px),
+    keyboard,
+  );
+  await expect(tabs).toHaveCount(0);
+  const keyboardTop = page.viewportSize()!.height - keyboard;
+  await expect
+    .poll(async () => keyboardTop - (await cardBottom(page)))
+    .toBeLessThanOrEqual(KEYBOARD_GAP + 2);
+  expect(keyboardTop - (await cardBottom(page))).toBeGreaterThanOrEqual(KEYBOARD_GAP - 2);
+});
+
+test("installed iPhone: a viewport shrunk to the keyboard leaves 8 px under the composer", async ({
+  page,
+}) => {
+  await onInstalledIPhone(page);
+  await page.goto("/copilot");
+  const message = page.getByRole("textbox", { name: "Message" });
+  const tabs = page.getByRole("navigation", { name: "Tabs" });
+  await expect(tabs).toBeVisible();
+  await message.click();
+  // The page ends at the keyboard (the viewport shrinks, or iOS scrolls the
+  // keyboard's height away): nothing of the page is under the keyboard, so
+  // --keyboard-inset is 0, yet the home indicator's 34 px are still reported.
+  await page.setViewportSize({ width: 390, height: 464 });
+  await expect(tabs).toHaveCount(0);
+  await expect
+    .poll(async () => 464 - (await cardBottom(page)))
+    .toBeLessThanOrEqual(KEYBOARD_GAP + 2);
+  expect(464 - (await cardBottom(page))).toBeGreaterThanOrEqual(KEYBOARD_GAP - 2);
+});
+
+test("installed iPhone: with the keyboard closed, the composer keeps clear of the tab bar", async ({
+  page,
+}) => {
+  await onInstalledIPhone(page);
+  await page.goto("/copilot");
+  const tabs = page.getByRole("navigation", { name: "Tabs" });
+  await expect(tabs).toBeVisible();
+  const tabsBox = (await tabs.boundingBox())!;
+  // The bar runs to the bottom edge, over the home indicator.
+  expect(tabsBox.y + tabsBox.height).toBeCloseTo(page.viewportSize()!.height, 0);
+  // 3.5rem and its 1 px top border above the home indicator.
+  expect(tabsBox.height).toBeCloseTo(56 + 1 + HOME_INDICATOR, 0);
+  // As before: the composer's 1rem of padding and the 0.5rem under its card,
+  // with the safe area counted once, by the bar.
+  expect(Math.abs(tabsBox.y - (await cardBottom(page)) - 24)).toBeLessThanOrEqual(2);
+});

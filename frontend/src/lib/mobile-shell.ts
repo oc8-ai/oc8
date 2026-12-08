@@ -47,6 +47,15 @@ export const MOBILE_TAB_BAR_PADDING = "pb-[calc(3.5rem+env(safe-area-inset-botto
 export const MOBILE_TAB_BAR_BOTTOM_INSET =
   "[--bottom-inset:max(0px,calc(var(--keyboard-inset,0px)-3.5rem-env(safe-area-inset-bottom,0px)))]";
 
+/** On a phone with the on-screen keyboard open (the tab bar has stepped
+ *  aside): the keyboard covers the home indicator, so the safe area no longer
+ *  counts, only the part of the page an iOS keyboard covers (--keyboard-inset;
+ *  0 where the viewport shrinks or scrolls to the keyboard instead). The
+ *  composer drops its own padding (--composer-pad, conversation.tsx): the
+ *  0.5rem its card keeps below it is the breathing room above the keyboard. */
+export const MOBILE_KEYBOARD_BOTTOM_INSET =
+  "[--bottom-inset:var(--keyboard-inset,0px)] [--composer-pad:0px]";
+
 /** Whether a member who cannot use the Copilot is sent to the home page: the
  *  installed app starts here, so they must not land on a blank page. Only once
  *  the rights have loaded, never on the first paint. */
