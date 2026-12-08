@@ -48,6 +48,10 @@ def present(value: Any) -> FieldValue:
     return FieldValue(applicable=True, present=True, value=value)
 
 
+def outcome(c: RuleCondition, fv: FieldValue, **kw: Any) -> str:
+    return condition_outcome(c, fv, today=TODAY, **kw)
+
+
 @pytest.mark.parametrize(
     "op,value,actual,expected",
     [
@@ -65,7 +69,7 @@ def present(value: Any) -> FieldValue:
 def test_ops(op: Op, value: Any, actual: Any, expected: str) -> None:
     if actual == "<today+3d>":
         actual = (TODAY + dt.timedelta(days=3)).isoformat()
-    assert condition_outcome(cond(op, value), present(actual), today=TODAY) == expected
+    assert outcome(cond(op, value), present(actual)) == expected
 
 
 @pytest.mark.parametrize(
@@ -77,54 +81,78 @@ def test_ops(op: Op, value: Any, actual: Any, expected: str) -> None:
         ("one_of", ["DE", "AT"], "de", "match"),
         ("after", "2026-12-31", "2027-01-02T10:00:00", "match"),
         ("within_days", 7, "2027-02-01", "no_match"),
+        ("within_days", 7, "2026-12-01", "no_match"),
     ],
 )
 def test_more_ops(op: Op, value: Any, actual: Any, expected: str) -> None:
-    assert condition_outcome(cond(op, value), present(actual), today=TODAY) == expected
+    assert outcome(cond(op, value), present(actual)) == expected
 
 
-def test_within_days_defaults_to_the_real_today() -> None:
-    soon = (dt.date.today() + dt.timedelta(days=1)).isoformat()
-    assert condition_outcome(cond("within_days", 2), present(soon)) == "match"
+def test_today_comes_from_the_caller() -> None:
+    with pytest.raises(TypeError):
+        condition_outcome(cond("within_days", 2), present("2026-12-09"))  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "actual,expected",
+    [
+        ("2026-12-08", "match"),
+        ("2026-12-15", "match"),
+        ("2026-12-16", "no_match"),
+        ("2026-12-07", "no_match"),
+        ("2026-12-10T23:30:00", "match"),
+    ],
+)
+def test_within_days_runs_from_today_forward(actual: str, expected: str) -> None:
+    assert outcome(cond("within_days", 7), present(actual)) == expected
+
+
+def test_aware_datetimes_use_the_tenant_date() -> None:
+    berlin = dt.timezone(dt.timedelta(hours=1))
+    # 23:30 UTC on Dec 15 is Dec 16 in Berlin: outside "within 7 days".
+    late = "2026-12-15T23:30:00+00:00"
+    assert outcome(cond("within_days", 7), present(late), tz=berlin) == "no_match"
+    assert outcome(cond("within_days", 7), present(late)) == "match"
+    assert outcome(cond("before", "2026-12-16"), present(late), tz=berlin) == "no_match"
 
 
 def test_text_eq_and_neq_ignore_case() -> None:
-    assert condition_outcome(cond("eq", "Max", type="text"), present("max")) == "match"
-    assert condition_outcome(cond("neq", "Max", type="text"), present("max")) == "no_match"
-    assert condition_outcome(cond("not_one_of", ["A"], type="choice"), present("b")) == "match"
+    assert outcome(cond("eq", "Max", type="text"), present("max")) == "match"
+    assert outcome(cond("neq", "Max", type="text"), present("max")) == "no_match"
+    assert outcome(cond("not_one_of", ["A"], type="choice"), present("b")) == "match"
 
 
 def test_boolean_eq() -> None:
-    assert condition_outcome(cond("eq", True, type="boolean"), present(True)) == "match"
-    assert condition_outcome(cond("eq", True, type="boolean"), present("yes")) == "doubt"
+    assert outcome(cond("eq", True, type="boolean"), present(True)) == "match"
+    assert outcome(cond("eq", True, type="boolean"), present("yes")) == "doubt"
 
 
 def test_numeric_string_is_still_a_number() -> None:
-    assert condition_outcome(cond("gt", 10), present("12.5")) == "match"
+    assert outcome(cond("gt", 10), present("12.5")) == "match"
 
 
 def test_not_applicable_is_no_match() -> None:
     c = cond("gt", 5000)
-    assert condition_outcome(c, FieldValue(False, False, None)) == "no_match"
+    assert outcome(c, FieldValue(False, False, None)) == "no_match"
 
 
 def test_applicable_but_missing_is_doubt() -> None:
     c = cond("gt", 5000)
-    assert condition_outcome(c, FieldValue(True, False, None)) == "doubt"
+    assert outcome(c, FieldValue(True, False, None)) == "doubt"
 
 
 @pytest.mark.parametrize("op,value", [("neq", "a"), ("not_one_of", ["a"])])
 def test_negated_op_on_a_missing_value_is_doubt(op: Op, value: Any) -> None:
     c = cond(op, value, type="text")
-    assert condition_outcome(c, FieldValue(True, False, None)) == "doubt"
-    assert condition_outcome(c, FieldValue(True, True, None)) == "doubt"
+    assert outcome(c, FieldValue(True, False, None)) == "doubt"
+    assert outcome(c, FieldValue(True, True, None)) == "doubt"
 
 
 def test_type_mismatch_is_doubt() -> None:
     num_cond = cond("gt", 5000)
-    assert condition_outcome(num_cond, FieldValue(True, True, "abc")) == "doubt"
-    assert condition_outcome(num_cond, present(True)) == "doubt"
-    assert condition_outcome(cond("before", "2026-12-31"), present("soon")) == "doubt"
+    assert outcome(num_cond, FieldValue(True, True, "abc")) == "doubt"
+    assert outcome(num_cond, present(True)) == "doubt"
+    assert outcome(cond("before", "2026-12-31"), present("soon")) == "doubt"
 
 
 def test_a_misfit_comparison_value_is_doubt() -> None:
@@ -132,25 +160,114 @@ def test_a_misfit_comparison_value_is_doubt() -> None:
     bad = RuleCondition(
         field=FieldRef(source="arg", path="x"), type="number", op="gt", value="lots"
     )
-    assert condition_outcome(bad, present(10)) == "doubt"
+    assert outcome(bad, present(10)) == "doubt"
 
 
 def test_list_value_tightening_matches_any() -> None:
     c = cond("ends_with", "@gmail.com", type="text", then="approval")
-    assert condition_outcome(c, present(["a@firma.de", "x@gmail.com"])) == "match"
+    assert outcome(c, present(["a@firma.de", "x@gmail.com"])) == "match"
 
 
 def test_list_value_loosening_needs_all() -> None:
     c = cond("ends_with", "@firma.de", type="text", then="auto")
-    assert condition_outcome(c, present(["a@firma.de", "x@gmail.com"])) == "no_match"
-    assert condition_outcome(c, present(["a@firma.de", "b@Firma.de"])) == "match"
+    assert outcome(c, present(["a@firma.de", "x@gmail.com"])) == "no_match"
+    assert outcome(c, present(["a@firma.de", "b@Firma.de"])) == "match"
 
 
 def test_list_value_with_an_unreadable_element_is_doubt_when_loosening() -> None:
     c = cond("ends_with", "@firma.de", type="text", then="auto")
-    assert condition_outcome(c, present(["a@firma.de", 7])) == "doubt"
+    assert outcome(c, present(["a@firma.de", 7])) == "doubt"
 
 
 def test_empty_list_value_is_doubt() -> None:
     c = cond("ends_with", "@gmail.com", type="text")
-    assert condition_outcome(c, present([])) == "doubt"
+    assert outcome(c, present([])) == "doubt"
+
+
+# --- address-like text --------------------------------------------------------
+
+
+def firma(then: State | None, op: Op = "ends_with", value: str = "@firma.de") -> RuleCondition:
+    return cond(op, value, type="text", then=then)
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        "a@firma.de, x@evil.com",
+        "a@firma.de; x@evil.com",
+        "Evil <x@evil.com> a@firma.de",
+        "x@evil.com.",
+        "x@evil.com.firma.de@",
+        "a@b@firma.de",
+        ["a@firma.de", "Evil <x@evil.com>"],
+    ],
+)
+def test_address_tricks_never_loosen(actual: Any) -> None:
+    checks: list[tuple[Op, str]] = [
+        ("ends_with", "@firma.de"),
+        ("contains", "firma.de"),
+        ("eq", "a@firma.de"),
+    ]
+    for op, value in checks:
+        assert outcome(firma("auto", op, value), present(actual)) != "match", (op, actual)
+
+
+def test_address_normalisation() -> None:
+    assert outcome(firma("auto"), present("  Ann <A@Firma.DE.> ")) == "match"
+    assert outcome(firma("auto"), present("a@firma.de, b@firma.de")) == "match"
+    assert outcome(firma("auto"), present("a@firma.de; b@firma.de")) == "match"
+    assert outcome(firma("auto"), present('"Doe, J" <j@firma.de>')) == "match"
+    assert outcome(firma("auto", "eq", "a@firma.de"), present("a@firma.de.")) == "match"
+
+
+def test_address_list_in_one_string_tightening_matches_any() -> None:
+    gmail = cond("ends_with", "@gmail.com", type="text", then="never")
+    assert outcome(gmail, present("a@firma.de, x@gmail.com")) == "match"
+    assert outcome(gmail, present("x@gmail.com.")) == "match"
+    assert outcome(gmail, present("Evil <x@evil.com> a@firma.de")) == "doubt"
+
+
+def test_unparseable_address_is_doubt() -> None:
+    assert outcome(firma("auto"), present("Evil <x@evil.com> a@firma.de")) == "doubt"
+    assert outcome(firma("auto"), present("a@b@firma.de")) == "doubt"
+
+
+def test_list_element_without_a_value_is_doubt() -> None:
+    assert outcome(firma("auto"), present(["a@firma.de", None])) == "doubt"
+    gmail = cond("ends_with", "@gmail.com", type="text", then="approval")
+    assert outcome(gmail, present([None, "x@gmail.com"])) == "match"
+    assert outcome(gmail, present([None, "x@firma.de"])) == "doubt"
+
+
+# --- choice coercion ------------------------------------------------------------
+
+
+def test_choice_integral_float_is_an_int() -> None:
+    assert outcome(cond("one_of", [1, 2], type="choice"), present(1.0)) == "match"
+    assert outcome(cond("eq", 1.0, type="choice"), present(1)) == "match"
+    assert outcome(cond("eq", 1.5, type="choice"), present(1.5)) == "match"
+
+
+def test_choice_mixing_numbers_and_text_is_doubt() -> None:
+    assert outcome(cond("one_of", ["1", "2"], type="choice"), present(1)) == "doubt"
+    assert outcome(cond("eq", 1, type="choice"), present("1")) == "doubt"
+    assert outcome(cond("not_one_of", ["a", 1], type="choice"), present("b")) == "doubt"
+
+
+# --- euro amounts ---------------------------------------------------------------
+
+
+def eur(op: Op, value: Any) -> RuleCondition:
+    return RuleCondition(
+        field=FieldRef(source="capa", key="value_eur"), type="number", op=op, value=value
+    )
+
+
+def test_euro_amounts_compare_to_the_cent() -> None:
+    assert outcome(eur("gt", 5000), present(5000.004)) == "no_match"
+    assert outcome(eur("gt", 5000), present(5000.01)) == "match"
+    assert outcome(eur("lte", 5000), present(5000.004)) == "match"
+    assert outcome(eur("lt", 5000), present(4999.996)) == "no_match"
+    assert outcome(eur("eq", 19.99), present(0.1 * 199.9)) == "match"
+    assert outcome(eur("between", [10, 20]), present(20.001)) == "match"

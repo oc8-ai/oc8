@@ -3,11 +3,12 @@ whether each field applies to the call at all."""
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
-from oc8.guardrails.compare import FieldValue
+from oc8.guardrails.compare import FieldValue, condition_outcome
 from oc8.guardrails.facts import CallFacts, call_facts, field_key
-from oc8.guardrails.model import FieldRef
+from oc8.guardrails.model import FieldRef, RuleCondition
 
 SCHEMA = {"type": "object", "properties": {"to": {"type": "array"}, "subject": {"type": "string"}}}
 VALUE_SPEC = {"direct_fields": ["amount_total"]}
@@ -131,9 +132,28 @@ def test_capa_attribute_not_applicable_to_other_tool() -> None:
     assert got == FieldValue(True, True, "prod")
 
 
-def test_unknown_capa_key_is_doubt() -> None:
+def test_unknown_capa_key_is_not_applicable() -> None:
     ref = FieldRef(source="capa", key="nope")
-    assert value(facts([ref], {}), ref) == FieldValue(True, False, None)
+    assert value(facts([ref], {"nope": 1}), ref) == FieldValue(False, False, None)
+
+
+def test_list_mapping_keeps_unreadable_elements() -> None:
+    ref = FieldRef(source="arg", path="to.email")
+    got = value(facts([ref], {"to": [{"email": "a@firma.de"}, {"partner_id": 7}]}), ref)
+    assert got == FieldValue(True, True, ["a@firma.de", None])
+
+
+def test_unreadable_recipient_never_loosens() -> None:
+    ref = FieldRef(source="arg", path="to.email")
+    cond = RuleCondition(field=ref, type="text", op="ends_with", value="@firma.de", then="auto")
+    got = value(facts([ref], {"to": [{"email": "a@firma.de"}, {"partner_id": 7}]}), ref)
+    assert condition_outcome(cond, got, today=dt.date(2026, 12, 8)) != "match"
+
+
+def test_value_eur_is_rounded_to_cents() -> None:
+    ref = FieldRef(source="capa", key="value_eur")
+    got = value(facts([ref], {"amount_total": 0.1 + 0.2}, schema=None), ref)
+    assert got.value == 0.3
 
 
 def test_record_field_is_doubt() -> None:

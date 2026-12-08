@@ -9,8 +9,14 @@ schema, when the schema is unknown, or when the call carries a value for it
 anyway -- a threshold must still hold for a value the schema forgot to
 declare. A capa attribute applies only to the tools it names (all of the
 connection's tools when it names none). `value_eur` applies only where the
-connection declares a value spec. A capa key nobody declares, and a Stage 2
-record field, are applicable without a value: doubt.
+connection declares a value spec, and is rounded to the cent. A capa key
+the connection's capa does not declare is not applicable (a rule naming one
+is `uncheckable`, so it counts strict); a Stage 2 record field is
+applicable without a value: doubt.
+
+A path through a list maps over its elements and keeps a None for every
+element without a value, so one unreadable recipient is doubt, never a
+silently dropped one.
 """
 
 from __future__ import annotations
@@ -21,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from oc8.agent.harness.stages.b_risk_tier import RiskTier
-from oc8.agent.tool_semantics import _extract_one_attribute, extract_value
+from oc8.agent.tool_semantics import extract_attributes, extract_value
 from oc8.guardrails.compare import FieldValue
 from oc8.guardrails.model import FieldRef
 
@@ -49,7 +55,8 @@ def field_key(ref: FieldRef) -> tuple[str, str]:
 
 def _dig(obj: Any, parts: Sequence[str]) -> Any:
     """Follow a dotted path; a numeric part indexes a list, any other part
-    maps over a list (`lines.price` gives every line's price)."""
+    maps over a list (`lines.price` gives every line's price, None where a
+    line has none)."""
     if not parts:
         return obj
     head, rest = parts[0], parts[1:]
@@ -59,8 +66,7 @@ def _dig(obj: Any, parts: Sequence[str]) -> Any:
         if head.isdigit():
             i = int(head)
             return _dig(obj[i], rest) if i < len(obj) else None
-        found = [v for v in (_dig(item, parts) for item in obj) if v is not None]
-        return found or None
+        return [_dig(item, parts) for item in obj]
     return None
 
 
@@ -131,6 +137,8 @@ def _value_eur(
     if not value_spec:
         return FieldValue(applicable=False, present=False, value=None)
     raw = extract_value(dict(arguments), dict(value_spec))
+    if raw is not None:
+        raw = round(raw, 2)
     roots, anywhere = _spec_fields(value_spec)
     return _value(_declared(schema, roots=roots, anywhere=anywhere), raw)
 
@@ -144,11 +152,11 @@ def _attribute(
 ) -> FieldValue:
     spec = next((s for s in attribute_specs if s.get("key") == key), None)
     if spec is None:
-        return FieldValue(applicable=True, present=False, value=None)
+        return FieldValue(applicable=False, present=False, value=None)
     tools = spec.get("tools") or []
     if tools and tool not in tools:
         return FieldValue(applicable=False, present=False, value=None)
-    raw = _extract_one_attribute(dict(arguments), dict(spec))
+    raw = extract_attributes(dict(arguments), [dict(spec)]).get(key)
     extract = spec.get("extract")
     roots, anywhere = _spec_fields(extract if isinstance(extract, Mapping) else None)
     return _value(_declared(schema, roots=roots, anywhere=anywhere), raw)

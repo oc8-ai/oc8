@@ -11,10 +11,16 @@ Precedence, as the owner approved it:
 3. A matched condition beats a base state of the same or a narrower scope.
 4. A broader matched condition against a narrower row's explicit state: the
    stricter one wins.
-5. Equal specificity goes to the stricter one.
-6. Any doubt means approval: a field without a value, a rule that is not in
-   effect (unaccepted, unchecked, uncheckable or stale) and a Stage 2 slot
-   floor the result at approval whatever their specificity.
+5. Equal specificity goes to the stricter one; a tie in state goes by
+   source (condition, doubt, strict, risk floor, row, rule), then rule id,
+   so the verdict never depends on the order of the rules.
+6. Doubt never loosens. A condition in doubt (its field has no readable
+   value) that would loosen the rule counts as not matched; one that would
+   tighten it counts as matched with its `then`. A rule that is not in
+   effect (unaccepted, unchecked, uncheckable or stale) and could tighten,
+   and a Stage 2 `own_action` rule, floor the result at approval (or
+   `never`) whatever their specificity; one that could only loosen counts
+   as approval at its own specificity.
 
 On a destructive or irreversible call no rule says `auto` unless it is a
 tool row the owner acknowledged the risk on; the basic setting never does.
@@ -27,6 +33,7 @@ and the active skills' value thresholds. `combine` takes the stricter.
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -137,6 +144,8 @@ class _Candidate:
     state: State
     rule: GuardrailRule
     source: Source
+    #: Holds at every scope (a pending tightening rule, a Stage 2 slot).
+    floor: bool = False
 
     def verdict(self) -> Verdict:
         return Verdict(self.state, self.source, rule_id=self.rule.id)
@@ -150,37 +159,80 @@ def _base_source(rule: GuardrailRule) -> Source:
     return "row" if specificity(rule.scope) == 4 else "rule"
 
 
-def _own(rule: GuardrailRule, effective: bool, judge: _Judge) -> _Candidate | None:
-    """One applicable rule's own verdict, before precedence."""
+def _loosens(then: State, rule: GuardrailRule) -> bool:
+    """Whether a condition's `then` would loosen its rule: `auto`, or less
+    strict than the rule's own base state."""
+    return then == "auto" or (rule.state is not None and STATE_RANK[then] < STATE_RANK[rule.state])
+
+
+def _can_tighten(rule: GuardrailRule) -> bool:
+    return (
+        rule.state in ("approval", "never")
+        or any(c.then in ("approval", "never") for c in rule.conditions)
+        or rule.limit is not None
+    )
+
+
+def _risk_cleared(rule: GuardrailRule) -> bool:
+    """Whether the rule may say `auto` on a destructive or irreversible call."""
+    return specificity(rule.scope) == 4 and rule.risk_acknowledged
+
+
+def _own(rule: GuardrailRule, effective: bool, judge: _Judge, *, risky: bool) -> _Candidate | None:
+    """One applicable rule's own verdict, before precedence. On a risky call
+    an `auto` condition of a rule not cleared for it does not match: it
+    would be capped anyway, and as a match it would outrank other rows."""
     spec = specificity(rule.scope)
     if rule.scope.own_action is not None:
-        return _Candidate(spec, False, "approval", rule, "doubt")
+        state = stricter("approval", rule.state or "approval")
+        return _Candidate(spec, False, state, rule, "doubt", floor=True)
     outcomes = [(c, judge(c)) for c in rule.conditions]
     if not effective:
-        # Not in effect: it may only tighten. A matched `never` still holds.
+        if not _can_tighten(rule):
+            return _Candidate(spec, False, "approval", rule, "strict")
+        # It may only tighten; a `never` condition holds on a match or doubt.
         state = stricter("approval", rule.state or "approval")
-        if any(c.then == "never" and o == "match" for c, o in outcomes):
+        if any(c.then == "never" and o in ("match", "doubt") for c, o in outcomes):
             state = "never"
-        return _Candidate(spec, False, state, rule, "strict")
-    hits = [c.then for c, o in outcomes if o == "match" and c.then is not None]
-    doubt = any(o == "doubt" for _, o in outcomes)
-    own: State | None
-    source: Source
-    if hits:
-        own, matched, source = hits[0], True, "condition"
-        for h in hits[1:]:
-            own = stricter(own, h)
-    else:
-        own, matched, source = rule.state, False, _base_source(rule)
-    if doubt:
-        return _Candidate(spec, matched, stricter(own or "approval", "approval"), rule, "doubt")
-    if own is None:
-        return None
-    return _Candidate(spec, matched, own, rule, source)
+        return _Candidate(spec, False, state, rule, "strict", floor=True)
+    hits: list[tuple[State, bool]] = []
+    for c, o in outcomes:
+        if c.then is None:
+            continue  # inherits the base state: nothing of its own
+        if c.then == "auto" and risky and not _risk_cleared(rule):
+            continue
+        if o == "match":
+            hits.append((c.then, False))
+        elif o == "doubt" and not _loosens(c.then, rule):
+            hits.append((c.then, True))
+    if not hits:
+        if rule.state is None:
+            return None
+        return _Candidate(spec, False, rule.state, rule, _base_source(rule))
+    own = hits[0][0]
+    for then, _ in hits[1:]:
+        own = stricter(own, then)
+    from_match = any(then == own and not doubted for then, doubted in hits)
+    return _Candidate(spec, True, own, rule, "condition" if from_match else "doubt")
+
+
+#: Which source a tie in state goes to; lower wins, then the lower rule id.
+_SOURCE_ORDER: dict[str, int] = {
+    "condition": 0,
+    "doubt": 1,
+    "strict": 2,
+    "risk_floor": 3,
+    "row": 4,
+    "rule": 5,
+}
 
 
 def _pick(best: _Candidate, other: _Candidate) -> _Candidate:
-    return other if STATE_RANK[other.state] > STATE_RANK[best.state] else best
+    if STATE_RANK[other.state] != STATE_RANK[best.state]:
+        return other if STATE_RANK[other.state] > STATE_RANK[best.state] else best
+    key_best = (_SOURCE_ORDER[best.source], best.rule.id)
+    key_other = (_SOURCE_ORDER[other.source], other.rule.id)
+    return other if key_other < key_best else best
 
 
 def _strictest(cands: Sequence[_Candidate]) -> _Candidate:
@@ -196,9 +248,9 @@ def _most_specific(cands: Sequence[_Candidate]) -> _Candidate:
 
 
 def _cap_risk(c: _Candidate) -> _Candidate:
-    if c.state != "auto" or (c.spec == 4 and c.rule.risk_acknowledged):
+    if c.state != "auto" or _risk_cleared(c.rule):
         return c
-    return _Candidate(c.spec, c.matched, "approval", c.rule, "risk_floor")
+    return _Candidate(c.spec, c.matched, "approval", c.rule, "risk_floor", c.floor)
 
 
 def _resolve(
@@ -216,7 +268,7 @@ def _resolve(
     for rule in gs.rules:
         if not rule_applies(rule, connection=connection, tool=tool, kinds=kinds):
             continue
-        cand = _own(rule, in_effect(rule, statuses.get(rule.id)), judge)
+        cand = _own(rule, in_effect(rule, statuses.get(rule.id)), judge, risky=tier in _RISKY)
         if cand is not None:
             cands.append(cand)
 
@@ -240,23 +292,30 @@ def _resolve(
     else:
         best = _most_specific(cands)
 
-    # Doubt and rules not in effect floor the result whatever their scope.
-    for c in cands:
-        if c.source in ("doubt", "strict"):
-            best = _pick(best, c)
     if best.rule.yields_to_conditions:
         for c in matched:
+            best = _pick(best, c)
+    # Pending tightening rules and Stage 2 slots hold whatever their scope.
+    for c in cands:
+        if c.floor:
             best = _pick(best, c)
     return best.verdict()
 
 
 def evaluate_rules(
-    gs: GuardrailSet, statuses: Mapping[str, RuleStatus], facts: CallFacts
+    gs: GuardrailSet,
+    statuses: Mapping[str, RuleStatus],
+    facts: CallFacts,
+    *,
+    today: dt.date,
+    tz: dt.tzinfo | None = None,
 ) -> Verdict:
-    """The rules' verdict on one call; see the module docstring."""
+    """The rules' verdict on one call; see the module docstring. `today` and
+    `tz` are the tenant's date and timezone, for date conditions."""
 
     def judge(cond: RuleCondition) -> Outcome:
-        return condition_outcome(cond, facts.values.get(field_key(cond.field), _DOUBT))
+        fv = facts.values.get(field_key(cond.field), _DOUBT)
+        return condition_outcome(cond, fv, today=today, tz=tz)
 
     return _resolve(
         gs,

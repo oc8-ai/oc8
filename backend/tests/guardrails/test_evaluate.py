@@ -3,6 +3,7 @@ under the owner-approved precedence, and the floor no rule can loosen."""
 
 from __future__ import annotations
 
+import datetime as dt
 import itertools
 from typing import Any
 
@@ -25,10 +26,11 @@ from oc8.guardrails.evaluate import (
     static_state,
     stricter,
 )
-from oc8.guardrails.facts import CallFacts
+from oc8.guardrails.facts import CallFacts, call_facts
 from oc8.guardrails.model import (
     STATE_RANK,
     BasicSetting,
+    FieldRef,
     GuardrailRule,
     GuardrailSet,
     RuleScope,
@@ -37,6 +39,7 @@ from oc8.guardrails.model import (
     rule_hash,
 )
 
+TODAY = dt.date(2026, 12, 8)
 STATES: list[State] = ["auto", "approval", "never"]
 TIERS: list[RiskTier] = ["read", "write", "outward", "destructive", "irreversible"]
 VALUE = ("capa", "value_eur")
@@ -123,7 +126,9 @@ def money(v: float | None) -> dict[tuple[str, str], FieldValue]:
 
 
 def run(gs: GuardrailSet, facts: CallFacts | None = None, statuses: Any = None) -> Verdict:
-    return evaluate_rules(gs, all_ok(gs) if statuses is None else statuses, facts or call())
+    return evaluate_rules(
+        gs, all_ok(gs) if statuses is None else statuses, facts or call(), today=TODAY
+    )
 
 
 # --- the basic setting ------------------------------------------------------
@@ -356,11 +361,33 @@ def test_unaccepted_rule_counts_strict() -> None:
     assert (v.state, v.source) == ("approval", "strict")
 
 
-def test_a_strict_broad_rule_still_floors_a_narrower_row() -> None:
-    pending = rule("c", CONNECTION, "auto")
+def test_a_pending_tightening_rule_floors_a_narrower_row() -> None:
     row = rule("a", ACTION, "auto")
-    v = run(gset(pending, row), statuses={"a": ok(row)})
-    assert (v.state, v.source, v.rule_id) == ("approval", "strict", "c")
+    for pending in (
+        rule("c", CONNECTION, "approval"),
+        rule("c", CONNECTION, None, conditions=[value_cond("gt", 10, "approval")]),
+        rule("c", CONNECTION, None, limit={"max": 5, "per": "day"}),
+    ):
+        v = run(gset(pending, row), call(values=money(1)), statuses={"a": ok(row)})
+        assert (v.state, v.source, v.rule_id) == ("approval", "strict", "c")
+
+
+def test_a_pending_loosening_rule_counts_approval_at_its_own_scope() -> None:
+    row = rule("a", ACTION, "auto")
+    for pending in (
+        rule("c", CONNECTION, "auto"),
+        rule("c", CONNECTION, None, conditions=[value_cond("gt", 10, "auto")]),
+    ):
+        v = run(gset(pending, row), call(values=money(50)), statuses={"a": ok(row)})
+        assert (v.state, v.rule_id) == ("auto", "a")
+        v = run(gset(pending, basic="selbststaendig"), call(values=money(50)), statuses={})
+        assert (v.state, v.source, v.rule_id) == ("approval", "strict", "c")
+
+
+def test_a_pending_never_condition_holds_on_doubt() -> None:
+    pending = rule("c", CONNECTION, None, conditions=[value_cond("gt", 10, "never")])
+    assert run(gset(pending), call(values=money(None)), statuses={}).state == "never"
+    assert run(gset(pending), call(values=money(5)), statuses={}).state == "approval"
 
 
 def test_doubt_is_approval_unless_never() -> None:
@@ -377,7 +404,52 @@ def test_doubt_is_approval_unless_never() -> None:
 def test_doubt_on_a_negated_op_is_not_a_match() -> None:
     gs = gset(rule("a", ACTION, "approval", conditions=[to_cond("not_one_of", ["x@y.de"], "auto")]))
     v = run(gs, call(values={TO: FieldValue(True, False, None)}))
-    assert (v.state, v.source) == ("approval", "doubt")
+    assert (v.state, v.source) == ("approval", "row")
+
+
+def test_doubt_never_loosens_a_condition() -> None:
+    # Loosening in doubt: no match.
+    gs = gset(rule("a", ACTION, "approval", conditions=[value_cond("lte", 5000, "auto")]))
+    assert run(gs, call(values=money(None))).state == "approval"
+    # "approval" under a "never" base loosens, too.
+    gs = gset(rule("a", ACTION, "never", conditions=[value_cond("lte", 5000, "approval")]))
+    assert run(gs, call(values=money(None))).state == "never"
+    # Tightening in doubt: matched with its `then`.
+    gs = gset(rule("a", ACTION, "auto", conditions=[value_cond("gt", 5000, "never")]))
+    v = run(gs, call(values=money(None)))
+    assert (v.state, v.source) == ("never", "doubt")
+
+
+def test_doubt_in_a_redundant_loosening_condition_needs_no_approval() -> None:
+    gs = gset(rule("a", ACTION, "auto", conditions=[value_cond("lte", 5000, "auto")]))
+    v = run(gs, call(values=money(None)))
+    assert (v.state, v.source) == ("auto", "row")
+
+
+def test_doubt_tightening_competes_like_a_matched_condition() -> None:
+    gs = gset(
+        rule("k", OUTWARD, None, conditions=[value_cond("gt", 1000, "approval")]),
+        rule("a", ACTION, None, conditions=[value_cond("lte", 5000, "auto")]),
+    )
+    # Unknown value: the narrower loosening condition does not match; the
+    # broader tightening one counts as matched.
+    v = run(gs, call(values=money(None)))
+    assert (v.state, v.source, v.rule_id) == ("approval", "doubt", "k")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_ties_are_independent_of_rule_order(order: int) -> None:
+    rules = [rule("z", CONNECTION, "approval"), rule("b", OUTWARD, "approval")]
+    v = run(gset(*rules[::order]))
+    assert (v.source, v.rule_id) == ("rule", "b")
+    rules = [
+        rule("z", CONNECTION, None, conditions=[value_cond("gt", 10, "approval")]),
+        rule("a", ACTION, "approval"),
+    ]
+    v = run(gset(*rules[::order]), call(values=money(50)))
+    assert (v.source, v.rule_id) == ("condition", "z")
+    rules = [rule("n2", CONNECTION, "never"), rule("n1", OUTWARD, "never")]
+    assert run(gset(*rules[::order])).rule_id == "n1"
 
 
 def test_a_missing_field_entry_is_doubt() -> None:
@@ -421,6 +493,15 @@ def test_risk_floor_caps_a_broad_auto_condition() -> None:
     assert run(gs, call("destructive", values=money(1))).state == "approval"
 
 
+def test_an_uncleared_auto_condition_does_not_outrank_an_acknowledged_row() -> None:
+    gs = gset(
+        rule("c", ACTION, None, conditions=[value_cond("gt", 100, "auto")]),
+        rule("a", ACTION, "auto", risk_acknowledged=True),
+    )
+    v = run(gs, call("destructive", values=money(500)))
+    assert (v.state, v.rule_id) == ("auto", "a")
+
+
 def test_yields_to_conditions() -> None:
     gs = gset(
         rule("c", CONNECTION, None, conditions=[value_cond("gt", 1000, "approval")]),
@@ -452,20 +533,30 @@ def test_yields_to_a_condition_that_lost_on_specificity() -> None:
 
 
 def test_stage2_slots_are_doubt() -> None:
-    record = {
-        "field": {"source": "record", "check_path": {"m": "x"}},
-        "type": "text",
-        "op": "eq",
-        "value": "a",
-    }
-    gs = gset(rule("a", ACTION, "auto", conditions=[{**record, "then": "auto"}]))
-    v = run(gs)
-    assert (v.state, v.source) == ("approval", "doubt")
-    gs = gset(
-        rule("o", {"connection": "mail", "own_action": "big_order"}, "auto"), basic="selbststaendig"
+    record_ref = FieldRef(source="record", check_path={"m": "x"})
+    record = {"field": record_ref.model_dump(), "type": "text", "op": "eq", "value": "a"}
+    facts = call_facts(
+        connection="mail",
+        tool="mail_send",
+        tier="outward",
+        right="modify",
+        arguments={"to": "a@b.de"},
+        input_schema=None,
+        value_spec=None,
+        attribute_specs=[],
+        refs=[record_ref],
     )
+    gs = gset(rule("a", ACTION, "auto", conditions=[{**record, "then": "approval"}]))
+    v = run(gs, facts)
+    assert (v.state, v.source) == ("approval", "doubt")
+    gs = gset(rule("a", ACTION, "approval", conditions=[{**record, "then": "auto"}]))
+    assert run(gs, facts).state == "approval"
+    own = {"connection": "mail", "own_action": "big_order"}
+    gs = gset(rule("o", own, "auto"), basic="selbststaendig")
     v = run(gs, call("write"))
     assert (v.state, v.source) == ("approval", "doubt")
+    v = run(gset(rule("o", own, "never")), call("write"))
+    assert (v.state, v.rule_id) == ("never", "o")
 
 
 # --- static_state -----------------------------------------------------------
@@ -628,60 +719,80 @@ _SCOPES: list[dict[str, Any]] = [
     {"connection": "mail", "except_tools": ["mail_reply"]},
 ]
 _COND_THEN: list[State] = ["auto", "approval", "never"]
+_BASICS: list[BasicSetting] = ["vorsichtig", "ausgewogen", "selbststaendig"]
+_VALUES: list[float | None] = [500, 50, None]
 
 
 def _variants() -> list[tuple[GuardrailRule, bool]]:
     out: list[tuple[GuardrailRule, bool]] = []
     n = 0
+
+    def add(r: dict[str, Any], state: State | None, **kw: Any) -> None:
+        nonlocal n
+        for effective in (True, False):
+            n += 1
+            out.append((rule(f"r{n}", r, state, **kw), effective))
+
     for scope in _SCOPES:
         for state in STATES:
-            for effective in (True, False):
-                n += 1
-                out.append((rule(f"r{n}", scope, state), effective))
+            add(scope, state)
         for then in _COND_THEN:
-            for effective in (True, False):
-                n += 1
-                out.append(
-                    (
-                        rule(f"r{n}", scope, None, conditions=[value_cond("gt", 100, then)]),
-                        effective,
-                    )
-                )
-    for effective in (True, False):
-        n += 1
-        out.append((rule(f"r{n}", ACTION, "auto", risk_acknowledged=True), effective))
+            add(scope, None, conditions=[value_cond("gt", 100, then)])
+        # Inherit: a condition without `then`.
+        add(scope, "approval", conditions=[value_cond("gt", 100, None)])
+        add(scope, None, conditions=[value_cond("gt", 100, None)])
+    add(ACTION, "auto", risk_acknowledged=True)
     return out
 
 
-def _own_never(r: GuardrailRule, value: float) -> bool:
-    # A matched `never` condition holds even while its rule is not in effect.
+def _can_tighten(r: GuardrailRule) -> bool:
+    return (
+        r.state in ("approval", "never")
+        or any(c.then in ("approval", "never") for c in r.conditions)
+        or r.limit is not None
+    )
+
+
+def _own_never(r: GuardrailRule, value: float | None) -> bool:
+    # A `never` condition holds on a match and on doubt, in effect or not.
     if r.state == "never":
         return True
-    return any(c.then == "never" and value > 100 for c in r.conditions)
+    return any(c.then == "never" and (value is None or value > 100) for c in r.conditions)
 
 
+@pytest.mark.parametrize("basic", _BASICS)
 @pytest.mark.parametrize("tier", TIERS)
-def test_exhaustive_never_dominates(tier: RiskTier) -> None:
+def test_exhaustive_never_dominates(tier: RiskTier, basic: BasicSetting) -> None:
     variants = _variants()
-    facts = call(tier, right="read" if tier == "read" else "modify", values=money(500))
-    kinds = kinds_of(tier, facts.right)
+    right = "read" if tier == "read" else "modify"
+    kinds = kinds_of(tier, right)
     for (r1, e1), (r2, e2) in itertools.combinations(variants, 2):
-        gs = gset(r1, r2, basic="selbststaendig")
+        gs = gset(r1, r2, basic=basic)
         statuses = {r.id: ok(r) for r, e in ((r1, e1), (r2, e2)) if e}
-        v = evaluate_rules(gs, statuses, facts)
         applicable = [
             (r, e)
             for r, e in ((r1, e1), (r2, e2))
             if rule_applies(r, connection="mail", tool="mail_send", kinds=kinds)
         ]
-        if any(_own_never(r, 500) for r, _ in applicable):
-            assert v.state == "never", (r1, e1, r2, e2)
-        for r, e in applicable:
-            if not e:
-                assert (
-                    STATE_RANK[v.state] >= STATE_RANK[stricter("approval", r.state or "approval")]
-                ), (r, v)
-        if tier in ("destructive", "irreversible") and not any(
-            r.risk_acknowledged and r.scope.tool and e for r, e in applicable
-        ):
-            assert v.state != "auto", (r1, e1, r2, e2, v)
+        ranks: dict[float | None, int] = {}
+        for value in _VALUES:
+            facts = call(tier, right=right, values=money(value))
+            v = evaluate_rules(gs, statuses, facts, today=TODAY)
+            ranks[value] = STATE_RANK[v.state]
+            ctx = (r1, e1, r2, e2, value, v)
+            if any(_own_never(r, value) for r, _ in applicable):
+                assert v.state == "never", ctx
+            for r, e in applicable:
+                if not e and _can_tighten(r):
+                    floor = stricter("approval", r.state or "approval")
+                    assert STATE_RANK[v.state] >= STATE_RANK[floor], ctx
+            if applicable and all(not e and not _can_tighten(r) for r, e in applicable):
+                assert v.state == "approval", ctx
+            if not applicable:
+                assert (v.state, v.source) == (basic_state(basic, tier), "basic"), ctx
+            if tier in ("destructive", "irreversible") and not any(
+                r.risk_acknowledged and r.scope.tool and e for r, e in applicable
+            ):
+                assert v.state != "auto", ctx
+        # Doubt is never looser than any value it could stand for.
+        assert ranks[None] >= max(ranks[500], ranks[50]), (r1, e1, r2, e2, ranks)

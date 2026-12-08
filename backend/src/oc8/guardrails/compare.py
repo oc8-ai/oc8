@@ -2,15 +2,26 @@
 
 Doubt is never a match. A field that applies to the call but has no value,
 a value of the wrong type, or a comparison value that does not fit its op
-(lenient parsing keeps those) is doubt, and the evaluator turns doubt into
-approval. A field that does not apply to the call at all is `no_match`.
+(lenient parsing keeps those) is doubt; the evaluator decides what doubt
+means for the rule. A field that does not apply to the call is `no_match`.
 
-- An amount stays a number (a numeric string is read as one).
-- Text compares case-insensitively.
-- A date accepts ISO strings; `within_days` counts from `today`, either way.
-- A list-valued argument (several recipients): a loosening condition
-  (`then == "auto"`) matches only when every element does; any other
-  condition matches when one element does.
+- An amount stays a number (a numeric string is read as one); a euro amount
+  (`capa` `value_eur`) compares to the cent.
+- Text compares trimmed and case-insensitively. Text with an `@` is read as
+  addresses, the way the outward guard reads them (`oc8.agent.outward`):
+  display names dropped, trailing dots dropped, a comma- or
+  semicolon-separated string split into its addresses. Anything that does
+  not parse as addresses is doubt.
+- A choice compares numbers with numbers (`1.0` is `1`) and text with text;
+  a mix is doubt.
+- A date accepts ISO strings. An aware datetime is read in the tenant's
+  timezone (`tz`), a naive one by its date part. `within_days N` means from
+  `today` up to and including `today + N`; the caller passes `today` in the
+  tenant's timezone.
+- Several values (a recipient list, or several addresses in one string): a
+  loosening condition (`then == "auto"`) matches only when every element
+  does; any other condition matches when one element does. An element
+  without a value is doubt.
 """
 
 from __future__ import annotations
@@ -21,9 +32,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from oc8.agent.outward import _parsed_item
 from oc8.guardrails.model import RuleCondition
 
 Outcome = Literal["match", "no_match", "doubt"]
+
+#: Half a cent: euro amounts that differ by less are equal.
+_CENT_EPS = 0.005
 
 
 @dataclass(frozen=True)
@@ -58,28 +73,54 @@ def _number(raw: Any) -> float:
 
 
 def _text(raw: Any) -> str:
+    """Trimmed and casefolded; an address-like comparison value also loses a
+    trailing dot and gets its domain in IDNA form, like a parsed address."""
     if not isinstance(raw, str):
         raise _Doubt
-    return raw.casefold()
+    text = raw.strip().casefold()
+    if "@" in text:
+        local, _, domain = text.rpartition("@")
+        domain = domain.rstrip(".")
+        try:
+            domain = domain.encode("idna").decode("ascii") if domain else domain
+        except UnicodeError:
+            raise _Doubt from None
+        text = f"{local}@{domain}"
+    return text
 
 
-def _choice(raw: Any) -> str:
-    if isinstance(raw, bool) or not isinstance(raw, str | int | float):
+def _choice(raw: Any) -> tuple[str, str]:
+    """(kind, comparable text): numbers and text never compare equal."""
+    if isinstance(raw, bool):
         raise _Doubt
-    return str(raw).casefold()
+    if isinstance(raw, str):
+        return ("text", raw.strip().casefold())
+    if isinstance(raw, int):
+        return ("number", str(raw))
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            raise _Doubt
+        return ("number", str(int(raw)) if raw.is_integer() else repr(raw))
+    raise _Doubt
 
 
-def _date(raw: Any) -> dt.date:
-    if isinstance(raw, dt.datetime):
-        return raw.date()
-    if isinstance(raw, dt.date):
-        return raw
-    if not isinstance(raw, str):
+def _date_reader(tz: dt.tzinfo | None) -> Callable[[Any], dt.date]:
+    def read(raw: Any) -> dt.date:
+        value: object = raw
+        if isinstance(value, str):
+            try:
+                value = dt.datetime.fromisoformat(value.strip())
+            except ValueError:
+                raise _Doubt from None
+        if isinstance(value, dt.datetime):
+            if value.tzinfo is not None and tz is not None:
+                value = value.astimezone(tz)
+            return value.date()
+        if isinstance(value, dt.date):
+            return value
         raise _Doubt
-    try:
-        return dt.datetime.fromisoformat(raw.strip()).date()
-    except ValueError:
-        raise _Doubt from None
+
+    return read
 
 
 def _boolean(raw: Any) -> bool:
@@ -101,21 +142,68 @@ def _bounds(raw: Any, read: Callable[[Any], Any]) -> tuple[Any, Any]:
     return (a, b) if a <= b else (b, a)
 
 
-def _ordered(cond: RuleCondition, actual: Any, read: Callable[[Any], Any]) -> bool:
-    x = read(actual)
+def _is_eur(cond: RuleCondition) -> bool:
+    return cond.field.source == "capa" and cond.field.key == "value_eur"
+
+
+def _numeric(cond: RuleCondition, actual: Any) -> bool:
+    x = _number(actual)
+    eps = _CENT_EPS if _is_eur(cond) else 0.0
     op = cond.op
     if op == "between":
-        lo, hi = _bounds(cond.value, read)
-        return bool(lo <= x <= hi)
-    v = read(cond.value)
-    if op in ("gt", "after"):
-        return bool(x > v)
+        lo, hi = _bounds(cond.value, _number)
+        return bool(lo - eps <= x <= hi + eps)
+    v = _number(cond.value)
+    if op == "gt":
+        return x > v + eps
     if op == "gte":
-        return bool(x >= v)
-    if op in ("lt", "before"):
-        return bool(x < v)
+        return x >= v - eps
+    if op == "lt":
+        return x < v - eps
     if op == "lte":
-        return bool(x <= v)
+        return x <= v + eps
+    if op == "eq":
+        return abs(x - v) <= eps
+    if op == "neq":
+        return abs(x - v) > eps
+    raise _Doubt
+
+
+def _dated(cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None) -> bool:
+    read = _date_reader(tz)
+    d = read(actual)
+    op = cond.op
+    if op == "within_days":
+        days = cond.value
+        if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+            raise _Doubt
+        return 0 <= (d - today).days <= days
+    if op == "between":
+        lo, hi = _bounds(cond.value, read)
+        return bool(lo <= d <= hi)
+    v = read(cond.value)
+    if op == "before":
+        return d < v
+    if op == "after":
+        return d > v
+    raise _Doubt
+
+
+def _equality(cond: RuleCondition, actual: Any, read: Callable[[Any], Any]) -> bool:
+    x = read(actual)
+    op = cond.op
+    if op in ("one_of", "not_one_of"):
+        values = _many(cond.value, read)
+        if cond.type == "choice" and any(v[0] != x[0] for v in values):
+            raise _Doubt
+        return (x in values) == (op == "one_of")
+    v = read(cond.value)
+    if cond.type == "choice" and v[0] != x[0]:
+        raise _Doubt
+    if op == "ends_with":
+        return bool(x.endswith(v))
+    if op == "contains":
+        return bool(v in x)
     if op == "eq":
         return bool(x == v)
     if op == "neq":
@@ -123,36 +211,13 @@ def _ordered(cond: RuleCondition, actual: Any, read: Callable[[Any], Any]) -> bo
     raise _Doubt
 
 
-def _equality(cond: RuleCondition, actual: Any, read: Callable[[Any], Any]) -> bool:
-    x = read(actual)
-    op = cond.op
-    if op == "one_of":
-        return x in _many(cond.value, read)
-    if op == "not_one_of":
-        return x not in _many(cond.value, read)
-    if op == "ends_with":
-        return bool(x.endswith(read(cond.value)))
-    if op == "contains":
-        return bool(read(cond.value) in x)
-    if op == "eq":
-        return bool(x == read(cond.value))
-    if op == "neq":
-        return bool(x != read(cond.value))
-    raise _Doubt
-
-
-def _scalar(cond: RuleCondition, actual: Any, today: dt.date) -> bool:
+def _scalar(cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None) -> bool:
     if actual is None:
         raise _Doubt
     if cond.type == "number":
-        return _ordered(cond, actual, _number)
+        return _numeric(cond, actual)
     if cond.type == "date":
-        if cond.op == "within_days":
-            days = cond.value
-            if isinstance(days, bool) or not isinstance(days, int) or days < 0:
-                raise _Doubt
-            return abs((_date(actual) - today).days) <= days
-        return _ordered(cond, actual, _date)
+        return _dated(cond, actual, today, tz)
     if cond.type == "text":
         return _equality(cond, actual, _text)
     if cond.type == "choice":
@@ -160,27 +225,50 @@ def _scalar(cond: RuleCondition, actual: Any, today: dt.date) -> bool:
     return _equality(cond, actual, _boolean)
 
 
-def _one(cond: RuleCondition, actual: Any, today: dt.date) -> Outcome:
+def _addresses(text: str) -> list[str | None]:
+    """The addresses an address-like string names, or one unreadable
+    element (None) when any part of it does not parse."""
+    found: list[str | None] = []
+    for part in text.split(";"):
+        parsed = _parsed_item(part)
+        if not parsed:
+            return [None]
+        found.extend(parsed)
+    return found
+
+
+def _elements(cond: RuleCondition, value: Any) -> list[Any]:
+    items = list(value) if isinstance(value, list | tuple) else [value]
+    if cond.type != "text":
+        return items
+    out: list[Any] = []
+    for item in items:
+        if isinstance(item, str) and "@" in item:
+            out.extend(_addresses(item))
+        else:
+            out.append(item)
+    return out
+
+
+def _one(cond: RuleCondition, actual: Any, today: dt.date, tz: dt.tzinfo | None) -> Outcome:
     try:
-        return "match" if _scalar(cond, actual, today) else "no_match"
+        return "match" if _scalar(cond, actual, today, tz) else "no_match"
     except _Doubt:
         return "doubt"
 
 
 def condition_outcome(
-    cond: RuleCondition, fv: FieldValue, *, today: dt.date | None = None
+    cond: RuleCondition, fv: FieldValue, *, today: dt.date, tz: dt.tzinfo | None = None
 ) -> Outcome:
     """Whether `cond` matches the call value `fv`; see the module docstring."""
     if not fv.applicable:
         return "no_match"
     if not fv.present or fv.value is None:
         return "doubt"
-    day = today or dt.date.today()
-    if not isinstance(fv.value, list | tuple):
-        return _one(cond, fv.value, day)
-    if not fv.value:
+    elements = _elements(cond, fv.value)
+    if not elements:
         return "doubt"
-    outcomes = [_one(cond, item, day) for item in fv.value]
+    outcomes = [_one(cond, item, today, tz) for item in elements]
     if cond.then == "auto":
         # Loosening: every element must match; any doubt stays doubt.
         if "doubt" in outcomes:
