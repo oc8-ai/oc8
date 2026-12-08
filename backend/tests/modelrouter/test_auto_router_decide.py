@@ -755,8 +755,8 @@ async def test_auto_with_a_decision_model_uses_the_turns_session_only(
     # Nothing but the turn's own connection before and during the dispatch;
     # afterwards exactly one session, the write.
     assert log[0] == "dispatch"
-    assert log.count("session") == 1
     await decide_service.wait_for_recordings()
+    assert log.count("session") == 1
     async with app_session(tenant) as db:
         [audit] = (
             await db.scalars(

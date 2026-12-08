@@ -249,3 +249,63 @@ def test_a_temperature_refusal_still_drops_temperature_first() -> None:
     adapted = adapt_refused_payload(payload, _refusal(body))
     assert adapted is not None
     assert "temperature" not in adapted and "tool_choice" in adapted
+
+
+async def test_openais_responses_stream_is_asked_again_with_auto_when_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The named choice is refused before any event: the stream is asked
+    again with "auto", and nothing reaches the caller twice."""
+    from oc8.modelrouter.adapters import openai as openai_adapter
+
+    sent: list[dict[str, Any]] = []
+
+    async def fake_stream(
+        url: str, payload: dict[str, Any], headers: dict[str, str], **_k: Any
+    ) -> Any:
+        sent.append(payload)
+        if len(sent) == 1:
+            request = httpx.Request("POST", url)
+            body = {"error": {"message": "Invalid value.", "param": "tool_choice"}}
+            raise httpx.HTTPStatusError(
+                "400", request=request, response=httpx.Response(400, json=body, request=request)
+            )
+        yield "chunk-a"
+        yield "chunk-b"
+
+    monkeypatch.setattr(openai_adapter, "stream_responses_sse", fake_stream)
+    adapter = OpenAIAdapter(api_key="sk-test")
+    got = [c async for c in adapter._stream_responses(_req("openai", "gpt-6.2-sol"))]
+    assert got == ["chunk-a", "chunk-b"]
+    assert sent[0]["tool_choice"] == {"type": "function", "name": "submit_decisions"}
+    assert sent[1]["tool_choice"] == "auto"
+    assert len(sent) == 2
+
+
+async def test_a_responses_stream_error_after_an_event_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from oc8.modelrouter.adapters import openai as openai_adapter
+
+    sent: list[dict[str, Any]] = []
+
+    async def fake_stream(
+        url: str, payload: dict[str, Any], headers: dict[str, str], **_k: Any
+    ) -> Any:
+        sent.append(payload)
+        yield "chunk-a"
+        request = httpx.Request("POST", url)
+        body = {"error": {"message": "Invalid value.", "param": "tool_choice"}}
+        raise httpx.HTTPStatusError(
+            "400", request=request, response=httpx.Response(400, json=body, request=request)
+        )
+
+    monkeypatch.setattr(openai_adapter, "stream_responses_sse", fake_stream)
+    got: list[Any] = []
+    with pytest.raises(httpx.HTTPStatusError):
+        async for c in OpenAIAdapter(api_key="sk-test")._stream_responses(
+            _req("openai", "gpt-6.2-sol")
+        ):
+            got.append(c)
+    assert got == ["chunk-a"]
+    assert len(sent) == 1

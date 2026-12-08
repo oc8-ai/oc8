@@ -931,8 +931,10 @@ database work is not counted.
   database reads before it (the decision model, its key, address and
   budget) run on the turn's own connection and are not counted, so a slow
   database still slows the turn.
-- Auto writes a decision's usage and audit event in the background. If the
-  process stops before that write commits, they are lost.
+- Auto writes a decision's usage and audit event in the background. On
+  shutdown oc8 waits up to 5 s for those writes; what has not committed by
+  then is lost. At most 30 such writes wait at once (twice the database
+  pool); past that a write is skipped and logged with its ids.
 
 ## Letting people connect their Microsoft or Google account
 

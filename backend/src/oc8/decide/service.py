@@ -505,6 +505,12 @@ async def _record(
 #: Background writes (`decide(record_in_background=True)`): a strong
 #: reference until each ends, so none is collected half-way.
 _RECORDING: set[asyncio.Task[None]] = set()
+#: Background writes allowed to wait at once: twice the database pool
+#: (`oc8.db.engine` keeps SQLAlchemy's 5 + 10). Past it, a write is skipped
+#: and logged: a backlog waiting for a drained pool must not grow unbounded.
+MAX_BACKGROUND_RECORDINGS: int = 2 * (5 + 10)
+#: How long the app's shutdown waits for background writes (`oc8.main`).
+SHUTDOWN_RECORDING_TIMEOUT_S: Final = 5.0
 
 
 def _recorded(task: asyncio.Task[None]) -> None:
@@ -519,10 +525,20 @@ def _recorded(task: asyncio.Task[None]) -> None:
         )
 
 
-async def wait_for_recordings() -> None:
-    """Until every background write has ended (tests, a graceful shutdown)."""
+async def wait_for_recordings(*, within_s: float | None = None) -> None:
+    """Until every background write has ended, or `within_s` seconds have
+    passed (the app's shutdown). What is still pending then is logged, and
+    lost when the process stops."""
+    loop = asyncio.get_running_loop()
+    deadline = None if within_s is None else loop.time() + within_s
     while _RECORDING:
-        await asyncio.wait(set(_RECORDING))
+        remaining = None if deadline is None else deadline - loop.time()
+        if remaining is not None and remaining <= 0:
+            logger.warning(
+                "decide: %d background usage and audit write(s) still pending", len(_RECORDING)
+            )
+            return
+        await asyncio.wait(set(_RECORDING), timeout=remaining)
 
 
 async def decide(
@@ -694,7 +710,19 @@ async def decide(
         contains_restricted=contains_restricted,
         subject=dict(subject) if subject else None,
     )
-    if record_in_background:
+    if record_in_background and len(_RECORDING) >= MAX_BACKGROUND_RECORDINGS:
+        record.close()
+        # Ids only: never the context, the questions or the answers.
+        logger.warning(
+            "decide %s: background usage and audit write skipped, %d pending "
+            "(tenant %s, decision request %s, llm request %s)",
+            purpose,
+            len(_RECORDING),
+            tenant_id,
+            run.decision_request_id,
+            run.llm_request_id,
+        )
+    elif record_in_background:
         task = asyncio.create_task(record)
         _RECORDING.add(task)
         task.add_done_callback(_recorded)

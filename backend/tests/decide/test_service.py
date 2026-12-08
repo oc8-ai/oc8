@@ -1157,3 +1157,82 @@ async def test_a_background_recording_failure_is_logged_and_dropped(
         await service.wait_for_recordings()
     assert not service._RECORDING
     assert any("could not record" in r.getMessage() for r in caplog.records)
+
+
+async def test_background_writes_past_the_soft_cap_are_skipped_with_ids_only(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A backlog of writes waiting for the pool must not grow without bound:
+    past the cap a write is skipped, and the warning names ids, never the
+    context or the questions."""
+    assert service.MAX_BACKGROUND_RECORDINGS == 2 * (5 + 10)
+    monkeypatch.setattr(service, "MAX_BACKGROUND_RECORDINGS", 1)
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.97)}), _FakeLlm({}))
+    gate = asyncio.Event()
+    calls: list[str] = []
+
+    async def blocked(*_a: Any, purpose: str, **_k: Any) -> None:
+        calls.append(purpose)
+        await gate.wait()
+
+    monkeypatch.setattr(service, "_record", blocked)
+    with caplog.at_level("WARNING", logger="oc8.decide.service"):
+        async with app_session(tenant) as db:
+            for _ in range(2):
+                await decide(
+                    db,
+                    tenant_id=tenant,
+                    purpose="router.complexity",
+                    context=CONTEXT,
+                    questions=QUESTIONS,
+                    llm_fallback=False,
+                    record_in_background=True,
+                    subject={"run_id": "run-1"},
+                )
+            await asyncio.sleep(0)
+    assert len(service._RECORDING) == 1
+    assert calls == ["router.complexity"]
+    [line] = [r.getMessage() for r in caplog.records if "skipped" in r.getMessage()]
+    assert str(tenant) in line and "router.complexity" in line
+    assert "SECRET-CONTEXT" not in line and "INSTR-ONE" not in line
+    gate.set()
+    await service.wait_for_recordings()
+    assert not service._RECORDING
+
+
+async def test_waiting_for_recordings_gives_up_after_its_timeout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gate = asyncio.Event()
+    task = asyncio.create_task(gate.wait())  # type: ignore[arg-type]
+    service._RECORDING.add(task)  # type: ignore[arg-type]
+    task.add_done_callback(service._recorded)  # type: ignore[arg-type]
+    started = time.monotonic()
+    with caplog.at_level("WARNING", logger="oc8.decide.service"):
+        await service.wait_for_recordings(within_s=0.2)
+    assert time.monotonic() - started < 2
+    assert any("1 background" in r.getMessage() for r in caplog.records)
+    gate.set()
+    await service.wait_for_recordings()
+    assert not service._RECORDING
+
+
+async def test_the_app_waits_for_background_writes_at_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from asgi_lifespan import LifespanManager
+
+    from oc8.main import create_app
+
+    seen: list[float | None] = []
+
+    async def fake_wait(*, within_s: float | None = None) -> None:
+        seen.append(within_s)
+
+    monkeypatch.setattr(service, "wait_for_recordings", fake_wait)
+    async with LifespanManager(create_app()):
+        assert seen == []
+    assert seen == [service.SHUTDOWN_RECORDING_TIMEOUT_S] == [5.0]
