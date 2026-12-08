@@ -113,7 +113,9 @@ draft    agent     after: [finance.approved, finance.skipped]
    its approval card in My work. Once an approval stage is decided, the run
    view shows who approved or rejected it, when, and their note; an expired
    card says nobody decided in time. A decided card is no longer in My work,
-   so the run view is where you read the decision.
+   so the run view is where you read the decision. You see these details only
+   if you may see the card itself (a seat in its department, or the right to
+   view all approvals); otherwise only the stage's status shows.
 6. **Cancel run** on a run that should stop: its open handoffs are rejected,
    open approval cards are closed, and agent runs are asked to stop (a run
    waiting for an answer or approval stops too). Completed stages stay. Needs
