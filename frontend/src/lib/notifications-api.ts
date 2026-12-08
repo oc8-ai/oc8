@@ -4,6 +4,8 @@ import { api } from "@/lib/api";
 import { useLang } from "@/lib/i18n";
 
 export type NotificationKind =
+  | "approval.created"
+  | "clarification.created"
   | "board.available"
   | "run.failed"
   | "approval.decided"
@@ -12,6 +14,8 @@ export type NotificationKind =
   | "flow.finished";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
+  "approval.created",
+  "clarification.created",
   "board.available",
   "run.failed",
   "approval.decided",

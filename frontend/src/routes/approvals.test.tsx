@@ -109,4 +109,14 @@ describe("/approvals", () => {
     expect(validate({ approval: ["a"] })).toEqual({});
     expect(validate({})).toEqual({});
   });
+
+  it("keeps a question search param the same way", async () => {
+    const { Route } = await import("./approvals");
+    const validate = (
+      Route as unknown as { validateSearch: (s: Record<string, unknown>) => unknown }
+    ).validateSearch;
+    expect(validate({ question: PENDING_ID })).toEqual({ question: PENDING_ID });
+    expect(validate({ question: "../../members/x" })).toEqual({});
+    expect(validate({ question: 42 })).toEqual({});
+  });
 });

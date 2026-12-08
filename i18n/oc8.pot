@@ -4307,6 +4307,9 @@ msgstr ""
 msgid "New approval requested"
 msgstr ""
 
+msgid "New approvals"
+msgstr ""
+
 msgid "New batch"
 msgstr ""
 
@@ -5601,6 +5604,9 @@ msgid "Query string"
 msgstr ""
 
 msgid "Questions"
+msgstr ""
+
+msgid "Questions for you"
 msgstr ""
 
 msgid "queued"

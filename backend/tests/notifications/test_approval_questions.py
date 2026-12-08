@@ -1,0 +1,348 @@
+"""Push for a new approval and for a new question: configurable, and only to
+the people who may act on it.
+
+Driven through the funnels (`raise_approval`, `request_clarification`) and the
+real `deliver`, with only the transport (`push._send_one`) and the realtime bus
+faked, so the recipients asserted here are the ones a subscribed device would
+have been sent to.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from oc8 import models as m
+from oc8.approvals.service import publish_created, raise_approval
+from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
+from oc8.authz.scope import subject_uuid_for
+from oc8.notifications import delivery, push, service
+from oc8.runtime.clarification import request_clarification
+from oc8.runtime.states import RunState
+from tests.conftest import AppSessionFactory
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _vapid(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from oc8.config import get_settings
+
+    monkeypatch.setenv("OC8_VAPID_PUBLIC_KEY", "pub")
+    monkeypatch.setenv("OC8_VAPID_PRIVATE_KEY", "priv")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+class _Bus:
+    """Records nothing: realtime is not what these tests are about."""
+
+    async def publish_member_event(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def publish_event(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+@pytest.fixture
+def pushes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[uuid.UUID, dict[str, Any]]]:
+    """Every push the transport was asked to send: (member, payload)."""
+    sent: list[tuple[uuid.UUID, dict[str, Any]]] = []
+
+    async def _send_one(sub: m.PushSubscription, payload: dict[str, Any]) -> None:
+        sent.append((sub.member_id, payload))
+
+    async def _no_channels(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(push, "_send_one", _send_one)
+    monkeypatch.setattr(delivery, "get_event_bus", lambda: _Bus())
+    monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _no_channels)
+    # Approvals are also announced on messengers and to the realtime socket:
+    # not what is under test.
+    monkeypatch.setattr("oc8.approvals.service._announce", _noop)
+    monkeypatch.setattr("oc8.realtime.bus.get_event_bus", lambda: _Bus())
+    return sent
+
+
+async def _noop(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+async def _drain() -> None:
+    while service._background_tasks:
+        await asyncio.gather(*list(service._background_tasks), return_exceptions=True)
+
+
+class _World:
+    tenant: uuid.UUID
+    agent: m.Agent
+    #: Approver in the agent's department.
+    approver: uuid.UUID
+    #: A viewer seat in the same department: sees, may not decide.
+    viewer: uuid.UUID
+    #: An approver in ANOTHER department.
+    outsider: uuid.UUID
+    #: Decides everywhere (`all_departments`).
+    boss: uuid.UUID
+    #: No seat anywhere.
+    seatless: uuid.UUID
+
+
+async def _member(
+    db: Any,
+    tenant: uuid.UUID,
+    *,
+    seat_in: uuid.UUID | None = None,
+    seat_role: str = SEAT_APPROVER,
+    all_departments: bool = False,
+) -> uuid.UUID:
+    subject = f"u-{uuid.uuid4().hex}"
+    member = m.OrgMember(
+        tenant_id=tenant,
+        subject=subject,
+        subject_uuid=subject_uuid_for(subject),
+        display_name="x",
+        all_departments=all_departments,
+    )
+    db.add(member)
+    await db.flush()
+    if seat_in is not None:
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=tenant,
+                member_id=member.id,
+                department_id=seat_in,
+                seat_role=seat_role,
+                agent_manage=False,
+            )
+        )
+    # Each one has a device, so a push to anybody shows up.
+    db.add(
+        m.PushSubscription(
+            tenant_id=tenant,
+            member_id=member.id,
+            endpoint=f"https://push.example.com/v1/{uuid.uuid4().hex}",
+            p256dh="p",
+            auth="a",
+        )
+    )
+    await db.flush()
+    return member.id
+
+
+async def _world(app_session: AppSessionFactory) -> _World:
+    w = _World()
+    w.tenant = uuid.uuid4()
+    async with app_session(w.tenant) as db:
+        sales = m.Department(tenant_id=w.tenant, name="Vertrieb")
+        other = m.Department(tenant_id=w.tenant, name="Technik")
+        db.add_all([sales, other])
+        await db.flush()
+        w.agent = m.Agent(
+            tenant_id=w.tenant,
+            department_id=sales.id,
+            name="Nora",
+            status="idle",
+            definition={},
+            presentation={},
+        )
+        db.add(w.agent)
+        await db.flush()
+        w.approver = await _member(db, w.tenant, seat_in=sales.id)
+        w.viewer = await _member(db, w.tenant, seat_in=sales.id, seat_role=SEAT_VIEWER)
+        w.outsider = await _member(db, w.tenant, seat_in=other.id)
+        w.boss = await _member(db, w.tenant, all_departments=True)
+        w.seatless = await _member(db, w.tenant)
+    return w
+
+
+async def _raise(
+    app_session: AppSessionFactory, w: _World, *, department: Any = ..., also_publish: bool = False
+) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        kwargs: dict[str, Any] = {}
+        if department is not ...:
+            kwargs["department_id"] = department
+        approval = await raise_approval(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            action_type="tool_send",
+            title="Angebot senden",
+            detail="Betrag über 3000 EUR",
+            **kwargs,
+        )
+        if also_publish:
+            # The tenant-wide realtime announcement, as the engine sends it.
+            await publish_created(db, approval)
+        approval_id = approval.id
+    await _drain()
+    return approval_id
+
+
+async def _rows(app_session: AppSessionFactory, w: _World, kind: str) -> list[m.MemberNotification]:
+    async with app_session(w.tenant) as db:
+        return list(
+            (
+                await db.execute(
+                    select(m.MemberNotification).where(m.MemberNotification.kind == kind)
+                )
+            ).scalars()
+        )
+
+
+async def test_a_new_approval_is_pushed_only_to_the_members_who_may_decide_it(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    approval_id = await _raise(app_session, w)
+    assert sorted(mid for mid, _ in pushes) == sorted([w.approver, w.boss])
+    # The link opens that approval.
+    assert {p["url"] for _, p in pushes} == {f"/approvals?approval={approval_id}"}
+    rows = await _rows(app_session, w, "approval.created")
+    assert sorted(r.member_id for r in rows) == sorted([w.approver, w.boss])
+    assert {r.subject_id for r in rows} == {approval_id}
+
+
+async def test_a_card_without_a_department_goes_to_those_who_decide_everywhere_only(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    """The formerly tenant-wide case: the budget incident has no department."""
+    w = await _world(app_session)
+    await _raise(app_session, w, department=None)
+    assert [mid for mid, _ in pushes] == [w.boss]
+
+
+async def test_the_push_follows_the_members_setting(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        db.add(
+            m.MemberNotificationSetting(
+                tenant_id=w.tenant,
+                member_id=w.approver,
+                kind="approval.created",
+                push_enabled=False,
+            )
+        )
+        # An opt-out of another kind changes nothing for the boss.
+        db.add(
+            m.MemberNotificationSetting(
+                tenant_id=w.tenant, member_id=w.boss, kind="run.failed", push_enabled=False
+            )
+        )
+    await _raise(app_session, w)
+    assert [mid for mid, _ in pushes] == [w.boss]
+    # The bell row is still written for the one who turned push off.
+    rows = await _rows(app_session, w, "approval.created")
+    assert w.approver in {r.member_id for r in rows}
+
+
+async def test_an_approval_never_produces_two_pushes(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    await _raise(app_session, w, also_publish=True)
+    members = [mid for mid, _ in pushes]
+    assert sorted(members) == sorted([w.approver, w.boss])
+    assert len(members) == len(set(members))
+
+
+async def test_the_push_text_follows_the_classification(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        await raise_approval(
+            db,
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            action_type="tool_send",
+            title="Gehalt von Max erhöhen",
+            detail="auf 9000 EUR",
+            payload={"classification": "restricted"},
+        )
+    await _drain()
+    assert pushes
+    for _, payload in pushes:
+        assert payload["title"] == "Neue Freigabe angefordert"
+        assert payload["body"] == ""
+        assert "Max" not in str(payload)
+
+
+async def _park(app_session: AppSessionFactory, w: _World, context: dict[str, Any]) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        run = m.AgentRun(
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            state=RunState.RUNNING.value,
+            context=context,
+            source="manual",
+        )
+        db.add(run)
+        await db.flush()
+        clar = await request_clarification(db, run=run, question="Welche Preisliste?")
+        clar_id = clar.id
+    await _drain()
+    return clar_id
+
+
+async def test_a_question_goes_to_the_person_it_is_addressed_to_with_a_link_that_opens_it(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        subject = (await db.get(m.OrgMember, w.approver)).subject  # type: ignore[union-attr]
+    clar_id = await _park(app_session, w, {"originating_operator": subject})
+    assert [mid for mid, _ in pushes] == [w.approver]
+    assert pushes[0][1]["url"] == f"/approvals?question={clar_id}"
+    # Questions can quote anything the agent read: push carries neutral words.
+    assert pushes[0][1]["title"] == "Neue Rückfrage an dich"
+    assert pushes[0][1]["body"] == ""
+    rows = await _rows(app_session, w, "clarification.created")
+    assert [(r.member_id, r.subject_id) for r in rows] == [(w.approver, clar_id)]
+
+
+async def test_a_question_addressed_to_someone_who_may_not_answer_notifies_nobody(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    for who in (w.viewer, w.outsider, w.seatless):
+        async with app_session(w.tenant) as db:
+            subject = (await db.get(m.OrgMember, who)).subject  # type: ignore[union-attr]
+        await _park(app_session, w, {"originating_operator": subject})
+    assert pushes == []
+    assert await _rows(app_session, w, "clarification.created") == []
+
+
+async def test_a_question_with_no_person_goes_to_those_who_may_answer_it(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    await _park(app_session, w, {})
+    assert sorted(mid for mid, _ in pushes) == sorted([w.approver, w.boss])
+
+
+async def test_a_question_push_follows_the_members_setting(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        db.add(
+            m.MemberNotificationSetting(
+                tenant_id=w.tenant,
+                member_id=w.approver,
+                kind="clarification.created",
+                push_enabled=False,
+            )
+        )
+    await _park(app_session, w, {})
+    assert [mid for mid, _ in pushes] == [w.boss]

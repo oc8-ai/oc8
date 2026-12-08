@@ -37,6 +37,8 @@ NotificationKind = Literal[
     "agent.message",
     "batch.finished",
     "flow.finished",
+    "approval.created",
+    "clarification.created",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).
 AGENT_MESSAGE: NotificationKind = "agent.message"

@@ -467,6 +467,11 @@ async def raise_approval(
             and await _member_present(db, tenant_id, owner_member_id)
         ):
             owner_too = owner_member_id
+    # The push, the bell row and the messenger line: to the members who may
+    # decide this card, by their own settings, and to nobody else.
+    from oc8.notifications.events import on_approval_created
+
+    await on_approval_created(db, approval)
     member_event = {
         "approval_id": str(approval.id),
         "agent_id": str(agent_id) if agent_id is not None else None,
@@ -491,15 +496,12 @@ async def raise_approval(
     elif owner_too is not None:
         from oc8.realtime.bus import get_event_bus
 
-        # No push: the tenant-wide event's push reaches the owner's
-        # subscriptions already.
         await get_event_bus().publish_member_event(
             tenant_id,
             [owner_too],
             "approval.created",
             member_event,
             source=f"oc8/approval/{approval.id}",
-            push=False,
         )
     # The messenger: for a personal card only while its owner is present, and
     # then to the owner's phone alone; for a member-owned card only when it is
@@ -521,8 +523,9 @@ async def publish_created(
     data: dict[str, Any] | None = None,
     after_commit: bool = False,
 ) -> None:
-    """The tenant-wide `approval.created` event, and the push to every
-    subscriber behind it -- the one place that sends it for a raised card.
+    """The tenant-wide `approval.created` realtime event -- the one place that
+    sends it for a raised card. Never a push: who is pushed to is decided at
+    `raise_approval` (`notifications.events.on_approval_created`).
 
     Silent for a card that is not the tenant's to hear of, read off the ROW
     so a freshly loaded instance answers the same as the one `raise_approval`
@@ -532,8 +535,7 @@ async def publish_created(
     left. Their title and detail are that person's (spec A4).
 
     `data` is the envelope when the caller's differs from the usual one.
-    `title`/`detail` travel in it so the push never has to re-read a row a
-    fresh session may not see yet (`EventBus._push_payload`). `after_commit`
+    `title`/`detail` travel in it. `after_commit`
     publishes once the caller's transaction commits (`publish_after_commit`);
     the decision who hears of it is made now, on this session.
     """
@@ -615,7 +617,7 @@ async def publish_updated(
             await bus.publish_event(tenant_id, "approval.updated", data, source=source)
         else:
             await bus.publish_member_event(
-                tenant_id, audience, "approval.updated", data, source=source, push=False
+                tenant_id, audience, "approval.updated", data, source=source
             )
 
     if not after_commit:
@@ -919,6 +921,69 @@ async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest)
     await publish_created(db, stage, after_commit=True)
 
 
+async def decision_refusal(
+    db: AsyncSession, approval: m.ApprovalRequest, *, actor: DecisionActor
+) -> ApprovalError | None:
+    """Why `actor` may not decide `approval`, or None when they may.
+
+    The one rule for who decides a card. `decide_approval` raises what this
+    returns; `may_decide_approval` -- who a new approval is announced to --
+    asks whether it returned nothing. Nothing here reads the row's STATE
+    (pending, decided): that is `decide_approval`'s next step, after this one.
+    """
+    # FIRST, and before the row's own state is looked at: `AlreadyDecided` names
+    # the status and the time, so checking it first would answer "does this
+    # approval exist and when was it answered" for a department the caller may
+    # not see.
+    if is_member_owned(approval):
+        # The person decides for themselves, and only they do: no seat, no
+        # `decide_any`, no copilot:manage carve-out -- and not the department
+        # the card happens to be filed in (R21). Same sentence as a missing row
+        # for anybody else. An owned card whose member cannot be read is
+        # nobody's: fail closed.
+        owner = direct_access_owner(approval)
+        if owner is None or actor.member.id != owner:
+            return NotYourDepartment("this approval belongs to another department")
+        if isinstance(actor, AgentActor):
+            # The Copilot's decide_approval acts AS the owner; letting it would
+            # let the model approve its own request.
+            return NotYourSayAtAll("a direct-access approval is decided by the person, in oc8")
+    elif await private_card(db, approval, actor=actor):
+        # A personal agent's card is decided by its owner alone (spec A4):
+        # checked before `may_decide`, which `decide_everywhere`
+        # (`approval:decide_any`, `all_departments`) answers True for. Same
+        # sentence as a missing row.
+        return NotYourDepartment("this approval belongs to another department")
+    elif not actor.scope.may_decide(approval.department_id):
+        return NotYourDepartment("this approval belongs to another department")
+    elif isinstance(actor, AgentActor) and isinstance(
+        (approval.payload or {}).get("direct_access"), dict
+    ):
+        # The department's stage of a direct write the Copilot made: even
+        # when its person is an approver there, the Copilot acting as them
+        # would be approving its own call.
+        return NotYourSayAtAll("a direct-access approval is decided by people, in oc8")
+    # SECOND: what `approval:decide` means depends on what is being decided, and
+    # for two of the five action types it means a `:manage` act the seat
+    # vocabulary is closed against. Checked in the funnel and not at the route,
+    # because the action_type is on the ROW -- a gate cannot see it, which is the
+    # same reason the department term lives here.
+    if not await _may_apply_the_effect(
+        db, actor, approval.action_type, department_id=approval.department_id
+    ):
+        return NotYourSayAtAll(
+            f"deciding a {approval.action_type!r} approval requires "
+            f"{EFFECT_PERMISSIONS.get(approval.action_type, APPROVAL_DECIDE_ANY)}"
+        )
+    return None
+
+
+async def may_decide_approval(
+    db: AsyncSession, approval: m.ApprovalRequest, *, actor: DecisionActor
+) -> bool:
+    return await decision_refusal(db, approval, actor=actor) is None
+
+
 async def decide_approval(
     db: AsyncSession,
     approval: m.ApprovalRequest,
@@ -954,50 +1019,11 @@ async def decide_approval(
     23:40, the trail should say so rather than leave it looking like somebody was
     at a desk.
     """
-    # FIRST, and before the row's own state is looked at: `AlreadyDecided` names
-    # the status and the time, so checking it first would answer "does this
-    # approval exist and when was it answered" for a department the caller may
-    # not see.
-    if is_member_owned(approval):
-        # The person decides for themselves, and only they do: no seat, no
-        # `decide_any`, no copilot:manage carve-out -- and not the department
-        # the card happens to be filed in (R21). Same sentence as a missing row
-        # for anybody else. An owned card whose member cannot be read is
-        # nobody's: fail closed.
-        owner = direct_access_owner(approval)
-        if owner is None or actor.member.id != owner:
-            raise NotYourDepartment("this approval belongs to another department")
-        if isinstance(actor, AgentActor):
-            # The Copilot's decide_approval acts AS the owner; letting it would
-            # let the model approve its own request.
-            raise NotYourSayAtAll("a direct-access approval is decided by the person, in oc8")
-    elif await private_card(db, approval, actor=actor):
-        # A personal agent's card is decided by its owner alone (spec A4):
-        # checked before `may_decide`, which `decide_everywhere`
-        # (`approval:decide_any`, `all_departments`) answers True for. Same
-        # sentence as a missing row.
-        raise NotYourDepartment("this approval belongs to another department")
-    elif not actor.scope.may_decide(approval.department_id):
-        raise NotYourDepartment("this approval belongs to another department")
-    elif isinstance(actor, AgentActor) and isinstance(
-        (approval.payload or {}).get("direct_access"), dict
-    ):
-        # The department's stage of a direct write the Copilot made: even
-        # when its person is an approver there, the Copilot acting as them
-        # would be approving its own call.
-        raise NotYourSayAtAll("a direct-access approval is decided by people, in oc8")
-    # SECOND: what `approval:decide` means depends on what is being decided, and
-    # for two of the five action types it means a `:manage` act the seat
-    # vocabulary is closed against. Checked in the funnel and not at the route,
-    # because the action_type is on the ROW -- a gate cannot see it, which is the
-    # same reason the department term lives here.
-    if not await _may_apply_the_effect(
-        db, actor, approval.action_type, department_id=approval.department_id
-    ):
-        raise NotYourSayAtAll(
-            f"deciding a {approval.action_type!r} approval requires "
-            f"{EFFECT_PERMISSIONS.get(approval.action_type, APPROVAL_DECIDE_ANY)}"
-        )
+    # FIRST, and before the row's own state is looked at (`AlreadyDecided` names
+    # the status and the time): may this actor decide this row at all?
+    refusal = await decision_refusal(db, approval, actor=actor)
+    if refusal is not None:
+        raise refusal
     if decision not in _STATUS:
         raise UnknownDecision(f"unknown decision {decision!r}")
     # THIRD, the row itself, locked and read fresh: two people deciding the same

@@ -4,7 +4,9 @@ import {
   Bell,
   BellRing,
   CheckCircle2,
+  CircleQuestionMark,
   LayoutDashboard,
+  ShieldQuestionMark,
   Table2,
   Workflow,
 } from "lucide-react";
@@ -27,6 +29,8 @@ import {
 } from "@/lib/notifications-api";
 
 const KIND_ICON = {
+  "approval.created": ShieldQuestionMark,
+  "clarification.created": CircleQuestionMark,
   "board.available": LayoutDashboard,
   "run.failed": AlertTriangle,
   "approval.decided": CheckCircle2,

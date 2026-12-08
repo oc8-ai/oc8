@@ -334,51 +334,6 @@ async def test_audience_cache_is_keyed_by_agent(
     assert audience_mod._CACHE_MAXSIZE == 4096
 
 
-async def test_approval_push_goes_only_to_the_audience(
-    redis_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A member-addressed `approval.created` (a personal agent's card, Task 3)
-    pushes to that member's subscriptions, never to the whole tenant's."""
-    from oc8.realtime import bus as bus_module
-
-    tenant, owner, approval_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    tenant_calls: list[Any] = []
-    member_calls: list[dict[str, Any]] = []
-
-    async def _tenant(*args: object, **kwargs: object) -> None:
-        tenant_calls.append(kwargs)
-
-    async def _members(
-        db: object, *, tenant_id: uuid.UUID, member_ids: Sequence[uuid.UUID], payload: dict
-    ) -> None:
-        member_calls.append({"tenant_id": tenant_id, "member_ids": list(member_ids), **payload})
-
-    monkeypatch.setattr(bus_module, "send_push_for_tenant", _tenant)
-    monkeypatch.setattr(bus_module, "send_push_to_members", _members)
-    bus = bus_module.EventBus(redis_url)
-    try:
-        await bus.publish_member_event(
-            tenant,
-            [owner],
-            "approval.created",
-            {"approval_id": str(approval_id), "title": "Mail senden?", "detail": _SECRET},
-            source="test",
-        )
-        await asyncio.gather(*bus._background_tasks)
-    finally:
-        await bus.close()
-    assert tenant_calls == []
-    assert member_calls == [
-        {
-            "tenant_id": tenant,
-            "member_ids": [owner],
-            "title": "Mail senden?",
-            "body": _SECRET,
-            "url": f"/approvals?approval={approval_id}",
-        }
-    ]
-
-
 async def _offboard(app_session: AppSessionFactory, w: _World) -> None:
     async with app_session(w.tenant) as db:
         owner = await db.get(m.OrgMember, w.owner)

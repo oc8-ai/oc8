@@ -13,6 +13,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Literal
+from urllib.parse import quote
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -300,3 +301,134 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         )
 
     await _guarded(db, f"approval {approval.id}", _hook)
+
+
+#: What push and an uncleared messenger carry about a new approval or question
+#: when its text is above what they may (`delivery.PUSH_CEILING`).
+_NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
+_NEUTRAL_QUESTION = "Neue Rückfrage an dich"
+_BODY_CHARS = 200
+
+
+def _short(text: str | None) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= _BODY_CHARS else text[: _BODY_CHARS - 1] + "\u2026"
+
+
+async def _live_members(db: AsyncSession, tenant_id: uuid.UUID) -> list[m.OrgMember]:
+    return list(
+        (
+            await db.execute(
+                select(m.OrgMember)
+                .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
+                .order_by(m.OrgMember.id)
+            )
+        ).scalars()
+    )
+
+
+async def approval_deciders(db: AsyncSession, approval: m.ApprovalRequest) -> list[uuid.UUID]:
+    """The live members who may decide `approval`: the very rule
+    `decide_approval` applies (`approvals.service.decision_refusal`), asked of
+    each member standing where their stored row and last token put them.
+    Nobody whose standing cannot be resolved is included."""
+    from oc8.approvals.service import may_decide_approval
+    from oc8.auth.principal import Principal
+    from oc8.authz.scope import HumanActor, scope_for_member
+
+    found: list[uuid.UUID] = []
+    for member in await _live_members(db, approval.tenant_id):
+        role = member.last_token_role
+        scope = await scope_for_member(db, member, token_role=role)
+        actor = HumanActor(
+            principal=Principal(
+                subject=member.subject, tenant_id=approval.tenant_id, role=role or ""
+            ),
+            member=member,
+            scope=scope,
+            via="notification",
+        )
+        if await may_decide_approval(db, approval, actor=actor):
+            found.append(member.id)
+    return found
+
+
+async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> None:
+    """Tell the members who may decide a new approval -- nobody else. Their
+    `approval.created` settings decide push and messenger; the bell row is
+    always written. This is the only push a new approval produces."""
+
+    async def _hook() -> None:
+        from oc8.channels.dispatch import _classification_of
+
+        if approval.status != "pending":
+            return
+        members = await approval_deciders(db, approval)
+        title = approval.title or "Approval requested"
+        body = _short(approval.detail)
+        await notify(
+            db,
+            tenant_id=approval.tenant_id,
+            member_ids=members,
+            kind="approval.created",
+            subject_id=approval.id,
+            title=(f"New approval: {title}", f"Neue Freigabe: {title}"),
+            body=(body, body),
+            link=f"/approvals?approval={quote(str(approval.id), safe='')}",
+            classification=_classification_of(approval),
+            neutral_text=_NEUTRAL_APPROVAL,
+        )
+
+    await _guarded(db, f"approval {approval.id}", _hook)
+
+
+async def clarification_addressees(
+    db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """Who a question an agent asked is addressed to: the person the run acts
+    for, else everybody who may answer for the agent's department -- and in
+    both cases only those the answer rule admits (`workspace.queue.
+    may_answer_clarification`, the one `answer_clarification` applies)."""
+    from oc8.authz.scope import scope_for_member
+    from oc8.workspace.queue import may_answer_clarification
+
+    person = (await resolve_acting_person(db, run)).member_id
+    found: list[uuid.UUID] = []
+    for member in await _live_members(db, run.tenant_id):
+        if person is not None and member.id != person:
+            continue
+        scope = await scope_for_member(db, member, token_role=member.last_token_role)
+        if await may_answer_clarification(db, agent_id=agent_id, scope=scope):
+            found.append(member.id)
+    return found
+
+
+async def on_clarification_created(
+    db: AsyncSession, run: m.AgentRun, clarification: m.Clarification
+) -> None:
+    """Tell the people an agent's new question is addressed to."""
+
+    async def _hook() -> None:
+        members = await clarification_addressees(db, run, clarification.agent_id)
+        agent = await db.get(m.Agent, clarification.agent_id)
+        name = agent.name if agent is not None else ""
+        question = _short(clarification.question)
+        await notify(
+            db,
+            tenant_id=clarification.tenant_id,
+            member_ids=members,
+            kind="clarification.created",
+            subject_id=clarification.id,
+            title=(
+                f"Question from '{name}'" if name else "A question for you",
+                f"Rückfrage von ‚{name}‘" if name else "Rückfrage an dich",  # noqa: RUF001
+            ),
+            body=(question, question),
+            link=f"/approvals?question={quote(str(clarification.id), safe='')}",
+            # What an agent asks can quote anything it has read; the push
+            # carries neutral words only, like a restricted notice.
+            classification="confidential",
+            neutral_text=_NEUTRAL_QUESTION,
+        )
+
+    await _guarded(db, f"question {clarification.id}", _hook)
