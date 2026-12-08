@@ -68,33 +68,70 @@ def _wav_header(*, byte_rate: int) -> bytes:
     )
 
 
+_OGG = b"OggS"
+_WEBM = b"\x1aE\xdf\xa3"
+_MP3 = b"ID3\x04"
+_M4A = b"\0\0\0\x20ftypM4A "
+_FLAC = b"fLaC"
+
+
+def _audio(magic: bytes, size: int) -> bytes:
+    return magic + b"\0" * (size - len(magic))
+
+
 # ---------------------------------------------------------------- estimate
 
 
-async def test_the_estimate_follows_the_format() -> None:
+async def test_the_estimate_follows_the_format_the_bytes_prove() -> None:
     # The platform's own duration wins over any size.
     assert estimate_seconds(20 * _MB, "audio/mp4", 180.0) == pytest.approx(180.0)
-    # Opus in ogg/webm at 32 kbit/s.
-    assert estimate_seconds(4_000 * 30, "audio/ogg", None) == pytest.approx(30.0)
-    assert estimate_seconds(4_000 * 30, "audio/webm", None) == pytest.approx(30.0)
-    # mp3 / m4a / mp4 / aac at 128 kbit/s.
-    for mime in ("audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/aac"):
-        assert estimate_seconds(16_000 * 30, mime, None) == pytest.approx(30.0), mime
+    # Opus in ogg at 32 kbit/s; webm at the 16 kbit/s the chat records at.
+    assert estimate_seconds(4_000 * 30, "audio/ogg", None, header=_OGG) == pytest.approx(30.0)
+    assert estimate_seconds(2_000 * 30, "audio/webm", None, header=_WEBM) == pytest.approx(30.0)
+    # mp3 / m4a / mp4 at 128 kbit/s.
+    assert estimate_seconds(16_000 * 30, "audio/mpeg", None, header=_MP3) == pytest.approx(30.0)
+    frame_sync = b"\xff\xfb\x90\x00"
+    assert estimate_seconds(16_000 * 30, "audio/mpeg", None, header=frame_sync) == pytest.approx(
+        30.0
+    )
+    for mime in ("audio/mp4", "audio/x-m4a", "audio/m4a"):
+        assert estimate_seconds(16_000 * 30, mime, None, header=_M4A) == pytest.approx(30.0), mime
     # flac at 700 kbit/s.
-    assert estimate_seconds(87_500 * 30, "audio/flac", None) == pytest.approx(30.0)
+    assert estimate_seconds(87_500 * 30, "audio/flac", None, header=_FLAC) == pytest.approx(30.0)
     # wav by the byte rate its RIFF header states.
     header = _wav_header(byte_rate=32_000)
     assert estimate_seconds(32_000 * 30, "audio/wav", None, header=header) == pytest.approx(30.0)
     assert estimate_seconds(
         64_000 * 30, "audio/x-wav", None, header=_wav_header(byte_rate=64_000)
     ) == pytest.approx(30.0)
-    # A header that states an implausible rate, or none, counts as 16 kHz mono.
-    for bad in (_wav_header(byte_rate=10), _wav_header(byte_rate=10**9), b"RIFF", b""):
-        assert estimate_seconds(32_000 * 30, "audio/wav", None, header=bad) == pytest.approx(
-            30.0
-        ), bad
     # A missing or useless platform duration falls back to the size.
-    assert estimate_seconds(4_000 * 30, "audio/ogg", 0.0) == pytest.approx(30.0)
+    assert estimate_seconds(4_000 * 30, "audio/ogg", 0.0, header=_OGG) == pytest.approx(30.0)
+
+
+async def test_a_declared_type_the_bytes_do_not_match_counts_at_16_kbit() -> None:
+    """A client cannot buy a cheaper reservation by declaring a high-bitrate
+    type: a WAV declared as audio/mpeg, or bytes with no header at all."""
+    wav = _wav_header(byte_rate=32_000)
+    assert estimate_seconds(16_000 * 30, "audio/mpeg", None, header=wav) == pytest.approx(240.0)
+    assert estimate_seconds(16_000 * 30, "audio/mp4", None, header=b"\0" * 64) == pytest.approx(
+        240.0
+    )
+    assert estimate_seconds(87_500 * 30, "audio/flac", None, header=_OGG) == pytest.approx(
+        87_500 * 30 / 2_000
+    )
+    assert estimate_seconds(2_000 * 30, "audio/x-unknown", None, header=_OGG) == pytest.approx(30.0)
+
+
+async def test_a_forged_wav_byte_rate_is_not_believed() -> None:
+    for bad in (_wav_header(byte_rate=1_000), _wav_header(byte_rate=10**9), b"RIFF", b""):
+        assert estimate_seconds(32_000 * 30, "audio/wav", None, header=bad) == pytest.approx(
+            32_000 * 30 / 2_000
+        ), bad
+    # The edges of the range are believed.
+    for rate in (2_000, 200_000):
+        assert estimate_seconds(
+            rate * 30, "audio/wav", None, header=_wav_header(byte_rate=rate)
+        ) == pytest.approx(30.0)
 
 
 # ---------------------------------------------------------------- metering
@@ -105,22 +142,24 @@ async def test_meters_by_reported_duration_not_size(
 ) -> None:
     """A 20 MB m4a of three minutes, under the default 60 minutes a day:
     admitted, and charged three minutes -- not refused as ~175 minutes (the
-    old 16 kbit/s rule)."""
+    old 16 kbit/s rule), nor charged its ~22-minute size estimate."""
     server = _FakeAudioServer(transcript={"text": _WORDS, "duration": 180.0}).install(monkeypatch)
     tenant, member = uuid.uuid4(), uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=60)
+    size = 20 * _MB
     async with app_session(tenant) as db:
         result = await transcribe_incoming(
             db,
             tenant_id=tenant,
             member_id=member,
-            audio=b"\0" * (20 * _MB),
+            audio=_audio(_M4A, size),
             mime="audio/x-m4a",
-            origin="channel",
-            duration_s=180.0,
+            origin="attachment",
         )
     assert result.text == _WORDS
     assert result.seconds == pytest.approx(180.0)
+    # Reserved at 128 kbit/s, then settled to the reported three minutes.
+    assert result.reserved_seconds == -(-size // 16_000)
     assert len(server.requests) == 1
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
@@ -128,30 +167,61 @@ async def test_meters_by_reported_duration_not_size(
     assert {r.member_id for r in rows} == {member}
 
 
-async def test_an_upload_without_a_duration_is_reserved_by_its_format(
+async def test_a_platform_duration_is_the_reservation(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without the platform's duration the reservation is the size at the
-    format's bitrate (a 20 MB m4a is about 22 minutes at 128 kbit/s, inside
-    the day's 60), and a shorter reported duration refunds nothing."""
     _FakeAudioServer(transcript={"text": _WORDS, "duration": 180.0}).install(monkeypatch)
     tenant = uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=60)
-    size = 20 * _MB
     async with app_session(tenant) as db:
         result = await transcribe_incoming(
             db,
             tenant_id=tenant,
             member_id=uuid.uuid4(),
-            audio=b"\0" * size,
+            audio=b"\0" * (20 * _MB),
+            mime="audio/ogg",
+            origin="channel",
+            duration_s=180.0,
+        )
+    assert result.reserved_seconds == 180
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+    assert [r.platform_units for r in rows] == [180]
+
+
+async def test_without_a_reported_duration_the_charge_is_the_size_at_16_kbit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No duration from the provider: the reservation is kept when it already
+    is the conservative size, and raised to it when the format estimate was
+    lower -- a declared format never lowers what is charged."""
+    _FakeAudioServer(transcript={"text": _WORDS}).install(monkeypatch)
+    tenant = uuid.uuid4()
+    await _limited_tenant(app_session, tenant, daily_transcription_minutes=60)
+    async with app_session(tenant) as db:
+        webm = await transcribe_incoming(
+            db,
+            tenant_id=tenant,
+            member_id=uuid.uuid4(),
+            audio=_audio(_WEBM, 2_000 * 30),
+            mime="audio/webm",
+            origin="chat",
+        )
+        m4a = await transcribe_incoming(
+            db,
+            tenant_id=tenant,
+            member_id=uuid.uuid4(),
+            audio=_audio(_M4A, 16_000 * 30),
             mime="audio/mp4",
             origin="attachment",
         )
-    reserved = -(-size // 16_000)
-    assert result.reserved_seconds == reserved
+    assert (webm.reserved_seconds, m4a.reserved_seconds) == (30, 30)
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
-    assert [r.platform_units for r in rows] == [reserved]
+    by_member: dict[uuid.UUID | None, int] = {}
+    for r in rows:
+        by_member[r.member_id] = by_member.get(r.member_id, 0) + r.platform_units
+    assert sorted(by_member.values()) == [30, 240]
 
 
 async def test_a_longer_reported_duration_is_charged_beyond_the_reservation(
@@ -165,13 +235,51 @@ async def test_a_longer_reported_duration_is_charged_beyond_the_reservation(
             db,
             tenant_id=tenant,
             member_id=uuid.uuid4(),
-            audio=b"\0" * (4_000 * 30),
+            audio=_audio(_OGG, 4_000 * 30),
             mime="audio/ogg",
             origin="channel",
         )
     async with app_session(tenant) as db:
         rows = await _usage(db, tenant)
     assert sorted(r.platform_units for r in rows) == [30, 66]
+
+
+async def test_concurrent_settles_stay_consistent(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four 30-second reservations against a one-minute day, each really 10 s:
+    every settlement is booked exactly once, the day ends at the real
+    seconds, never below zero, and what was refused never reached Whisper."""
+    import asyncio
+
+    server = _FakeAudioServer(transcript={"text": _WORDS, "duration": 10.0}).install(monkeypatch)
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    await _limited_tenant(app_session, tenant, daily_transcription_minutes=1)
+
+    async def one() -> str:
+        async with app_session(tenant) as db:
+            try:
+                await transcribe_incoming(
+                    db,
+                    tenant_id=tenant,
+                    member_id=member,
+                    audio=_audio(_OGG, 4_000 * 30),
+                    mime="audio/ogg",
+                    origin="channel",
+                )
+            except SpeechAllowanceUsedUp:
+                return "refused"
+            return "ok"
+
+    outcomes = await asyncio.gather(*(one() for _ in range(4)))
+    passed = outcomes.count("ok")
+    assert passed >= 2
+    assert len(server.requests) == passed
+    async with app_session(tenant) as db:
+        rows = await _usage(db, tenant)
+    # One reservation and one credit per transcription, nothing else.
+    assert sorted(r.platform_units for r in rows) == [-20] * passed + [30] * passed
+    assert sum(r.platform_units for r in rows) == 10 * passed <= 60
 
 
 async def test_the_daily_minutes_still_bound_every_origin(

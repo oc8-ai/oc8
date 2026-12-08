@@ -682,15 +682,15 @@ async def test_a_failing_later_piece_ends_the_stream_cleanly(
     assert [type(f).__name__ for f in failures] == ["HTTPStatusError"]
 
 
-async def test_without_a_reported_duration_the_upload_size_counts_at_its_format_bitrate(
+async def test_without_a_reported_duration_the_upload_size_counts_conservatively(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A webm (Opus) recording counts at 32 kbit/s when no duration is reported."""
+    """16 kbit/s: a low-bitrate recording cannot pass for a short one."""
     _FakeAudioServer(
         transcript={"text": "ok", "usage": {"type": "tokens", "input_tokens": 5}}
     ).install(monkeypatch)
     tenant = uuid.uuid4()
-    audio = b"x" * (4_000 * 24)
+    audio = b"x" * (2_000 * 24)
     async with app_session(tenant) as db:
         await _tenant(db, tenant)
         await transcribe(
@@ -705,10 +705,10 @@ async def test_a_longer_reported_duration_is_added_to_the_reservation(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reservation is the size estimate; when the provider reports more
-    seconds, the difference is appended -- never less, never refunded."""
+    seconds, the difference is appended."""
     _FakeAudioServer(transcript={"text": "ok", "duration": 40.2}).install(monkeypatch)
     tenant = uuid.uuid4()
-    audio = b"x" * (4_000 * 10)
+    audio = b"x" * (2_000 * 10)
     async with app_session(tenant) as db:
         await _tenant(db, tenant)
         await transcribe(
@@ -719,19 +719,22 @@ async def test_a_longer_reported_duration_is_added_to_the_reservation(
     assert sorted(r.platform_units for r in rows) == [10, 31]
 
 
-async def test_a_shorter_reported_duration_refunds_nothing(
+async def test_a_shorter_reported_duration_is_settled_to_it(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Dictation is charged the duration Whisper reports: the unused part of
+    the reservation is credited back, as an appended row."""
     _FakeAudioServer(transcript={"text": "ok", "duration": 2.0}).install(monkeypatch)
     tenant = uuid.uuid4()
-    audio = b"x" * (4_000 * 10)
+    audio = b"x" * (2_000 * 10)
     async with app_session(tenant) as db:
         await _tenant(db, tenant)
         await transcribe(
             db, tenant_id=tenant, audio=audio, content_type="audio/webm", language=None
         )
         rows = await _usage(db, tenant)
-    assert [r.platform_units for r in rows] == [10]
+    assert sorted(r.platform_units for r in rows) == [-8, 10]
+    assert sum(r.platform_units for r in rows) == 2
 
 
 async def test_verbose_json_is_asked_first_for_the_duration(
@@ -869,10 +872,11 @@ async def test_parallel_dictations_cannot_overshoot_the_allowance(
 
     from oc8.modelrouter.speech import SpeechAllowanceUsedUp
 
-    server = _FakeAudioServer(transcript={"text": "ok", "duration": 1.0}).install(monkeypatch)
+    # Each really is 30 s, so no settlement credit races the refusals.
+    server = _FakeAudioServer(transcript={"text": "ok", "duration": 30.0}).install(monkeypatch)
     tenant, member = uuid.uuid4(), uuid.uuid4()
     await _limited_tenant(app_session, tenant, daily_transcription_minutes=1)
-    audio = b"x" * (4_000 * 30)
+    audio = b"x" * (2_000 * 30)
 
     async def one() -> str:
         async with app_session(tenant) as db:

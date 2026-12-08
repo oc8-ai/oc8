@@ -812,16 +812,17 @@ Speech cost shows 0 (usage is recorded in platform units -- seconds and
 characters -- not tokens). Spend is bounded per member per day: dictation
 minutes and read-aloud characters, set in Settings → Speech (defaults 60
 minutes and 200 000 characters; 0 switches the feature off for members).
-Dictation minutes are charged by the duration the transcriber reports: before
+Dictation minutes are charged by the duration the transcriber reports. Before
 the call the platform's reported duration (a messenger's voice note) or the
-upload's size at its format's typical bitrate (Opus 32 kbit/s, MP3/M4A
-128 kbit/s, FLAC 700 kbit/s, WAV from its header) is reserved, and a longer
-reported duration is charged on top. Nothing is refunded, so a recording
-shorter than its estimate counts as its estimate. A transcriber that reports
-no duration is charged the estimate. A transcription whose reported duration
-is more than 10x its reservation is audited as
-`<origin>.audio.allowance_overshoot` (origin `chat`, `channel` or
-`attachment`). One recording is at most 25 MB.
+upload's size at its format's typical bitrate is reserved (Opus in ogg
+32 kbit/s, webm 16 kbit/s, MP3/M4A 128 kbit/s, FLAC 700 kbit/s, WAV from its
+header); the format rate is used only when the file's bytes are that format,
+otherwise 16 kbit/s. After the call the reservation is settled to the reported
+duration: a shorter recording gets the difference back, a longer one is
+charged the rest. A transcriber that reports no duration is charged the size
+at 16 kbit/s. A transcription whose reported duration is more than 10x its
+reservation is audited as `<origin>.audio.allowance_overshoot` (origin `chat`,
+`channel` or `attachment`). One recording is at most 25 MB.
 
 ## Decision models
 

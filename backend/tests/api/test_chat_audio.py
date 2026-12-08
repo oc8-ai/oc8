@@ -446,8 +446,7 @@ async def test_dictation_returns_the_text_and_meters_and_audits_without_it(
             .scalars()
             .all()
         )
-        # The reservation (the upload at its format's bitrate) plus the reported seconds
-        # beyond it: 2.5 s rounded up.
+        # Settled to the reported seconds: 2.5 s rounded up.
         assert sum(r.platform_units for r in rows) == 3
         assert {(r.member_id, r.agent_id) for r in rows} == {(owner, w.personal_agent)}
         assert {(r.provider, r.model) for r in rows} == {("openai_compatible", "whisper-1")}
@@ -541,7 +540,8 @@ async def test_dictation_takes_a_voice_memo_over_12_mb(
             "/api/v1/chat/audio/transcribe",
             headers=_headers(w.tenant, "owner", "member"),
             **_upload(
-                audio=b"\0" * (13 * 1024 * 1024),
+                # An m4a by its bytes too, so it is estimated at 128 kbit/s.
+                audio=b"\0\0\0\x20ftypM4A " + b"\0" * (13 * 1024 * 1024),
                 content_type="audio/x-m4a",
                 session_id=str(session_id),
             ),
@@ -1194,12 +1194,24 @@ async def test_the_gateway_refuses_an_agent_pinned_to_a_speech_model(
 
 
 async def test_parallel_dictations_are_reserved_not_raced(
-    app_session: AppSessionFactory, provider: list[httpx.Request]
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Five recordings at once against a day that fits two: two are
     transcribed, three refused, and the day is not overshot."""
     import asyncio
 
+    provider: list[httpx.Request] = []
+    real_send = httpx.AsyncClient.send
+
+    async def send(client: Any, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if request.url.host != "speech.example":
+            return await real_send(client, request, **kwargs)
+        await request.aread()
+        provider.append(request)
+        # Each really is 30 s, so no settlement credit races the refusals.
+        return httpx.Response(200, json={"text": "ok", "duration": 30.0}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
     async with _http() as http:
         w, _chat_model, stt, tts = await _speech_world(app_session, http)
         r = await http.put(
@@ -1214,8 +1226,8 @@ async def test_parallel_dictations_are_reserved_not_raced(
         assert r.status_code == 200, r.text
         session_id, _ = await _chat(app_session, w.tenant, w.personal_agent, "owner")
         h = _headers(w.tenant, "owner", "member")
-        # 30 seconds each at the 32 kbit/s a webm (Opus) recording is reserved at.
-        audio = b"\0" * (4_000 * 30)
+        # 30 seconds each at 16 kbit/s.
+        audio = b"\0" * (2_000 * 30)
         results = await asyncio.gather(
             *(
                 http.post(
