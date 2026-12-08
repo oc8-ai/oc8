@@ -805,6 +805,92 @@ def test_an_own_address_that_only_lower_cases_to_ascii_is_not_ours(
     assert puts(caldav) == []
 
 
+# --- one attendee, however often it is listed -----------------------------------------
+
+
+def shown(calendar: ModuleType, cal_account: Any, caldav: FakeCalDav) -> dict[str, Any]:
+    got: dict[str, Any] = calendar.get_event(
+        cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback
+    )
+    return got
+
+
+def test_attendees_differing_only_by_case_or_mailto_spelling_are_one(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting(
+            "ATTENDEE;CN=Bobby;PARTSTAT=ACCEPTED:MAILTO:Bob@Example.TEST",
+            "ATTENDEE;PARTSTAT=ACCEPTED:Mailto: bob@example.test",
+        ),
+    )
+    got = shown(calendar, cal_account, caldav)
+    assert [(a["email"], a["name"], a["status"]) for a in got["attendees"]] == [
+        (ADDRESS, "", "accepted"),
+        ("bob@example.test", "Bob", "accepted"),
+        ("carol@example.test", "", "needs-action"),
+    ]
+    assert "more_attendees" not in got
+    # The approval names bob once, and that binds.
+    cancel(calendar, cal_account, caldav)
+    assert len(puts(caldav)) == 1
+
+
+def test_a_repeated_attendee_line_is_shown_once_and_written_once(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics", meeting("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.test")
+    )
+    got = shown(calendar, cal_account, caldav)
+    emails = [a["email"] for a in got["attendees"]]
+    assert emails.count("carol@example.test") == 1 and "more_attendees" not in got
+    update(calendar, cal_account, caldav, attendees=["bob@example.test", "carol@example.test"],
+           remove_attendees=[])  # fmt: skip
+    carols = [line for line in stored(caldav, "m.ics") if "carol@example.test" in line]
+    assert len(carols) == 1
+
+
+def test_repeated_attendees_never_push_others_out_of_the_approval(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    # 200 different attendees (this mailbox, bob, carol and 197 more) fill
+    # what an event shows; bob's repeats must not hide anyone.
+    others = [f"ATTENDEE:mailto:p{i}@example.test" for i in range(197)]
+    repeats = ["ATTENDEE;PARTSTAT=ACCEPTED:mailto:BOB@example.test"] * 3
+    caldav.add(PERSONAL + "m.ics", meeting(*repeats, *others))
+    got = shown(calendar, cal_account, caldav)
+    assert len(got["attendees"]) == 200 and "more_attendees" not in got
+    assert "p196@example.test" in {a["email"] for a in got["attendees"]}
+
+
+def test_conflicting_answers_of_one_attendee_read_as_not_answered(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
+) -> None:
+    caldav.add(
+        PERSONAL + "m.ics",
+        meeting(
+            "ATTENDEE;PARTSTAT=DECLINED;ROLE=NON-PARTICIPANT:mailto:bob@example.test",
+            f"ATTENDEE;PARTSTAT=DECLINED:mailto:{ADDRESS.upper()}",
+        ),
+    )
+    got = shown(calendar, cal_account, caldav)
+    statuses = {a["email"]: a["status"] for a in got["attendees"]}
+    # Accepted and declined at once: neither is claimed, and bob stays an
+    # attendee whatever role the other line gives him.
+    assert statuses["bob@example.test"] == "needs-action"
+    assert got["my_status"] == "needs-action"
+    assert len(got["attendees"]) == 3 and "more_attendees" not in got
+    # Not taken as declined, so the time still counts as busy.
+    busy = calendar.check_free_busy(
+        cal_account, start="2026-12-10T08:00", end="2026-12-10T12:00", guard=loopback
+    )
+    assert busy["busy"] == [
+        {"start": "2026-12-10T10:00:00+01:00", "end": "2026-12-10T11:00:00+01:00"}
+    ]
+
+
 def test_an_own_address_with_a_hidden_character_is_not_ours(
     calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:

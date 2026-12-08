@@ -313,6 +313,9 @@ class CalDavCalendar:
         my_status: str | None = None
         resources: list[str] = []
         hidden = 0
+        # One attendee per address, however often (and in whichever case or
+        # `mailto:` spelling) it is listed, as over JMAP; first seen first.
+        merged: dict[str, tuple[str, set[str]]] = {}
         for prop in component.find("ATTENDEE"):
             email = _mailto(prop.value)
             if not email and _bad_mailto(prop.value):
@@ -326,10 +329,22 @@ class CalDavCalendar:
                 continue
             status = (prop.params.get("PARTSTAT") or ["needs-action"])[0].lower()
             status = status if status in _PARTSTAT else "needs-action"
+            name = text_clean.line((prop.params.get("CN") or [""])[0], 200)
+            known, statuses = merged.setdefault(email, (name, set()))
+            if not known and name:
+                merged[email] = (name, statuses)
+            statuses.add(status)
+        for email, (name, statuses) in merged.items():
+            # Repeated lines that disagree on the answer count as no answer
+            # (needs-action): neither an acceptance nor a refusal is claimed,
+            # and this mailbox's own time stays busy. ROLE is not read, so a
+            # repeat in another role (NON-PARTICIPANT, say) never hides the
+            # attendee: whoever is listed at all is shown, once, and counts
+            # once towards `MAX_ATTENDEES_SHOWN`.
+            status = next(iter(statuses)) if len(statuses) == 1 else "needs-action"
             if email in own and my_status is None:
                 my_status = status
             if len(attendees) < model.MAX_ATTENDEES_SHOWN:
-                name = text_clean.line((prop.params.get("CN") or [""])[0], 200)
                 attendees.append(model.Attendee(email, name, status))
             else:
                 hidden += 1
