@@ -31,7 +31,7 @@ export function useChatAudioCapabilities(enabled = true): ChatAudioCapabilitiesD
 }
 
 /** The server's cap on one recording (413 above it); checked before upload. */
-export const MAX_DICTATION_BYTES = 12 * 1024 * 1024;
+export const MAX_DICTATION_BYTES = 25 * 1024 * 1024;
 
 /** The server's own reason, for the refusals where it is the useful one
  *  (too long, too large, allowance used up); null for anything else. */

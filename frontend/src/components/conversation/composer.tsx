@@ -54,7 +54,9 @@ import { EffortPicker } from "./effort-picker";
 import { PlusMenu, type PlusMenuItem } from "./plus-menu";
 import { WebToggle } from "./web-toggle";
 import { TranscriptionStatus } from "./transcription-status";
-import { DictationButton } from "./voice/dictation-button";
+import { DictationButton, DictationStatus } from "./voice/dictation-button";
+import { useDictation } from "./voice/use-dictation";
+import { RecordingBar } from "./voice/recording-bar";
 
 export type { PlusMenuItem } from "./plus-menu";
 
@@ -372,9 +374,14 @@ export function Composer(props: ComposerProps) {
     }
   }
 
-  /** `after`: the "Send after" button, or Enter while it is the only send. */
-  function submit(after = props.busy && !!props.onSendAfter && !props.sendWhileBusy) {
-    const text = props.draft.trim();
+  /** `after`: the "Send after" button, or Enter while it is the only send.
+   *  `draft`: what to send when it is not yet in `props.draft` (a dictation
+   *  sent by voice, written to the draft in the same tick). */
+  function submit(
+    after = props.busy && !!props.onSendAfter && !props.sendWhileBusy,
+    draft = props.draft,
+  ) {
+    const text = draft.trim();
     const queueing = props.busy && after && !!props.onSendAfter;
     const steering = props.busy && !queueing && !!props.sendWhileBusy;
     if (!text || props.disabled || (props.busy && !steering && !queueing) || uploading > 0) {
@@ -537,6 +544,39 @@ export function Composer(props: ComposerProps) {
     }, 0);
   }
 
+  /** ↑ in the recording bar: the words join what the box already holds and
+   *  go through the same send as the Send button, attachments included. If
+   *  that send refuses, they stay in the box. */
+  function sendDictation(text: string) {
+    const current = textarea.current?.value ?? props.draft;
+    const combined = current.trim() ? `${current.trimEnd()} ${text}` : text;
+    props.onDraftChange(combined);
+    setCaret(combined.length);
+    submit(undefined, combined);
+  }
+
+  const dictation = useDictation({
+    sessionId: props.sessionId,
+    ensureSession: props.ensureSession,
+    onTranscript: insertDictation,
+    onSendTranscript: sendDictation,
+    enabled: !readOnly,
+  });
+  const recording = dictation.phase === "recording" || dictation.phase === "transcribing";
+  // When the bar goes, focus goes back to the box, unless the person has
+  // moved it somewhere else meanwhile.
+  const wasRecording = useRef(false);
+  useEffect(() => {
+    const ended = wasRecording.current && !recording;
+    wasRecording.current = recording;
+    if (!ended) return;
+    const active = document.activeElement;
+    if (!active || active === document.body) textarea.current?.focus();
+  }, [recording]);
+  // Sending by voice is offered where a typed send would go somewhere now.
+  const canSendByVoice =
+    !props.disabled && !(props.busy && !props.sendWhileBusy && !props.onSendAfter);
+
   const canSend = !!props.draft.trim() && !props.disabled && uploading === 0;
   const chips = attachments.length > 0 || refs.length > 0 || uploading > 0;
 
@@ -632,133 +672,150 @@ export function Composer(props: ComposerProps) {
             )}
           </ul>
         )}
-        <textarea
-          ref={textarea}
-          aria-label={t("Message", "Nachricht")}
-          value={props.draft}
-          disabled={props.disabled}
-          rows={1}
-          placeholder={props.placeholder ?? t("Ask anything …", "Frag, was du willst …")}
-          onChange={(e) => {
-            props.onDraftChange(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-            setPickerIndex(0);
-          }}
-          onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          className="edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
-        />
-        <div className="flex min-w-0 items-center gap-1">
-          <PlusMenu items={plusItems} disabled={props.disabled || textOnly} />
-          {props.showModelPicker && (
-            <>
-              <ModelPicker
-                sessionId={props.sessionId}
-                value={props.modelValue}
-                disabled={props.disabled}
-                agentId={props.agentId}
-                onPick={props.onModelPick}
-              />
-              <EffortPicker
-                sessionId={props.sessionId}
-                agentId={props.agentId}
-                modelValue={props.modelValue}
-                value={props.effortValue ?? null}
-                disabled={props.disabled}
-                onPick={props.onEffortPick}
-              />
-            </>
-          )}
-          {props.web && (
-            <WebToggle on={props.web.on} onChange={props.web.onChange} disabled={props.disabled} />
-          )}
-          <div className="flex-1" />
-          {!readOnly && (
-            <DictationButton
-              sessionId={props.sessionId}
-              ensureSession={props.ensureSession}
-              onTranscript={insertDictation}
-              className={ICON_BUTTON}
+        <div className="relative">
+          <div
+            // While recording the bar covers the box and its row: they keep
+            // their place (no layout jump) and the draft, out of reach.
+            style={recording ? { visibility: "hidden" } : undefined}
+            aria-hidden={recording || undefined}
+          >
+            <textarea
+              ref={textarea}
+              aria-label={t("Message", "Nachricht")}
+              value={props.draft}
+              disabled={props.disabled}
+              rows={1}
+              placeholder={props.placeholder ?? t("Ask anything …", "Frag, was du willst …")}
+              onChange={(e) => {
+                props.onDraftChange(e.target.value);
+                setCaret(e.target.selectionStart ?? e.target.value.length);
+                setPickerIndex(0);
+              }}
+              onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+              onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+              onKeyDown={onKeyDown}
+              onPaste={onPaste}
+              className="edition-accent-focus max-h-48 min-h-10 w-full resize-none rounded-md bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
             />
-          )}
-          {props.trailing}
-          {!readOnly &&
-            composerActions.map(({ id, component: Action }) => (
-              <SlotBoundary key={id} id={id} resetKey={props.sessionId}>
-                <Action {...slotProps} />
-              </SlotBoundary>
-            ))}
-          {props.busy && !props.disabled && (
-            // Never the default action: Enter sends (or does nothing), and
-            // only a click or Esc stops.
-            <button
-              type="button"
-              onClick={props.onStop}
-              aria-label={t("Stop the answer", "Antwort stoppen")}
-              className={cn(ICON_BUTTON, "bg-foreground text-background")}
-            >
-              <Square className="size-3.5" aria-hidden />
-            </button>
-          )}
-          {props.busy && props.onSendAfter && !props.disabled ? (
-            // Two sends while the answer runs (spec §5.5): never a plain one.
-            <>
-              {props.sendWhileBusy && (
+            <div className="flex min-w-0 items-center gap-1">
+              <PlusMenu items={plusItems} disabled={props.disabled || textOnly} />
+              {props.showModelPicker && (
+                <>
+                  <ModelPicker
+                    sessionId={props.sessionId}
+                    value={props.modelValue}
+                    disabled={props.disabled}
+                    agentId={props.agentId}
+                    onPick={props.onModelPick}
+                  />
+                  <EffortPicker
+                    sessionId={props.sessionId}
+                    agentId={props.agentId}
+                    modelValue={props.modelValue}
+                    value={props.effortValue ?? null}
+                    disabled={props.disabled}
+                    onPick={props.onEffortPick}
+                  />
+                </>
+              )}
+              {props.web && (
+                <WebToggle
+                  on={props.web.on}
+                  onChange={props.web.onChange}
+                  disabled={props.disabled}
+                />
+              )}
+              <div className="flex-1" />
+              {!readOnly && <DictationButton dictation={dictation} className={ICON_BUTTON} />}
+              {props.trailing}
+              {!readOnly &&
+                composerActions.map(({ id, component: Action }) => (
+                  <SlotBoundary key={id} id={id} resetKey={props.sessionId}>
+                    <Action {...slotProps} />
+                  </SlotBoundary>
+                ))}
+              {props.busy && !props.disabled && (
+                // Never the default action: Enter sends (or does nothing), and
+                // only a click or Esc stops.
                 <button
                   type="button"
-                  onClick={() => submit(false)}
-                  disabled={!canSend}
-                  title={t(
-                    "Goes to the running answer before its next step",
-                    "Geht vor dem nächsten Schritt an die laufende Antwort",
+                  onClick={props.onStop}
+                  aria-label={t("Stop the answer", "Antwort stoppen")}
+                  className={cn(ICON_BUTTON, "bg-foreground text-background")}
+                >
+                  <Square className="size-3.5" aria-hidden />
+                </button>
+              )}
+              {props.busy && props.onSendAfter && !props.disabled ? (
+                // Two sends while the answer runs (spec §5.5): never a plain one.
+                <>
+                  {props.sendWhileBusy && (
+                    <button
+                      type="button"
+                      onClick={() => submit(false)}
+                      disabled={!canSend}
+                      title={t(
+                        "Goes to the running answer before its next step",
+                        "Geht vor dem nächsten Schritt an die laufende Antwort",
+                      )}
+                      className={cn(
+                        TEXT_BUTTON,
+                        canSend
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {t("Steer now", "Jetzt einlenken")}
+                    </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => submit(true)}
+                    disabled={!canSend}
+                    title={t(
+                      "Becomes the next message when the answer is done",
+                      "Wird die nächste Nachricht, wenn die Antwort fertig ist",
+                    )}
+                    className={cn(
+                      TEXT_BUTTON,
+                      !canSend
+                        ? "bg-muted text-muted-foreground"
+                        : props.sendWhileBusy
+                          ? "border border-border text-foreground hover:bg-muted"
+                          : "bg-primary text-primary-foreground",
+                    )}
+                  >
+                    {t("Send after", "Danach senden")}
+                  </button>
+                </>
+              ) : props.busy && !props.sendWhileBusy ? null : (
+                <button
+                  type="button"
+                  onClick={() => submit()}
+                  disabled={!canSend}
+                  aria-label={props.sendLabel ?? t("Send", "Senden")}
                   className={cn(
-                    TEXT_BUTTON,
+                    ICON_BUTTON,
                     canSend
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-muted-foreground",
                   )}
                 >
-                  {t("Steer now", "Jetzt einlenken")}
+                  <ArrowUp className="size-4" aria-hidden />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => submit(true)}
-                disabled={!canSend}
-                title={t(
-                  "Becomes the next message when the answer is done",
-                  "Wird die nächste Nachricht, wenn die Antwort fertig ist",
-                )}
-                className={cn(
-                  TEXT_BUTTON,
-                  !canSend
-                    ? "bg-muted text-muted-foreground"
-                    : props.sendWhileBusy
-                      ? "border border-border text-foreground hover:bg-muted"
-                      : "bg-primary text-primary-foreground",
-                )}
-              >
-                {t("Send after", "Danach senden")}
-              </button>
-            </>
-          ) : props.busy && !props.sendWhileBusy ? null : (
-            <button
-              type="button"
-              onClick={() => submit()}
-              disabled={!canSend}
-              aria-label={props.sendLabel ?? t("Send", "Senden")}
-              className={cn(
-                ICON_BUTTON,
-                canSend ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
-              )}
-            >
-              <ArrowUp className="size-4" aria-hidden />
-            </button>
+            </div>
+          </div>
+          {recording && (
+            <RecordingBar
+              dictation={dictation}
+              canSend={canSendByVoice}
+              className="absolute inset-0"
+            />
           )}
         </div>
+        {/* Outside the hidden row, so it is heard while the bar shows. */}
+        {dictation.available && <DictationStatus dictation={dictation} />}
       </div>
       {props.textOnlyHint && (
         <p className="px-1 text-xs text-muted-foreground">{props.textOnlyHint}</p>
