@@ -17,7 +17,12 @@ from oc8 import models as m
 from oc8.authz.permissions import RUN_START
 from oc8.batches import driver
 from oc8.collab import flow_agent_stage
-from oc8.collab.flow_context import FLOW_SOURCE, STARTER_TOKEN_ROLE_KEY, stage_state
+from oc8.collab.flow_context import (
+    FLOW_SOURCE,
+    STARTER_TOKEN_ROLE_KEY,
+    flow_stage_of,
+    stage_state,
+)
 from oc8.collab.flow_engine import start_flow_run
 from oc8.collab.flow_spec import parse_flow_spec
 from oc8.config import get_settings
@@ -702,3 +707,89 @@ async def test_late_start_after_the_flow_stopped_is_cancelled_as_flow_cancelled(
             )
         ).scalar_one()
         assert stop.cancellation_kind == FLOW_CANCELLED_KIND
+
+
+def _wrap_enqueue(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before: Any = None,
+    after: Any = None,
+) -> list[uuid.UUID]:
+    """Wrap the real `enqueue_run`: `before(context)` runs ahead of it, while
+    the start is under way and no run exists; `after(run)` once its run is
+    committed. Returns the ids of the runs it enqueued, one per call."""
+    from oc8.runtime import intake
+
+    real = intake.enqueue_run
+    calls: list[uuid.UUID] = []
+
+    async def wrapped(db: Any, **kwargs: Any) -> Any:
+        if before is not None:
+            await before(kwargs["tenant_id"], kwargs["context"])
+        agent_run, published = await real(db, **kwargs)
+        calls.append(agent_run.id)
+        if after is not None:
+            await after(agent_run)
+        return agent_run, published
+
+    monkeypatch.setattr(intake, "enqueue_run", wrapped)
+    return calls
+
+
+async def test_flow_cancelled_while_its_stage_run_is_enqueued_stops_that_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.collab.flow_engine import FLOW_CANCELLED_KIND, cancel_flow_run
+
+    async def cancel_the_flow(tenant_id: uuid.UUID, context: dict[str, Any]) -> None:
+        # The start found the stage running; the flow is cancelled before its
+        # run exists, so cancelling finds no run to stop.
+        ref = flow_stage_of(context)
+        assert ref is not None
+        async with app_session(tenant_id) as db:
+            live = await db.get(m.FlowRun, ref.flow_run_id, with_for_update=True)
+            assert live is not None
+            await cancel_flow_run(db, live)
+
+    calls = _wrap_enqueue(monkeypatch, before=cancel_the_flow)
+    agent, _member, run = await _start_one(app_session)
+
+    (agent_run_id,) = calls
+    assert run.status == "cancelled"
+    assert stage_state(run, "rate")["status"] == "skipped"
+    # The start noted the run on the stage and stopped it as the flow's.
+    assert stage_state(run, "rate")["run_id"] == str(agent_run_id)
+    async with app_session(agent.tenant_id) as db:
+        stop = (
+            await db.execute(
+                select(m.RunCancellation).where(m.RunCancellation.run_id == agent_run_id)
+            )
+        ).scalar_one()
+    assert stop.cancellation_kind == FLOW_CANCELLED_KIND
+    assert len(await _runs(app_session, agent.tenant_id, FLOW_SOURCE)) == 1
+
+
+async def test_enqueue_failing_after_commit_adopts_the_committed_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_after_commit(_agent_run: m.AgentRun) -> None:
+        # Committed, then publishing to the queue fails.
+        raise ConnectionError("queue unavailable")
+
+    calls = _wrap_enqueue(monkeypatch, after=fail_after_commit)
+    agent, _member, run = await _start_one(app_session)
+
+    (agent_run_id,) = calls  # enqueued once, never retried
+    rate = stage_state(run, "rate")
+    # Not failed: the start found the run by its key and noted it.
+    assert rate["status"] == "running"
+    assert rate.get("error") is None
+    assert rate["run_id"] == str(agent_run_id)
+    assert run.status == "running"
+    runs = await _runs(app_session, agent.tenant_id, FLOW_SOURCE)
+    assert [r.id for r in runs] == [agent_run_id]
+    async with app_session(agent.tenant_id) as db:
+        stopped = await db.scalar(
+            select(m.RunCancellation.id).where(m.RunCancellation.run_id == agent_run_id)
+        )
+    assert stopped is None
