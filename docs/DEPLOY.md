@@ -838,8 +838,11 @@ by default -- the question is asked again of an LLM (the agent's model), and
 the LLM's answer counts. Text cut to fit the decision model always goes to
 the LLM. Auto never asks an LLM: there an unsure answer means the keyword
 rules decide. A threshold per purpose (`trigger.precondition`,
-`router.complexity`, 0.5–0.99) can be stored in the organisation's settings
-under `decision_thresholds`; there is no screen for it yet.
+`router.complexity`, 0.5–0.99) is set by an org admin (`model:manage`) under
+**Models → Decision thresholds**, or through
+`GET`/`PUT /api/v1/settings/decision-thresholds`. It is stored in the
+organisation's settings under `decision_thresholds`, and each change writes an
+`organization.settings.updated` audit event.
 
 **Cloud or local.** A decision model is *cloud* unless an org admin marks it
 *local* on the model (Models can be managed by org admins only; the change is
@@ -879,12 +882,20 @@ text on your network. oc8 keeps none of that text in its audit log: every
 call writes one audit event (`decision`) with the purpose, the question ids
 and kinds, the answers with their confidence, which model answered and
 whether the LLM stepped in. Usage is metered and budgeted like any model
-(input tokens only; decision providers do not bill output).
+(input tokens only; decision providers do not bill output). The LLM step
+answers through one tool call, forced (`tool_choice`) on OpenAI (Chat
+Completions and the Responses API), OpenAI-style servers and Anthropic
+(unless thinking is on), and asked for by the prompt only on Ollama and the
+ChatGPT subscription. An LLM answer without that call counts as
+no answer; it is marked `llm_no_tool_call` in the `decision` audit event and
+logged as one `decision_llm_no_tool_call` line with the provider and model,
+so its rate can be counted. A server that refuses `tool_choice` (its error
+names the parameter, or says it is unsupported) is asked again without it.
 
 | Variable | Meaning |
 | --- | --- |
 | `OC8_DECISION_LOCAL_ENDPOINTS` | Self-hosted decision servers approved as local: comma-separated CIDRs and/or exact host names, as in `OC8_OUTBOUND_ALLOWED_PRIVATE`. Default empty: no decision model is local. |
-| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). Each check can hold up to two database connections while it runs. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
+| `OC8_DECISION_MAX_CONCURRENCY` | Decision checks (trigger conditions and Auto's estimate) that may run at once, per process. Default `4` (1–64). A trigger-condition check can hold up to two database connections while it runs (its own and, when the LLM steps in, the LLM's); Auto's estimate runs on the turn's own connection; its usage and audit event are written afterwards by a background task with a short connection of its own, which the turn does not wait for and which holds no slot. Events of a poll or a push wait for a free slot up to that poll's or push's budget; only a single event checked on its own (`precondition_holds`) gives up after 2 s. Either way, what finds no slot starts its run unchecked. Auto never waits: with no free slot the keyword rules decide. |
 | `OC8_DECISION_POLL_BUDGET_S` | Seconds one poll of an event source may spend checking its events' conditions. Default `30` (up to 300). |
 | `OC8_DECISION_PUSH_BUDGET_S` | The same for one pushed delivery (a capa webhook such as Teams), kept short because the sender waits. Default `5` (up to 60). |
 
@@ -894,7 +905,8 @@ Helm: `oc8.decision.localEndpoints`, `oc8.decision.maxConcurrency`,
 
 What is not checked when a budget runs out starts its run unchecked: a
 condition only ever filters, it never holds an event back or drops it. One
-decision call waits at most 20 s, the LLM included.
+decision call waits at most 20 s for the network, the LLM included; its
+database work is not counted.
 
 **Known gaps.**
 
@@ -914,7 +926,17 @@ decision call waits at most 20 s, the LLM included.
 - A pushed trigger updates its last-message time on every trigger that is
   ready for the event, also on one whose condition skipped it.
 - A decision-model call that Auto cuts off at its cap (4 s, 1.5 s while
-  comparing) is neither metered nor audited.
+  comparing) is audited as timed out but not metered.
+- Auto's cap (4 s, 1.5 s while comparing) bounds the network call only. The
+  database reads before it (the decision model, its key, address and
+  budget) run on the turn's own connection and are not counted, so a slow
+  database still slows the turn.
+- Auto writes a decision's usage and audit event in the background. On
+  shutdown oc8 waits up to 5 s for those writes; what has not committed by
+  then is lost. At most 30 such writes wait at once (twice the database
+  pool). While that many wait, Auto does not ask the decision model and its
+  keyword rules decide, so no provider call goes unrecorded; a write that
+  still finds the backlog full is done before the turn goes on.
 
 ## Letting people connect their Microsoft or Google account
 
@@ -961,6 +983,24 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.56.0:** decision-model follow-ups. No migration, no new
+  settings, and the Helm chart's values are unchanged (chart 0.15.0,
+  `appVersion` 0.56.0). See [Decision models](#decision-models).
+  - **Decision thresholds** can now be set per purpose by an org admin under
+    **Models → Decision thresholds** (`GET`/`PUT
+    /api/v1/settings/decision-thresholds`, `model:manage`). Values stored
+    earlier under `decision_thresholds` keep working.
+  - **Auto's estimate takes no second connection while it runs**: it calls
+    the decision model on the turn's own connection, and its 4 s / 1.5 s cap
+    now bounds only the network call. The usage and audit event of every
+    decision are written in a short session of their own that commits at
+    once, so a turn that fails afterwards no longer loses them; for Auto
+    that write runs in the background, and the turn does not wait for it. A call Auto
+    cuts off is now audited as timed out (still not metered).
+  - **The decision LLM step forces its tool call** (`tool_choice`) where the
+    provider supports it. Answers without it are counted as
+    `llm_no_tool_call` in the `decision` audit event and in a
+    `decision_llm_no_tool_call` log line.
 - **Upgrading to 0.55.0:** oc8 on the phone. No migration. Phones get a
   navigation drawer and a bottom tab bar, `/approvals` is a full-screen page,
   and an approval push notification opens that approval. iPhone web push needs

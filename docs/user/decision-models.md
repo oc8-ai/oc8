@@ -112,8 +112,11 @@ decision model, turn the setting off and it picks the tier.
 
 - A condition **fails open**: unsure, an error, no model or no time left
   means the run starts. It filters work; it never protects anything.
-- The confidence threshold (0.8) can be set per purpose, but there is no
-  screen for it yet; ask your operator.
+- The confidence threshold (0.8 by default) can be set per purpose under
+  **Models → Decision thresholds**: one for trigger conditions, one for
+  Auto mode, each from 0.5 to 0.99. Leave a field empty to go back to the
+  default. Org admins (who may manage models) can change it, and each change
+  is in the audit log (*admin* / *organization.settings.updated*).
 - The Jev and Laya connections were built from the providers' published
   descriptions and have not yet been checked against the live services:
   how sure a score answer really is, whether every answer brings a
@@ -124,8 +127,8 @@ decision model, turn the setting off and it picks the tier.
 - A condition check cut off by the screening time budget leaves no
   *decision* audit entry; the run simply starts.
 - When Auto cuts off a decision model that is too slow (after 4 seconds,
-  1.5 while comparing), that call is neither counted on Costs nor recorded
-  in the audit log.
+  1.5 while comparing), the audit log records the decision as timed out, but
+  that call is not counted on Costs.
 
 ## Related
 

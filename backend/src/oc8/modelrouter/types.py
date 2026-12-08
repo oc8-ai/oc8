@@ -188,6 +188,22 @@ class ModelParams:
     #: is dropped rather than clobbering it -- see each adapter's payload
     #: builder. None/empty omits the merge entirely.
     extra: dict[str, Any] | None = None
+    #: The name of one of the request's tools the model must call, or None
+    #: for the provider's default (the model may answer without a tool).
+    #: Adapters with an equivalent send it in their own words (OpenAI's and
+    #: compatible servers' named `tool_choice`, Anthropic's `{"type": "tool"}`,
+    #: the Responses API's named function); the others ignore it. A name that
+    #: is not among the request's tools is never sent (`forced_tool`).
+    tool_choice: str | None = None
+
+
+def forced_tool(req: CompletionRequest) -> str | None:
+    """`req.params.tool_choice` when it names one of `req.tools`, else None:
+    a provider refuses a forced tool the request does not carry."""
+    name = req.params.tool_choice
+    if not name or not any(t.name == name for t in req.tools):
+        return None
+    return name
 
 
 def with_prompt_cache_key(params: ModelParams, cache_key: str | None) -> ModelParams:

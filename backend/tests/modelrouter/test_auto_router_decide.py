@@ -53,7 +53,13 @@ class _FakeDecide:
     async def __call__(self, db: Any, **kwargs: Any) -> dict[str, Answer | None]:
         self.calls.append(kwargs)
         if self.delay:
-            await asyncio.sleep(self.delay)
+            # Like decide(): the network deadline cuts the call off, and
+            # nothing is answered.
+            try:
+                async with asyncio.timeout(kwargs.get("network_timeout_s")):
+                    await asyncio.sleep(self.delay)
+            except TimeoutError:
+                return {"complexity": None}
         if self.error is not None:
             raise self.error
         return {"complexity": self.answer}
@@ -238,6 +244,8 @@ async def test_score_maps_to_tiers(
     assert call["context"] == "hi"
     assert call["llm_fallback"] is False
     assert call["contains_restricted"] is False
+    assert call["network_timeout_s"] == auto_router.COMPLEXITY_DECISION_TIMEOUT_S == 4.0
+    assert call["record_in_background"] is True
     assert call["questions"] == {
         "complexity": Question(
             "score",
@@ -661,6 +669,7 @@ async def test_restricted_text_never_reaches_a_cloud_decision_model_through_real
         )
     assert got == (estimate_complexity(turn_text=_HARD), "regex")
     assert built == []
+    await decide_service.wait_for_recordings()
     async with app_session(tenant) as db:
         [audit] = (
             await db.scalars(
@@ -672,3 +681,205 @@ async def test_restricted_text_never_reaches_a_cloud_decision_model_through_real
     assert audit.action == COMPLEXITY_PURPOSE
     assert audit.resource["contains_restricted"] is True
     assert audit.resource["decision_refused"] == "restricted"
+
+
+class _FakeDecisionAdapter:
+    """A decision provider, for the real `decide()`."""
+
+    def __init__(self, level: int, *, delay: float = 0.0) -> None:
+        self.level = level
+        self.delay = delay
+        self.calls = 0
+
+    async def decide(self, req: Any) -> Any:
+        from oc8.decide.types import DecisionResult
+
+        self.calls += 1
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return DecisionResult(
+            answers={"complexity": _score(self.level)},
+            provider="typesafe",
+            model=req.model,
+            tokens_in=12,
+        )
+
+
+def _real_decide(monkeypatch: pytest.MonkeyPatch, adapter: _FakeDecisionAdapter) -> None:
+    monkeypatch.setattr(decide_service, "build_decision_adapter", lambda *_a, **_k: adapter)
+    monkeypatch.setattr(config.get_settings(), "require_tenant_model_key", False)
+
+
+async def test_auto_with_a_decision_model_uses_the_turns_session_only(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real `decide()` runs on the turn's session: no session of its own
+    and no other pooled connection until the network call is over; only
+    then one short session writes the usage and the audit, and commits."""
+    import oc8.db.session as db_session
+
+    log: list[str] = []
+
+    class _Logged(_FakeDecisionAdapter):
+        async def decide(self, req: Any) -> Any:
+            log.append("dispatch")
+            return await super().decide(req)
+
+    adapter = _Logged(5)
+    _real_decide(monkeypatch, adapter)
+    real_tenant_session = db_session.tenant_session
+
+    def spy(tenant_id: uuid.UUID, *args: Any, **kwargs: Any) -> Any:
+        log.append("session")
+        return real_tenant_session(tenant_id, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "tenant_session", spy)
+    monkeypatch.setattr(decide_service, "tenant_session", spy)
+    tenant = await _tenant(app_session, decision=True)
+    async with app_session(tenant) as db:
+        await db.execute(select(m.Organization.id))  # the turn holds its connection
+        pool = db.bind.sync_engine.pool
+
+        def on_checkout(*_a: Any) -> None:
+            log.append("checkout")
+
+        event.listen(pool, "checkout", on_checkout)
+        try:
+            got = await estimate_complexity_decided(
+                db, tenant_id=tenant, turn_text="hi", needs_vision=False, attached_chars=0
+            )
+        finally:
+            event.remove(pool, "checkout", on_checkout)
+    assert got == (ComplexityTier.STRONG, "decision")
+    assert adapter.calls == 1
+    # Nothing but the turn's own connection before and during the dispatch;
+    # afterwards exactly one session, the write.
+    assert log[0] == "dispatch"
+    await decide_service.wait_for_recordings()
+    assert log.count("session") == 1
+    async with app_session(tenant) as db:
+        [audit] = (
+            await db.scalars(
+                select(m.AuditEvent).where(
+                    m.AuditEvent.tenant_id == tenant, m.AuditEvent.category == "decision"
+                )
+            )
+        ).all()
+    assert audit.action == COMPLEXITY_PURPOSE
+    assert audit.decision == "answered"
+
+
+async def test_a_dispatch_timeout_falls_back_to_regex_and_keeps_the_turns_session(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real `decide()` with a slow decision model: the cap cuts off the
+    network call, the regex answers, the turn's session still queries and
+    commits, and the cut-off call is audited as timed out."""
+    adapter = _FakeDecisionAdapter(5, delay=30)
+    _real_decide(monkeypatch, adapter)
+    monkeypatch.setattr(auto_router, "COMPLEXITY_DECISION_TIMEOUT_S", 0.2)
+    tenant = await _tenant(app_session, decision=True)
+    async with app_session(tenant) as db:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        got = await estimate_complexity_decided(
+            db, tenant_id=tenant, turn_text=_HARD, needs_vision=False, attached_chars=0
+        )
+        assert loop.time() - started < 3.0
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+        await db.commit()
+    assert got == (estimate_complexity(turn_text=_HARD), "regex")
+    assert adapter.calls == 1
+    from oc8.decide.slots import decision_slots
+
+    assert decision_slots()._value == config.get_settings().decision_max_concurrency  # type: ignore[attr-defined]
+    await decide_service.wait_for_recordings()
+    async with app_session(tenant) as db:
+        [audit] = (
+            await db.scalars(
+                select(m.AuditEvent).where(
+                    m.AuditEvent.tenant_id == tenant, m.AuditEvent.category == "decision"
+                )
+            )
+        ).all()
+    assert audit.resource["timed_out"] is True
+    assert audit.decision == "no_answer"
+
+
+async def test_auto_never_waits_for_the_usage_and_audit_write(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the pool under pressure the write after the dispatch may wait for
+    a connection. Auto's turn does not: it returns within its cap with its
+    slot released, and the usage row and audit event appear afterwards."""
+    from oc8.decide.slots import decision_slots
+    from oc8.models.ops import TokenUsageRecord
+
+    adapter = _FakeDecisionAdapter(5)
+    _real_decide(monkeypatch, adapter)
+    monkeypatch.setattr(auto_router, "COMPLEXITY_DECISION_TIMEOUT_S", 0.5)
+    gate = asyncio.Event()
+    real_record = decide_service._record
+
+    async def blocked_record(*args: Any, **kwargs: Any) -> None:
+        await gate.wait()
+        await real_record(*args, **kwargs)
+
+    monkeypatch.setattr(decide_service, "_record", blocked_record)
+    tenant = await _tenant(app_session, decision=True)
+    async with app_session(tenant) as db:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        got = await estimate_complexity_decided(
+            db, tenant_id=tenant, turn_text="hi", needs_vision=False, attached_chars=0
+        )
+        assert loop.time() - started < 0.5
+    assert got == (ComplexityTier.STRONG, "decision")
+    # The slot is free while the write still waits.
+    assert decision_slots()._value == config.get_settings().decision_max_concurrency  # type: ignore[attr-defined]
+    assert len(decide_service._RECORDING) == 1
+
+    gate.set()
+    await decide_service.wait_for_recordings()
+    assert not decide_service._RECORDING
+    async with app_session(tenant) as db:
+        [audit] = (
+            await db.scalars(
+                select(m.AuditEvent).where(
+                    m.AuditEvent.tenant_id == tenant, m.AuditEvent.category == "decision"
+                )
+            )
+        ).all()
+        [row] = (
+            await db.scalars(select(TokenUsageRecord).where(TokenUsageRecord.tenant_id == tenant))
+        ).all()
+    assert audit.action == COMPLEXITY_PURPOSE and audit.decision == "answered"
+    assert (row.provider, row.tokens_in) == ("typesafe", 12)
+
+
+async def test_a_full_write_backlog_means_the_regex_and_no_provider_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the background write backlog at its cap Auto does not ask the
+    decision model at all (as with no free slot): no call, nothing to meter."""
+    adapter = _FakeDecisionAdapter(5)
+    _real_decide(monkeypatch, adapter)
+    monkeypatch.setattr(decide_service, "MAX_BACKGROUND_RECORDINGS", 1)
+    tenant = await _tenant(app_session, decision=True)
+    gate = asyncio.Event()
+    blocker = asyncio.create_task(gate.wait())
+    decide_service._RECORDING.add(blocker)  # type: ignore[arg-type]
+    blocker.add_done_callback(decide_service._recorded)  # type: ignore[arg-type]
+    try:
+        async with app_session(tenant) as db:
+            got = await estimate_complexity_decided(
+                db, tenant_id=tenant, turn_text=_HARD, needs_vision=False, attached_chars=0
+            )
+    finally:
+        gate.set()
+        await decide_service.wait_for_recordings()
+    assert got == (estimate_complexity(turn_text=_HARD), "regex")
+    assert adapter.calls == 0
+    from oc8.decide.slots import decision_slots
+
+    assert decision_slots()._value == config.get_settings().decision_max_concurrency  # type: ignore[attr-defined]

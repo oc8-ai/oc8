@@ -16,6 +16,11 @@ The answer budget grows with the questions. An answer cut off by that budget
 is never used, not even in part: it is asked once more with twice the budget,
 and if that is cut too, every answer is ``None``.
 
+The tool call is forced (`ModelParams.tool_choice`) where the provider takes
+that; elsewhere only the prompt asks for it. An answer without it is counted:
+`LlmOutcome.no_tool_call`, which `decide()` records in its audit
+(``llm_no_tool_call``), and one ``decision_llm_no_tool_call`` log line.
+
 A provider error, a refusal by the guard, or an answer without the tool call
 makes every answer ``None``. Nothing is raised for those; only invalid
 questions raise `ValueError`. Logs never carry the context."""
@@ -90,6 +95,10 @@ class LlmOutcome:
     #: Who answered (a fallback model, maybe); ``None`` when no call returned.
     provider: str | None
     model: str | None
+    #: The model answered without calling `TOOL_NAME`, although it was
+    #: asked to (and forced to, where the provider takes a `tool_choice`).
+    #: `decide()` records it in its audit, so the rate can be counted.
+    no_tool_call: bool = False
 
 
 def _question_line(qid: str, q: Question) -> str:
@@ -231,7 +240,9 @@ async def answer_with_llm(
                 no_config_model=settings.default_model,
                 messages=messages,
                 tools=tools,
-                params=ModelParams(temperature=0.0, max_tokens=max_tokens),
+                # Forced where the provider takes it; elsewhere the prompt
+                # asks for the call, and its absence is counted below.
+                params=ModelParams(temperature=0.0, max_tokens=max_tokens, tool_choice=TOOL_NAME),
                 request_id=request_id,
                 contains_restricted=contains_restricted,
             )
@@ -255,8 +266,20 @@ async def answer_with_llm(
         logger.info("decision llm call %s cut off by its budget", request_id)
         return LlmOutcome(none, usage, result.provider, result.model)
     call = next((c for c in result.tool_calls if c.name == TOOL_NAME), None)
-    if call is None or not isinstance(call.arguments, dict):
-        logger.info("decision llm call %s returned no %s call", request_id, TOOL_NAME)
+    if call is None:
+        # One line per occurrence, with fixed keys, so the rate per provider
+        # and model can be counted from the logs (and from the decision
+        # audit's `llm_no_tool_call`).
+        logger.warning(
+            "decision_llm_no_tool_call request_id=%s provider=%s model=%s stop_reason=%s",
+            request_id,
+            result.provider,
+            result.model,
+            result.stop_reason,
+        )
+        return LlmOutcome(none, usage, result.provider, result.model, no_tool_call=True)
+    if not isinstance(call.arguments, dict):
+        logger.info("decision llm call %s: %s arguments are not an object", request_id, TOOL_NAME)
         return LlmOutcome(none, usage, result.provider, result.model)
     answers = {
         qid: validate_answer(q, call.arguments.get(qid), path="llm") for qid, q in questions.items()

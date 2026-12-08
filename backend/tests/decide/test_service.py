@@ -46,9 +46,12 @@ class _FakeAdapter:
     delay: float = 0.0
     calls: list[DecisionRequest] = field(default_factory=list)
     provider: str = "typesafe"
+    #: Set once the dispatch has begun, for a test that cancels during it.
+    dispatching: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def decide(self, req: DecisionRequest) -> DecisionResult:
         self.calls.append(req)
+        self.dispatching.set()
         if self.delay:
             await asyncio.sleep(self.delay)
         return DecisionResult(
@@ -773,7 +776,8 @@ async def test_decide_lets_cancellation_through(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
 ) -> None:
     tenant, _ = await _tenant(app_session, decision={})
-    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+    adapter = _FakeAdapter({"q1": _yes(0.99)}, delay=30)
+    _install(monkeypatch, adapter, _FakeLlm({}))
     async with app_session(tenant) as db:
         task = asyncio.create_task(
             decide(
@@ -784,7 +788,8 @@ async def test_decide_lets_cancellation_through(
                 questions=QUESTIONS,
             )
         )
-        await asyncio.sleep(0.3)
+        # Cancelled once the dispatch is under way, never before.
+        await asyncio.wait_for(adapter.dispatching.wait(), timeout=10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -938,3 +943,295 @@ async def test_an_unapproved_local_decision_model_audits_not_local(
         )
     [audit] = await _audits(app_session, tenant)
     assert audit.resource["decision_refused"] == "not_local"
+
+
+async def test_a_network_timeout_bounds_the_dispatch_and_keeps_the_callers_session(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """`network_timeout_s` cuts off a slow decision model; the caller's
+    session runs a query and commits after it, the audit says it timed out,
+    and the cut-off call is not metered (a documented gap)."""
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.99)}, delay=30), _FakeLlm({}))
+
+    started = time.monotonic()
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            network_timeout_s=0.2,
+        )
+        assert answers == {"q1": None, "q2": None}
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+        await db.commit()
+    assert time.monotonic() - started < 5
+    assert usage_rows == []
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["timed_out"] is True
+
+
+async def test_a_network_timeout_never_counts_the_database_work(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    """Planning before the dispatch, and metering and audit after it, run
+    outside the deadline: slow database work never turns into no answer."""
+    tenant, _ = await _tenant(app_session, decision={})
+
+    async def slow_key(db: Any, **_k: Any) -> str:
+        await db.execute(text("SELECT pg_sleep(0.5)"))
+        return "sk-test"
+
+    monkeypatch.setattr(service, "resolve_model_key", slow_key)
+    adapter = _FakeAdapter({"q1": _yes(0.97), "q2": _choice("OPT-sales", 0.9)}, delay=0.05)
+    _install(monkeypatch, adapter, _FakeLlm({}))
+
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            network_timeout_s=0.3,
+        )
+    assert answers["q1"] is not None and answers["q1"].path == "decision"
+    [row] = usage_rows
+    assert row["provider"] == "typesafe" and row["tokens_in"] == 77
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["timed_out"] is False
+
+
+async def test_a_cancellation_during_the_dispatch_keeps_the_callers_session(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+    adapter = _FakeAdapter({"q1": _yes(0.99)}, delay=30)
+    _install(monkeypatch, adapter, _FakeLlm({}))
+    async with app_session(tenant) as db:
+        task = asyncio.create_task(
+            decide(
+                db,
+                tenant_id=tenant,
+                purpose="router.complexity",
+                context=CONTEXT,
+                questions=QUESTIONS,
+                llm_fallback=False,
+                network_timeout_s=10,
+            )
+        )
+        # Cancelled once the dispatch is under way, never before.
+        await asyncio.wait_for(adapter.dispatching.wait(), timeout=10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert (await db.execute(select(m.Organization.id))).first() is not None
+        await db.commit()
+
+
+@pytest.mark.parametrize("bad", [0, -1.0, float("nan")])
+async def test_decide_refuses_an_invalid_network_timeout(
+    app_session: AppSessionFactory, bad: float
+) -> None:
+    tenant, _ = await _tenant(app_session)
+    async with app_session(tenant) as db:
+        with pytest.raises(ValueError):
+            await decide(
+                db,
+                tenant_id=tenant,
+                purpose="router.complexity",
+                context=CONTEXT,
+                questions=QUESTIONS,
+                network_timeout_s=bad,
+            )
+
+
+async def test_a_caller_that_rolls_back_keeps_the_usage_and_the_audit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The provider was called whatever becomes of the caller's transaction:
+    the usage row and the audit event are committed in a session of their
+    own, so a turn that fails and rolls back after `decide()` keeps them."""
+    from oc8.models.ops import TokenUsageRecord
+
+    tenant, _ = await _tenant(app_session, decision={})
+    adapter = _FakeAdapter({"q1": _yes(0.97), "q2": _choice("OPT-sales", 0.9)}, tokens_in=41)
+    _install(monkeypatch, adapter, _FakeLlm({}))
+
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            network_timeout_s=5,
+        )
+        assert answers["q1"] is not None
+        await db.rollback()
+
+    [audit] = await _audits(app_session, tenant)
+    assert audit.action == "router.complexity" and audit.decision == "answered"
+    async with app_session(tenant) as db:
+        [row] = (
+            await db.scalars(select(TokenUsageRecord).where(TokenUsageRecord.tenant_id == tenant))
+        ).all()
+    assert (row.provider, row.tokens_in) == ("typesafe", 41)
+
+
+async def test_an_llm_answer_without_the_tool_call_is_counted_in_the_audit(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session)
+
+    async def no_call(db: Any, **kwargs: Any) -> LlmOutcome:
+        return LlmOutcome(
+            answers=dict.fromkeys(kwargs["questions"]),
+            usage=Usage(tokens_in=10, tokens_out=3),
+            provider="ollama",
+            model="mistral:latest",
+            no_tool_call=True,
+        )
+
+    _install(monkeypatch, None, _FakeLlm({}))
+    monkeypatch.setattr(service, "answer_with_llm", no_call)
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+    [audit] = await _audits(app_session, tenant)
+    assert audit.resource["llm_no_tool_call"] is True
+    assert audit.decision == "no_answer"
+
+
+async def test_the_audit_says_nothing_of_a_tool_call_when_the_llm_made_one(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, usage_rows: list[Any]
+) -> None:
+    tenant, _ = await _tenant(app_session)
+    _install(monkeypatch, None, _FakeLlm({"q1": _yes(0.9, "llm")}))
+    async with app_session(tenant) as db:
+        await decide(
+            db,
+            tenant_id=tenant,
+            purpose="trigger.precondition",
+            context=CONTEXT,
+            questions=QUESTIONS,
+        )
+    [audit] = await _audits(app_session, tenant)
+    assert "llm_no_tool_call" not in audit.resource
+
+
+async def test_a_background_recording_failure_is_logged_and_dropped(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.97)}), _FakeLlm({}))
+
+    async def broken(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("pool exhausted")
+
+    monkeypatch.setattr(service, "_record", broken)
+    async with app_session(tenant) as db:
+        answers = await decide(
+            db,
+            tenant_id=tenant,
+            purpose="router.complexity",
+            context=CONTEXT,
+            questions=QUESTIONS,
+            llm_fallback=False,
+            record_in_background=True,
+        )
+    assert answers["q1"] is not None
+    with caplog.at_level("WARNING", logger="oc8.decide.service"):
+        await service.wait_for_recordings()
+    assert not service._RECORDING
+    assert any("could not record" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_full_backlog_writes_inline_and_never_drops_the_record(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The provider was called: its usage and audit are always written.
+    With the background backlog at its cap the write happens inline, before
+    `decide()` returns (backpressure), never skipped."""
+    from oc8.models.ops import TokenUsageRecord
+
+    assert service.MAX_BACKGROUND_RECORDINGS == 2 * (5 + 10)
+    monkeypatch.setattr(service, "MAX_BACKGROUND_RECORDINGS", 1)
+    tenant, _ = await _tenant(app_session, decision={})
+    _install(monkeypatch, _FakeAdapter({"q1": _yes(0.97)}, tokens_in=33), _FakeLlm({}))
+    gate = asyncio.Event()
+    blocker = asyncio.create_task(gate.wait())
+    service._RECORDING.add(blocker)  # type: ignore[arg-type]
+    blocker.add_done_callback(service._recorded)  # type: ignore[arg-type]
+    try:
+        async with app_session(tenant) as db:
+            await decide(
+                db,
+                tenant_id=tenant,
+                purpose="router.complexity",
+                context=CONTEXT,
+                questions=QUESTIONS,
+                llm_fallback=False,
+                record_in_background=True,
+            )
+        # Written already: no new background task, nothing pending for it.
+        assert service._RECORDING == {blocker}
+        [audit] = await _audits(app_session, tenant)
+        assert audit.action == "router.complexity"
+        async with app_session(tenant) as db:
+            [row] = (
+                await db.scalars(
+                    select(TokenUsageRecord).where(TokenUsageRecord.tenant_id == tenant)
+                )
+            ).all()
+        assert row.tokens_in == 33
+    finally:
+        gate.set()
+        await service.wait_for_recordings()
+
+
+async def test_waiting_for_recordings_gives_up_after_its_timeout(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gate = asyncio.Event()
+    task = asyncio.create_task(gate.wait())  # type: ignore[arg-type]
+    service._RECORDING.add(task)  # type: ignore[arg-type]
+    task.add_done_callback(service._recorded)  # type: ignore[arg-type]
+    started = time.monotonic()
+    with caplog.at_level("WARNING", logger="oc8.decide.service"):
+        await service.wait_for_recordings(within_s=0.2)
+    assert time.monotonic() - started < 2
+    assert any("1 background" in r.getMessage() for r in caplog.records)
+    gate.set()
+    await service.wait_for_recordings()
+    assert not service._RECORDING
+
+
+async def test_the_app_waits_for_background_writes_at_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from asgi_lifespan import LifespanManager
+
+    from oc8.main import create_app
+
+    seen: list[float | None] = []
+
+    async def fake_wait(*, within_s: float | None = None) -> None:
+        seen.append(within_s)
+
+    monkeypatch.setattr(service, "wait_for_recordings", fake_wait)
+    async with LifespanManager(create_app()):
+        assert seen == []
+    assert seen == [service.SHUTDOWN_RECORDING_TIMEOUT_S] == [5.0]

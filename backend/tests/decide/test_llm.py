@@ -214,11 +214,21 @@ async def test_llm_arguments_not_a_dict_gives_all_none(
     assert outcome.answers == ALL_NONE
 
 
-async def test_llm_no_tool_call_gives_all_none(app_session: AppSessionFactory, router: Any) -> None:
+async def test_llm_no_tool_call_gives_all_none(
+    app_session: AppSessionFactory, router: Any, caplog: pytest.LogCaptureFixture
+) -> None:
     router([_result([], text='{"urgent": {"probability": 0.9}}')])
-    async with app_session(TENANT) as db:
-        outcome = await _ask(db)
+    with caplog.at_level("INFO", logger="oc8.decide.llm"):
+        async with app_session(TENANT) as db:
+            outcome = await _ask(db)
     assert outcome.answers == ALL_NONE
+    # Counted: on the outcome (for decide()'s audit) and as one structured
+    # log line naming the provider and model, never the context.
+    assert outcome.no_tool_call is True
+    [line] = [r for r in caplog.records if "decision_llm_no_tool_call" in r.getMessage()]
+    assert "provider=ollama" in line.getMessage()
+    assert "model=mistral:latest" in line.getMessage()
+    assert "server is down" not in line.getMessage()
     # The call was made and spent tokens: they are still reported.
     assert outcome.usage.tokens_in == 120
     assert outcome.provider == "ollama"
@@ -608,3 +618,13 @@ async def test_llm_retry_error_still_reports_the_first_calls_usage(
     assert outcome.answers == ALL_NONE
     assert outcome.usage == Usage(tokens_in=120, tokens_out=40)
     assert (outcome.provider, outcome.model) == ("ollama", "mistral:latest")
+
+
+async def test_llm_forces_the_submit_tool(app_session: AppSessionFactory, router: Any) -> None:
+    scripted = router([_result([_submit(GOOD)])])
+    async with app_session(TENANT) as db:
+        outcome = await _ask(db)
+    assert outcome.no_tool_call is False
+    [req] = scripted.calls
+    assert req.params.tool_choice == llm.TOOL_NAME == "submit_decisions"
+    assert [t.name for t in req.tools] == [llm.TOOL_NAME]

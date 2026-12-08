@@ -18,6 +18,7 @@ import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
+import { DecisionThresholdsPanel } from "@/components/decision-thresholds-panel";
 import { Switch } from "@/components/ui/switch";
 import { ChatGptSubscriptionPicker } from "@/components/chatgpt-subscription-picker";
 import { CredentialPicker } from "@/components/credential-picker";
@@ -634,6 +635,10 @@ export function ModelsPage() {
           onClose={() => setModelForm(null)}
         />
       )}
+
+      {/* Next to where the decision model is picked (Edit, "Use this model for
+          decisions"): how sure its answers must be, per purpose. */}
+      <DecisionThresholdsPanel />
 
       <ModelPricingPanel />
 
