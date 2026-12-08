@@ -241,17 +241,23 @@ async def test_example_flow_high_amount_asks_finance(
         assert fired == ["assess", "finance", "draft"]
 
 
-async def test_unhandled_rejection_ends_run_rejected(
+async def test_unhandled_rejection_ends_run_rejected_and_stops_open_stages(
     app_session: AppSessionFactory, fired: list[str]
 ) -> None:
-    spec = _spec(_approval("ok"), _agent("work"))
+    spec = _spec(_approval("ok"), _agent("work"), _agent("after_work", after="work.completed"))
     async with app_session(TENANT) as db:
         run = await _start(db, spec)
         await record_outcome(db, flow_run_id=run.id, stage_id="ok", outcome="rejected")
-        # the other branch is still working, so the run waits for it
-        assert run.status == "running" and run.current_stages == ["work"]
-        await record_outcome(db, flow_run_id=run.id, stage_id="work", outcome="completed")
+        # nothing listens to `ok.rejected`: the run ends at once, the other
+        # branch is stopped rather than waited for
         assert run.status == "rejected" and run.current_stages == []
+        assert _status(run, "work") == "skipped"
+        assert stage_state(run, "work")["error"] == "flow rejected"
+        en, de = flow_engine._finished_reason(run, parse_flow_spec(spec)) or ("", "")
+        assert "'ok'" in en and "rejected" in en and "'ok'" in de
+        # a late outcome after the run ended changes nothing and fires nothing
+        await record_outcome(db, flow_run_id=run.id, stage_id="work", outcome="completed")
+        assert _status(run, "work") == "skipped" and "after_work" not in fired
 
 
 async def test_handled_rejection_continues(
@@ -371,7 +377,8 @@ async def test_rejected_handoff_no_longer_hangs(app_session: AppSessionFactory) 
         stored = await db.get(m.FlowRun, uuid.UUID(run_id))
         assert stored is not None
         assert _status(stored, "kickoff") == "rejected"
-        assert _status(stored, "build") == "skipped"
+        # the run ended at the unhandled rejection: `build` was never reached
+        assert _status(stored, "build") is None
 
 
 async def test_run_started_before_stage_states_still_advances(
@@ -465,3 +472,130 @@ async def test_callers_cannot_record_skipped(
         with pytest.raises(FlowError):
             await record_outcome(db, flow_run_id=run.id, stage_id="a", outcome="skipped")
         assert _status(run, "a") == "running"
+
+
+@pytest.mark.parametrize(
+    ("condition", "amount"),
+    [
+        ("$.stages.a.result.amount > 'high'", 5),  # 5 > "high"
+        ("$.stages.a.result.amount > 3", {"nested": 1}),  # a dict against a number
+    ],
+)
+async def test_condition_type_mismatch_fails_the_stage_and_ends_the_run(
+    app_session: AppSessionFactory, fired: list[str], condition: str, amount: Any
+) -> None:
+    spec = _spec(
+        _agent("a"),
+        _agent("b", after="a.completed", condition=condition),
+        _agent("c", after="b.completed"),
+        _agent("side"),
+    )
+    async with app_session(TENANT) as db:
+        run = await _start(db, spec)
+        await record_outcome(
+            db, flow_run_id=run.id, stage_id="a", outcome="completed", result={"amount": amount}
+        )
+        assert _status(run, "b") == "failed"
+        assert "condition" in stage_state(run, "b")["error"]
+        # nothing listens to `b.failed`: the run ends instead of hanging, and
+        # the branch still open is stopped
+        assert run.status == "failed" and run.current_stages == []
+        assert _status(run, "side") == "skipped"
+        assert "b" not in fired and "c" not in fired
+
+
+async def test_condition_error_follows_a_failed_listener(
+    app_session: AppSessionFactory, fired: list[str]
+) -> None:
+    spec = _spec(
+        _agent("a"),
+        _agent("b", after="a.completed", condition="$.stages.a.result.amount > 'high'"),
+        _agent("fix", after="b.failed"),
+    )
+    async with app_session(TENANT) as db:
+        run = await _start(db, spec)
+        await record_outcome(
+            db, flow_run_id=run.id, stage_id="a", outcome="completed", result={"amount": 5}
+        )
+        assert _status(run, "b") == "failed"
+        assert run.status == "running" and fired == ["a", "fix"]
+
+
+async def test_unparseable_stored_condition_fails_the_stage(
+    app_session: AppSessionFactory, fired: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(condition: str | None, context: dict[str, Any]) -> bool:
+        raise FlowError(f"unsupported condition: {condition!r}")
+
+    spec = _spec(_agent("a"), _agent("b", after="a.completed", condition="$.budget > 1"))
+    async with app_session(TENANT) as db:
+        run = await _start(db, spec, budget=5)
+        monkeypatch.setattr(flow_engine, "condition_ok", broken)
+        await record_outcome(db, flow_run_id=run.id, stage_id="a", outcome="completed")
+        assert _status(run, "b") == "failed"
+        assert "unsupported condition" in stage_state(run, "b")["error"]
+        assert run.status == "failed"
+
+
+async def test_downstream_handoff_with_invalid_payload_fails_its_stage(
+    app_session: AppSessionFactory,
+) -> None:
+    first, second = f"ht.{uuid.uuid4().hex[:8]}", f"ht.{uuid.uuid4().hex[:8]}"
+    async with app_session(TENANT) as db:
+        await create_handoff_type(
+            db, tenant_id=TENANT, name=first, payload_schema={"type": "object"}
+        )
+        await create_handoff_type(
+            db,
+            tenant_id=TENANT,
+            name=second,
+            payload_schema={
+                "type": "object",
+                "properties": {"customer": {"type": "string"}},
+                "required": ["customer"],
+            },
+        )
+    spec = _spec(
+        {"id": "kickoff", "handoff": {"type": first, "to_department_id": DEPT}},
+        {
+            "id": "build",
+            "after": "kickoff.completed",
+            # nothing in the start data fills `customer`: it maps to null
+            "handoff": {
+                "type": second,
+                "to_department_id": DEPT,
+                "payload_map": {"customer": "$.customer"},
+            },
+        },
+    )
+    token = get_identity_provider().mint(tenant_id=TENANT, subject="u", role="org_admin")
+    headers = {"Authorization": f"Bearer {token}"}
+    app = create_app()
+    async with LifespanManager(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            pub = await client.post("/api/v1/flows", json={"spec": spec}, headers=headers)
+            assert pub.status_code == 201
+            started = await client.post(
+                f"/api/v1/flow-versions/{pub.json()['id']}/start",
+                json={"context": {}},
+                headers=headers,
+            )
+            assert started.status_code == 201
+            run_id = uuid.UUID(started.json()["id"])
+            async with app_session(TENANT) as db:
+                kickoff = (
+                    await db.execute(select(m.Handoff).where(m.Handoff.flow_run_id == run_id))
+                ).scalar_one()
+            await client.post(f"/api/v1/handoffs/{kickoff.id}/accept", json={}, headers=headers)
+            r = await client.post(f"/api/v1/handoffs/{kickoff.id}/complete", headers=headers)
+            assert r.status_code == 200
+            assert r.json()["status"] == "completed"
+    async with app_session(TENANT) as db:
+        stored = await db.get(m.FlowRun, run_id)
+        assert stored is not None
+        assert _status(stored, "kickoff") == "completed"
+        assert _status(stored, "build") == "failed"
+        error = stage_state(stored, "build")["error"]
+        assert second in error and "None is not of type 'string'" in error
+        assert stored.status == "failed"

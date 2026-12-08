@@ -232,7 +232,8 @@ async def test_approve_and_reject_drive_outcomes(app_session: AppSessionFactory)
     await _decide(app_session, await _card(app_session, rejected, "ok"), dept_id, "reject")
     rejected = await _reload(app_session, rejected)
     assert stage_state(rejected, "ok")["status"] == "rejected"
-    assert stage_state(rejected, "second")["status"] == "skipped"
+    # nothing listens to `ok.rejected`: the run ends there, `second` is never reached
+    assert "status" not in stage_state(rejected, "second")
     assert rejected.status == "rejected"
 
 

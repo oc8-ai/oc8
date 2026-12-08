@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.collab.contracts import apply_payload_map
 from oc8.collab.flow_context import read_path, set_stage, stage_state
-from oc8.collab.flow_spec import OUTCOMES, FlowSpec, Stage, parse_flow_spec
-from oc8.collab.handoff import create_handoff, reject_handoff
+from oc8.collab.flow_spec import CONDITION_OPS, OUTCOMES, FlowSpec, Stage, parse_flow_spec
+from oc8.collab.handoff import HandoffError, PayloadInvalid, create_handoff, reject_handoff
 
 if TYPE_CHECKING:
     from oc8.auth.principal import Principal
@@ -27,14 +27,7 @@ FLOW_ACTOR = uuid.UUID("00000000-0000-7000-8000-0000000f0000")
 #: stopped (cancelled, archived, or failed with nothing handling it).
 FLOW_CANCELLED_KIND = "flow_cancelled"
 
-_OPS = {
-    ">": lambda a, b: a > b,
-    "<": lambda a, b: a < b,
-    ">=": lambda a, b: a >= b,
-    "<=": lambda a, b: a <= b,
-    "==": lambda a, b: a == b,
-    "!=": lambda a, b: a != b,
-}
+_OPS = CONDITION_OPS
 
 
 class FlowError(ValueError):
@@ -78,17 +71,22 @@ async def fire_handoff_stage(
     if ht is None:
         raise FlowError(f"unknown handoff type: {stage.handoff.type}")
     mapped = apply_payload_map(stage.handoff.payload_map, run.context)
-    handoff = await create_handoff(
-        db,
-        tenant_id=run.tenant_id,
-        handoff_type=ht,
-        source_department_id=spec.trigger.from_department_id,
-        target_department_id=stage.handoff.to_department_id,
-        payload=mapped,
-        created_by=FLOW_ACTOR,
-        gate=stage.handoff.gate,
-        flow_run_id=run.id,
-    )
+    try:
+        handoff = await create_handoff(
+            db,
+            tenant_id=run.tenant_id,
+            handoff_type=ht,
+            source_department_id=spec.trigger.from_department_id,
+            target_department_id=stage.handoff.to_department_id,
+            payload=mapped,
+            created_by=FLOW_ACTOR,
+            gate=stage.handoff.gate,
+            flow_run_id=run.id,
+        )
+    except PayloadInvalid as exc:
+        raise FlowError(
+            f"The payload does not fit the handoff type '{stage.handoff.type}': {exc}"
+        ) from exc
     # Remember which stage a handoff belongs to so its completion advances the
     # flow. Kept under a reserved key so it never collides with mapped payload.
     mapping = dict(run.context.get("__handoff_stage", {}))
@@ -252,15 +250,29 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
     )
 
 
-async def _stop_open_stages(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> None:
-    """Stop every stage still running or waiting because the run failed:
-    each is marked `skipped` and the work it has open (an agent run, an
-    approval card, a handoff) is withdrawn. The caller ends the run in the
-    same transaction, so nothing withdrawn here records back into it."""
+#: The run statuses an unhandled stage outcome ends a run with at once.
+ENDS_RUN: frozenset[str] = frozenset({"failed", "rejected"})
+
+
+async def _stop_open_stages(
+    db: AsyncSession, run: m.FlowRun, spec: FlowSpec, ending: str = "failed"
+) -> None:
+    """Stop every stage still running or waiting because the run ends as
+    `ending` (failed or rejected): each is marked `skipped` and the work it
+    has open (an agent run, an approval card, a handoff) is withdrawn. The
+    caller ends the run in the same transaction, so nothing withdrawn here
+    records back into it."""
     for stage in spec.stages:
         if _status(run, stage.id) in OPEN:
-            set_stage(run, stage.id, status="skipped", error="flow failed")
+            set_stage(run, stage.id, status="skipped", error=f"flow {ending}")
     await _withdraw_open_work(db, run, principal=None, actor_type="system")
+
+
+async def _end_unhandled(db: AsyncSession, run: m.FlowRun, spec: FlowSpec, ending: str) -> None:
+    """A stage ended as `ending` and nothing listens to it: stop the stages
+    still open and end the run as `ending` now, rather than wait for them."""
+    await _stop_open_stages(db, run, spec, ending)
+    await end_run(db, run, ending, spec)
 
 
 def _end_status(run: m.FlowRun, spec: FlowSpec) -> str:
@@ -278,8 +290,10 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
     A stage whose trigger is satisfied fires (marked `running` or `waiting`)
     when its condition holds and is `skipped` otherwise; a stage whose trigger
     can no longer be satisfied is `skipped` as well. Skips emit
-    `<id>.skipped`, so the loop repeats until nothing changes. When no stage
-    is open and none fires, the run ends. The caller holds the run's lock.
+    `<id>.skipped`, so the loop repeats until nothing changes. A condition
+    that cannot be evaluated fails its stage; if nothing listens to that,
+    the run ends `failed` at once. When no stage is open and none fires, the
+    run ends. The caller holds the run's lock.
     """
     to_fire: list[Stage] = []
     changed = True
@@ -290,7 +304,22 @@ async def settle(db: AsyncSession, run: m.FlowRun, spec: FlowSpec) -> list[Stage
                 continue  # each stage fires or is skipped at most once per run
             # Read fresh: a skip earlier in this pass may already satisfy it.
             satisfied, impossible = _reachable(run, stage, stages_by_outcome(run))
-            if satisfied and condition_ok(stage.condition, run.context):
+            holds = False
+            if satisfied:
+                try:
+                    holds = condition_ok(stage.condition, run.context)
+                except (FlowError, TypeError, ValueError) as exc:
+                    # A condition that cannot be evaluated (malformed, or
+                    # comparing values of different types) fails its stage
+                    # rather than break the transition that reached it.
+                    error = f"The condition {stage.condition!r} could not be evaluated: {exc}"
+                    set_stage(run, stage.id, kind=stage.kind, status="failed", error=error)
+                    if not _handled(spec, f"{stage.id}.failed"):
+                        await _end_unhandled(db, run, spec, "failed")
+                        return []
+                    changed = True
+                    continue
+            if holds:
                 status = "running" if stage.kind == "agent" else "waiting"
                 set_stage(run, stage.id, kind=stage.kind, status=status)
                 to_fire.append(stage)
@@ -312,7 +341,7 @@ async def fire_stages(
     """Fire stages `settle` returned, through the firer of each one's kind.
 
     A stage that cannot fire (no firer for its kind, or the firer raises
-    `FlowError`) settles as `failed` with the reason, so the transition that
+    `FlowError` or `HandoffError`) settles as `failed` with the reason, so the transition that
     triggered it (a handoff completed, an approval decided) still stands.
 
     Firers run inside the caller's transaction and must not commit: the
@@ -328,7 +357,9 @@ async def fire_stages(
             try:
                 await firer(db, run, spec, stage)
                 continue
-            except FlowError as exc:
+            except (FlowError, HandoffError) as exc:
+                # HandoffError: e.g. the mapped payload fails the handoff
+                # type's schema (PayloadInvalid).
                 error = str(exc)
         await _apply_outcome(db, run, spec, stage, "failed", error=error)
 
@@ -353,9 +384,8 @@ async def _apply_outcome(
     if error is not None:
         fields["error"] = error
     set_stage(run, stage.id, **fields)
-    if outcome == "failed" and not _handled(spec, f"{stage.id}.failed"):
-        await _stop_open_stages(db, run, spec)
-        await end_run(db, run, "failed", spec)
+    if outcome in ENDS_RUN and not _handled(spec, f"{stage.id}.{outcome}"):
+        await _end_unhandled(db, run, spec, outcome)
         return
     await _advance(db, run, spec)
 
