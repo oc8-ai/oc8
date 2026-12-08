@@ -446,6 +446,9 @@ msgstr "Tilføj model"
 msgid "Add model provider"
 msgstr "Tilføj modeludbyder"
 
+msgid "Add oc8 to your Home Screen first (Share → Add to Home Screen)."
+msgstr ""
+
 msgid "Add parameter"
 msgstr "Tilføj parameter"
 
@@ -685,6 +688,9 @@ msgstr "Alle afdelinger"
 #| msgid "Allowed"
 msgid "Allow"
 msgstr "Tilladt"
+
+msgid "Allow oc8 again in the browser or in the system settings."
+msgstr ""
 
 msgid "Allow scripts in previews"
 msgstr ""
@@ -3596,6 +3602,11 @@ msgstr "Fejl"
 msgid "Error at {time}: {error}"
 msgstr ""
 
+#, fuzzy
+#| msgid "Error"
+msgid "Errors"
+msgstr "Fejl"
+
 msgid "Est. cost / 1k req"
 msgstr "Est. pris / 1k foresp."
 
@@ -4034,9 +4045,6 @@ msgstr "Genererer…"
 msgid "Get codes by email"
 msgstr ""
 
-msgid "Get notified even when this tab isn't open."
-msgstr "Få besked, selv når denne fane ikke er åben."
-
 msgid "Git repository or archive"
 msgstr "Git-repository eller arkiv"
 
@@ -4253,9 +4261,6 @@ msgstr "Menneskelig reviewer"
 msgid "I check it and tell you when it matters"
 msgstr ""
 
-msgid "I'm {name}. Tell me what to keep an eye on and I'll take it from there."
-msgstr ""
-
 msgid "I've saved it"
 msgstr "Jeg har gemt den"
 
@@ -4313,6 +4318,9 @@ msgstr ""
 msgid "info"
 msgstr "info"
 
+msgid "Info"
+msgstr ""
+
 msgid "Ingest sources into oc8"
 msgstr ""
 
@@ -4362,6 +4370,9 @@ msgstr "Installér"
 #| msgid "Install"
 msgid "Install oc8"
 msgstr "Installér"
+
+msgid "Install oc8 as an app: its own window, quick to reach from your dock or taskbar"
+msgstr ""
 
 msgid "Install oc8 on your phone to get notifications."
 msgstr ""
@@ -4857,6 +4868,9 @@ msgstr ""
 msgid "Mark all as read"
 msgstr ""
 
+msgid "Mark all read"
+msgstr ""
+
 msgid "Max output tokens (optional)"
 msgstr "Maks. output-tokens (valgfrit)"
 
@@ -4994,6 +5008,11 @@ msgstr "Måned"
 
 msgid "Monthly"
 msgstr "Månedlig"
+
+#, fuzzy
+#| msgid "More info"
+msgid "More"
+msgstr "Mere info"
 
 msgid "More entries exist – search more specifically"
 msgstr ""
@@ -5154,6 +5173,11 @@ msgstr ""
 #| msgid "approval required"
 msgid "New approval requested"
 msgstr "godkendelse påkrævet"
+
+#, fuzzy
+#| msgid "approvals"
+msgid "New approvals"
+msgstr "godkendelser"
 
 #, fuzzy
 #| msgid "New chat"
@@ -5558,6 +5582,11 @@ msgstr "Ingen data for dette filter."
 msgid "No notifications"
 msgstr "Notifikationer"
 
+#, fuzzy
+#| msgid "No agents match your filters."
+msgid "No notifications match this filter."
+msgstr "Ingen agenter matcher dine filtre."
+
 msgid "No organisation connection yet. Add one with “New connection”."
 msgstr ""
 
@@ -5854,6 +5883,11 @@ msgstr ""
 
 #, fuzzy
 #| msgid "Nothing on either side."
+msgid "Nothing here"
+msgstr "Intet på nogen af siderne."
+
+#, fuzzy
+#| msgid "Nothing on either side."
 msgid "Nothing here."
 msgstr "Intet på nogen af siderne."
 
@@ -5905,9 +5939,6 @@ msgstr "Notifikationer"
 
 msgid "Notifications enabled"
 msgstr "Notifikationer aktiveret"
-
-msgid "Notifications were blocked in the browser."
-msgstr "Notifikationer blev blokeret i browseren."
 
 msgid "Notify"
 msgstr "Notificér"
@@ -6115,6 +6146,11 @@ msgstr "Ny guardrail"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Open in approvals"
+msgstr "Åbne godkendelser"
 
 #, fuzzy
 #| msgid "Open my work"
@@ -6703,8 +6739,8 @@ msgstr ""
 msgid "Push notifications aren't configured on this server yet."
 msgstr "Push-notifikationer er ikke konfigureret på denne server endnu."
 
-msgid "Push notifications for new approvals"
-msgstr "Push-notifikationer for nye godkendelser"
+msgid "Push on this device"
+msgstr ""
 
 msgid "Python can run once the answer is saved."
 msgstr ""
@@ -6733,6 +6769,11 @@ msgid "Query string"
 msgstr ""
 
 msgid "Questions"
+msgstr "Spørgsmål"
+
+#, fuzzy
+#| msgid "Questions"
+msgid "Questions for you"
 msgstr "Spørgsmål"
 
 msgid "queued"
@@ -7709,6 +7750,11 @@ msgstr "Send nulstillingslink"
 msgid "Send this message?"
 msgstr "Deres adgang"
 
+#, fuzzy
+#| msgid "Send answer"
+msgid "Send while it answers"
+msgstr "Send svar"
+
 msgid "Sending…"
 msgstr "Sender…"
 
@@ -8060,6 +8106,11 @@ msgstr ""
 
 msgid "Skipped: you were mid-conversation"
 msgstr ""
+
+#, fuzzy
+#| msgid "Decisions and questions waiting on you."
+msgid "So you see approvals and questions right away."
+msgstr "Beslutninger og spørgsmål, der venter på dig."
 
 msgid "soft"
 msgstr "blød"
@@ -9172,7 +9223,9 @@ msgstr ""
 msgid "This browser cannot use passkeys. Try another browser or method."
 msgstr ""
 
-msgid "This browser does not support push notifications."
+#, fuzzy
+#| msgid "This browser does not support push notifications."
+msgid "This browser does not support notifications."
 msgstr "Denne browser understøtter ikke push-notifikationer."
 
 msgid "This call can change data in the API."
@@ -9364,6 +9417,11 @@ msgstr "Denne udbyder kræver en completion-nøgle, før dens agenter kan køre.
 
 msgid "This provider needs an API key."
 msgstr ""
+
+#, fuzzy
+#| msgid "This agent hasn't written any memories yet."
+msgid "This question has already been handled."
+msgstr "Denne agent har endnu ikke skrevet nogen minder."
 
 msgid "This question needs an answer."
 msgstr ""
@@ -9712,6 +9770,11 @@ msgstr "Slå til"
 msgid "Turn on for this agent"
 msgstr "Hvad driver denne agent?"
 
+#, fuzzy
+#| msgid "Notifications"
+msgid "Turn on notifications"
+msgstr "Notifikationer"
+
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr ""
 
@@ -9889,6 +9952,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
@@ -10270,6 +10336,9 @@ msgstr ""
 msgid "What came back"
 msgstr ""
 
+msgid "What do you want to be notified about?"
+msgstr ""
+
 msgid "What does it do?"
 msgstr "Hvad gør den?"
 
@@ -10598,6 +10667,9 @@ msgstr "Kunne ikke gendanne agenten."
 msgid "You need access to knowledge to browse sources."
 msgstr ""
 
+msgid "You're all caught up."
+msgstr ""
+
 msgid "You've reached the maximum number of personal assistants"
 msgstr ""
 
@@ -10681,6 +10753,9 @@ msgstr "Deres modeludbydere. Tilføj flere via guiden — cloud-konti eller loka
 
 msgid "Your name"
 msgstr "Deres navn"
+
+msgid "Your notifications and the latest agent activity"
+msgstr ""
 
 msgid "Your office is open!"
 msgstr "Dit kontor er åbnet!"

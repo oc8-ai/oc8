@@ -440,6 +440,9 @@ msgstr "Modell hinzufügen"
 msgid "Add model provider"
 msgstr "Modellanbieter hinzufügen"
 
+msgid "Add oc8 to your Home Screen first (Share → Add to Home Screen)."
+msgstr ""
+
 msgid "Add parameter"
 msgstr "Parameter hinzufügen"
 
@@ -663,6 +666,9 @@ msgstr "Alle Abteilungen"
 
 msgid "Allow"
 msgstr "Erlauben"
+
+msgid "Allow oc8 again in the browser or in the system settings."
+msgstr ""
 
 msgid "Allow scripts in previews"
 msgstr ""
@@ -3378,6 +3384,11 @@ msgstr "Fehler"
 msgid "Error at {time}: {error}"
 msgstr ""
 
+#, fuzzy
+#| msgid "Error"
+msgid "Errors"
+msgstr "Fehler"
+
 msgid "Est. cost / 1k req"
 msgstr "Ø / 1k Anfr."
 
@@ -3806,9 +3817,6 @@ msgstr "Wird generiert…"
 msgid "Get codes by email"
 msgstr ""
 
-msgid "Get notified even when this tab isn't open."
-msgstr "Werde benachrichtigt, auch wenn dieser Tab nicht offen ist."
-
 msgid "Git repository or archive"
 msgstr "Git-Repository oder Archiv"
 
@@ -4007,9 +4015,6 @@ msgstr "Menschlicher Reviewer"
 msgid "I check it and tell you when it matters"
 msgstr "Ich prüfe es und melde mich, wenn es wichtig wird"
 
-msgid "I'm {name}. Tell me what to keep an eye on and I'll take it from there."
-msgstr "Ich bin {name}. Sag mir, was ich im Blick behalten soll, den Rest übernehme ich."
-
 msgid "I've saved it"
 msgstr "Ich habe ihn gespeichert"
 
@@ -4067,6 +4072,9 @@ msgstr "Index-Typ"
 msgid "info"
 msgstr "Info"
 
+msgid "Info"
+msgstr ""
+
 msgid "Ingest sources into oc8"
 msgstr "Quellen in oc8 ingestieren"
 
@@ -4116,6 +4124,9 @@ msgstr "Installieren"
 #| msgid "Install"
 msgid "Install oc8"
 msgstr "Installieren"
+
+msgid "Install oc8 as an app: its own window, quick to reach from your dock or taskbar"
+msgstr ""
 
 msgid "Install oc8 on your phone to get notifications."
 msgstr ""
@@ -4595,6 +4606,9 @@ msgstr "Ordne jedem Komplexitäts-Tier eine bestehende Modell-Konfiguration zu. 
 msgid "Mark all as read"
 msgstr ""
 
+msgid "Mark all read"
+msgstr ""
+
 msgid "Max output tokens (optional)"
 msgstr "Max. Output-Tokens (optional)"
 
@@ -4728,6 +4742,11 @@ msgstr "Monat"
 
 msgid "Monthly"
 msgstr "Monatlich"
+
+#, fuzzy
+#| msgid "More info"
+msgid "More"
+msgstr "Weitere Informationen"
 
 msgid "More entries exist – search more specifically"
 msgstr "Weitere Einträge vorhanden – such gezielter"
@@ -4876,6 +4895,11 @@ msgstr ""
 
 msgid "New approval requested"
 msgstr "Neue Freigabe angefordert"
+
+#, fuzzy
+#| msgid "approvals"
+msgid "New approvals"
+msgstr "Freigaben"
 
 #, fuzzy
 #| msgid "New chat"
@@ -5258,6 +5282,11 @@ msgstr "Keine Daten für diesen Filter."
 msgid "No notifications"
 msgstr "Benachrichtigungen"
 
+#, fuzzy
+#| msgid "No agents match your filters."
+msgid "No notifications match this filter."
+msgstr "Keine Agenten entsprechen den Filtern."
+
 msgid "No organisation connection yet. Add one with “New connection”."
 msgstr ""
 
@@ -5540,6 +5569,11 @@ msgstr "Notizen, die dein Copilot über dich führt. Nur du siehst sie."
 msgid "Nothing has changed since the running version."
 msgstr "Seit der laufenden Version hat sich nichts geändert."
 
+#, fuzzy
+#| msgid "Nothing here."
+msgid "Nothing here"
+msgstr "Hier ist nichts."
+
 msgid "Nothing here."
 msgstr "Hier ist nichts."
 
@@ -5591,9 +5625,6 @@ msgstr "Benachrichtigungen"
 
 msgid "Notifications enabled"
 msgstr "Benachrichtigungen aktiviert"
-
-msgid "Notifications were blocked in the browser."
-msgstr "Benachrichtigungen wurden im Browser blockiert."
 
 msgid "Notify"
 msgstr "Benachrichtigen"
@@ -5801,6 +5832,11 @@ msgstr "Guardrails öffnen →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Open in approvals"
+msgstr "Offene Freigaben"
 
 #, fuzzy
 #| msgid "Open my work"
@@ -6367,8 +6403,8 @@ msgstr ""
 msgid "Push notifications aren't configured on this server yet."
 msgstr "Push-Benachrichtigungen sind auf diesem Server noch nicht eingerichtet."
 
-msgid "Push notifications for new approvals"
-msgstr "Push-Benachrichtigungen für neue Freigaben"
+msgid "Push on this device"
+msgstr ""
 
 #, fuzzy
 #| msgid "Only the beginning of the answer is shown."
@@ -6399,6 +6435,11 @@ msgid "Query string"
 msgstr "Query-String"
 
 msgid "Questions"
+msgstr "Rückfragen"
+
+#, fuzzy
+#| msgid "Questions"
+msgid "Questions for you"
 msgstr "Rückfragen"
 
 msgid "queued"
@@ -7297,6 +7338,11 @@ msgstr "Schlüssel senden im"
 msgid "Send this message?"
 msgstr "Deine Nachricht"
 
+#, fuzzy
+#| msgid "Send answers"
+msgid "Send while it answers"
+msgstr "Antworten senden"
+
 msgid "Sending…"
 msgstr "Wird gesendet…"
 
@@ -7636,6 +7682,11 @@ msgstr "Übersprungen: Aufgabe nicht aktiv"
 
 msgid "Skipped: you were mid-conversation"
 msgstr "Übersprungen: du warst im Gespräch"
+
+#, fuzzy
+#| msgid "Decisions and questions waiting on you."
+msgid "So you see approvals and questions right away."
+msgstr "Entscheidungen und Rückfragen, die auf dich warten."
 
 msgid "soft"
 msgstr "weich"
@@ -8706,7 +8757,9 @@ msgstr ""
 msgid "This browser cannot use passkeys. Try another browser or method."
 msgstr ""
 
-msgid "This browser does not support push notifications."
+#, fuzzy
+#| msgid "This browser does not support push notifications."
+msgid "This browser does not support notifications."
 msgstr "Dieser Browser unterstützt keine Push-Benachrichtigungen."
 
 msgid "This call can change data in the API."
@@ -8888,6 +8941,11 @@ msgstr "Dieser Anbieter benötigt einen Completion-Schlüssel, bevor seine Agent
 
 msgid "This provider needs an API key."
 msgstr ""
+
+#, fuzzy
+#| msgid "This agent was already created."
+msgid "This question has already been handled."
+msgstr "Dieser Agent wurde schon angelegt."
 
 msgid "This question needs an answer."
 msgstr "Diese Frage braucht eine Antwort."
@@ -9225,6 +9283,11 @@ msgid "Turn on for this agent"
 msgstr "Was treibt diesen Agenten an?"
 
 #, fuzzy
+#| msgid "Notifications"
+msgid "Turn on notifications"
+msgstr "Benachrichtigungen"
+
+#, fuzzy
 #| msgid "Agents in this department get its tools; agents in other departments don't."
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Agents in dieser Abteilung bekommen seine Tools, Agents in anderen Abteilungen nicht."
@@ -9393,6 +9456,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
 msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
@@ -9758,6 +9824,9 @@ msgstr ""
 msgid "What came back"
 msgstr "Was zurückkam"
 
+msgid "What do you want to be notified about?"
+msgstr ""
+
 msgid "What does it do?"
 msgstr "Was macht sie?"
 
@@ -10066,6 +10135,9 @@ msgstr "Du darfst diesem Agenten nicht schreiben."
 msgid "You need access to knowledge to browse sources."
 msgstr "Du brauchst Zugriff auf Wissen, um Quellen zu durchsuchen."
 
+msgid "You're all caught up."
+msgstr ""
+
 msgid "You've reached the maximum number of personal assistants"
 msgstr ""
 
@@ -10143,6 +10215,9 @@ msgstr "Deine Modellanbieter. Weitere über den Assistenten hinzufügen — Clou
 
 msgid "Your name"
 msgstr "Dein Name"
+
+msgid "Your notifications and the latest agent activity"
+msgstr ""
 
 msgid "Your office is open!"
 msgstr "Dein Büro ist eröffnet!"
