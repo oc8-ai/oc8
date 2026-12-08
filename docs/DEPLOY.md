@@ -983,6 +983,19 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.58.0:** calmer phone chrome and push that arrives. No
+  migration, and the Helm chart's values are unchanged (chart 0.15.0,
+  `appVersion` 0.58.0). See [Install oc8 as an app](user/install-as-app.md).
+  - **Web push needs VAPID keys:** set `OC8_VAPID_PUBLIC_KEY`,
+    `OC8_VAPID_PRIVATE_KEY` and `OC8_VAPID_SUBJECT`. Without them no push is
+    sent; the in-app notifications still work.
+  - **Approval push goes only to who may decide:** a push for a new approval
+    reaches the members who may decide that item, no longer the whole tenant.
+  - **New notification kinds `approval.created` and `clarification.created`:**
+    a new approval and a question for you, each with its own Push and
+    Messenger setting.
+  - **Behaviour change:** the messenger announcement of a new approval honours
+    the member's `approval.created` messenger setting.
 - **Upgrading to 0.57.0:** flows run agent and approval stages and pass
   results on. Migration 0160 changes the schema, and the backend and worker
   must both be rebuilt. See [Flows](user/ui/flows.md).
