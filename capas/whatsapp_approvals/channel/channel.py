@@ -31,6 +31,7 @@ import logging
 import re
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -60,6 +61,9 @@ _MAX_BODY = 1024
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
 #: A voice note recorded in WhatsApp is Opus in Ogg.
 _VOICE_MIME = "audio/ogg"
+#: Where Meta serves media from (`lookaside.fbsbx.com` today). The download
+#: carries the access token, so a URL anywhere else is never fetched.
+_MEDIA_HOST_SUFFIXES = ("fbsbx.com", "fbcdn.net", "whatsapp.net")
 #: A Cloud API media id is a plain token (digits today); nothing else is put
 #: into a Graph API path.
 _MEDIA_ID = re.compile(r"[0-9A-Za-z_-]{1,128}")
@@ -221,11 +225,22 @@ def _positive(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def _is_meta_media_url(url: str) -> bool:
+    """An https URL on one of Meta's media hosts (the host or a subdomain)."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(
+        host == suffix or host.endswith("." + suffix) for suffix in _MEDIA_HOST_SUFFIXES
+    )
+
+
 async def _download(client: httpx.AsyncClient, url: str, *, token: str, limit: int) -> bytes:
     """GET the media into memory, refusing past `limit` bytes -- by the stated
     Content-Length before reading, and by counting while reading, because a
     stated length is only a claim. Errors never carry the URL."""
-    async with client.stream("GET", url, headers={"Authorization": f"Bearer {token}"}) as response:
+    async with client.stream(
+        "GET", url, headers={"Authorization": f"Bearer {token}"}, follow_redirects=False
+    ) as response:
         if response.status_code != 200:
             raise RuntimeError(f"whatsapp media download failed: HTTP {response.status_code}")
         stated = response.headers.get("content-length")
@@ -303,7 +318,7 @@ class WhatsAppChannel:
         size and by a hard cap on the stream either way. Nothing here logs,
         and no error names the URL or the token."""
         if not _MEDIA_ID.fullmatch(ref.file_id):
-            raise ValueError("not a WhatsApp media id")
+            raise RuntimeError("not a WhatsApp media id")
         max_bytes = config.get("max_bytes") or ""
         limit = MAX_AUDIO_BYTES
         if max_bytes.isdigit():
@@ -323,9 +338,9 @@ class WhatsAppChannel:
                 if size is not None and size > limit:
                     raise ChannelAudioTooLarge(f"audio is {size} bytes, more than {limit}")
                 url = str(media.get("url") or "")
-                if not url.startswith("https://"):
-                    # The token goes with the download; never in clear text.
-                    raise RuntimeError("whatsapp media lookup returned no https url")
+                if not _is_meta_media_url(url):
+                    # The token goes with the download: only to Meta, over https.
+                    raise RuntimeError("whatsapp media lookup returned no Meta media url")
                 return await _download(client, url, token=self._token, limit=limit)
         except (httpx.HTTPError, ValueError) as exc:
             if isinstance(exc, ChannelAudioTooLarge):

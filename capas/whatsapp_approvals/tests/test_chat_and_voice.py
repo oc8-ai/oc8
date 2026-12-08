@@ -283,11 +283,51 @@ async def test_a_media_id_that_is_not_an_id_is_never_asked_for(
     monkeypatch: pytest.MonkeyPatch, media_id: str
 ) -> None:
     fake = _FakeMeta().install(monkeypatch)
-    with pytest.raises(ValueError):
+    with pytest.raises(RuntimeError):
         await _channel().fetch_audio(
             ChannelAudioRef(file_id=media_id, mime="audio/ogg"), config=_CORE
         )
     assert fake.requests == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://attacker.example/whatsapp_business/attachments/?mid=1",
+        "https://fbsbx.com.attacker.example/attachments/?mid=1",
+        "https://evilfbsbx.com/attachments/?mid=1",
+    ],
+)
+async def test_the_token_is_only_sent_to_meta(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """The download carries the access token: a URL outside Meta's media
+    hosts is refused before any request goes there."""
+    fake = _FakeMeta(url=url).install(monkeypatch)
+    with pytest.raises(RuntimeError):
+        await _channel().fetch_audio(_ref(), config=_CORE)
+    assert [r.url.host for r in fake.requests] == ["graph.facebook.com"]
+
+
+@pytest.mark.parametrize(
+    "host", ["lookaside.fbsbx.com", "scontent.xx.fbcdn.net", "mmg.whatsapp.net"]
+)
+async def test_metas_media_hosts_are_downloaded_without_redirects(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    seen: list[Any] = []
+    meta_send = _FakeMeta(url=f"https://{host}/m?mid=1").install(monkeypatch)
+
+    original = httpx.AsyncClient.send
+
+    async def send(client: Any, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if request.url.host == host:
+            seen.append(kwargs.get("follow_redirects"))
+            return httpx.Response(200, content=b"OggS", request=request)
+        return await original(client, request, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    assert await _channel().fetch_audio(_ref(), config=_CORE) == b"OggS"
+    assert seen == [False]
+    assert meta_send.requests[0].url.host == "graph.facebook.com"
 
 
 async def test_the_token_is_only_sent_over_https(monkeypatch: pytest.MonkeyPatch) -> None:
