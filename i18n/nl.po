@@ -378,11 +378,6 @@ msgstr "Voeg eerst minstens één concreet model toe en configureer daarna de Au
 msgid "Add Auto router"
 msgstr "Auto-router toevoegen"
 
-#, fuzzy
-#| msgid "Add context"
-msgid "Add column"
-msgstr "Context toevoegen"
-
 msgid "Add connection"
 msgstr "Verbinding toevoegen"
 
@@ -397,6 +392,11 @@ msgstr "Voeg elk endpoint zelf toe: methode, pad en parameters."
 
 msgid "Add existing source…"
 msgstr "Bestaande bron toevoegen…"
+
+#, fuzzy
+#| msgid "Add model"
+msgid "Add field"
+msgstr "Model toevoegen"
 
 msgid "Add files or context"
 msgstr "Bestanden of context toevoegen"
@@ -414,6 +414,11 @@ msgid "Add parameter"
 msgstr "Parameter toevoegen"
 
 msgid "Add seat"
+msgstr "Seat toevoegen"
+
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add stage"
 msgstr "Seat toevoegen"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -583,6 +588,11 @@ msgstr "Alle afdelingen"
 msgid "All knowledge bases are already linked."
 msgstr "Alle kennisbanken zijn al gekoppeld."
 
+#, fuzzy
+#| msgid "No matches"
+msgid "All of them"
+msgstr "Geen overeenkomsten"
+
 msgid "All runs"
 msgstr "Alle runs"
 
@@ -685,6 +695,9 @@ msgstr "Er wordt nog een antwoord gegenereerd — stuur alleen tekst of wacht."
 msgid "An answer is still running — wait for it to finish."
 msgstr "Er wordt nog een antwoord gegenereerd — wacht tot het klaar is."
 
+msgid "An approval stage asks a department that cannot decide"
+msgstr ""
+
 msgid "an earlier configuration"
 msgstr "een eerdere configuratie"
 
@@ -740,6 +753,9 @@ msgid "Answers to the questions"
 msgstr "Beantwoordt vragen"
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
+msgid "Any of them"
 msgstr ""
 
 msgid "Any origin"
@@ -1041,6 +1057,11 @@ msgstr "Auto-router toegevoegd"
 
 msgid "Auto router updated"
 msgstr "Auto-router bijgewerkt"
+
+#, fuzzy
+#| msgid "Auto"
+msgid "Automatic"
+msgstr "Auto"
 
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
 msgstr "Automatische detectie is niet beschikbaar voor deze provider — voer de modeltag handmatig in."
@@ -1599,6 +1620,11 @@ msgstr "Vat het gesprek samen in een beslissingsverslag."
 #| msgid "Conditions"
 msgid "Condition"
 msgstr "Voorwaarden"
+
+#, fuzzy
+#| msgid "Note (optional)"
+msgid "Condition (optional)"
+msgstr "Notitie (optioneel)"
 
 #, fuzzy
 #| msgid "Conditions (department)"
@@ -2284,6 +2310,11 @@ msgstr "Agent aanmaken"
 msgid "Create company"
 msgstr "Bedrijf aanmaken"
 
+#, fuzzy
+#| msgid "Create new"
+msgid "Create flow"
+msgstr "Nieuw aanmaken"
+
 msgid "Create limit"
 msgstr "Limiet aanmaken"
 
@@ -2385,6 +2416,11 @@ msgstr "Aangepaste instelling"
 
 msgid "Custom value"
 msgstr "Aangepaste waarde"
+
+#, fuzzy
+#| msgid "Custom range"
+msgid "Customer onboarding"
+msgstr "Aangepast bereik"
 
 msgid "Customised"
 msgstr "Aangepast"
@@ -2651,6 +2687,11 @@ msgstr "Afdeling hersteld"
 msgid "Department seats"
 msgstr "Afdelingsseats"
 
+#, fuzzy
+#| msgid "Department seats"
+msgid "Department that decides"
+msgstr "Afdelingsseats"
+
 msgid "departments"
 msgstr "afdelingen"
 
@@ -2680,6 +2721,11 @@ msgstr "Beschrijf ze handmatig"
 
 msgid "Description"
 msgstr "Beschrijving"
+
+#, fuzzy
+#| msgid "Details"
+msgid "Detail"
+msgstr "Details"
 
 msgid "Details"
 msgstr "Details"
@@ -3126,11 +3172,17 @@ msgstr "Verwachting"
 msgid "Expired"
 msgstr "Verlopen"
 
+msgid "Expired: nobody decided in time"
+msgstr ""
+
 msgid "Expires"
 msgstr "Verloopt"
 
 msgid "Expires (optional)"
 msgstr "Verloopt (optioneel)"
+
+msgid "Expires after (hours)"
+msgstr ""
 
 msgid "explicit"
 msgstr "expliciet"
@@ -3253,6 +3305,11 @@ msgstr "Vergelijkbare zoeken"
 msgid "Finished batches"
 msgstr "Niet-gepubliceerde wijzigingen"
 
+#, fuzzy
+#| msgid "Unpublished changes"
+msgid "Finished flows"
+msgstr "Niet-gepubliceerde wijzigingen"
+
 msgid "Finishing the connection …"
 msgstr "De verbinding wordt afgerond …"
 
@@ -3265,10 +3322,30 @@ msgstr "past"
 msgid "Floor 1 · Live operations"
 msgstr "Verdieping 1 · Live operaties"
 
+#, fuzzy
+#| msgid "Flows"
+msgid "Flow"
+msgstr "Flows"
+
 msgid "Flow archived"
 msgstr "Flow gearchiveerd"
 
+#, fuzzy
+#| msgid "Your name"
+msgid "Flow name"
+msgstr "Jouw naam"
+
+#, fuzzy
+#| msgid "Published"
+msgid "Flow published"
+msgstr "Gepubliceerd"
+
 msgid "Flow run cancelled"
+msgstr "Flow-run geannuleerd"
+
+#, fuzzy
+#| msgid "Flow run cancelled"
+msgid "Flow run started"
 msgstr "Flow-run geannuleerd"
 
 msgid "Flows"
@@ -3325,6 +3402,11 @@ msgstr "Van (UTC)"
 msgid "From a chat"
 msgstr "Uit een chat"
 
+#, fuzzy
+#| msgid "No department"
+msgid "From department"
+msgstr "Geen afdeling"
+
 msgid "from extra parameters"
 msgstr "uit extra parameters"
 
@@ -3373,6 +3455,9 @@ msgstr "Functie"
 msgid "Further credentials"
 msgstr "Aanvullende inloggegevens"
 
+msgid "Gate"
+msgstr ""
+
 msgid "General"
 msgstr "Algemeen"
 
@@ -3396,6 +3481,9 @@ msgstr "Geef eerst een reden — een afwijzing zonder reden is een doodlopende w
 
 msgid "Give each endpoint a name first."
 msgstr "Geef eerst elk endpoint een naam."
+
+msgid "Give the flow a name with letters or digits."
+msgstr ""
 
 msgid "Give this tool a name."
 msgstr "Geef dit hulpmiddel een naam."
@@ -3462,6 +3550,16 @@ msgstr "Werk aan een collega overdragen"
 
 msgid "handoff"
 msgstr "overdracht"
+
+#, fuzzy
+#| msgid "Handoffs"
+msgid "Handoff"
+msgstr "Overdrachten"
+
+#, fuzzy
+#| msgid "Handoff types"
+msgid "Handoff type"
+msgstr "Overdrachtstypen"
 
 msgid "Handoff type deleted"
 msgstr "Overdrachtstype verwijderd"
@@ -3577,6 +3675,9 @@ msgstr "Ik heb deze opgeslagen"
 msgid "Icon"
 msgstr "Pictogram"
 
+msgid "If nobody decides in time, the approval counts as rejected."
+msgstr ""
+
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr "Als het e-mailadres bestaat en een mailserver is geconfigureerd, is er een resetlink verstuurd."
 
@@ -3648,6 +3749,14 @@ msgstr "Invoer- en uitvoertokens over alle stappen van één run. De run stopt v
 
 msgid "Input tokens"
 msgstr "Invoertokens"
+
+msgid "Insert"
+msgstr ""
+
+#, fuzzy
+#| msgid "Insert into editor"
+msgid "Insert into condition"
+msgstr "In editor invoegen"
 
 msgid "Insert into editor"
 msgstr "In editor invoegen"
@@ -3734,7 +3843,9 @@ msgstr "De documenten blijven verborgen totdat hun machtigingen zijn gelezen."
 msgid "its model configuration"
 msgstr "zijn modelconfiguratie"
 
-msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+#, fuzzy
+#| msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr "De open overdrachten worden afgewezen en agent-runs die eraan werken, worden gevraagd te stoppen. Een run die op een antwoord of goedkeuring wacht, stopt zodra hij verdergaat. Voltooide fasen blijven zoals ze zijn. Dit kan niet ongedaan worden gemaakt."
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -3772,6 +3883,9 @@ msgstr "sleutel"
 
 msgid "Key name"
 msgstr "Naam van de sleutel"
+
+msgid "Kind"
+msgstr ""
 
 msgid "Knowledge"
 msgstr "Kennis"
@@ -4298,6 +4412,9 @@ msgstr "Naam en rol"
 
 msgid "name + rights"
 msgstr "naam + rechten"
+
+msgid "Name the flow and pick its department and trigger event."
+msgstr ""
 
 msgid "Name this passkey"
 msgstr "Geef deze passkey een naam"
@@ -4891,6 +5008,11 @@ msgstr "Niet nuttig"
 msgid "Not part of any backup:"
 msgstr "Geen onderdeel van een back-up:"
 
+#, fuzzy
+#| msgid "Not enabled"
+msgid "Not reached"
+msgstr "Niet ingeschakeld"
+
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr "Nog niet vernieuwd — klik op Vernieuwen om de door de provider gerapporteerde kosten op te halen."
 
@@ -4965,6 +5087,9 @@ msgstr "Niets nieuws op schijf. Zet een map met een plugin.toml in de pluginmap 
 
 msgid "Nothing on either side."
 msgstr "Niets aan beide kanten."
+
+msgid "Nothing ticked: the stage starts with the run."
+msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Niets onder dit filter. Je andere afdelingen hebben nog werk."
@@ -5100,6 +5225,9 @@ msgstr "Alleen leden die een tweede factor hebben ingesteld, moeten die gebruike
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Er worden alleen on-prem modellen aangeboden: deze omgeving stuurt alle embeddings via de lokale Ollama-instantie, dus een cloudmodel zou direct mislukken zodra een document wordt ingelezen."
 
+msgid "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search."
+msgstr ""
+
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr "Alleen iemand die de testvoorwaarde mag wijzigen, kan testcases bewerken zolang publiceren is geblokkeerd."
 
@@ -5159,6 +5287,11 @@ msgstr "Vangrails openen →"
 
 msgid "Open in a larger editor"
 msgstr "Openen in een grotere editor"
+
+#, fuzzy
+#| msgid "Open my work"
+msgid "Open in My work"
+msgstr "Mijn werk openen"
 
 #, fuzzy
 #| msgid "Agent run"
@@ -5380,6 +5513,11 @@ msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
+
+#, fuzzy
+#| msgid "Sending…"
+msgid "Pending"
+msgstr "Versturen…"
 
 msgid "People"
 msgstr "Mensen"
@@ -5624,6 +5762,11 @@ msgstr "Openbaar"
 msgid "Publish"
 msgstr "Publiceren"
 
+#, fuzzy
+#| msgid "Publish"
+msgid "Publish flow"
+msgstr "Publiceren"
+
 msgid "Publish gate"
 msgstr "Publicatiecontrole"
 
@@ -5638,6 +5781,11 @@ msgstr "Gepubliceerde configuratie · nieuwste eerst"
 
 msgid "Publishing is blocked until all tests pass"
 msgstr "Publiceren is geblokkeerd totdat alle tests slagen"
+
+#, fuzzy
+#| msgid "Publish"
+msgid "Publishing…"
+msgstr "Publiceren"
 
 msgid "Push"
 msgstr "Push"
@@ -5702,6 +5850,9 @@ msgstr "Opdracht uitgevoerd"
 
 msgid "Ran a program"
 msgstr "Programma uitgevoerd"
+
+msgid "Rate the lead {{company}} for a budget of {{budget_eur}} EUR."
+msgstr ""
 
 msgid "Re-checking alone will not clear this. If tamper-proofing was only just switched on for this deployment, an administrator has to run the one-off `oc8 audit-adopt-checkpoints` command to seal the existing logs, and then a full check here. If it was already switched on, the seal was removed or the entries were rewritten — treat this as a security event and escalate."
 msgstr "Opnieuw controleren alleen lost dit niet op. Als de manipulatiebeveiliging net voor deze omgeving is ingeschakeld, laat een beheerder dan eenmalig de opdracht `oc8 audit-adopt-checkpoints` draaien om bestaande logs te verzegelen, en voer hier daarna een volledige controle uit. Is hij al ingeschakeld, dan is een zegel verwijderd of zijn items herschreven — behandel dit als een beveiligingsincident en escaleer."
@@ -5892,11 +6043,6 @@ msgstr "Verwijderen"
 msgid "Remove {name}"
 msgstr "Verwijder {name}"
 
-#, fuzzy
-#| msgid "Remove tool"
-msgid "Remove column"
-msgstr "Hulpmiddel verwijderen"
-
 msgid "Remove contract binding?"
 msgstr "Contractkoppeling verwijderen?"
 
@@ -5983,6 +6129,11 @@ msgstr "Rapporten"
 
 msgid "Required by your organisation"
 msgstr "Vereist door jouw organisatie"
+
+#, fuzzy
+#| msgid "Decided approvals"
+msgid "Requires approval"
+msgstr "Besliste goedkeuringen"
 
 msgid "Research {{Company}} and summarise what it does."
 msgstr ""
@@ -6305,6 +6456,11 @@ msgstr "Scripts in dit voorbeeld worden uitgevoerd."
 
 msgid "Search"
 msgstr "Zoeken"
+
+#, fuzzy
+#| msgid "Search agents…"
+msgid "Search agents"
+msgstr "Zoek agents…"
 
 msgid "Search agents, departments, runs…"
 msgstr "Zoek agents, afdelingen, runs…"
@@ -6859,6 +7015,19 @@ msgstr "Verdeling van uitgaven"
 msgid "staff"
 msgstr "medewerkers"
 
+#, fuzzy
+#| msgid "Page "
+msgid "Stage id"
+msgstr "Pagina "
+
+#, fuzzy
+#| msgid "Pages"
+msgid "Stages"
+msgstr "Pagina's"
+
+msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgstr ""
+
 msgid "Standalone agents"
 msgstr "Zelfstandige agents"
 
@@ -6871,7 +7040,15 @@ msgstr "vaste systeemprompt"
 msgid "Start"
 msgstr "Start"
 
+msgid "start data field, e.g. budget_eur"
+msgstr ""
+
 msgid "Start from"
+msgstr "Beginnen vanuit"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start run"
 msgstr "Beginnen vanuit"
 
 #, fuzzy
@@ -6886,6 +7063,16 @@ msgstr "sitegebruiker zonder directory-ID"
 
 msgid "Started by hand"
 msgstr "Handmatig gestart"
+
+#, fuzzy
+#| msgid "Setting…"
+msgid "Starting…"
+msgstr "Instellen…"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Starts after"
+msgstr "Beginnen vanuit"
 
 msgid "Statistics"
 msgstr "Statistieken"
@@ -7547,6 +7734,9 @@ msgstr "De skill heeft een systeem nodig dat deze agent niet heeft. Voeg het sys
 msgid "The source did not answer. Try again."
 msgstr "De bron antwoordde niet. Probeer het opnieuw."
 
+msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
 msgid "The status of an agent handoff changed."
 msgstr "De status van de agentoverdracht is gewijzigd."
 
@@ -8028,6 +8218,11 @@ msgstr "Tot (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr "Om bij te sturen, typ gewoon verder wat er anders moet."
 
+#, fuzzy
+#| msgid "No department"
+msgid "To department"
+msgstr "Geen afdeling"
+
 msgid "to hire an assistant, like any agent."
 msgstr "om een assistent in te huren, net als elke andere agent."
 
@@ -8151,6 +8346,11 @@ msgstr "Trigger en beoordeling"
 #| msgid "Trigger settings"
 msgid "Trigger conditions"
 msgstr "Triggerinstellingen"
+
+#, fuzzy
+#| msgid "Trigger removed"
+msgid "Trigger event"
+msgstr "Trigger verwijderd"
 
 msgid "Trigger removed"
 msgstr "Trigger verwijderd"
@@ -8453,6 +8653,11 @@ msgstr "Je gebruikt je eigen inloggegevens"
 msgid "value"
 msgstr "waarde"
 
+#, fuzzy
+#| msgid "value"
+msgid "Value"
+msgstr "waarde"
+
 msgid "Values couldn't be loaded"
 msgstr "De waarden konden niet worden geladen"
 
@@ -8519,6 +8724,11 @@ msgid "waiting for approval"
 msgstr "wacht op goedkeuring"
 
 msgid "Waiting for approval"
+msgstr "Wacht op goedkeuring"
+
+#, fuzzy
+#| msgid "Waiting for approval"
+msgid "Waiting for approval →"
 msgstr "Wacht op goedkeuring"
 
 msgid "Waiting for confirmation…"
@@ -8677,10 +8887,8 @@ msgstr "Wat moet deze agent doen? Wordt bij elke run meegestuurd."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Wat moet deze agent doen? Dit worden de vaste instructies. Je kunt ze later aanpassen op de pagina van de agent."
 
-#, fuzzy
-#| msgid "What should the team lead do?"
-msgid "What should this column hold?"
-msgstr "Wat moet de teamlead doen?"
+msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
+msgstr ""
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr "Wat de agent bij elke geplande run moet doen — de vaste instructies van de agent blijven daarnaast altijd van toepassing."
@@ -8690,6 +8898,9 @@ msgstr "Wat de sjabloon deze agent biedt"
 
 msgid "What this role is for"
 msgstr "Waar deze rol voor is"
+
+msgid "When it is false the stage is skipped, and so is what waits only for it."
+msgstr ""
 
 msgid "When it works"
 msgstr "Wanneer het werkt"
@@ -8906,6 +9117,11 @@ msgstr "Je hebt mogelijk geen toegang tot deze pagina, of de server was niet ber
 
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
 msgstr "Je mag niet alle runs van deze agent zien. Zet Alle runs uit om de jouwe te zien."
+
+#, fuzzy
+#| msgid "You may not start runs for another agent."
+msgid "You may not start every agent this flow runs"
+msgstr "Je mag geen runs van een andere agent starten."
 
 msgid "You may not start runs for another agent."
 msgstr "Je mag geen runs van een andere agent starten."

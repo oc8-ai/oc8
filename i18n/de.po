@@ -408,11 +408,6 @@ msgstr "Lege zuerst mindestens ein konkretes Modell an, dann Auto-Tiers konfigur
 msgid "Add Auto router"
 msgstr "Auto-Router hinzufügen"
 
-#, fuzzy
-#| msgid "Add context"
-msgid "Add column"
-msgstr "Kontext hinzufügen"
-
 msgid "Add connection"
 msgstr "Verbindung anlegen"
 
@@ -427,6 +422,11 @@ msgstr "Trage jeden Endpunkt selbst ein: Methode, Pfad und Parameter."
 
 msgid "Add existing source…"
 msgstr "Vorhandene Quelle hinzufügen…"
+
+#, fuzzy
+#| msgid "Add model"
+msgid "Add field"
+msgstr "Modell hinzufügen"
 
 msgid "Add files or context"
 msgstr "Dateien oder Kontext hinzufügen"
@@ -444,6 +444,11 @@ msgid "Add parameter"
 msgstr "Parameter hinzufügen"
 
 msgid "Add seat"
+msgstr "Sitz hinzufügen"
+
+#, fuzzy
+#| msgid "Add seat"
+msgid "Add stage"
 msgstr "Sitz hinzufügen"
 
 msgid "Add the {app} tools in the Tools step to use this trigger."
@@ -629,6 +634,11 @@ msgstr "Alle Abteilungen"
 msgid "All knowledge bases are already linked."
 msgstr "Alle Wissensdatenbanken sind bereits verknüpft."
 
+#, fuzzy
+#| msgid "Nothing matches that."
+msgid "All of them"
+msgstr "Dazu passt nichts."
+
 msgid "All runs"
 msgstr "Alle Läufe"
 
@@ -747,6 +757,9 @@ msgstr ""
 msgid "An answer is still running — wait for it to finish."
 msgstr "Es wird noch eine Antwort geschrieben. Versuch es noch einmal, wenn sie fertig ist."
 
+msgid "An approval stage asks a department that cannot decide"
+msgstr ""
+
 #, fuzzy
 #| msgid "Add a model configuration"
 msgid "an earlier configuration"
@@ -808,6 +821,9 @@ msgid "Answers to the questions"
 msgstr "Antworten auf die Fragen"
 
 msgid "Answers yes/no, choice and score questions with a confidence, for example trigger conditions. Never used for chats or agents."
+msgstr ""
+
+msgid "Any of them"
 msgstr ""
 
 msgid "Any origin"
@@ -1133,6 +1149,11 @@ msgstr "Auto-Router hinzugefügt"
 
 msgid "Auto router updated"
 msgstr "Auto-Router aktualisiert"
+
+#, fuzzy
+#| msgid "Auto"
+msgid "Automatic"
+msgstr "Auto"
 
 msgid "Automatic discovery isn't available for this provider — enter the model tag manually."
 msgstr "Automatisches Abrufen ist für diesen Anbieter nicht verfügbar — Modell-Tag manuell eingeben."
@@ -1735,6 +1756,11 @@ msgstr "Fasst dieses Gespräch zu einem Entscheidungsprotokoll zusammen."
 #| msgid "Connections"
 msgid "Condition"
 msgstr "Verbindungen"
+
+#, fuzzy
+#| msgid "Note (optional)"
+msgid "Condition (optional)"
+msgstr "Notiz (optional)"
 
 #, fuzzy
 #| msgid "Choose a department"
@@ -2508,6 +2534,11 @@ msgstr "Agent erstellen"
 msgid "Create company"
 msgstr "Firma anlegen"
 
+#, fuzzy
+#| msgid "Create new"
+msgid "Create flow"
+msgstr "Neu erstellen"
+
 msgid "Create limit"
 msgstr "Limit erstellen"
 
@@ -2620,6 +2651,11 @@ msgid "Custom setting"
 msgstr "Eigene Einstellung"
 
 msgid "Custom value"
+msgstr "Eigener Wert"
+
+#, fuzzy
+#| msgid "Custom value"
+msgid "Customer onboarding"
 msgstr "Eigener Wert"
 
 #, fuzzy
@@ -2915,6 +2951,11 @@ msgstr "Abteilung wiederhergestellt"
 msgid "Department seats"
 msgstr "Department-Sitze"
 
+#, fuzzy
+#| msgid "Department seats"
+msgid "Department that decides"
+msgstr "Department-Sitze"
+
 msgid "departments"
 msgstr "Abteilungen"
 
@@ -2948,6 +2989,11 @@ msgstr "Von Hand beschreiben"
 
 msgid "Description"
 msgstr "Beschreibung"
+
+#, fuzzy
+#| msgid "Details"
+msgid "Detail"
+msgstr "Details"
 
 msgid "Details"
 msgstr "Details"
@@ -3424,11 +3470,17 @@ msgstr "Ausführung"
 msgid "Expired"
 msgstr "Abgelaufen"
 
+msgid "Expired: nobody decided in time"
+msgstr ""
+
 msgid "Expires"
 msgstr "Läuft ab"
 
 msgid "Expires (optional)"
 msgstr "Läuft ab (optional)"
+
+msgid "Expires after (hours)"
+msgstr ""
 
 msgid "explicit"
 msgstr "explizit"
@@ -3569,6 +3621,11 @@ msgstr "Ähnliche finden"
 msgid "Finished batches"
 msgstr "Unveröffentlichte Änderungen"
 
+#, fuzzy
+#| msgid "Unpublished changes"
+msgid "Finished flows"
+msgstr "Unveröffentlichte Änderungen"
+
 msgid "Finishing the connection …"
 msgstr "Verbindung wird abgeschlossen …"
 
@@ -3581,10 +3638,30 @@ msgstr "passt"
 msgid "Floor 1 · Live operations"
 msgstr "Etage 1 · Live-Betrieb"
 
+#, fuzzy
+#| msgid "Flows"
+msgid "Flow"
+msgstr "Abläufe"
+
 msgid "Flow archived"
 msgstr "Flow archiviert"
 
+#, fuzzy
+#| msgid "Your name"
+msgid "Flow name"
+msgstr "Dein Name"
+
+#, fuzzy
+#| msgid "Published"
+msgid "Flow published"
+msgstr "Veröffentlicht"
+
 msgid "Flow run cancelled"
+msgstr "Flow-Run abgebrochen"
+
+#, fuzzy
+#| msgid "Flow run cancelled"
+msgid "Flow run started"
 msgstr "Flow-Run abgebrochen"
 
 msgid "Flows"
@@ -3646,6 +3723,11 @@ msgstr "Von (UTC)"
 
 msgid "From a chat"
 msgstr "Aus einem Chat"
+
+#, fuzzy
+#| msgid "No department"
+msgid "From department"
+msgstr "Keine Abteilung"
 
 msgid "from extra parameters"
 msgstr "aus Extra-Parametern"
@@ -3709,6 +3791,9 @@ msgstr "Funktion"
 msgid "Further credentials"
 msgstr "Weitere Zugangsdaten"
 
+msgid "Gate"
+msgstr ""
+
 msgid "General"
 msgstr "Allgemein"
 
@@ -3732,6 +3817,9 @@ msgstr "Bitte zuerst begründen — eine Ablehnung ohne Begründung ist eine Sac
 
 msgid "Give each endpoint a name first."
 msgstr "Gib zuerst jedem Endpunkt einen Namen."
+
+msgid "Give the flow a name with letters or digits."
+msgstr ""
 
 msgid "Give this tool a name."
 msgstr "Gib diesem Tool einen Namen."
@@ -3800,6 +3888,16 @@ msgstr "Gibt Arbeit an einen Kollegen"
 
 msgid "handoff"
 msgstr "Übergabe"
+
+#, fuzzy
+#| msgid "Handoffs"
+msgid "Handoff"
+msgstr "Übergaben"
+
+#, fuzzy
+#| msgid "Handoff types"
+msgid "Handoff type"
+msgstr "Übergabetypen"
 
 msgid "Handoff type deleted"
 msgstr "Übergabetyp gelöscht"
@@ -3921,6 +4019,9 @@ msgstr "Ich habe sie gespeichert"
 msgid "Icon"
 msgstr "Symbol"
 
+msgid "If nobody decides in time, the approval counts as rejected."
+msgstr ""
+
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr "Falls diese E-Mail existiert und ein Mail-Server konfiguriert ist, wurde ein Link verschickt."
 
@@ -3996,6 +4097,14 @@ msgstr ""
 
 msgid "Input tokens"
 msgstr "Input-Token"
+
+msgid "Insert"
+msgstr ""
+
+#, fuzzy
+#| msgid "Insert into editor"
+msgid "Insert into condition"
+msgstr "In Editor einfügen"
 
 msgid "Insert into editor"
 msgstr "In Editor einfügen"
@@ -4086,7 +4195,9 @@ msgstr ""
 msgid "its model configuration"
 msgstr "seine Modellkonfiguration"
 
-msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+#, fuzzy
+#| msgid "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
+msgid "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone."
 msgstr "Seine offenen Übergaben werden abgelehnt, und Agenten-Runs, die daran arbeiten, werden zum Stoppen aufgefordert. Ein Run, der auf eine Antwort oder Freigabe wartet, stoppt, sobald er weiterläuft. Abgeschlossene Stufen bleiben, wie sie sind. Das kann nicht rückgängig gemacht werden."
 
 msgid "Its runs then use the creator's personal accounts. Anyone who can reach this trigger can start them."
@@ -4126,6 +4237,9 @@ msgstr "Schlüssel"
 
 msgid "Key name"
 msgstr "Name des Schlüssels"
+
+msgid "Kind"
+msgstr ""
 
 msgid "Knowledge"
 msgstr "Wissen"
@@ -4686,6 +4800,9 @@ msgstr ""
 
 msgid "name + rights"
 msgstr "Name + Rechte"
+
+msgid "Name the flow and pick its department and trigger event."
+msgstr ""
 
 msgid "Name this passkey"
 msgstr ""
@@ -5365,6 +5482,11 @@ msgstr ""
 msgid "Not part of any backup:"
 msgstr "Nicht Teil einer Sicherung:"
 
+#, fuzzy
+#| msgid "Not enabled"
+msgid "Not reached"
+msgstr "Nicht aktiviert"
+
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr "Noch nicht aktualisiert — auf „Aktualisieren“ klicken, um die vom Anbieter gemeldeten Kosten abzurufen."
 
@@ -5451,6 +5573,9 @@ msgstr "Nichts Neues auf der Festplatte. Einen Ordner mit einer plugin.toml ins 
 
 msgid "Nothing on either side."
 msgstr "Nichts auf beiden Seiten."
+
+msgid "Nothing ticked: the stage starts with the run."
+msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr "Unter diesem Filter nichts. In deinen anderen Abteilungen liegt noch Arbeit."
@@ -5608,6 +5733,9 @@ msgstr ""
 msgid "Only on-prem models are offered: this deployment routes every embedding through the local Ollama instance, so a cloud model would fail the moment a document is ingested."
 msgstr "Es werden nur On-Prem-Modelle angeboten: dieses Deployment leitet jedes Embedding über die lokale Ollama-Instanz, ein Cloud-Modell würde beim ersten Dokument fehlschlagen."
 
+msgid "Only published agents on a built-in runtime that you may start. The first 50 by name; type to search."
+msgstr ""
+
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
@@ -5673,6 +5801,11 @@ msgstr "Guardrails öffnen →"
 
 msgid "Open in a larger editor"
 msgstr ""
+
+#, fuzzy
+#| msgid "Open my work"
+msgid "Open in My work"
+msgstr "Meine Arbeit öffnen"
 
 #, fuzzy
 #| msgid "Agent run"
@@ -5920,6 +6053,11 @@ msgstr ""
 
 msgid "Paused: token cap reached. Raise the cap to continue."
 msgstr ""
+
+#, fuzzy
+#| msgid "Sending…"
+msgid "Pending"
+msgstr "Wird gesendet…"
 
 msgid "People"
 msgstr "Personen"
@@ -6197,6 +6335,11 @@ msgid "Publish"
 msgstr "Veröffentlichen"
 
 #, fuzzy
+#| msgid "Publish"
+msgid "Publish flow"
+msgstr "Veröffentlichen"
+
+#, fuzzy
 #| msgid "Published"
 msgid "Publish gate"
 msgstr "Veröffentlicht"
@@ -6212,6 +6355,11 @@ msgstr "Veröffentlichte Konfiguration · neueste zuerst"
 
 msgid "Publishing is blocked until all tests pass"
 msgstr ""
+
+#, fuzzy
+#| msgid "Publish"
+msgid "Publishing…"
+msgstr "Veröffentlichen"
 
 msgid "Push"
 msgstr ""
@@ -6282,6 +6430,9 @@ msgstr "Befehl ausgeführt"
 
 msgid "Ran a program"
 msgstr "Programm ausgeführt"
+
+msgid "Rate the lead {{company}} for a budget of {{budget_eur}} EUR."
+msgstr ""
 
 msgid "Re-checking alone will not clear this. If tamper-proofing was only just switched on for this deployment, an administrator has to run the one-off `oc8 audit-adopt-checkpoints` command to seal the existing logs, and then a full check here. If it was already switched on, the seal was removed or the entries were rewritten — treat this as a security event and escalate."
 msgstr "Eine erneute Prüfung allein ändert daran nichts. Falls der Manipulationsschutz für diese Installation gerade erst aktiviert wurde, muss eine Administratorin den einmaligen Befehl `oc8 audit-adopt-checkpoints` ausführen, um die vorhandenen Protokolle zu versiegeln, und danach hier eine vollständige Prüfung starten. War er bereits aktiv, wurde das Siegel entfernt oder die Einträge wurden umgeschrieben — behandle dies als Sicherheitsvorfall und eskaliere."
@@ -6490,11 +6641,6 @@ msgstr "Entfernen"
 msgid "Remove {name}"
 msgstr "Parameter entfernen"
 
-#, fuzzy
-#| msgid "Remove seat"
-msgid "Remove column"
-msgstr "Sitz entfernen"
-
 msgid "Remove contract binding?"
 msgstr "Vertragsbindung entfernen?"
 
@@ -6589,6 +6735,11 @@ msgstr "Berichte"
 #| msgid "Manage user roles for your organization."
 msgid "Required by your organisation"
 msgstr "Verwalte Benutzerrollen für deine Organisation."
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Requires approval"
+msgstr "Offene Freigaben"
 
 msgid "Research {{Company}} and summarise what it does."
 msgstr ""
@@ -6939,6 +7090,11 @@ msgstr ""
 
 msgid "Search"
 msgstr "Suchen"
+
+#, fuzzy
+#| msgid "Search agents…"
+msgid "Search agents"
+msgstr "Agenten suchen…"
 
 msgid "Search agents, departments, runs…"
 msgstr "Nach Agenten, Abteilungen, Läufen suchen…"
@@ -7557,6 +7713,19 @@ msgstr "Ausgabenverteilung"
 msgid "staff"
 msgstr "Mitarbeiter"
 
+#, fuzzy
+#| msgid "Page "
+msgid "Stage id"
+msgstr "Seite "
+
+#, fuzzy
+#| msgid "Page "
+msgid "Stages"
+msgstr "Seite "
+
+msgid "Stages hand work to a department, run an agent, or ask a department yes or no. A stage without a predecessor starts with the run."
+msgstr ""
+
 msgid "Standalone agents"
 msgstr "Einzelne Agenten"
 
@@ -7571,7 +7740,15 @@ msgstr "dauerhafter System-Prompt"
 msgid "Start"
 msgstr "Vorlage"
 
+msgid "start data field, e.g. budget_eur"
+msgstr ""
+
 msgid "Start from"
+msgstr "Vorlage"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Start run"
 msgstr "Vorlage"
 
 #, fuzzy
@@ -7584,6 +7761,16 @@ msgstr ""
 
 msgid "Started by hand"
 msgstr "Von Hand gestartet"
+
+#, fuzzy
+#| msgid "Setting…"
+msgid "Starting…"
+msgstr "Wird gesetzt…"
+
+#, fuzzy
+#| msgid "Start from"
+msgid "Starts after"
+msgstr "Vorlage"
 
 msgid "Statistics"
 msgstr "Statistiken"
@@ -8317,6 +8504,9 @@ msgstr "Der Skill braucht ein System, das dieser Agent nicht hat. Nimm das Syste
 msgid "The source did not answer. Try again."
 msgstr "Die Quelle hat nicht geantwortet. Versuch es noch einmal."
 
+msgid "The start data the stages read as {{field}} and conditions as $.field. A number is stored as a number."
+msgstr ""
+
 msgid "The status of an agent handoff changed."
 msgstr "Der Status einer Agenten-Übergabe hat sich geändert."
 
@@ -8846,6 +9036,11 @@ msgstr "Bis (UTC)"
 msgid "To adjust it, just keep typing what should be different."
 msgstr "Zum Anpassen schreib einfach weiter, was anders sein soll."
 
+#, fuzzy
+#| msgid "No department"
+msgid "To department"
+msgstr "Keine Abteilung"
+
 msgid "to hire an assistant, like any agent."
 msgstr ""
 
@@ -8983,6 +9178,11 @@ msgstr "Quelle entfernt"
 #| msgid "Connections"
 msgid "Trigger conditions"
 msgstr "Verbindungen"
+
+#, fuzzy
+#| msgid "Source removed"
+msgid "Trigger event"
+msgstr "Quelle entfernt"
 
 #, fuzzy
 #| msgid "Source removed"
@@ -9336,6 +9536,11 @@ msgid "value"
 msgstr "Wert"
 
 #, fuzzy
+#| msgid "value"
+msgid "Value"
+msgstr "Wert"
+
+#, fuzzy
 #| msgid "Your queue could not be loaded"
 msgid "Values couldn't be loaded"
 msgstr "Deine Liste konnte nicht geladen werden"
@@ -9407,6 +9612,11 @@ msgid "waiting for approval"
 msgstr "wartet auf Freigabe"
 
 msgid "Waiting for approval"
+msgstr "Wartet auf Freigabe"
+
+#, fuzzy
+#| msgid "Waiting for approval"
+msgid "Waiting for approval →"
 msgstr "Wartet auf Freigabe"
 
 msgid "Waiting for confirmation…"
@@ -9587,10 +9797,8 @@ msgstr "Was soll dieser Agent tun? Wird bei jedem Lauf mitgeschickt."
 msgid "What should this agent do? This becomes its standing instructions — you can refine them later on the agent's own page."
 msgstr "Was soll dieser Agent tun? Das wird zu seinen dauerhaften Anweisungen — du kannst sie später auf der Agent-Seite verfeinern."
 
-#, fuzzy
-#| msgid "What should the team lead do?"
-msgid "What should this column hold?"
-msgstr "Was soll die Teamleitung tun?"
+msgid "What the agent hands back: 1 to 10 result fields. Later stages can read them."
+msgstr ""
 
 msgid "What the agent is told to do on every scheduled run — its standing Instructions always apply on top of this."
 msgstr ""
@@ -9602,6 +9810,9 @@ msgstr "Was treibt diesen Agenten an?"
 
 msgid "What this role is for"
 msgstr "Wofür diese Rolle da ist"
+
+msgid "When it is false the stage is skipped, and so is what waits only for it."
+msgstr ""
 
 msgid "When it works"
 msgstr "Wann er arbeitet"
@@ -9840,6 +10051,11 @@ msgstr "Möglicherweise fehlt dir die Berechtigung für diese Seite, oder der Se
 
 msgid "You may not see all runs of this agent. Switch All runs off to see yours."
 msgstr "Du darfst nicht alle Läufe dieses Agenten sehen. Schalte Alle Läufe aus, um deine zu sehen."
+
+#, fuzzy
+#| msgid "You may not start runs for another agent."
+msgid "You may not start every agent this flow runs"
+msgstr "Du darfst für andere Agenten keine Läufe starten."
 
 msgid "You may not start runs for another agent."
 msgstr "Du darfst für andere Agenten keine Läufe starten."
