@@ -262,6 +262,7 @@ def outcome(
     tier: str,
     value: float | None,
     attributes: Mapping[str, Any],
+    skill_thresholds: Sequence[float | None] = (),
 ) -> int:
     """The old verdict on one call: the frame's decision, then, on ALLOW, the
     autonomy posture."""
@@ -272,7 +273,7 @@ def outcome(
         tool=tool,
         value=value,
         attributes=attributes,
-        extra_thresholds=(agent_eur,),
+        extra_thresholds=(agent_eur, *skill_thresholds),
     )
     if decided != ALLOW:
         return decided

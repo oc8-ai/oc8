@@ -5,23 +5,48 @@ its department frame intersected with its own narrowing (`tools.<key>`:
 `enabled`, `read`, `modify`, `only`, `approval_eur`, `approval_actions`,
 `conditions`, `limits`), its own `approval_value_eur` and its autonomy
 (`definition.autonomy`, `b5_grants`). `rules_from_legacy` turns them into a
-`GuardrailSet` that is never looser than that decision, and
-`assignment_only` reduces the narrowing to which connections the agent has.
+`GuardrailSet` that is never looser than that decision. Migration 0162
+only adds the rules: the old fields stay until the runtimes read rules.
+`assignment_only` is what the narrowing will be reduced to then (a later
+revision), which connections the agent has.
 
 - A shared department's frame is folded into the rules (frame ∩ narrowing).
   A connection the frame switched off stays off as a `never` rule even
   where the agent's narrowing switched it back on.
 - A personal department's closed frame stays the admin floor
   (`evaluate.floor_verdict`), so only the narrowing becomes rules, plus the
-  frame's usage limits, which the floor does not count. An open personal
+  frame's usage limits, which the floor does not count. Those limit rules
+  are the admin's, but the model has no origin for that (they are
+  `migrated`): the person could delete them -- a carry item for Tasks 4/6
+  to lock them or hold the frame's limits as a floor. An open personal
   frame has no floor and is folded in like a shared one.
 - The migrator never emits `auto`. Every rule is `origin="migrated"`,
   accepted, with a deterministic id; its check status is `checkable`.
+- An old condition the new comparison would read differently is migrated
+  as always doubt (`_condition`), which a tightening condition takes as a
+  match: never looser, sometimes stricter.
+
+One intended, owner-approved exception to "never looser": text and choice
+values now compare trimmed and case-insensitively, and addresses in the
+form the mailer delivers (display name and trailing dot dropped). The old
+comparison was exact, so an old negative condition (`!=`, `not_in`) that
+held for `"ACME.com" != "acme.com"` no longer does. Values that differ only
+in letter case, surrounding spaces or address form denote the same domain,
+mailbox or choice, and treating them as equal is what such a condition
+always meant (`test_text_conditions_never_looser_except_normalised_equals`
+pins exactly this exception and nothing wider).
 
 The old policy semantics (`ToolPolicy.from_json`, the intersection,
 `merge_limits`) are copied here rather than imported from `oc8.authz.pdp`:
 a migration must keep doing what it did when it ran, whatever the PDP
 becomes.
+
+Alembic app-import risk: migration 0162 imports this module, and through it
+`oc8.guardrails.model` (and `oc8.agents.versioning.payload_hash`). Those are
+application code, not frozen with the migration. If they change, 0162 writes
+something else on a database it has not run on yet, or fails to import --
+which breaks `alembic upgrade head` for every revision. Keep this module and
+what it imports backward-compatible, or replace the import with a copy.
 """
 
 from __future__ import annotations
@@ -324,27 +349,49 @@ def _rule(
     )
 
 
+def _real_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _always_doubt(
+    field: FieldRef, field_type: FieldType, value: Any, then: State | None
+) -> RuleCondition:
+    """A condition that is doubt whenever its field applies: `eq` against a
+    one-element list, a value no field type accepts for `eq`. A tightening
+    condition takes doubt as a match, so it holds wherever the old one
+    could have."""
+    return RuleCondition(field=field, type=field_type, op="eq", value=[value], then=then)
+
+
 def _condition(raw: Mapping[str, Any]) -> RuleCondition | None:
     """One old condition, or None for an operator the old code never
-    matched. A comparison the new model cannot say keeps a value that does
-    not fit its op: doubt, which a tightening condition takes as a match."""
+    matched. Where the new comparison would read the old one differently --
+    an order on text (`"9" > "10"` compared strings), a number against a
+    value that is no number with a negative op (`1000.0 != "1000"` held), a
+    list op on one value, a type the old code did not know -- the condition
+    is always doubt (`_always_doubt`), never a narrower match."""
     op = _OPS.get(str(raw.get("operator", ">=")))
     if op is None:
         return None
     then = _THEN.get(str(raw.get("then", "require_approval")), "approval")
-    field_type = _TYPES.get(str(raw.get("datatype", "number")))
-    if field_type is None or op not in OPS_BY_TYPE[field_type]:
-        field_type = "number" if op in _ORDER_OPS else "choice"
+    field = FieldRef(source="capa", key=str(raw.get("attribute", "")))
     value = copy.deepcopy(raw.get("value"))
+    field_type = _TYPES.get(str(raw.get("datatype", "number")))
+    if field_type is None:
+        return _always_doubt(field, "number", value, then)
+    if op in _ORDER_OPS and field_type != "number":
+        return _always_doubt(field, field_type, value, then)
     if op in _LIST_OPS and not isinstance(value, list):
-        field_type, op, value = "number", "eq", [value]
-    return RuleCondition(
-        field=FieldRef(source="capa", key=str(raw.get("attribute", ""))),
-        type=field_type,
-        op=op,
-        value=value,
-        then=then,
-    )
+        return _always_doubt(field, field_type, value, then)
+    if field_type == "number" and (
+        (op == "neq" and not _real_number(value))
+        or (op == "not_one_of" and not all(_real_number(v) for v in value or []))
+    ):
+        return _always_doubt(field, field_type, value, then)
+    if op not in OPS_BY_TYPE[field_type]:
+        # `in` / `not_in` on a number or a yes/no: a choice compares both.
+        field_type = "choice"
+    return RuleCondition(field=field, type=field_type, op=op, value=value, then=then)
 
 
 def _threshold(eur: float) -> RuleCondition:

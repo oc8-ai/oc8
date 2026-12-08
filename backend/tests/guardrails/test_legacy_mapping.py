@@ -257,14 +257,43 @@ def test_maps_condition_ops_and_types(legacy: dict[str, Any], mapped: tuple[str,
     assert cond.field.key == "a" and cond.then == "never"
 
 
-def test_maps_unreadable_tightening_condition_to_doubt() -> None:
-    """An old condition the new model cannot say keeps its rule and reads as
-    doubt, which a tightening condition takes as a match."""
-    raw = {"attribute": "a", "datatype": "string", "operator": ">", "value": "m", "then": "deny"}
+@pytest.mark.parametrize(
+    ("legacy", "kept_type"),
+    [
+        # An order on text compared strings ("9" > "10"); no text op says that.
+        ({"datatype": "string", "operator": ">", "value": "10"}, "text"),
+        ({"datatype": "enum", "operator": "<=", "value": "b"}, "choice"),
+        # A number against a value that is no number: 1000.0 != "1000" held.
+        ({"datatype": "number", "operator": "!=", "value": "1000"}, "number"),
+        ({"datatype": "number", "operator": "!=", "value": True}, "number"),
+        ({"datatype": "number", "operator": "not_in", "value": [1, "2"]}, "number"),
+        # A list op on one value tested membership in a string.
+        ({"datatype": "string", "operator": "in", "value": "abc"}, "text"),
+        # An unknown type compared whatever Python compared.
+        ({"datatype": "date", "operator": ">", "value": 1}, "number"),
+    ],
+)
+def test_maps_inexpressible_condition_to_always_doubt(
+    legacy: dict[str, Any], kept_type: str
+) -> None:
+    """The old comparison has no faithful new form: the condition keeps its
+    rule and is always doubt, which a tightening condition takes as a match."""
+    raw = {"attribute": "a", "then": "deny", **legacy}
     gs = migrate(frame_of(mail={**OPEN, "conditions": [raw]}))
     cond = gs.rules[0].conditions[0]
-    assert cond.then == "never"
+    assert (cond.type, cond.op, cond.value, cond.then) == (
+        kept_type,
+        "eq",
+        [legacy["value"]],
+        "never",
+    )
     assert parse_guardrails(guardrails_json(gs), strict=False) == gs
+
+
+def test_maps_number_neq_on_a_number_as_is() -> None:
+    raw = {"attribute": "a", "datatype": "number", "operator": "!=", "value": 5, "then": "deny"}
+    cond = migrate(frame_of(mail={**OPEN, "conditions": [raw]})).rules[0].conditions[0]
+    assert (cond.type, cond.op, cond.value) == ("number", "neq", 5)
 
 
 def test_maps_limits_to_one_rule_per_merged_window() -> None:
