@@ -410,6 +410,9 @@ msgstr "Model toevoegen"
 msgid "Add model provider"
 msgstr "Modelprovider toevoegen"
 
+msgid "Add oc8 to your Home Screen first (Share → Add to Home Screen)."
+msgstr ""
+
 msgid "Add parameter"
 msgstr "Parameter toevoegen"
 
@@ -613,6 +616,9 @@ msgstr "Alle tijden"
 
 msgid "Allow"
 msgstr "Toestaan"
+
+msgid "Allow oc8 again in the browser or in the system settings."
+msgstr ""
 
 msgid "Allow scripts in previews"
 msgstr "Scripts toestaan in voorvertoningen"
@@ -3088,6 +3094,11 @@ msgstr "Fout"
 msgid "Error at {time}: {error}"
 msgstr "Fout op {time}: {error}"
 
+#, fuzzy
+#| msgid "Error"
+msgid "Errors"
+msgstr "Fout"
+
 msgid "Est. cost / 1k req"
 msgstr "Gesch. kosten / 1k verzoeken"
 
@@ -3470,9 +3481,6 @@ msgstr "Genereren…"
 msgid "Get codes by email"
 msgstr "Ontvang codes per e-mail"
 
-msgid "Get notified even when this tab isn't open."
-msgstr "Krijg meldingen, ook als dit tabblad niet openstaat."
-
 msgid "Git repository or archive"
 msgstr "Git-repository of archief"
 
@@ -3663,9 +3671,6 @@ msgstr "Menselijke beoordelaar"
 msgid "I check it and tell you when it matters"
 msgstr "Ik controleer het en laat het je weten wanneer het ertoe doet"
 
-msgid "I'm {name}. Tell me what to keep an eye on and I'll take it from there."
-msgstr "Ik ben {name}. Zeg me waar ik op moet letten, dan pak ik het vanaf daar op."
-
 msgid "I've saved it"
 msgstr "Ik heb het opgeslagen"
 
@@ -3723,6 +3728,9 @@ msgstr "Indextype"
 msgid "info"
 msgstr "info"
 
+msgid "Info"
+msgstr ""
+
 msgid "Ingest sources into oc8"
 msgstr "Importeer bronnen in oc8"
 
@@ -3768,6 +3776,9 @@ msgstr "Installeren"
 #| msgid "Install"
 msgid "Install oc8"
 msgstr "Installeren"
+
+msgid "Install oc8 as an app: its own window, quick to reach from your dock or taskbar"
+msgstr ""
 
 msgid "Install oc8 on your phone to get notifications."
 msgstr ""
@@ -4219,6 +4230,11 @@ msgstr "Koppel elk complexiteitsniveau aan een bestaande modelconfiguratie. Mins
 msgid "Mark all as read"
 msgstr "Alles als gelezen markeren"
 
+#, fuzzy
+#| msgid "Mark all as read"
+msgid "Mark all read"
+msgstr "Alles als gelezen markeren"
+
 msgid "Max output tokens (optional)"
 msgstr "Max. uitvoertokens (optioneel)"
 
@@ -4346,6 +4362,11 @@ msgstr "Maand"
 
 msgid "Monthly"
 msgstr "Maandelijks"
+
+#, fuzzy
+#| msgid "More info"
+msgid "More"
+msgstr "Meer info"
 
 msgid "More entries exist – search more specifically"
 msgstr "Er zijn meer items — zoek specifieker"
@@ -4484,6 +4505,11 @@ msgstr "Nieuwe agentschema's worden uitgevoerd in deze tijdzone, tenzij een ande
 
 msgid "New approval requested"
 msgstr "Nieuwe goedkeuring aangevraagd"
+
+#, fuzzy
+#| msgid "approvals"
+msgid "New approvals"
+msgstr "goedkeuringen"
 
 #, fuzzy
 #| msgid "New chat"
@@ -4816,6 +4842,11 @@ msgstr "Geen notitie voor deze periode"
 msgid "No notifications"
 msgstr "Geen meldingen"
 
+#, fuzzy
+#| msgid "No agents match your filters."
+msgid "No notifications match this filter."
+msgstr "Geen agents komen overeen met je filters."
+
 msgid "No organisation connection yet. Add one with “New connection”."
 msgstr "Nog geen organisatieverbinding. Voeg er een toe met “Nieuwe verbinding”."
 
@@ -5058,6 +5089,11 @@ msgstr "Notities die je Copilot over je bijhoudt. Alleen jij kunt ze zien."
 msgid "Nothing has changed since the running version."
 msgstr "Er is niets gewijzigd sinds de draaiende versie."
 
+#, fuzzy
+#| msgid "Nothing here."
+msgid "Nothing here"
+msgstr "Hier staat niets."
+
 msgid "Nothing here."
 msgstr "Hier staat niets."
 
@@ -5105,9 +5141,6 @@ msgstr "Meldingen"
 
 msgid "Notifications enabled"
 msgstr "Meldingen ingeschakeld"
-
-msgid "Notifications were blocked in the browser."
-msgstr "Meldingen zijn geblokkeerd in de browser."
 
 msgid "Notify"
 msgstr "Melden"
@@ -5287,6 +5320,11 @@ msgstr "Vangrails openen →"
 
 msgid "Open in a larger editor"
 msgstr "Openen in een grotere editor"
+
+#, fuzzy
+#| msgid "Open approvals"
+msgid "Open in approvals"
+msgstr "Open goedkeuringen"
 
 #, fuzzy
 #| msgid "Open my work"
@@ -5793,8 +5831,8 @@ msgstr "Push"
 msgid "Push notifications aren't configured on this server yet."
 msgstr "Pushmeldingen zijn nog niet op de server geconfigureerd."
 
-msgid "Push notifications for new approvals"
-msgstr "Pushmeldingen voor nieuwe goedkeuringen"
+msgid "Push on this device"
+msgstr ""
 
 msgid "Python can run once the answer is saved."
 msgstr "Python kan worden uitgevoerd zodra het antwoord is opgeslagen."
@@ -5821,6 +5859,11 @@ msgid "Query string"
 msgstr "Query-string"
 
 msgid "Questions"
+msgstr "Vragen"
+
+#, fuzzy
+#| msgid "Questions"
+msgid "Questions for you"
 msgstr "Vragen"
 
 msgid "queued"
@@ -6645,6 +6688,11 @@ msgstr "Sleutel versturen in"
 msgid "Send this message?"
 msgstr "Dit bericht verzenden?"
 
+#, fuzzy
+#| msgid "Send answers"
+msgid "Send while it answers"
+msgstr "Antwoorden versturen"
+
 msgid "Sending…"
 msgstr "Versturen…"
 
@@ -6948,6 +6996,11 @@ msgstr "Overgeslagen: de verantwoordelijkheid is niet actief"
 
 msgid "Skipped: you were mid-conversation"
 msgstr "Overgeslagen: je zat midden in een gesprek"
+
+#, fuzzy
+#| msgid "Approvals and questions waiting for you."
+msgid "So you see approvals and questions right away."
+msgstr "Goedkeuringen en vragen die op jou wachten."
 
 msgid "soft"
 msgstr "zacht"
@@ -7918,7 +7971,9 @@ msgstr "Deze browser kan voor deze site geen passkey gebruiken."
 msgid "This browser cannot use passkeys. Try another browser or method."
 msgstr "Deze browser ondersteunt geen passkeys. Probeer een andere browser of methode."
 
-msgid "This browser does not support push notifications."
+#, fuzzy
+#| msgid "This browser does not support push notifications."
+msgid "This browser does not support notifications."
 msgstr "Deze browser ondersteunt geen pushmeldingen."
 
 msgid "This call can change data in the API."
@@ -8076,6 +8131,11 @@ msgstr "Deze provider heeft een voltooiingssleutel nodig voordat de bijbehorende
 
 msgid "This provider needs an API key."
 msgstr "Voor deze provider heb je een API-sleutel nodig."
+
+#, fuzzy
+#| msgid "This dashboard was already saved."
+msgid "This question has already been handled."
+msgstr "Dit dashboard is al opgeslagen."
 
 msgid "This question needs an answer."
 msgstr "Deze vraag heeft een antwoord nodig."
@@ -8382,6 +8442,11 @@ msgstr "Aanzetten"
 msgid "Turn on for this agent"
 msgstr "Inschakelen voor deze agent"
 
+#, fuzzy
+#| msgid "No notifications"
+msgid "Turn on notifications"
+msgstr "Geen meldingen"
+
 msgid "Turned off for this department: the agent can use it once the department turns it on."
 msgstr "Uitgeschakeld voor deze afdeling. De agent kan dit gebruiken zodra de afdeling het inschakelt."
 
@@ -8530,6 +8595,9 @@ msgstr ""
 
 msgid "Use as test case"
 msgstr "Gebruik als testgeval"
+
+msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
+msgstr ""
 
 msgid "Use only letters, digits, _ and - in a tool name (at most 64)."
 msgstr "Gebruik in een hulpmiddelnaam alleen letters, cijfers, _ en - (maximaal 64)."
@@ -8848,6 +8916,9 @@ msgstr "Wat binnenkomt, wordt als externe gegevens aan deze taak toegevoegd, noo
 msgid "What came back"
 msgstr "Wat er terugkwam"
 
+msgid "What do you want to be notified about?"
+msgstr ""
+
 msgid "What does it do?"
 msgstr "Wat doet het?"
 
@@ -9132,6 +9203,9 @@ msgstr "Je mag niet naar deze agent schrijven."
 msgid "You need access to knowledge to browse sources."
 msgstr "Je hebt toegang tot kennis nodig om bronnen te kunnen doorbladeren."
 
+msgid "You're all caught up."
+msgstr ""
+
 msgid "You've reached the maximum number of personal assistants"
 msgstr "Je hebt het maximale aantal persoonlijke assistenten bereikt"
 
@@ -9203,6 +9277,9 @@ msgstr "Je modelproviders. Voeg er meer toe via de wizard — cloudaccounts of l
 
 msgid "Your name"
 msgstr "Jouw naam"
+
+msgid "Your notifications and the latest agent activity"
+msgstr ""
 
 msgid "Your office is open!"
 msgstr "Je kantoor is open!"
