@@ -290,6 +290,9 @@ msgstr ""
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
 msgstr "Kun en skabelon — den sætter flueben nu og gemmes ikke. Der er ingen nedarvning."
 
+msgid "A transcription is already running. Try again in a moment."
+msgstr ""
+
 msgid "A trigger is switched off until its settings are complete"
 msgstr ""
 
@@ -812,6 +815,9 @@ msgid "another agent"
 msgstr "Omkostninger pr. agent"
 
 msgid "Another tool already has this name."
+msgstr ""
+
+msgid "Another transcription of yours was still running. Upload the file again."
 msgstr ""
 
 msgid "Answer"
@@ -1432,6 +1438,11 @@ msgstr "Annullér"
 
 msgid "Cancel flow run?"
 msgstr ""
+
+#, fuzzy
+#| msgid "Cancel"
+msgid "Cancel recording"
+msgstr "Annullér"
 
 msgid "Cancel requested"
 msgstr "Annullering anmodet"
@@ -2486,6 +2497,11 @@ msgstr "Kunne ikke starte login."
 msgid "Could not start the test"
 msgstr "Kunne ikke køre testen"
 
+#, fuzzy
+#| msgid "Two-factor authentication"
+msgid "Could not switch to local transcription."
+msgstr "Tofaktorgodkendelse"
+
 msgid "Could not sync a source"
 msgstr "Kunne ikke synkronisere en kilde"
 
@@ -3231,6 +3247,9 @@ msgstr ""
 #| msgid "Pick at least one model"
 msgid "Dictation model"
 msgstr "Vælg mindst én model"
+
+msgid "Dictation uses local transcription"
+msgstr ""
 
 msgid "Did something"
 msgstr ""
@@ -4309,6 +4328,9 @@ msgstr "I gang"
 msgid "In the user's context"
 msgstr ""
 
+msgid "In use: local transcription (Whisper)"
+msgstr ""
+
 msgid "Included automatically: modifying requires read access."
 msgstr "Inkluderet automatisk: ændring kræver læseadgang."
 
@@ -4951,6 +4973,9 @@ msgid "Method"
 msgstr ""
 
 msgid "Microphone access was denied."
+msgstr ""
+
+msgid "Microphone level"
 msgstr ""
 
 msgid "Mine"
@@ -5664,6 +5689,14 @@ msgstr "Ingen skills matcher din søgning."
 
 msgid "No sources linked yet."
 msgstr "Endnu ingen datakilder knyttet."
+
+msgid "No speech model is set up, so audio files can't be transcribed."
+msgstr ""
+
+#, fuzzy
+#| msgid "No usage recorded yet."
+msgid "No speech was recognised in this file."
+msgstr "Endnu intet forbrug registreret."
 
 #, fuzzy
 #| msgid "No usage recorded yet."
@@ -6447,7 +6480,7 @@ msgstr "Medarbejder"
 msgid "per hour"
 msgstr ""
 
-msgid "Per member per day. 0 switches it off. Dictation is counted by upload size, so silence-heavy recordings can exceed it."
+msgid "Per member per day. 0 switches it off. Dictation is counted by each recording's real length."
 msgstr ""
 
 msgid "per-agent, optional"
@@ -7376,6 +7409,9 @@ msgstr "Kører…"
 msgid "Runs"
 msgstr "Kørsler"
 
+msgid "Runs on this server, no API key needed."
+msgstr ""
+
 msgid "Runs, durations, and waiting time across the tenant."
 msgstr "Kørsler, varigheder og ventetid på tværs af tenanten."
 
@@ -8278,8 +8314,21 @@ msgstr ""
 msgid "Still in use"
 msgstr "Skill tildelt"
 
+msgid "Still transcribing — reload later."
+msgstr ""
+
 msgid "Stop"
 msgstr "Stop"
+
+#, fuzzy
+#| msgid "Load into the editor"
+msgid "Stop and insert the text"
+msgstr "Indlæs i editoren"
+
+#, fuzzy
+#| msgid "Edit credential"
+msgid "Stop and send"
+msgstr "Redigér adgangsoplysninger"
 
 #, fuzzy
 #| msgid "Stop this run"
@@ -9305,6 +9354,22 @@ msgstr "Denne afdeling har ingen teamleder til at modtage opgaven."
 msgid "This feature is not available for your organisation."
 msgstr "Administrér brugerroller for Deres organisation."
 
+#, fuzzy
+#| msgid "The role list could not be loaded."
+msgid "This file couldn't be queued for transcription."
+msgstr "Rollelisten kunne ikke indlæses."
+
+msgid "This file is longer than the transcription minutes left for today; they renew at midnight."
+msgstr ""
+
+#, fuzzy
+#| msgid "This runtime is no longer available."
+msgid "This file is too large to transcribe."
+msgstr "Denne runtime er ikke længere tilgængelig."
+
+msgid "This file isn't in an audio format that can be transcribed."
+msgstr ""
+
 msgid "This filter produces too many results. Narrow the date range, choose a coarser grouping, or filter by an agent or department."
 msgstr "Dette filter giver for mange resultater. Indsnævr datointervallet, vælg en grovere gruppering, eller filtrér efter en agent eller afdeling."
 
@@ -9423,7 +9488,7 @@ msgstr "Denne agent har endnu ikke skrevet nogen minder."
 msgid "This question needs an answer."
 msgstr ""
 
-msgid "This recording is larger than 12 MB. Try a shorter one."
+msgid "This recording contains a secret, so its transcript was not kept."
 msgstr ""
 
 msgid "This removes every second factor and backup code they have. If your organisation requires two-factor authentication from them, they set it up again at their next sign-in, within the grace period."
@@ -9696,6 +9761,27 @@ msgstr "Samlet forbrug"
 msgid "Total tokens"
 msgstr "Tokens i alt"
 
+#, fuzzy
+#| msgid "Thinking…"
+msgid "Transcribing …"
+msgstr "Tænker…"
+
+msgid "Transcribing this file failed."
+msgstr ""
+
+#, fuzzy
+#| msgid "Cancelling…"
+msgid "Transcribing…"
+msgstr "Annullerer…"
+
+#, fuzzy
+#| msgid "No runtimes are available right now."
+msgid "Transcription isn't available right now."
+msgstr "Ingen runtimes tilgængelige lige nu."
+
+msgid "Transcription isn't available right now. Try again in a moment."
+msgstr ""
+
 msgid "Transport"
 msgstr ""
 
@@ -9949,6 +10035,9 @@ msgid "Use a value from 0.5 to 0.99."
 msgstr ""
 
 msgid "Use as test case"
+msgstr ""
+
+msgid "Use local transcription (Whisper)"
 msgstr ""
 
 msgid "Use oc8 as an app: its own window, quick to reach from your Dock. Choose File → Add to Dock."
