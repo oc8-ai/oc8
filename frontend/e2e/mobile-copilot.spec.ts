@@ -92,6 +92,57 @@ test("the chat list opens from the chat header and closes on a pick", async ({ p
   await expect(sheet).toBeHidden();
 });
 
+// One calm line: the menu, the title (or the Copilot) and a button or two.
+async function expectOneLineHeader(page: Page) {
+  const header = page.getByRole("banner");
+  // The phone header takes over once the page knows it is on a phone.
+  await expect(header.getByRole("button", { name: "Open menu" })).toBeVisible();
+  const box = (await header.boundingBox())!;
+  // 64 px, plus the notch when installed (none in the test browser).
+  const safeTop = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.paddingTop = "env(safe-area-inset-top, 0px)";
+    document.body.appendChild(probe);
+    const px = parseFloat(getComputedStyle(probe).paddingTop) || 0;
+    probe.remove();
+    return px;
+  });
+  expect(box.height).toBeLessThanOrEqual(64 + safeTop);
+  // No child sits on a second line: every shown one is centred on the same line.
+  const centres = await header.evaluate((el) =>
+    [...el.children]
+      .map((c) => c.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => r.top + r.height / 2),
+  );
+  expect(centres.length).toBeGreaterThanOrEqual(2);
+  for (const centre of centres) expect(Math.abs(centre - centres[0])).toBeLessThanOrEqual(2);
+  expect(await scrollsSideways(page)).toBe(false);
+}
+
+test("the header stays on one line, on the Copilot and elsewhere", async ({ page }) => {
+  await page.goto("/copilot");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
+  await expect(page.getByRole("banner").getByRole("button", { name: "New chat" })).toBeVisible();
+  await expect(page.getByRole("banner").getByRole("button", { name: "Chats" })).toBeVisible();
+  await expectOneLineHeader(page);
+
+  await page.goto("/agents");
+  await expect(page.getByRole("banner").getByRole("heading", { level: 1 })).toBeVisible();
+  await expectOneLineHeader(page);
+});
+
+test("the drawer holds the settings the header gave up", async ({ page }) => {
+  await page.goto("/agents");
+  await page.getByRole("banner").getByRole("button", { name: "Open menu" }).click();
+  const footer = page.getByTestId("drawer-footer");
+  await expect(footer).toBeVisible();
+  await expect(footer.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await expect(footer.getByRole("button", { name: "Change language" })).toBeVisible();
+  await expect(footer.getByRole("button", { name: /light mode|dark mode/ })).toBeVisible();
+  await expect(footer.getByRole("link", { name: "Profile" })).toBeVisible();
+});
+
 test("nothing scrolls sideways", async ({ page }) => {
   await page.goto("/copilot");
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();

@@ -4253,6 +4253,9 @@ msgstr ""
 msgid "Monthly"
 msgstr ""
 
+msgid "More"
+msgstr ""
+
 msgid "More entries exist – search more specifically"
 msgstr ""
 
