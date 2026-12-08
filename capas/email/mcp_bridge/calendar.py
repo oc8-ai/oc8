@@ -21,6 +21,7 @@ most `MAX_RANGE` (366 days), and an event's description cut at
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -99,10 +100,12 @@ class Event:
     #: Shown as free (TRANSP:TRANSPARENT): not busy time.
     transparent: bool = False
     #: Attendees that are not mail addresses (rooms, `urn:uuid:` resources),
-    #: shown read-only.
+    #: shown read-only: over CalDAV as `name <address>` (the address alone
+    #: when unnamed), over JMAP by their name.
     resources: tuple[str, ...] = ()
-    #: Attendees not shown: beyond `MAX_ATTENDEES_SHOWN`, or (JMAP) whose
-    #: address is unclear or repeated.
+    #: Attendees not shown: beyond `MAX_ATTENDEES_SHOWN`, with an unclear
+    #: address, or (JMAP) two participants with one address. CalDAV merges
+    #: an address listed twice into one attendee instead.
     hidden_attendees: int = 0
     #: The organizer is given as a `mailto:` address that is not a plain mail
     #: address (hidden or control characters, say): `organizer` is then "",
@@ -554,6 +557,22 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _resource_key(text: str) -> str:
+    """What binds a room or resource: its whole shown text (over CalDAV
+    `name <address>`, over JMAP its label), spacing aside but not case, as
+    the approval card shows exactly what the call gives. A renamed room is
+    refused, so a card cannot name a room the server calls otherwise. Two
+    JMAP rooms with one label are counted, not told apart."""
+    return " ".join(text.split())
+
+
+def _same_resources(event: Event, given: Sequence[str]) -> bool:
+    """Whether `given` names exactly the event's rooms and resources, each
+    as often as the event has it (`_resource_key`)."""
+    named = sorted(_resource_key(r) for r in given if isinstance(r, str))
+    return named == sorted(_resource_key(r) for r in event.resources)
+
+
 def check_binding(
     event: Event,
     own: set[str],
@@ -563,12 +582,14 @@ def check_binding(
     start: str,
     attendees: Sequence[str] | None = None,
     organizer: str | None = None,
+    resources: Sequence[str] | None = None,
 ) -> None:
     """Refuse unless the event on the server is the one that was approved:
     the same title (spacing and case aside), the same start instant, the
-    same attendees (the organizer and this mailbox aside) and, for an
-    answer, the same organizer. The refusal names the server's values, so
-    a new call (and its approval) can show them."""
+    same attendees (the organizer and this mailbox aside), for a change the
+    same rooms and resources and, for an answer, the same organizer. The
+    refusal names the server's values, so a new call (and its approval) can
+    show them."""
     differs: list[str] = []
     if _norm(subject) != _norm(event.subject):
         differs.append("subject")
@@ -580,6 +601,8 @@ def check_binding(
         given = {a.strip().lower() for a in attendees if isinstance(a, str)} - skip
         if given != current:
             differs.append("attendees")
+    if resources is not None and not _same_resources(event, resources):
+        differs.append("resources")
     if organizer is not None and organizer.strip().lower() != event.organizer:
         differs.append("organizer")
     if not differs:
@@ -588,6 +611,8 @@ def check_binding(
     values = [f'subject "{event.subject}"', f"start {shown['start']}"]
     if attendees is not None:
         values.append("attendees [" + ", ".join(sorted(current)) + "]")
+    if resources is not None:
+        values.append("resources " + json.dumps(list(event.resources), ensure_ascii=False))
     if organizer is not None:
         values.append(f"organizer {event.organizer or '(none)'}")
     raise MailError(
@@ -629,8 +654,8 @@ def _refuse_hidden(event: Event, what: str) -> None:
     if event.hidden_attendees:
         raise MailError(
             "This event has attendees that cannot be shown for approval (more than "
-            f"{MAX_ATTENDEES_SHOWN}, or with an unclear or repeated address); {what} it in "
-            "your calendar app."
+            f"{MAX_ATTENDEES_SHOWN}, with an unclear address, or two participants with one "
+            f"address); {what} it in your calendar app."
         )
 
 
@@ -691,6 +716,7 @@ def update_event(
     current_subject: str,
     current_start: str,
     remove_attendees: Sequence[str] = (),
+    resources: Sequence[str] = (),
     location: str | None = None,
     body: str | None = None,
     comment: str = "",
@@ -699,8 +725,9 @@ def update_event(
     """Set the event to the state given (title, times, attendees; place and
     description only when given). Only the organizer may; a recurring event
     is refused. Bound to what was approved: the event must still have
-    `current_subject` and `current_start`, and `remove_attendees` must name
-    exactly who the new `attendees` leave out."""
+    `current_subject`, `current_start` and exactly the rooms and resources
+    `resources` names (they keep their place and take the new time), and
+    `remove_attendees` must name exactly who the new `attendees` leave out."""
     backend = backend_for(account, guard)
     zone = login_zone(account)
     _refuse_recurring(None, event_id)
@@ -722,7 +749,9 @@ def update_event(
     _refuse_recurring(event, event_id)
     _require_organizer(event, own)
     _refuse_hidden(event, "change")
-    check_binding(event, own, zone, subject=current_subject, start=current_start)
+    check_binding(
+        event, own, zone, subject=current_subject, start=current_start, resources=resources
+    )
     _check_removed(event, own, change, remove_attendees)
     return backend.update(event_id, version, change)
 
@@ -734,11 +763,13 @@ def cancel_event(
     subject: str,
     start: str,
     attendees: Sequence[str],
+    resources: Sequence[str] = (),
     comment: str = "",
     guard: Guard | None = None,
 ) -> dict[str, Any]:
     """Mark the event cancelled (never delete it), after checking it is the
-    one approved: same title, start and attendees."""
+    one approved: same title, start, attendees, and rooms and resources
+    (which are told of the cancellation too)."""
     backend = backend_for(account, guard)
     zone = login_zone(account)
     comment = _written(comment, "comment", MAX_COMMENT_CHARS)
@@ -748,14 +779,9 @@ def cancel_event(
     _refuse_recurring(event, event_id)
     _require_organizer(event, own)
     _refuse_hidden(event, "cancel")
-    if event.resources:
-        raise MailError(
-            "This event also invites rooms or resources ("
-            + ", ".join(event.resources)
-            + ") that would be told of the cancellation without being shown for "
-            "approval; cancel it in your calendar app."
-        )
-    check_binding(event, own, zone, subject=subject, start=start, attendees=attendees)
+    check_binding(
+        event, own, zone, subject=subject, start=start, attendees=attendees, resources=resources
+    )
     return backend.cancel(event_id, version, comment)
 
 

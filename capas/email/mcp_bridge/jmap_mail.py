@@ -99,8 +99,6 @@ logger = logging.getLogger(__name__)
 
 _USING = [jmap.CORE, jmap.MAIL]
 _SEND_USING = [jmap.CORE, jmap.MAIL, jmap.SUBMISSION]
-#: A JMAP `Id` (RFC 8620 §1.2).
-_EMAIL_ID = re.compile(r"[A-Za-z0-9_-]{1,255}")
 #: The JMAP mailbox roles that IMAP reports as SPECIAL-USE flags (RFC 6154).
 _SPECIAL_USE = {
     "all": "\\All",
@@ -183,7 +181,7 @@ def _list(arguments: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _mail_id(value: str) -> str:
     text = str(value)
-    if not _EMAIL_ID.fullmatch(text):
+    if not jmap.ID.fullmatch(text):
         raise MailError(
             f"{value!r} is not a valid mail id; take the id from mail_search or mail_get."
         )
@@ -406,7 +404,7 @@ def search(
     out: list[dict[str, Any]] = []
     for email_id in order[:limit]:
         email = emails.get(email_id)
-        if email is None or not _EMAIL_ID.fullmatch(email_id):
+        if email is None or not jmap.ID.fullmatch(email_id):
             continue
         hit = {
             "id": email_id,
@@ -670,7 +668,7 @@ def _set_error(arguments: Mapping[str, Any], key: str, item: str) -> str | None:
     entry = found.get(item) if isinstance(found, dict) else None
     if entry is None:
         return None
-    return jmap._error_type(entry.get("type") if isinstance(entry, dict) else None)
+    return jmap.error_type(entry.get("type") if isinstance(entry, dict) else None)
 
 
 def _writer(
@@ -799,7 +797,7 @@ def _import(writer: _Writer, msg: EmailMessage, mailbox_id: str, *, refused: str
     created = result.get("created")
     entry = created.get("m") if isinstance(created, dict) else None
     email_id = entry.get("id") if isinstance(entry, dict) else None
-    if kind is not None or not isinstance(email_id, str) or not _EMAIL_ID.fullmatch(email_id):
+    if kind is not None or not isinstance(email_id, str) or not jmap.ID.fullmatch(email_id):
         raise MailError(refused.replace("{kind}", kind or "no answer"))
     return email_id
 
@@ -1288,7 +1286,7 @@ def _position(
         return None
     if not isinstance(queue, list):
         return None
-    ids = [i for i in queue if isinstance(i, str) and _EMAIL_ID.fullmatch(i)]
+    ids = [i for i in queue if isinstance(i, str) and jmap.ID.fullmatch(i)]
     return state, ids[:POLL_QUEUE_CAP]
 
 
@@ -1342,7 +1340,7 @@ def _new_mail(
         new_state = _state_of(changes, "newState")
         created = changes.get("created")
         ids = (
-            [i for i in created if isinstance(i, str) and _EMAIL_ID.fullmatch(i)]
+            [i for i in created if isinstance(i, str) and jmap.ID.fullmatch(i)]
             if isinstance(created, list)
             else []
         )

@@ -624,6 +624,26 @@ def is_plain_address(value: str) -> bool:
     )
 
 
+def plain_address(value: str) -> str:
+    """`value` lower-cased when it is a plain mail address (`is_plain_address`);
+    "" otherwise. Checked before lower-casing: some non-ASCII letters (the
+    Kelvin sign) lower-case to ASCII ones."""
+    return value.lower() if is_plain_address(value) else ""
+
+
+def mailto_address(value: Any) -> str:
+    """The address of a `mailto:` URI (a calendar user), lower-cased, when it
+    is a plain mail address (`plain_address`); "" otherwise."""
+    if not isinstance(value, str) or value[:7].lower() != "mailto:":
+        return ""
+    return plain_address(value[7:].strip())
+
+
+def bad_mailto(value: Any) -> bool:
+    """Whether `value` is a `mailto:` URI whose address is not a plain one."""
+    return isinstance(value, str) and value[:7].lower() == "mailto:" and not mailto_address(value)
+
+
 def _one_line(value: str, limit: int = 500) -> str:
     """A header value as one line: control characters (line breaks above all)
     become spaces, so a header cannot add lines to what the model reads."""

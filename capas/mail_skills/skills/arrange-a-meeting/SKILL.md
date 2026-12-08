@@ -23,7 +23,7 @@ Agreeing a time commits the owner, so they choose; you do the legwork of finding
 
 ## A calendar invitation
 
-Show the owner the time and the conflicts, then answer with `calendar_respond_to_invite` once they decided. Some tools ask you to repeat the event's title, start and organizer: copy them from `calendar_get_event`.
+Show the owner the time and the conflicts, then answer with `calendar_respond_to_invite` once they decided. Some tools ask you to repeat the event's title, start and organizer: copy them from `calendar_get_event`. To move or cancel an event, some tools ask you to repeat its present title, start, attendees and rooms (`resources`): copy them from `calendar_get_event`.
 
 When a calendar tool refuses a change (a recurring series, attendees it cannot see, an event that changed meanwhile), tell the owner what was refused; do not work around it.
 
