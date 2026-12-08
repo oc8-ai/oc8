@@ -38,7 +38,20 @@ CONFIG: dict[str, Any] = {
     # rule is not what this file compares.
     "read_before_write": False,
 }
-SCHEMA = {"type": "object", "properties": {"amount": {"type": "number"}, "to": {"type": "string"}}}
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "amount": {"type": "number"},
+        "to": {"type": "string"},
+        "model": {"type": "string"},
+        "record_id": {"type": "integer"},
+    },
+}
+#: A record-addressed send whose record the run has never read.
+UNREAD = {
+    "read_before_write": True,
+    "focus_spec": {"entity_field": "model", "id_fields": ["record_id"]},
+}
 
 
 def _rule(rid: str, scope: dict[str, Any], state: str | None, **extra: Any) -> dict[str, Any]:
@@ -58,6 +71,10 @@ class Case:
     #: How often the call is made; the effect is the last one's.
     times: int = 1
     frame: dict[str, Any] = field(default_factory=lambda: {"tools": {"mail": OPEN}})
+    #: Merged into the connection's config.
+    config: dict[str, Any] = field(default_factory=dict)
+    #: The model is told why (a substring of the refusal), where it matters.
+    says: str = ""
 
 
 VALUE_RULE = _rule(
@@ -76,6 +93,15 @@ VALUE_RULE = _rule(
 )
 
 CASES = [
+    Case(
+        "unread_record_outward",
+        [],
+        ("mail_send", {"model": "crm.lead", "record_id": 7}),
+        "deny",
+        offered=True,
+        config=UNREAD,
+        says="you have not read",
+    ),
     Case(
         "never",
         [_rule("n1", {"connection": "mail", "tool": "mail_send"}, "never")],
@@ -96,6 +122,7 @@ CASES = [
     Case("value_over", [VALUE_RULE], ("mail_send", {"amount": 6000}), "park", offered=True),
     Case("value_missing", [VALUE_RULE], ("mail_send", {}), "park", offered=True),
     Case("vorsichtig_write", [], ("mail_draft", {}), "park", offered=True, basic="vorsichtig"),
+    Case("ausgewogen_outward", [], ("mail_send", {"to": "a@b.de"}), "park", offered=True),
     Case(
         "selbststaendig_outward",
         [],
@@ -177,7 +204,7 @@ async def _seed(db: Any, tenant: uuid.UUID, case: Case) -> tuple[m.Agent, m.McpC
         transport="stdio",
         server_url="stdio://mail",
         connected=True,
-        config=dict(CONFIG),
+        config={**CONFIG, **case.config},
         scopes=SCOPES,
     )
     db.add(conn)
@@ -272,6 +299,8 @@ async def _engine(
         agent, conn = await _seed(db, tenant, case)
         result = await run_agent(db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=conn)
     reached = _Server.calls.count(name)
+    if case.says:
+        assert case.says in str(result.tool_calls[-1].get("result")), result.tool_calls
     if result.status == "waiting_for_approval":
         effect = "park"
     elif reached == case.times:
@@ -357,6 +386,8 @@ async def _isolated(app_session: AppSessionFactory, case: Case) -> tuple[str, st
         )
         assert code == 200, body
         status = body["status"]
+        if case.says:
+            assert case.says in body["output"], body
     reached = _Server.calls.count(name)
     if status == "waiting_for_approval":
         tool_effect = "park"
@@ -372,7 +403,7 @@ async def _isolated(app_session: AppSessionFactory, case: Case) -> tuple[str, st
         loaded_agent, dept, conn_row, pinned = await internal_agent._load(db, run_row)
         assert conn_row is not None
         guardrails = await internal_agent._guardrails(db, agent=agent_row, pinned=pinned, dept=dept)
-        held, _why, _on_approval = internal_agent._held_call_verdict(
+        held, why, _on_approval = internal_agent._held_call_verdict(
             agent=loaded_agent,
             dept=dept,
             conn=conn_row,
@@ -391,6 +422,8 @@ async def _isolated(app_session: AppSessionFactory, case: Case) -> tuple[str, st
         prepared
     )
     held_effect = {"run": "run", "park": "park", "refuse": "deny"}[held]
+    if case.says and held == "refuse":
+        assert case.says in why, why
     return tool_effect, held_effect, name in {s["name"] for s in schemas}
 
 
@@ -411,8 +444,8 @@ async def test_runtime_parity(
         assert held_effect == case.effect
 
 
-async def _gateway(app_session: AppSessionFactory, case: Case) -> bool:
-    """Whether the gateway refused the call (a tool error naming no result)."""
+async def _gateway(app_session: AppSessionFactory, case: Case) -> str:
+    """The tool gateway's effect on the call: run, park or deny."""
     name, arguments = case.call
     _Server.calls = []
     tenant = uuid.uuid4()
@@ -430,7 +463,35 @@ async def _gateway(app_session: AppSessionFactory, case: Case) -> bool:
         },
     )
     assert code == 200, body
-    return bool(body["result"]["isError"]) and name not in _Server.calls
+    result = body["result"]
+    if name in _Server.calls and not result["isError"]:
+        return "run"
+    text = result["content"][0]["text"]
+    return "park" if "needs human approval" in text else "deny"
+
+
+#: The cases the gateway decides alone. It has no B gate (no read-before-write)
+#: and counts limits per request, so those cases stay with the two runtimes.
+GATEWAY_CASES = [
+    c
+    for c in CASES
+    if c.id
+    in {
+        "never",
+        "pending_auto",
+        "value_under",
+        "value_over",
+        "value_missing",
+        "ausgewogen_outward",
+        "selbststaendig_outward",
+        "selbststaendig_destructive",
+    }
+]
+
+
+@pytest.mark.parametrize("case", GATEWAY_CASES, ids=[c.id for c in GATEWAY_CASES])
+async def test_gateway_parity(app_session: AppSessionFactory, case: Case) -> None:
+    assert await _gateway(app_session, case) == case.effect
 
 
 async def test_personal_agent_admin_limit_holds_in_both_runtimes(
@@ -442,4 +503,4 @@ async def test_personal_agent_admin_limit_holds_in_both_runtimes(
     tool_effect, held_effect, isolated_offered = await _isolated(app_session, PERSONAL)
     assert engine_effect == tool_effect == held_effect == "deny"
     assert not engine_offered and not isolated_offered
-    assert await _gateway(app_session, PERSONAL)
+    assert await _gateway(app_session, PERSONAL) == "deny"

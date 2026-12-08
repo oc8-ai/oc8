@@ -1888,8 +1888,8 @@ async def run_agent(
                     return "refuse", decision.reason or "denied", decision, False
                 if verdict == "reject":
                     return "refuse", rejection_text(held_entry), decision, False
-                if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
-                    return "park", decision.reason or "", decision, False
+                # The gate before the park: its refusals (read-before-write, a
+                # procedure) come first, as in the step loop.
                 gate = _gate(
                     auth_held,
                     scopes=scopes,
@@ -1908,6 +1908,8 @@ async def run_agent(
                 )
                 if gate.effect == "deny" and not waived:
                     return "refuse", gate.reason or "denied", decision, False
+                if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
+                    return "park", decision.reason or "", decision, False
                 if gate.effect == "ask" and verdict != "approve":
                     return "park", gate.preview or "", decision, True
                 if (
@@ -3735,6 +3737,8 @@ async def run_agent(
                             )  # never dispatched: the approval is free again
                             continue
                         gate_verdict = None
+                        #: The gate run on a call the rules held (see below).
+                        hold_probe: GateVerdict | None = None
                         # A reading core tool that runs under the routine frame
                         # denial still reaches the web: it asks per host too.
                         if decision.effect is Effect.ALLOW or (
@@ -3787,6 +3791,28 @@ async def run_agent(
                             elif gate_verdict.effect == "deny":
                                 decision = Decision(Effect.DENY, gate_verdict.reason)
                             tool_span.set_attribute("decision", decision.effect.value)
+                        elif (
+                            decision.effect is Effect.REQUIRE_APPROVAL
+                            and guardrail_runtime.rules_decided(decision)
+                        ):
+                            # Held by the agent's rules: the gate's own
+                            # refusals (a procedure, read-before-write, a web
+                            # refusal) still come first -- a person must not
+                            # be asked to approve a call that would only be
+                            # refused. Its posture is the rules' already.
+                            hold_probe = _gate(
+                                auth_tc,
+                                scopes=call_scopes,
+                                config=call_config,
+                                connection=call_key,
+                                spec=call_focus,
+                                advertised=tc.name,
+                                direct=direct_call,
+                                rules_decided=True,
+                            )
+                            if hold_probe.effect == "deny":
+                                decision = Decision(Effect.DENY, hold_probe.reason)
+                                tool_span.set_attribute("decision", decision.effect.value)
                         if decision.effect is Effect.REQUIRE_APPROVAL and (
                             full := await usage_full(
                                 tenant_id=tenant_id,
@@ -3921,7 +3947,7 @@ async def run_agent(
                                 elif is_core_call(auth_tc.name, routed=auth_tc.name != tc.name):
                                     read_ok_at_hold = False
                                 else:
-                                    probe = _gate(
+                                    probe = hold_probe or _gate(
                                         auth_tc,
                                         scopes=call_scopes,
                                         config=call_config,

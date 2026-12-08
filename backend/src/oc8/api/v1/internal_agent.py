@@ -1289,8 +1289,8 @@ def _held_call_verdict(
         return "refuse", decision.reason or "denied", False
     if verdict == "reject":
         return "refuse", rejection_text(held_decisions.entry(_call_sig(held))), False
-    if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
-        return "park", decision.reason or "", False
+    # The gate before the park: its refusals (read-before-write, a
+    # procedure) come first, as in /tools.
     gate = _b_gate(
         Harness.from_run_context(dict(ctx)),
         held,
@@ -1305,6 +1305,8 @@ def _held_call_verdict(
     )
     if gate.effect == "deny":
         return "refuse", gate.reason or "denied", False
+    if decision.effect is Effect.REQUIRE_APPROVAL and verdict != "approve":
+        return "park", decision.reason or "", False
     if gate.effect == "ask" and verdict != "approve":
         return "park", gate.preview or "", False
     if decision.effect is Effect.REQUIRE_APPROVAL or gate.effect == "ask":
@@ -3970,6 +3972,25 @@ async def _dispatch_one_tool(
                 decision = Decision(Effect.REQUIRE_APPROVAL, gate_verdict.preview)
         elif gate_verdict.effect == "deny":
             decision = Decision(Effect.DENY, gate_verdict.reason)
+    elif decision.effect is Effect.REQUIRE_APPROVAL and guardrail_runtime.rules_decided(decision):
+        # Held by the agent's rules: the gate's own refusals (a procedure,
+        # read-before-write) still come first -- a person must not be asked
+        # to approve a call that would only be refused. Its posture is the
+        # rules' already.
+        hold_probe = _b_gate(
+            harness,
+            tc,
+            advertised=body.name,
+            renamed=renamed,
+            conn=conn,
+            pinned=pinned,
+            active_skills=active_skills,
+            schemas=ctx.get("tool_schemas", []),
+            guardrails=guardrails,
+            rules_decided=True,
+        )
+        if hold_probe.effect == "deny":
+            decision = Decision(Effect.DENY, hold_probe.reason)
 
     if (
         decision.effect is Effect.REQUIRE_APPROVAL
