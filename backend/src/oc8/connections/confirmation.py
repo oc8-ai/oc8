@@ -421,7 +421,7 @@ async def _grant_rules(
     effect, as the runtime loads them (`guardrails.runtime.
     load_guardrail_context`): the grant's `rules` part, which may only
     tighten (`guardrails.tightening`)."""
-    from oc8.guardrails.runtime import load_guardrail_context, threshold_of
+    from oc8.guardrails.runtime import load_guardrail_context
     from oc8.guardrails.tightening import snapshot
 
     ctx = await load_guardrail_context(
@@ -430,7 +430,9 @@ async def _grant_rules(
         agent_id=agent.id,
         payload=payload,
         frame=frame,
-        agent_threshold_eur=threshold_of(agent.presentation),
+        # The agent's own threshold is judged in `tools` (folded into each
+        # entry's `approval_eur`); here it would report the same change twice.
+        agent_threshold_eur=None,
     )
     return snapshot(ctx.rules, ctx.statuses)
 

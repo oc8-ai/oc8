@@ -245,16 +245,8 @@ def _rules_part(conn: sa.Connection, agent: Any) -> dict[str, Any]:
     }
     frame = _mapping(agent.frame)
     closed = bool(frame) and frame.get("closed") is True
-    raw_threshold = _mapping(agent.presentation).get("approval_value_eur")
-    try:
-        threshold = (
-            None
-            if raw_threshold is None or isinstance(raw_threshold, bool)
-            else float(raw_threshold)
-        )
-    except (TypeError, ValueError):
-        threshold = None
-    gs = guardrails_of(payload, frame, admin_frame=closed, agent_threshold_eur=threshold)
+    # As `confirmation._grant_rules`: the agent threshold is judged in `tools`.
+    gs = guardrails_of(payload, frame, admin_frame=closed, agent_threshold_eur=None)
     if payload.get("guardrails"):
         rows = conn.execute(
             sa.text(
