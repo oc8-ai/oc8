@@ -3,6 +3,7 @@
 // speech model or the member's daily allowance is 0. The two speech calls
 // themselves are `transcribeChatAudio` / `fetchAnswerSpeech` in lib/api.ts.
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
 import { ApiError, api, fetchAttachmentStatus, type FileAttachmentDTO } from "@/lib/api";
 
@@ -57,28 +58,59 @@ export function speechRefusal(error: unknown): string | null {
 /** How often an audio file's chip asks whether its transcript is done. */
 export const TRANSCRIPTION_POLL_MS = 2_000;
 
+/** How long a chip keeps asking. A job lost to a crash or to Redis is failed
+ *  by the server's housekeeping after an hour; the chip stops well before
+ *  that and says to reload later instead of asking for ever. */
+export const TRANSCRIPTION_POLL_LIMIT_MS = 10 * 60_000;
+
 /** When to ask again: every `TRANSCRIPTION_POLL_MS` while the file is (or
  *  may still be) transcribing; never after an error, so a file that is gone
- *  or a server that refuses is not asked for ever. */
-export function transcriptionRefetchInterval(state: {
-  status: "pending" | "error" | "success";
-  data: FileAttachmentDTO | undefined;
-}): number | false {
+ *  or a server that refuses is not asked for ever, and never once
+ *  `TRANSCRIPTION_POLL_LIMIT_MS` has passed `since` the chip began asking. */
+export function transcriptionRefetchInterval(
+  state: {
+    status: "pending" | "error" | "success";
+    data: FileAttachmentDTO | undefined;
+  },
+  window?: { since: number; now: number },
+): number | false {
   if (state.status === "error") return false;
+  if (window && window.now - window.since >= TRANSCRIPTION_POLL_LIMIT_MS) return false;
   return !state.data || state.data.transcription === "transcribing" ? TRANSCRIPTION_POLL_MS : false;
+}
+
+export interface AttachmentTranscription {
+  /** The attachment as it is now. */
+  current: FileAttachmentDTO;
+  /** Still transcribing when the chip stopped asking: reload later. */
+  stalled: boolean;
 }
 
 /** The attachment as it is now: while its audio is being transcribed, its
  *  status is polled (the ingest pushes nothing over the realtime bus) until
- *  it is done or failed. Any other file is returned as it is. */
-export function useAttachmentTranscription(attachment: FileAttachmentDTO): FileAttachmentDTO {
+ *  it is done or failed, for at most `TRANSCRIPTION_POLL_LIMIT_MS`. Any
+ *  other file is returned as it is. */
+export function useAttachmentTranscription(attachment: FileAttachmentDTO): AttachmentTranscription {
+  const polling = attachment.transcription === "transcribing";
+  const [since] = useState(() => Date.now());
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    if (!polling) return;
+    const timer = setTimeout(
+      () => setExpired(true),
+      Math.max(0, since + TRANSCRIPTION_POLL_LIMIT_MS - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [polling, since]);
   const { data } = useQuery({
     queryKey: ["files", attachment.id, "status"] as const,
     queryFn: () => fetchAttachmentStatus(attachment.id),
-    enabled: attachment.transcription === "transcribing",
-    refetchInterval: (query) => transcriptionRefetchInterval(query.state),
+    enabled: polling && !expired,
+    refetchInterval: (query) =>
+      transcriptionRefetchInterval(query.state, { since, now: Date.now() }),
   });
-  return data ?? attachment;
+  const current = data ?? attachment;
+  return { current, stalled: expired && current.transcription === "transcribing" };
 }
 
 type Translate = (en: string, de?: string) => string;

@@ -3,7 +3,7 @@
 // runs, polls the file's status (at most every 2 s) until it is done, and
 // shows the reason when it failed.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,7 +32,11 @@ vi.mock("@/lib/conversation-api", async (orig) => ({
 import { Composer, type ComposerProps } from "@/components/conversation/composer";
 import { TranscriptionStatus } from "@/components/conversation/transcription-status";
 import type { FileAttachmentDTO } from "@/lib/api";
-import { TRANSCRIPTION_POLL_MS, transcriptionRefetchInterval } from "@/lib/chat-audio";
+import {
+  TRANSCRIPTION_POLL_LIMIT_MS,
+  TRANSCRIPTION_POLL_MS,
+  transcriptionRefetchInterval,
+} from "@/lib/chat-audio";
 
 function audio(over: Partial<FileAttachmentDTO> = {}): FileAttachmentDTO {
   return {
@@ -112,6 +116,37 @@ describe("audio attachment chip", () => {
     ).toBe(false);
     expect(transcriptionRefetchInterval({ status: "error", data: undefined })).toBe(false);
     expect(transcriptionRefetchInterval({ status: "error", data: audio() })).toBe(false);
+  });
+
+  it("gives up polling after ten minutes", () => {
+    expect(TRANSCRIPTION_POLL_LIMIT_MS).toBe(10 * 60_000);
+    const state = { status: "success" as const, data: audio() };
+    expect(transcriptionRefetchInterval(state, { since: 0, now: 9 * 60_000 })).toBe(
+      TRANSCRIPTION_POLL_MS,
+    );
+    expect(transcriptionRefetchInterval(state, { since: 0, now: 10 * 60_000 })).toBe(false);
+  });
+
+  it("says to reload later once it stopped asking", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      status.mockResolvedValue(audio());
+      render(wrap(<TranscriptionStatus attachment={audio()} />));
+      expect(screen.getByText("Transcribing…")).toBeInTheDocument();
+      await waitFor(() => expect(status).toHaveBeenCalled());
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TRANSCRIPTION_POLL_LIMIT_MS + 5_000);
+      });
+      expect(screen.getByText(/Still transcribing — reload later/)).toBeInTheDocument();
+      const calls = status.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(status.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("asks no more after the status cannot be fetched", async () => {
