@@ -182,7 +182,10 @@ describe("edition slots", () => {
       <EditionCompositionProvider
         extensions={[
           { id: "a", settingsSections: [{ id: "one", component: () => <section>First</section> }] },
-          { id: "b", settingsSections: [{ id: "two", component: () => <section>Second</section> }] },
+          {
+            id: "b",
+            settingsSections: [{ id: "two", component: () => <section>Second</section> }],
+          },
         ]}
       >
         <EditionSettingsSections />

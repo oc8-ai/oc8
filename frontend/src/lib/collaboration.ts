@@ -138,10 +138,7 @@ export const handoffs: Handoff[] = [
       budget_eur: 74000,
       deadline: "2026-09-30",
     },
-    attachments: [
-      { name: "Quote OFF-2026-0714.pdf" },
-      { name: "Requirements.md", kb: "kb-sales" },
-    ],
+    attachments: [{ name: "Quote OFF-2026-0714.pdf" }, { name: "Requirements.md", kb: "kb-sales" }],
     timeline: [
       { label: "Created", at: "14:38", done: true },
       { label: "Awaiting gate approval", at: "—", done: false },
@@ -276,9 +273,7 @@ export const flows: FlowDef[] = [
         timeout: "24h",
       },
     ],
-    compensations: [
-      { from: "s-kickoff", toDept: "vertrieb", type: "sales.deal.rework" },
-    ],
+    compensations: [{ from: "s-kickoff", toDept: "vertrieb", type: "sales.deal.rework" }],
   },
   {
     id: "flow-onb",

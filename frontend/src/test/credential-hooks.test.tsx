@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/api", () => ({
   api: {
     get: vi.fn(async (path: string) => {
-      if (path.startsWith("/credentials")) return [{ id: "c1", name: "Prod S3", credentialType: "s3_api" }];
+      if (path.startsWith("/credentials"))
+        return [{ id: "c1", name: "Prod S3", credentialType: "s3_api" }];
       if (path === "/credential-types") return [{ name: "s3_api", displayName: "S3", fields: [] }];
       throw new Error(`unexpected GET ${path}`);
     }),

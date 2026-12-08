@@ -610,29 +610,32 @@ def main() -> int:
                         raise ValueError("the control plane answered without a file id")
                     return file_id
 
+                # B023 is a false positive here: _flush_batch is only ever called
+                # synchronously inside this loop iteration (never stored or
+                # deferred), so `batch` and `step_no` are always the current ones.
                 def _flush_batch() -> bool:
                     """POST the pending batch. True when the run suspended."""
-                    if not batch:
+                    if not batch:  # noqa: B023
                         return False
                     tr = c.post(
                         f"{api}/tools",
-                        json={"calls": batch, "workspace_input": _input_listing(workspace)},
+                        json={"calls": batch, "workspace_input": _input_listing(workspace)},  # noqa: B023
                     )
                     check_response(tr)
                     results = list(tr.json().get("results") or [])
                     for i, result in enumerate(results):
-                        name = batch[i]["name"] if i < len(batch) else "?"
+                        name = batch[i]["name"] if i < len(batch) else "?"  # noqa: B023
                         log(
-                            f"step {step_no}: tool {name} -> status={result.get('status')} "
+                            f"step {step_no}: tool {name} -> status={result.get('status')} "  # noqa: B023
                             f"output={_preview(str(result.get('output', '')))!r}"
                         )
                         _mirror_spill(result.get("spill"), root=workspace)
                         _write_input_files(result.get("files"), root=workspace, log=log)
                         if result.get("status") in ("waiting_for_approval", "waiting_for_input"):
                             log(f"run suspended: {result.get('status')}")
-                            batch.clear()
+                            batch.clear()  # noqa: B023
                             return True
-                    batch.clear()
+                    batch.clear()  # noqa: B023
                     return False
 
                 for tc in calls:

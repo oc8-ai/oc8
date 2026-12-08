@@ -321,7 +321,9 @@ async def _run_in_process(
     stream = _ScriptedStream(_script())
     mask_calls: list[tuple[list[NeutralMessage], list[NeutralMessage]]] = []
     monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
-    monkeypatch.setattr("oc8.agent.engine.McpSession", _StubSession)
+    # The engine opens tools through open_tool_session (2b1ea0b2), which builds
+    # the session in mcp_client -- the same seam the isolated side patches.
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _StubSession)
     monkeypatch.setattr("oc8.agent.engine.record_identity", _record_identity)
     monkeypatch.setattr("oc8.agent.engine.execute_control_tool", _execute_control_tool)
     monkeypatch.setattr(

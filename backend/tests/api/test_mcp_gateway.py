@@ -1863,7 +1863,6 @@ async def test_a_frame_can_name_which_tools_a_system_offers(
                 "enabled": True,
                 "read": True,
                 "modify": True,
-                "modify": True,
                 "only": ["search_records", "send_email"],
             }
         }
@@ -1892,7 +1891,6 @@ async def test_a_withheld_tool_is_refused_even_when_called_anyway(
             "odoo": {
                 "enabled": True,
                 "read": True,
-                "modify": True,
                 "modify": True,
                 "only": ["search_records"],
             }
