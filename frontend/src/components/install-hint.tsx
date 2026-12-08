@@ -94,13 +94,14 @@ if (typeof window !== "undefined") {
 export function InstallHint({ className }: { className?: string }) {
   const t = useT();
   const isMobile = useIsMobile();
-  const [dismissed, setDismissed] = useState(wasDismissed);
+  const [dismissed, setDismissed] = useState(false);
   const [prompt, setPrompt] = useState(() => offered);
   // The server (and the first client render, to match it) cannot know the
   // browser: nothing is shown, and nothing read from it, before mounting.
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    setDismissed(wasDismissed());
     setMounted(true);
     listeners.add(setPrompt);
     return () => {

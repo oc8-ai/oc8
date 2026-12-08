@@ -398,6 +398,9 @@ msgstr ""
 msgid "Add model provider"
 msgstr ""
 
+msgid "Add oc8 to your Home Screen first (Share → Add to Home Screen)."
+msgstr ""
+
 msgid "Add parameter"
 msgstr ""
 
@@ -588,6 +591,9 @@ msgid "All time"
 msgstr ""
 
 msgid "Allow"
+msgstr ""
+
+msgid "Allow oc8 again in the browser or in the system settings."
 msgstr ""
 
 msgid "Allow scripts in previews"
@@ -3326,9 +3332,6 @@ msgstr ""
 msgid "Get codes by email"
 msgstr ""
 
-msgid "Get notified even when this tab isn't open."
-msgstr ""
-
 msgid "Git repository or archive"
 msgstr ""
 
@@ -4919,9 +4922,6 @@ msgstr ""
 msgid "Notifications enabled"
 msgstr ""
 
-msgid "Notifications were blocked in the browser."
-msgstr ""
-
 msgid "Notify"
 msgstr ""
 
@@ -5576,7 +5576,7 @@ msgstr ""
 msgid "Push notifications aren't configured on this server yet."
 msgstr ""
 
-msgid "Push notifications for new approvals"
+msgid "Push on this device"
 msgstr ""
 
 msgid "Python can run once the answer is saved."
@@ -6713,6 +6713,9 @@ msgstr ""
 msgid "Skipped: you were mid-conversation"
 msgstr ""
 
+msgid "So you see approvals and questions right away."
+msgstr ""
+
 msgid "soft"
 msgstr ""
 
@@ -7622,7 +7625,7 @@ msgstr ""
 msgid "This browser cannot use passkeys. Try another browser or method."
 msgstr ""
 
-msgid "This browser does not support push notifications."
+msgid "This browser does not support notifications."
 msgstr ""
 
 msgid "This call can change data in the API."
@@ -8070,6 +8073,9 @@ msgid "Turn on"
 msgstr ""
 
 msgid "Turn on for this agent"
+msgstr ""
+
+msgid "Turn on notifications"
 msgstr ""
 
 msgid "Turned off for this department: the agent can use it once the department turns it on."
@@ -8520,6 +8526,9 @@ msgid "What arrives is appended to this task as data from outside, never as inst
 msgstr ""
 
 msgid "What came back"
+msgstr ""
+
+msgid "What do you want to be notified about?"
 msgstr ""
 
 msgid "What does it do?"

@@ -50,6 +50,7 @@ import {
   type CopilotPhoneHeader,
 } from "@/components/copilot-phone-header";
 import { InstallHint } from "@/components/install-hint";
+import { PushEnableCard } from "@/components/push-enable-card";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
 import {
   MOBILE_TAB_BAR_BOTTOM_INSET,
@@ -1346,11 +1347,17 @@ export function AppShell() {
               )}
             >
               {/* At the top of the page, in its flow: it covers neither the tab
-              bar nor anything on the page. Not on the Copilot, whose chat
-              needs the phone's whole height for the conversation. */}
-              {pathname !== "/copilot" && (
+              bar nor anything on the page. Not on the Copilot on a phone, whose
+              chat needs the whole height for the conversation. */}
+              {(pathname !== "/copilot" || !isMobile) && (
                 <InstallHint className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"} />
               )}
+              {/* Only in the installed app (the install hint covers the rest),
+              and on the Copilot too: the installed app starts there. */}
+              <PushEnableCard
+                compact={pathname === "/copilot"}
+                className={fillsHeight ? "mx-2 mt-3 shrink-0" : "mb-4"}
+              />
               <EditionBanners />
               <EditionCapabilityGate path={pathname}>
                 <Outlet />
