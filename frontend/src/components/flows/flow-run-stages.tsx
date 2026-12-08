@@ -12,7 +12,9 @@ import { useT } from "@/lib/i18n";
 
 type Tr = (en: string, de: string) => string;
 
-function stageStatusText(status: FlowStageStatus, t: Tr): string {
+function stageStatusText(status: FlowStageStatus, t: Tr, runEnded: boolean): string {
+  // A stage still pending once its run is over was never reached.
+  if (runEnded && status === "pending") return t("Not reached", "Nicht erreicht");
   const labels: Record<FlowStageStatus, string> = {
     pending: t("Pending", "Ausstehend"),
     running: t("Running", "Läuft"),
@@ -70,13 +72,16 @@ function triggerText(stage: FlowStageDTO, t: Tr): string | null {
 
 export function FlowRunStages({
   stages,
+  runStatus,
   agentName,
 }: {
   stages: FlowStageDTO[];
+  runStatus?: string;
   agentName: (id: string) => string;
 }) {
   const t = useT();
   const [approvalOpen, setApprovalOpen] = useState<string | null>(null);
+  const runEnded = runStatus !== undefined && runStatus !== "running";
 
   return (
     <>
@@ -126,7 +131,7 @@ export function FlowRunStages({
                     </button>
                   )}
                   <Chip color={stageStatusColor(stage.status)}>
-                    {stageStatusText(stage.status, t)}
+                    {stageStatusText(stage.status, t, runEnded)}
                   </Chip>
                 </span>
               </div>

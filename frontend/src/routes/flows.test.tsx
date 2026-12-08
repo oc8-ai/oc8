@@ -408,6 +408,23 @@ describe("FlowRunStages", () => {
     );
   }
 
+  it("shows a pending stage as not reached once the run has ended", () => {
+    const stages = [
+      stage({ id: "later", kind: "approval", status: "pending" }),
+      stage({ id: "done", kind: "approval", status: "approved" }),
+    ];
+    const { rerender } = render(
+      <FlowRunStages stages={stages} runStatus="running" agentName={(id) => id} />,
+      { wrapper },
+    );
+    expect(within(screen.getByTestId("run-stage-later")).getByText("Pending")).toBeTruthy();
+    rerender(<FlowRunStages stages={stages} runStatus="failed" agentName={(id) => id} />);
+    const later = screen.getByTestId("run-stage-later");
+    expect(within(later).getByText("Not reached")).toBeTruthy();
+    expect(within(later).queryByText("Pending")).toBeNull();
+    expect(within(screen.getByTestId("run-stage-done")).getByText("Approved")).toBeTruthy();
+  });
+
   it("shows one row per stage with its kind, status, result and error", () => {
     renderStages();
     const rows = screen.getAllByTestId(/^run-stage-/);

@@ -188,8 +188,8 @@ export function FlowsPage({ initialRunId }: { initialRunId?: string } = {}) {
     const ok = await confirm({
       title: t("Cancel flow run?", "Flow-Run abbrechen?"),
       description: t(
-        "Its open handoffs are rejected and agent runs working on them are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone.",
-        "Seine offenen Übergaben werden abgelehnt, und Agenten-Runs, die daran arbeiten, werden zum Stoppen aufgefordert. Ein Run, der auf eine Antwort oder Freigabe wartet, stoppt, sobald er weiterläuft. Abgeschlossene Stufen bleiben, wie sie sind. Das kann nicht rückgängig gemacht werden.",
+        "Its open handoffs are rejected, open approval cards are withdrawn, running agent stages are stopped and agent runs working on handoffs are asked to stop. A run waiting for an answer or an approval stops once it resumes. Completed stages stay as they are. This cannot be undone.",
+        "Seine offenen Übergaben werden abgelehnt, offene Freigabekarten werden zurückgezogen, laufende Agenten-Stufen werden gestoppt, und Agenten-Runs, die an Übergaben arbeiten, werden zum Stoppen aufgefordert. Ein Run, der auf eine Antwort oder Freigabe wartet, stoppt, sobald er weiterläuft. Abgeschlossene Stufen bleiben, wie sie sind. Das kann nicht rückgängig gemacht werden.",
       ),
       confirmLabel: t("Cancel run", "Run abbrechen"),
       cancelLabel: t("Keep running", "Weiterlaufen lassen"),
@@ -658,7 +658,7 @@ function RunDetail({
       <div className="mb-2 text-[10px] uppercase tracking-widest text-muted-foreground">
         {t("Stages", "Stufen")}
       </div>
-      <FlowRunStages stages={run.stages} agentName={agentName} />
+      <FlowRunStages stages={run.stages} runStatus={run.status} agentName={agentName} />
     </Panel>
   );
 }
