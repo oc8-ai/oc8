@@ -3503,9 +3503,6 @@ msgstr ""
 msgid "I check it and tell you when it matters"
 msgstr ""
 
-msgid "I'm {name}. Tell me what to keep an eye on and I'll take it from there."
-msgstr ""
-
 msgid "I've saved it"
 msgstr ""
 

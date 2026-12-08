@@ -6,12 +6,9 @@ import { ChatHeaderActions, SidePanelHost, SidePanelProvider } from "@/edition/s
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
 import { CopilotSidebar } from "@/components/conversation/copilot-sidebar";
-import {
-  CopilotAvatar,
-  CopilotPersonaHeader,
-  CopilotPhoneMenu,
-} from "@/components/copilot-persona";
+import { CopilotPersonaHeader, CopilotPhoneMenu } from "@/components/copilot-persona";
 import { useCopilotPhoneHeader } from "@/components/copilot-phone-header";
+import { CopilotGreeting } from "@/components/copilot-greeting";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
 import { useWorkRail } from "@/components/copilot-work-rail";
 import { isPlainClick } from "@/components/conversation/object-links";
@@ -277,10 +274,10 @@ export function CopilotPage({
   const mobile = useIsMobile();
   // Agent ideas for this tenant's systems first (Copilot Agent Builder §3.6),
   // then the Copilot's own ways in.
+  const { data: me } = useAuth();
   const { lang } = useLang();
   const { data: ideas = [] } = useAgentIdeas(may("copilot:use"));
   if (!may("copilot:use")) return null; // nav is the main gate; defense in depth
-  const name = profile?.displayName ?? "Copilot";
   const pick = (text: { en: string; de: string }) => (lang === "de" ? text.de : text.en);
   const starters = [
     ...ideas.map((idea) => ({
@@ -300,15 +297,10 @@ export function CopilotPage({
       agentMode
       promptStarters={starters}
       emptyState={
-        <div className="flex flex-col items-center gap-3 pt-12 pb-6 text-center">
-          <CopilotAvatar state={mascotState(profile?.status ?? "ready")} size={64} />
-          <p className="text-sm text-foreground">
-            {t(
-              "I'm {name}. Tell me what to keep an eye on and I'll take it from there.",
-              "Ich bin {name}. Sag mir, was ich im Blick behalten soll, den Rest übernehme ich.",
-            ).replace("{name}", name)}
-          </p>
-        </div>
+        <CopilotGreeting
+          displayName={me?.displayName}
+          avatarState={mascotState(profile?.status ?? "ready")}
+        />
       }
     />
   ) : (
