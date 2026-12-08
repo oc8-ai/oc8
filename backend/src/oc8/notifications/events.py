@@ -15,10 +15,16 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 from urllib.parse import quote
 
-from sqlalchemy import ColumnElement, desc, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.authz.permissions import (
+    APPROVAL_DECIDE_ANY,
+    BUILTIN_ROLE_PERMISSIONS,
+    DELEGATABLE_PERMISSIONS,
+    permissions_for,
+)
 from oc8.connections.acting import resolve_acting_person
 from oc8.notifications.service import Localized, notify
 from oc8.runtime.ended import (
@@ -324,8 +330,9 @@ async def _candidates(
 ) -> list[m.OrgMember]:
     """Live members who could possibly act on something filed in
     `department_id`: `only` alone when the card is one person's; otherwise
-    those who decide everywhere (`all_departments`) or may through a role (an
-    assigned role, or a token role seen), or who hold a live seat there. A
+    those who decide everywhere (`all_departments`, or `approval:decide_any`
+    through the assigned role -- else through the last token role seen), or
+    who hold a live seat there. A
     coarse pre-filter so the full predicate runs on a few, never on a whole
     tenant: it only ever leaves people out who could not pass that predicate."""
     member = m.OrgMember
@@ -334,10 +341,41 @@ async def _candidates(
         stmt = stmt.where(member.id == only)
     else:
         seat = m.OrgMemberDepartment
+        # Deciding everywhere comes from `all_departments`, or from
+        # `approval:decide_any` -- resolved as `scope_for_member` does: an
+        # assigned role replaces the token's role, which counts only for a
+        # member with no assigned role.
+        token_roles = [
+            r for r in BUILTIN_ROLE_PERMISSIONS if APPROVAL_DECIDE_ANY in permissions_for(r)
+        ]
+        role = m.Role
+        grants = (
+            select(role.id)
+            .outerjoin(
+                m.RolePermission,
+                (m.RolePermission.role_id == role.id)
+                & (m.RolePermission.tenant_id == role.tenant_id),
+            )
+            .where(
+                role.id == member.role_id,
+                role.deleted_at.is_(None),
+                or_(
+                    and_(role.builtin.is_(True), role.name.in_(token_roles)),
+                    # A tenant-defined role's grant counts only if the permission
+                    # is delegable (`authority._role_and_permissions`).
+                    and_(
+                        role.builtin.is_(False),
+                        m.RolePermission.permission == APPROVAL_DECIDE_ANY,
+                        literal(APPROVAL_DECIDE_ANY in DELEGATABLE_PERMISSIONS),
+                    ),
+                ),
+            )
+            .exists()
+        )
         reach: list[ColumnElement[bool]] = [
             member.all_departments.is_(True),
-            member.role_id.is_not(None),
-            member.last_token_role.is_not(None),
+            and_(member.role_id.is_not(None), grants),
+            and_(member.role_id.is_(None), member.last_token_role.in_(token_roles)),
         ]
         if department_id is not None:
             reach.append(
@@ -471,13 +509,20 @@ async def on_clarification_created(
     await _guarded(db, f"question {clarification.id}", _hook)
 
 
-async def _mark_read(db: AsyncSession, kind: str, subject_ids: list[uuid.UUID]) -> None:
+async def _mark_read(
+    db: AsyncSession, tenant_id: uuid.UUID, kind: str, subject_ids: list[uuid.UUID]
+) -> None:
     """Whoever was told about these is no longer waiting on them: their unread
     rows of `kind` about them are read, for every member."""
     n = m.MemberNotification
     await db.execute(
         update(n)
-        .where(n.kind == kind, n.subject_id.in_(subject_ids), n.read_at.is_(None))
+        .where(
+            n.tenant_id == tenant_id,
+            n.kind == kind,
+            n.subject_id.in_(subject_ids),
+            n.read_at.is_(None),
+        )
         .values(read_at=func.now())
     )
 
@@ -486,7 +531,7 @@ async def on_approval_closed(db: AsyncSession, approval: m.ApprovalRequest) -> N
     """Decided, expired or withdrawn: the "new approval" rows are stale."""
 
     async def _hook() -> None:
-        await _mark_read(db, "approval.created", [approval.id])
+        await _mark_read(db, approval.tenant_id, "approval.created", [approval.id])
 
     await _guarded(db, f"closing approval {approval.id}", _hook)
 
@@ -498,6 +543,6 @@ async def on_clarifications_answered(
         return
 
     async def _hook() -> None:
-        await _mark_read(db, "clarification.created", clarification_ids)
+        await _mark_read(db, tenant_id, "clarification.created", clarification_ids)
 
     await _guarded(db, "answered questions", _hook)

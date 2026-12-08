@@ -618,3 +618,110 @@ async def test_answering_a_question_marks_its_bell_rows_read(
         await resolve_clarification(db, run=run, answer="Liste A")
     rows = await _rows(app_session, w, "clarification.created")
     assert rows and all(r.read_at is not None for r in rows)
+
+
+# --- the pre-filter, when every member has a token role on record ---------------
+
+
+async def _every_member_has_a_token_role(
+    app_session: AppSessionFactory,
+) -> tuple[_World, dict[str, uuid.UUID]]:
+    """Everybody has `last_token_role` set, as in production. Returns the world
+    and named extra members, each with the authority its name says."""
+    from oc8.authz.permissions import APPROVAL_DECIDE_ANY, MEMBER_ROLE, ORG_ADMIN
+
+    w = await _world(app_session)
+    named: dict[str, uuid.UUID] = {}
+    async with app_session(w.tenant) as db:
+        admin_role = m.Role(tenant_id=w.tenant, name=ORG_ADMIN, builtin=True, kind="human")
+        member_role = m.Role(tenant_id=w.tenant, name=MEMBER_ROLE, builtin=True, kind="human")
+        custom = m.Role(tenant_id=w.tenant, name="Freigeber", builtin=False, kind="human")
+        plain_custom = m.Role(tenant_id=w.tenant, name="Leser", builtin=False, kind="human")
+        db.add_all([admin_role, member_role, custom, plain_custom])
+        await db.flush()
+        db.add(
+            m.RolePermission(tenant_id=w.tenant, role_id=custom.id, permission=APPROVAL_DECIDE_ANY)
+        )
+        for name, role_id, token in (
+            ("token_admin", None, ORG_ADMIN),
+            ("token_member", None, MEMBER_ROLE),
+            ("assigned_admin", admin_role.id, MEMBER_ROLE),
+            ("assigned_custom", custom.id, MEMBER_ROLE),
+            # An assigned role replaces the token: this one is NOT a decider.
+            ("assigned_member_with_admin_token", member_role.id, ORG_ADMIN),
+            ("assigned_plain_custom_with_admin_token", plain_custom.id, ORG_ADMIN),
+        ):
+            mid = await _member(db, w.tenant)
+            member = await db.get(m.OrgMember, mid)
+            assert member is not None
+            member.role_id = role_id
+            member.last_token_role = token
+            named[name] = mid
+        for mid in (w.approver, w.viewer, w.outsider, w.boss, w.seatless):
+            member = await db.get(m.OrgMember, mid)
+            assert member is not None
+            member.last_token_role = MEMBER_ROLE
+    return w, named
+
+
+async def test_the_prefilter_narrows_when_everybody_has_a_token_role_and_keeps_every_decider(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    from oc8.notifications.events import _candidates
+
+    w, n = await _every_member_has_a_token_role(app_session)
+    async with app_session(w.tenant) as db:
+        sales = w.agent.department_id
+        candidates = {c.id for c in await _candidates(db, w.tenant, department_id=sales)}
+    deciders = {
+        w.approver,  # a seat
+        w.boss,  # all_departments
+        n["token_admin"],  # decide_any through the token
+        n["assigned_admin"],  # decide_any through an assigned built-in role
+    }
+    assert deciders <= candidates
+    # Not candidates: no seat here, no decide_any from the authority that counts.
+    for nobody in (
+        w.outsider,
+        w.seatless,
+        n["token_member"],
+        n["assigned_member_with_admin_token"],
+        n["assigned_plain_custom_with_admin_token"],
+        # `approval:decide_any` is not delegable to a tenant-defined role, so
+        # this grant counts for nothing (`authority._role_and_permissions`).
+        n["assigned_custom"],
+    ):
+        assert nobody not in candidates
+    await _raise(app_session, w)
+    # The viewer is a candidate (a seat) but fails the full predicate.
+    told = {mid for mid, _ in pushes}
+    assert told == deciders, [k for k, v in n.items() if v in deciders - told]
+
+
+async def test_cancelling_a_run_parked_on_a_question_marks_its_bell_rows_read(
+    app_session: AppSessionFactory, pushes: list[Any]
+) -> None:
+    from oc8.runtime.cancellation import wake_input_wait
+
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        run = m.AgentRun(
+            tenant_id=w.tenant,
+            agent_id=w.agent.id,
+            state=RunState.RUNNING.value,
+            context={},
+            source="manual",
+        )
+        db.add(run)
+        await db.flush()
+        await request_clarification(db, run=run, question="Welche Preisliste?")
+        run_id = run.id
+    await _drain()
+    rows = await _rows(app_session, w, "clarification.created")
+    assert rows and all(r.read_at is None for r in rows)
+    async with app_session(w.tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert await wake_input_wait(db, run) is True
+    rows = await _rows(app_session, w, "clarification.created")
+    assert rows and all(r.read_at is not None for r in rows)
