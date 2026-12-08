@@ -317,3 +317,28 @@ async def test_the_chain_ends_at_0163() -> None:
 
     script = ScriptDirectory.from_config(Config(str(_VERSIONS.parents[1] / "alembic.ini")))
     assert script.get_heads() == ["0163"]
+
+
+async def test_a_null_narrowing_is_backed_up_and_restored_as_null(conn: AsyncConnection) -> None:
+    """Review M3: a payload whose narrowing is null keeps it null across the
+    strip and its downgrade, and its hash with it."""
+    db = AsyncSession(bind=conn, expire_on_commit=False)
+    world = await _seed(db, uuid.uuid4())
+    await conn.run_sync(_run("0162", "upgrade"))
+    await _refresh(db, world)
+    version = world["version"]
+    payload = {**version.payload, "narrowing": None}
+    version.payload = payload
+    version.payload_hash = payload_hash({k: v for k, v in payload.items() if k != "_meta"})
+    await db.flush()
+    before = (copy.deepcopy(version.payload), bytes(version.payload_hash))
+
+    await conn.run_sync(_run("0163", "upgrade"))
+    await db.refresh(version)
+    assert version.payload["narrowing"] is None
+    assert "autonomy" not in version.payload["definition"]
+    stored = {k: v for k, v in version.payload.items() if k != "_meta"}
+    assert version.payload_hash == payload_hash(stored)
+    await conn.run_sync(_run("0163", "downgrade"))
+    await db.refresh(version)
+    assert (version.payload, bytes(version.payload_hash)) == before

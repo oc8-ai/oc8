@@ -59,17 +59,19 @@ class AgentGuardrailLegacy(Base, PkMixin, TenantMixin, TimestampMixin):
     Kept so the downgrade restores every row byte for byte (its old
     `payload_hash` included), and so a person's confirmation stamped before
     the strip keeps holding: its fingerprint is taken over the row as it
-    was (`guardrails.legacy_view`). Nothing enforces these values."""
+    was (`guardrails.legacy_view`). Nothing enforces these values. A null
+    narrowing or definition is kept as JSON null. Never prune this table:
+    a confirmation stamped before 0163 reads it for as long as it exists."""
 
     __tablename__ = "agent_guardrail_legacy"
 
     agent_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     source: Mapped[str] = mapped_column(Text, nullable=False)
     row_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
-    narrowing: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    stripped_narrowing: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    stripped_definition: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    narrowing: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    definition: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    stripped_narrowing: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    stripped_definition: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     #: The row's `payload_hash` before the strip (versions and suites).
     payload_hash: Mapped[bytes | None] = mapped_column(LargeBinary)
 

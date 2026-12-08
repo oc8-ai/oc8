@@ -17,14 +17,18 @@ settings stop being a second place that seems to decide:
    version still does.
 3. Every confirmation stamp with a split (`agent_tool_access.binding_split`,
    `trigger.access_split`) gets the grant's `rules` part
-   (`guardrails.tightening`): the rules of the agent's published version
-   and which are in effect, as the runtime loads them. The person
-   confirmed under the old settings, and 0162's rules are never looser.
+   (`guardrails.tightening`): the rules of the agent's published version,
+   content only (every accepted rule counted in effect; a check status is
+   not part of a confirmation). The person confirmed under the old
+   settings, and 0162's rules are never looser.
 
 Every changed row's old narrowing, definition and hash go into
-`agent_guardrail_legacy` first. Confirmation fingerprints read the rows as
-they were from it (`oc8.guardrails.legacy_view`), so no fingerprint changes
-and every confirmation that held keeps holding.
+`agent_guardrail_legacy` first (a null kept as null). DO NOT PRUNE that
+table: confirmation fingerprints read it for as long as any confirmation
+stamped before this revision exists, and the downgrade needs it.
+Confirmation fingerprints read the rows as they were from it
+(`oc8.guardrails.legacy_view`), so no fingerprint changes and every
+confirmation that held keeps holding.
 
 Downgrade puts every version and suite payload and hash back exactly, the
 agent rows back by `legacy_strip.restore` (exactly, where nobody changed
@@ -54,7 +58,6 @@ from alembic import op
 from oc8.agents.versioning import payload_hash
 from oc8.guardrails.legacy import guardrails_of
 from oc8.guardrails.legacy_strip import restore, strip
-from oc8.guardrails.model import rule_hash
 
 revision: str = "0163"
 down_revision: str | None = "0162"
@@ -126,10 +129,10 @@ def _create_table() -> None:
             agent_id uuid NOT NULL,
             source text NOT NULL,
             row_id uuid NOT NULL,
-            narrowing jsonb NOT NULL,
-            definition jsonb NOT NULL,
-            stripped_narrowing jsonb NOT NULL,
-            stripped_definition jsonb NOT NULL,
+            narrowing jsonb,
+            definition jsonb,
+            stripped_narrowing jsonb,
+            stripped_definition jsonb,
             payload_hash bytea,
             created_at timestamptz NOT NULL DEFAULT now(),
             updated_at timestamptz NOT NULL DEFAULT now(),
@@ -211,8 +214,9 @@ def _strip_payload(
         agent_id,
         table,
         row.id,
-        (before[0] or {}, before[1] or {}),
-        (new.get("narrowing") or {}, new.get("definition") or {}),
+        # As they were: a null stays null, so payload and hash restore exactly.
+        (before[0], before[1]),
+        (new.get("narrowing"), new.get("definition")),
         old_hash,
     )
     new_hash = rehashed.get(old_hash) or _hash_of(new)
@@ -224,7 +228,7 @@ def _strip_payload(
 def _rules_part(conn: sa.Connection, agent: Any) -> dict[str, Any]:
     """The grant's `rules` part for the agent's published version (its
     working copy without one), as `guardrails.tightening.snapshot` builds
-    it from `runtime.load_guardrail_context`."""
+    it (`confirmation._grant_rules`): content only, no check status."""
     payload: Mapping[str, Any] = {}
     if agent.current_version_id is not None:
         found = conn.execute(
@@ -247,18 +251,8 @@ def _rules_part(conn: sa.Connection, agent: Any) -> dict[str, Any]:
     closed = bool(frame) and frame.get("closed") is True
     # As `confirmation._grant_rules`: the agent threshold is judged in `tools`.
     gs = guardrails_of(payload, frame, admin_frame=closed, agent_threshold_eur=None)
-    if payload.get("guardrails"):
-        rows = conn.execute(
-            sa.text(
-                'SELECT rule_id, rule_hash, "check" FROM agent_guardrail_rule_status '
-                "WHERE agent_id = :a"
-            ),
-            {"a": agent.id},
-        ).all()
-        checkable = {(r.rule_id, r.rule_hash) for r in rows if r.check == "checkable"}
-        in_effect = [r.id for r in gs.rules if r.accepted and (r.id, rule_hash(r)) in checkable]
-    else:
-        in_effect = [r.id for r in gs.rules if r.accepted]
+    # Content only, every accepted rule in effect (`tightening.snapshot`).
+    in_effect = [r.id for r in gs.rules if r.accepted]
     stored = gs.model_dump(mode="json", exclude={"broken"})
     if gs.broken:
         stored["broken"] = True
@@ -382,6 +376,7 @@ def _restore_rows(conn: sa.Connection, tenant: uuid.UUID) -> None:
         if found is None:
             continue
         payload = dict(_mapping(found))
+        # A null was backed up as JSON null (or SQL NULL): it comes back null.
         if "narrowing" in payload:
             payload["narrowing"] = b.narrowing
         if "definition" in payload:

@@ -68,8 +68,9 @@ async def legacy_view(
             "stripped_narrowing": backup.stripped_narrowing,
         },
     )
-    if "narrowing" in out:
+    # A null stays null: the strip left it alone.
+    if isinstance(out.get("narrowing"), Mapping):
         out["narrowing"] = narrowing
-    if "definition" in out:
+    if isinstance(out.get("definition"), Mapping):
         out["definition"] = definition
     return out
