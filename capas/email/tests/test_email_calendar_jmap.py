@@ -546,9 +546,13 @@ def test_a_write_must_name_the_rooms_it_reaches(
     # Without them, the approval would not show the room that takes the change.
     with pytest.raises(mailbox.MailError, match="resources differ") as caught:
         _write(calendar, acct, g, write, [])
-    assert "resources [Room 1]" in str(caught.value)
+    assert 'resources ["Room 1"]' in str(caught.value)
     assert fake.sets() == []
-    result = _write(calendar, acct, g, write, ["room  1"])
+    # Spacing aside, the name must be as shown: the card shows it exactly.
+    with pytest.raises(mailbox.MailError, match="resources differ"):
+        _write(calendar, acct, g, write, ["room 1"])
+    assert fake.sets() == []
+    result = _write(calendar, acct, g, write, [" Room   1 "])
     assert result["event"]["resources"] == ["Room 1"]
     assert len(fake.sets()) == 1
 
@@ -721,7 +725,7 @@ async def test_the_tools_use_jmap_calendars(
     assert [e["id"] for e in listed["events"]] == [created["id"]]
     cancelled = await handlers["calendar_cancel_event"](
         {"eventId": created["id"], "subject": "Tool meeting", "start": "2026-12-10T10:00",
-         "attendees": ["bob@example.test"]}
+         "attendees": ["bob@example.test"], "resources": []}
     )  # fmt: skip
     assert cancelled["event"]["status"] == "cancelled"
     assert not any("destroy" in args for args in fake.sets())

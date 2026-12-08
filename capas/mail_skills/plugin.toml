@@ -13,7 +13,7 @@
 
 [plugin]
 name = "mail_skills"
-version = "1.5.0"
+version = "1.5.1"
 type = "skill"
 trust = "first_party"
 summary = "Skills for a mailbox: sort and file mail, answer with the facts in the owner's style, put a decision to the owner, spot phishing, arrange meetings and answer invitations, follow up, watch deadlines and summarise the day"

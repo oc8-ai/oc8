@@ -273,6 +273,8 @@ def test_arranging_a_meeting_uses_any_mailbox_calendar() -> None:
     ):
         assert f"`{tool}`" in text, tool
     assert "invitation" in meeting.description
+    # Moving or cancelling repeats the rooms too, so the approval shows them.
+    assert "attendees and rooms (`resources`)" in text
     # Still only free times for the sender, never the rest of the calendar.
     assert any("only which times are free" in rule for rule in meeting.guardrails)
     assert "contacts" in skills["Answer a request"].instruction

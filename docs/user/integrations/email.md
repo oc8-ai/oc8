@@ -177,11 +177,14 @@ event is then written only if nothing changed since that check.
   recurring, with a note.
 - **Moving an event asks everyone again.** A new time resets the attendees'
   answers, so they accept or decline again.
-- **Rooms move with the event, and the approval names them.** When an event
-  with a room or another resource is changed or cancelled, the approval card
-  lists the resources, and they stay on the event at the new time (or are
-  told of the cancellation). If a room was added, removed or can no longer be
-  shown since the approval, the change is refused.
+- **Rooms move with the event, and the approval names them.** To change or
+  cancel an event, the agent repeats its present rooms and other resources,
+  as it does the attendees, so the approval card always lists them (none when
+  the list is empty). They stay on the event at the new time, or are told of
+  the cancellation. If a room was added, removed or can no longer be shown
+  since the approval, the change is refused. Over CalDAV a room shows its
+  name and its address (`Room 7 <urn:uuid:…>`), and the address is what is
+  checked; over JMAP a room shows its name.
 - **Invitations come from the server.** With attendees, the calendar server
   sends the invitations and updates. A CalDAV server without automatic
   scheduling sends none; the result says so (`invitations_sent: false`), and

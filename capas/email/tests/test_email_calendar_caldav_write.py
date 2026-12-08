@@ -627,15 +627,19 @@ def test_an_update_without_a_new_time_keeps_the_answers(
 ROOM = "ATTENDEE;CUTYPE=ROOM;CN=Room 7;PARTSTAT=ACCEPTED:urn:uuid:5a1c-room-7"
 
 
-def test_rooms_survive_an_update_and_are_shown_as_resources(
+def test_rooms_survive_an_update_and_are_shown_with_their_name(
     calendar: ModuleType, cal_account: Any, caldav: FakeCalDav
 ) -> None:
     caldav.add(PERSONAL + "m.ics", meeting(ROOM))
     got = calendar.get_event(cal_account, caldav.url(PERSONAL + "m.ics"), guard=loopback)
-    assert got["resources"] == ["urn:uuid:5a1c-room-7"]
+    assert got["resources"] == [ROOM_7]
     assert "urn:uuid:5a1c-room-7" not in {a["email"] for a in got["attendees"]}
-    update(calendar, cal_account, caldav, resources=["urn:uuid:5a1c-room-7"])
+    update(calendar, cal_account, caldav, resources=[ROOM_7])
     assert ROOM in stored(caldav, "m.ics")
+
+
+#: How calendar_get_event shows `ROOM`: its name, then its address.
+ROOM_7 = "Room 7 <urn:uuid:5a1c-room-7>"
 
 
 @pytest.mark.parametrize("write", ["update", "cancel"])
@@ -647,10 +651,24 @@ def test_a_write_must_name_the_rooms_it_reaches(
     # Without them, the approval would not show the room that takes the change.
     with pytest.raises(mailbox.MailError, match=r"resources differ") as caught:
         call(calendar, cal_account, caldav)
-    assert "resources [urn:uuid:5a1c-room-7]" in str(caught.value)
+    assert f'resources ["{ROOM_7}"]' in str(caught.value)
+    # Spacing aside, the name must be as shown: the card shows it exactly.
+    with pytest.raises(mailbox.MailError, match=r"resources differ"):
+        call(calendar, cal_account, caldav, resources=["Room 7 <URN:uuid:5a1c-room-7>"])
     assert puts(caldav) == []
-    result = call(calendar, cal_account, caldav, resources=[" URN:uuid:5a1c-room-7 "])
-    assert result["event"]["resources"] == ["urn:uuid:5a1c-room-7"]
+    result = call(calendar, cal_account, caldav, resources=["  Room 7   <urn:uuid:5a1c-room-7> "])
+    assert result["event"]["resources"] == [ROOM_7]
+    assert len(puts(caldav)) == 1
+
+
+@pytest.mark.parametrize("write", ["update", "cancel"])
+def test_a_caldav_room_is_bound_by_its_address_not_its_name(
+    calendar: ModuleType, cal_account: Any, caldav: FakeCalDav, write: str
+) -> None:
+    renamed = ROOM.replace("CN=Room 7", "CN=Board room")
+    caldav.add(PERSONAL + "m.ics", meeting(renamed))
+    call = update if write == "update" else cancel
+    call(calendar, cal_account, caldav, resources=[ROOM_7])
     assert len(puts(caldav)) == 1
 
 
@@ -678,7 +696,7 @@ def test_a_changed_room_set_refuses_the_write(
     caldav.add(PERSONAL + "m.ics", meeting(*now))
     call = update if write == "update" else cancel
     with pytest.raises(mailbox.MailError, match="resources differ"):
-        call(calendar, cal_account, caldav, resources=["urn:uuid:5a1c-room-7"])
+        call(calendar, cal_account, caldav, resources=[ROOM_7])
     assert puts(caldav) == []
 
 
@@ -1019,6 +1037,7 @@ async def test_the_tools_write_the_calendar(
             "start": "2026-12-10T12:00",
             "end": "2026-12-10T13:00",
             "attendees": ["bob@example.test"],
+            "resources": [],
             "current_subject": "Tool meeting",
             "current_start": "2026-12-10T10:00",
         }
@@ -1030,6 +1049,7 @@ async def test_the_tools_write_the_calendar(
             "subject": "Tool meeting",
             "start": "2026-12-10T12:00",
             "attendees": ["bob@example.test"],
+            "resources": [],
         }
     )
     assert cancelled["event"]["status"] == "cancelled"
@@ -1039,7 +1059,29 @@ async def test_the_tools_write_the_calendar(
 def test_the_approval_of_a_change_shows_the_rooms(tools: ModuleType, name: str) -> None:
     tool = next(t for t in tools.TOOLS if t.name == name)
     assert tool.input_schema["properties"]["resources"]["type"] == "array"
+    # Required, so the call (and the card) always names the rooms; [] for none.
+    assert "resources" in tool.input_schema["required"]
     assert "rooms" in tool.description
+
+
+@pytest.mark.parametrize("name", ["calendar_update_event", "calendar_cancel_event"])
+async def test_the_tools_need_the_rooms_as_a_list(
+    tools: ModuleType, mailbox: ModuleType, caldav: FakeCalDav, cal_env: None, name: str
+) -> None:
+    args: dict[str, Any] = {
+        "eventId": caldav.url(PERSONAL + "m.ics"),
+        "subject": "X",
+        "start": "2026-12-10T12:00",
+        "end": "2026-12-10T13:00",
+        "attendees": [],
+        "current_subject": "X",
+        "current_start": "2026-12-10T12:00",
+    }
+    with pytest.raises(mailbox.MailError, match="`resources` is required"):
+        await tools.CALL_HANDLERS[name](args)
+    with pytest.raises(mailbox.MailError, match="`resources` must be a list of rooms"):
+        await tools.CALL_HANDLERS[name]({**args, "resources": [1]})
+    assert puts(caldav) == []
 
 
 async def test_the_tools_bind_the_rooms_they_were_given(
@@ -1051,13 +1093,12 @@ async def test_the_tools_bind_the_rooms_they_were_given(
         "subject": "Kickoff",
         "start": "2026-12-10T10:00",
         "attendees": ["bob@example.test", "carol@example.test"],
+        "resources": [],
     }
     with pytest.raises(mailbox.MailError, match="resources differ"):
         await tools.CALL_HANDLERS["calendar_cancel_event"](args)
     assert puts(caldav) == []
-    cancelled = await tools.CALL_HANDLERS["calendar_cancel_event"](
-        {**args, "resources": ["urn:uuid:5a1c-room-7"]}
-    )
+    cancelled = await tools.CALL_HANDLERS["calendar_cancel_event"]({**args, "resources": [ROOM_7]})
     assert cancelled["event"]["status"] == "cancelled"
 
 

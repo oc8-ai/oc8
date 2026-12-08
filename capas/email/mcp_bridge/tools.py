@@ -70,7 +70,9 @@ def _text(args: dict[str, Any], key: str, *, required: bool = False) -> str:
     return str(value)
 
 
-def _list(args: dict[str, Any], key: str, *, required: bool = False) -> list[str]:
+def _list(
+    args: dict[str, Any], key: str, *, required: bool = False, what: str = "addresses"
+) -> list[str]:
     value = args.get(key)
     if value is None or value == [] or value == "":
         if required:
@@ -79,7 +81,7 @@ def _list(args: dict[str, Any], key: str, *, required: bool = False) -> list[str
     if isinstance(value, str):
         return [value]
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise MailError(f"`{key}` must be a list of addresses.")
+        raise MailError(f"`{key}` must be a list of {what}.")
     return list(value)
 
 
@@ -271,6 +273,14 @@ def _attendees(args: dict[str, Any]) -> list[str]:
     return _list(args, "attendees")
 
 
+def _resources(args: dict[str, Any]) -> list[str]:
+    """`resources` (the event's rooms) as given; required, so the approval
+    always shows them, but may be an empty list."""
+    if "resources" not in args or args["resources"] is None:
+        raise MailError("`resources` is required (an empty list when there are none).")
+    return _list(args, "resources", what="rooms")
+
+
 async def calendar_update_event(args: dict[str, Any]) -> Any:
     return await _run(
         "update_event",
@@ -283,7 +293,7 @@ async def calendar_update_event(args: dict[str, Any]) -> Any:
         current_subject=_text(args, "current_subject", required=True),
         current_start=_text(args, "current_start", required=True),
         remove_attendees=_list(args, "remove_attendees"),
-        resources=_list(args, "resources"),
+        resources=_resources(args),
         location=_optional(args, "location"),
         body=_optional(args, "body"),
         comment=_text(args, "comment"),
@@ -298,7 +308,7 @@ async def calendar_cancel_event(args: dict[str, Any]) -> Any:
         subject=_text(args, "subject", required=True),
         start=_text(args, "start", required=True),
         attendees=_attendees(args),
-        resources=_list(args, "resources"),
+        resources=_resources(args),
         comment=_text(args, "comment"),
     )
 
@@ -382,7 +392,7 @@ _RESOURCES = {
     "items": {"type": "string"},
     "description": (
         "The event's present rooms and resources, exactly as calendar_get_event "
-        "shows them in `resources`; [] or left out for none."
+        "shows them in `resources`; [] for none."
     ),
 }
 
@@ -686,6 +696,7 @@ TOOLS: list[Tool] = [
                 "attendees",
                 "current_subject",
                 "current_start",
+                "resources",
             ],
         },
     ),
@@ -708,7 +719,7 @@ TOOLS: list[Tool] = [
                 "resources": _RESOURCES,
                 "comment": {"type": "string"},
             },
-            "required": ["eventId", "subject", "start", "attendees"],
+            "required": ["eventId", "subject", "start", "attendees", "resources"],
         },
     ),
     Tool(

@@ -21,6 +21,7 @@ most `MAX_RANGE` (366 days), and an event's description cut at
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -99,10 +100,12 @@ class Event:
     #: Shown as free (TRANSP:TRANSPARENT): not busy time.
     transparent: bool = False
     #: Attendees that are not mail addresses (rooms, `urn:uuid:` resources),
-    #: shown read-only.
+    #: shown read-only: over CalDAV as `name <address>` (the address alone
+    #: when unnamed), over JMAP by their name.
     resources: tuple[str, ...] = ()
-    #: Attendees not shown: beyond `MAX_ATTENDEES_SHOWN`, or (JMAP) whose
-    #: address is unclear or repeated.
+    #: Attendees not shown: beyond `MAX_ATTENDEES_SHOWN`, with an unclear
+    #: address, or (JMAP) two participants with one address. CalDAV merges
+    #: an address listed twice into one attendee instead.
     hidden_attendees: int = 0
     #: The organizer is given as a `mailto:` address that is not a plain mail
     #: address (hidden or control characters, say): `organizer` is then "",
@@ -554,11 +557,25 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+_NAMED = re.compile(r"(.*) <([^<>]*)>")
+
+
+def _resource_key(text: str) -> str:
+    """What binds a room or resource: as shown, spacing aside but not case
+    (the approval card shows it exactly). A CalDAV room is shown as
+    `name <address>` and bound by its address only, so a renamed room is the
+    same room. A JMAP room has no address that is shown and is bound by its
+    name (its label): two rooms of one name are counted, not told apart."""
+    spaced = " ".join(text.split())
+    named = _NAMED.fullmatch(spaced)
+    return named.group(2).strip() if named else spaced
+
+
 def _same_resources(event: Event, given: Sequence[str]) -> bool:
     """Whether `given` names exactly the event's rooms and resources, each
-    as often as the event has it (spacing and case aside)."""
-    named = sorted(_norm(r) for r in given if isinstance(r, str))
-    return named == sorted(_norm(r) for r in event.resources)
+    as often as the event has it (`_resource_key`)."""
+    named = sorted(_resource_key(r) for r in given if isinstance(r, str))
+    return named == sorted(_resource_key(r) for r in event.resources)
 
 
 def check_binding(
@@ -600,7 +617,7 @@ def check_binding(
     if attendees is not None:
         values.append("attendees [" + ", ".join(sorted(current)) + "]")
     if resources is not None:
-        values.append("resources [" + ", ".join(event.resources) + "]")
+        values.append("resources " + json.dumps(list(event.resources), ensure_ascii=False))
     if organizer is not None:
         values.append(f"organizer {event.organizer or '(none)'}")
     raise MailError(
@@ -642,8 +659,8 @@ def _refuse_hidden(event: Event, what: str) -> None:
     if event.hidden_attendees:
         raise MailError(
             "This event has attendees that cannot be shown for approval (more than "
-            f"{MAX_ATTENDEES_SHOWN}, or with an unclear or repeated address); {what} it in "
-            "your calendar app."
+            f"{MAX_ATTENDEES_SHOWN}, with an unclear address, or two participants with one "
+            f"address); {what} it in your calendar app."
         )
 
 

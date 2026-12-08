@@ -70,6 +70,16 @@ def _plain_href(href: str) -> bool:
     return unquote(href).isprintable()
 
 
+def _resource(prop: ical.Prop) -> str:
+    """How a room or other non-mail attendee is shown: `name <address>`,
+    both cleaned, or its address alone without a name. A write binds the
+    address only (`calendar._resource_key`)."""
+    address = one_line(prop.value)
+    name = one_line((prop.params.get("CN") or [""])[0], 200).replace("<", "").replace(">", "")
+    name = " ".join(name.split())
+    return f"{name} <{address}>" if name and address else address
+
+
 def recurrence_key(prop: ical.Prop, zone: ZoneInfo, notes: list[str]) -> str:
     """A RECURRENCE-ID as an id suffix: UTC `YYYYMMDDTHHMMSSZ`, or `YYYYMMDD`.
     Raises `MailError` when it cannot be read."""
@@ -305,7 +315,10 @@ class CalDavCalendar:
         resources: list[str] = []
         hidden = 0
         # One attendee per address, however often (and in whichever case or
-        # `mailto:` spelling) it is listed, as over JMAP; first seen first.
+        # `mailto:` spelling) it is listed; first seen first. Repeated lines
+        # are one person written once, so they are merged and shown. (JMAP
+        # differs: two participants with one address are two entries a
+        # write would keep apart, so they are hidden and refuse the write.)
         merged: dict[str, tuple[str, set[str]]] = {}
         for prop in component.find("ATTENDEE"):
             email = mailto_address(prop.value)
@@ -314,7 +327,7 @@ class CalDavCalendar:
                 continue
             if not email:
                 if len(resources) < model.MAX_ATTENDEES_SHOWN:
-                    resources.append(one_line(prop.value))
+                    resources.append(_resource(prop))
                 else:
                     hidden += 1
                 continue
